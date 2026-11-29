@@ -4,11 +4,11 @@
 services:
   qdrant:
     image: qdrant/qdrant:v1.16.3
-    ports: ["19411:6333"]
+    ports: ["127.0.0.1:19411:6333"]
     volumes: [battery_qdrant:/qdrant/storage]
   arangodb:
     image: arangodb:3.12.4
-    ports: ["19412:8529"]
+    ports: ["127.0.0.1:19412:8529"]
     # Cap Arango like the consumer stack (PR #31): uncapped, arangod sizes its
     # caches as ~54% of TOTAL host RAM — on unified-memory hosts that competes
     # with the GPU pool and can OOM the whole machine (2026-07-17 incident;
@@ -22,7 +22,7 @@ services:
     # Same image the consumer stack runs — keeps measurement inside the
     # isolation boundary (spec §4) instead of borrowing a consumer/prod embed.
     build: ../../consumer/embed
-    ports: ["18100:8100"]
+    ports: ["127.0.0.1:18100:8100"]
     volumes: [battery_embed_models:/root/.cache/huggingface]
 volumes:
   battery_qdrant:

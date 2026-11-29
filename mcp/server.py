@@ -176,9 +176,28 @@ def _get_qdrant(collection: str | None = None) -> QdrantSearchClient:
             config.DEFAULT_QDRANT_COLLECTION.
 
     Returns:
-        A cached QdrantSearchClient pinned to that collection.
+        A cached client pinned to that collection: a QdrantSearchClient, or a
+        Neo4jVectorClient (same interface) when config.STORE is "neo4j".
     """
     collection = collection or config.DEFAULT_QDRANT_COLLECTION
+    if collection not in _qdrant_clients and config.STORE == "neo4j":
+        # Evaluation store (#149): same interface, same result shape. Imported
+        # lazily so the default store never loads the Neo4j driver.
+        try:
+            from .neo4j_vector_client import Neo4jVectorClient
+        except ImportError:
+            from neo4j_vector_client import (  # type: ignore[no-redef,import-not-found]
+                Neo4jVectorClient,
+            )
+
+        _qdrant_clients[collection] = Neo4jVectorClient(  # type: ignore[assignment]
+            uri=config.NEO4J_URI,
+            user=config.NEO4J_USER,
+            password=config.NEO4J_PASSWORD,
+            database=config.NEO4J_DATABASE,
+            collection=collection,
+            timeout=config.HTTP_TIMEOUT,
+        )
     if collection not in _qdrant_clients:
         _qdrant_clients[collection] = QdrantSearchClient(
             url=config.QDRANT_URL,
@@ -195,9 +214,25 @@ def _get_arango() -> ArangoKGClient:
     """Return (or create) the singleton ArangoKGClient.
 
     Returns:
-        The module-level ArangoKGClient instance.
+        The module-level KG client: an ArangoKGClient, or a Neo4jKGClient (same
+        interface, raises ArangoError subclasses) when config.STORE is "neo4j".
     """
     global _arango
+    if _arango is None and config.STORE == "neo4j":
+        # Evaluation store (#149), imported lazily so the default store never
+        # loads the Neo4j driver.
+        try:
+            from .neo4j_kg_client import Neo4jKGClient
+        except ImportError:
+            from neo4j_kg_client import Neo4jKGClient  # type: ignore[no-redef,import-not-found]
+
+        _arango = Neo4jKGClient(  # type: ignore[assignment]
+            uri=config.NEO4J_URI,
+            user=config.NEO4J_USER,
+            password=config.NEO4J_PASSWORD,
+            database=config.NEO4J_DATABASE,
+            timeout=config.HTTP_TIMEOUT,
+        )
     if _arango is None:
         _arango = ArangoKGClient(
             url=config.ARANGO_URL,
@@ -302,6 +337,19 @@ async def _isolation_sanity_check() -> None:
     # in sequence would make the worst case the SUM of their deadlines, which
     # is what pushes startup past the MCP client's own init timeout.
     collections = sorted(config.ALLOWED_QDRANT_COLLECTIONS)
+    if config.STORE == "neo4j":
+        # One Neo4j database holds exactly the one collection its loader stamped,
+        # and the Neo4j client fails closed on any other name. Probe only the
+        # default; the rest of the allowlist is not served by this store.
+        unserved = [c for c in collections if c != config.DEFAULT_QDRANT_COLLECTION]
+        if unserved:
+            logger.warning(
+                "EMBEDDINGTON_STORE=neo4j: collections %s are allowlisted but not served "
+                "(the database holds only %r); queries for them fail closed",
+                unserved,
+                config.DEFAULT_QDRANT_COLLECTION,
+            )
+        collections = [config.DEFAULT_QDRANT_COLLECTION]
     qdrant_results, embed_result = await asyncio.gather(
         asyncio.gather(*(qdrant.probe_collection(c, **probe_kwargs) for c in collections)),
         _get_embed().probe(**probe_kwargs),

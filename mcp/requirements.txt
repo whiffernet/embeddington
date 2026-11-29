@@ -1,5 +1,15 @@
 fastmcp>=4.0.2
 python-arango>=8.3.3
+neo4j>=5.28,<6
+# Neo4j eval store (#149): ArangoSearch norm_en/text_en emulation in neo4j_mapping
+# (UAX #29 word boundaries; Snowball English = the stemmer Arango's text_en uses).
+regex>=2024.1.1
+# Pinned: ArangoDB 3.12.4 bundles a Snowball 2.1/2.2-era libstemmer (it has armenian/
+# serbian/yiddish, but not the esperanto/estonian stemmers added in 3.0). 2.1.0 and
+# 2.2.0 stem all 74,744 /usr/share/dict words identically; 3.x differs on 165
+# (e.g. "added": 2.x "ad", 3.x "add"). The live candidate-set parity test
+# (test_find_candidate_sets_parity) has the final say on stemming equivalence.
+snowballstemmer==2.2.0
 python-dotenv>=1.2.2
 httpx>=0.28.1
 pydantic>=2.13.4

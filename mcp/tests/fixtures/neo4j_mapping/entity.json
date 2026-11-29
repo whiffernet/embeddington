@@ -1,0 +1,20 @@
+{
+ "_key": "module__enterprise_security_case_management",
+ "_id": "entities_v3/module__enterprise_security_case_management",
+ "_rev": "_mGcpxCW---",
+ "name": "Enterprise security case management",
+ "type": "Module",
+ "name_key": "enterprise_security_case_management",
+ "name_variants": [
+  "Enterprise security case management"
+ ],
+ "source_documents": [
+  "servicenow-australia-security-management-enus.pdf"
+ ],
+ "releases": [
+  "zurich"
+ ],
+ "schema_version": 2,
+ "created_at": "2026-09-09T19:36:18.176348+00:00",
+ "updated_at": "2026-09-09T19:36:18.176348+00:00"
+}

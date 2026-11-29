@@ -122,3 +122,59 @@ def test_kg_collections_returns_a_fresh_dict_each_call(monkeypatch):
     first = config.kg_collections()
     first["entities"] = "tampered"
     assert config.kg_collections()["entities"] == "entities_v2"
+
+
+# --- store switch (#149 Neo4j side-by-side eval) ----------------------------
+# Default MUST stay arango_qdrant: every existing install runs on it.
+
+
+def test_store_default_is_arango_qdrant(monkeypatch):
+    monkeypatch.delenv("EMBEDDINGTON_STORE", raising=False)
+    importlib.reload(config)
+    assert config.STORE == "arango_qdrant"
+
+
+def test_store_neo4j_is_accepted(monkeypatch):
+    monkeypatch.setenv("EMBEDDINGTON_STORE", "neo4j")
+    importlib.reload(config)
+    try:
+        assert config.STORE == "neo4j"
+    finally:
+        monkeypatch.delenv("EMBEDDINGTON_STORE", raising=False)
+        importlib.reload(config)
+
+
+def test_invalid_store_raises(monkeypatch):
+    monkeypatch.setenv("EMBEDDINGTON_STORE", "elastic")
+    with pytest.raises(ValueError, match="EMBEDDINGTON_STORE"):
+        importlib.reload(config)
+    # restore the module to its real state for other tests
+    monkeypatch.delenv("EMBEDDINGTON_STORE", raising=False)
+    importlib.reload(config)
+
+
+def test_neo4j_connection_settings_from_env(monkeypatch):
+    monkeypatch.setenv("NEO4J_URI", "bolt://localhost:19414")
+    monkeypatch.setenv("NEO4J_USER", "reader")
+    monkeypatch.setenv("NEO4J_PASSWORD", "pw")
+    monkeypatch.setenv("NEO4J_DATABASE", "evaldb")
+    importlib.reload(config)
+    try:
+        assert config.NEO4J_URI == "bolt://localhost:19414"
+        assert config.NEO4J_USER == "reader"
+        assert config.NEO4J_PASSWORD == "pw"
+        assert config.NEO4J_DATABASE == "evaldb"
+    finally:
+        for k in ("NEO4J_URI", "NEO4J_USER", "NEO4J_PASSWORD", "NEO4J_DATABASE"):
+            monkeypatch.delenv(k, raising=False)
+        importlib.reload(config)
+
+
+def test_neo4j_connection_defaults(monkeypatch):
+    for k in ("NEO4J_URI", "NEO4J_USER", "NEO4J_PASSWORD", "NEO4J_DATABASE"):
+        monkeypatch.delenv(k, raising=False)
+    importlib.reload(config)
+    assert config.NEO4J_URI == "bolt://localhost:7687"
+    assert config.NEO4J_USER == "neo4j"
+    assert config.NEO4J_PASSWORD == ""
+    assert config.NEO4J_DATABASE == "neo4j"

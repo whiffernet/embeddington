@@ -1,0 +1,56 @@
+{
+ "_key": "edge-fixture-0001",
+ "_id": "relationships_v3/edge-fixture-0001",
+ "_from": "entities_v3/feature__scriptableflowrunner",
+ "_to": "entities_v3/dataentity__scriptableflowrunnerresult",
+ "_rev": "_mGfB05G---",
+ "confidence": 0.95,
+ "extraction_type": "explicit",
+ "origins": [
+  "markdown",
+  "pdf-legacy"
+ ],
+ "predicate": "CREATES_DATA",
+ "provenance": [
+  {
+   "source_document": "markdown/api-reference/server-api-reference/ScriptableFlowRunnerScopedAPI.md",
+   "release": "australia",
+   "file_hash": "0755704a2925d33cd3ddc5da7ae4ea7eaf5b3a34256b758f14d30247e2ba19ef",
+   "chunk_ids": [
+    "chunk-fixture-0001",
+    "chunk-fixture-0002",
+    "chunk-fixture-0003",
+    "chunk-fixture-0004",
+    "chunk-fixture-0005",
+    "chunk-fixture-0006"
+   ],
+   "window": 1,
+   "window_size": 6,
+   "window_overlap": 1,
+   "pass": 1,
+   "pass_hits": 1,
+   "origin": "markdown",
+   "confidence": 0.95,
+   "extraction_type": "explicit",
+   "source_quote": "run() ... return a ScriptableFlowRunnerResult object.",
+   "extraction_recipe": "996e3d37029a",
+   "extracted_at": "2026-09-09T22:22:23.658295+00:00"
+  },
+  {
+   "source_document": "servicenow-zurich-api-reference-enus.pdf",
+   "release": "zurich",
+   "coasserted_releases": [
+    "australia"
+   ],
+   "origin": "pdf-legacy",
+   "file_hash": null,
+   "extraction_recipe": null,
+   "confidence": 0.95,
+   "source_quote": "A ScriptableFlowRunnerResult object captures the execution arguments and action outputs.",
+   "extraction_type": "explicit"
+  }
+ ],
+ "schema_version": 2,
+ "source_quote": "run() ... return a ScriptableFlowRunnerResult object.",
+ "updated_at": "2026-09-09T22:22:23.658295+00:00"
+}
