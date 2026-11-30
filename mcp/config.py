@@ -161,6 +161,26 @@ if KG_SCHEMA not in _KG_SCHEMAS:
     )
 
 
+# --- Store switch (#149 Neo4j side-by-side evaluation) ----------------------
+# Selects which backend serves the vector search (and, from the KG client
+# onward, the graph reads). `arango_qdrant` is the shipped default and every
+# install runs on it; `neo4j` points the same tool code at a Neo4j database
+# holding identical data. Like KG_SCHEMA it is read once, at import time.
+STORE = os.environ.get("EMBEDDINGTON_STORE", "arango_qdrant")
+_STORES = ("arango_qdrant", "neo4j")
+if STORE not in _STORES:
+    raise ValueError(
+        f"EMBEDDINGTON_STORE={STORE!r} is not one of {sorted(_STORES)} "
+        "-- set EMBEDDINGTON_STORE to a supported store name"
+    )
+
+# Neo4j connection, used only when STORE == "neo4j".
+NEO4J_URI = os.environ.get("NEO4J_URI", "bolt://localhost:7687")
+NEO4J_USER = os.environ.get("NEO4J_USER", "neo4j")
+NEO4J_PASSWORD = os.environ.get("NEO4J_PASSWORD", "")
+NEO4J_DATABASE = os.environ.get("NEO4J_DATABASE", "neo4j")
+
+
 def kg_collections() -> dict[str, str]:
     """Return the Arango collection/graph/view names for the active KG schema.
 

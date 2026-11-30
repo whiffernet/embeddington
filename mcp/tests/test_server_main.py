@@ -75,7 +75,7 @@ def test_main_aborts_when_arango_password_missing(monkeypatch):
 def test_main_refuses_remote_root(monkeypatch):
     monkeypatch.setattr(srv.config, "ARANGO_PASSWORD", "pw")
     monkeypatch.setattr(srv.config, "ARANGO_USER", "root")
-    monkeypatch.setattr(srv.config, "ARANGO_URL", "http://spark-a4ad.local:8529")
+    monkeypatch.setattr(srv.config, "ARANGO_URL", "http://remote-db.example:8529")
     monkeypatch.delenv("EMBEDDINGTON_ALLOW_REMOTE_ROOT", raising=False)
     with pytest.raises(SystemExit, match="kg_servicenow_ro"):
         srv.main()
@@ -86,7 +86,7 @@ def test_main_allows_remote_root_with_explicit_override(
 ):
     monkeypatch.setattr(srv.config, "ARANGO_PASSWORD", "pw")
     monkeypatch.setattr(srv.config, "ARANGO_USER", "root")
-    monkeypatch.setattr(srv.config, "ARANGO_URL", "http://spark-a4ad.local:8529")
+    monkeypatch.setattr(srv.config, "ARANGO_URL", "http://remote-db.example:8529")
     monkeypatch.setenv("EMBEDDINGTON_ALLOW_REMOTE_ROOT", "1")
     srv.main()  # proceeds to the (stubbed) run stage
 
@@ -577,3 +577,66 @@ async def test_mcp_is_write_free_across_startup_and_tools(monkeypatch):
     await srv.enrich(query="q")
 
     assert _writes(rec.calls) == []
+
+
+@pytest.mark.asyncio
+async def test_isolation_check_probes_only_the_default_collection_on_neo4j(monkeypatch, caplog):
+    """One Neo4j database holds the one collection its loader stamped, and the
+    client fails closed on any other. The startup probe must therefore check only
+    DEFAULT_QDRANT_COLLECTION (the parity sweep's dataset C runs with
+    DEFAULT=technology_c plus EXTRA technology_c:technology); probing every
+    allowlisted name would refuse to start on a correctly loaded database."""
+    monkeypatch.setattr(srv.config, "STORE", "neo4j")
+    monkeypatch.setattr(
+        srv.config,
+        "ALLOWED_QDRANT_COLLECTIONS",
+        {"technology": "technology", "technology_c": "technology"},
+    )
+    monkeypatch.setattr(srv.config, "DEFAULT_QDRANT_COLLECTION", "technology_c")
+    monkeypatch.setattr(srv, "_lexical_status", "absent")
+
+    fake_qdrant = AsyncMock()
+    fake_qdrant.probe_collection = AsyncMock(return_value=(True, ""))
+    fake_qdrant.chunk_text_status = AsyncMock(return_value="ready")
+    monkeypatch.setattr(srv, "_get_qdrant", lambda collection=None: fake_qdrant)
+    fake_arango = MagicMock()
+    fake_arango.probe_read = MagicMock(return_value=None)
+    monkeypatch.setattr(srv, "_get_arango", lambda: fake_arango)
+    fake_embed = AsyncMock()
+    fake_embed.probe = AsyncMock(return_value=(True, ""))
+    monkeypatch.setattr(srv, "_get_embed", lambda *a, **k: fake_embed)
+
+    with caplog.at_level("WARNING"):
+        await srv._isolation_sanity_check()
+
+    probed = [c.args[0] for c in fake_qdrant.probe_collection.await_args_list]
+    assert probed == ["technology_c"]
+    assert any(
+        "technology" in r.getMessage() and "not served" in r.getMessage() for r in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_isolation_check_probes_every_collection_on_the_default_store(monkeypatch):
+    monkeypatch.setattr(srv.config, "STORE", "arango_qdrant")
+    monkeypatch.setattr(
+        srv.config,
+        "ALLOWED_QDRANT_COLLECTIONS",
+        {"technology": "technology", "technology_c": "technology"},
+    )
+    monkeypatch.setattr(srv, "_lexical_status", "absent")
+    fake_qdrant = AsyncMock()
+    fake_qdrant.probe_collection = AsyncMock(return_value=(True, ""))
+    fake_qdrant.chunk_text_status = AsyncMock(return_value="ready")
+    monkeypatch.setattr(srv, "_get_qdrant", lambda collection=None: fake_qdrant)
+    fake_arango = MagicMock()
+    fake_arango.probe_read = MagicMock(return_value=None)
+    monkeypatch.setattr(srv, "_get_arango", lambda: fake_arango)
+    fake_embed = AsyncMock()
+    fake_embed.probe = AsyncMock(return_value=(True, ""))
+    monkeypatch.setattr(srv, "_get_embed", lambda *a, **k: fake_embed)
+
+    await srv._isolation_sanity_check()
+
+    probed = sorted(c.args[0] for c in fake_qdrant.probe_collection.await_args_list)
+    assert probed == ["technology", "technology_c"]

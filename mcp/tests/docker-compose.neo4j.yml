@@ -1,0 +1,23 @@
+# Throwaway Neo4j for the side-by-side eval (issue #149). Project name is
+# always `-p embeddington-neo4j`. Loopback-only; never touches prod.
+# Image: Neo4j 5.26 LTS Community, 5.26.33 (multi-arch index, includes
+# linux/arm64/v8), digest resolved 2026-11-28 via `docker buildx imagetools
+# inspect`. Do NOT float to a bare tag.
+services:
+  neo4j:
+    image: neo4j:5.26.33-community@sha256:51d0314ef86074f519003da8dd4daaa9fff72b8479672b742d7cab7f3064e3ed
+    ports:
+      - "127.0.0.1:19413:7474"
+      - "127.0.0.1:19414:7687"
+    # Hard cap: unified-memory host shares RAM with GPU workloads. Heap +
+    # pagecache must stay below the cap (leave room for off-heap/JVM).
+    mem_limit: ${NEO4J_MEMORY_CAP:-8g}
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?set in env}
+      NEO4J_server_memory_heap_initial__size: ${NEO4J_HEAP:-2g}
+      NEO4J_server_memory_heap_max__size: ${NEO4J_HEAP:-2g}
+      NEO4J_server_memory_pagecache_size: ${NEO4J_PAGECACHE:-4g}
+    # No plugins: nothing calls apoc.* (APOC was loaded during the eval, unused, and removed).
+    volumes: [neo4j_data:/data]
+volumes:
+  neo4j_data:
