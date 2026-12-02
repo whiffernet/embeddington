@@ -1,4 +1,4 @@
-fastmcp>=4.0.2
+fastmcp>=4.2.6
 python-arango>=8.3.3
 neo4j>=5.28,<6
 # Neo4j eval store (#149): ArangoSearch norm_en/text_en emulation in neo4j_mapping
