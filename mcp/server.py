@@ -488,9 +488,6 @@ mcp = FastMCP("embeddington")
 
 
 # Release scoping (issue #154) ------------------------------------------------
-#: Collections that carry a ``release`` payload axis. Others are inert: the release
-#: argument neither filters nor warns there (extra collections have no release axis).
-RELEASE_AXIS_COLLECTIONS = frozenset({"technology"})
 _RELEASE_PRESENT_TTL = 60.0
 _release_present_cache: dict[str, tuple[float, list[str]]] = {}
 
@@ -516,7 +513,7 @@ async def _releases_present(collection: str) -> list[str]:
 
 
 async def _resolve_release(
-    release: Optional[str], collection: str = "technology"
+    release: Optional[str], collection: Optional[str] = None
 ) -> tuple[Optional[release_mod.ReleaseScope], Optional[str]]:
     """Resolve a tool call's release scope.
 
@@ -530,7 +527,8 @@ async def _resolve_release(
         axis. ``error`` is a message when no current release can be determined (the
         call must fail loudly rather than pick one).
     """
-    if collection not in RELEASE_AXIS_COLLECTIONS:
+    collection = collection or config.DEFAULT_QDRANT_COLLECTION
+    if collection not in config.RELEASE_AXIS_COLLECTIONS:
         return None, None
     if not hasattr(_get_qdrant(collection), "release_names"):
         return None, None  # a store backend without a release axis (neo4j): inert

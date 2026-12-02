@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- **FIX: release scoping now applies to the configured default collection**, not only a collection named `technology` (#158). A deployment serving `technology_v2` got no release filtering from #154. `EMBEDDINGTON_RELEASE_COLLECTIONS` (comma-separated) marks additional release-bearing collections.
 - **NEW: optional `release` on `enrich`, `vector_search`, `kg_find_entities`,
   `kg_neighbors` and `kg_path`** (#154). **Behavioural default change:** an unfiltered
   call now means the *current* release, not every release. Callers that relied on seeing

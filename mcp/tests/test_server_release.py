@@ -150,3 +150,31 @@ async def test_discovery_failure_never_guesses_a_release(world):
     qdrant.release_names = AsyncMock(side_effect=RuntimeError("boom"))
     out = await srv.vector_search(query="q")
     assert out["results"] == [] and "cannot determine the current release" in out["error"]
+
+
+@pytest.mark.asyncio
+async def test_release_axis_follows_a_renamed_default_collection(world, monkeypatch):
+    """Prod serves `technology_v2`: scoping must apply there, not only to 'technology'."""
+    qdrant, arango, f = world
+    _declare(f, "brazil")
+    monkeypatch.setitem(srv.config.ALLOWED_QDRANT_COLLECTIONS, "technology_v2", "technology")
+    monkeypatch.setattr(srv.config, "DEFAULT_QDRANT_COLLECTION", "technology_v2")
+    monkeypatch.setattr(srv.config, "RELEASE_AXIS_COLLECTIONS", frozenset({"technology_v2"}))
+    out = await srv.vector_search(query="q")
+    assert out["release_applied"] == "brazil"
+    assert all(c.kwargs.get("release") == "brazil" for c in qdrant.search.await_args_list)
+    await srv.kg_find_entities(text="x")
+    assert arango.find_entities.call_args.kwargs["release"] == "brazil"
+
+
+def test_default_collection_is_on_the_release_axis_and_env_extends_it(monkeypatch):
+    import importlib
+
+    monkeypatch.setenv("EMBEDDINGTON_RELEASE_COLLECTIONS", " extra_a , extra_b ")
+    cfg = importlib.reload(srv.config)
+    try:
+        assert cfg.DEFAULT_QDRANT_COLLECTION in cfg.RELEASE_AXIS_COLLECTIONS
+        assert {"extra_a", "extra_b"} <= cfg.RELEASE_AXIS_COLLECTIONS
+    finally:
+        monkeypatch.delenv("EMBEDDINGTON_RELEASE_COLLECTIONS")
+        importlib.reload(cfg)

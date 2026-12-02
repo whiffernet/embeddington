@@ -252,3 +252,16 @@ def _default_current_release_path(environ=os.environ, home=None):
 
 
 CURRENT_RELEASE_FILE = _default_current_release_path()
+
+
+def _parse_release_collections(raw):
+    """Parse ``EMBEDDINGTON_RELEASE_COLLECTIONS`` (comma-separated names)."""
+    return frozenset(x.strip() for x in (raw or "").split(",") if x.strip())
+
+
+#: Collections that carry a ``release`` payload axis: the default (ServiceNow) collection,
+#: whatever it is named (a deployment may serve ``technology_v2``), plus any listed here.
+#: Other collections have no release axis and are inert to ``release``.
+RELEASE_AXIS_COLLECTIONS = frozenset({DEFAULT_QDRANT_COLLECTION}) | _parse_release_collections(
+    os.environ.get("EMBEDDINGTON_RELEASE_COLLECTIONS")
+)
