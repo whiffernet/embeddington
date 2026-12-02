@@ -31,6 +31,23 @@ from embeddington.apply import schema_names
 PROG = "embeddington-consume"
 
 
+def _ensure_indexes(qdrant_url, collection):
+    """Keep the chunk_text lexical index complete and the ``release`` keyword index present.
+
+    The release index is best-effort: without it the MCP's release filter still works
+    (an unindexed scan), so a failure here warns and never fails the update.
+
+    Args:
+        qdrant_url: Qdrant base URL.
+        collection: Collection to index.
+    """
+    lexical_index.incremental_chunk_text_index(qdrant_url, collection)
+    try:
+        lexical_index.ensure_release_index(qdrant_url, collection)
+    except lexical_index.LexicalIndexError as exc:
+        print(f"warning: {exc} (release filters will scan unindexed)", file=sys.stderr)
+
+
 def _subparser(name):
     """Return one subcommand's own ``ArgumentParser``.
 
@@ -267,9 +284,7 @@ def _cmd_update(args):
             baseline_importer,
             legacy_cursors=args.legacy_cursors,
             force_baseline=args.force_baseline,
-            ensure_index=lambda: lexical_index.incremental_chunk_text_index(
-                args.qdrant_url, args.collection
-            ),
+            ensure_index=lambda: _ensure_indexes(args.qdrant_url, args.collection),
         )
     except SchemaVersionError:
         print(

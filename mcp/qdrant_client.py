@@ -40,6 +40,28 @@ class QdrantError(Exception):
     """Raised on any Qdrant HTTP failure."""
 
 
+def build_must(match_text: Optional[str] = None, release: Optional[str] = None) -> list[dict]:
+    """Compose the Qdrant ``must`` conditions for a search.
+
+    The lexical and release conditions share one ``must`` array: assigning over the
+    filter would silently drop one of them (a dropped lexical condition degrades to an
+    unfiltered dense search; a dropped release condition leaks other releases).
+
+    Args:
+        match_text: Lexical ``chunk_text`` text to match, if any.
+        release: Release name to match on the ``release`` payload field, if any.
+
+    Returns:
+        The list of conditions (empty when neither applies).
+    """
+    must: list[dict] = []
+    if match_text:
+        must.append({"key": "chunk_text", "match": {"text": match_text}})
+    if release is not None:
+        must.append({"key": "release", "match": {"value": release}})
+    return must
+
+
 def _extract_payload_text(payload: dict[str, Any]) -> str:
     """Return the chunk's prose text from a Qdrant payload.
 
@@ -117,7 +139,11 @@ class QdrantSearchClient:
         return self._client
 
     async def search(
-        self, vector: list[float], limit: int = 10, match_text: Optional[str] = None
+        self,
+        vector: list[float],
+        limit: int = 10,
+        match_text: Optional[str] = None,
+        release: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         """Search the scoped collection by vector similarity.
 
@@ -127,6 +153,10 @@ class QdrantSearchClient:
             match_text: When given, restricts results to chunks whose
                 ``chunk_text`` payload field contains this text (the lexical
                 lane). Requires `chunk_text_status` to report "ready".
+            release: When not None, restricts results to chunks whose ``release``
+                payload field equals this value. None applies no release
+                condition. The condition is COMPOSED into the same ``must`` array
+                as the lexical condition; neither may replace the other.
 
         Returns:
             List of `{id, score, text, source, metadata}` dicts.
@@ -136,8 +166,9 @@ class QdrantSearchClient:
         """
         path = f"/collections/{self.collection}/points/search"
         body: dict[str, Any] = {"vector": vector, "limit": limit, "with_payload": True}
-        if match_text:
-            body["filter"] = {"must": [{"key": "chunk_text", "match": {"text": match_text}}]}
+        must = build_must(match_text=match_text, release=release)
+        if must:
+            body["filter"] = {"must": must}
         return await self._post_search(path, body)
 
     async def _post_search(self, path: str, body: dict) -> list[dict[str, Any]]:
@@ -304,6 +335,58 @@ class QdrantSearchClient:
         if "chunk_text" not in schema:
             return "absent"
         return "ready" if result.get("status") == "green" else "building"
+
+    async def release_names(self, scroll_page: int = 1000, max_pages: int = 50) -> list[str]:
+        """Return the distinct ``release`` values present in this collection.
+
+        Uses the facet API (fast, needs a payload index on ``release``, which the
+        consumer's restore/update flow creates). Without the index it falls back to a
+        bounded scroll over payloads, which is slower: the cost is stated, not hidden.
+
+        Args:
+            scroll_page: Points per scroll page on the fallback path.
+            max_pages: Page cap on the fallback path.
+
+        Returns:
+            Sorted release names (empty when the collection carries none).
+
+        Raises:
+            QdrantError: On a transport failure.
+        """
+        client = await self._http()
+        base = f"{self.url}/collections/{self.collection}"
+        try:
+            resp = await client.post(f"{base}/facet", json={"key": "release", "limit": 1000})
+        except httpx.HTTPError as exc:
+            raise QdrantError(f"qdrant request failed: {exc}") from exc
+        if resp.status_code == 200:
+            hits = (resp.json().get("result") or {}).get("hits") or []
+            return sorted({str(h["value"]) for h in hits if h.get("value") not in (None, "")})
+        names: set[str] = set()
+        offset = None
+        for _ in range(max_pages):
+            body: dict[str, Any] = {
+                "limit": scroll_page,
+                "with_payload": ["release"],
+                "with_vector": False,
+            }
+            if offset is not None:
+                body["offset"] = offset
+            try:
+                resp = await client.post(f"{base}/points/scroll", json=body)
+            except httpx.HTTPError as exc:
+                raise QdrantError(f"qdrant request failed: {exc}") from exc
+            if resp.status_code != 200:
+                raise QdrantError(f"qdrant returned {resp.status_code}: {resp.text[:200]}")
+            result = resp.json().get("result") or {}
+            for p in result.get("points") or []:
+                value = (p.get("payload") or {}).get("release")
+                if value:
+                    names.add(str(value))
+            offset = result.get("next_page_offset")
+            if offset is None:
+                break
+        return sorted(names)
 
     async def close(self) -> None:
         """Close the underlying HTTP client."""

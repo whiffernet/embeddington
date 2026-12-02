@@ -147,12 +147,18 @@ class _Embed(Protocol):
 
 class _Qdrant(Protocol):
     async def search(
-        self, vector: list[float], limit: int, match_text: Optional[str] = None
+        self,
+        vector: list[float],
+        limit: int,
+        match_text: Optional[str] = None,
+        release: Optional[str] = None,
     ) -> list[dict]: ...
 
 
 class _Arango(Protocol):
-    def find_entities(self, text: str, limit: int = 10) -> list[dict]: ...
+    def find_entities(
+        self, text: str, limit: int = 10, release: Optional[str] = None
+    ) -> list[dict]: ...
 
     def neighbors_stratified(
         self,
@@ -161,9 +167,15 @@ class _Arango(Protocol):
         overall: int = 50,
         predicates: Optional[list[str]] = None,
         coverage_only: bool = False,
+        release: Optional[str] = None,
     ) -> dict: ...
 
-    def count_edges(self, entity_id: str, predicates: Optional[list[str]] = None) -> int: ...
+    def count_edges(
+        self,
+        entity_id: str,
+        predicates: Optional[list[str]] = None,
+        release: Optional[str] = None,
+    ) -> int: ...
 
 
 async def _embed_in_batches(
@@ -208,6 +220,7 @@ async def enrich(
     score_threshold: float = 0.0,
     lexical_ready: bool = False,
     coverage_only: bool = True,
+    release: Optional[str] = None,
 ) -> dict[str, Any]:
     """Budgeted parallel vector search + KG concept expansion (spec §3–5).
 
@@ -278,10 +291,13 @@ async def enrich(
             qdrant_client,
             score_threshold=score_threshold,
             lexical_ready=lexical_ready,
+            release=release,
         )
     )
     kg_task = asyncio.create_task(
-        asyncio.to_thread(_kg_fetch, hints, arango_client, edge_budget, predicates, coverage_only)
+        asyncio.to_thread(
+            _kg_fetch, hints, arango_client, edge_budget, predicates, coverage_only, release
+        )
     )
     vector_result, kg_fetched = await asyncio.gather(vector_task, kg_task)
 
@@ -388,6 +404,7 @@ async def _vector_side(
     *,
     score_threshold: float = 0.0,
     lexical_ready: bool = False,
+    release: Optional[str] = None,
 ) -> dict[str, Any]:
     """Embed query, run the hybrid dense+lexical search, and fuse the lanes.
 
@@ -418,6 +435,8 @@ async def _vector_side(
         qdrant: Qdrant search client.
         score_threshold: Minimum dense-lane score to survive (<=0 disables).
         lexical_ready: Whether the lexical MatchText lane may run.
+        release: When not None, every lane (dense and lexical) is restricted to
+            this release; the condition is composed with the lexical one.
 
     Returns:
         dict with keys chunks (list), error (str or None), vector (the query
@@ -427,6 +446,8 @@ async def _vector_side(
         tokens were found, or any lexical lane raised).
     """
     tokens = hybrid.extract_identifier_tokens(query)
+    # Only pass `release` when scoped, so an unscoped call is byte-identical to before.
+    scope = {} if release is None else {"release": release}
     try:
         vector = await embed.embed(query)
     except Exception as exc:
@@ -439,7 +460,7 @@ async def _vector_side(
         }
 
     try:
-        dense = await qdrant.search(vector=vector, limit=max(top_k * 2, 10))
+        dense = await qdrant.search(vector=vector, limit=max(top_k * 2, 10), **scope)
     except QdrantError as exc:
         logger.warning("vector side failed: %s", exc)
         return {
@@ -456,7 +477,9 @@ async def _vector_side(
         active = True
         for tok in tokens:
             try:
-                lane = await qdrant.search(vector=vector, limit=max(top_k * 2, 25), match_text=tok)
+                lane = await qdrant.search(
+                    vector=vector, limit=max(top_k * 2, 25), match_text=tok, **scope
+                )
                 lex_lanes.append([c for c in lane if tok in str(c.get("text", "")).lower()])
             except Exception as exc:  # noqa: BLE001 — a lexical lane degrades, never fails enrich
                 logger.warning("lexical lane failed for identifier %r: %s", tok, exc)
@@ -495,6 +518,7 @@ def _kg_fetch(
     edge_budget: int,
     predicates: Optional[list[str]],
     coverage_only: bool = True,
+    release: Optional[str] = None,
 ) -> dict[str, Any]:
     """Seed, group, budget, and fetch pools — everything before selection.
 
@@ -510,6 +534,8 @@ def _kg_fetch(
             edge whose ``origins`` are entirely ``"pdf-legacy"``. Default True
             matches `enrich`'s tool-level default: the vector half already
             covers the PDF corpus, so the KG half defaults to attested-only.
+        release: When not None, scope entity seeding, edge counts and edge
+            fetches to this release.
 
     Returns:
         dict with keys prepared (list of {match, pool_nodes, pool_edges,
@@ -517,10 +543,12 @@ def _kg_fetch(
     """
     if not hints:
         return {"prepared": [], "error": None, "warnings": []}
+    # Only pass `release` when scoped, so an unscoped call is byte-identical to before.
+    scope = {} if release is None else {"release": release}
     try:
         seeded: list[tuple[int, dict]] = []
         for i, hint in enumerate(hints):
-            for entity in arango.find_entities(hint, limit=3):
+            for entity in arango.find_entities(hint, limit=3, **scope):
                 seeded.append((i, entity))
     except ArangoError as exc:
         logger.warning("KG side failed: %s", exc)
@@ -543,8 +571,12 @@ def _kg_fetch(
         pool_edges: dict[str, dict] = {}
         eff_slots = n_slots
         try:
-            if predicates:
-                available = sum(arango.count_edges(v["id"], predicates) for v in concept.variants)
+            # `degree` counts edges across every release, so it is the wrong availability
+            # basis once the KG lane is release-scoped: count the scoped edges instead.
+            if predicates or release is not None:
+                available = sum(
+                    arango.count_edges(v["id"], predicates, **scope) for v in concept.variants
+                )
             else:
                 available = sum(int(v.get("degree") or 0) for v in concept.variants)
             match["truncation"]["available"] = available
@@ -556,6 +588,7 @@ def _kg_fetch(
                         overall=max(2 * n_slots, 20),
                         predicates=predicates,
                         coverage_only=coverage_only,
+                        **scope,
                     )
                     for nd in fetched["nodes"]:
                         pool_nodes.setdefault(nd["id"], nd)

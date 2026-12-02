@@ -280,3 +280,34 @@ def incremental_chunk_text_index(
         time.sleep(0.5)
         status = chunk_text_status(url, collection, timeout=timeout)
     return status
+
+
+def ensure_release_index(url: str, collection: str, timeout: float = 30.0) -> None:
+    """Create a keyword payload index on ``release`` (idempotent-tolerant).
+
+    The MCP's release filter and release discovery (facet) run against this field; the
+    consumer's collection is created without payload indexes, so without it every
+    release-scoped search is an unindexed scan.
+
+    Args:
+        url: Qdrant base URL.
+        collection: Collection to index.
+        timeout: Request timeout in seconds.
+
+    Raises:
+        LexicalIndexError: On any response other than 200 (created) or 409 (exists), or a
+            transport failure.
+    """
+    base = url.rstrip("/")
+    try:
+        with _client(timeout) as client:
+            resp = client.put(
+                f"{base}/collections/{collection}/index",
+                json={"field_name": "release", "field_schema": "keyword"},
+            )
+    except httpx.HTTPError as exc:
+        raise LexicalIndexError(f"release index create failed: {exc}") from exc
+    if resp.status_code not in (200, 409):
+        raise LexicalIndexError(
+            f"release index create failed: {resp.status_code}: {resp.text[:200]}"
+        )
