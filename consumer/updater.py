@@ -177,6 +177,24 @@ def _retire_legacy_cursors(paths):
             )
 
 
+def _save_current_release(manifest, path):
+    """Persist (or clear) the producer-declared current release for the MCP to read.
+
+    Args:
+        manifest: The fetched manifest dict.
+        path: Destination file.
+    """
+    path = Path(path)
+    value = manifest.get("current_release")
+    if isinstance(value, str) and value.strip():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(value.strip() + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    elif path.exists():
+        path.unlink()
+
+
 def update(
     release_client,
     qdrant,
@@ -190,6 +208,7 @@ def update(
     legacy_cursors=(),
     force_baseline=False,
     ensure_index=None,
+    current_release_path=None,
 ):
     """Bring the local stores current with the published manifest.
 
@@ -211,6 +230,11 @@ def update(
         ensure_index: Optional zero-arg callable run once after the stores are brought
             current (any mode except up_to_date), used to keep the chunk_text lexical
             index complete. None (default) preserves the pre-existing behavior.
+        current_release_path: Where to save the producer-declared ``current_release`` from
+            the manifest. Defaults to ``current_release`` beside the cursor file, which is
+            where the MCP looks (same machine-global state directory). A manifest that does
+            not declare one REMOVES any previously saved value: ``current`` is declared,
+            never inherited from a stale file.
 
     Returns:
         dict {"mode", "applied", "cursor", "baseline", "adopted_from"}.
@@ -222,6 +246,12 @@ def update(
         ChainGapError / SchemaVersionError: From plan_update (re-baseline signals).
     """
     manifest = release_client.fetch_manifest()
+    _save_current_release(
+        manifest,
+        current_release_path
+        if current_release_path is not None
+        else Path(cursor_path).parent / "current_release",
+    )
 
     adopted_from = None
     if force_baseline:

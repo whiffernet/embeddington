@@ -88,6 +88,7 @@ if _FALLBACK_PASSWORD:
 # We support both for test ergonomics.
 try:
     from . import config
+    from . import release as release_mod
     from .arango_client import ArangoError, ArangoKGClient
     from .embedding_client import EmbeddingClient
     from .enrich import _vector_side as _hybrid_vector_side
@@ -96,6 +97,7 @@ try:
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import config  # type: ignore[no-redef,import-not-found]
+    import release as release_mod  # type: ignore[no-redef,import-not-found]
     from arango_client import ArangoError, ArangoKGClient  # type: ignore[no-redef,import-not-found]
     from embedding_client import EmbeddingClient  # type: ignore[no-redef,import-not-found]
     from enrich import (  # type: ignore[no-redef,import-not-found]
@@ -485,6 +487,84 @@ async def _maybe_reprobe() -> None:
 mcp = FastMCP("embeddington")
 
 
+# Release scoping (issue #154) ------------------------------------------------
+#: Collections that carry a ``release`` payload axis. Others are inert: the release
+#: argument neither filters nor warns there (extra collections have no release axis).
+RELEASE_AXIS_COLLECTIONS = frozenset({"technology"})
+_RELEASE_PRESENT_TTL = 60.0
+_release_present_cache: dict[str, tuple[float, list[str]]] = {}
+
+
+def _declared_current_release() -> Optional[str]:
+    """Read the producer-declared current release the consumer saved at update time."""
+    try:
+        text = config.CURRENT_RELEASE_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return text or None
+
+
+async def _releases_present(collection: str) -> list[str]:
+    """Distinct release names in ``collection`` (cached briefly; the set is data)."""
+    now = time.monotonic()
+    hit = _release_present_cache.get(collection)
+    if hit and now - hit[0] < _RELEASE_PRESENT_TTL:
+        return hit[1]
+    names = await _get_qdrant(collection).release_names()
+    _release_present_cache[collection] = (now, names)
+    return names
+
+
+async def _resolve_release(
+    release: Optional[str], collection: str = "technology"
+) -> tuple[Optional[release_mod.ReleaseScope], Optional[str]]:
+    """Resolve a tool call's release scope.
+
+    Args:
+        release: The caller's ``release`` argument.
+        collection: The collection the call targets; a non-release-axis collection
+            is inert.
+
+    Returns:
+        ``(scope, error)``. ``scope`` is None when the collection has no release
+        axis. ``error`` is a message when no current release can be determined (the
+        call must fail loudly rather than pick one).
+    """
+    if collection not in RELEASE_AXIS_COLLECTIONS:
+        return None, None
+    if not hasattr(_get_qdrant(collection), "release_names"):
+        return None, None  # a store backend without a release axis (neo4j): inert
+    declared = _declared_current_release()
+    need_present = release is not None or not (config.DEFAULT_RELEASE or declared)
+    present: Optional[list[str]] = None
+    if need_present:
+        try:
+            present = await _releases_present(collection)
+        except Exception as exc:  # noqa: BLE001 - discovery failure must not guess a release
+            if release is None and not (config.DEFAULT_RELEASE or declared):
+                return None, f"cannot determine the current release: {exc}"
+            present = None
+    try:
+        scope = release_mod.resolve_scope(
+            release, env_default=config.DEFAULT_RELEASE, declared=declared, present=present
+        )
+    except release_mod.ReleaseUndeclared as exc:
+        return None, str(exc)
+    return scope, None
+
+
+def _release_error_envelope(message: str) -> dict[str, Any]:
+    """The loud enrich failure for an undeclared current release (never a guess)."""
+    return {
+        "vector_chunks": [],
+        "kg_matches": [],
+        "errors": {"release": message},
+        "budget": {},
+        "warnings": [],
+        "grounding": {"tier": "none", "reasons": [message]},
+    }
+
+
 @mcp.tool
 async def enrich(
     query: Annotated[str, Field(description="The user's natural-language question.")],
@@ -533,6 +613,15 @@ async def enrich(
             "covers that corpus — set False to see PDF-only-attested edges too."
         ),
     ] = True,
+    release: Annotated[
+        Optional[str],
+        Field(
+            description="Docs release to scope to (e.g. 'australia'). Omit for the "
+            "CURRENT release; 'all' spans every release. An unknown release returns "
+            "no results plus a warning listing the releases present. Cite the "
+            "returned release for version-sensitive claims."
+        ),
+    ] = None,
 ) -> dict[str, Any]:
     """Default starting tool: budgeted parallel vector search + KG concept match.
 
@@ -595,14 +684,24 @@ async def enrich(
         coverage_only: Exclude pdf-legacy-only KG edges (default True). No
             effect on a v2-shaped graph, which has no provenance to exclude.
 
+        release: Docs release to scope to. None (default) means the CURRENT release —
+            the one the producer declared (saved at update time), the
+            EMBEDDINGTON_DEFAULT_RELEASE override, or the only release present. "all"
+            spans every release. An unknown release returns an empty result plus a
+            warning listing the releases present. When several releases are present and
+            none is declared, a default call returns an error naming the fixes rather
+            than guessing. The response reports release_applied and release_source.
     Returns:
         dict with keys vector_chunks, kg_matches, errors, budget, warnings,
         grounding.
     """
+    scope, release_error = await _resolve_release(release)
+    if release_error:
+        return _release_error_envelope(release_error)
     if _lexical_status != "ready":
         await _maybe_reprobe()
 
-    server_warnings: list[str] = []
+    server_warnings: list[str] = list(scope.warnings) if scope else []
     stale_notice = _consume_stale_notice()
     if stale_notice:
         server_warnings.append(stale_notice)
@@ -630,7 +729,11 @@ async def enrich(
         score_threshold=config.SCORE_THRESHOLD,
         lexical_ready=(_lexical_status == "ready"),
         coverage_only=coverage_only,
+        release=scope.applied if scope else None,
     )
+    if scope:
+        result.update(scope.envelope())
+        result["release_lanes"] = ["vector", "kg"]
     result["warnings"] = server_warnings + result["warnings"]
     if _lexical_status != "ready" and not any(
         "lexical lane degraded" in w for w in result["warnings"]
@@ -651,6 +754,15 @@ async def vector_search(
         ),
     ] = None,
     limit: Annotated[int, Field(ge=1, le=50)] = 10,
+    release: Annotated[
+        Optional[str],
+        Field(
+            description="Docs release to scope to (e.g. 'australia'). Omit for the "
+            "CURRENT release; 'all' spans every release. An unknown release returns "
+            "no results plus a warning listing the releases present. Cite the "
+            "returned release for version-sensitive claims."
+        ),
+    ] = None,
 ) -> dict[str, Any]:
     """Raw vector search against an allowlisted Qdrant collection.
 
@@ -671,6 +783,13 @@ async def vector_search(
         limit: Maximum number of results to return (1-50); the actual count
             may be lower once the score threshold and dedup are applied.
 
+        release: Docs release to scope to. None (default) means the CURRENT release —
+            the one the producer declared (saved at update time), the
+            EMBEDDINGTON_DEFAULT_RELEASE override, or the only release present. "all"
+            spans every release. An unknown release returns an empty result plus a
+            warning listing the releases present. When several releases are present and
+            none is declared, a default call returns an error naming the fixes rather
+            than guessing. The response reports release_applied and release_source.
     Returns:
         dict with keys results, count, collection, warnings, and optional
         error. `warnings` carries the exact string "lexical lane degraded —
@@ -691,9 +810,18 @@ async def vector_search(
             f"{sorted(config.ALLOWED_QDRANT_COLLECTIONS)}",
             "warnings": server_warnings,
         }
+    scope, release_error = await _resolve_release(release, collection)
+    if release_error:
+        return {
+            "results": [],
+            "count": 0,
+            "collection": collection,
+            "error": release_error,
+            "warnings": [],
+        }
     if _lexical_status != "ready":
         await _maybe_reprobe()
-    server_warnings = []
+    server_warnings = list(scope.warnings) if scope else []
     if _lexical_status != "ready":
         server_warnings.append("lexical lane degraded — chunk_text index not ready")
     index = config.ALLOWED_QDRANT_COLLECTIONS[collection]
@@ -704,7 +832,9 @@ async def vector_search(
         _get_qdrant(collection),
         score_threshold=config.SCORE_THRESHOLD,
         lexical_ready=(_lexical_status == "ready"),
+        release=scope.applied if scope else None,
     )
+    envelope = scope.envelope() if scope else {}
     if result["error"]:
         return {
             "results": [],
@@ -712,12 +842,19 @@ async def vector_search(
             "collection": collection,
             "error": result["error"],
             "warnings": server_warnings,
+            **envelope,
         }
+    if scope and scope.applied is not None and not result["chunks"] and scope.warnings == ():
+        server_warnings.append(
+            f"release filter {scope.applied!r} removed every result; "
+            "retry with release='all' to see other releases"
+        )
     return {
         "results": result["chunks"],
         "count": len(result["chunks"]),
         "collection": collection,
         "warnings": server_warnings,
+        **envelope,
     }
 
 
@@ -725,6 +862,15 @@ async def vector_search(
 async def kg_find_entities(
     text: Annotated[str, Field(description="Text to fuzzy-match against entity names.")],
     limit: Annotated[int, Field(ge=1, le=50)] = 10,
+    release: Annotated[
+        Optional[str],
+        Field(
+            description="Docs release to scope to (e.g. 'australia'). Omit for the "
+            "CURRENT release; 'all' spans every release. An unknown release returns "
+            "no results plus a warning listing the releases present. Cite the "
+            "returned release for version-sensitive claims."
+        ),
+    ] = None,
 ) -> dict[str, Any]:
     """Find KG entities whose name contains `text`.
 
@@ -732,14 +878,27 @@ async def kg_find_entities(
         text: Text to fuzzy-match (case-insensitive) against entity names.
         limit: Maximum number of entities to return (1-50).
 
+        release: Docs release to scope to. None (default) means the CURRENT release —
+            the one the producer declared (saved at update time), the
+            EMBEDDINGTON_DEFAULT_RELEASE override, or the only release present. "all"
+            spans every release. An unknown release returns an empty result plus a
+            warning listing the releases present. When several releases are present and
+            none is declared, a default call returns an error naming the fixes rather
+            than guessing. The response reports release_applied and release_source.
     Returns:
         dict with keys entities (list), count, and optional error. Each entity
         is `{id, name, type, source_documents, releases}` — source_documents
         (first 5) for citation, releases for version context.
     """
+    scope, release_error = await _resolve_release(release)
+    if release_error:
+        return {"entities": [], "count": 0, "error": release_error}
     try:
-        entities = _get_arango().find_entities(text=text, limit=limit)
-        return {"entities": entities, "count": len(entities)}
+        kw = {"release": scope.applied} if scope and scope.applied is not None else {}
+        entities = _get_arango().find_entities(text=text, limit=limit, **kw)
+        envelope = scope.envelope() if scope else {}
+        warnings = list(scope.warnings) if scope else []
+        return {"entities": entities, "count": len(entities), "warnings": warnings, **envelope}
     except ArangoError as exc:
         return {"entities": [], "count": 0, "error": str(exc)}
 
@@ -798,6 +957,15 @@ async def kg_neighbors(
             "neighbors lookup returns everything attested by default."
         ),
     ] = False,
+    release: Annotated[
+        Optional[str],
+        Field(
+            description="Docs release to scope to (e.g. 'australia'). Omit for the "
+            "CURRENT release; 'all' spans every release. An unknown release returns "
+            "no results plus a warning listing the releases present. Cite the "
+            "returned release for version-sensitive claims."
+        ),
+    ] = None,
 ) -> dict[str, Any]:
     """Return connected entities + edges around `entity_id`.
 
@@ -830,13 +998,29 @@ async def kg_neighbors(
         coverage_only: Exclude pdf-legacy-only edges (default False). No
             effect on a v2-shaped graph.
 
+        release: Docs release to scope to. None (default) means the CURRENT release —
+            the one the producer declared (saved at update time), the
+            EMBEDDINGTON_DEFAULT_RELEASE override, or the only release present. "all"
+            spans every release. An unknown release returns an empty result plus a
+            warning listing the releases present. When several releases are present and
+            none is declared, a default call returns an error naming the fixes rather
+            than guessing. The response reports release_applied and release_source.
     Returns:
         dict with keys nodes, edges, truncation, and optional error. Node
         dicts carry `releases` for per-entity version context.
     """
+    scope, release_error = await _resolve_release(release)
+    if release_error:
+        return {
+            "nodes": [],
+            "edges": [],
+            "truncation": {"truncated": False, "available": None, "returned": 0},
+            "error": release_error,
+        }
+    kw = {"release": scope.applied} if scope and scope.applied is not None else {}
     try:
         result = _get_arango().neighbors(
-            entity_id, depth=depth, types=types, limit=limit, coverage_only=coverage_only
+            entity_id, depth=depth, types=types, limit=limit, coverage_only=coverage_only, **kw
         )
     except ArangoError as exc:
         return {
@@ -847,11 +1031,11 @@ async def kg_neighbors(
         }
     fetched = result.pop("fetched", 0)
     available = None
-    if types and depth == 1:
+    if (types or kw) and depth == 1:
         # Best-effort: count_edges is a secondary enrichment query — its
         # failure must not discard the neighbors() payload we already have.
         try:
-            available = _get_arango().count_edges(entity_id, types)
+            available = _get_arango().count_edges(entity_id, types, **kw)
         except ArangoError:
             available = None
     result["truncation"] = {
@@ -859,6 +1043,9 @@ async def kg_neighbors(
         "available": available,
         "returned": len(result["edges"]),
     }
+    if scope:
+        result.update(scope.envelope())
+        result["warnings"] = list(scope.warnings)
     return result
 
 
@@ -875,6 +1062,15 @@ async def kg_path(
             "with no provenance at all). Defaults False."
         ),
     ] = False,
+    release: Annotated[
+        Optional[str],
+        Field(
+            description="Docs release to scope to (e.g. 'australia'). Omit for the "
+            "CURRENT release; 'all' spans every release. An unknown release returns "
+            "no results plus a warning listing the releases present. Cite the "
+            "returned release for version-sensitive claims."
+        ),
+    ] = None,
 ) -> dict[str, Any]:
     """Find the shortest connection between two known entities.
 
@@ -905,15 +1101,30 @@ async def kg_path(
         coverage_only: Drop a pdf-legacy-only-attested path (default False).
             No effect on a v2-shaped graph.
 
+        release: Docs release to scope to. None (default) means the CURRENT release —
+            the one the producer declared (saved at update time), the
+            EMBEDDINGTON_DEFAULT_RELEASE override, or the only release present. "all"
+            spans every release. An unknown release returns an empty result plus a
+            warning listing the releases present. When several releases are present and
+            none is declared, a default call returns an error naming the fixes rather
+            than guessing. The response reports release_applied and release_source.
     Returns:
         dict with keys nodes, edges, optional no_path flag, optional
         abstained/reason/hubs, and optional error.
     """
+    scope, release_error = await _resolve_release(release)
+    if release_error:
+        return {"nodes": [], "edges": [], "error": release_error}
+    kw = {"release": scope.applied} if scope and scope.applied is not None else {}
     try:
         result = _get_arango().shortest_path(
-            from_id, to_id, max_hops=max_hops, coverage_only=coverage_only
+            from_id, to_id, max_hops=max_hops, coverage_only=coverage_only, **kw
         )
-        return result if result is not None else {"nodes": [], "edges": [], "no_path": True}
+        out = result if result is not None else {"nodes": [], "edges": [], "no_path": True}
+        if scope:
+            out.update(scope.envelope())
+            out["warnings"] = list(scope.warnings)
+        return out
     except ArangoError as exc:
         return {"nodes": [], "edges": [], "error": str(exc)}
 

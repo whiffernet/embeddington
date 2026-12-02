@@ -80,6 +80,41 @@ def _provenance_count_aql(e: str) -> str:
     return template.format(e=e)
 
 
+def release_edge_cond(e: str) -> str:
+    """AQL boolean: edge ``e`` is attested in release ``@release`` (issue #154).
+
+    v3 edges carry no usable top-level ``releases`` (it is null); the release lives in
+    each ``provenance[].release``, which may be a scalar or an array. v2 edges use
+    ``releases``. Read from ``config.KG_SCHEMA`` at call time, like
+    ``_provenance_count_aql``.
+
+    Args:
+        e: The AQL variable holding the edge document.
+
+    Returns:
+        A boolean AQL expression referencing the ``@release`` bind variable.
+    """
+    if config.KG_SCHEMA == "v3":
+        return (
+            f"LENGTH(FOR p IN ({e}.provenance || []) "
+            "FILTER @release IN (IS_ARRAY(p.release) ? p.release : [p.release]) "
+            "RETURN 1) > 0"
+        )
+    return f"@release IN ({e}.releases || [])"
+
+
+def _release_edge_filter(release: Optional[str], bind_vars: dict[str, Any]) -> str:
+    """Return a ``FILTER`` line scoping an edge loop to ``release`` (or "").
+
+    Adds ``@release`` to ``bind_vars`` only when it is used: AQL rejects declared but
+    unused bind variables.
+    """
+    if release is None:
+        return ""
+    bind_vars["release"] = release
+    return f"FILTER {release_edge_cond('e')}"
+
+
 # Same value and rationale as neighbors_stratified's pool cap: keep hub memory sane. Applied
 # after the pool's confidence/provenance SORT (so it keeps the top band) and before the
 # per-predicate COLLECT/rank, so a hub over this size is ranked over its top-N candidates
@@ -376,7 +411,7 @@ class ArangoKGClient:
         """
         return "%" + re.sub(r"([\\%_])", r"\\\1", needle_lc) + "%"
 
-    def _find_entities_query(self, use_view: bool) -> str:
+    def _find_entities_query(self, use_view: bool, release: Optional[str] = None) -> str:
         """Build the seed query for ``find_entities``.
 
         Args:
@@ -396,10 +431,13 @@ class ArangoKGClient:
                 updated_at: e.updated_at,
                 degree: degree,
             }"""
+        rel_e = "FILTER @release IN (e.releases || [])" if release is not None else ""
+        rel_c = "FILTER @release IN (c.releases || [])" if release is not None else ""
         if not use_view:
             return f"""
         FOR e IN {self._entities}
             FILTER CONTAINS(LOWER(e.name), @needle_lc)
+            {rel_e}
             LET nm = LOWER(e.name)
             LET match_rank = nm == @needle_lc ? 3 : (STARTS_WITH(nm, @needle_lc) ? 2 : 1)
             LET degree = LENGTH(FOR x IN 1..1 ANY e GRAPH @graph RETURN 1)
@@ -420,6 +458,7 @@ class ArangoKGClient:
                         OR LIKE(c.name, @needle_like),
                     "{norm}")
                     OR ANALYZER(TOKENS(@needle, "text_en") ALL == c.name, "text_en")
+                {rel_c}
                 LET nm = LOWER(c.name)
                 LET match_rank = nm == @needle_lc ? 3
                     : (STARTS_WITH(nm, @needle_lc) ? 2 : (CONTAINS(nm, @needle_lc) ? 1 : 0))
@@ -435,7 +474,9 @@ class ArangoKGClient:
             {return_block}
         """
 
-    def _find_entities_bind_vars(self, text: str, limit: int, use_view: bool) -> dict[str, Any]:
+    def _find_entities_bind_vars(
+        self, text: str, limit: int, use_view: bool, release: Optional[str] = None
+    ) -> dict[str, Any]:
         """Bind variables for ``_find_entities_query`` — exactly the set each query uses.
 
         Args:
@@ -449,13 +490,17 @@ class ArangoKGClient:
         """
         needle_lc = text.lower()
         bind: dict[str, Any] = {"needle_lc": needle_lc, "limit": limit, "graph": self._graph}
+        if release is not None:
+            bind["release"] = release
         if use_view:
             bind["needle"] = text
             bind["needle_like"] = self._like_pattern(needle_lc)
             bind["cand_cap"] = FIND_CANDIDATE_CAP
         return bind
 
-    def find_entities(self, text: str, limit: int = 10) -> list[dict[str, Any]]:
+    def find_entities(
+        self, text: str, limit: int = 10, release: Optional[str] = None
+    ) -> list[dict[str, Any]]:
         """Fuzzy match on entity name, seeded from the ArangoSearch view when present.
 
         Results are relevance-ranked: exact name match first, then prefix,
@@ -485,8 +530,8 @@ class ArangoKGClient:
         use_view = self._view_available()
         try:
             cursor = self._db.aql.execute(
-                self._find_entities_query(use_view),
-                bind_vars=self._find_entities_bind_vars(text, limit, use_view),
+                self._find_entities_query(use_view, release),
+                bind_vars=self._find_entities_bind_vars(text, limit, use_view, release),
             )
             return list(cast(Cursor, cursor))
         except _ArangoError as exc:
@@ -529,6 +574,7 @@ class ArangoKGClient:
         types: Optional[list[str]] = None,
         limit: int = 100,
         coverage_only: bool = False,
+        release: Optional[str] = None,
     ) -> dict[str, Any]:
         """Return connected entities (any direction) and the edges that connect them.
 
@@ -591,6 +637,7 @@ class ArangoKGClient:
         if types:
             type_filter = "FILTER e.predicate IN @types"
             bind_vars["types"] = types
+        release_filter = _release_edge_filter(release, bind_vars)
 
         # Three sort keys before the cap: confidence (88.7% of edges sit in the 0.9 band, so
         # alone it leaves the cap an arbitrary slice), provenance count, then per-predicate
@@ -605,6 +652,7 @@ class ArangoKGClient:
         LET pool = (
             FOR v, e IN 1..@depth ANY @start GRAPH @graph
                 {type_filter}
+                {release_filter}
                 {COVERAGE_ONLY_EDGE_FILTER}
                 SORT e.confidence DESC, {prov_e} DESC
                 LIMIT @pool_cap
@@ -666,6 +714,7 @@ class ArangoKGClient:
         overall: int = 50,
         predicates: Optional[list[str]] = None,
         coverage_only: bool = False,
+        release: Optional[str] = None,
     ) -> dict[str, Any]:
         """Depth-1 neighborhood sampled for predicate diversity (spec §3.3).
 
@@ -707,6 +756,7 @@ class ArangoKGClient:
         if predicates:
             pred_filter = "FILTER UPPER(e.predicate) IN @preds"
             bind_vars["preds"] = [p.upper() for p in predicates]
+        release_filter = _release_edge_filter(release, bind_vars)
         # NB: by_pred's inner COLLECT relies on `pool` already being
         # confidence-ordered — AQL COLLECT ... INTO preserves the input
         # order within each group, so SLICE(grp[*].r, 0, @pp) takes each
@@ -720,6 +770,7 @@ class ArangoKGClient:
         LET pool = (
             FOR v, e IN 1..1 ANY @start GRAPH @graph
                 {pred_filter}
+                {release_filter}
                 {COVERAGE_ONLY_EDGE_FILTER}
                 SORT e.confidence == null ? 0.5 : e.confidence DESC
                 LIMIT 5000
@@ -766,7 +817,12 @@ class ArangoKGClient:
             fetched = max(fetched, r.get("fetched", 0))
         return {"nodes": list(nodes.values()), "edges": list(edges.values()), "fetched": fetched}
 
-    def count_edges(self, entity_id: str, predicates: Optional[list[str]] = None) -> int:
+    def count_edges(
+        self,
+        entity_id: str,
+        predicates: Optional[list[str]] = None,
+        release: Optional[str] = None,
+    ) -> int:
         """Count depth-1 incident edges, optionally predicate-filtered.
 
         Used only when a predicate filter makes find_entities' degree the
@@ -788,9 +844,11 @@ class ArangoKGClient:
         if predicates:
             pred_filter = "FILTER UPPER(e.predicate) IN @preds"
             bind_vars["preds"] = [p.upper() for p in predicates]
+        release_filter = _release_edge_filter(release, bind_vars)
         query = f"""
         FOR v, e IN 1..1 ANY @start GRAPH @graph
             {pred_filter}
+            {release_filter}
             COLLECT WITH COUNT INTO c
             RETURN c
         """
@@ -866,7 +924,12 @@ class ArangoKGClient:
         }
 
     def shortest_path(
-        self, from_id: str, to_id: str, max_hops: int = 4, coverage_only: bool = False
+        self,
+        from_id: str,
+        to_id: str,
+        max_hops: int = 4,
+        coverage_only: bool = False,
+        release: Optional[str] = None,
     ) -> Optional[dict[str, Any]]:
         """Shortest USABLE path between two entities, or an explicit abstention.
 
@@ -921,6 +984,7 @@ class ArangoKGClient:
             """ == 0
                     RETURN 1
             ) == 0
+            __RELEASE_PATH_FILTER__
             LIMIT @cap
             RETURN {vertices: p.vertices, edges: p.edges}
         """
@@ -932,6 +996,16 @@ class ArangoKGClient:
             "cap": PATH_CANDIDATE_CAP,
             "coverage_only": coverage_only,
         }
+        # Every edge on a candidate path must be attested in the release. This filters
+        # the K_SHORTEST_PATHS candidates (cap PATH_CANDIDATE_CAP): a path that exists
+        # only inside the release but ranks beyond the cap is not seen.
+        path_filter = ""
+        if release is not None:
+            bind_vars["release"] = release
+            path_filter = (
+                f"FILTER LENGTH(FOR e IN p.edges FILTER !({release_edge_cond('e')}) RETURN 1) == 0"
+            )
+        query = query.replace("__RELEASE_PATH_FILTER__", path_filter)
         try:
             cursor = self._db.aql.execute(query, bind_vars=bind_vars)
             paths = list(cast(Cursor, cursor))

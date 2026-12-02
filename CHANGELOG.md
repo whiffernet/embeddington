@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+- **NEW: optional `release` on `enrich`, `vector_search`, `kg_find_entities`,
+  `kg_neighbors` and `kg_path`** (#154). **Behavioural default change:** an unfiltered
+  call now means the *current* release, not every release. Callers that relied on seeing
+  all releases need `release="all"` (or the `EMBEDDINGTON_DEFAULT_RELEASE=all` override
+  to keep the old cross-release default for an install).
+- `current` is declared, never guessed: the producer's `current_release` (saved by the
+  updater beside the cursor as `current_release`), else `EMBEDDINGTON_DEFAULT_RELEASE`,
+  else the only release present. Several releases with nothing declared makes a default
+  call fail with an error naming both fixes; it never picks one and never sorts names.
+- Release names that are unknown or empty return no results plus a warning listing the
+  releases present; they never raise. Responses report `release_applied` and
+  `release_source` (`explicit`, `env`, `manifest`, `sole-release`); `enrich` also reports
+  `release_lanes`.
+- The release condition is composed into the Qdrant `must` array next to the lexical
+  condition, and into the KG (entities by `releases`, v3 edges by `provenance[].release`,
+  v2 edges by `releases`; a path needs every edge in the release).
+- The updater creates a keyword index on `release` (best-effort) so scoped searches and
+  release discovery are indexed; without it they still work, by scanning.
+- Single-release installs (every public install) behave as before.
+
 ## v0.14.3 — 2026-09-16
 README refreshed for KG schema v3 and `baseline-2026-09c` (#143, #144). Docs only.
 

@@ -516,6 +516,23 @@ Claude can say what wasn't found instead of guessing — see `mcp/RESPONSE_SHAPE
 
 ---
 
+## Releases (more than one ServiceNow docs release)
+
+A collection can hold several docs releases. Every search and graph tool takes an optional
+`release`:
+
+- omitted: the **current** release;
+- `"brazil"` (any name): that release only;
+- `"all"`: every release.
+
+*Current* is declared, never guessed: the `current_release` the producer publishes (the
+updater saves it next to your cursor), or `EMBEDDINGTON_DEFAULT_RELEASE` if you set it
+(`all` keeps the old span-everything default). Public installs hold one release, so a
+default call is simply that release. If an install holds several releases and none is
+declared, a default call returns an error telling you to pass `release=` or declare one.
+An unknown release returns nothing plus a warning listing the releases present. Cite the
+returned `release` / `releases` for version-sensitive claims.
+
 ## Take 'er for a spin (example prompts)
 
 > _"This is a very complicated case. A lotta ins, a lotta outs, a lotta what-have-yous."_

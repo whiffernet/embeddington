@@ -219,3 +219,36 @@ DIVERSITY_QUOTA_FRACTION = float(os.environ.get("EMBEDDINGTON_DIVERSITY_QUOTA", 
 # knobs above, this is wired at the server.py call site; enrich.py stays
 # config-free.
 SCORE_THRESHOLD = float(os.environ.get("EMBEDDINGTON_SCORE_THRESHOLD", "0.50"))
+
+
+# --- Release scoping (issue #154) -----------------------------------------
+# Override for "which release does release=None mean". Declared, never guessed.
+# A release name pins it; the literal "all" makes release=None span every release
+# (a maintainer's multi-release instance keeps its cross-release default this way).
+# Unset means: use the producer-declared current release the consumer saved at
+# update time, else the sole release present, else fail loudly when several exist.
+DEFAULT_RELEASE = (os.environ.get("EMBEDDINGTON_DEFAULT_RELEASE") or "").strip() or None
+
+
+def _default_current_release_path(environ=os.environ, home=None):
+    """Return where the consumer saves the producer-declared current release.
+
+    Mirrors the consumer's machine-global state-dir ladder (EMBEDDINGTON_HOME, then
+    XDG_DATA_HOME/embeddington, then ~/.local/share/embeddington); the packages share no
+    runtime, hence the duplication.
+    """
+    from pathlib import Path
+
+    override = environ.get("EMBEDDINGTON_CURRENT_RELEASE_FILE")
+    if override:
+        return Path(override)
+    if environ.get("EMBEDDINGTON_HOME"):
+        base = Path(environ["EMBEDDINGTON_HOME"])
+    elif environ.get("XDG_DATA_HOME"):
+        base = Path(environ["XDG_DATA_HOME"]) / "embeddington"
+    else:
+        base = Path(home or Path.home()) / ".local" / "share" / "embeddington"
+    return base / "current_release"
+
+
+CURRENT_RELEASE_FILE = _default_current_release_path()

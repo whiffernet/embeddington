@@ -1163,3 +1163,62 @@ def test_shortest_path_render_v2_shaped_edge_omits_track2_keys_entirely(kg_clien
     edge = out["edges"][0]
     assert "origins" not in edge
     assert "best_provenance" not in edge
+
+
+# --- Release scoping (issue #154) ---------------------------------------------
+
+
+def test_release_edge_cond_v3_reads_provenance_release_scalar_or_array(monkeypatch):
+    import arango_client as ac
+
+    monkeypatch.setattr(ac.config, "KG_SCHEMA", "v3")
+    cond = ac.release_edge_cond("e")
+    assert "e.provenance" in cond and "IS_ARRAY(p.release)" in cond and "@release IN" in cond
+    assert "e.releases" not in cond
+
+
+def test_release_edge_cond_v2_reads_releases(monkeypatch):
+    import arango_client as ac
+
+    monkeypatch.setattr(ac.config, "KG_SCHEMA", "v2")
+    assert ac.release_edge_cond("e") == "@release IN (e.releases || [])"
+
+
+def _executed(kg_client):
+    args = kg_client._db.aql.execute.call_args
+    return args.args[0], args.kwargs["bind_vars"]
+
+
+@pytest.mark.parametrize("meth", ["neighbors", "neighbors_stratified"])
+def test_edge_queries_filter_and_bind_release_only_when_scoped(kg_client, meth):
+    kg_client._db.aql.execute.return_value = iter([])
+    getattr(kg_client, meth)("entities/1", release="brazil")
+    q, bind = _executed(kg_client)
+    assert "@release" in q and bind["release"] == "brazil"
+    kg_client._db.aql.execute.reset_mock()
+    getattr(kg_client, meth)("entities/1")
+    q, bind = _executed(kg_client)
+    assert "@release" not in q and "release" not in bind
+
+
+def test_count_edges_scopes_to_release(kg_client):
+    kg_client._db.aql.execute.return_value = iter([3])
+    assert kg_client.count_edges("entities/1", release="brazil") == 3
+    q, bind = _executed(kg_client)
+    assert "@release" in q and bind["release"] == "brazil"
+
+
+def test_find_entities_scopes_to_release_on_both_query_shapes(kg_client):
+    for use_view in (False, True):
+        q = kg_client._find_entities_query(use_view, "brazil")
+        assert "@release IN" in q
+        assert kg_client._find_entities_bind_vars("x", 3, use_view, "brazil")["release"] == "brazil"
+        assert "@release" not in kg_client._find_entities_query(use_view)
+        assert "release" not in kg_client._find_entities_bind_vars("x", 3, use_view)
+
+
+def test_shortest_path_requires_every_edge_in_release(kg_client):
+    kg_client._db.aql.execute.return_value = iter([])
+    kg_client.shortest_path("a/1", "a/2", release="brazil")
+    q, bind = _executed(kg_client)
+    assert "FOR e IN p.edges FILTER !(" in q and bind["release"] == "brazil"

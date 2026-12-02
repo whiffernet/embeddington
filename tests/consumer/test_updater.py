@@ -1049,3 +1049,44 @@ def test_v3_baseline_with_a_trailing_diff_in_one_update_call(
     assert "E1" not in fake_arango_db.collections["entities_v2"]
     assert persisted == ["v3"]
     assert env_file.read_key(env_path, "EMBEDDINGTON_KG_SCHEMA") == "v3"
+
+
+def test_update_saves_the_declared_current_release_beside_the_cursor(
+    tmp_path, fake_qdrant_client, fake_arango_db
+):
+    """Even an up-to-date run records `current_release` where the MCP reads it (#154)."""
+    rc, manifest = _setup(tmp_path)
+
+    class _Declaring:
+        def __init__(self, inner, value):
+            self._inner, self._value = inner, value
+
+        def fetch_manifest(self):
+            m = dict(self._inner.fetch_manifest())
+            if self._value is not None:
+                m["current_release"] = self._value
+            return m
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    qw = writers.QdrantConsumerWriter(fake_qdrant_client, "technology")
+    aw = writers.ArangoConsumerWriter(fake_arango_db)
+    cursor_path = tmp_path / "state" / ".cursor"
+    cursor_store.write_cursor(cursor_path, "a7b8")  # at head -> up_to_date
+
+    def run(value):
+        return updater.update(
+            _Declaring(rc, value),
+            qw,
+            aw,
+            cursor_path,
+            work_dir=tmp_path / "w",
+            baseline_importer=lambda b: None,
+        )
+
+    run("brazil")
+    saved = tmp_path / "state" / "current_release"
+    assert saved.read_text() == "brazil\n"
+    run(None)  # producer stops declaring: the saved value must not outlive it
+    assert not saved.exists()
