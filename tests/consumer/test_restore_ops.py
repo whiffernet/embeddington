@@ -627,3 +627,128 @@ def test_restore_qdrant_bundle_replaces_a_populated_collection(tmp_path, monkeyp
     assert "stale-legacy-id" not in client.points, "a pre-existing point survived"
     assert set(client.points) == {"new-1", "new-2"}
     assert len(client.points) == 2, "final count must equal the bundle's exactly"
+
+
+# --- Custom search analyzers the dump's views need (issue #162) ---------------
+#
+# arangodump does not export the _analyzers system collection, and arangorestore
+# does not create the analyzers a view's links name. Without them the restored
+# view rejects every query ("Unable to look up analyzer 'technology_kg::norm_en'").
+
+_NORM_EN = {
+    "name": "norm_en",
+    "type": "norm",
+    "properties": {"locale": "en", "case": "lower", "accent": False},
+    "features": ["frequency", "norm"],
+}
+
+
+def _write_view(dump_dir, name, definitions):
+    import json
+
+    (dump_dir / f"{name}.view.json").write_text(
+        json.dumps(
+            {
+                "name": name,
+                "type": "arangosearch",
+                "links": {"entities_v3": {"analyzerDefinitions": definitions}},
+            }
+        )
+    )
+
+
+class _FakeAnalyzerDb:
+    def __init__(self, existing=("identity", "text_en"), db_name="technology_kg"):
+        self.databases = set()
+        self.analyzer_list = [
+            {"name": n if n in ("identity", "text_en") else f"{db_name}::{n}"} for n in existing
+        ]
+        self.created = []
+
+    def has_database(self, name):
+        return name in self.databases
+
+    def create_database(self, name):
+        self.databases.add(name)
+
+    def analyzers(self):
+        return self.analyzer_list
+
+    def create_analyzer(self, name, analyzer_type, properties=None, features=None):
+        self.created.append((name, analyzer_type, properties, features))
+
+
+def test_ensure_view_analyzers_creates_the_custom_ones_a_dumped_view_needs(tmp_path, monkeypatch):
+    _write_view(
+        tmp_path,
+        "entities_v3_search",
+        [
+            {"name": "identity", "type": "identity", "properties": {}, "features": []},
+            _NORM_EN,
+            {"name": "text_en", "type": "text", "properties": {}, "features": []},
+        ],
+    )
+    (tmp_path / "entities_v3.structure.json").write_text("{}")  # not a view: ignored
+    db = _FakeAnalyzerDb()
+    _patch_arango_client(monkeypatch, db)
+
+    created = restore_ops.ensure_view_analyzers("http://a", "technology_kg", "root", "pw", tmp_path)
+
+    assert created == ["norm_en"]
+    assert db.created == [("norm_en", "norm", _NORM_EN["properties"], _NORM_EN["features"])]
+    assert "technology_kg" in db.databases  # created before the analyzer, not left to restore
+
+
+def test_ensure_view_analyzers_skips_an_analyzer_the_database_already_has(tmp_path, monkeypatch):
+    _write_view(tmp_path, "entities_v3_search", [_NORM_EN])
+    db = _FakeAnalyzerDb(existing=("identity", "text_en", "norm_en"))
+    db.databases.add("technology_kg")
+    _patch_arango_client(monkeypatch, db)
+
+    assert (
+        restore_ops.ensure_view_analyzers("http://a", "technology_kg", "root", "pw", tmp_path) == []
+    )
+    assert db.created == []
+
+
+def test_ensure_view_analyzers_is_a_noop_for_a_dump_without_views(tmp_path, monkeypatch):
+    db = _FakeAnalyzerDb()
+    _patch_arango_client(monkeypatch, db)
+    assert (
+        restore_ops.ensure_view_analyzers("http://a", "technology_kg", "root", "pw", tmp_path) == []
+    )
+    assert db.created == [] and db.databases == set()
+
+
+def test_make_baseline_importer_creates_view_analyzers_before_arangorestore(tmp_path, monkeypatch):
+    calls = []
+
+    class _RC:
+        def download_asset(self, tag, asset, dest, sha):
+            return str(dest)
+
+    monkeypatch.setattr(restore_ops, "decompress", lambda p: f"{p}.out")
+    monkeypatch.setattr(restore_ops, "restore_qdrant_snapshot", lambda *a: None)
+    monkeypatch.setattr(
+        restore_ops, "ensure_view_analyzers", lambda *a: calls.append(("analyzers", a[-1]))
+    )
+    monkeypatch.setattr(
+        restore_ops, "restore_arango_dump", lambda *a: calls.append(("arango", a[-1]))
+    )
+    monkeypatch.setattr(restore_ops, "ensure_named_graph", lambda *a, **k: None)
+    monkeypatch.setattr(
+        restore_ops.lexical_index, "ensure_chunk_text_index", lambda *a, **k: "ready"
+    )
+    importer = restore_ops.make_baseline_importer(
+        _RC(), tmp_path, "http://q", "technology", "http://a", "technology_kg", "root", "pw"
+    )
+    importer(
+        {
+            "tag": "baseline-x",
+            "head_sha": "abc",
+            "assets": {"qdrant": "q.snapshot.zst", "arango": "arango-dump.tar.zst"},
+            "sha256": {"qdrant": "qs", "arango": "as"},
+        }
+    )
+    assert [k for k, _ in calls] == ["analyzers", "arango"]
+    assert calls[0][1] == calls[1][1]  # same dump directory
