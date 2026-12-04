@@ -438,8 +438,10 @@ def test_find_entities_falls_back_to_scan_when_the_view_query_fails(kg_client):
     from arango.exceptions import AQLQueryExecuteError
 
     kg_client._db.has_view.return_value = True
-    broken = AQLQueryExecuteError(MagicMock(error_code=1, error_message="x"), MagicMock())
-    broken.message = "Unable to look up analyzer 'test_kg::norm_en'"
+    broken = AQLQueryExecuteError(
+        MagicMock(error_code=10, error_message="Unable to look up analyzer 'test_kg::norm_en'"),
+        MagicMock(),
+    )
     kg_client._db.aql.execute.side_effect = [broken, iter([_row("Incident")])]
     assert [r["name"] for r in kg_client.find_entities("Incident")] == ["Incident"]
     first, second = (c.args[0] for c in kg_client._db.aql.execute.call_args_list)
@@ -455,6 +457,21 @@ def test_find_entities_falls_back_to_scan_when_the_view_query_fails(kg_client):
     kg_client._db.aql.execute.return_value = iter([])
     kg_client.find_entities("Problem")
     assert "entities_v2_search" not in kg_client._db.aql.execute.call_args.args[0]
+
+
+def test_find_entities_keeps_the_view_after_an_unrelated_view_query_error(kg_client):
+    """Only a missing analyzer or view turns the view off; any other failure falls
+    back for that one call, so a transient error or odd needle can't force every
+    later call onto the full scan."""
+    from arango.exceptions import ArangoError as DriverError
+
+    kg_client._db.has_view.return_value = True
+    kg_client._db.aql.execute.side_effect = [DriverError("query killed"), iter([_row()])]
+    kg_client.find_entities("Incident")
+    kg_client._db.aql.execute.side_effect = None
+    kg_client._db.aql.execute.return_value = iter([])
+    kg_client.find_entities("Problem")
+    assert "entities_v2_search" in kg_client._db.aql.execute.call_args.args[0]
 
 
 def test_find_entities_raises_when_the_scan_fails_too(kg_client):

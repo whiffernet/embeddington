@@ -53,6 +53,23 @@ _PROVENANCE_COUNT_AQL_V2 = "LENGTH({e}.releases || [])"
 _PROVENANCE_COUNT_AQL_V3 = "LENGTH({e}.provenance || [])"
 
 
+#: Arango's "collection or view not found" error number.
+_ERR_DATA_SOURCE_NOT_FOUND = 1203
+
+
+def _is_broken_view_error(exc: Exception) -> bool:
+    """Whether a failed view query means the view itself is unusable (#162).
+
+    True for a missing custom analyzer ("Unable to look up analyzer ...") or a
+    view that no longer exists; False for anything else.
+    """
+    message = str(getattr(exc, "error_message", None) or exc)
+    return (
+        getattr(exc, "error_code", None) == _ERR_DATA_SOURCE_NOT_FOUND
+        or "look up analyzer" in message.lower()
+    )
+
+
 def _provenance_count_aql(e: str) -> str:
     """AQL fragment for the provenance-count sort key used as the second tier
     in `neighbors()`'s tiebreak (pool SORT and final SORT, spec §6).
@@ -570,19 +587,24 @@ class ArangoKGClient:
             if not use_view:
                 raise ArangoError(f"find_entities failed: {exc}") from exc
             view_exc = exc
-        # The view query failed. A view restored without its custom analyzer (#162)
-        # rejects every query, so answer from the scan. If the scan works, the view is
-        # the broken part: stop using it for the life of this client.
+        # The view query failed; answer this call from the scan. A view restored
+        # without its custom analyzer (#162), or dropped since the probe, fails every
+        # query, so only those errors turn the view off for the life of this client.
+        # Anything else (a killed query, an odd needle) falls back for this call only,
+        # so it can never push every later call onto the full scan.
         try:
             rows = self._run_find_entities(text, limit, False, release)
         except _ArangoError as exc:
             raise ArangoError(f"find_entities failed: {exc}") from exc
-        logger.warning(
-            "search view %s query failed (%s); find_entities uses the scan query from now on",
-            self._search_view,
-            view_exc,
-        )
-        self._search_view_available = False
+        if _is_broken_view_error(view_exc):
+            logger.warning(
+                "search view %s is unusable (%s); find_entities uses the scan query from now on",
+                self._search_view,
+                view_exc,
+            )
+            self._search_view_available = False
+        else:
+            logger.warning("search view query failed (%s); scanned for this call", view_exc)
         return rows
 
     def _run_find_entities(
