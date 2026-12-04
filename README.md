@@ -516,22 +516,29 @@ Claude can say what wasn't found instead of guessing — see `mcp/RESPONSE_SHAPE
 
 ---
 
-## Releases (more than one ServiceNow docs release)
+## Releases
 
-A collection can hold several docs releases. Every search and graph tool takes an optional
-`release`:
+A public install holds **one ServiceNow docs release**: the one the producer publishes as
+current. The graph also carries the older Zurich data derived from ServiceNow's PDF
+documentation, which has always shipped alongside it. For a public install, the search and
+graph tools behave the same whether or not you pass `release`.
+
+The `release` option is for installs that hold more than one docs release, such as a
+producer's own copy. Every search and graph tool takes an optional `release`:
 
 - omitted: the **current** release;
 - `"brazil"` (any name): that release only;
 - `"all"`: every release.
 
+Graph data from the Zurich PDF corpus is public in every release, so a release-scoped graph
+call always includes it, exactly as the producer publishes it.
+
 *Current* is declared, never guessed: the `current_release` the producer publishes (the
 updater saves it next to your cursor), or `EMBEDDINGTON_DEFAULT_RELEASE` if you set it
-(`all` keeps the old span-everything default). Public installs hold one release, so a
-default call is simply that release. If an install holds several releases and none is
-declared, a default call returns an error telling you to pass `release=` or declare one.
-An unknown release returns nothing plus a warning listing the releases present. Cite the
-returned `release` / `releases` for version-sensitive claims.
+(`all` keeps the span-everything default). If an install holds several releases and none
+is declared, a default call returns an error telling you to pass `release=` or declare
+one. An unknown release returns nothing plus a warning listing the releases present. Cite
+the returned `release` / `releases` for version-sensitive claims.
 
 ## Take 'er for a spin (example prompts)
 

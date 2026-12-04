@@ -6,6 +6,7 @@ styles work: env vars injected by Claude's JSON config, or a local mcp/.env.
 """
 
 import os
+import re
 
 # --- Connectivity ---------------------------------------------------------
 QDRANT_URL = os.environ.get("QDRANT_URL", "http://localhost:6333")
@@ -265,3 +266,21 @@ def _parse_release_collections(raw):
 RELEASE_AXIS_COLLECTIONS = frozenset({DEFAULT_QDRANT_COLLECTION}) | _parse_release_collections(
     os.environ.get("EMBEDDINGTON_RELEASE_COLLECTIONS")
 )
+
+
+def _parse_legacy_releases(raw):
+    """Parse ``EMBEDDINGTON_LEGACY_RELEASES``; unset means ``zurich``, empty means none."""
+    if raw is None:
+        return frozenset({"zurich"})
+    names = {x.strip() for x in raw.split(",") if x.strip()}
+    bad = sorted(n for n in names if not re.fullmatch(r"[A-Za-z0-9._-]+", n))
+    if bad:
+        raise ValueError(f"EMBEDDINGTON_LEGACY_RELEASES has invalid release names: {bad}")
+    return frozenset(names)
+
+
+#: Releases whose already-public legacy data stays in EVERY release scope. The producer
+#: keeps publishing the Zurich PDF-derived graph (provenance ``origin == "pdf-legacy"``)
+#: alongside the current release, so a release-scoped graph query must keep it too, or
+#: a public install (one docs release) loses that data by default (issue #160).
+LEGACY_PUBLIC_RELEASES = _parse_legacy_releases(os.environ.get("EMBEDDINGTON_LEGACY_RELEASES"))

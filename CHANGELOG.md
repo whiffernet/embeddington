@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- **FIX: release-scoped graph calls keep the public Zurich PDF data** (#160). Since #154 a public install's default call scoped the graph to its one docs release and dropped the Zurich PDF-derived edges (64,502 on the producer graph) and the Zurich-only and untagged entities (37,857) that the producer publishes alongside it. A release scope now matches the producer's publish rule: an edge is in scope when a provenance entry is that release or is `pdf-legacy` Zurich; an entity is in scope when it is tagged with that release, tagged Zurich, or untagged. `EMBEDDINGTON_LEGACY_RELEASES` (comma-separated, default `zurich`; empty for none) sets the legacy releases.
 - **FIX: release scoping now applies to the configured default collection**, not only a collection named `technology` (#158). A deployment serving `technology_v2` got no release filtering from #154. `EMBEDDINGTON_RELEASE_COLLECTIONS` (comma-separated) marks additional release-bearing collections.
 - **NEW: optional `release` on `enrich`, `vector_search`, `kg_find_entities`,
   `kg_neighbors` and `kg_path`** (#154). **Behavioural default change:** an unfiltered
