@@ -1181,6 +1181,7 @@ def test_release_edge_cond_v2_reads_releases(monkeypatch):
     import arango_client as ac
 
     monkeypatch.setattr(ac.config, "KG_SCHEMA", "v2")
+    monkeypatch.setattr(ac.config, "LEGACY_PUBLIC_RELEASES", frozenset())
     assert ac.release_edge_cond("e") == "@release IN (e.releases || [])"
 
 
@@ -1222,3 +1223,44 @@ def test_shortest_path_requires_every_edge_in_release(kg_client):
     kg_client.shortest_path("a/1", "a/2", release="brazil")
     q, bind = _executed(kg_client)
     assert "FOR e IN p.edges FILTER !(" in q and bind["release"] == "brazil"
+
+
+# --- Legacy-public Zurich PDF data stays in every release scope (issue #160) ----------
+
+
+def test_release_edge_cond_v3_keeps_legacy_pdf_provenance(monkeypatch):
+    """A Zurich pdf-legacy entry is public in every release, as the publisher ships it."""
+    import arango_client as ac
+
+    monkeypatch.setattr(ac.config, "KG_SCHEMA", "v3")
+    monkeypatch.setattr(ac.config, "LEGACY_PUBLIC_RELEASES", frozenset({"zurich"}))
+    cond = ac.release_edge_cond("e")
+    assert 'p.origin == "pdf-legacy"' in cond
+    assert '["zurich"]' in cond
+
+
+def test_release_edge_cond_v2_keeps_legacy_release(monkeypatch):
+    import arango_client as ac
+
+    monkeypatch.setattr(ac.config, "KG_SCHEMA", "v2")
+    monkeypatch.setattr(ac.config, "LEGACY_PUBLIC_RELEASES", frozenset({"zurich"}))
+    cond = ac.release_edge_cond("e")
+    assert "@release IN (e.releases || [])" in cond and '["zurich"]' in cond
+
+
+def test_find_entities_scope_keeps_legacy_and_untagged_entities(kg_client, monkeypatch):
+    import arango_client as ac
+
+    monkeypatch.setattr(ac.config, "LEGACY_PUBLIC_RELEASES", frozenset({"zurich"}))
+    for use_view in (False, True):
+        q = kg_client._find_entities_query(use_view, "australia")
+        assert '["zurich"]' in q
+        assert "LENGTH(" in q and "releases || []) == 0" in q
+
+
+def test_no_legacy_releases_leaves_the_plain_release_test(monkeypatch):
+    import arango_client as ac
+
+    monkeypatch.setattr(ac.config, "KG_SCHEMA", "v2")
+    monkeypatch.setattr(ac.config, "LEGACY_PUBLIC_RELEASES", frozenset())
+    assert ac.release_edge_cond("e") == "@release IN (e.releases || [])"

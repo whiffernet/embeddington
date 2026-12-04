@@ -617,7 +617,8 @@ async def enrich(
             description="Docs release to scope to (e.g. 'australia'). Omit for the "
             "CURRENT release; 'all' spans every release. An unknown release returns "
             "no results plus a warning listing the releases present. Cite the "
-            "returned release for version-sensitive claims."
+            "returned release for version-sensitive claims. Graph data from the "
+            "Zurich PDF corpus is public in every release and always included."
         ),
     ] = None,
 ) -> dict[str, Any]:
@@ -866,7 +867,8 @@ async def kg_find_entities(
             description="Docs release to scope to (e.g. 'australia'). Omit for the "
             "CURRENT release; 'all' spans every release. An unknown release returns "
             "no results plus a warning listing the releases present. Cite the "
-            "returned release for version-sensitive claims."
+            "returned release for version-sensitive claims. Graph data from the "
+            "Zurich PDF corpus is public in every release and always included."
         ),
     ] = None,
 ) -> dict[str, Any]:
@@ -961,7 +963,8 @@ async def kg_neighbors(
             description="Docs release to scope to (e.g. 'australia'). Omit for the "
             "CURRENT release; 'all' spans every release. An unknown release returns "
             "no results plus a warning listing the releases present. Cite the "
-            "returned release for version-sensitive claims."
+            "returned release for version-sensitive claims. Graph data from the "
+            "Zurich PDF corpus is public in every release and always included."
         ),
     ] = None,
 ) -> dict[str, Any]:
@@ -1066,7 +1069,8 @@ async def kg_path(
             description="Docs release to scope to (e.g. 'australia'). Omit for the "
             "CURRENT release; 'all' spans every release. An unknown release returns "
             "no results plus a warning listing the releases present. Cite the "
-            "returned release for version-sensitive claims."
+            "returned release for version-sensitive claims. Graph data from the "
+            "Zurich PDF corpus is public in every release and always included."
         ),
     ] = None,
 ) -> dict[str, Any]:

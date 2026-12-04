@@ -80,13 +80,24 @@ def _provenance_count_aql(e: str) -> str:
     return template.format(e=e)
 
 
+def _legacy_list_aql() -> str:
+    """AQL array literal of ``config.LEGACY_PUBLIC_RELEASES`` (validated names), sorted."""
+    return "[" + ", ".join(f'"{n}"' for n in sorted(config.LEGACY_PUBLIC_RELEASES)) + "]"
+
+
 def release_edge_cond(e: str) -> str:
-    """AQL boolean: edge ``e`` is attested in release ``@release`` (issue #154).
+    """AQL boolean: edge ``e`` belongs to release ``@release`` (issues #154, #160).
 
     v3 edges carry no usable top-level ``releases`` (it is null); the release lives in
     each ``provenance[].release``, which may be a scalar or an array. v2 edges use
     ``releases``. Read from ``config.KG_SCHEMA`` at call time, like
     ``_provenance_count_aql``.
+
+    Already-public legacy data stays in every scope, matching the producer's publish
+    rule: a v3 provenance entry with ``origin == "pdf-legacy"`` and a release in
+    ``config.LEGACY_PUBLIC_RELEASES`` (Zurich by default), or for v2 a legacy release in
+    ``releases``. Without it a public install, which holds one docs release, drops the
+    Zurich PDF graph from every default call.
 
     Args:
         e: The AQL variable holding the edge document.
@@ -94,13 +105,36 @@ def release_edge_cond(e: str) -> str:
     Returns:
         A boolean AQL expression referencing the ``@release`` bind variable.
     """
+    legacy = _legacy_list_aql() if config.LEGACY_PUBLIC_RELEASES else ""
     if config.KG_SCHEMA == "v3":
-        return (
-            f"LENGTH(FOR p IN ({e}.provenance || []) "
-            "FILTER @release IN (IS_ARRAY(p.release) ? p.release : [p.release]) "
-            "RETURN 1) > 0"
-        )
-    return f"@release IN ({e}.releases || [])"
+        rels = "(IS_ARRAY(p.release) ? p.release : [p.release])"
+        match = f"@release IN {rels}"
+        if legacy:
+            is_legacy = f'p.origin == "pdf-legacy" AND LENGTH(INTERSECTION({rels}, {legacy})) > 0'
+            match = f"({match} OR ({is_legacy}))"
+        return f"LENGTH(FOR p IN ({e}.provenance || []) FILTER {match} RETURN 1) > 0"
+    plain = f"@release IN ({e}.releases || [])"
+    if legacy:
+        return f"({plain} OR LENGTH(INTERSECTION({e}.releases || [], {legacy})) > 0)"
+    return plain
+
+
+def release_entity_cond(v: str) -> str:
+    """AQL boolean: entity ``v`` belongs to release ``@release`` (issue #160).
+
+    Matches the producer's publish rule for entities: tagged with ``@release``, tagged
+    with a legacy-public release, or untagged (release-agnostic).
+
+    Args:
+        v: The AQL variable holding the entity document.
+
+    Returns:
+        A boolean AQL expression referencing the ``@release`` bind variable.
+    """
+    parts = [f"@release IN ({v}.releases || [])", f"LENGTH({v}.releases || []) == 0"]
+    if config.LEGACY_PUBLIC_RELEASES:
+        parts.append(f"LENGTH(INTERSECTION({v}.releases || [], {_legacy_list_aql()})) > 0")
+    return "(" + " OR ".join(parts) + ")"
 
 
 def _release_edge_filter(release: Optional[str], bind_vars: dict[str, Any]) -> str:
@@ -431,8 +465,8 @@ class ArangoKGClient:
                 updated_at: e.updated_at,
                 degree: degree,
             }"""
-        rel_e = "FILTER @release IN (e.releases || [])" if release is not None else ""
-        rel_c = "FILTER @release IN (c.releases || [])" if release is not None else ""
+        rel_e = f"FILTER {release_entity_cond('e')}" if release is not None else ""
+        rel_c = f"FILTER {release_entity_cond('c')}" if release is not None else ""
         if not use_view:
             return f"""
         FOR e IN {self._entities}
