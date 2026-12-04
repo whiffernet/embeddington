@@ -8,6 +8,8 @@ These turn a downloaded baseline into a live local stack:
     The dump directory is restored as-is: arangorestore names collections however the
     dump's SOURCE database named them, so a v3 baseline's dump already contains
     ``entities_v3``/``relationships_v3`` -- this function needs no schema parameter.
+  * ``ensure_view_analyzers`` — creates the custom ArangoSearch analyzers the dump's
+    search views name (arangodump can't carry them), before ``restore_arango_dump``.
   * ``ensure_named_graph`` — creates the baseline's named graph over its resolved
     entities/relationships collections (arangodump can't carry named-graph
     definitions, but embeddington's traversal tools require one).
@@ -230,6 +232,60 @@ def restore_arango_dump(arango_url, db, username, password, dump_dir, image=ARAN
     )
 
 
+def ensure_view_analyzers(arango_url, db, username, password, dump_dir):
+    """Create the custom ArangoSearch analyzers the dump's views need (issue #162).
+
+    Custom analyzers live in Arango's ``_analyzers`` system collection, which
+    ``arangodump`` does not export, and ``arangorestore`` does not create the ones a
+    view's links name. A view restored without them rejects every query ("Unable to
+    look up analyzer 'technology_kg::norm_en'"). Each dumped ``*.view.json`` lists the
+    definitions its links use under ``links.<collection>.analyzerDefinitions``, so this
+    creates every one the target database lacks. Built-ins (``identity``, ``text_en``)
+    are always present and so are skipped. Run it BEFORE ``restore_arango_dump``.
+
+    Args:
+        arango_url: Base URL of the local Arango.
+        db: Target database; created here if missing (the analyzers must exist
+            before arangorestore builds the view's links).
+        username/password: Arango credentials (the stack root user).
+        dump_dir: The extracted arangodump directory.
+
+    Returns:
+        The names of the analyzers created (empty when the dump has no views or the
+        database already has them all).
+    """
+    import json
+
+    from arango import ArangoClient
+
+    definitions = {}
+    for view_file in sorted(Path(dump_dir).glob("*.view.json")):
+        view = json.loads(view_file.read_text())
+        for link in (view.get("links") or {}).values():
+            for d in link.get("analyzerDefinitions") or []:
+                # A "db::name" or "_system::name" reference is not ours to recreate.
+                if "::" not in d["name"]:
+                    definitions.setdefault(d["name"], d)
+    if not definitions:
+        return []
+
+    client = ArangoClient(hosts=arango_url)
+    sys_db = client.db("_system", username=username, password=password)
+    if not sys_db.has_database(db):
+        sys_db.create_database(db)
+    database = client.db(db, username=username, password=password)
+    present = {a["name"].split("::")[-1] for a in database.analyzers()}
+    created = []
+    for name, d in definitions.items():
+        if name in present:
+            continue
+        database.create_analyzer(
+            name, d["type"], properties=d.get("properties"), features=d.get("features")
+        )
+        created.append(name)
+    return created
+
+
 def ensure_named_graph(
     arango_url,
     db,
@@ -298,6 +354,14 @@ def drop_old_schema_collections(arango_url, db, username, password, names):
     database.delete_graph(names["graph"], ignore_missing=True, drop_collections=False)
     database.delete_collection(names["entities"], ignore_missing=True)
     database.delete_collection(names["relationships"], ignore_missing=True)
+
+
+def _restore_arango_with_analyzers(arango_url, db, username, password, dump_dir):
+    """Create the views' custom analyzers, then arangorestore the dump."""
+    created = ensure_view_analyzers(arango_url, db, username, password, dump_dir)
+    if created:
+        print(f"search analyzers created: {', '.join(created)}")
+    restore_arango_dump(arango_url, db, username, password, dump_dir)
 
 
 def make_baseline_importer(
@@ -384,7 +448,7 @@ def make_baseline_importer(
             ),
             decompress=decompress,
             restore_qdrant=restore_q,
-            restore_arango=lambda dump: restore_arango_dump(
+            restore_arango=lambda dump: _restore_arango_with_analyzers(
                 arango_url, db, username, password, dump
             ),
             ensure_graph=lambda: ensure_named_graph(

@@ -543,7 +543,9 @@ class ArangoKGClient:
         the view, the degree traversal runs over at most ``FIND_CANDIDATE_CAP``
         BM25-ranked survivors instead of every substring match in the
         collection (the pre-view query was a 359k-document scan per call).
-        Without the view (consumer installs) the legacy scan runs unchanged.
+        Without the view the legacy scan runs unchanged, and a view whose query
+        fails while the scan succeeds (e.g. restored without its custom analyzer,
+        #162) is dropped in favour of the scan.
         The view is eventually consistent (~1 s commit interval), so an entity
         written milliseconds ago may not seed yet.
 
@@ -563,13 +565,35 @@ class ArangoKGClient:
         """
         use_view = self._view_available()
         try:
-            cursor = self._db.aql.execute(
-                self._find_entities_query(use_view, release),
-                bind_vars=self._find_entities_bind_vars(text, limit, use_view, release),
-            )
-            return list(cast(Cursor, cursor))
+            return self._run_find_entities(text, limit, use_view, release)
+        except _ArangoError as exc:
+            if not use_view:
+                raise ArangoError(f"find_entities failed: {exc}") from exc
+            view_exc = exc
+        # The view query failed. A view restored without its custom analyzer (#162)
+        # rejects every query, so answer from the scan. If the scan works, the view is
+        # the broken part: stop using it for the life of this client.
+        try:
+            rows = self._run_find_entities(text, limit, False, release)
         except _ArangoError as exc:
             raise ArangoError(f"find_entities failed: {exc}") from exc
+        logger.warning(
+            "search view %s query failed (%s); find_entities uses the scan query from now on",
+            self._search_view,
+            view_exc,
+        )
+        self._search_view_available = False
+        return rows
+
+    def _run_find_entities(
+        self, text: str, limit: int, use_view: bool, release: Optional[str]
+    ) -> list[dict[str, Any]]:
+        """Execute one shape of the ``find_entities`` query and return its rows."""
+        cursor = self._db.aql.execute(
+            self._find_entities_query(use_view, release),
+            bind_vars=self._find_entities_bind_vars(text, limit, use_view, release),
+        )
+        return list(cast(Cursor, cursor))
 
     def get_entity(self, entity_id: str) -> Optional[dict[str, Any]]:
         """Fetch a full entity document by _id (e.g. '<entities-collection>/abc123' —
