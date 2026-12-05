@@ -1,0 +1,110 @@
+<svg class="rich-terminal" viewBox="0 0 1190 391.59999999999997" xmlns="http://www.w3.org/2000/svg">
+    <!-- Generated with Rich https://www.textualize.io -->
+    <style>
+
+    @font-face {
+        font-family: "Fira Code";
+        src: local("FiraCode-Regular");
+        font-style: normal;
+        font-weight: 400;
+    }
+    @font-face {
+        font-family: "Fira Code";
+        src: local("FiraCode-Bold");
+        font-style: bold;
+        font-weight: 700;
+    }
+
+    .terminal-1046700772-matrix {
+        font-family: Fira Code, monospace;
+        font-size: 20px;
+        line-height: 24.4px;
+        font-variant-east-asian: full-width;
+    }
+
+    .terminal-1046700772-title {
+        font-size: 18px;
+        font-weight: bold;
+        font-family: arial;
+    }
+
+    .terminal-1046700772-r1 { fill: #00823d }
+.terminal-1046700772-r2 { fill: #c5c8c6;font-weight: bold }
+.terminal-1046700772-r3 { fill: #c5c8c6 }
+.terminal-1046700772-r4 { fill: #98a84b }
+.terminal-1046700772-r5 { fill: #868887 }
+    </style>
+
+    <defs>
+    <clipPath id="terminal-1046700772-clip-terminal">
+      <rect x="0" y="0" width="1170.1999999999998" height="340.59999999999997" />
+    </clipPath>
+    <clipPath id="terminal-1046700772-line-0">
+    <rect x="0" y="1.5" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1046700772-line-1">
+    <rect x="0" y="25.9" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1046700772-line-2">
+    <rect x="0" y="50.3" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1046700772-line-3">
+    <rect x="0" y="74.7" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1046700772-line-4">
+    <rect x="0" y="99.1" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1046700772-line-5">
+    <rect x="0" y="123.5" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1046700772-line-6">
+    <rect x="0" y="147.9" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1046700772-line-7">
+    <rect x="0" y="172.3" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1046700772-line-8">
+    <rect x="0" y="196.7" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1046700772-line-9">
+    <rect x="0" y="221.1" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1046700772-line-10">
+    <rect x="0" y="245.5" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1046700772-line-11">
+    <rect x="0" y="269.9" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1046700772-line-12">
+    <rect x="0" y="294.3" width="1171.2" height="24.65"/>
+            </clipPath>
+    </defs>
+
+    <rect fill="#292929" stroke="rgba(255,255,255,0.35)" stroke-width="1" x="1" y="1" width="1188" height="389.6" rx="8"/><text class="terminal-1046700772-title" fill="#c5c8c6" text-anchor="middle" x="594" y="27">embeddington-setup&#160;—&#160;/Users/you/embeddington</text>
+            <g transform="translate(26,22)">
+            <circle cx="0" cy="0" r="7" fill="#ff5f57"/>
+            <circle cx="22" cy="0" r="7" fill="#febc2e"/>
+            <circle cx="44" cy="0" r="7" fill="#28c840"/>
+            </g>
+        
+    <g transform="translate(9, 41)" clip-path="url(#terminal-1046700772-clip-terminal)">
+    
+    <g class="terminal-1046700772-matrix">
+    <text class="terminal-1046700772-r1" x="0" y="20" textLength="549" clip-path="url(#terminal-1046700772-line-0)">────────────────────────────────────────────&#160;</text><text class="terminal-1046700772-r2" x="549" y="20" textLength="73.2" clip-path="url(#terminal-1046700772-line-0)">Claude</text><text class="terminal-1046700772-r1" x="622.2" y="20" textLength="549" clip-path="url(#terminal-1046700772-line-0)">&#160;────────────────────────────────────────────</text><text class="terminal-1046700772-r3" x="1171.2" y="20" textLength="12.2" clip-path="url(#terminal-1046700772-line-0)">
+</text><text class="terminal-1046700772-r3" x="0" y="44.4" textLength="939.4" clip-path="url(#terminal-1046700772-line-1)">Claude&#160;Code&#160;and&#160;Claude&#160;Desktop&#160;detected.&#160;Wire&#160;up&#160;the&#160;embeddington&#160;MCP&#160;server&#160;</text><text class="terminal-1046700772-r2" x="939.4" y="44.4" textLength="12.2" clip-path="url(#terminal-1046700772-line-1)">(</text><text class="terminal-1046700772-r3" x="951.6" y="44.4" textLength="170.8" clip-path="url(#terminal-1046700772-line-1)">installs&#160;mcp/&#160;</text><text class="terminal-1046700772-r3" x="1171.2" y="44.4" textLength="12.2" clip-path="url(#terminal-1046700772-line-1)">
+</text><text class="terminal-1046700772-r3" x="0" y="68.8" textLength="48.8" clip-path="url(#terminal-1046700772-line-2)">deps</text><text class="terminal-1046700772-r2" x="48.8" y="68.8" textLength="12.2" clip-path="url(#terminal-1046700772-line-2)">)</text><text class="terminal-1046700772-r3" x="61" y="68.8" textLength="24.4" clip-path="url(#terminal-1046700772-line-2)">?&#160;</text><text class="terminal-1046700772-r2" x="85.4" y="68.8" textLength="12.2" clip-path="url(#terminal-1046700772-line-2)">[</text><text class="terminal-1046700772-r3" x="97.6" y="68.8" textLength="36.6" clip-path="url(#terminal-1046700772-line-2)">Y/n</text><text class="terminal-1046700772-r2" x="134.2" y="68.8" textLength="12.2" clip-path="url(#terminal-1046700772-line-2)">]</text><text class="terminal-1046700772-r3" x="158.6" y="68.8" textLength="12.2" clip-path="url(#terminal-1046700772-line-2)">y</text><text class="terminal-1046700772-r3" x="1171.2" y="68.8" textLength="12.2" clip-path="url(#terminal-1046700772-line-2)">
+</text><text class="terminal-1046700772-r3" x="1171.2" y="93.2" textLength="12.2" clip-path="url(#terminal-1046700772-line-3)">
+</text><text class="terminal-1046700772-r4" x="0" y="117.6" textLength="12.2" clip-path="url(#terminal-1046700772-line-4)">✓</text><text class="terminal-1046700772-r3" x="12.2" y="117.6" textLength="549" clip-path="url(#terminal-1046700772-line-4)">&#160;MCP&#160;server&#160;verified&#160;—&#160;it&#160;starts&#160;and&#160;answers.</text><text class="terminal-1046700772-r3" x="1171.2" y="117.6" textLength="12.2" clip-path="url(#terminal-1046700772-line-4)">
+</text><text class="terminal-1046700772-r3" x="0" y="142" textLength="829.6" clip-path="url(#terminal-1046700772-line-5)">Make&#160;the&#160;graph&#160;queryable&#160;from&#160;every&#160;directory,&#160;not&#160;just&#160;this&#160;clone?&#160;</text><text class="terminal-1046700772-r2" x="829.6" y="142" textLength="12.2" clip-path="url(#terminal-1046700772-line-5)">[</text><text class="terminal-1046700772-r3" x="841.8" y="142" textLength="36.6" clip-path="url(#terminal-1046700772-line-5)">Y/n</text><text class="terminal-1046700772-r2" x="878.4" y="142" textLength="12.2" clip-path="url(#terminal-1046700772-line-5)">]</text><text class="terminal-1046700772-r3" x="902.8" y="142" textLength="12.2" clip-path="url(#terminal-1046700772-line-5)">y</text><text class="terminal-1046700772-r3" x="1171.2" y="142" textLength="12.2" clip-path="url(#terminal-1046700772-line-5)">
+</text><text class="terminal-1046700772-r3" x="0" y="166.4" textLength="195.2" clip-path="url(#terminal-1046700772-line-6)">&#160;&#160;Registered&#160;as&#160;</text><text class="terminal-1046700772-r2" x="195.2" y="166.4" textLength="219.6" clip-path="url(#terminal-1046700772-line-6)">embeddington-local</text><text class="terminal-1046700772-r3" x="414.8" y="166.4" textLength="85.4" clip-path="url(#terminal-1046700772-line-6)">&#160;—&#160;run&#160;</text><text class="terminal-1046700772-r2" x="500.2" y="166.4" textLength="73.2" clip-path="url(#terminal-1046700772-line-6)">claude</text><text class="terminal-1046700772-r3" x="573.4" y="166.4" textLength="366" clip-path="url(#terminal-1046700772-line-6)">&#160;from&#160;anywhere&#160;and&#160;it&#x27;s&#160;there.</text><text class="terminal-1046700772-r3" x="1171.2" y="166.4" textLength="12.2" clip-path="url(#terminal-1046700772-line-6)">
+</text><text class="terminal-1046700772-r3" x="0" y="190.8" textLength="1171.2" clip-path="url(#terminal-1046700772-line-7)">Claude&#160;Desktop&#160;can&#160;search&#160;the&#160;graph&#160;too:&#160;I&#x27;ll&#160;build&#160;a&#160;small&#160;extension&#160;and&#160;open&#160;Claude&#160;Desktop&#x27;s&#160;</text><text class="terminal-1046700772-r3" x="1171.2" y="190.8" textLength="12.2" clip-path="url(#terminal-1046700772-line-7)">
+</text><text class="terminal-1046700772-r3" x="0" y="215.2" textLength="317.2" clip-path="url(#terminal-1046700772-line-8)">own&#160;install&#160;window&#160;for&#160;it.</text><text class="terminal-1046700772-r3" x="1171.2" y="215.2" textLength="12.2" clip-path="url(#terminal-1046700772-line-8)">
+</text><text class="terminal-1046700772-r3" x="0" y="239.6" textLength="439.2" clip-path="url(#terminal-1046700772-line-9)">Add&#160;embeddington&#160;to&#160;Claude&#160;Desktop?&#160;</text><text class="terminal-1046700772-r2" x="439.2" y="239.6" textLength="12.2" clip-path="url(#terminal-1046700772-line-9)">[</text><text class="terminal-1046700772-r3" x="451.4" y="239.6" textLength="36.6" clip-path="url(#terminal-1046700772-line-9)">Y/n</text><text class="terminal-1046700772-r2" x="488" y="239.6" textLength="12.2" clip-path="url(#terminal-1046700772-line-9)">]</text><text class="terminal-1046700772-r3" x="512.4" y="239.6" textLength="12.2" clip-path="url(#terminal-1046700772-line-9)">y</text><text class="terminal-1046700772-r3" x="1171.2" y="239.6" textLength="12.2" clip-path="url(#terminal-1046700772-line-9)">
+</text><text class="terminal-1046700772-r3" x="0" y="264" textLength="1000.4" clip-path="url(#terminal-1046700772-line-10)">I&#160;opened&#160;Claude&#160;Desktop&#x27;s&#160;install&#160;window.&#160;Click&#160;Install&#160;there&#160;to&#160;add&#160;embeddington.</text><text class="terminal-1046700772-r3" x="1171.2" y="264" textLength="12.2" clip-path="url(#terminal-1046700772-line-10)">
+</text><text class="terminal-1046700772-r3" x="0" y="288.4" textLength="475.8" clip-path="url(#terminal-1046700772-line-11)">Waiting&#160;for&#160;Claude&#160;Desktop&#160;to&#160;connect…&#160;</text><text class="terminal-1046700772-r2" x="475.8" y="288.4" textLength="12.2" clip-path="url(#terminal-1046700772-line-11)">(</text><text class="terminal-1046700772-r3" x="488" y="288.4" textLength="231.8" clip-path="url(#terminal-1046700772-line-11)">press&#160;Enter&#160;to&#160;skip</text><text class="terminal-1046700772-r2" x="719.8" y="288.4" textLength="12.2" clip-path="url(#terminal-1046700772-line-11)">)</text><text class="terminal-1046700772-r3" x="1171.2" y="288.4" textLength="12.2" clip-path="url(#terminal-1046700772-line-11)">
+</text><text class="terminal-1046700772-r5" x="0" y="312.8" textLength="292.8" clip-path="url(#terminal-1046700772-line-12)">Press&#160;Enter&#160;to&#160;continue.</text><text class="terminal-1046700772-r3" x="1171.2" y="312.8" textLength="12.2" clip-path="url(#terminal-1046700772-line-12)">
+</text><text class="terminal-1046700772-r4" x="0" y="337.2" textLength="12.2" clip-path="url(#terminal-1046700772-line-13)">✓</text><text class="terminal-1046700772-r3" x="12.2" y="337.2" textLength="305" clip-path="url(#terminal-1046700772-line-13)">&#160;Claude&#160;Desktop&#160;connected</text><text class="terminal-1046700772-r3" x="1171.2" y="337.2" textLength="12.2" clip-path="url(#terminal-1046700772-line-13)">
+</text>
+    </g>
+    </g>
+</svg>
