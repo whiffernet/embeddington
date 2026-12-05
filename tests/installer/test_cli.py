@@ -76,6 +76,8 @@ def make_deps(rec):
         "ensure_claude_wiring": rec.step(
             "claude_wiring", WiringResult("present", "verified", "refreshed")
         ),
+        "smoke_test_server": lambda: ("ok", ""),
+        "registered_command": lambda: None,
         "install_cron": rec.step("install_cron", "skipped-unattended"),
         "refresh_cron": rec.step("refresh_cron", "unchanged"),
         "run_uninstall": rec.step("uninstall", 0),
@@ -884,3 +886,108 @@ def test_a_failed_mcp_resync_is_reported_and_not_claimed():
     text = con.export_text()
     assert "Couldn't update the Claude server's dependencies" in text
     assert "Claude server dependencies updated" not in text, "no success claim on a failure"
+
+
+def _rows(deps):
+    _results, rows, healthy = cli._doctor_rows(deps)
+    return {name: (ok, detail) for name, ok, detail in rows}, healthy
+
+
+def test_doctor_flags_registration_pointing_at_missing_python(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path)
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    deps["registered_command"] = lambda: ["/gone/.venv/bin/python", "/gone/mcp/server.py"]
+    rows, healthy = _rows(deps)
+    ok, detail = rows["mcp python"]
+    assert ok is False and "/gone/.venv/bin/python" in detail
+    assert healthy is True  # advisory: never changes the verdict
+
+
+def test_doctor_flags_registration_pointing_at_another_interpreter(tmp_path, monkeypatch):
+    other = tmp_path / "other" / "python"
+    other.parent.mkdir()
+    other.write_text("")
+    monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path / "clone")
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    deps["registered_command"] = lambda: [str(other), "x"]
+    ok, detail = _rows(deps)[0]["mcp python"]
+    assert ok is False and "not this clone's" in detail
+
+
+def test_doctor_passes_when_wired_to_this_clones_interpreter(tmp_path, monkeypatch):
+    from installer import mcp_env
+
+    py = mcp_env.mcp_python(tmp_path)
+    py.parent.mkdir(parents=True)
+    py.write_text("")
+    monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path)
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    deps["registered_command"] = lambda: [str(py), str(tmp_path / "mcp" / "server.py")]
+    assert _rows(deps)[0]["mcp python"][0] is True
+
+
+def test_doctor_checks_the_project_mcp_json_interpreter(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path)
+    (tmp_path / ".mcp.json").write_text(
+        '{"mcpServers": {"embeddington": {"command": ".mcp-venv/bin/python"}}}'
+    )
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    ok, detail = _rows(deps)[0][".mcp.json"]
+    assert ok is False and ".mcp-venv/bin/python" in detail
+
+
+def test_doctor_reports_the_smoke_result_without_failing(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path)
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    deps["smoke_test_server"] = lambda: ("missing-tools", "kg_path")
+    rows, healthy = _rows(deps)
+    assert rows["mcp tools"] == (False, "missing-tools: kg_path")
+    assert healthy is True
+    assert run_main(["--check"], Recorder(state=ALL_GOOD)) == 0
+
+
+def test_doctor_says_not_set_up_and_runs_nothing_when_mcp_deps_are_absent(monkeypatch):
+    called = []
+    deps = make_deps(Recorder(state=replace(ALL_GOOD, mcp_deps=False)))
+    deps["smoke_test_server"] = lambda: called.append(1) or ("failed", "x")
+    rows, healthy = _rows(deps)
+    for name in ("mcp python", ".mcp.json", "mcp tools"):
+        assert rows[name] == (True, "not set up (optional)")
+    assert not called and healthy is True
+
+
+def test_update_flow_runs_smoke_test_and_shows_emb52_on_failure():
+    from rich.console import Console
+
+    con = Console(record=True, width=200)
+    rec = Recorder(state=ALL_GOOD)
+    deps = make_deps(rec)
+    deps["smoke_test_server"] = lambda: ("missing-tools", "kg_path")
+    assert cli.main([], console=con, deps=deps, input_fn=lambda: "u") == 0
+    text = con.export_text()
+    assert "EMB-52" in text and "kg_path" in text
+    assert "server check failed (missing-tools)" in text
+
+
+def test_update_flow_reports_a_passing_smoke_in_the_receipt():
+    from rich.console import Console
+
+    con = Console(record=True, width=200)
+    assert (
+        cli.main([], console=con, deps=make_deps(Recorder(state=ALL_GOOD)), input_fn=lambda: "u")
+        == 0
+    )
+    text = con.export_text()
+    assert "EMB-52" not in text and "lists every tool" in text
+
+
+def test_update_flow_skips_smoke_when_mcp_not_installed():
+    from rich.console import Console
+
+    con = Console(record=True, width=200)
+    rec = Recorder(state=ALL_GOOD)
+    rec.mcp_deps = False
+    deps = make_deps(rec)
+    deps["smoke_test_server"] = lambda: (_ for _ in ()).throw(AssertionError("must not run"))
+    assert cli.main([], console=con, deps=deps, input_fn=lambda: "u") == 0
+    assert "Claude tools" not in con.export_text()

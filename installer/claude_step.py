@@ -10,6 +10,7 @@ configuration the server reads is therefore complete the moment the stack exists
 independent of the shell, the working directory, or whether the client is a GUI.
 """
 
+import json
 import os
 import subprocess
 from dataclasses import dataclass
@@ -220,6 +221,56 @@ def verify_mcp_server(run, repo_root, *, timeout=MCP_VERIFY_TIMEOUT):
     return _diagnose(res)
 
 
+EXPECTED_TOOLS = (
+    "enrich",
+    "vector_search",
+    "kg_find_entities",
+    "kg_get_entity",
+    "kg_neighbors",
+    "kg_path",
+    "kg_schema",
+    "embeddington_status",
+)
+
+
+def smoke_test_server(run, repo_root, *, timeout=MCP_VERIFY_TIMEOUT):
+    """Do a real MCP handshake against the server and check its tool list. Never raises.
+
+    Runs installer/mcp_smoke.py under the server's own `.mcp-venv` interpreter, in limited
+    mode so it passes even while the stores are still coming up. Unlike verify_mcp_server
+    (which only proves the process starts and exits on EOF), this proves a client can
+    connect and see every tool.
+
+    Args:
+        run: runner.run-compatible callable.
+        repo_root: the clone root.
+        timeout: seconds before the check is treated as hung.
+
+    Returns:
+        (status, detail): "ok" | "missing-tools" (detail names them) | "failed" (detail
+        is the stderr tail) | "timeout".
+    """
+    cmd = [
+        str(mcp_env.mcp_python(repo_root)),
+        str(repo_root / "installer" / "mcp_smoke.py"),
+        str(repo_root / "mcp" / "server.py"),
+    ]
+    try:
+        res = run(cmd, cwd=repo_root, env={**os.environ, **mcp_env.LIMITED_ENV}, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return "timeout", f"no answer after {timeout}s"
+    if res.rc != 0:
+        return "failed", _stderr_tail(res.err or res.out)
+    try:
+        listed = set(json.loads(res.out)["tools"])
+    except (ValueError, KeyError, TypeError):
+        return "failed", _stderr_tail(res.out or res.err) or "unreadable output"
+    missing = [name for name in EXPECTED_TOOLS if name not in listed]
+    if missing:
+        return "missing-tools", ", ".join(missing)
+    return "ok", ""
+
+
 _VERIFY_FIXES = {
     "no-interpreter": (
         "The server's .mcp-venv is missing or incomplete. Re-run embeddington-setup and "
@@ -242,6 +293,14 @@ _VERIFY_FIXES = {
         "The server started but never exited when its input closed. Run it by hand to "
         "watch it: .mcp-venv/bin/python mcp/server.py < /dev/null"
     ),
+    "missing-tools": (
+        "The server started but doesn't offer every tool, so the code and the install "
+        "are out of step. Run embeddington-setup again to update, then reopen Claude."
+    ),
+    "failed": (
+        "Run the check yourself to see the whole error: "
+        ".mcp-venv/bin/python installer/mcp_smoke.py mcp/server.py"
+    ),
     "unknown": (
         "Run the probe yourself to see the whole error: "
         ".mcp-venv/bin/python mcp/server.py < /dev/null"
@@ -259,12 +318,13 @@ def mcp_verification_error(status, detail):
     Returns:
         errors.SetupError (EMB-52), or None when status is "verified".
     """
-    if status == "verified":
+    if status in ("verified", "ok"):
         return None
     said = f" It said: {detail}" if detail else ""
+    what = "is missing tools" if status == "missing-tools" else "didn't start when I probed it"
     return errors.SetupError(
         "EMB-52",
-        f"The MCP server didn't start when I probed it ({status}).{said}",
+        f"The MCP server {what} ({status}).{said}",
         _VERIFY_FIXES.get(status, _VERIFY_FIXES["unknown"]),
     )
 
@@ -291,6 +351,35 @@ def _mcp_add_argv(repo_root):
         str(mcp_env.mcp_python(repo_root)),
         str(repo_root / "mcp" / "server.py"),
     ]
+
+
+def registered_command(run):
+    """The command and args Claude has on file for our user-scope registration.
+
+    Parses `claude mcp get`. Args is returned as ONE element: our registration passes a
+    single arg, and Claude prints args joined by spaces, so splitting would break a clone
+    path that contains a space.
+
+    Args:
+        run: runner.run-compatible callable.
+
+    Returns:
+        [command, args] (args is "" if absent), or None when there is no registration,
+        no `claude` binary, or no Command line.
+    """
+    res = run(["claude", "mcp", "get", USER_SCOPE_NAME])
+    if res.rc != 0:
+        return None
+    command = args = None
+    for line in res.out.splitlines():
+        key, _, value = line.strip().partition(":")
+        if key == "Command" and command is None:
+            command = value.strip()
+        elif key == "Args" and args is None:
+            args = value.strip()
+    if not command:
+        return None
+    return [command, args or ""]
 
 
 def user_scope_present(run):

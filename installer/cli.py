@@ -6,6 +6,7 @@ stays import-free of the others.
 """
 
 import argparse
+import json
 import os
 import time
 from pathlib import Path
@@ -138,6 +139,8 @@ def _production_deps(repo_root, args, run=None, note=None):
         "ensure_claude_wiring": lambda console: claude_step.ensure_claude_wiring(
             console, run, repo_root
         ),
+        "smoke_test_server": lambda: claude_step.smoke_test_server(run, repo_root),
+        "registered_command": lambda: claude_step.registered_command(run),
         "install_cron": lambda console, assume_yes, input_fn: install_cron(
             console, run, repo_root, assume_yes=assume_yes, input_fn=input_fn
         ),
@@ -232,7 +235,9 @@ def _claude_receipt(wiring):
     return "  Claude:    verified — run `claude` from this clone to query the graph"
 
 
-def _update_receipt(did, points, entities, mcp_changed, cron_outcome, repo_root, wiring=None):
+def _update_receipt(
+    did, points, entities, mcp_changed, cron_outcome, repo_root, wiring=None, smoke=None
+):
     """Render a two-shape Update receipt: light when nothing structural changed,
     heavy (enumerated) when one-time upgrades landed.
 
@@ -243,6 +248,8 @@ def _update_receipt(did, points, entities, mcp_changed, cron_outcome, repo_root,
         cron_outcome: install_cron's or refresh_cron_line's return, or None if not
             offered.
         repo_root: the clone root (unused today; kept for symmetry with _cron_receipt).
+        wiring: the WiringResult from the Claude step, or None.
+        smoke: (status, detail) from smoke_test_server, or None when it did not run.
 
     Returns:
         A ready-to-print receipt string.
@@ -282,6 +289,12 @@ def _update_receipt(did, points, entities, mcp_changed, cron_outcome, repo_root,
         lines.extend(heavy)
     else:
         lines.append("  Stack, index, and settings already current.")
+    if smoke is not None:
+        status, _detail = smoke
+        if status == "ok":
+            lines.append("  Claude tools: server answered and lists every tool")
+        else:
+            lines.append(f"  Claude tools: server check failed ({status}) — see EMB-52 above")
     return "\n".join(lines)
 
 
@@ -423,6 +436,16 @@ def _update_flow(console, deps, args, input_fn):
     ui.rule(console, "Claude")
     wiring = deps["ensure_claude_wiring"](console)
 
+    # A real handshake, not just "the process starts": the only thing that proves a client
+    # can connect and see every tool. Only when the user has the server at all, and never
+    # fatal — the graph is already updated.
+    smoke = None
+    if deps["mcp_deps_installed"]():
+        smoke = deps["smoke_test_server"]()
+        error = claude_step.mcp_verification_error(*smoke)
+        if error is not None:
+            ui.show_error(console, error)
+
     mcp_changed = any(f.startswith("mcp/") for f in changed)
     cron_outcome = None
     if deps["cron_present"]():
@@ -435,7 +458,9 @@ def _update_flow(console, deps, args, input_fn):
 
     ui.rule(console, "Receipt")
     console.print(
-        _update_receipt(did, points, entities, mcp_changed, cron_outcome, _repo_root(), wiring)
+        _update_receipt(
+            did, points, entities, mcp_changed, cron_outcome, _repo_root(), wiring, smoke
+        )
     )
     return 0
 
@@ -487,17 +512,77 @@ def _notice_if_stale(console, deps):
     )
 
 
-def _doctor(console, deps):
-    """--check: render state + preflight, mutate nothing, exit 0 iff healthy.
+def _mcp_wiring_rows(deps, st):
+    """The three advisory doctor rows about how Claude reaches the server.
 
-    [CRITIC] embed is part of health: it powers vector_search, and a doctor that exits
-    0 with the embed container down blesses an install whose query path is dead. Only
-    mcp deps stay advisory (the graph is usable without Claude).
+    All three are advisory: MCP stays optional, so none of them may change the exit code.
+
+    Args:
+        deps: the step-function bundle (needs "registered_command" and
+            "smoke_test_server").
+        st: the detected InstallState.
+
+    Returns:
+        Rows of (name, ok, detail): mcp python, .mcp.json, mcp tools.
     """
-    ui.rule(console, "Doctor")
-    st = deps["detect_state"](console)
-    results = deps["run_preflight"](console)
-    _render_rows(console, results)
+    if not st.mcp_deps:
+        return [
+            (name, True, "not set up (optional)")
+            for name in ("mcp python", ".mcp.json", "mcp tools")
+        ]
+    root = _repo_root()
+    expected = mcp_env.mcp_python(root)
+
+    registered = deps["registered_command"]()
+    if registered is None:
+        python_row = ("mcp python", True, f"not registered as {claude_step.USER_SCOPE_NAME}")
+    elif not Path(registered[0]).exists():
+        python_row = ("mcp python", False, f"Claude is wired to {registered[0]}, which is gone")
+    elif Path(registered[0]) != expected:
+        python_row = (
+            "mcp python",
+            False,
+            f"Claude is wired to {registered[0]}, not this clone's {expected}",
+        )
+    else:
+        python_row = ("mcp python", True, f"Claude is wired to {expected}")
+
+    project_file = root / ".mcp.json"
+    try:
+        servers = json.loads(project_file.read_text()).get("mcpServers", {})
+        commands = [spec.get("command", "") for spec in servers.values()]
+    except (OSError, ValueError, AttributeError):
+        config_row = (".mcp.json", True, "none in this clone")
+    else:
+        gone = [c for c in commands if c and not (root / c).exists()]
+        config_row = (
+            (".mcp.json", False, f"names {gone[0]}, which isn't there")
+            if gone
+            else (".mcp.json", True, "its interpreter exists")
+        )
+
+    status, detail = deps["smoke_test_server"]()
+    tools_row = (
+        ("mcp tools", True, "server answered and lists every tool")
+        if status == "ok"
+        else ("mcp tools", False, f"{status}" + (f": {detail}" if detail else ""))
+    )
+    return [python_row, config_row, tools_row]
+
+
+def _doctor_rows(deps):
+    """Gather everything --check reports, without printing it.
+
+    Args:
+        deps: the step-function bundle.
+
+    Returns:
+        (preflight results, rows of (name, ok, detail), healthy). `healthy` is the exit
+        decision: preflight plus the core install checks. The MCP rows are advisory and
+        never feed it.
+    """
+    st = deps["detect_state"](None)
+    results = deps["run_preflight"](None)
     rows = [
         ("consumer/.env", st.env_present, "present" if st.env_present else "missing (EMB-33)"),
         (
@@ -538,9 +623,8 @@ def _doctor(console, deps):
             if st.mcp_registered
             else "this clone only (project scope)",
         ),
+        *_mcp_wiring_rows(deps, st),
     ]
-    ui.check_rows(console, rows)
-    hard_checks_ok = all(r.ok for r in results)
     install_ok = (
         st.env_present
         and st.containers_running
@@ -548,7 +632,21 @@ def _doctor(console, deps):
         and st.stores_populated
         and st.cursor_present
     )
-    return 0 if (hard_checks_ok and install_ok) else 1
+    return results, rows, all(r.ok for r in results) and install_ok
+
+
+def _doctor(console, deps):
+    """--check: render state + preflight, mutate nothing, exit 0 iff healthy.
+
+    [CRITIC] embed is part of health: it powers vector_search, and a doctor that exits
+    0 with the embed container down blesses an install whose query path is dead. The MCP
+    rows stay advisory (the graph is usable without Claude).
+    """
+    ui.rule(console, "Doctor")
+    results, rows, healthy = _doctor_rows(deps)
+    _render_rows(console, results)
+    ui.check_rows(console, rows)
+    return 0 if healthy else 1
 
 
 def _gate_preflight(console, results):
