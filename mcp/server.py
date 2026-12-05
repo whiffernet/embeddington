@@ -14,16 +14,20 @@ the same code works for both setups.
 from __future__ import annotations
 
 import asyncio
+import importlib
 import logging
 import os
 import sys
 import time
+import types
 from pathlib import Path
 from typing import Annotated, Any, Optional, TypedDict
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
+from fastmcp.server.middleware import Middleware, MiddlewareContext
 from pydantic import Field
 
 # Load .env BEFORE importing config — config reads env vars at module level.
@@ -87,7 +91,7 @@ if _FALLBACK_PASSWORD:
 #   2. As a direct script (Claude Desktop calling `python3 .../server.py`) — script-style
 # We support both for test ergonomics.
 try:
-    from . import config
+    from . import config, probe
     from . import release as release_mod
     from .arango_client import ArangoError, ArangoKGClient
     from .embedding_client import EmbeddingClient
@@ -97,6 +101,7 @@ try:
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import config  # type: ignore[no-redef,import-not-found]
+    import probe  # type: ignore[no-redef,import-not-found]
     import release as release_mod  # type: ignore[no-redef,import-not-found]
     from arango_client import ArangoError, ArangoKGClient  # type: ignore[no-redef,import-not-found]
     from embedding_client import EmbeddingClient  # type: ignore[no-redef,import-not-found]
@@ -143,6 +148,22 @@ _lexical_last_reensure: float = float("-inf")
 # It is checked-and-set before the first `await` in _maybe_reprobe, so no
 # asyncio.Lock is needed for that atomicity.
 _lexical_reensure_in_flight: bool = False
+
+# --- Limited mode (opt-in, issue #164) ---------------------------------------
+# "full" is normal operation. "limited" means the server started while the local
+# stack was down (unreachable, or the collection not restored yet) and
+# LimitedModeGate answers tool calls with a plain explanation until a recovery
+# probe passes. Never "limited" unless config.LIMITED_MODE opted in.
+_mode: str = "full"
+_limited_reasons: list[str] = []
+# Per-service view for the status tool. Values: ok, down, not-restored, warn, unknown.
+_service_state: dict[str, str] = {"qdrant": "unknown", "embed": "unknown", "arango": "unknown"}
+# Monotonic time of the last recovery probe (-inf: none yet) and a single-flight flag,
+# both checked-and-set before the first `await` in _try_recover.
+_limited_last_probe: float = float("-inf")
+_limited_probe_in_flight: bool = False
+# This file lives at <repo>/mcp/server.py. Tests repoint it at a tmp layout.
+_REPO_ROOT: Path = Path(__file__).resolve().parent.parent
 
 
 def _get_embed(index: str | None = None) -> EmbeddingClient:
@@ -294,6 +315,216 @@ class _ProbeKwargs(TypedDict):
     deadline: float
 
 
+def _probed_collections(*, warn: bool) -> list[str]:
+    """The Qdrant collections the startup/recovery probes must cover.
+
+    Args:
+        warn: Log the Neo4j "allowlisted but not served" warning (startup only,
+            so recovery attempts do not repeat it).
+
+    Returns:
+        Collection names to probe: the whole allowlist, or just the default one
+        under the Neo4j store (one database holds exactly one collection).
+    """
+    collections = sorted(config.ALLOWED_QDRANT_COLLECTIONS)
+    if config.STORE == "neo4j":
+        # One Neo4j database holds exactly the one collection its loader stamped,
+        # and the Neo4j client fails closed on any other name. Probe only the
+        # default; the rest of the allowlist is not served by this store.
+        unserved = [c for c in collections if c != config.DEFAULT_QDRANT_COLLECTION]
+        if unserved and warn:
+            logger.warning(
+                "EMBEDDINGTON_STORE=neo4j: collections %s are allowlisted but not served "
+                "(the database holds only %r); queries for them fail closed",
+                unserved,
+                config.DEFAULT_QDRANT_COLLECTION,
+            )
+        collections = [config.DEFAULT_QDRANT_COLLECTION]
+    return collections
+
+
+async def _run_stack_probes(
+    probe_kwargs: _ProbeKwargs, *, warn: bool
+) -> tuple[list[str], list[tuple[bool, str]], tuple[bool, str]]:
+    """Run the vector-store and embed probes concurrently.
+
+    Shared by startup (retrying) and limited-mode recovery (single-shot) so both
+    classify exactly the same checks.
+
+    Returns:
+        ``(collections, per-collection (ok, detail), embed (ok, detail))``.
+    """
+    qdrant = _get_qdrant()
+    collections = _probed_collections(warn=warn)
+    qdrant_results, embed_result = await asyncio.gather(
+        asyncio.gather(*(qdrant.probe_collection(c, **probe_kwargs) for c in collections)),
+        _get_embed().probe(**probe_kwargs),
+    )
+    return collections, list(qdrant_results), embed_result
+
+
+def _probe_arango_state() -> str:
+    """Run the warn-only Arango read probe; ``ok`` or ``warn``, never raises."""
+    try:
+        _get_arango().probe_read()
+        logger.info(
+            "Arango probe passed (db=%s user=%s)", config.ARANGO_DATABASE, config.ARANGO_USER
+        )
+        return "ok"
+    except Exception as exc:  # noqa: BLE001 — probe must never block startup
+        logger.warning(
+            "Arango probe FAILED (db=%s user=%s): %s — KG tools will return empty "
+            "results until fixed (check ARANGO_DATABASE / ARANGO_USER grants)",
+            config.ARANGO_DATABASE,
+            config.ARANGO_USER,
+            exc,
+        )
+        return "warn"
+
+
+def _enter_limited_mode(
+    reasons: list[str], qdrant_details: list[tuple[str, str]], embed_ok: bool
+) -> None:
+    """Switch to limited mode and record why, per service.
+
+    Args:
+        reasons: The operator-facing failure lines (same text the fatal refusal uses).
+        qdrant_details: ``(collection, probe detail)`` for each failed collection.
+        embed_ok: Whether the embed probe passed.
+    """
+    global _mode, _limited_reasons
+    if not qdrant_details:
+        qdrant_state = "ok"
+    elif any(probe.is_unreachable(d) for _, d in qdrant_details):
+        qdrant_state = "down"
+    else:
+        qdrant_state = "not-restored"
+    _mode = "limited"
+    _limited_reasons = list(reasons)
+    _service_state.update(qdrant=qdrant_state, embed="ok" if embed_ok else "down", arango="unknown")
+    logger.warning(
+        "Starting in LIMITED mode (EMBEDDINGTON_LIMITED_MODE=1): %s. Tool calls will "
+        "explain this and re-check at most every %.0fs.",
+        "; ".join(reasons),
+        config.LIMITED_REPROBE_SECONDS,
+    )
+
+
+async def _try_recover() -> bool:
+    """Leave limited mode if the stack now answers, probing at most once per window.
+
+    Single-flight: the caller that wins the flag awaits one single-shot probe of the
+    same checks startup runs (the per-request timeout is the existing
+    ``STARTUP_PROBE_TIMEOUT``); callers arriving meanwhile, or inside the throttle
+    window, return False at once and so get the limited result.
+
+    Returns:
+        True when the server is (now) in full mode and the call can be served.
+    """
+    global _mode, _limited_reasons, _limited_last_probe, _limited_probe_in_flight
+    if _mode != "limited":
+        return True
+    if _limited_probe_in_flight:
+        return False
+    now = time.monotonic()
+    if now - _limited_last_probe < config.LIMITED_REPROBE_SECONDS:
+        return False
+    _limited_last_probe = now
+    _limited_probe_in_flight = True
+    try:
+        # retries=0 makes the deadline moot; the per-request timeout is the bound.
+        kwargs: _ProbeKwargs = {
+            "retries": 0,
+            "backoff": 0.0,
+            "timeout": config.STARTUP_PROBE_TIMEOUT,
+            "deadline": config.STARTUP_PROBE_TIMEOUT,
+        }
+        try:
+            collections, qdrant_results, (embed_ok, embed_detail) = await _run_stack_probes(
+                kwargs, warn=False
+            )
+        except Exception as exc:  # noqa: BLE001 — a failed re-probe must not fail the call
+            logger.warning("limited-mode re-probe errored: %s", exc)
+            return False
+        failed = [(c, d) for c, (ok, d) in zip(collections, qdrant_results) if not ok]
+        if failed or not embed_ok:
+            reasons = [f"Qdrant collection '{c}' is not readable — {d}" for c, d in failed]
+            if not embed_ok:
+                reasons.append(f"Embedding endpoint is not usable — {embed_detail}")
+            _enter_limited_mode(reasons, failed, embed_ok)
+            return False
+        _mode = "full"
+        _limited_reasons = []
+        arango_state = await asyncio.to_thread(_probe_arango_state)
+        _service_state.update(qdrant="ok", embed="ok", arango=arango_state)
+        logger.info("Stack answered; leaving limited mode")
+        return True
+    finally:
+        _limited_probe_in_flight = False
+
+
+def _limited_message() -> str:
+    """The plain-language result a gated tool call gets while the stack is down."""
+    reasons = "; ".join(_limited_reasons) or "the stack has not answered"
+    if _consumer_managed():
+        fix = "run `embeddington start` in a terminal, then ask again"
+    else:
+        urls = []
+        if _service_state.get("qdrant") != "ok":
+            urls.append(config.NEO4J_URI if config.STORE == "neo4j" else config.QDRANT_URL)
+        if _service_state.get("embed") != "ok":
+            urls.append(config.EMBED_URL)
+        fix = f"check that {' and '.join(urls) or 'the stack'} is reachable"
+    return (
+        f"embeddington's local stack isn't answering yet, so this tool can't run. "
+        f"{reasons}. Fix: {fix}. For details, call embeddington_status."
+    )
+
+
+def _import_from_repo(module: str) -> types.ModuleType | None:
+    """Import a module from the repo root (``installer``, ``consumer``), or None.
+
+    The repo root is APPENDED to ``sys.path`` (once): this repo has a top-level
+    ``mcp/`` directory that would shadow the ``mcp`` SDK fastmcp imports if the
+    root were ever searched first. The standalone ``.mcp-venv`` does not install
+    the repo package, so the server cannot rely on a normal import.
+
+    Args:
+        module: Dotted module name, e.g. ``installer.update_record``.
+
+    Returns:
+        The module, or None on any failure (an absent package is not an error).
+    """
+    root = str(Path(__file__).resolve().parent.parent)
+    if root not in sys.path:
+        sys.path.append(root)
+    try:
+        return importlib.import_module(module)
+    except Exception:  # noqa: BLE001 — optional helper; absence is a normal state
+        return None
+
+
+def _consumer_managed() -> bool:
+    """True when the installer owns this clone: it may say ``embeddington start``.
+
+    All three must hold: ``consumer/.env`` exists; ``mcp/.env`` does not (that file
+    marks a hand-assembled, e.g. production, deployment); and the installer's
+    breadcrumb points at this repo root.
+    """
+    if not (_REPO_ROOT / "consumer" / ".env").is_file():
+        return False
+    if (_REPO_ROOT / "mcp" / ".env").exists():
+        return False
+    record = _import_from_repo("installer.install_record")
+    if record is None:
+        return False
+    try:
+        recorded = record.pointer_path().read_text().strip()
+        return bool(recorded) and Path(recorded).resolve() == _REPO_ROOT.resolve()
+    except OSError:
+        return False
+
+
 async def _isolation_sanity_check() -> None:
     """Verify the MCP's runtime configuration is safe to expose tools.
 
@@ -304,6 +535,10 @@ async def _isolation_sanity_check() -> None:
         genuine transport failures) and, on failure, land in the `leaks`
         list below and raise `SystemExit` — booting without either would
         only defer the same failure to each individual query.
+
+    With ``config.LIMITED_MODE`` (opt-in) the unreachable / collection-not-restored
+    failures do not raise: the server starts in limited mode instead (see
+    `LimitedModeGate`). Any other failure still raises.
 
     No Qdrant deny check in v1: there's no credential enforcement at the
     Qdrant layer (see spec §5). The future JWT-enabled version adds that.
@@ -338,31 +573,18 @@ async def _isolation_sanity_check() -> None:
     # single-host deployment a restart takes them down together — running them
     # in sequence would make the worst case the SUM of their deadlines, which
     # is what pushes startup past the MCP client's own init timeout.
-    collections = sorted(config.ALLOWED_QDRANT_COLLECTIONS)
-    if config.STORE == "neo4j":
-        # One Neo4j database holds exactly the one collection its loader stamped,
-        # and the Neo4j client fails closed on any other name. Probe only the
-        # default; the rest of the allowlist is not served by this store.
-        unserved = [c for c in collections if c != config.DEFAULT_QDRANT_COLLECTION]
-        if unserved:
-            logger.warning(
-                "EMBEDDINGTON_STORE=neo4j: collections %s are allowlisted but not served "
-                "(the database holds only %r); queries for them fail closed",
-                unserved,
-                config.DEFAULT_QDRANT_COLLECTION,
-            )
-        collections = [config.DEFAULT_QDRANT_COLLECTION]
-    qdrant_results, embed_result = await asyncio.gather(
-        asyncio.gather(*(qdrant.probe_collection(c, **probe_kwargs) for c in collections)),
-        _get_embed().probe(**probe_kwargs),
-    )
+    collections, qdrant_results, embed_result = await _run_stack_probes(probe_kwargs, warn=True)
 
+    # Raw probe details, kept next to the operator-facing lines so limited mode can
+    # classify them. qdrant_details is [(collection, detail)] for the failed ones.
+    qdrant_details: list[tuple[str, str]] = []
     for collection, (ok, detail) in zip(collections, qdrant_results):
         if not ok:
             # Carry the probe's own diagnosis into the fatal message. The
             # generic "check QDRANT_URL and that the collection exists" this
             # replaces sent an operator hunting a config bug during what was
             # actually a host outage.
+            qdrant_details.append((collection, detail))
             leaks.append(f"Qdrant collection '{collection}' is not readable — {detail}")
 
     # Every vector query embeds its input first, so an unreachable or misrouted
@@ -373,6 +595,17 @@ async def _isolation_sanity_check() -> None:
         leaks.append(f"Embedding endpoint is not usable — {embed_detail}")
 
     if leaks:
+        # Opt-in limited mode: only failures that can fix themselves qualify
+        # (host unreachable, collection not restored yet). Anything else — a
+        # rejected credential, a typo'd URL, a wrong embedding size — is a
+        # misconfiguration the user must fix, so it stays fatal. An embed 404 is a
+        # misrouted endpoint, not a restore in progress, so only Qdrant's counts.
+        recoverable = all(probe.is_recoverable(d) for _, d in qdrant_details) and (
+            embed_ok or probe.is_unreachable(embed_detail)
+        )
+        if config.LIMITED_MODE and recoverable:
+            _enter_limited_mode(leaks, qdrant_details, embed_ok)
+            return
         msg = "Refusing to start:\n  " + "\n  ".join(leaks)
         logger.error(msg)
         raise SystemExit(msg)
@@ -395,19 +628,7 @@ async def _isolation_sanity_check() -> None:
         logger.warning("chunk_text status probe failed at startup: %s", exc)
         _lexical_status = "unavailable"
 
-    try:
-        _get_arango().probe_read()
-        logger.info(
-            "Arango probe passed (db=%s user=%s)", config.ARANGO_DATABASE, config.ARANGO_USER
-        )
-    except Exception as exc:  # noqa: BLE001 — probe must never block startup
-        logger.warning(
-            "Arango probe FAILED (db=%s user=%s): %s — KG tools will return empty "
-            "results until fixed (check ARANGO_DATABASE / ARANGO_USER grants)",
-            config.ARANGO_DATABASE,
-            config.ARANGO_USER,
-            exc,
-        )
+    _service_state.update(qdrant="ok", embed="ok", arango=_probe_arango_state())
 
     logger.info("Embed probe passed")
 
@@ -429,12 +650,10 @@ def _startup_staleness_notice() -> Optional[str]:
     Reads the installer's own record; if the package isn't importable (a hand-assembled
     deployment), there is simply nothing to say.
     """
-    try:
-        # The installer package ships alongside mcp/ in embeddington; claudeGraph
-        # is a standalone repo with no such package, so this is unresolvable to
-        # mypy here (not just absent at runtime) — suppressed accordingly.
-        from installer import update_record  # type: ignore[import-not-found]
-    except ImportError:
+    # The installer package ships alongside mcp/ in embeddington; claudeGraph is a
+    # standalone repo with no such package, and .mcp-venv does not install it.
+    update_record = _import_from_repo("installer.update_record")
+    if update_record is None:
         return None
     try:
         tier, days = update_record.staleness(update_record.read_record())
@@ -484,7 +703,35 @@ async def _maybe_reprobe() -> None:
 
 # --- MCP server + tools ---------------------------------------------------
 
+
+class LimitedModeGate(Middleware):
+    """Answer tool calls with a plain "stack isn't up" result while in limited mode.
+
+    The tool list is never changed; every call except ``embeddington_status`` first
+    tries a throttled, single-flight recovery and is served if the stack is back.
+    """
+
+    async def on_call_tool(self, context: MiddlewareContext, call_next):
+        """Serve the call, or raise a ToolError explaining that the stack is down.
+
+        Args:
+            context: The middleware context; ``context.message.name`` is the tool.
+            call_next: Continues the chain to the real tool.
+
+        Returns:
+            The tool's result.
+
+        Raises:
+            ToolError: Limited mode is active and recovery did not succeed.
+        """
+        if _mode == "limited" and context.message.name != "embeddington_status":
+            if not await _try_recover():
+                raise ToolError(_limited_message())
+        return await call_next(context)
+
+
 mcp = FastMCP("embeddington")
+mcp.add_middleware(LimitedModeGate())
 
 
 # Release scoping (issue #154) ------------------------------------------------

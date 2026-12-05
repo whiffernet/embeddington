@@ -61,6 +61,18 @@ STARTUP_PROBE_TIMEOUT = float(os.environ.get("EMBEDDINGTON_STARTUP_PROBE_TIMEOUT
 # probe must preserve that, or the ceiling silently becomes a floor.
 STARTUP_PROBE_DEADLINE = float(os.environ.get("EMBEDDINGTON_STARTUP_DEADLINE", "15"))
 
+# Opt-in limited mode: when the local stack is down at startup (unreachable, or
+# the collection not restored yet), start anyway and answer tool calls with a
+# plain "stack isn't up" result, re-probing on later calls. Off by default; the
+# installer turns it on only for consumer-managed local installs. Production
+# deployments keep the fatal startup.
+LIMITED_MODE = os.environ.get("EMBEDDINGTON_LIMITED_MODE") == "1"
+# Minimum gap between recovery probes in limited mode, clamped to 15-30s so a
+# misconfigured value can neither hammer the stack nor leave the user waiting.
+LIMITED_REPROBE_SECONDS = min(
+    30.0, max(15.0, float(os.environ.get("EMBEDDINGTON_LIMITED_REPROBE_SECONDS", "20")))
+)
+
 # --- Hardcoded scope (defense-in-depth) -----------------------------------
 # The default configuration uses the consumer's own container root user for
 # both Qdrant and Arango. A scoped read-only user is optional hardening an

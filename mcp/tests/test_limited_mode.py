@@ -1,0 +1,414 @@
+"""Tests for opt-in limited mode (issue #164): start with the stack down, recover on use."""
+
+import asyncio
+import importlib
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+import server as srv
+from fastmcp.exceptions import ToolError
+
+_REAL_CONSUMER_MANAGED = srv._consumer_managed
+
+UNREACHABLE = "no response from http://q after 4 attempt(s) in 9.0s — last error: ConnectError"
+NOT_RESTORED = "http://q answered HTTP 404 — collection 'technology' does not exist"
+UNAUTHORIZED = "http://q answered HTTP 401 — credential rejected"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_state(monkeypatch, tmp_path):
+    """Restore module state after each test and keep the real state dir untouched."""
+    monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(srv, "_mode", "full")
+    monkeypatch.setattr(srv, "_limited_reasons", [])
+    monkeypatch.setattr(
+        srv, "_service_state", {"qdrant": "unknown", "embed": "unknown", "arango": "unknown"}
+    )
+    monkeypatch.setattr(srv, "_limited_last_probe", float("-inf"))
+    monkeypatch.setattr(srv, "_limited_probe_in_flight", False)
+    monkeypatch.setattr(srv, "_lexical_status", "absent")
+    monkeypatch.setattr(srv.config, "LIMITED_MODE", True)
+    monkeypatch.setattr(srv.config, "LIMITED_REPROBE_SECONDS", 20.0)
+    monkeypatch.setattr(srv, "_consumer_managed", lambda: True)
+
+
+def _fake_stack(monkeypatch, qdrant=(True, ""), embed=(True, "")):
+    fake_qdrant = AsyncMock()
+    fake_qdrant.probe_collection = AsyncMock(return_value=qdrant)
+    fake_qdrant.chunk_text_status = AsyncMock(return_value="ready")
+    monkeypatch.setattr(srv, "_get_qdrant", lambda collection=None: fake_qdrant)
+    fake_embed = AsyncMock()
+    fake_embed.probe = AsyncMock(return_value=embed)
+    monkeypatch.setattr(srv, "_get_embed", lambda *a, **k: fake_embed)
+    fake_arango = MagicMock()
+    fake_arango.probe_read = MagicMock(return_value=None)
+    monkeypatch.setattr(srv, "_get_arango", lambda: fake_arango)
+    return fake_qdrant, fake_embed
+
+
+def _ctx(name):
+    return SimpleNamespace(message=SimpleNamespace(name=name))
+
+
+# --- startup classification -------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_unreachable_stack_enters_limited_mode_when_opted_in(monkeypatch):
+    _fake_stack(monkeypatch, qdrant=(False, UNREACHABLE))
+    await srv._isolation_sanity_check()
+    assert srv._mode == "limited"
+    assert srv._service_state["qdrant"] == "down"
+    assert any("Qdrant" in r for r in srv._limited_reasons)
+
+
+@pytest.mark.asyncio
+async def test_unreachable_stack_still_fatal_when_not_opted_in(monkeypatch):
+    monkeypatch.setattr(srv.config, "LIMITED_MODE", False)
+    _fake_stack(monkeypatch, qdrant=(False, UNREACHABLE))
+    with pytest.raises(SystemExit):
+        await srv._isolation_sanity_check()
+    assert srv._mode == "full"
+
+
+@pytest.mark.asyncio
+async def test_missing_collection_is_limited_not_restored(monkeypatch):
+    _fake_stack(monkeypatch, qdrant=(False, NOT_RESTORED))
+    await srv._isolation_sanity_check()
+    assert srv._mode == "limited" and srv._service_state["qdrant"] == "not-restored"
+
+
+@pytest.mark.asyncio
+async def test_embed_down_is_limited(monkeypatch):
+    _fake_stack(monkeypatch, embed=(False, UNREACHABLE))
+    await srv._isolation_sanity_check()
+    assert srv._mode == "limited"
+    assert srv._service_state["embed"] == "down"
+    assert srv._service_state["qdrant"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_non_recoverable_probe_failure_stays_fatal_even_opted_in(monkeypatch):
+    _fake_stack(monkeypatch, qdrant=(False, UNAUTHORIZED))
+    with pytest.raises(SystemExit):
+        await srv._isolation_sanity_check()
+
+
+@pytest.mark.asyncio
+async def test_one_recoverable_one_not_stays_fatal(monkeypatch):
+    _fake_stack(monkeypatch, qdrant=(False, UNREACHABLE), embed=(False, UNAUTHORIZED))
+    with pytest.raises(SystemExit):
+        await srv._isolation_sanity_check()
+
+
+@pytest.mark.asyncio
+async def test_healthy_start_records_ok_states(monkeypatch):
+    _fake_stack(monkeypatch)
+    await srv._isolation_sanity_check()
+    assert srv._mode == "full"
+    assert srv._service_state == {"qdrant": "ok", "embed": "ok", "arango": "ok"}
+
+
+@pytest.mark.asyncio
+async def test_arango_probe_failure_is_warn_state(monkeypatch):
+    _fake_stack(monkeypatch)
+    bad_arango = MagicMock(probe_read=MagicMock(side_effect=RuntimeError("bad grant")))
+    monkeypatch.setattr(srv, "_get_arango", lambda: bad_arango)
+    await srv._isolation_sanity_check()
+    assert srv._service_state["arango"] == "warn"
+
+
+def test_missing_password_stays_fatal_in_limited_mode(monkeypatch):
+    monkeypatch.setattr(srv.config, "ARANGO_PASSWORD", "")
+    with pytest.raises(SystemExit, match="ARANGO_PASSWORD"):
+        srv.main()
+
+
+def test_remote_root_stays_fatal_in_limited_mode(monkeypatch):
+    monkeypatch.setattr(srv.config, "ARANGO_PASSWORD", "pw")
+    monkeypatch.setattr(srv.config, "ARANGO_USER", "root")
+    monkeypatch.setattr(srv.config, "ARANGO_URL", "http://remote-db.example:8529")
+    monkeypatch.delenv("EMBEDDINGTON_ALLOW_REMOTE_ROOT", raising=False)
+    with pytest.raises(SystemExit, match="kg_servicenow_ro"):
+        srv.main()
+
+
+# --- the gate ----------------------------------------------------------------
+
+
+def _limit(monkeypatch):
+    monkeypatch.setattr(srv, "_mode", "limited")
+    monkeypatch.setattr(srv, "_limited_reasons", ["Qdrant collection 'technology' is not readable"])
+    monkeypatch.setattr(
+        srv, "_service_state", {"qdrant": "down", "embed": "ok", "arango": "unknown"}
+    )
+
+
+@pytest.mark.asyncio
+async def test_gate_raises_tool_error_with_fix_text_while_down(monkeypatch):
+    _limit(monkeypatch)
+    monkeypatch.setattr(srv, "_try_recover", AsyncMock(return_value=False))
+    call_next = AsyncMock()
+    with pytest.raises(ToolError) as exc:
+        await srv.LimitedModeGate().on_call_tool(_ctx("vector_search"), call_next)
+    assert "embeddington start" in str(exc.value)
+    assert "embeddington_status" in str(exc.value)
+    call_next.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_gate_names_the_url_when_not_consumer_managed(monkeypatch):
+    _limit(monkeypatch)
+    monkeypatch.setattr(srv, "_consumer_managed", lambda: False)
+    monkeypatch.setattr(srv.config, "QDRANT_URL", "http://qdrant.example:6333")
+    monkeypatch.setattr(srv, "_try_recover", AsyncMock(return_value=False))
+    with pytest.raises(ToolError) as exc:
+        await srv.LimitedModeGate().on_call_tool(_ctx("vector_search"), AsyncMock())
+    assert "embeddington start" not in str(exc.value)
+    assert "http://qdrant.example:6333" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_gate_lets_status_tool_through_while_down(monkeypatch):
+    _limit(monkeypatch)
+    recover = AsyncMock(return_value=False)
+    monkeypatch.setattr(srv, "_try_recover", recover)
+    call_next = AsyncMock(return_value="status")
+    out = await srv.LimitedModeGate().on_call_tool(_ctx("embeddington_status"), call_next)
+    assert out == "status"
+    recover.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_gate_is_transparent_in_full_mode(monkeypatch):
+    recover = AsyncMock(return_value=False)
+    monkeypatch.setattr(srv, "_try_recover", recover)
+    call_next = AsyncMock(return_value="ok")
+    assert await srv.LimitedModeGate().on_call_tool(_ctx("vector_search"), call_next) == "ok"
+    recover.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_limited_mode_recovers_on_next_call_after_window(monkeypatch):
+    _limit(monkeypatch)
+    fake_qdrant, fake_embed = _fake_stack(monkeypatch)
+    call_next = AsyncMock(return_value="served")
+    out = await srv.LimitedModeGate().on_call_tool(_ctx("vector_search"), call_next)
+    assert out == "served"
+    assert srv._mode == "full"
+    assert srv._limited_reasons == []
+    assert srv._service_state["qdrant"] == "ok" and srv._service_state["embed"] == "ok"
+    # Single-shot probes with the existing per-request timeout.
+    assert fake_qdrant.probe_collection.await_args.kwargs["retries"] == 0
+    assert fake_embed.probe.await_args.kwargs["timeout"] == srv.config.STARTUP_PROBE_TIMEOUT
+
+
+@pytest.mark.asyncio
+async def test_failed_recovery_stays_limited(monkeypatch):
+    _limit(monkeypatch)
+    _fake_stack(monkeypatch, qdrant=(False, UNREACHABLE))
+    with pytest.raises(ToolError):
+        await srv.LimitedModeGate().on_call_tool(_ctx("vector_search"), AsyncMock())
+    assert srv._mode == "limited"
+    assert srv._service_state["qdrant"] == "down"
+
+
+@pytest.mark.asyncio
+async def test_reprobe_is_throttled_within_window(monkeypatch):
+    _limit(monkeypatch)
+    fake_qdrant, fake_embed = _fake_stack(monkeypatch, qdrant=(False, UNREACHABLE))
+    gate = srv.LimitedModeGate()
+    for _ in range(2):
+        with pytest.raises(ToolError):
+            await gate.on_call_tool(_ctx("vector_search"), AsyncMock())
+    fake_embed.probe.assert_awaited_once()
+    fake_qdrant.probe_collection.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_call_during_probe_gets_limited_result(monkeypatch):
+    _limit(monkeypatch)
+    release = asyncio.Event()
+    started = asyncio.Event()
+    fake_qdrant, fake_embed = _fake_stack(monkeypatch)
+
+    async def slow_probe(*a, **k):
+        started.set()
+        await release.wait()
+        return True, ""
+
+    fake_embed.probe = AsyncMock(side_effect=slow_probe)
+    gate = srv.LimitedModeGate()
+    first = asyncio.create_task(
+        gate.on_call_tool(_ctx("vector_search"), AsyncMock(return_value="served"))
+    )
+    await started.wait()
+    with pytest.raises(ToolError):
+        await asyncio.wait_for(gate.on_call_tool(_ctx("kg_schema"), AsyncMock()), timeout=1)
+    release.set()
+    assert await first == "served"
+    assert srv._mode == "full"
+
+
+# --- config ------------------------------------------------------------------
+
+
+@pytest.fixture
+def reloaded_config(monkeypatch):
+    """Reload config under given env values; reload again on teardown (env restored)."""
+    import config
+
+    def _load(**env):
+        for key in ("EMBEDDINGTON_LIMITED_MODE", "EMBEDDINGTON_LIMITED_REPROBE_SECONDS"):
+            monkeypatch.delenv(key, raising=False)
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        return importlib.reload(config)
+
+    yield _load
+    for key in ("EMBEDDINGTON_LIMITED_MODE", "EMBEDDINGTON_LIMITED_REPROBE_SECONDS"):
+        monkeypatch.delenv(key, raising=False)
+    importlib.reload(config)
+
+
+@pytest.mark.parametrize("raw,expected", [("5", 15.0), ("99", 30.0), (None, 20.0), ("25", 25.0)])
+def test_reprobe_interval_is_clamped(reloaded_config, raw, expected):
+    env = {} if raw is None else {"EMBEDDINGTON_LIMITED_REPROBE_SECONDS": raw}
+    assert reloaded_config(**env).LIMITED_REPROBE_SECONDS == expected
+
+
+def test_limited_mode_flag_is_opt_in(reloaded_config):
+    assert reloaded_config().LIMITED_MODE is False
+    assert reloaded_config(EMBEDDINGTON_LIMITED_MODE="1").LIMITED_MODE is True
+    assert reloaded_config(EMBEDDINGTON_LIMITED_MODE="true").LIMITED_MODE is False
+
+
+# --- probe classification -----------------------------------------------------
+
+
+def test_probe_classifiers():
+    import probe
+
+    assert probe.is_unreachable(UNREACHABLE) and not probe.is_missing_collection(UNREACHABLE)
+    assert probe.is_missing_collection(NOT_RESTORED) and not probe.is_unreachable(NOT_RESTORED)
+    assert probe.is_recoverable(UNREACHABLE) and probe.is_recoverable(NOT_RESTORED)
+    assert not probe.is_recoverable(UNAUTHORIZED)
+
+
+@pytest.mark.asyncio
+async def test_classifier_matches_what_probe_with_retry_emits():
+    import httpx
+    import probe
+
+    async def attempt():
+        raise httpx.ConnectError("refused")
+
+    ok, detail = await probe.probe_with_retry(attempt, target="http://q", what="Qdrant")
+    assert not ok and probe.is_unreachable(detail)
+
+
+# --- consumer-managed detection and repo imports ------------------------------
+
+
+def _layout(tmp_path, *, consumer_env=True, mcp_env=False):
+    (tmp_path / "consumer").mkdir()
+    (tmp_path / "mcp").mkdir()
+    if consumer_env:
+        (tmp_path / "consumer" / ".env").write_text("ARANGO_ROOT_PASSWORD=x\n")
+    if mcp_env:
+        (tmp_path / "mcp" / ".env").write_text("ARANGO_PASSWORD=x\n")
+
+
+def _breadcrumb(tmp_path, monkeypatch, target):
+    state = tmp_path / "state"
+    state.mkdir(exist_ok=True)
+    (state / "install_path").write_text(f"{target}\n")
+
+
+def test_consumer_managed_false_when_mcp_env_override_exists(tmp_path, monkeypatch):
+    monkeypatch.setattr(srv, "_consumer_managed", _REAL_CONSUMER_MANAGED)
+    monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _layout(repo, mcp_env=True)
+    _breadcrumb(tmp_path, monkeypatch, repo)
+    monkeypatch.setattr(srv, "_REPO_ROOT", repo)
+    assert srv._consumer_managed() is False
+
+
+def test_consumer_managed_true_for_installer_layout(tmp_path, monkeypatch):
+    monkeypatch.setattr(srv, "_consumer_managed", _REAL_CONSUMER_MANAGED)
+    monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _layout(repo)
+    _breadcrumb(tmp_path, monkeypatch, repo)
+    monkeypatch.setattr(srv, "_REPO_ROOT", repo)
+    assert srv._consumer_managed() is True
+
+
+def test_consumer_managed_false_without_consumer_env(tmp_path, monkeypatch):
+    monkeypatch.setattr(srv, "_consumer_managed", _REAL_CONSUMER_MANAGED)
+    monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _layout(repo, consumer_env=False)
+    _breadcrumb(tmp_path, monkeypatch, repo)
+    monkeypatch.setattr(srv, "_REPO_ROOT", repo)
+    assert srv._consumer_managed() is False
+
+
+def test_consumer_managed_false_when_breadcrumb_points_elsewhere(tmp_path, monkeypatch):
+    monkeypatch.setattr(srv, "_consumer_managed", _REAL_CONSUMER_MANAGED)
+    monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _layout(repo)
+    _breadcrumb(tmp_path, monkeypatch, tmp_path / "other")
+    monkeypatch.setattr(srv, "_REPO_ROOT", repo)
+    assert srv._consumer_managed() is False
+
+
+def test_consumer_managed_false_without_breadcrumb(tmp_path, monkeypatch):
+    monkeypatch.setattr(srv, "_consumer_managed", _REAL_CONSUMER_MANAGED)
+    monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _layout(repo)
+    monkeypatch.setattr(srv, "_REPO_ROOT", repo)
+    assert srv._consumer_managed() is False
+
+
+def test_import_from_repo_does_not_shadow_the_mcp_sdk():
+    assert srv._import_from_repo("installer.update_record") is not None
+    import mcp.types
+
+    assert "site-packages" in mcp.types.__file__
+
+
+def test_import_from_repo_returns_none_for_missing_module():
+    assert srv._import_from_repo("installer.no_such_module") is None
+
+
+# --- tool list ----------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_tool_list_is_identical_in_both_modes(monkeypatch):
+    full = sorted(t.name for t in await srv.mcp.list_tools())
+    _limit(monkeypatch)
+    limited = sorted(t.name for t in await srv.mcp.list_tools())
+    assert full == limited and full
+
+
+@pytest.mark.asyncio
+async def test_registered_middleware_turns_limited_call_into_tool_error(monkeypatch):
+    """End to end through FastMCP: the gate is registered and its ToolError reaches the client."""
+    from fastmcp import Client
+
+    _limit(monkeypatch)
+    monkeypatch.setattr(srv, "_try_recover", AsyncMock(return_value=False))
+    async with Client(srv.mcp) as client:
+        with pytest.raises(ToolError, match="embeddington start"):
+            await client.call_tool("kg_schema", {})
