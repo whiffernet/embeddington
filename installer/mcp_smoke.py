@@ -19,6 +19,10 @@ from pathlib import Path
 # Bounds a hung server so it cannot hang the update; the caller's timeout is the backstop.
 HANDSHAKE_TIMEOUT = 45
 
+# Declared as our client name so the server does not record this check as a real client.
+# Must equal installer.mcp_clients.SMOKE_CLIENT_NAME (pinned by a test).
+CLIENT_NAME = "embeddington-smoke"
+
 
 async def _list_tools(server: Path) -> list[str]:
     """Connect to the server over stdio and return its tool names.
@@ -29,6 +33,7 @@ async def _list_tools(server: Path) -> list[str]:
     """
     from fastmcp import Client
     from fastmcp.client.transports import PythonStdioTransport
+    from mcp.types import Implementation
 
     transport = PythonStdioTransport(
         str(server),
@@ -37,11 +42,12 @@ async def _list_tools(server: Path) -> list[str]:
         python_cmd=sys.executable,
         keep_alive=False,
     )
+    info = Implementation(name=CLIENT_NAME, version="0")
     try:
         # The legacy initialize handshake is what real Claude clients use.
-        client = Client(transport, mode="legacy")
+        client = Client(transport, client_info=info, mode="legacy")
     except TypeError:  # an older fastmcp has no handshake modes; it only speaks legacy
-        client = Client(transport)
+        client = Client(transport, client_info=info)
     async with client:
         return [tool.name for tool in await client.list_tools()]
 

@@ -1,10 +1,14 @@
 """smoke_test_server: the real MCP handshake, run through the injected runner."""
 
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 
-from installer import claude_step, mcp_env
+import pytest
+
+from installer import claude_step, mcp_clients, mcp_env
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
 
@@ -100,3 +104,67 @@ def test_the_smoke_script_imports_only_stdlib_and_fastmcp():
     """It runs under .mcp-venv, where the installer package does not exist."""
     src = (Path(claude_step.__file__).parent / "mcp_smoke.py").read_text()
     assert "import installer" not in src and "from installer" not in src
+
+
+def test_the_smoke_client_name_matches_what_the_recorder_ignores():
+    src = (Path(claude_step.__file__).parent / "mcp_smoke.py").read_text()
+    assert f'CLIENT_NAME = "{mcp_clients.SMOKE_CLIENT_NAME}"' in src
+
+
+STUB = """
+import os
+from pathlib import Path
+from fastmcp import FastMCP
+from fastmcp.server.middleware import Middleware
+
+class Rec(Middleware):
+    async def on_initialize(self, context, call_next):
+        result = await call_next(context)
+        p = context.message.params
+        info = getattr(p, "client_info", None) or getattr(p, "clientInfo", None)
+        Path(os.environ["STUB_OUT"]).write_text(info.name)
+        return result
+
+mcp = FastMCP("stub")
+mcp.add_middleware(Rec())
+
+@mcp.tool
+def ping() -> str:
+    return "pong"
+
+mcp.tool(name="limited_" + os.environ.get("EMBEDDINGTON_LIMITED_MODE", "unset"))(lambda: "x")
+
+if __name__ == "__main__":
+    mcp.run()
+"""
+
+
+def _run_real_smoke(tmp_path):
+    pytest.importorskip("fastmcp")
+    server = tmp_path / "mcp" / "server.py"
+    server.parent.mkdir()
+    server.write_text(STUB)
+    out = tmp_path / "client_name.txt"
+    script = Path(claude_step.__file__).parent / "mcp_smoke.py"
+    env = {**os.environ, **mcp_env.LIMITED_ENV, "STUB_OUT": str(out)}
+    res = subprocess.run(
+        [sys.executable, str(script), str(server)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return res, out
+
+
+def test_the_real_script_lists_tools_and_the_env_reaches_the_server(tmp_path):
+    res, _ = _run_real_smoke(tmp_path)
+    assert res.returncode == 0, res.stderr
+    tools = json.loads(res.stdout.strip().splitlines()[-1])["tools"]
+    assert tools == sorted(["ping", "limited_1"])
+
+
+def test_the_real_script_identifies_itself_as_the_smoke_client(tmp_path):
+    res, out = _run_real_smoke(tmp_path)
+    assert res.returncode == 0, res.stderr
+    assert out.read_text() == mcp_clients.SMOKE_CLIENT_NAME

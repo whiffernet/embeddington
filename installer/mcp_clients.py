@@ -20,6 +20,11 @@ from consumer import state_paths
 
 CLIENTS_NAME = "mcp_clients.json"
 
+# The installer's own handshake check (installer/mcp_smoke.py) identifies itself with this
+# name. It is not a real client, so recording it would fake a "connected" entry.
+# mcp_smoke.py cannot import this package and holds the same literal; a test pins them.
+SMOKE_CLIENT_NAME = "embeddington-smoke"
+
 
 def clients_path(env=None, home=None):
     """Where the record lives, following the same ladder as every other state file.
@@ -65,6 +70,8 @@ def record_client(name, version, *, env=None, home=None, now=None):
         home: forwarded to `clients_path`.
         now: datetime override (injected in tests).
     """
+    if name == SMOKE_CLIENT_NAME:
+        return
     try:
         stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         clients = read_clients(env=env, home=home)
