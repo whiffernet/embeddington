@@ -14,7 +14,7 @@ NOW = datetime(2026, 12, 4, 6, 0, 0)
 
 
 def console():
-    return Console(file=io.StringIO(), force_terminal=False, width=100)
+    return Console(file=io.StringIO(), force_terminal=False, width=400)
 
 
 def offer(tmp_path, *, shell="/bin/zsh", path="/usr/bin", assume_yes=False, answers=("y",), **kw):

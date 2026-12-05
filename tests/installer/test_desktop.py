@@ -23,8 +23,9 @@ from tests.installer.conftest import FakeRun
 
 T0 = datetime(2026, 12, 4, 12, 0, 0, 500000, tzinfo=timezone.utc)
 CONFIG_REL = Path("Library/Application Support/Claude/claude_desktop_config.json")
-SECRET = "hunter2-never-print-me"
-TOKEN = "sentinel-token-never-print-me"
+# Canary values standing in for credentials; they must never reach any output.
+CANARY = "hunter2-never-print-me"
+CANARY_2 = "sentinel-token-never-print-me"
 SMOKE_OK = RunResult(0, json.dumps({"tools": list(claude_step.EXPECTED_TOOLS)}), "")
 
 
@@ -187,11 +188,11 @@ def test_detect_desktop_on_macos_finds_the_app_or_its_config_dir(tmp_path):
 def test_bundle_is_a_zip_with_manifest_at_root_and_no_secrets(tmp_path, monkeypatch, variant):
     default_state_dir(monkeypatch, tmp_path)
     monkeypatch.setattr(desktop, "BUNDLE_VARIANT", variant)
-    monkeypatch.setenv("ARANGO_PASSWORD", SECRET)
+    monkeypatch.setenv("ARANGO_PASSWORD", CANARY)
     root = clone(tmp_path)
     for env_file in (root / "mcp" / ".env", root / "consumer" / ".env"):
         env_file.parent.mkdir(parents=True, exist_ok=True)
-        env_file.write_text(f"ARANGO_PASSWORD={SECRET}\nARANGO_ROOT_PASSWORD={SECRET}\n")
+        env_file.write_text(f"ARANGO_PASSWORD={CANARY}\nARANGO_ROOT_PASSWORD={CANARY}\n")
 
     path = desktop.build_bundle(root, tmp_path / "out", "v0.14.10")
 
@@ -200,7 +201,7 @@ def test_bundle_is_a_zip_with_manifest_at_root_and_no_secrets(tmp_path, monkeypa
         assert "manifest.json" in zf.namelist()
         for name in zf.namelist():
             text = zf.read(name).decode()
-            assert "PASSWORD" not in text and SECRET not in text, name
+            assert "PASSWORD" not in text and CANARY not in text, name
         manifest = json.loads(zf.read("manifest.json"))
     assert manifest["server"]["mcp_config"]["env"] == {"EMBEDDINGTON_LIMITED_MODE": "1"}
     assert sorted(p.name for p in path.parent.iterdir()) == [path.name], "no temp file left"
@@ -305,11 +306,11 @@ def test_preview_shows_our_state_dir_but_hides_every_other_env_value(tmp_path):
         "env": {
             "EMBEDDINGTON_LIMITED_MODE": "1",
             "EMBEDDINGTON_HOME": "/x/state",
-            "ARANGO_PASSWORD": SECRET,
+            "ARANGO_PASSWORD": CANARY,
         },
     }
     shown = desktop._shown(_config({"embeddington-local": ours}))
-    assert "/x/state" in shown and SECRET not in shown
+    assert "/x/state" in shown and CANARY not in shown
 
 
 def test_open_bundle_and_restart_commands(tmp_path):
@@ -374,7 +375,7 @@ def _config(servers, **top):
     return json.dumps({**top, "mcpServers": servers}, indent=2) + "\n"
 
 
-GITHUB = {"command": "npx", "args": ["-y", "server-github"], "env": {"GITHUB_TOKEN": TOKEN}}
+GITHUB = {"command": "npx", "args": ["-y", "server-github"], "env": {"GITHUB_TOKEN": CANARY_2}}
 
 
 def test_merge_adds_only_our_key_and_keeps_others(tmp_path):
@@ -419,7 +420,7 @@ def test_merge_reports_but_never_edits_foreign_embeddington_entries(tmp_path):
     prod = {
         "command": "/opt/emb/.venv/bin/python",
         "args": ["/opt/emb/mcp/server.py"],
-        "env": {"ARANGO_PASSWORD": SECRET},
+        "env": {"ARANGO_PASSWORD": CANARY},
     }
     hand_made = {"command": "python3", "args": [str(root / "mcp" / "server.py")]}
     before = _config({"embeddington-prod": prod, "kg": hand_made, "github": GITHUB})
@@ -764,7 +765,7 @@ def test_preview_never_prints_other_entries_values(tmp_path):
     prod = {
         "command": "/opt/prod-only/python",
         "args": ["/opt/prod-only/server.py"],
-        "env": {"ARANGO_PASSWORD": SECRET},
+        "env": {"ARANGO_PASSWORD": CANARY},
     }
     # Hand-formatted (not 2-space JSON), so the rewrite would reformat every line.
     config = json.dumps({"mcpServers": {"github": GITHUB, "embeddington-prod": prod}})
@@ -774,7 +775,7 @@ def test_preview_never_prints_other_entries_values(tmp_path):
     got, out = offer(tmp_path, run=run, term=Terminal(["y", "n"]), home=home)
 
     assert got == desktop.DesktopResult("manual", False)
-    for value in (SECRET, TOKEN, "/opt/prod-only", "server-github"):
+    for value in (CANARY, CANARY_2, "/opt/prod-only", "server-github"):
         assert value not in out, value
     assert "embeddington-prod" in out, "foreign entries are named"
 
@@ -810,7 +811,7 @@ def test_current_config_entry_is_not_re_offered(tmp_path):
 PROD = {
     "command": "/opt/prod-only/python",
     "args": ["/opt/prod-only/server.py"],
-    "env": {"ARANGO_PASSWORD": SECRET},
+    "env": {"ARANGO_PASSWORD": CANARY},
 }
 BARE = "✓ Claude Desktop connected"
 
@@ -818,7 +819,7 @@ BARE = "✓ Claude Desktop connected"
 def _assert_connection_not_claimed_as_ours(out):
     assert BARE not in out, "a connection might be embeddington-prod's, not ours"
     assert "embeddington-prod" in out and "embeddington-local" in out
-    for value in (SECRET, "/opt/prod-only"):
+    for value in (CANARY, "/opt/prod-only"):
         assert value not in out, value
 
 
@@ -855,7 +856,7 @@ def test_already_wired_config_with_another_embeddington_entry_carries_its_name(t
     got, out = offer(tmp_path, run=Mac(), term=Terminal(), home=home, clients=lambda: clients)
 
     assert got == desktop.DesktopResult("config", True, ("embeddington-prod",))
-    assert BARE not in out and SECRET not in out
+    assert BARE not in out and CANARY not in out
 
 
 # --- status -------------------------------------------------------------------------

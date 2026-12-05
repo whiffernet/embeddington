@@ -1070,6 +1070,10 @@ def test_doctor_reports_the_smoke_result_without_failing(tmp_path, monkeypatch):
 
 
 def test_doctor_says_not_set_up_and_runs_nothing_when_mcp_deps_are_absent(monkeypatch):
+    # Hermetic: the real clone may have no .venv at all (CI), so name the legacy one.
+    monkeypatch.setattr(
+        cli.mcp_env, "launcher_python", lambda root: root / ".venv" / "bin" / "python"
+    )
     called = []
     deps = make_deps(Recorder(state=replace(ALL_GOOD, mcp_deps=False)))
     deps["smoke_test_server"] = lambda: called.append(1) or ("failed", "x")

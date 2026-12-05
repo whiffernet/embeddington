@@ -166,7 +166,7 @@ async def test_gate_names_the_url_when_not_consumer_managed(monkeypatch):
     with pytest.raises(ToolError) as exc:
         await srv.LimitedModeGate().on_call_tool(_ctx("vector_search"), AsyncMock())
     assert "embeddington start" not in str(exc.value)
-    assert "http://qdrant.example:6333" in str(exc.value)
+    assert "check that http://qdrant.example:6333" in str(exc.value)
 
 
 @pytest.mark.asyncio
