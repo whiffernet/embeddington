@@ -246,7 +246,7 @@ PR 4's review).
   "name": "Threat lookup auto-extraction",
   "type": "Feature",
   "source_documents": ["IT Service Management"], // first 5 only (some entities have 1000s)
-  "releases": ["zurich"], // version context; ~41% of entities populated (else null)
+  "releases": ["brazil"], // version context; ~41% of entities populated (else null)
   "updated_at": "2026-06-04T00:00:00Z", // ISO timestamp of last KG write; sparse on edges — recency metadata, not a ranking signal (issue #46)
   "degree": 42, // graph 1-hop edge count, computed at seed time — added v0.3.0
 }
@@ -323,7 +323,7 @@ block below reflects `kg_neighbors`/`match.nodes[]`.
   "id": "entities_v2/role__sn_ti.read",
   "name": "sn_ti.read",
   "type": "Role",
-  "releases": ["zurich"],
+  "releases": ["brazil"],
   "updated_at": "2026-06-04T00:00:00Z", // ISO timestamp of last KG write; sparse on edges — recency metadata, not a ranking signal (issue #46)
 } // per-entity version context (added upstream v0.3.5; null if unpopulated)
 ```
@@ -338,7 +338,7 @@ block below reflects `kg_neighbors`/`match.nodes[]`.
   "predicate": "REQUIRES_ROLE",
   "confidence": 0.95, // float 0–1
   "extraction_type": "explicit", // "explicit" | "inferred" | "explet"(dirty typo) — added upstream v0.3.5
-  "releases": ["zurich"], // ~33% of edges populated (else null) — added upstream v0.3.5
+  "releases": ["brazil"], // ~33% of edges populated (else null) — added upstream v0.3.5
   "source_document": "IT Service Management",
   "source_quote": "The Predictive Intelligence ... plugin activates these ...",
   "updated_at": null, // ISO timestamp of last KG write; sparse on edges — recency metadata, not a ranking signal (issue #46)
@@ -355,7 +355,7 @@ block below reflects `kg_neighbors`/`match.nodes[]`.
   "target": "...",
   "predicate": "REQUIRES_ROLE",
   "extraction_type": "explicit",
-  "releases": ["zurich"],
+  "releases": ["brazil"],
   "source_document": "...",
   "source_quote": "...",
 } // NO id, NO confidence
@@ -391,7 +391,7 @@ through `role__admin`") rather than retrying with a larger `max_hops`.
 Surfacing these fields only helps if the synthesizing prompt uses them:
 
 - **`source_quote`** — verbatim extraction text, ≤240 chars. **Cite this** for any KG relationship you put in an answer. It's the high-value provenance field (`source_document` is often a coarse product name like `"IT Service Management"`).
-- **`releases`** — ServiceNow release tags (e.g. `["zurich"]`). **Scope version-sensitive claims to it** — a Zurich-only relationship is not necessarily current. The #1 KG failure mode is asserting a release-specific fact as universal.
+- **`releases`** — ServiceNow release tags (e.g. `["brazil"]`). **Scope version-sensitive claims to it** — a relationship tagged with one release is not necessarily true in another. The #1 KG failure mode is asserting a release-specific fact as universal.
 - **`extraction_type`** — `explicit` (directly stated) vs `inferred`. **Hedge inferred edges.** (Note: a `explet` typo value exists in some edges — treat as `explicit`; it's a data-quality item, surfaced as-is.)
 - **`confidence`** — float 0–1 on `edge` (not on `path_edge`). Treat low-confidence edges as tentative.
 - **`degree`** — graph 1-hop edge count on `entity`. A cheap "how big is this neighborhood" signal before you spend a `kg_neighbors` call; also the estimate basis behind `match.truncation.available` for unfiltered `enrich` concepts (see the basis-semantics note under the `match` sub-shape).
