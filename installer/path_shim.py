@@ -204,55 +204,63 @@ def offer_path_entry(console, *, home, env, platform, assume_yes, input_fn, now=
     if not ui.confirm(console, "Add them?", default=True, input_fn=input_fn):
         return "declined"
 
+    backup = None
     try:
-        existing = profile.read_text() if profile.exists() else ""
-        if PROFILE_MARKER in existing:
+        # Bytes throughout: a profile may be Latin-1 or CRLF, and none of it is ours to
+        # re-encode. The edit is a true append after a backup.
+        raw = profile.read_bytes() if profile.exists() else b""
+        if PROFILE_MARKER.encode() in raw:
             console.print(f"  {profile} already has the line — open a new terminal.")
             return "added"
         if profile.exists():
-            _backup(profile, now)
-        if existing and not existing.endswith("\n"):
-            existing += "\n"
-        profile.write_text(f"{existing}{PROFILE_MARKER}\n{PROFILE_EXPORT}\n")
+            backup = _backup(profile, now)
+        with open(profile, "ab") as fh:
+            if raw and not raw.endswith(b"\n"):
+                fh.write(b"\n")
+            fh.write(f"{PROFILE_MARKER}\n{PROFILE_EXPORT}\n".encode())
     except OSError as exc:
-        console.print(f"[yellow]Couldn't edit {profile}: {exc}[/yellow]")
+        saved = f" Your original is saved as {backup}." if backup else ""
+        console.print(f"[yellow]Couldn't edit {profile}: {exc}.{saved}[/yellow]")
         _manual_instruction(console)
         return "failed"
     console.print(f"  Added to {profile}. Open a new terminal to pick it up.")
     return "added"
 
 
-def _strip_block(text):
-    """Remove every exact two-line marked block; every other line stays as it was."""
-    lines = text.splitlines(keepends=True)
+def _strip_block(raw):
+    """Remove every exact two-line marked block from bytes; every other byte stays."""
+    marker, export = PROFILE_MARKER.encode(), PROFILE_EXPORT.encode()
+    lines = raw.splitlines(keepends=True)
     kept, i, removed = [], 0, 0
     while i < len(lines):
         if (
-            lines[i].rstrip("\r\n") == PROFILE_MARKER
+            lines[i].rstrip(b"\r\n") == marker
             and i + 1 < len(lines)
-            and lines[i + 1].rstrip("\r\n") == PROFILE_EXPORT
+            and lines[i + 1].rstrip(b"\r\n") == export
         ):
             i += 2
             removed += 1
             continue
         kept.append(lines[i])
         i += 1
-    return "".join(kept), removed
+    return b"".join(kept), removed
 
 
-def _owned_profiles(home):
+def owned_profiles(home):
+    """Profiles under ``home`` that hold our exact marked block."""
     found = []
     for name in _PROFILE_NAMES:
         profile = Path(home) / name
         try:
-            if _strip_block(profile.read_text())[1]:
+            if _strip_block(profile.read_bytes())[1]:
                 found.append(profile)
-        except (OSError, UnicodeDecodeError):
+        except OSError:
             continue
     return found
 
 
-def _owned_shim(home):
+def owned_shim(home):
+    """True iff the shim at the shim path carries `SHIM_MARKER` (is ours)."""
     path = shim_path(home)
     try:
         return path.is_file() and SHIM_MARKER in path.read_text()
@@ -270,12 +278,12 @@ def owned_items(home):
         Short descriptions, e.g. ``["~/.local/bin/embeddington", "PATH line in ~/.zshrc"]``;
         empty when embeddington left nothing there.
     """
-    items = [str(shim_path(home))] if _owned_shim(home) else []
-    items += [f"PATH line in {p}" for p in _owned_profiles(home)]
+    items = [str(shim_path(home))] if owned_shim(home) else []
+    items += [f"PATH line in {p}" for p in owned_profiles(home)]
     return items
 
 
-def remove_shim_and_profile_block(home, now=None):
+def remove_shim_and_profile_block(home, now=None, *, profiles=True):
     """Undo `write_shim` and `offer_path_entry`, touching nothing that is not ours.
 
     The shim goes only if it carries `SHIM_MARKER`. In each profile only the exact
@@ -285,22 +293,26 @@ def remove_shim_and_profile_block(home, now=None):
     Args:
         home: the home directory.
         now: datetime override for the backup stamp (tests).
+        profiles: False leaves every shell profile untouched (unattended uninstall).
 
     Returns:
         Descriptions of what was removed (same wording as `owned_items`).
     """
     removed = []
-    if _owned_shim(home):
+    if owned_shim(home):
         try:
             shim_path(home).unlink()
             removed.append(str(shim_path(home)))
         except OSError:
             pass
-    for profile in _owned_profiles(home):
+    for profile in owned_profiles(home) if profiles else []:
         try:
-            new_text, _ = _strip_block(profile.read_text())
+            new_raw, _ = _strip_block(profile.read_bytes())
             _backup(profile, now)
-            profile.write_text(new_text)
+            # In place, not replace-by-rename: a symlinked dotfile must stay a symlink.
+            with open(profile, "r+b") as fh:
+                fh.write(new_raw)
+                fh.truncate()
             removed.append(f"PATH line in {profile}")
         except OSError:
             continue

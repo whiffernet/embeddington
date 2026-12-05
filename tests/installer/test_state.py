@@ -161,3 +161,24 @@ def test_compose_is_not_consulted_when_the_daemon_is_unreachable(tmp_path):
     run = _docker(1)
     detect(tmp_path, run=run)
     assert not [c for c in run.calls if "compose" in c["cmd"]]
+
+
+def test_services_and_stores_read_are_reported(tmp_path):
+    ok = detect(tmp_path, run=None)
+    assert ok.stores_read is True
+    unreadable = detect(tmp_path, points=lambda: 1 / 0)
+    assert unreadable.stores_read is False and unreadable.stores_populated is False
+    empty = detect(tmp_path, points=lambda: 0)
+    assert empty.stores_read is True and empty.stores_populated is False
+
+
+def test_services_come_from_compose_ps_and_are_known_only_when_it_answered(tmp_path):
+    st = detect(tmp_path, run=FakeRun([RunResult(0, "", ""), RunResult(0, "qdrant\nembed\n", "")]))
+    assert st.services == frozenset({"qdrant", "embed"}) and st.services_known
+    assert not st.containers_running  # arango is missing
+
+    failed_ps = detect(tmp_path, run=FakeRun([RunResult(0, "", ""), RunResult(1, "", "boom")]))
+    assert failed_ps.services == frozenset() and not failed_ps.services_known
+
+    down = detect(tmp_path, run=_docker(1))
+    assert not down.services_known

@@ -88,7 +88,12 @@ def _production_deps(repo_root, args, run=None, note=None):
         try:
             points, entities = counters()
         except Exception:
-            points, entities = (lambda: 0), (lambda: 0)
+            # Callables that raise, not zeros: detect_state must be able to tell "the
+            # stores are empty" from "the stores could not be read".
+            def unreadable():
+                raise OSError("stores not readable")
+
+            points, entities = unreadable, unreadable
         return state.detect_state(repo_root, run, points, entities)
 
     def proof(_console):

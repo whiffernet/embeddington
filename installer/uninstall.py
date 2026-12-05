@@ -324,12 +324,26 @@ def run_uninstall(
         path_shim.remove_shim_and_profile_block(home)
         return not path_shim.owned_items(home)  # rc-checked: anything left is a failure
 
-    offer(
-        "path-shim",
-        "Remove the embeddington command and the PATH line we added to your shell profile?",
-        rm_shim,
-        default=assume_yes,
-    )
+    if "path-shim" in keys and assume_yes:
+        # Unattended runs never edit a shell profile: only our shim goes.
+        if path_shim.owned_shim(home):
+            path_shim.remove_shim_and_profile_block(home, profiles=False)
+            record("path-shim", not path_shim.owned_shim(home))
+        else:
+            kept.append("path-shim")
+        for profile in path_shim.owned_profiles(home):
+            console.print(
+                f"  {profile} still has the two lines embeddington added "
+                f"({path_shim.PROFILE_MARKER} / {path_shim.PROFILE_EXPORT}); "
+                "unattended mode doesn't edit shell profiles, so delete them by hand."
+            )
+    else:
+        offer(
+            "path-shim",
+            "Remove the embeddington command and the PATH line we added to your shell profile?",
+            rm_shim,
+            default=False,
+        )
 
     # 2. containers
     offer(

@@ -84,12 +84,20 @@ def collect_status(deps, *, run, repo_root, env=None, home=None):
         docker = "not installed"
     else:
         docker = "running" if st.docker_reachable else "not answering"
-    # Without a daemon we could not ask, so the containers are unknown rather than down.
-    if not st.docker_reachable:
-        qdrant = arango = embed = "unknown"
-    else:
-        qdrant = arango = "running" if st.containers_running else "down"
-        embed = "running" if st.embed_running else "down"
+
+    def service(name):
+        # Per service, from the running set; unknown when we could not ask at all.
+        if not (st.docker_reachable and st.services_known):
+            return "unknown"
+        return "running" if name in st.services else "down"
+
+    qdrant, arango, embed = service("qdrant"), service("arango"), service("embed")
+    # Only readable with the stack up; elsewhere False would mean "empty", which we don't know.
+    stores_populated = (
+        st.stores_populated
+        if (qdrant, arango) == ("running", "running") and st.stores_read
+        else None
+    )
 
     record = deps["read_update_record"]()
     tier, days = update_record.staleness(record)
@@ -109,9 +117,9 @@ def collect_status(deps, *, run, repo_root, env=None, home=None):
         )
     elif not st.docker_reachable:
         fix.append("Start Docker, then run: embeddington start")
-    elif not (st.containers_running and st.embed_running):
+    elif "down" in (qdrant, arango, embed):
         fix.append("Bring the stack up with: embeddington start")
-    if st.containers_running and not st.stores_populated:
+    if stores_populated is False:
         fix.append("The graph looks empty. Run: embeddington-setup (choose Repair)")
     if tier in ("stale", "very-stale"):
         fix.append(f"Updates are {days} days old. Run: embeddington update")
@@ -130,7 +138,7 @@ def collect_status(deps, *, run, repo_root, env=None, home=None):
             "qdrant": qdrant,
             "arango": arango,
             "embed": embed,
-            "stores_populated": st.stores_populated,
+            "stores_populated": stores_populated,
         },
         "updates": updates,
         "claude": claude,
@@ -162,8 +170,8 @@ def render_status(console, status):
         f"qdrant {_mark(stack['qdrant'])}  ·  arango {_mark(stack['arango'])}  ·  "
         f"embed {_mark(stack['embed'])} {stack['embed']}"
     )
-    if stack["qdrant"] != "running":
-        graph = "not checked (the stack isn't running)"
+    if stack["stores_populated"] is None:
+        graph = "not checked (the stores couldn't be read)"
     else:
         graph = "populated" if stack["stores_populated"] else "empty"
     console.print(f"  Graph:    {graph}")

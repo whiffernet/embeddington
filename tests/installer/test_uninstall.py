@@ -470,7 +470,7 @@ def test_uninstall_declining_keeps_the_shim_and_the_block(tmp_path):
     assert profile.read_text() == before
 
 
-def test_unattended_uninstall_removes_the_shim_but_keeps_a_foreign_one(tmp_path):
+def test_unattended_uninstall_never_deletes_a_foreign_shim(tmp_path):
     from installer import path_shim
 
     repo = tmp_path
@@ -479,6 +479,19 @@ def test_unattended_uninstall_removes_the_shim_but_keeps_a_foreign_one(tmp_path)
     shim.write_text("#!/bin/sh\necho theirs\n")
     drive(tmp_path, [], assume_yes=True)
     assert shim.read_text() == "#!/bin/sh\necho theirs\n"
+
+
+def test_unattended_uninstall_removes_our_shim_but_never_edits_a_profile(tmp_path):
+    from installer import path_shim
+
+    repo, profile = _seed_shim(tmp_path)
+    before = profile.read_bytes()
+    rc, _, out = drive(tmp_path, [], assume_yes=True)
+    assert rc == 0
+    assert not path_shim.shim_path(repo).exists()
+    assert profile.read_bytes() == before  # byte-identical
+    assert list(tmp_path.glob(".zshrc.embeddington-bak-*")) == []  # not even a backup
+    assert str(profile) in out and "by hand" in out
 
 
 def test_no_prompt_is_added_when_embeddington_left_nothing(tmp_path):

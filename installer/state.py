@@ -27,6 +27,14 @@ class InstallState:
     docker_reachable: bool = True  # `docker info` succeeded
     mcp_password_resolvable: bool = False  # from mcp/.env or the consumer stack's .env
     mcp_registered: bool = False  # reachable outside the clone
+    # Which compose services are running, so a caller can say which one is down. Only
+    # meaningful when services_known: an unreachable daemon or a failed `compose ps` means
+    # we could not ask, and an empty set would otherwise read as "all down".
+    services: frozenset[str] = frozenset()
+    services_known: bool = False
+    # True only when both stores answered a count. stores_populated is False for "read
+    # zero" and for "could not read" alike; this tells them apart.
+    stores_read: bool = False
 
 
 def _has_key(env_file, key):
@@ -83,19 +91,24 @@ def detect_state(repo_root, run, point_count, entity_count, *, env=None, home=No
     docker_reachable = info.rc == 0
 
     services = set()
+    services_known = False
     if docker_reachable:
         ps = run(
             ["docker", "compose", "ps", "--services", "--status", "running"],
             cwd=repo_root / "consumer",
         )
-        services = set(ps.out.split()) if ps.rc == 0 else set()
+        services_known = ps.rc == 0
+        services = set(ps.out.split()) if services_known else set()
     containers_running = {"qdrant", "arango"} <= services
     embed_running = "embed" in services
 
     try:
-        stores_populated = point_count() > 0 and entity_count() > 0
+        points, entities = point_count(), entity_count()
+        stores_populated = points > 0 and entities > 0
+        stores_read = True
     except Exception:
         stores_populated = False
+        stores_read = False
 
     cursor_present = state_paths.default_cursor_path(env, home).exists()
 
@@ -115,4 +128,7 @@ def detect_state(repo_root, run, point_count, entity_count, *, env=None, home=No
         docker_reachable,
         _mcp_password_resolvable(repo_root),
         claude_step.user_scope_present(run),
+        frozenset(services),
+        services_known,
+        stores_read,
     )

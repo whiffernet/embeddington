@@ -3,15 +3,17 @@
 import io
 import json
 import stat
+from dataclasses import replace
 
 from rich.console import Console
 
 from installer import mcp_clients, mcp_env, status
 from installer.runner import RunResult
-from installer.state import InstallState
 from tests.installer.conftest import FakeRun
 from tests.installer.test_cli import ALL_GOOD, Recorder, make_deps
 
+ALL = frozenset({"qdrant", "arango", "embed"})
+UP = replace(ALL_GOOD, services=ALL, services_known=True, stores_read=True)
 KEYS = {"schema", "install_path", "version", "stack", "updates", "claude", "fix"}
 
 
@@ -25,7 +27,7 @@ def claude_on_path(tmp_path):
 
 
 def collect(tmp_path, *, rec=None, path="", overrides=None):
-    deps = make_deps(rec or Recorder(state=ALL_GOOD))
+    deps = make_deps(rec or Recorder(state=UP))
     deps.update(overrides or {})
     env = {"PATH": path, "EMBEDDINGTON_HOME": str(tmp_path / "state")}
     run = FakeRun([RunResult(0, "v1.2.3\n", "")])
@@ -64,25 +66,66 @@ def test_healthy_stack_has_nothing_to_fix(tmp_path):
 
 
 def test_unreachable_docker_reports_unknown_not_down(tmp_path):
-    rec = Recorder(state=InstallState(True, False, False, True, True, True, True, False))
+    rec = Recorder(
+        state=replace(UP, containers_running=False, embed_running=False, docker_reachable=False)
+    )
     got = collect(tmp_path, rec=rec)
     assert got["stack"]["docker"] == "not answering"
     assert got["stack"]["qdrant"] == got["stack"]["arango"] == got["stack"]["embed"] == "unknown"
+    assert got["stack"]["stores_populated"] is None
     assert any("Start Docker" in line for line in got["fix"])
 
 
-def test_stopped_stack_points_at_start(tmp_path):
-    rec = Recorder(state=InstallState(True, False, False, True, True, True))
+def test_failed_compose_ps_is_unknown_not_down(tmp_path):
+    rec = Recorder(state=replace(UP, services=frozenset(), services_known=False))
     got = collect(tmp_path, rec=rec)
-    assert got["stack"]["qdrant"] == "down"
-    assert got["stack"]["embed"] == "down"
+    assert got["stack"]["qdrant"] == got["stack"]["arango"] == got["stack"]["embed"] == "unknown"
+
+
+def test_only_arango_down_does_not_blame_qdrant(tmp_path):
+    rec = Recorder(
+        state=replace(UP, services=frozenset({"qdrant", "embed"}), containers_running=False)
+    )
+    got = collect(tmp_path, rec=rec)
+    assert got["stack"]["qdrant"] == "running"
+    assert got["stack"]["arango"] == "down"
+    assert got["stack"]["embed"] == "running"
+    assert got["stack"]["stores_populated"] is None  # the stack isn't fully up
     assert any("embeddington start" in line for line in got["fix"])
-    # With the stack down the stores weren't readable, so "empty" would be a guess.
+
+
+def test_stopped_stack_points_at_start(tmp_path):
+    rec = Recorder(
+        state=replace(
+            UP,
+            services=frozenset(),
+            containers_running=False,
+            embed_running=False,
+            stores_read=False,
+        )
+    )
+    got = collect(tmp_path, rec=rec)
+    assert got["stack"]["qdrant"] == got["stack"]["embed"] == "down"
+    assert any("embeddington start" in line for line in got["fix"])
+    assert not any("graph looks empty" in line for line in got["fix"])
+
+
+def test_running_stack_with_empty_stores_says_false(tmp_path):
+    got = collect(tmp_path, rec=Recorder(state=replace(UP, stores_populated=False)))
+    assert got["stack"]["stores_populated"] is False
+    assert any("graph looks empty" in line for line in got["fix"])
+
+
+def test_running_stack_with_unreadable_stores_says_none(tmp_path):
+    got = collect(
+        tmp_path, rec=Recorder(state=replace(UP, stores_populated=False, stores_read=False))
+    )
+    assert got["stack"]["stores_populated"] is None
     assert not any("graph looks empty" in line for line in got["fix"])
 
 
 def test_updates_section_and_schedule(tmp_path):
-    rec = Recorder(state=ALL_GOOD, update_record={"at": "2020-01-01T00:00:00Z", "version": "v1"})
+    rec = Recorder(state=UP, update_record={"at": "2020-01-01T00:00:00Z", "version": "v1"})
     got = collect(tmp_path, rec=rec, overrides={"cron_present": lambda: True})
     assert got["updates"]["last"] == "2020-01-01T00:00:00Z"
     assert got["updates"]["tier"] == "very-stale"

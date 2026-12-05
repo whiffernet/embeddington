@@ -197,3 +197,92 @@ def test_remove_never_deletes_a_foreign_shim(tmp_path):
     shim.write_text("#!/bin/sh\necho theirs\n")
     assert path_shim.remove_shim_and_profile_block(tmp_path, now=NOW) == []
     assert shim.read_text() == "#!/bin/sh\necho theirs\n"
+
+
+# --- byte safety: profiles are appended to and stripped, never re-encoded ----------------
+
+LATIN1 = "# café\nexport A=1\n".encode("latin-1")
+BLOCK_B = BLOCK.encode()
+
+
+def test_latin1_profile_gets_the_block_and_keeps_every_original_byte(tmp_path):
+    profile = tmp_path / ".zshrc"
+    profile.write_bytes(LATIN1)
+    assert offer(tmp_path) == "added"
+    assert profile.read_bytes() == LATIN1 + BLOCK_B
+    assert (tmp_path / ".zshrc.embeddington-bak-20261204060000").read_bytes() == LATIN1
+
+
+def test_crlf_profile_keeps_its_line_endings(tmp_path):
+    profile = tmp_path / ".zshrc"
+    crlf = b"export A=1\r\nalias x=y\r\n"
+    profile.write_bytes(crlf)
+    assert offer(tmp_path) == "added"
+    assert profile.read_bytes() == crlf + BLOCK_B
+
+
+def test_profile_without_trailing_newline_gets_exactly_one_before_the_block(tmp_path):
+    profile = tmp_path / ".zshrc"
+    profile.write_bytes(b"export A=1")
+    assert offer(tmp_path) == "added"
+    assert profile.read_bytes() == b"export A=1\n" + BLOCK_B
+
+
+def test_removal_from_crlf_and_latin1_profiles_leaves_other_bytes_alone(tmp_path):
+    crlf = tmp_path / ".bashrc"
+    crlf_before, crlf_after = b"export A=1\r\n", b"alias x=y\r\n"
+    crlf.write_bytes(
+        crlf_before
+        + b"# added by embeddington\r\n"
+        + path_shim.PROFILE_EXPORT.encode()
+        + b"\r\n"
+        + crlf_after
+    )
+    lat = tmp_path / ".zshrc"
+    lat.write_bytes(LATIN1 + BLOCK_B + "# ñ\n".encode("latin-1"))
+    assert len(path_shim.remove_shim_and_profile_block(tmp_path, now=NOW)) == 2
+    assert crlf.read_bytes() == crlf_before + crlf_after
+    assert lat.read_bytes() == LATIN1 + "# ñ\n".encode("latin-1")
+
+
+def test_removal_through_a_symlinked_profile_keeps_it_a_symlink(tmp_path):
+    target = tmp_path / "dotfiles" / "zshrc"
+    target.parent.mkdir()
+    target.write_bytes(b"export A=1\n" + BLOCK_B)
+    link = tmp_path / ".zshrc"
+    link.symlink_to(target)
+    path_shim.remove_shim_and_profile_block(tmp_path, now=NOW)
+    assert link.is_symlink() and link.resolve() == target.resolve()
+    assert target.read_bytes() == b"export A=1\n"
+
+
+def test_remove_can_leave_profiles_alone(tmp_path):
+    path_shim.write_shim(tmp_path / "clone", tmp_path)
+    profile = tmp_path / ".zshrc"
+    profile.write_bytes(BLOCK_B)
+    assert path_shim.remove_shim_and_profile_block(tmp_path, profiles=False) == [
+        str(path_shim.shim_path(tmp_path))
+    ]
+    assert profile.read_bytes() == BLOCK_B
+    assert list(tmp_path.glob("*.embeddington-bak-*")) == []
+
+
+def test_failed_edit_names_the_backup(tmp_path):
+    profile = tmp_path / ".zshrc"
+    profile.write_text("x\n")
+    profile.chmod(0o444)  # readable (so it is backed up), not appendable
+    if os.access(profile, os.W_OK):
+        pytest.skip("running as a user that ignores file modes")
+    out = console()
+    env = {"SHELL": "/bin/zsh", "PATH": "/usr/bin", "HOME": str(tmp_path)}
+    got = path_shim.offer_path_entry(
+        out,
+        home=tmp_path,
+        env=env,
+        platform="linux",
+        assume_yes=False,
+        input_fn=lambda: "y",
+        now=NOW,
+    )
+    assert got == "failed"
+    assert ".zshrc.embeddington-bak-20261204060000" in out.file.getvalue()
