@@ -339,11 +339,15 @@ def test_registration_appears_in_the_manifest_when_present(tmp_path):
     from tests.installer.conftest import FakeRun
 
     present = FakeRun()  # every probe rc 0 -> registration exists
-    keys = [i.key for i in uninstall.build_manifest(tmp_path, present, crontab_text="")]
+    keys = [
+        i.key for i in uninstall.build_manifest(tmp_path, present, home=tmp_path, crontab_text="")
+    ]
     assert "mcp-registration" in keys
 
     absent = FakeRun([RunResult(1, "", "no server found")])
-    keys = [i.key for i in uninstall.build_manifest(tmp_path, absent, crontab_text="")]
+    keys = [
+        i.key for i in uninstall.build_manifest(tmp_path, absent, home=tmp_path, crontab_text="")
+    ]
     assert "mcp-registration" not in keys
     assert claude_step.USER_SCOPE_NAME  # named, not hardcoded at the call site
 

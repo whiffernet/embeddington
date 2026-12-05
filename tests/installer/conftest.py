@@ -5,6 +5,18 @@ import pytest
 from installer.runner import RunResult
 
 
+@pytest.fixture(autouse=True)
+def _state_dir_in_tmp(tmp_path, monkeypatch):
+    """Point the state dir at tmp_path for every installer test.
+
+    Production code resolves it from the process environment (EMBEDDINGTON_HOME, else
+    XDG_DATA_HOME, else ~/.local/share/embeddington). A test that forgets to inject one
+    would otherwise read, or write, the real state dir. A test that needs a different
+    resolution sets or deletes the variables itself.
+    """
+    monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path))
+
+
 class FakeRun:
     """Records commands; replies from a queue of RunResults (default rc=0)."""
 
