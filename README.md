@@ -75,25 +75,27 @@ you where to look. The docs are still the truth.
 
 > _"There's a lot of strands to keep in old Duder's head."_
 
-These are the counts of the current published baseline, **`baseline-2026-09c`** — and, with
+These are the counts of the current published baseline, **`baseline-2026-12`** (ServiceNow
+docs release **Brazil**) — and, with
 no diffs published on top of it yet, exactly what a fresh install restores today. They move
 when the next baseline or diff batch is published.
 
 | Metric                                      | Count       |
 | ------------------------------------------- | ----------- |
-| Vectors (Qdrant chunks, `bge-m3`, 1024-dim) | **70,699**  |
-| Entities (graph nodes)                      | **271,274** |
-| Relationships / triples (graph edges)       | **561,618** |
+| Vectors (Qdrant chunks, `bge-m3`, 1024-dim) | **77,488**  |
+| Entities (graph nodes)                      | **393,448** |
+| Relationships / triples (graph edges)       | **700,408** |
 | Entity types                                | 14          |
 | Relationship predicates                     | 14          |
-| Avg. relationships per entity               | ~2.1        |
+| Avg. relationships per entity               | ~1.8        |
 
 Each edge is one subject–predicate–object triple, so "relationships" and "triples" are the
 same count. Distance metric is cosine; chunking is ~1500 tokens / 200 overlap.
 
-The entity and edge counts are lower than the previous baseline's, which reported 355,523
-and 809,806. This is the first baseline on **KG schema v3**, and v3 re-derives the graph
-from the corpus rather than migrating the old rows forward. The CHANGELOG has the details.
+This baseline moved the feed from the Australia docs release to Brazil. The previous
+baseline, `baseline-2026-09c` (Australia), had 70,699 vectors, 271,274 entities and 561,618
+edges. The graph also keeps the older Zurich data derived from ServiceNow's PDF corpus (see
+[Releases](#releases)). The CHANGELOG has the details.
 
 > _"I'm the Dude. So that's what you call me."_ — one document, one id, every time.
 
@@ -358,9 +360,9 @@ whole graph:
 
 ```
 Embeddington update complete.
-  Action:  restored full baseline (baseline-2026-09c)
-  Loaded:  70,699 vectors · 271,274 entities · 561,618 edges
-  Version: ts-161fc74e847211ad
+  Action:  restored full baseline (baseline-2026-12)
+  Loaded:  77,488 vectors · 393,448 entities · 700,408 edges
+  Version: 08d5adb69e2906e0d6c498db7e06a864fd422ffb
   Diffs:   0 applied on top of the baseline
 ```
 
@@ -789,7 +791,7 @@ binaries, no images.
 | **Qdrant**          | `v1.16.3`          | Apache 2.0   | No strings. Use it, ship it, sell it.                                      |
 | **ArangoDB**        | `3.12.4`           | **BUSL 1.1** | Not an open-source license. Read the next bit.                             |
 | **BAAI/bge-m3**     | —                  | MIT          | Weights download from Hugging Face on first run; nothing is redistributed. |
-| **ServiceNow docs** | branch `australia` | Apache 2.0   | The source of truth. See the provenance section above.                     |
+| **ServiceNow docs** | branch `brazil`    | Apache 2.0   | The source of truth. See the provenance section above.                     |
 
 ### The ArangoDB bit
 
