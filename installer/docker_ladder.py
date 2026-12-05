@@ -449,6 +449,52 @@ def _linux_ladder(
     )
 
 
+def _installable_runtime(platform, which, os_release_text):
+    """The runtime an approved install would set up here, or None when there isn't one.
+
+    Args:
+        platform: "macos" | "wsl2" | "linux".
+        which: shutil.which-compatible.
+        os_release_text: /etc/os-release contents, or None to read the real file.
+
+    Returns:
+        ``"orbstack"`` on macOS with Homebrew, ``"docker-engine"`` on a Linux distro this
+        module knows how to install for, else None.
+    """
+    if platform == "macos":
+        return "orbstack" if which("brew") is not None else None
+    if os_release_text is None:
+        try:
+            os_release_text = Path("/etc/os-release").read_text()
+        except OSError:
+            os_release_text = ""
+    return "docker-engine" if _linux_install_cmd(os_release_text) is not None else None
+
+
+def _queue_runtime_install(propose, platform, which, os_release_text):
+    """Ask ``propose`` to queue the install of the first installable runtime.
+
+    Args:
+        propose: ``propose(kind, params, why) -> id | None``, or None for no queueing.
+        platform: "macos" | "wsl2" | "linux".
+        which: shutil.which-compatible.
+        os_release_text: /etc/os-release contents, or None to read the real file.
+
+    Returns:
+        The queued proposal's id, or None when there was nothing to queue or it could not
+        be queued (the caller then keeps the plain EMB-20 text).
+    """
+    if propose is None:
+        return None
+    runtime = _installable_runtime(platform, which, os_release_text)
+    if runtime is None:
+        return None
+    try:
+        return propose("runtime-install", {"runtime": runtime}, "No container runtime found.")
+    except SetupError:
+        return None
+
+
 def ensure_docker(
     console,
     run,
@@ -463,6 +509,7 @@ def ensure_docker(
     exists=None,
     env=None,
     home=None,
+    propose=None,
 ):
     """Return once `docker info` AND `docker compose version` succeed; else EMB-20/21/22/23.
 
@@ -481,6 +528,9 @@ def ensure_docker(
         env: the environment to read PATH/DOCKER_HOST from and to extend when an
             off-PATH docker is adopted (default: os.environ).
         home: home directory for the "~"-relative candidates; injected in tests.
+        propose: optional ``propose(kind, params, why) -> id | None``. Under ``assume_yes``
+            with no runtime, the install is queued for a person to approve and the EMB-20
+            fix names its id. None keeps the plain EMB-20.
     """
     import shutil
 
@@ -531,6 +581,15 @@ def ensure_docker(
             else:
                 _manual_start_wait(console, run, assume_yes, input_fn, sleep, wait_seconds, diag)
         elif assume_yes:
+            queued = _queue_runtime_install(propose, platform, which, os_release_text)
+            if queued is not None:
+                raise SetupError(
+                    "EMB-20",
+                    "No container runtime found, and unattended mode can't consent to "
+                    "installing one. I've queued the install for you to approve.",
+                    f"Run `embeddington approve {queued}` in your own terminal, then re-run.",
+                    fix_command=f"embeddington approve {queued}",
+                )
             raise SetupError(
                 "EMB-20",
                 "No container runtime found, and unattended mode can't consent to installing one.",

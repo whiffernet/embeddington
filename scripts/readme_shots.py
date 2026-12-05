@@ -530,6 +530,9 @@ def _install_deps(machine, console, stills):
         return wiring
 
     return {
+        # The walkthrough is interactive: nothing is ever queued for a person.
+        "propose": lambda kind, params, why: None,
+        "waiting": lambda: [],
         "detect_state": lambda _con: FRESH_MAC,
         "read_update_record": lambda: None,
         "run_preflight": lambda _con: preflight.run_preflight(

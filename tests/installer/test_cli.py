@@ -38,6 +38,7 @@ class Recorder:
         # Whether the clone's old .venv has them (an install from before .mcp-venv).
         self.legacy_mcp_deps = False
         self.shim_calls = []
+        self.proposed = []
         # The Claude Desktop offer: calls made, what it returns, a remembered decline.
         self.desktop_calls = []
         self.desktop_result = DesktopResult("extension", True)
@@ -63,6 +64,9 @@ def make_deps(rec):
     from installer.runner import RunResult
 
     return {
+        # Unattended runs queue changes for a person; here nothing is ever queued.
+        "propose": lambda kind, params, why: rec.proposed.append((kind, params, why)),
+        "waiting": lambda: [],
         "detect_state": rec.step("state", rec.state),
         "run_preflight": rec.step("preflight", []),
         "git_pull": rec.step("git_pull", RunResult(0, "", "")),

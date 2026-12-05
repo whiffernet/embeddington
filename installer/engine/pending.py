@@ -185,7 +185,7 @@ def _resolve(ctx, proposal, status, result):
     _journal(ctx, display.clean(note))
 
 
-def propose(ctx, kind, params, *, why):
+def propose(ctx, kind, params, *, why, skip_if_rejected=False):
     """Record a change that needs a person's OK. Changes nothing on the machine.
 
     One entry per kind and params: proposing the same change again (the nightly run does)
@@ -197,9 +197,14 @@ def propose(ctx, kind, params, *, why):
         kind: A kind in `REGISTRY`.
         params: The change's parameters.
         why: The proposer's reason (may be empty).
+        skip_if_rejected: When True and a person already rejected this same change (same
+            kind and fingerprint), return that rejected entry unchanged: nothing is
+            written. Unattended runs pass it so a "no" stands; a person asking again
+            leaves it False.
 
     Returns:
-        The Proposal: the new or existing pending one, or an unsaved "already done" one.
+        The Proposal: the new or existing pending one, an unsaved "already done" one, or
+        (with ``skip_if_rejected``) the rejected one.
 
     Raises:
         SetupError: EMB-72 for an unknown kind, or when the change doesn't fit this
@@ -228,6 +233,15 @@ def propose(ctx, kind, params, *, why):
         if waiting.kind == kind and waiting.params == params:
             return waiting
     preview = change.preview(ctx, params)
+    if skip_if_rejected:
+        for old in list_proposals(ctx, include_resolved=True):
+            if (
+                old.status == "rejected"
+                and old.kind == kind
+                and old.params == params
+                and old.fingerprint == fingerprint(preview)
+            ):
+                return old
     proposal = Proposal(
         id=_new_id(ctx, kind),
         kind=kind,

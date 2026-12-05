@@ -226,6 +226,18 @@ def _schedule_params(ctx, value):
         return {"time": _default_updates_time(ctx)}
 
 
+def schedule_install_params(ctx):
+    """Params for proposing the nightly schedule: installed time, else saved, else 06:00.
+
+    Args:
+        ctx: The EngineContext.
+
+    Returns:
+        ``{"time": "HH:MM"}``.
+    """
+    return _schedule_params(ctx, "on")
+
+
 def _default_updates_time(_ctx):
     return "06:00"
 
