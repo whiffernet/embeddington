@@ -951,6 +951,18 @@ def test_doctor_passes_when_wired_to_this_clones_interpreter(tmp_path, monkeypat
     assert _rows(deps)[0]["mcp python"][0] is True
 
 
+def test_install_receipt_never_claims_a_connection_another_entry_could_have_made():
+    from installer.desktop import DesktopResult
+
+    for route in ("extension", "config"):
+        desktop = DesktopResult(route, True, ("embeddington-prod",))
+        text = cli._claude_receipt(WiringResult("installed", "verified", "no-cli", desktop))
+        line = text.splitlines()[-1]
+        assert line.startswith("  Desktop:")
+        assert "connected" not in line
+        assert "embeddington-prod" in line and "embeddington-local" in line
+
+
 def test_doctor_desktop_row_is_advisory_and_only_where_desktop_exists(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path)
     deps = make_deps(Recorder(state=ALL_GOOD))

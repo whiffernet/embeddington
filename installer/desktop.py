@@ -98,11 +98,15 @@ class DesktopResult:
     """How Claude Desktop was wired, for the receipt.
 
     `route` is one of extension, config, manual, skipped, not-installed or unsupported;
-    `connected` is True only when Desktop was seen connecting.
+    `connected` is True only when Desktop was seen connecting. `foreign` names the other
+    embeddington entries in Desktop's config (names only): with any present, a connection
+    may have been theirs, because the record holds only a client name and a time, so it is
+    never reported as ours outright.
     """
 
     route: str
     connected: bool
+    foreign: tuple = ()
 
 
 def detect_desktop(*, platform, home, exists=Path.exists):
@@ -571,9 +575,9 @@ def _extension_error(detail):
 def _never_connected(after):
     fixes = {
         "extension": (
-            "If you clicked Install, quit Claude Desktop (Cmd+Q) and open it again; "
-            "`embeddington status` shows when it connects. If the install window never "
-            "appeared, the config file route below works instead."
+            "Claude Desktop may need a restart: quit it (Cmd+Q) and open it again. In its "
+            "Settings > Extensions, check that embeddington is there and turned on. "
+            "`embeddington status` shows when it connects."
         ),
         "config": (
             "Quit Claude Desktop (Cmd+Q) and open it again; `embeddington status` shows "
@@ -588,7 +592,20 @@ def _never_connected(after):
     )
 
 
-def _extension_route(console, run, repo_root, *, home, input_fn, read_clients, sleep, now):
+def _report_connected(console, foreign):
+    """Say Desktop connected; with other embeddington entries, say which one is unknown."""
+    if not foreign:
+        console.print("[green]✓[/green] Claude Desktop connected")
+        return
+    names = ", ".join(escape(name) for name in foreign)
+    console.print(
+        "[yellow]![/yellow] Claude Desktop reached an embeddington server, but its config "
+        f"also has your own {names}, so I can't tell which one answered. In Claude "
+        f"Desktop's settings, check that {DESKTOP_KEY} is turned on."
+    )
+
+
+def _extension_route(console, run, repo_root, *, home, foreign, input_fn, read_clients, sleep, now):
     """Build and open the bundle, then wait. A DesktopResult, or None to fall back."""
     since = now()
     out_dir = state_paths.resolve_state_dir(os.environ, home) / "desktop"
@@ -607,14 +624,24 @@ def _extension_route(console, run, repo_root, *, home, input_fn, read_clients, s
     console.print(opened)
     outcome = _wait_with_enter(console, read_clients, since=since, sleep=sleep, input_fn=input_fn)
     if outcome == "connected":
-        console.print("[green]✓[/green] Claude Desktop connected")
-        return DesktopResult("extension", True)
+        _report_connected(console, foreign)
+        return DesktopResult("extension", True, foreign)
     if outcome == "skipped":
         console.print(
             "[dim]Stopped waiting. `embeddington status` shows when Claude Desktop connects.[/dim]"
         )
-        return DesktopResult("extension", False)
-    ui.show_error(console, _never_connected("extension"))
+        return DesktopResult("extension", False, foreign)
+    # The extension may be installed and just not started yet; adding a config entry as
+    # well would register embeddington twice. Only a person can say which it is.
+    if ui.confirm(
+        console,
+        "Claude Desktop hasn't connected yet. Did you click Install in Claude Desktop's window?",
+        default=True,
+        input_fn=input_fn,
+    ):
+        ui.show_error(console, _never_connected("extension"))
+        return DesktopResult("extension", False, foreign)
+    console.print("Then I'll add embeddington to Claude Desktop's config file instead.")
     return None
 
 
@@ -673,8 +700,8 @@ def _config_route(console, run, info, repo_root, *, input_fn, read_clients, slee
         return DesktopResult("config", False)
     outcome = _wait_with_enter(console, read_clients, since=since, sleep=sleep, input_fn=input_fn)
     if outcome == "connected":
-        console.print("[green]✓[/green] Claude Desktop connected")
-        return DesktopResult("config", True)
+        _report_connected(console, tuple(plan.foreign))
+        return DesktopResult("config", True, tuple(plan.foreign))
     if outcome == "timeout":
         ui.show_error(console, _never_connected("config"))
     return DesktopResult("config", False)
@@ -686,10 +713,12 @@ def offer_desktop_wiring(
     """Offer to add embeddington to Claude Desktop (macOS, interactive runs only).
 
     The extension route goes first: build the bundle, open Desktop's install window, wait
-    for Desktop to connect (Enter skips the wait). If the window can't be opened or Desktop
-    never connects, the config route shows the exact change, asks, backs up and writes our
-    one entry, then asks separately before restarting Desktop. A config that already holds
-    our entry is refreshed there rather than doubled up with an extension.
+    for Desktop to connect (Enter skips the wait). If the window can't be opened, or Desktop
+    never connects and the person says they didn't click Install, the config route shows
+    the exact change, asks, backs up and writes our one entry, then asks separately before
+    restarting Desktop. A config that already holds our entry is refreshed there rather
+    than doubled up with an extension. With other embeddington entries in the config, a
+    connection is never reported as ours outright (see DesktopResult.foreign).
 
     Args:
         console: rich Console.
@@ -718,7 +747,8 @@ def offer_desktop_wiring(
     plan = _plan_for(info.config_path, desktop_entry(repo_root), repo_root)
     if plan.ok and plan.after == plan.before and _our_entry_present(plan):
         console.print("[green]✓[/green] Claude Desktop's config already has embeddington.")
-        return DesktopResult("config", _desktop_seen(read_clients()) is not None)
+        seen = _desktop_seen(read_clients()) is not None
+        return DesktopResult("config", seen, tuple(plan.foreign))
 
     console.print(
         "Claude Desktop can search the graph too: I'll build a small extension and open "
@@ -731,7 +761,9 @@ def offer_desktop_wiring(
 
     flow = {"input_fn": input_fn, "read_clients": read_clients, "sleep": sleep, "now": now}
     if not (plan.ok and _our_entry_present(plan)):
-        result = _extension_route(console, run, repo_root, home=home, **flow)
+        result = _extension_route(
+            console, run, repo_root, home=home, foreign=tuple(plan.foreign), **flow
+        )
         if result is not None:
             return result
     return _config_route(console, run, info, repo_root, **flow)

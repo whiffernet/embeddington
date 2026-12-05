@@ -344,10 +344,13 @@ updates the `embeddington-local` entry; anything else in the file, including an
 ### EMB-55 — Claude Desktop never connected after wiring
 
 Claude Desktop was given the server, but it didn't connect within five minutes. If you
-clicked Install in Desktop's window, or let the installer add the config entry, quit
-Claude Desktop fully (Cmd+Q) and open it again. `embeddington status` shows when it
-connects. If it still doesn't, Claude Desktop's Settings > Developer shows the server's
-own error, and this check runs the same server by hand:
+clicked Install in Desktop's window, the installer leaves it at that rather than also
+adding a config entry, which would register embeddington twice: Desktop may need a
+restart, so quit it fully (Cmd+Q) and open it again, and check in its Settings >
+Extensions that embeddington is there and turned on. If the installer added the config
+entry instead, the same restart applies. `embeddington status` shows when it connects.
+If it still doesn't, Claude Desktop's Settings > Developer shows the server's own error,
+and this check runs the same server by hand:
 
 ```bash
 # run from: repo root

@@ -12,6 +12,8 @@ import sys
 import time
 from pathlib import Path
 
+from rich.markup import escape
+
 from consumer import lexical_index, state_paths
 from installer import (
     claude_step,
@@ -272,6 +274,13 @@ def _claude_receipt(wiring):
         return line
     route = (wiring.desktop.route, wiring.desktop.connected)
     detail = _DESKTOP_RECEIPT.get(route, "not wired this run (re-run embeddington-setup to add it)")
+    if wiring.desktop.connected and wiring.desktop.foreign:
+        # The record can't say which embeddington entry answered, so don't claim it was ours.
+        names = ", ".join(escape(name) for name in wiring.desktop.foreign)
+        detail = (
+            f"reached an embeddington server, but you also have {names} — check Claude "
+            f"Desktop's settings that {desktop.DESKTOP_KEY} is on"
+        )
     return f"{line}\n  Desktop:   {detail}"
 
 

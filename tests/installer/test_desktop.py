@@ -580,6 +580,7 @@ def test_extension_failure_falls_back_to_previewed_config_merge(tmp_path):
 
     assert got == desktop.DesktopResult("config", True)
     assert "EMB-53" in out
+    assert CLICKED not in out, "an install window that never opened needs no question"
     assert '+    "embeddington-local": {' in out, "the change is shown before it is made"
     assert out.index("embeddington-local") < out.index("Restart Claude Desktop now?")
     servers = json.loads(path.read_text())["mcpServers"]
@@ -603,20 +604,44 @@ def test_restart_needs_its_own_yes(tmp_path):
     assert ["open", "-a", "Claude"] not in run.ran("open")
 
 
-def test_timeout_shows_emb55_then_offers_the_config_file(tmp_path):
+CLICKED = "Did you click Install in Claude Desktop's window?"
+
+
+def test_timeout_after_clicking_install_writes_nothing(tmp_path):
+    """The extension may well be installed: a config entry too would register it twice."""
     config = _config({})
     home = mac_home(tmp_path, config)
     run = Mac()
-    term = Terminal(["y", "n"], enter_at=desktop.WAIT_TIMEOUT)  # nobody presses Enter
+    # Yes to the offer; Enter (the default, yes) to "did you click Install?".
+    term = Terminal(["y", ""], enter_at=desktop.WAIT_TIMEOUT)  # nobody presses Enter
 
     got, out = offer(tmp_path, run=run, term=term, home=home)
 
     assert term.clock == desktop.WAIT_TIMEOUT
-    assert "EMB-55" in out
-    assert "Add embeddington to Claude Desktop's config? (backup first)" in out
-    assert got == desktop.DesktopResult("manual", False)
+    assert CLICKED in out and "[Y/n]" in out[out.index(CLICKED) :][:80]
+    assert got == desktop.DesktopResult("extension", False)
+    assert "EMB-55" in out and "Settings > Extensions" in out and "restart" in out
+    assert "Add embeddington to Claude Desktop's config?" not in out
     assert (home / CONFIG_REL).read_text() == config and backups_of(home / CONFIG_REL) == []
-    assert str(home / CONFIG_REL) in out, "declining prints the manual steps"
+    assert not run.ran("osascript")
+
+
+def test_timeout_without_clicking_install_offers_the_previewed_config_merge(tmp_path):
+    root = clone(tmp_path)
+    config = _config({})
+    home = mac_home(tmp_path, config)
+    run = Mac()
+    # The offer, "no, I didn't click Install", the config edit, and no to the restart.
+    term = Terminal(["y", "n", "y", "n"], enter_at=desktop.WAIT_TIMEOUT)
+
+    got, out = offer(tmp_path, run=run, term=term, home=home)
+
+    assert CLICKED in out
+    assert '+    "embeddington-local": {' in out, "the change is shown before it is made"
+    assert got == desktop.DesktopResult("config", False)
+    servers = json.loads((home / CONFIG_REL).read_text())["mcpServers"]
+    assert servers == {"embeddington-local": desktop.desktop_entry(root)}
+    assert [b.read_text() for b in backups_of(home / CONFIG_REL)] == [config]
 
 
 def test_enter_skips_the_wait_without_falling_back(tmp_path):
@@ -694,6 +719,57 @@ def test_current_config_entry_is_not_re_offered(tmp_path):
 
     assert got.route == "config"
     assert run.calls == [] and (home / CONFIG_REL).read_text() == config
+
+
+PROD = {
+    "command": "/opt/prod-only/python",
+    "args": ["/opt/prod-only/server.py"],
+    "env": {"ARANGO_PASSWORD": SECRET},
+}
+BARE = "✓ Claude Desktop connected"
+
+
+def _assert_connection_not_claimed_as_ours(out):
+    assert BARE not in out, "a connection might be embeddington-prod's, not ours"
+    assert "embeddington-prod" in out and "embeddington-local" in out
+    for value in (SECRET, "/opt/prod-only"):
+        assert value not in out, value
+
+
+def test_extension_connect_with_another_embeddington_entry_is_not_claimed(tmp_path):
+    home = mac_home(tmp_path, _config({"embeddington-prod": PROD}))
+    clients = seen(desktop_name(), T0 + timedelta(seconds=30))
+
+    got, out = offer(tmp_path, run=Mac(), term=Terminal(["y"]), home=home, clients=lambda: clients)
+
+    assert got == desktop.DesktopResult("extension", True, ("embeddington-prod",))
+    _assert_connection_not_claimed_as_ours(out)
+
+
+def test_config_connect_after_restart_with_another_embeddington_entry_is_not_claimed(tmp_path):
+    home = mac_home(tmp_path, _config({"embeddington-prod": PROD}))
+    run = Mac(refuse=refuse_bundle)
+
+    def clients():
+        return seen(desktop_name(), T0 + timedelta(seconds=5)) if run.ran("osascript") else {}
+
+    got, out = offer(tmp_path, run=run, term=Terminal(["y", "y", "y"]), home=home, clients=clients)
+
+    assert got == desktop.DesktopResult("config", True, ("embeddington-prod",))
+    _assert_connection_not_claimed_as_ours(out)
+    assert json.loads((home / CONFIG_REL).read_text())["mcpServers"]["embeddington-prod"] == PROD
+
+
+def test_already_wired_config_with_another_embeddington_entry_carries_its_name(tmp_path):
+    root = clone(tmp_path)
+    config = _config({"embeddington-prod": PROD, "embeddington-local": desktop.desktop_entry(root)})
+    home = mac_home(tmp_path, config)
+    clients = seen(desktop_name(), T0)
+
+    got, out = offer(tmp_path, run=Mac(), term=Terminal(), home=home, clients=lambda: clients)
+
+    assert got == desktop.DesktopResult("config", True, ("embeddington-prod",))
+    assert BARE not in out and SECRET not in out
 
 
 # --- status -------------------------------------------------------------------------
