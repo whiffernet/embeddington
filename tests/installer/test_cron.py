@@ -294,3 +294,30 @@ def test_refresh_absent_when_no_crontab_binary():
     assert cron.refresh_cron_line(lambda cmd, **kw: RunResult(127, "", "no crontab"), "/x") == (
         "absent"
     )
+
+
+def test_installed_time_reads_minute_and_hour_zero_padded():
+    line = "30 7 * * * cd /x && .venv/bin/embeddington-setup --yes >> $HOME/embeddington-update.log"
+    assert cron.installed_time(lambda c: RunResult(0, "MAILTO=a\n" + line + "\n", "")) == "07:30"
+    assert cron.installed_time(lambda c: RunResult(0, cron.cron_line("/x") + "\n", "")) == "06:00"
+
+
+def test_installed_time_is_none_without_a_usable_line():
+    assert cron.installed_time(lambda c: RunResult(1, "", "no crontab")) is None
+    assert cron.installed_time(lambda c: RunResult(0, "0 1 * * * other\n", "")) is None
+    assert (
+        cron.installed_time(lambda c: RunResult(0, "*/5 * * * * embeddington-setup\n", "")) is None
+    )
+    assert (
+        cron.installed_time(lambda c: RunResult(0, "61 25 * * * embeddington-setup\n", "")) is None
+    )
+    assert (
+        cron.installed_time(lambda c: RunResult(0, "# 0 6 * * * embeddington-setup\n", "")) is None
+    )
+
+
+def test_installed_time_never_raises():
+    def boom(_cmd):
+        raise OSError("no crontab binary")
+
+    assert cron.installed_time(boom) is None

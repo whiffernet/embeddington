@@ -3,7 +3,7 @@
 ``embeddington-setup`` stays the installer and menu. This is the everyday front door, and
 it is deliberately thin: ``check``, ``update`` and ``start`` map onto flags of
 `installer.cli.main`, ``status`` onto `installer.status`, and the engine verbs
-(``errors``, ``propose``, ``pending``, ``approve``, ``reject``) onto
+(``errors``, ``propose``, ``pending``, ``approve``, ``reject``, ``settings``) onto
 `installer.engine.verbs`. With no subcommand it opens the wizard on a terminal and prints
 the status report anywhere else. ``update`` and ``start`` with no terminal on stdin run
 unattended, exactly as with ``--yes``.
@@ -48,6 +48,16 @@ def _build_parser():
     p = sub.add_parser("reject", help="drop a waiting change without applying it")
     p.add_argument("id", help="the id from embeddington pending")
     p.add_argument("--json", action="store_true", help="print one JSON document")
+    p = sub.add_parser("settings", help="show your settings, or change one")
+    p.add_argument("--json", action="store_true", help="print one JSON document")
+    p.add_argument("--yes", action="store_true", help="unattended: waiting changes stay waiting")
+    actions = p.add_subparsers(dest="settings_action")
+    q = actions.add_parser("set", help="change a setting: settings set KEY VALUE")
+    q.add_argument("key", help="the setting, e.g. ui.theme")
+    q.add_argument("value", help="the new value")
+    # SUPPRESS keeps a flag given before ``set`` from being reset by the subparser.
+    q.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print JSON")
+    q.add_argument("--yes", action="store_true", default=argparse.SUPPRESS, help="unattended")
     return parser
 
 
@@ -58,6 +68,7 @@ ENGINE_VERBS = {
     "pending": "pending_verb",
     "approve": "approve_verb",
     "reject": "reject_verb",
+    "settings": "settings_verb",
 }
 
 
@@ -95,7 +106,11 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
         from installer.engine import verbs
         from installer.engine.context import EngineContext
 
-        ctx = EngineContext.production(repo_root, json_mode=getattr(args, "json", False))
+        ctx = EngineContext.production(
+            repo_root,
+            assume_yes=getattr(args, "yes", False),
+            json_mode=getattr(args, "json", False),
+        )
         return getattr(verbs, ENGINE_VERBS[args.command])(args, ctx)
 
     if args.command in (None, "status"):

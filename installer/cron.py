@@ -137,6 +137,40 @@ def cron_line_present(run):
     return any(m in line for line in res.out.splitlines() for m in CRON_MARKERS)
 
 
+def installed_time(run):
+    """The time of day the installed embeddington cron line runs, as ``"HH:MM"``.
+
+    Reads ``crontab -l`` the way `cron_line_present` does and looks at the first
+    embeddington line (any CRON_MARKERS entry) that is not commented out. Only plain
+    integer minute and hour fields count: ``*/5``, ``*`` and lists give None, as do
+    out-of-range numbers. Never raises.
+
+    Args:
+        run: runner.run-compatible callable.
+
+    Returns:
+        Zero-padded 24-hour ``"HH:MM"`` (for example ``"06:00"``), or None when there is no
+        line or its time fields are not plain integers.
+    """
+    try:
+        res = run(["crontab", "-l"])
+        if res.rc != 0:
+            return None
+        for line in res.out.splitlines():
+            if line.lstrip().startswith("#") or not any(m in line for m in CRON_MARKERS):
+                continue
+            fields = line.split()
+            if len(fields) < 6 or not (fields[0].isdigit() and fields[1].isdigit()):
+                return None
+            minute, hour = int(fields[0]), int(fields[1])
+            if minute > 59 or hour > 23:
+                return None
+            return f"{hour:02d}:{minute:02d}"
+    except Exception:  # noqa: BLE001 - best-effort detection must never raise
+        return None
+    return None
+
+
 def _write_crontab(run, new_tab):
     """Write ``new_tab`` as the user's crontab via a tempfile; return success.
 

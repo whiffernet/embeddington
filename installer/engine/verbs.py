@@ -1,9 +1,11 @@
 """Handlers for the engine's ``embeddington`` verbs (argparse namespace -> exit code)."""
 
 import sys
+from dataclasses import asdict
 
 from installer import ui
-from installer.engine import cards, display, jsonout, pending
+from installer.engine import cards, display, jsonout, pending, settings
+from installer.engine.levels import Route
 from installer.errors import SetupError
 
 
@@ -158,3 +160,56 @@ def reject_verb(args, ctx):
     else:
         _say(ctx, f"Rejected {proposal.id}. Nothing was changed.")
     return jsonout.EXIT_OK
+
+
+def settings_verb(args, ctx):
+    """Show the settings, or change one with ``settings set KEY VALUE``.
+
+    Args:
+        args: Parsed arguments: ``settings_action`` (None to list, "set" to change),
+            ``key`` and ``value`` for "set", ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        0 when shown or done, 3 when a change is waiting for a person, 1 on an error card
+        (a settings file that can't be read, a value that isn't allowed).
+    """
+    try:
+        if args.settings_action == "set":
+            return _settings_set(args, ctx)
+        shown = settings.view(ctx)
+    except SetupError as err:
+        return _fail(ctx, args, err, "settings")
+    if args.json:
+        doc = [{**asdict(v), "level": str(v.level)} for v in shown]
+        jsonout.emit({"schema": 1, "kind": "settings", "settings": doc})
+        return jsonout.EXIT_OK
+    for v in shown:
+        extra = f"  ({v.evidence})" if v.evidence else ""
+        edit = "" if v.changeable else "  [read-only]"
+        _say(ctx, f"{v.key}  {v.value}  [{v.source}]{extra}{edit}")
+        _say(ctx, f"    {v.label}: {v.help}")
+    return jsonout.EXIT_OK
+
+
+def _settings_set(args, ctx):
+    """Handle ``settings set``; SetupErrors propagate to `settings_verb`."""
+    out = settings.set_value(ctx, args.key, args.value)
+    waiting = out.route is Route.QUEUE
+    if args.json:
+        jsonout.emit(
+            {
+                "schema": 1,
+                "kind": "settings-set",
+                "key": out.key,
+                "value": out.value,
+                "route": str(out.route),
+                "proposal_id": out.proposal_id,
+            }
+        )
+    elif waiting:
+        _say(ctx, f"{out.key} will become {out.value} once you approve it.")
+        _say(ctx, f"waiting for you: embeddington approve {out.proposal_id}")
+    else:
+        _say(ctx, f"{out.key} is now {out.value}.")
+    return jsonout.EXIT_WAITING if waiting else jsonout.EXIT_OK
