@@ -35,7 +35,7 @@ CODES = {
     "EMB-44": "proof-of-life query returned zero",
     "EMB-45": "updater error (chain gap, schema version, ...)",
     "EMB-51": "MCP dependency install failed (Claude wiring is optional)",
-    "EMB-52": "the MCP server did not start when the wizard probed it",
+    "EMB-52": "the MCP server did not start or answer when the installer probed it",
     "EMB-53": "Desktop extension couldn't be built or opened",
     "EMB-54": "Claude Desktop's config isn't valid JSON — left untouched",
     "EMB-55": "Claude Desktop never connected after wiring",
