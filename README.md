@@ -150,7 +150,7 @@ Docker. No Docker? It offers to set one up for you (OrbStack or Colima on a Mac)
 **2. It starts the local databases and loads the knowledge graph.** The first run builds
 the embedder and downloads the graph, so give it 10–20 minutes.
 
-![Docker starts three containers, then the installer reports 70,699 vectors and 271,274 entities loaded](docs/images/install-2-graph.svg)
+![The local stack starts (Docker's own output left out), then the graph loads: 70,699 vectors and 271,274 entities](docs/images/install-2-graph.svg)
 
 **3. It connects Claude.** Claude Code gets the graph in every folder. On a Mac with Claude
 Desktop, it opens Claude Desktop's own install window: click **Install** there.

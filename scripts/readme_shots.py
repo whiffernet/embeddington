@@ -107,24 +107,36 @@ UP_AND_RUNNING = InstallState(
     stores_read=True,
 )
 
-# What `docker compose up -d --build` streams straight to the terminal (not through the
-# wizard's console) once the first build is done. Condensed: the first run also shows the
-# embed image building, for 10 to 20 minutes.
-COMPOSE_UP = """\
-[+] Running 7/7
- ✔ Network consumer_default           Created
- ✔ Volume "consumer_qdrant_storage"   Created
- ✔ Volume "consumer_arango_data"      Created
- ✔ Volume "consumer_embed_models"     Created
- ✔ Container consumer-qdrant-1        Started
- ✔ Container consumer-arango-1        Started
- ✔ Container consumer-embed-1         Started"""
+# `docker compose up -d --build` streams Docker's own output straight to the terminal, and
+# it differs by Docker version and by what is already downloaded. The picture doesn't make
+# it up: it says what goes there.
+COMPOSE_ELISION = "… Docker's own output: downloads, the embedder build, containers starting …"
+
+# What the importer prints during a first restore (consumer/restore_ops.py: the "search
+# analyzers created" and "chunk_text index" lines), with demo values: the custom analyzer
+# the published graph's search views use, and a keyword index that came up ready.
+IMPORTER_LINES = (
+    f"search analyzers created: {', '.join(['norm_en'])}",
+    f"chunk_text index: {'ready'}",
+)
 
 # Claude Desktop's connection wait reads Enter on a background thread. The person presses
 # it when the wizard asks, which is when this line reaches the screen. The wait for it is
 # bounded: if the wording changes, the run still ends, and the drift test reports it.
 ENTER_PROMPT = "Press Enter to continue."
 ENTER_TIMEOUT = 5
+
+# Variables removed for the run. The state-dir ones would move the receipt's paths off the
+# demo machine; the rest change how Rich draws (terminal or not, colour, width).
+_UNSET = (
+    "EMBEDDINGTON_HOME",
+    "XDG_DATA_HOME",
+    "FORCE_COLOR",
+    "NO_COLOR",
+    "TTY_COMPATIBLE",
+    "TTY_INTERACTIVE",
+    "COLUMNS",
+)
 
 _REMOTE_FONT = re.compile(r',\s*url\("https?://[^"]*"\)\s*format\("[^"]*"\)')
 
@@ -202,7 +214,7 @@ class DemoMachine:
             return _ok("Docker Compose version v2.31.0\n")
         if argv == ["docker", "compose", "up", "-d", "--build"]:
             if stream:
-                self.console.print(COMPOSE_UP, markup=False, highlight=False)
+                self.console.print(COMPOSE_ELISION, style="dim", markup=False, highlight=False)
             return _ok()
         if argv[1:3] == ["-m", "venv"] or argv[:4] == [python, "-m", "pip", "install"]:
             return _ok()
@@ -247,7 +259,9 @@ class DemoMachine:
         """Waiting takes no time."""
 
     def import_graph(self, *_args, **_kwargs):
-        """consumer.updater.update: restores the published baseline."""
+        """consumer.updater.update: restores the published baseline, printing as it does."""
+        for line in IMPORTER_LINES:
+            self.console.print(line, markup=False, highlight=False)
         return {
             "mode": "baseline",
             "applied": 0,
@@ -290,7 +304,8 @@ def demo_machine(machine):
     These are the places that read the machine without going through an injected step:
 
     - os.environ: HOME is /Users/you and the state dir is the default (the receipt prints
-      both), and install.sh's banner is taken as shown, as it is in a one-line install;
+      both), install.sh's banner is taken as shown, as it is in a one-line install, and
+      the variables that change how Rich draws are unset (see _UNSET);
     - installer.cli._repo_root: the clone is /Users/you/embeddington (the receipt);
     - desktop.detect_desktop: Claude Desktop is in /Applications;
     - desktop.build_bundle: the extension is not written;
@@ -301,7 +316,7 @@ def demo_machine(machine):
     Args:
         machine: the DemoMachine whose answers to give.
     """
-    env = {k: v for k, v in os.environ.items() if k not in ("EMBEDDINGTON_HOME", "XDG_DATA_HOME")}
+    env = {k: v for k, v in os.environ.items() if k not in _UNSET}
     env.update(HOME=str(HOME), EMBEDDINGTON_BANNER_SHOWN="1")
     detect = functools.partial(desktop.detect_desktop, exists=machine.exists)
     with contextlib.ExitStack() as patches:
@@ -356,7 +371,12 @@ class Stills:
 
 def _console():
     screen = Screen()
-    return Console(record=True, width=WIDTH, file=screen), screen
+    # Never a terminal, never interactive: a terminal console would animate the wizard's
+    # spinners into the recording, frames nobody sees in a picture.
+    console = Console(
+        record=True, width=WIDTH, file=screen, force_terminal=False, force_interactive=False
+    )
+    return console, screen
 
 
 def _install_deps(machine, console, stills):

@@ -25,16 +25,26 @@ _SCRIPT = _ROOT / "scripts" / "readme_shots.py"
 _COMMITTED = _ROOT / "docs" / "images"
 
 
-@pytest.fixture(scope="module")
-def generated(tmp_path_factory):
-    """Run the generator once, with HOME and the state dir pointed at scratch folders.
+# Variables that change how Rich draws: whether it thinks it's writing to a terminal (and so
+# animates spinners into the recording), its colours, and its width.
+_TERMINAL_VARS = ("FORCE_COLOR", "NO_COLOR", "TTY_COMPATIBLE", "TTY_INTERACTIVE", "COLUMNS")
+
+
+def _draw(tmp_path_factory, **extra_env):
+    """Run the generator with HOME and the state dir pointed at scratch folders.
+
+    Args:
+        tmp_path_factory: pytest's factory, for the scratch folders.
+        **extra_env: variables to set on top of a copy of the environment with every
+            _TERMINAL_VARS entry removed.
 
     Returns:
         (the output folder, the scratch HOME), for the tests to inspect.
     """
     out = tmp_path_factory.mktemp("stills")
     home = tmp_path_factory.mktemp("home")
-    env = {**os.environ, "HOME": str(home), "EMBEDDINGTON_HOME": str(home / "state")}
+    env = {k: v for k, v in os.environ.items() if k not in _TERMINAL_VARS}
+    env.update(HOME=str(home), EMBEDDINGTON_HOME=str(home / "state"), **extra_env)
     result = subprocess.run(
         [sys.executable, str(_SCRIPT), "--out", str(out)],
         cwd=home,
@@ -45,6 +55,12 @@ def generated(tmp_path_factory):
     )
     assert result.returncode == 0, f"readme_shots.py failed:\n{result.stdout}\n{result.stderr}"
     return out, home
+
+
+@pytest.fixture(scope="module")
+def generated(tmp_path_factory):
+    """One run of the generator, shared by the tests below."""
+    return _draw(tmp_path_factory)
 
 
 def visible_text(svg):
@@ -93,9 +109,8 @@ def test_each_picture_carries_nothing_from_this_machine(generated):
         assert not found, f"{still.name} contains machine-identifying text {found}"
 
 
-def test_the_committed_pictures_show_what_the_wizard_prints(generated):
-    """The drift guard: the README's pictures must match the wizard's current words."""
-    out, _home = generated
+def _assert_matches_committed(out):
+    """Fail, showing where, unless every still in ``out`` shows the committed words."""
     for still in sorted(out.iterdir()):
         committed = _COMMITTED / still.name
         assert committed.is_file(), f"docs/images/{still.name} is missing"
@@ -113,3 +128,47 @@ def test_the_committed_pictures_show_what_the_wizard_prints(generated):
             f"  picture:    …{then[max(0, at - 60) : at + 60]}…\n"
             "Regenerate the pictures: python scripts/readme_shots.py"
         )
+
+
+def test_the_committed_pictures_show_what_the_wizard_prints(generated):
+    """The drift guard: the README's pictures must match the wizard's current words."""
+    out, _home = generated
+    _assert_matches_committed(out)
+
+
+@pytest.mark.parametrize(
+    "variable, value",
+    [
+        ("FORCE_COLOR", "1"),
+        ("TTY_COMPATIBLE", "1"),
+        ("TTY_INTERACTIVE", "1"),
+        ("NO_COLOR", "1"),
+        ("COLUMNS", "40"),
+    ],
+)
+def test_the_pictures_do_not_depend_on_the_terminal(tmp_path_factory, variable, value):
+    """CI and developer shells set these; the pictures must come out the same anyway.
+
+    With FORCE_COLOR or TTY_COMPATIBLE, Rich takes the recording for a terminal and
+    animates the wizard's spinners into it, frames the person never sees in a picture.
+    """
+    out, _home = _draw(tmp_path_factory, **{variable: value})
+    committed = sorted(path.name for path in _COMMITTED.glob("install-*.svg"))
+    assert _names(out) == committed
+    _assert_matches_committed(out)
+
+
+def test_the_importer_lines_in_the_pictures_are_the_importers_own():
+    """The generator prints the importer's two lines itself (the importer isn't run), so pin
+    them to the source that really prints them: reword either one there, and this fails
+    until the generator and the pictures follow.
+    """
+    source = (_ROOT / "consumer" / "restore_ops.py").read_text(encoding="utf-8")
+    for printed in (
+        "print(f\"search analyzers created: {', '.join(created)}\")",
+        "print(f\"chunk_text index: {result['chunk_text_status']}\")",
+    ):
+        assert printed in source, f"consumer/restore_ops.py no longer has {printed}"
+    shots = _SCRIPT.read_text(encoding="utf-8")
+    assert "f\"search analyzers created: {', '.join(['norm_en'])}\"" in shots
+    assert "f\"chunk_text index: {'ready'}\"" in shots
