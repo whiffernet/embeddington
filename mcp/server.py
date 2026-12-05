@@ -465,18 +465,27 @@ async def _try_recover() -> bool:
         _limited_probe_in_flight = False
 
 
+def _unreachable_fix() -> str:
+    """The fix line for a stack that is not installer-managed: name what to check.
+
+    Returns:
+        ``check that <url> [and <url>] is reachable`` for each service not known ok.
+    """
+    urls = []
+    if _service_state.get("qdrant") != "ok":
+        urls.append(config.NEO4J_URI if config.STORE == "neo4j" else config.QDRANT_URL)
+    if _service_state.get("embed") != "ok":
+        urls.append(config.EMBED_URL)
+    return f"check that {' and '.join(urls) or 'the stack'} is reachable"
+
+
 def _limited_message() -> str:
     """The plain-language result a gated tool call gets while the stack is down."""
     reasons = "; ".join(_limited_reasons) or "the stack has not answered"
     if _consumer_managed():
         fix = "run `embeddington start` in a terminal, then ask again"
     else:
-        urls = []
-        if _service_state.get("qdrant") != "ok":
-            urls.append(config.NEO4J_URI if config.STORE == "neo4j" else config.QDRANT_URL)
-        if _service_state.get("embed") != "ok":
-            urls.append(config.EMBED_URL)
-        fix = f"check that {' and '.join(urls) or 'the stack'} is reachable"
+        fix = _unreachable_fix()
     return (
         f"embeddington's local stack isn't answering yet, so this tool can't run. "
         f"{reasons}. Fix: {fix}. For details, call embeddington_status."
@@ -1486,12 +1495,7 @@ async def embeddington_status() -> dict[str, Any]:
         if _consumer_managed():
             fix = ["embeddington start"]
         else:
-            urls = []
-            if _service_state.get("qdrant") != "ok":
-                urls.append(config.NEO4J_URI if config.STORE == "neo4j" else config.QDRANT_URL)
-            if _service_state.get("embed") != "ok":
-                urls.append(config.EMBED_URL)
-            fix = [f"check that {' and '.join(urls) or 'the stack'} is reachable"]
+            fix = [_unreachable_fix()]
     return {
         "schema": 1,
         "mode": _mode,

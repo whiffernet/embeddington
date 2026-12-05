@@ -52,6 +52,19 @@ async def test_status_names_url_when_not_consumer_managed(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_gate_message_and_status_fix_name_the_same_url(monkeypatch):
+    """Embed down, qdrant ok: both surfaces name EMBED_URL, from one shared helper."""
+    _set_state(monkeypatch, "limited", qdrant="ok", consumer_managed=False)
+    monkeypatch.setitem(srv._service_state, "embed", "down")
+    monkeypatch.setattr(srv.config, "EMBED_URL", "http://embed.example/embed")
+    assert srv._unreachable_fix() == "check that http://embed.example/embed is reachable"
+    status_fix = (await srv.embeddington_status())["fix"]
+    assert status_fix == [srv._unreachable_fix()]
+    assert srv._unreachable_fix() in srv._limited_message()
+    assert srv.config.QDRANT_URL not in srv._unreachable_fix()
+
+
+@pytest.mark.asyncio
 async def test_status_answers_in_full_mode(monkeypatch):
     _set_state(monkeypatch, "full")
     result = await srv.embeddington_status()
