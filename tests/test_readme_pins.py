@@ -17,6 +17,7 @@ that drew them.
 """
 
 import getpass
+import html
 import re
 import socket
 from pathlib import Path
@@ -302,6 +303,16 @@ def test_every_picture_a_page_shows_exists(page):
     assert not missing, f"{page.relative_to(_ROOT)} shows pictures not in the repo: {missing}"
 
 
+def test_the_readme_shows_its_walkthrough_pictures():
+    """Not vacuous: the page the pictures are for must actually reference them."""
+    shown = {
+        Path(written).name
+        for written, path in _local_targets(_ROOT / "README.md", _IMAGE_REF)
+        if path.parent == _IMAGES.resolve() or path.parent == _IMAGES
+    }
+    assert len(shown) >= 5, f"README.md references only {sorted(shown)} from docs/images/"
+
+
 def test_every_file_the_readme_links_to_exists():
     """A dead relative link is a 404 on GitHub; the long-way install guide most of all."""
     targets = _local_targets(_ROOT / "README.md", _LINK_REF)
@@ -313,18 +324,35 @@ def test_every_file_the_readme_links_to_exists():
     )
 
 
-def identifying_text(text):
-    """What in ``text`` could identify the machine that produced it.
-
-    The README's pictures are drawn on a developer's machine; they must show the demo
-    machine (/Users/you) and nothing of the real one.
+def visible_text(svg):
+    """The words an SVG shows: its text with the markup, styles and spacing taken out.
 
     Args:
-        text: the file's contents (an SVG, read as text).
+        svg: the SVG document.
+
+    Returns:
+        The text content, entities unescaped and runs of whitespace collapsed to one space.
+    """
+    body = re.sub(r"(?s)<style\b.*?</style>|<!--.*?-->", "", svg)
+    text = html.unescape(re.sub(r"<[^>]*>", "", body))
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def identifying_text(svg):
+    """What in a picture's visible words could identify the machine that produced it.
+
+    The README's pictures are drawn on a developer's machine; they must show the demo
+    machine (/Users/you) and nothing of the real one. Only the words a picture shows are
+    searched, not its markup: a login like ``rich`` or ``claude`` is a class name and an
+    ordinary word there, and says nothing about the machine.
+
+    Args:
+        svg: the file's contents (an SVG, read as text).
 
     Returns:
         The offending strings, empty when there are none.
     """
+    text = visible_text(svg)
     found = [marker for marker in ("/home/", "/root/") if marker in text]
     found += [m.group(0) for m in re.finditer(r'/Users/(?!you/|you")[^/<"\s&]{0,32}', text)]
     host = socket.gethostname()
@@ -362,3 +390,13 @@ def test_pictures_fetch_no_remote_fonts(svg):
     """Rich's SVG export names web fonts on a CDN; the pictures must not fetch anything."""
     text = svg.read_text(encoding="utf-8")
     assert 'url("http' not in text, f"docs/images/{svg.name} still loads a remote font"
+
+
+def test_identifying_text_reads_the_words_not_the_markup(monkeypatch):
+    """A login that is also a class name or an ordinary word must not flag a picture."""
+    monkeypatch.setattr(getpass, "getuser", lambda: "rich")
+    svg = '<svg><style>.rich { fill: red }</style><text class="rich claude">ok</text></svg>'
+    assert identifying_text(svg) == []
+    assert identifying_text("<svg><text>logged in as rich</text></svg>") == ["rich"]
+    assert identifying_text("<svg><text>see /home/someone/x</text></svg>") == ["/home/"]
+    assert identifying_text("<svg><text>/Users/other/x</text></svg>") == ["/Users/other"]

@@ -556,12 +556,15 @@ def _print_manual(console, path, entry):
     console.print("then quit Claude Desktop (Cmd+Q) and open it again.")
 
 
-def _wait_with_enter(console, read_clients, *, since, sleep, input_fn):
+def _wait_with_enter(console, read_clients, *, since, sleep, input_fn, on_outcome=None):
     """Wait for Desktop to connect while a background read lets Enter end the wait early.
 
     The read can't be cancelled, so when the wait ends some other way the pending read is
     finished with one more Enter. Left running, it would swallow the answer to whatever
     the installer asks next.
+
+    `on_outcome(outcome)` runs as soon as the wait ends, before that Enter prompt, so the
+    person reads the result ("✓ connected") first and the request to press Enter after it.
     """
     console.print("Waiting for Claude Desktop to connect… (press Enter to skip)")
     pressed = threading.Event()
@@ -576,6 +579,8 @@ def _wait_with_enter(console, read_clients, *, since, sleep, input_fn):
     listener = threading.Thread(target=listen, name=ENTER_THREAD_NAME, daemon=True)
     listener.start()
     outcome = _wait(read_clients, since=since, sleep=sleep, skip=pressed)
+    if on_outcome is not None:
+        on_outcome(outcome)
     if listener.is_alive() and not pressed.is_set():
         console.print("[dim]Press Enter to continue.[/dim]")
     listener.join()
@@ -647,9 +652,15 @@ def _extension_route(console, run, repo_root, *, home, foreign, input_fn, read_c
         "blocks extensions: press Enter here and answer no, and I'll add embeddington to "
         "Claude Desktop's config file instead."
     )
-    outcome = _wait_with_enter(console, read_clients, since=since, sleep=sleep, input_fn=input_fn)
+    outcome = _wait_with_enter(
+        console,
+        read_clients,
+        since=since,
+        sleep=sleep,
+        input_fn=input_fn,
+        on_outcome=lambda got: got == "connected" and _report_connected(console, foreign),
+    )
     if outcome == "connected":
-        _report_connected(console, foreign)
         return DesktopResult("extension", True, foreign)
     # Timed out, or Enter ended the wait. The extension may be installed and just not
     # started yet, and adding a config entry as well would register embeddington twice.
@@ -727,9 +738,17 @@ def _config_route(console, run, info, repo_root, *, home, input_fn, read_clients
             "again yourself.[/yellow]"
         )
         return DesktopResult("config", False)
-    outcome = _wait_with_enter(console, read_clients, since=since, sleep=sleep, input_fn=input_fn)
+    outcome = _wait_with_enter(
+        console,
+        read_clients,
+        since=since,
+        sleep=sleep,
+        input_fn=input_fn,
+        on_outcome=lambda got: (
+            got == "connected" and _report_connected(console, tuple(plan.foreign))
+        ),
+    )
     if outcome == "connected":
-        _report_connected(console, tuple(plan.foreign))
         return DesktopResult("config", True, tuple(plan.foreign))
     if outcome == "timeout":
         ui.show_error(console, _never_connected("config"))

@@ -9,16 +9,14 @@ until the pictures are regenerated:
     python scripts/readme_shots.py
 """
 
-import html
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from tests.test_readme_pins import identifying_text
+from tests.test_readme_pins import identifying_text, visible_text
 
 _ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT = _ROOT / "scripts" / "readme_shots.py"
@@ -61,20 +59,6 @@ def _draw(tmp_path_factory, **extra_env):
 def generated(tmp_path_factory):
     """One run of the generator, shared by the tests below."""
     return _draw(tmp_path_factory)
-
-
-def visible_text(svg):
-    """The words an SVG shows: its text with the markup, styles and spacing taken out.
-
-    Args:
-        svg: the SVG document.
-
-    Returns:
-        The text content, entities unescaped and runs of whitespace collapsed to one space.
-    """
-    body = re.sub(r"(?s)<style\b.*?</style>|<!--.*?-->", "", svg)
-    text = html.unescape(re.sub(r"<[^>]*>", "", body))
-    return re.sub(r"\s+", " ", text).strip()
 
 
 def _names(folder):
@@ -172,3 +156,64 @@ def test_the_importer_lines_in_the_pictures_are_the_importers_own():
     shots = _SCRIPT.read_text(encoding="utf-8")
     assert "f\"search analyzers created: {', '.join(['norm_en'])}\"" in shots
     assert "f\"chunk_text index: {'ready'}\"" in shots
+
+
+# --- the guard that keeps the demo from touching the machine -----------------------------
+
+
+@pytest.fixture(scope="module")
+def shots():
+    """The generator, imported (it installs nothing until a run starts)."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("readme_shots_under_test", _SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_guard_refuses_writes_outside_the_output_folder(shots, tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    with shots.guarded(out):
+        (out / "ok.txt").write_text("fine")  # inside: allowed
+        (out / "sub").mkdir()
+        for target in (Path("/Users/you/x.txt"), tmp_path / "elsewhere.txt"):
+            with pytest.raises(shots.DemoError):
+                open(target, "w")
+        with pytest.raises(shots.DemoError):
+            os.makedirs("/Users/you/.local/share/embeddington")
+        with pytest.raises(shots.DemoError):
+            os.mkdir(tmp_path / "newdir")
+    assert len(shots.violations()) == 4, "each refused attempt is recorded"
+    assert not (tmp_path / "elsewhere.txt").exists() and not (tmp_path / "newdir").exists()
+    assert (out / "ok.txt").read_text() == "fine"
+    open(tmp_path / "after.txt", "w").close()  # the guard is off outside the run
+
+
+def test_the_guard_refuses_subprocesses_and_connections(shots, tmp_path):
+    import socket
+
+    with shots.guarded(tmp_path):
+        with pytest.raises(shots.DemoError):
+            subprocess.Popen(["true"])
+        with pytest.raises(shots.DemoError):
+            socket.socket().connect(("127.0.0.1", 9))
+    assert len(shots.violations()) == 2
+
+
+def test_a_clean_run_records_nothing(shots, tmp_path):
+    with shots.guarded(tmp_path):
+        (tmp_path / "ok.txt").write_text("fine")
+        open(tmp_path / "ok.txt").read()  # reading is never refused
+    assert shots.violations() == []
+
+
+def test_a_swallowed_violation_is_still_recorded(shots, tmp_path):
+    """Code with a broad `except` can't hide an attempt: draw() fails on what was recorded."""
+    with shots.guarded(tmp_path):
+        try:
+            open("/Users/you/x", "w")
+        except Exception:
+            pass
+    assert any("/Users/you/x" in v for v in shots.violations())

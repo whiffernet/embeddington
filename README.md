@@ -316,7 +316,8 @@ just works. Each platform has a wrinkle worth knowing:
   distro down when idle and does not launch it at boot. For reliable 06:00 updates you
   need `systemd=true` in `/etc/wsl.conf` **and** something keeping the distro alive (e.g.
   a Windows Task Scheduler job that runs `wsl.exe`). Without that, prefer running
-  `embeddington-setup` (Update) by hand when you want fresh data.
+  `embeddington update` by hand when you want fresh data (no `embeddington` command yet?
+  Re-run the one-liner and choose **Update**, or `embeddington-setup` → Update).
 
 **Arango memory:** the local database sizes its caches from a memory cap (default 4 GB,
 or half your RAM on smaller machines — the installer picks a safe value automatically and
@@ -404,19 +405,21 @@ connected it and started it once to prove it answers, rather than assuming it do
   during install or Repair, and once on an interactive update while Desktop is installed but
   not wired. It opens Desktop's own install window for a small extension; if that can't
   work, it shows the exact change to `claude_desktop_config.json`, saves a backup, and adds
-  one `embeddington-local` entry. If your organization blocks extensions (Install
+  one `embeddington-local` entry (it asks first: "Add embeddington to Claude Desktop's
+  config? (backup first)"). If your organization blocks extensions (Install
   is greyed out), press Enter in the installer and answer no: it uses the config file. Said no, or installed Desktop later? Run
   `embeddington-setup --desktop`. `embeddington status` suggests it while Desktop isn't
   wired. If your state dir isn't the default, the entry carries `EMBEDDINGTON_HOME`,
   because Desktop started from the Dock doesn't see your shell's variables.
 
 It is an MCP server, not a plugin, and will never appear under `/plugin` — if that's where
-you went looking, nothing is broken. `embeddington status` shows whether each Claude is
-connected, and `embeddington-setup --uninstall` removes the registration along with
+you went looking, nothing is broken. `embeddington status` shows Claude Code as
+registered, Claude Desktop as connected or not wired, and when a client last connected,
+and `embeddington-setup --uninstall` removes the registration along with
 everything else.
 
 The in-clone `.mcp.json` starts `mcp/run-server`, a small launcher that runs the server with
-the clone's `.mcp-venv` (or the older `.venv` until an update creates `.mcp-venv`). The
+the clone's `.mcp-venv` (or the older `.venv` while there's no `.mcp-venv`). The
 registration and Claude Desktop's entry name `.mcp-venv/bin/python` by absolute path. The
 password needs no wiring at all: the server reads `ARANGO_ROOT_PASSWORD` straight from
 `consumer/.env`, so the credential stays in the one 0600 file that already held it rather

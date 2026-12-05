@@ -316,6 +316,10 @@ def _claude_receipt(wiring):
     return f"{line}\n  Desktop:   {_desktop_detail(wiring.desktop)}"
 
 
+_COMMAND_NOT_READY = "[yellow]![/yellow] embeddington command not set up — see the receipt"
+_COMMAND_READY = "[green]✓[/green] embeddington command ready — try embeddington status"
+
+
 def _command_step(console, deps, args, input_fn):
     """Put the ``embeddington`` command in place and say how it went.
 
@@ -339,17 +343,23 @@ def _command_step(console, deps, args, input_fn):
     """
     shim = deps["write_shim"]()
     if shim == "foreign":
+        console.print(_COMMAND_NOT_READY)
         return "  Command:   a different file is at ~/.local/bin/embeddington — left alone"
     if shim == "failed":
+        console.print(_COMMAND_NOT_READY)
         return "  Command:   couldn't write ~/.local/bin/embeddington"
     if not deps["command_target_present"]():
         deps["resync_venv"](console)
         if not deps["command_target_present"]():
+            console.print(_COMMAND_NOT_READY)
             return (
                 "  Command:   not installed yet — re-run the one-line installer to add the "
                 "embeddington command"
             )
     outcome = deps["offer_path_entry"](console, args.yes, input_fn)
+    if outcome in ("on-path", "pending-unattended"):
+        # Nothing was asked or printed; the heading above must not stand over nothing.
+        console.print(_COMMAND_READY)
     if outcome == "on-path":
         return "  Command:   embeddington status | update | start | check"
     if outcome == "added":

@@ -63,6 +63,7 @@ from installer import (  # noqa: E402
     preflight,
     stack,
     status,
+    update_record,
 )
 from installer.runner import RunResult  # noqa: E402
 from installer.state import InstallState  # noqa: E402
@@ -91,6 +92,9 @@ CURSOR = "ts-161fc74e847211ad"
 INSTALLED_AT = datetime(2026, 12, 4, 17, 42, 10, tzinfo=timezone.utc)
 DESKTOP_SEEN = INSTALLED_AT + timedelta(seconds=40)
 CODE_SEEN = INSTALLED_AT + timedelta(minutes=23, seconds=21)
+# "Later that day", for `embeddington status`: its times read relative to this clock, so
+# the picture says "connected 25 min ago" whenever it is drawn.
+DEMO_NOW = INSTALLED_AT + timedelta(minutes=25, seconds=50)
 
 FRESH_MAC = InstallState(False, False, False, False, False, False)
 UP_AND_RUNNING = InstallState(
@@ -149,6 +153,76 @@ def _ok(out=""):
     return RunResult(0, out, "")
 
 
+_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
+_guard = SimpleNamespace(out=None, violations=[])
+
+
+def _audit(event, args):
+    """The audit hook: while a run is guarded, refuse anything that could reach the machine.
+
+    Refused: opening a file for writing, or creating a directory, outside the output
+    folder; starting a subprocess; connecting a socket. Each refusal is raised as
+    DemoError and recorded, so code that catches everything still can't hide one.
+    """
+    out = _guard.out
+    if out is None:
+        return
+    what = None
+    if event == "open":
+        path, mode, flags = args[0], args[1], args[2]
+        writing = bool(flags & _WRITE_FLAGS) if isinstance(flags, int) else False
+        writing = writing or (isinstance(mode, str) and any(c in mode for c in "wax+"))
+        if writing and _outside(path, out) and not str(path).endswith(".pyc"):
+            what = f"opened {path} for writing outside {out}"
+    elif event == "os.mkdir":
+        if _outside(args[0], out):
+            what = f"created the directory {args[0]} outside {out}"
+    elif event == "subprocess.Popen":
+        what = f"started a subprocess: {args[1]}"
+    elif event == "socket.connect":
+        what = f"connected to {args[1]}"
+    if what:
+        _guard.violations.append(what)
+        raise DemoError(f"the demo run {what}")
+
+
+def _outside(path, out):
+    """Whether a path an audit event names is somewhere other than under ``out``."""
+    if isinstance(path, int):  # a file descriptor opened elsewhere: nothing to judge
+        return False
+    try:
+        return not Path(os.path.abspath(os.fsdecode(path))).is_relative_to(out)
+    except (TypeError, ValueError):
+        return True
+
+
+sys.addaudithook(_audit)
+
+
+@contextlib.contextmanager
+def guarded(out):
+    """For the length of the block, refuse any write outside ``out``, subprocess or connection.
+
+    Args:
+        out: the folder the pictures may be written into.
+
+    Yields:
+        None. What was refused is in `violations()` afterwards, even when the code under
+        guard caught the DemoError itself.
+    """
+    _guard.violations = []
+    _guard.out = Path(os.path.abspath(out))
+    try:
+        yield
+    finally:
+        _guard.out = None
+
+
+def violations():
+    """What the last guarded block attempted and was refused (a list of sentences)."""
+    return list(_guard.violations)
+
+
 class Screen(io.StringIO):
     """Where the console writes. Notices when the wizard asks for Enter."""
 
@@ -181,6 +255,7 @@ class Keyboard:
         """Answer one prompt (the ``input_fn`` the wizard reads from)."""
         if threading.current_thread().name == desktop.ENTER_THREAD_NAME:
             self.screen.asked_for_enter.wait(timeout=ENTER_TIMEOUT)
+            self.console.print()  # a terminal echoes the Enter as a line break
             return ""
         self.console.print("y", markup=False, highlight=False)
         return "y"
@@ -309,6 +384,8 @@ def demo_machine(machine):
     - installer.cli._repo_root: the clone is /Users/you/embeddington (the receipt);
     - desktop.detect_desktop: Claude Desktop is in /Applications;
     - desktop.build_bundle: the extension is not written;
+    - shutil.which: only the demo machine's programs exist (cron records where docker is);
+    - installer.status's update_record.staleness: "now" is DEMO_NOW, not the real clock;
     - cron._write_crontab: no temp file is written;
     - installer.status's which, Path.exists and client record: Claude Code is installed
       and wired, and both Claudes have connected.
@@ -324,6 +401,17 @@ def demo_machine(machine):
         patches.enter_context(mock.patch.object(cli, "_repo_root", lambda: CLONE))
         patches.enter_context(mock.patch.object(desktop, "detect_desktop", detect))
         patches.enter_context(mock.patch.object(desktop, "build_bundle", machine.build_bundle))
+        patches.enter_context(mock.patch("shutil.which", machine.which))
+        patches.enter_context(
+            mock.patch.object(
+                status,
+                "update_record",
+                SimpleNamespace(
+                    staleness=lambda record, now=None: update_record.staleness(record, DEMO_NOW),
+                    clone_version=update_record.clone_version,
+                ),
+            )
+        )
         patches.enter_context(mock.patch.object(cron, "_write_crontab", machine.write_crontab))
         patches.enter_context(
             mock.patch.object(status, "shutil", SimpleNamespace(which=machine.which))
@@ -479,6 +567,10 @@ def _install_deps(machine, console, stills):
 def draw_install(machine, stills):
     """A first install, interactive, on the demo machine: four pictures.
 
+    Args:
+        machine: the DemoMachine whose answers to give.
+        stills: where each picture is saved.
+
     Raises:
         DemoError: the wizard didn't finish cleanly.
     """
@@ -492,13 +584,18 @@ def draw_install(machine, stills):
 
 
 def draw_status(machine, stills):
-    """``embeddington status`` later the same day: one picture."""
+    """``embeddington status`` later the same day: one picture.
+
+    Args:
+        machine: the DemoMachine whose answers to give.
+        stills: where the picture is saved.
+    """
     console, _screen = _console()
     deps = {
         "detect_state": lambda _con: UP_AND_RUNNING,
-        # Three hours ago, by the real clock: status reads its age from the real clock.
+        # The install's own graph load, read against the demo clock.
         "read_update_record": lambda: {
-            "at": (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat(),
+            "at": INSTALLED_AT.isoformat(),
             "version": VERSION,
             "mode": "baseline",
         },
@@ -511,7 +608,7 @@ def draw_status(machine, stills):
     report = status.collect_status(
         deps, run=machine.run, repo_root=CLONE, env=ENV, home=HOME, platform="darwin"
     )
-    status.render_status(console, report)
+    status.render_status(console, report, now=DEMO_NOW)
     stills.save(console, "status", "embeddington status")
 
 
@@ -531,9 +628,11 @@ def draw(out):
     out.mkdir(parents=True, exist_ok=True)
     machine = DemoMachine()
     stills = Stills(out)
-    with demo_machine(machine):
+    with guarded(out), demo_machine(machine):
         draw_install(machine, stills)
         draw_status(machine, stills)
+    if violations():
+        raise DemoError(f"the demo run reached outside its folder: {violations()}")
     if machine.unexpected:
         raise DemoError(f"commands the demo machine has no answer for: {machine.unexpected}")
     return stills.saved

@@ -915,3 +915,43 @@ def test_remembering_a_decline_never_raises(tmp_path):
 def test_the_later_command_is_the_desktop_flag():
     assert desktop.OFFER_COMMAND == "embeddington-setup --desktop"
 
+
+# --- the Enter drain ------------------------------------------------------------------
+
+
+class _Recorder:
+    """A console stand-in that logs what is printed and 'presses Enter' on the drain prompt."""
+
+    def __init__(self, release):
+        self.events = []
+        self.release = release
+
+    def print(self, text="", **_kwargs):
+        self.events.append(text)
+        if "Press Enter to continue" in text:
+            self.release.set()  # the person reads the prompt and presses Enter
+
+
+def test_the_connected_line_comes_before_the_enter_prompt_and_the_listener_is_drained():
+    release = threading.Event()
+    console = _Recorder(release)
+
+    def blocking_input():
+        release.wait(timeout=10)
+        return ""
+
+    outcome = desktop._wait_with_enter(
+        console,
+        lambda: seen(desktop_name(), T0 + timedelta(seconds=1)),
+        since=T0,
+        sleep=lambda _s: None,
+        input_fn=blocking_input,
+        on_outcome=lambda got: console.events.append(f"outcome:{got}"),
+    )
+
+    assert outcome == "connected"
+    order = [e for e in console.events if e.startswith("outcome:") or "Press Enter" in e]
+    assert order == ["outcome:connected", "[dim]Press Enter to continue.[/dim]"]
+    assert not any(t.name == desktop.ENTER_THREAD_NAME for t in threading.enumerate()), (
+        "the Enter listener is drained before the wait returns"
+    )

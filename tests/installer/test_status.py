@@ -4,7 +4,9 @@ import io
 import json
 import stat
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 
+import pytest
 from rich.console import Console
 
 from installer import mcp_clients, mcp_env, status
@@ -238,3 +240,65 @@ def test_no_desktop_fix_line_off_macos_or_when_not_installed(tmp_path):
     got = collect(tmp_path, platform="darwin")  # no app, no config dir: not installed
     if got["claude"]["desktop"] == "not installed":  # a Mac running this has /Applications
         assert not any("--desktop" in line for line in got["fix"])
+
+
+NOW = datetime(2026, 12, 4, 18, 0, 0, tzinfo=timezone.utc)
+
+
+def _ago(**delta):
+    return (NOW - timedelta(**delta)).isoformat()
+
+
+@pytest.mark.parametrize(
+    "ago, words",
+    [
+        (timedelta(seconds=0), "just now"),
+        (timedelta(seconds=59), "just now"),
+        (timedelta(seconds=60), "1 min ago"),
+        (timedelta(minutes=25), "25 min ago"),
+        (timedelta(minutes=59, seconds=59), "59 min ago"),
+        (timedelta(hours=1), "1 h ago"),
+        (timedelta(hours=23, minutes=59), "23 h ago"),
+        (timedelta(hours=24), "yesterday"),
+        (timedelta(hours=47, minutes=59), "yesterday"),
+        (timedelta(hours=48), "2 days ago"),
+        (timedelta(days=9), "9 days ago"),
+        (timedelta(seconds=-30), "just now"),  # a clock a little ahead is not "in the future"
+    ],
+)
+def test_relative_time_boundaries(ago, words):
+    assert status.relative_time(_ago(seconds=ago.total_seconds()), now=NOW) == words
+
+
+def test_relative_time_reads_zulu_and_naive_stamps_and_gives_up_gracefully():
+    assert status.relative_time("2026-12-04T17:35:00Z", now=NOW) == "25 min ago"
+    assert status.relative_time("2026-12-04T17:35:00", now=NOW) == "25 min ago"  # taken as UTC
+    assert status.relative_time("not a time", now=NOW) is None
+    assert status.relative_time(None, now=NOW) is None
+
+
+def test_human_status_says_when_in_friendly_words_but_json_keeps_the_iso(tmp_path):
+    from installer import desktop
+
+    env = {"EMBEDDINGTON_HOME": str(tmp_path / "state")}
+    (tmp_path / "Library/Application Support/Claude").mkdir(parents=True)
+    path = mcp_clients.clients_path(env=env, home=tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamp = _ago(minutes=25)
+    path.write_text(json.dumps({desktop.DESKTOP_CLIENT_NAMES[0]: {"last_seen": stamp}}))
+    rec = Recorder(state=UP)
+    rec.update_record = {"at": _ago(hours=3), "mode": "update"}
+    got = collect(tmp_path, rec=rec, platform="darwin")
+
+    out = Console(file=io.StringIO(), force_terminal=False, width=120)
+    status.render_status(out, got, now=NOW)
+    text = out.file.getvalue()
+    assert "Claude Desktop: ✓ connected 25 min ago" in text
+    assert "Last client connection: 25 min ago" in text
+    assert "last ran 3 h ago" in text
+    assert "2026-12-04T" not in text and "0d ago" not in text
+
+    assert got["claude"]["desktop"] == f"connected {stamp}"
+    assert got["claude"]["last_connected"] == stamp
+    assert got["updates"]["last"] == _ago(hours=3)
+    assert got["schema"] == 1 and set(got) == KEYS

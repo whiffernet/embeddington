@@ -36,6 +36,39 @@ def _newest_seen(clients):
     return newest
 
 
+def relative_time(stamp, now=None):
+    """An ISO timestamp as a short phrase a person reads at a glance.
+
+    Args:
+        stamp: an ISO 8601 string (``Z`` or an offset; no offset is read as UTC), or None.
+        now: datetime override (injected in tests); default is the current time.
+
+    Returns:
+        "just now" (under a minute, or a stamp slightly in the future), "N min ago",
+        "N h ago", "yesterday" (24 to 48 hours) or "N days ago"; None when `stamp` is
+        missing or isn't a time.
+    """
+    if not stamp:
+        return None
+    try:
+        at = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    seconds = (current - at).total_seconds()
+    if seconds < 60:
+        return "just now"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} min ago"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)} h ago"
+    if seconds < 172800:
+        return "yesterday"
+    return f"{int(seconds // 86400)} days ago"
+
+
 def _claude(deps, repo_root, env, home, platform):
     """The ``claude`` section: Claude Code and Desktop wiring, interpreter health, contact."""
     expected = mcp_env.mcp_python(repo_root)
@@ -160,12 +193,13 @@ def _mark(value):
     return "[yellow]?[/yellow]"
 
 
-def render_status(console, status):
-    """Print a status dict for a person.
+def render_status(console, status, now=None):
+    """Print a status dict for a person. Times read as "25 min ago"; `--json` keeps the ISO.
 
     Args:
         console: rich Console.
         status: the dict `collect_status` returned.
+        now: datetime override for the relative times (injected in tests).
     """
     stack, updates, claude = status["stack"], status["updates"], status["claude"]
     console.print(
@@ -182,15 +216,22 @@ def render_status(console, status):
         graph = "populated" if stack["stores_populated"] else "empty"
     console.print(f"  Graph:    {graph}")
     if updates["last"]:
-        age = f"{updates['days']}d ago" if updates["days"] is not None else "at an unknown time"
+        age = relative_time(updates["last"], now)
+        if age is None:
+            age = f"{updates['days']}d ago" if updates["days"] is not None else "at an unknown time"
         console.print(f"  Updates:  last ran {age} ({updates['tier']})")
     else:
         console.print("  Updates:  no successful run recorded yet")
     console.print(f"  Schedule: {updates['schedule'] or 'not scheduled'}")
     console.print(f"  Claude Code: {_mark(claude['code'])} {claude['code']}")
     if claude["desktop"] != "unsupported":  # no Claude Desktop on this platform: say nothing
-        console.print(f"  Claude Desktop: {_mark(claude['desktop'])} {claude['desktop']}")
+        desktop_state = claude["desktop"]
+        if desktop_state.startswith("connected "):
+            when = relative_time(desktop_state.removeprefix("connected "), now)
+            desktop_state = f"connected {when}" if when else "connected"
+        console.print(f"  Claude Desktop: {_mark(claude['desktop'])} {desktop_state}")
     if claude["last_connected"]:
-        console.print(f"  Last client connection: {claude['last_connected']}")
+        when = relative_time(claude["last_connected"], now) or claude["last_connected"]
+        console.print(f"  Last client connection: {when}")
     for line in status["fix"]:
         console.print(f"  [yellow]→ {line}[/yellow]")

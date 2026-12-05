@@ -6,6 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
 from rich.console import Console
 
 from installer import cli, errors
@@ -1312,3 +1313,21 @@ def test_doctor_desktop_row_names_the_command_when_not_wired(tmp_path, monkeypat
     deps["desktop_status"] = lambda: "not wired"
     ok, detail = _rows(deps)[0]["desktop"]
     assert ok is True and "embeddington-setup --desktop" in detail
+
+
+def _under_the_heading(text, heading, until):
+    """The lines printed between a section's rule and the next rule."""
+    lines = text.splitlines()
+    start = next(i for i, ln in enumerate(lines) if "─" in ln and heading in ln)
+    end = next(i for i, ln in enumerate(lines) if i > start and "─" in ln and until in ln)
+    return [ln.strip() for ln in lines[start + 1 : end] if ln.strip()]
+
+
+@pytest.mark.parametrize("argv", [["--yes"], ["--update", "--yes"]], ids=["install", "update"])
+def test_the_command_heading_is_never_left_empty(argv):
+    """On the happy path the command step asks nothing; the heading still says something."""
+    rc, text = _run_capturing(argv, Recorder(state=ALL_GOOD))
+    assert rc == 0
+    assert _under_the_heading(text, "Command", "Receipt") == [
+        "✓ embeddington command ready — try embeddington status"
+    ]
