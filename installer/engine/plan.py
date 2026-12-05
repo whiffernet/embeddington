@@ -521,7 +521,8 @@ def _answers_from_file(path):
     for key, value in data.items():
         if not isinstance(value, str):
             raise _mismatch(f"In the answers file {path}, the answer to {key} isn't text.", shape)
-    return data
+    # Trimmed exactly as --answer items are, so a file and the command line agree.
+    return {key.strip(): value.strip() for key, value in data.items()}
 
 
 def _answers_from_items(items):
@@ -588,9 +589,10 @@ def parse_answers(plan, items=None, path=None):
         elif key in questions:
             answers[key] = _checked(questions[key], value)
         else:
+            answerable = [*questions, *([] if _FOLDER_ANSWER in questions else [_FOLDER_ANSWER])]
             raise _mismatch(
                 f"The install plan has no question called {key!r}.",
-                f"Answer only what this plan asks: {', '.join(questions)}.",
+                f"Answer only these: {', '.join(answerable)}.",
             )
     given = set(answers)
     for qid, question in questions.items():
@@ -627,6 +629,14 @@ def _no_answer(*_args):
     return ""
 
 
+def _no_proposal(_kind, _params, _why):
+    """The wizard's ``propose`` for this run: every preview-first change comes from an answer."""
+    return None
+
+
+_RUNTIME_NAMES = {"orbstack": "OrbStack", "docker-engine": "Docker Engine"}
+
+
 class _Job:
     """One apply: the receipt, the changes left waiting, and the error cards raised."""
 
@@ -651,7 +661,7 @@ class _Job:
         self.errors.append(cards.card(err))
         self.receipt.append(f"{err.code}: {err.friendly}")
 
-    def propose(self, kind, params, why, *, answered):
+    def propose(self, kind, params, why, *, answered, say_rejected=True):
         """Propose a preview-first change for a person to approve.
 
         A change asked for by an answer the caller gave goes in even if a person rejected
@@ -663,6 +673,8 @@ class _Job:
             params: Its params.
             why: The reason shown with it.
             answered: The question ids the change comes from.
+            say_rejected: Whether the receipt says a change rejected before wasn't
+                proposed again (off when the caller says it in its own words).
 
         Returns:
             The Proposal, or None when proposing it raised (the card is recorded).
@@ -687,6 +699,8 @@ class _Job:
                     f"embeddington approve {proposal.id}"
                 )
         elif proposal.status == "rejected":
+            if not say_rejected:
+                return proposal
             self.receipt.append(
                 f"Not proposed again: {title} was rejected before ({proposal.id}). "
                 f"Answer {answered[0]} yourself to ask for it again."
@@ -712,7 +726,12 @@ def _check_folder(ctx, answers, given):
 
 
 def _runtime_holds(job, runtime):
-    """Act on the runtime answer; True when the run stops here to wait for a person."""
+    """Act on the runtime answer; True when the run stops here, before the wizard.
+
+    It stops to wait for a person (a runtime to install, Colima's manual steps, another
+    container app), or as failed when the answer came from the plan's default and a person
+    said no to installing that runtime before: without one the run could only fail later.
+    """
     if runtime == "install:colima":
         job.receipt.extend(colima_steps())
         job.held = True
@@ -729,20 +748,31 @@ def _runtime_holds(job, runtime):
         {"runtime": name},
         f"No container runtime answers here, and the install answers chose {name}.",
         answered=("runtime",),
+        say_rejected=False,
     )
-    if proposal is not None and proposal.status == "pending":
+    if proposal is None:  # proposing it raised; the card is recorded
+        return True
+    if proposal.status == "pending":
         job.receipt.append("Nothing else was done. Once it's installed, run this again.")
         return True
-    # Already in place (a runtime answers by now), or a person said no before: carry on,
-    # and the run says plainly if there is still no runtime. An error card stops here.
-    return proposal is None
+    if proposal.status == "rejected":
+        job.failed = True
+        job.receipt.append(
+            f"A container app is needed, and you said no to installing "
+            f"{_RUNTIME_NAMES.get(name, name)} earlier ({proposal.id}). Start or install "
+            f"one, then run this again. To be asked again, answer runtime={runtime}."
+        )
+        return True
+    return False  # already in place: a runtime answers by now
 
 
 def _wizard_steps(ctx, argv, deps):
     """The wizard's steps, the command runner they share, and this run's log (or None).
 
     Injected steps run on ``ctx.run`` and keep no log. The production ones run through a
-    journaled ``ctx.run``, exactly as the wizard's own would.
+    journaled ``ctx.run``, exactly as the wizard's own would, and are built proposing
+    nothing: the Docker ladder's ``propose`` is bound when they are built, so swapping
+    ``propose`` in a copy later (`_for_this_run`) would not reach it.
     """
     if deps is not None:
         return dict(deps), ctx.run, None
@@ -751,7 +781,13 @@ def _wizard_steps(ctx, argv, deps):
     log = runlog.open_log(ctx.state_dir())
     run = runlog.wrap(ctx.run, log)
     args = cli._build_parser().parse_args(argv)
-    steps = cli._production_deps(ctx.repo_root, args, run, lambda text: runlog.note(log, text))
+    steps = cli._production_deps(
+        ctx.repo_root,
+        args,
+        run,
+        lambda text: runlog.note(log, text),
+        propose=_no_proposal,
+    )
     return steps, run, log
 
 
@@ -767,15 +803,18 @@ def _for_this_run(ctx, answers, steps, run, job):
     """The wizard's steps for this run: it proposes nothing itself, and Claude follows answers.
 
     Every preview-first change comes from the answers, so the wizard's own unattended
-    proposals (the schedule, the PATH entry, a runtime from the Docker ladder) are silenced
-    and its Claude Desktop offer is never made. Claude Code is connected or skipped as
-    answered; connecting it is just-do-it: the server's deps are installed and verified as
-    under ``--yes``, then it is registered for every directory.
+    proposals (the schedule and the PATH entry, which the flows make through
+    ``deps["propose"]``) are silenced here, and its Claude Desktop offer is never made.
+    The Docker ladder's proposal is bound when the steps are built, so it is silenced
+    there: `_wizard_steps` builds the production steps with `_no_proposal`, and injected
+    steps bring their own ladder. Claude Code is connected or skipped as answered;
+    connecting it is just-do-it: the server's deps are installed and verified as under
+    ``--yes``, then it is registered for every directory.
     """
     from installer import claude_step, desktop
 
     inner = dict(steps)
-    inner["propose"] = lambda _kind, _params, _why: None
+    inner["propose"] = _no_proposal
     inner["waiting"] = lambda: []
     inner["has_terminal"] = lambda: False
     inner["offer_desktop"] = lambda _console, _input_fn: desktop.DesktopResult("skipped", False)
@@ -854,7 +893,9 @@ def _desktop(ctx, answers, steps, run, job):
 
     Either way the server needs its own dependencies, and asking for Desktop is consent
     to installing them. The extension is opened only after the server passes its check,
-    and nothing waits for the click.
+    and nothing waits for the click. An ``extension`` that only came from the plan's
+    default leaves Desktop alone when it is already wired or a person said no to it
+    before, as an update does; one given by name always runs.
     """
     from installer import desktop, update_record
 
@@ -862,6 +903,21 @@ def _desktop(ctx, answers, steps, run, job):
     if choice not in ("extension", "config"):
         return
     later = f"Later, run: {desktop.OFFER_COMMAND}"
+    if choice == "extension" and "claude_desktop" not in job.given:
+        # Only the plan's default asked for it: leave Desktop as the update flow would.
+        status = steps["desktop_status"]()
+        if status != "not wired":
+            job.receipt.append(
+                f"Claude Desktop: left as it is ({status}); its install window wasn't "
+                "opened. Answer claude_desktop=extension to open it anyway."
+            )
+            return
+        if steps["desktop_declined"]():
+            job.receipt.append(
+                "Claude Desktop: not set up, because you said no to it before. Answer "
+                "claude_desktop=extension to set it up anyway."
+            )
+            return
     if not steps["mcp_deps_installed"]() and steps["resync_mcp_deps"](ctx.console) == "failed":
         job.receipt.append(
             f"Claude Desktop: not set up; the server's dependencies didn't install (EMB-51). "
@@ -909,15 +965,28 @@ def _update_time(plan, answers):
 
 
 def _after_the_run(ctx, plan, answers, steps, run, job):
-    """After a run that finished: Claude, then the preview-first changes the answers ask for."""
+    """After a run that finished: Claude, then the preview-first changes the answers ask for.
+
+    ``updates=on`` proposes the schedule; ``updates=off`` given by name, with an
+    embeddington line in the crontab, proposes removing it (the crontab is only read).
+    """
     _claude_code_line(answers, job)
     _desktop(ctx, answers, steps, run, job)
-    if answers.get("updates") == "on":
+    updates = answers.get("updates")
+    if updates == "on":
         job.propose(
             "schedule-install",
             {"time": _update_time(plan, answers)},
             "Keep embeddington up to date every night.",
             answered=("updates", _TIME_ANSWER),
+        )
+    elif updates == "off" and "updates" in job.given and cron.cron_line_present(run):
+        # Only when said by name: a defaulted "off" leaves the crontab as it is.
+        job.propose(
+            "schedule-remove",
+            {},
+            "Stop the nightly update, as the install answers asked.",
+            answered=("updates",),
         )
     if answers.get("path_entry") == "yes":
         job.propose(
@@ -953,14 +1022,17 @@ def apply_install(ctx, plan, answers, *, deps=None):
 
     - ``runtime``: ``use`` runs; ``install:<name>`` proposes ``runtime-install`` and stops;
       ``install:colima`` shows the installer's manual steps and stops, proposing nothing;
-      ``other`` stops with one sentence. Stopping runs nothing else.
+      ``other`` stops with one sentence. Stopping runs nothing else. A defaulted
+      ``install:<name>`` a person said no to before stops as failed (exit 1), unproposed.
     - ``claude_code``: ``yes`` connects Claude Code (just-do-it); ``no`` doesn't connect
       it (an update still repoints a registration that already exists, as every update
       does).
     - ``claude_desktop``: ``extension`` opens Claude Desktop's install window after the
-      server passes its check, without waiting; ``config`` proposes ``desktop-config``.
-    - ``updates=on`` proposes ``schedule-install`` at ``updates_time``; ``path_entry=yes``
-      proposes ``path-entry``.
+      server passes its check, without waiting (a defaulted one skips a Desktop already
+      wired or said no to); ``config`` proposes ``desktop-config``.
+    - ``updates=on`` proposes ``schedule-install`` at ``updates_time``; ``updates=off``
+      given by name proposes ``schedule-remove`` when the crontab has the line;
+      ``path_entry=yes`` proposes ``path-entry``.
 
     Claude and the preview-first proposals follow only a run that finished. Nothing is
     moved or cloned: a given ``install_dir`` must be this clone. Nothing preview-first is

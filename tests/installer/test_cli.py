@@ -1385,7 +1385,7 @@ def test_on_error_sees_the_setup_error_that_ended_the_run():
     assert code == 1 and [e.code for e in seen] == ["EMB-31"]
 
 
-def test_production_ensure_docker_proposes_through_the_propose_dep(monkeypatch, tmp_path):
+def test_production_deps_take_one_propose_for_every_step_the_ladder_included(monkeypatch, tmp_path):
     import argparse
 
     from installer import docker_ladder
@@ -1393,9 +1393,24 @@ def test_production_ensure_docker_proposes_through_the_propose_dep(monkeypatch, 
 
     captured = {}
     monkeypatch.setattr(docker_ladder, "ensure_docker", lambda *a, **kw: captured.update(kw))
-    deps = cli._production_deps(tmp_path, argparse.Namespace(yes=True), FakeRun())
-    proposed = []
-    deps["propose"] = lambda kind, params, why: proposed.append(kind) or "runtime-install-abc123"
+    queued = []
+    monkeypatch.setattr(
+        cli._ProposalQueue,
+        "propose",
+        lambda _self, kind, _params, _why: queued.append(kind) or "runtime-install-abc123",
+    )
+    args = argparse.Namespace(yes=True)
+    # By default the ladder proposes to the Pending queue, like every other step.
+    deps = cli._production_deps(tmp_path, args, FakeRun())
     deps["ensure_docker"](console(), True, lambda: "")
-    queued = captured["propose"]("runtime-install", {"runtime": "orbstack"}, "why")
-    assert queued == "runtime-install-abc123" and proposed == ["runtime-install"]
+    assert captured["propose"]("runtime-install", {}, "why") == "runtime-install-abc123"
+    assert queued == ["runtime-install"]
+    # A caller's propose replaces the queue everywhere, the ladder's included.
+    mine = []
+    deps = cli._production_deps(
+        tmp_path, args, FakeRun(), propose=lambda kind, _p, _w: mine.append(kind)
+    )
+    deps["ensure_docker"](console(), True, lambda: "")
+    assert captured["propose"]("runtime-install", {}, "why") is None
+    deps["propose"]("path-entry", {}, "why")
+    assert mine == ["runtime-install", "path-entry"] and queued == ["runtime-install"]

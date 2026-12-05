@@ -23,6 +23,7 @@ from installer.docker_probe import Runtime
 from installer.engine import appliers, cards, jsonout, pending, plan
 from installer.engine.context import EngineContext
 from installer.errors import SetupError
+from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
 from tests.installer.test_cli import ALL_GOOD, FRESH, Recorder, make_deps
 
@@ -31,6 +32,21 @@ RESULT_KEYS = {"schema", "kind", "ok", "exit_code", "receipt", "pending", "error
 STATUS_KEYS = {"schema", "install_path", "version", "stack", "updates", "claude", "fix"}
 PROFILES = (".zshrc", ".zprofile", ".bashrc", ".bash_profile")
 QUIET = ("updates=off", "path_entry=no")
+NIGHTLY = "0 6 * * * cd /srv/embeddington && .venv/bin/embeddington-setup --update --yes"
+
+
+class CrontabRun(FakeRun):
+    """A FakeRun whose ``crontab -l`` lists ``line``; every other command replies rc=0."""
+
+    def __init__(self, line):
+        super().__init__()
+        self.line = line
+
+    def __call__(self, cmd, **kwargs):
+        result = super().__call__(cmd, **kwargs)
+        if list(cmd)[:2] == ["crontab", "-l"]:
+            return RunResult(0, self.line + "\n", "")
+        return result
 
 
 def rt(name="orbstack", *, answering=True):
@@ -50,8 +66,16 @@ def box(ctx_factory, tmp_path, monkeypatch):
     """
     monkeypatch.setattr(appliers, "_read_os_release", lambda: UBUNTU)
 
-    def make(*, platform="linux", have=("claude",), state=FRESH, runtimes=None, console=None):
-        run = FakeRun()
+    def make(
+        *,
+        platform="linux",
+        have=("claude",),
+        state=FRESH,
+        runtimes=None,
+        console=None,
+        crontab=None,
+    ):
+        run = FakeRun() if crontab is None else CrontabRun(crontab)
         ctx = ctx_factory(platform=platform, run=run, console=console)
         mine = str(tmp_path)
         ctx = dataclasses.replace(
@@ -118,6 +142,7 @@ def test_answers_reject_unknown_key_and_bad_value_with_emb73(box):
     assert exc.value.code == "EMB-73"
     assert "colour" in exc.value.friendly
     assert "runtime" in exc.value.fix and "updates" in exc.value.fix
+    assert "install_dir" in exc.value.fix  # always accepted, so it's listed too
     with pytest.raises(SetupError) as exc:
         plan.parse_answers(doc, ["runtime=podman"])
     assert exc.value.code == "EMB-73"
@@ -161,6 +186,15 @@ def test_answers_file_is_one_json_object_and_items_override_it(box, tmp_path):
     with pytest.raises(SetupError) as exc:
         plan.parse_answers(doc, None, tmp_path / "missing.json")
     assert exc.value.code == "EMB-73"
+
+
+def test_answers_file_values_are_trimmed_like_answer_items(box, tmp_path):
+    doc = plan_doc(box())
+    answers = tmp_path / "answers.json"
+    answers.write_text(json.dumps({" updates ": " off ", "updates_time": "7:30\n"}))
+    got = plan.parse_answers(doc, None, answers)
+    assert got["updates"] == "off" and got["updates_time"] == "07:30"
+    assert got.given == {"updates", "updates_time"}
 
 
 # --- the runtime answer ------------------------------------------------------------------
@@ -208,6 +242,20 @@ def test_colima_answer_shows_the_ladder_steps_word_for_word_and_proposes_nothing
     assert fix in receipt
     assert pending.list_proposals(b.ctx, include_resolved=True) == []
     assert "preflight" not in b.rec.order
+
+
+def test_a_defaulted_runtime_install_said_no_to_before_stops_before_the_run(box, monkeypatch):
+    b = box(runtimes=[])
+    first = pending.propose(b.ctx, "runtime-install", {"runtime": "docker-engine"}, why="")
+    pending.reject(b.ctx, first.id)
+    monkeypatch.setattr(cli, "main", lambda *_a, **_k: pytest.fail("the wizard must not run"))
+    result = apply(b)  # the default answer: install:docker-engine
+    assert result["exit_code"] == 1 and result["ok"] is False
+    assert result["pending"] == [] and result["errors"] == []
+    assert [p.id for p in pending.list_proposals(b.ctx, include_resolved=True)] == [first.id]
+    [line] = [x for x in result["receipt"] if "container app is needed" in x]
+    assert "you said no to installing Docker Engine earlier" in line
+    assert "Start or install one, then run this again." in line
 
 
 def test_other_runtime_answer_waits_with_one_plain_sentence(box):
@@ -273,6 +321,29 @@ def test_the_inner_run_cannot_propose_or_offer_on_its_own(box, monkeypatch):
     assert seen["argv"] == ["--repair", "--yes"]
     apply(b, "mode=update", *QUIET)
     assert seen["argv"] == ["--update", "--yes"]
+
+
+def test_production_steps_keep_the_docker_ladder_from_proposing(ctx_factory, monkeypatch):
+    # The real production steps, built and overridden exactly as apply_install does it.
+    # Only the ladder itself is captured, and the queue records instead of writing.
+    queued = []
+    monkeypatch.setattr(
+        cli._ProposalQueue,
+        "propose",
+        lambda _self, kind, _params, _why: queued.append(kind) or "runtime-install-abc123",
+    )
+    seen = {}
+    monkeypatch.setattr(docker_ladder, "ensure_docker", lambda *_a, **kw: seen.update(kw))
+    ctx = ctx_factory(run=FakeRun())
+    steps, run, log = plan._wizard_steps(ctx, ["--yes"], None)
+    try:
+        inner = plan._for_this_run(ctx, {"runtime": "use"}, steps, run, plan._Job(ctx, set()))
+        inner["ensure_docker"](ctx.console, True, plan._no_answer)
+    finally:
+        plan._close(log)
+    assert seen["propose"]("runtime-install", {"runtime": "orbstack"}, "why") is None
+    assert queued == []
+    assert pending.list_proposals(ctx, include_resolved=True) == []
 
 
 def test_a_failed_install_reports_this_runs_card_only(box):
@@ -342,6 +413,40 @@ def test_a_change_already_in_place_is_said_and_not_queued(box):
     assert profile.read_bytes() == before
 
 
+def test_explicit_updates_off_proposes_removing_a_live_schedule(box):
+    b = box(state=ALL_GOOD, crontab=NIGHTLY)
+    make_existing(b)
+    doc = plan_doc(b)
+    assert next(q for q in doc["questions"] if q["id"] == "updates")["default"] == "on"
+    # Defaulted "off" (not reachable from this plan, built by hand) changes nothing.
+    parsed = plan.parse_answers(doc, ["path_entry=no"])
+    defaulted = plan.Answers({**parsed, "updates": "off"}, parsed.given)
+    result = plan.apply_install(b.ctx, doc, defaulted, deps=b.deps)
+    assert pending.list_proposals(b.ctx, include_resolved=True) == []
+    assert result["exit_code"] == 0
+    # Said by name: the removal waits for a person, and the crontab is only read.
+    result = apply(b, "updates=off", "path_entry=no")
+    [p] = pending.list_proposals(b.ctx)
+    assert (p.kind, p.params) == ("schedule-remove", {})
+    assert result["pending"] == [{"id": p.id, "title": p.preview["title"]}]
+    assert result["exit_code"] == 3 and result["ok"] is True
+    assert crontab_only_read(b.run)
+    # A "no" to the removal is asked again only because updates=off was given.
+    pending.reject(b.ctx, p.id)
+    apply(b, "updates=off", "path_entry=no")
+    [again] = pending.list_proposals(b.ctx)
+    assert again.kind == "schedule-remove" and again.id != p.id
+
+
+def test_explicit_updates_off_without_a_schedule_proposes_nothing(box):
+    b = box(state=ALL_GOOD)
+    make_existing(b)
+    result = apply(b, "updates=off", "path_entry=no")
+    assert pending.list_proposals(b.ctx, include_resolved=True) == []
+    assert not any("schedule" in line for line in result["receipt"])  # not even looked at
+    assert result["exit_code"] == 0
+
+
 def desktop_box(box):
     """A Mac with Claude Desktop installed and a config holding someone else's entry."""
     b = box(platform="darwin", have=("brew", "claude"))
@@ -381,6 +486,39 @@ def test_desktop_extension_is_not_opened_when_the_server_check_fails(box):
     result = apply(b, "claude_desktop=extension", *QUIET)
     assert opened(b.run) == []
     assert any("Claude Desktop" in line and "deps" in line for line in result["receipt"])
+
+
+def test_defaulted_extension_leaves_a_wired_desktop_alone(box):
+    b, config = desktop_box(box)
+    b.deps["desktop_status"] = lambda: "wired, never connected"
+    result = apply(b, *QUIET)  # claude_desktop defaults to extension
+    assert opened(b.run) == []
+    assert not (b.ctx.state_dir() / "desktop").exists()
+    [line] = [x for x in result["receipt"] if x.startswith("Claude Desktop")]
+    assert "wired, never connected" in line
+    assert result["exit_code"] == 0
+    b.deps["desktop_status"] = lambda: "not wired"  # the control: unwired, never declined
+    apply(b, *QUIET)
+    assert len(opened(b.run)) == 1
+
+
+def test_defaulted_extension_respects_an_earlier_no(box):
+    b, _config = desktop_box(box)
+    b.deps["desktop_status"] = lambda: "not wired"
+    b.rec.desktop_declined = True
+    result = apply(b, *QUIET)
+    assert opened(b.run) == []
+    [line] = [x for x in result["receipt"] if x.startswith("Claude Desktop")]
+    assert "said no" in line and "claude_desktop=extension" in line
+
+
+def test_explicit_extension_runs_even_after_an_earlier_no(box):
+    b, _config = desktop_box(box)
+    b.deps["desktop_status"] = lambda: "wired, never connected"
+    b.rec.desktop_declined = True
+    result = apply(b, "claude_desktop=extension", *QUIET)
+    assert len(opened(b.run)) == 1
+    assert any("Click Install in Claude Desktop's window" in line for line in result["receipt"])
 
 
 # --- the install folder: never moved, never cloned ---------------------------------------

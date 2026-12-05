@@ -144,7 +144,7 @@ def _queue_schedule(deps, outcome):
         deps["propose"]("schedule-install", {}, "Keep embeddington up to date every night.")
 
 
-def _production_deps(repo_root, args, run=None, note=None):
+def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
     """The real step functions, partially applied with production wiring.
 
     Args:
@@ -157,6 +157,11 @@ def _production_deps(repo_root, args, run=None, note=None):
         note: callable(str) recording a free line in that same log (default: a no-op).
             Steps whose evidence arrives on stdout — compose's own failure diagnostics —
             have to hand it over explicitly; the run wrapper only keeps a stderr tail.
+        propose: callable(kind, params, why) every step proposes a preview-first change
+            through (default: the Pending queue). It is bound into the Docker ladder when
+            the steps are built, so replacing ``deps["propose"]`` afterwards, or in a copy,
+            doesn't reach the ladder: a caller that wants no proposals passes one here
+            (``install --answers`` does).
     """
     from consumer import writers
     from embeddington.apply import schema_names
@@ -223,14 +228,10 @@ def _production_deps(repo_root, args, run=None, note=None):
         )
 
     queue = _ProposalQueue(lambda: _engine_context(repo_root, args, run))
+    propose = queue.propose if propose is None else propose
 
-    def propose(kind, params, why):
-        # Through the bundle, looked up at call time: a caller that swaps the "propose"
-        # step (install --answers) silences the Docker ladder's proposal too.
-        return deps["propose"](kind, params, why)
-
-    deps = {
-        "propose": queue.propose,
+    return {
+        "propose": propose,
         "waiting": queue.waiting,
         "detect_state": detect,
         "run_preflight": lambda _c: preflight.run_preflight(
@@ -324,7 +325,6 @@ def _production_deps(repo_root, args, run=None, note=None):
             input_fn=input_fn,
         ),
     }
-    return deps
 
 
 def _render_rows(console, results):
