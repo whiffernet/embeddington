@@ -244,6 +244,26 @@ embeddington-consume --help
 
 ---
 
+## The embeddington command
+
+Once installed, `embeddington` works from any directory:
+
+- `embeddington status` — what's running, how fresh the data is, whether Claude can reach it,
+  and what to do next if something's off. Add `--json` for one machine-readable document.
+- `embeddington check` — the health check (`--json` for scripts); exits 0 when healthy.
+- `embeddington update` — get the latest code and data and bring everything current.
+- `embeddington start` — bring the local stack up (it starts Docker if it can, and never
+  installs a Docker runtime when you pass `--yes`).
+
+On its own, `embeddington` opens the wizard in a terminal and prints `status` anywhere else.
+
+The command is a small script at `~/.local/bin/embeddington` that points into your clone
+(safe to delete). If `~/.local/bin` isn't on your PATH, the installer offers to add one line to
+your shell profile (`~/.zshrc`, `~/.zprofile`, `~/.bashrc` or `~/.bash_profile`) and saves
+a `.embeddington-bak-<timestamp>` copy first. It only ever asks; unattended runs (`--yes`,
+the nightly job) never touch a shell profile. `embeddington-setup --uninstall` removes the
+script and exactly that one block.
+
 ## Roll it forward (staying current)
 
 > _"New information has come to light, man."_
@@ -261,6 +281,12 @@ Re-running the one-liner on a box that already has embeddington opens a short me
   won't start: it re-verifies every step and rebuilds whatever's broken. If the embedder
   image needs rebuilding that can take 10–20 minutes; if everything's actually healthy
   it finishes fast.
+
+From then on, the shortcut is `embeddington update` (it runs the same **Update** with no
+menu). **The first update after this release is `embeddington-setup` → Update:** the update
+that's running at that moment is the previous release's code, so it can't install the
+shortcut; the new code does it on that run. If you'd rather skip the menu, `embeddington-setup`
+with `--update` does the same.
 
 After a code update your data works immediately; to load new Claude search-tool code,
 reopen Claude Desktop (Claude Code picks it up on its next run).

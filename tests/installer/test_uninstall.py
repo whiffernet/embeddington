@@ -431,3 +431,57 @@ def test_a_stack_already_down_reports_that_it_could_not_look(tmp_path):
     http = StackAwareHttp(run, {":6333/collections": KNOWN_QDRANT})
     _, _, out = drive(tmp_path, [], assume_yes=True, really=False, run=run, http_get=http)
     assert "EMB-61" in out
+
+
+# --- the embeddington command shim + PATH block -----------------------------------------
+
+PROFILE_BLOCK = '# added by embeddington\nexport PATH="$HOME/.local/bin:$PATH"\n'
+
+
+def _seed_shim(tmp_path):
+    """Our shim and a profile with our block between two lines of the user's own."""
+    from installer import path_shim
+
+    repo = tmp_path  # drive() builds the rest of the repo and uses it as home
+    path_shim.write_shim(repo, repo)
+    profile = repo / ".zshrc"
+    profile.write_text("export A=1\n" + PROFILE_BLOCK + "alias x=y\n")
+    return repo, profile
+
+
+def test_uninstall_removes_shim_and_only_our_block(tmp_path):
+    from installer import path_shim
+
+    repo, profile = _seed_shim(tmp_path)
+    # prompts: cron, [mcp-registration absent], path-shim, containers, embed_models, volumes,
+    # state, clone
+    drive(tmp_path, ["y", "n", "n", "n", "n", "n", "n"])
+    assert not path_shim.shim_path(repo).exists()
+    assert profile.read_text() == "export A=1\nalias x=y\n"
+
+
+def test_uninstall_declining_keeps_the_shim_and_the_block(tmp_path):
+    from installer import path_shim
+
+    repo, profile = _seed_shim(tmp_path)
+    before = profile.read_text()
+    drive(tmp_path, ["n", "n", "n", "n", "n", "n", "n"])
+    assert path_shim.shim_path(repo).exists()
+    assert profile.read_text() == before
+
+
+def test_unattended_uninstall_removes_the_shim_but_keeps_a_foreign_one(tmp_path):
+    from installer import path_shim
+
+    repo = tmp_path
+    shim = path_shim.shim_path(repo)
+    shim.parent.mkdir(parents=True)
+    shim.write_text("#!/bin/sh\necho theirs\n")
+    drive(tmp_path, [], assume_yes=True)
+    assert shim.read_text() == "#!/bin/sh\necho theirs\n"
+
+
+def test_no_prompt_is_added_when_embeddington_left_nothing(tmp_path):
+    # The existing prompt order is unchanged for an install without a shim.
+    rc, rec, out = drive(tmp_path, ["n", "n", "n", "n", "n"])
+    assert "embeddington command" not in out

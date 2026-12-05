@@ -1,0 +1,199 @@
+"""The shim and the shell-profile edit: idempotent, consent-gated, and touching only tmp_path."""
+
+import io
+import os
+from datetime import datetime
+
+import pytest
+from rich.console import Console
+
+from installer import path_shim
+
+BLOCK = f"{path_shim.PROFILE_MARKER}\n{path_shim.PROFILE_EXPORT}\n"
+NOW = datetime(2026, 12, 4, 6, 0, 0)
+
+
+def console():
+    return Console(file=io.StringIO(), force_terminal=False, width=100)
+
+
+def offer(tmp_path, *, shell="/bin/zsh", path="/usr/bin", assume_yes=False, answers=("y",), **kw):
+    it = iter(answers)
+    env = {"SHELL": shell, "PATH": path, "HOME": str(tmp_path)}
+    return path_shim.offer_path_entry(
+        console(),
+        home=tmp_path,
+        env=env,
+        platform=kw.get("platform", "linux"),
+        assume_yes=assume_yes,
+        input_fn=lambda: next(it),
+        now=NOW,
+    )
+
+
+def test_write_shim_is_idempotent(tmp_path):
+    repo = tmp_path / "clone"
+    assert path_shim.write_shim(repo, tmp_path) == "written"
+    shim = path_shim.shim_path(tmp_path)
+    first = shim.read_text()
+    assert path_shim.write_shim(repo, tmp_path) == "current"
+    assert shim.read_text() == first
+    assert shim.stat().st_mode & 0o777 == 0o755
+    assert first == (
+        "#!/bin/sh\n"
+        "# embeddington shim — points at the clone below; safe to delete\n"
+        f'exec "{repo.resolve()}/.venv/bin/embeddington" "$@"\n'
+    )
+    assert path_shim.SHIM_MARKER in first
+
+
+def test_write_shim_repoints_our_own_shim_at_a_moved_clone(tmp_path):
+    path_shim.write_shim(tmp_path / "old", tmp_path)
+    assert path_shim.write_shim(tmp_path / "new", tmp_path) == "written"
+    assert str((tmp_path / "new").resolve()) in path_shim.shim_path(tmp_path).read_text()
+
+
+def test_foreign_shim_is_never_overwritten(tmp_path):
+    shim = path_shim.shim_path(tmp_path)
+    shim.parent.mkdir(parents=True)
+    shim.write_bytes(b"#!/bin/sh\necho mine\n")
+    assert path_shim.write_shim(tmp_path / "clone", tmp_path) == "foreign"
+    assert shim.read_bytes() == b"#!/bin/sh\necho mine\n"
+
+
+def test_write_shim_leaves_no_temp_files(tmp_path):
+    path_shim.write_shim(tmp_path / "clone", tmp_path)
+    assert [p.name for p in path_shim.shim_dir(tmp_path).iterdir()] == ["embeddington"]
+
+
+def test_dir_on_path_resolves_symlinks_and_tilde(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real)
+    env = {"PATH": f"/nope{os.pathsep}{tmp_path / 'link'}", "HOME": str(tmp_path)}
+    assert path_shim.dir_on_path(real, env)
+    assert path_shim.dir_on_path(
+        tmp_path / ".local" / "bin", {"PATH": "~/.local/bin", "HOME": str(tmp_path)}
+    )
+    assert not path_shim.dir_on_path(real, {"PATH": "/usr/bin", "HOME": str(tmp_path)})
+    assert not path_shim.dir_on_path(real, {"HOME": str(tmp_path)})
+
+
+def test_already_on_path_returns_without_prompting(tmp_path):
+    bin_dir = path_shim.shim_dir(tmp_path)
+    bin_dir.mkdir(parents=True)
+
+    def boom():
+        raise AssertionError("must not prompt")
+
+    env = {"SHELL": "/bin/zsh", "PATH": str(bin_dir), "HOME": str(tmp_path)}
+    got = path_shim.offer_path_entry(
+        console(), home=tmp_path, env=env, platform="linux", assume_yes=False, input_fn=boom
+    )
+    assert got == "on-path"
+    assert not (tmp_path / ".zshrc").exists()
+
+
+def test_unattended_never_edits_profile(tmp_path):
+    profile = tmp_path / ".zshrc"
+    profile.write_text("export A=1\n")
+    assert offer(tmp_path, assume_yes=True) == "pending-unattended"
+    assert profile.read_text() == "export A=1\n"
+    assert list(tmp_path.glob("*.embeddington-bak-*")) == []
+
+
+def test_profile_edit_backs_up_and_appends_marked_block(tmp_path):
+    profile = tmp_path / ".zshrc"
+    profile.write_text("export A=1\nalias ll='ls -l'")  # no trailing newline
+    assert offer(tmp_path) == "added"
+    assert profile.read_text() == "export A=1\nalias ll='ls -l'\n" + BLOCK
+    backup = tmp_path / ".zshrc.embeddington-bak-20261204060000"
+    assert backup.read_text() == "export A=1\nalias ll='ls -l'"
+
+
+def test_declined_edit_changes_nothing(tmp_path):
+    profile = tmp_path / ".zshrc"
+    profile.write_text("x\n")
+    assert offer(tmp_path, answers=("n",)) == "declined"
+    assert profile.read_text() == "x\n"
+
+
+def test_missing_profile_is_created_without_a_backup(tmp_path):
+    assert offer(tmp_path, shell="/bin/bash") == "added"
+    assert (tmp_path / ".bashrc").read_text() == BLOCK
+    assert list(tmp_path.glob("*.embeddington-bak-*")) == []
+
+
+def test_existing_block_is_not_duplicated(tmp_path):
+    (tmp_path / ".zshrc").write_text(BLOCK)
+    assert offer(tmp_path) == "added"
+    assert (tmp_path / ".zshrc").read_text() == BLOCK
+
+
+@pytest.mark.parametrize("shell", ["/usr/bin/fish", "", "/bin/tcsh"])
+def test_other_shells_get_an_instruction_and_failed(tmp_path, shell):
+    out = console()
+    env = {"SHELL": shell, "PATH": "/usr/bin", "HOME": str(tmp_path)}
+    got = path_shim.offer_path_entry(
+        out, home=tmp_path, env=env, platform="linux", assume_yes=False, input_fn=lambda: "y"
+    )
+    assert got == "failed"
+    assert ".local/bin" in out.file.getvalue()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_unset_shell_is_failed(tmp_path):
+    env = {"PATH": "/usr/bin", "HOME": str(tmp_path)}
+    got = path_shim.offer_path_entry(
+        console(), home=tmp_path, env=env, platform="linux", assume_yes=False, input_fn=lambda: "y"
+    )
+    assert got == "failed"
+
+
+def test_profile_choice_by_shell_and_platform(tmp_path):
+    p = path_shim.profile_path
+    assert p("zsh", tmp_path, "darwin") == tmp_path / ".zprofile"
+    assert p("zsh", tmp_path, "linux") == tmp_path / ".zshrc"
+    assert p("bash", tmp_path, "linux") == tmp_path / ".bashrc"
+    assert p("bash", tmp_path, "darwin") == tmp_path / ".bash_profile"
+    with pytest.raises(ValueError):
+        p("fish", tmp_path, "linux")
+
+
+def test_unwritable_profile_is_failed_with_an_instruction(tmp_path):
+    (tmp_path / ".zshrc").mkdir()  # a directory where the file should be
+    assert offer(tmp_path) == "failed"
+
+
+def test_remove_takes_the_shim_and_only_our_block(tmp_path):
+    path_shim.write_shim(tmp_path / "clone", tmp_path)
+    profile = tmp_path / ".zshrc"
+    before = "export A=1\n\n# keep me\nalias x=y\n"
+    after = "export B=2\n"
+    profile.write_text(before + BLOCK + after)
+    assert path_shim.owned_items(tmp_path)
+    removed = path_shim.remove_shim_and_profile_block(tmp_path, now=NOW)
+    assert len(removed) == 2
+    assert not path_shim.shim_path(tmp_path).exists()
+    assert profile.read_text() == before + after
+    assert (
+        tmp_path / ".zshrc.embeddington-bak-20261204060000"
+    ).read_text() == before + BLOCK + after
+    assert path_shim.owned_items(tmp_path) == []
+
+
+def test_remove_ignores_a_marker_without_our_export_line(tmp_path):
+    profile = tmp_path / ".bashrc"
+    text = f"{path_shim.PROFILE_MARKER}\nexport SOMETHING_ELSE=1\n"
+    profile.write_text(text)
+    assert path_shim.remove_shim_and_profile_block(tmp_path, now=NOW) == []
+    assert profile.read_text() == text
+    assert list(tmp_path.glob("*.embeddington-bak-*")) == []
+
+
+def test_remove_never_deletes_a_foreign_shim(tmp_path):
+    shim = path_shim.shim_path(tmp_path)
+    shim.parent.mkdir(parents=True)
+    shim.write_text("#!/bin/sh\necho theirs\n")
+    assert path_shim.remove_shim_and_profile_block(tmp_path, now=NOW) == []
+    assert shim.read_text() == "#!/bin/sh\necho theirs\n"

@@ -1,0 +1,154 @@
+"""collect_status: the contract `embeddington status --json` prints. Read-only, tmp_path only."""
+
+import io
+import json
+import stat
+
+from rich.console import Console
+
+from installer import mcp_clients, mcp_env, status
+from installer.runner import RunResult
+from installer.state import InstallState
+from tests.installer.conftest import FakeRun
+from tests.installer.test_cli import ALL_GOOD, Recorder, make_deps
+
+KEYS = {"schema", "install_path", "version", "stack", "updates", "claude", "fix"}
+
+
+def claude_on_path(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    exe = bin_dir / "claude"
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    return str(bin_dir)
+
+
+def collect(tmp_path, *, rec=None, path="", overrides=None):
+    deps = make_deps(rec or Recorder(state=ALL_GOOD))
+    deps.update(overrides or {})
+    env = {"PATH": path, "EMBEDDINGTON_HOME": str(tmp_path / "state")}
+    run = FakeRun([RunResult(0, "v1.2.3\n", "")])
+    return status.collect_status(deps, run=run, repo_root=tmp_path, env=env, home=tmp_path)
+
+
+def test_all_keys_present_and_json_serializable(tmp_path):
+    got = collect(tmp_path)
+    assert set(got) == KEYS
+    assert got["schema"] == status.STATUS_SCHEMA == 1
+    assert set(got["stack"]) == {"docker", "qdrant", "arango", "embed", "stores_populated"}
+    assert set(got["updates"]) == {"last", "tier", "days", "schedule"}
+    assert set(got["claude"]) == {
+        "code",
+        "desktop",
+        "mcp_python",
+        "mcp_python_ok",
+        "last_connected",
+    }
+    assert got["install_path"] == str(tmp_path)
+    assert got["version"] == "v1.2.3"
+    assert got["claude"]["desktop"] == "unknown"
+    json.dumps(got)
+
+
+def test_healthy_stack_has_nothing_to_fix(tmp_path):
+    got = collect(tmp_path)
+    assert got["stack"] == {
+        "docker": "running",
+        "qdrant": "running",
+        "arango": "running",
+        "embed": "running",
+        "stores_populated": True,
+    }
+    assert got["fix"] == []
+
+
+def test_unreachable_docker_reports_unknown_not_down(tmp_path):
+    rec = Recorder(state=InstallState(True, False, False, True, True, True, True, False))
+    got = collect(tmp_path, rec=rec)
+    assert got["stack"]["docker"] == "not answering"
+    assert got["stack"]["qdrant"] == got["stack"]["arango"] == got["stack"]["embed"] == "unknown"
+    assert any("Start Docker" in line for line in got["fix"])
+
+
+def test_stopped_stack_points_at_start(tmp_path):
+    rec = Recorder(state=InstallState(True, False, False, True, True, True))
+    got = collect(tmp_path, rec=rec)
+    assert got["stack"]["qdrant"] == "down"
+    assert got["stack"]["embed"] == "down"
+    assert any("embeddington start" in line for line in got["fix"])
+    # With the stack down the stores weren't readable, so "empty" would be a guess.
+    assert not any("graph looks empty" in line for line in got["fix"])
+
+
+def test_updates_section_and_schedule(tmp_path):
+    rec = Recorder(state=ALL_GOOD, update_record={"at": "2020-01-01T00:00:00Z", "version": "v1"})
+    got = collect(tmp_path, rec=rec, overrides={"cron_present": lambda: True})
+    assert got["updates"]["last"] == "2020-01-01T00:00:00Z"
+    assert got["updates"]["tier"] == "very-stale"
+    assert got["updates"]["schedule"] == "cron 06:00"
+    assert any("embeddington update" in line for line in got["fix"])
+    assert collect(tmp_path)["updates"]["schedule"] is None
+
+
+def test_claude_not_installed_when_no_binary_on_path(tmp_path):
+    called = []
+    got = collect(tmp_path, overrides={"registered_command": lambda: called.append(1) or ["x", ""]})
+    assert got["claude"]["code"] == "not installed"
+    assert got["claude"]["mcp_python_ok"] is None
+    assert called == []
+
+
+def test_claude_installed_but_not_registered(tmp_path):
+    got = collect(tmp_path, path=claude_on_path(tmp_path))
+    assert got["claude"]["code"] == "not registered"
+    assert got["claude"]["mcp_python_ok"] is None
+
+
+def test_registered_with_this_clones_interpreter_is_ok(tmp_path):
+    python = mcp_env.mcp_python(tmp_path)
+    python.parent.mkdir(parents=True)
+    python.write_text("")
+    got = collect(
+        tmp_path,
+        path=claude_on_path(tmp_path),
+        overrides={"registered_command": lambda: [str(python), "server.py"]},
+    )
+    assert got["claude"]["code"] == "registered"
+    assert got["claude"]["mcp_python"] == str(python)
+    assert got["claude"]["mcp_python_ok"] is True
+
+
+def test_registered_interpreter_that_is_gone_or_elsewhere_is_not_ok(tmp_path):
+    other = tmp_path / "other-python"
+    other.write_text("")
+    for wired in (str(tmp_path / "gone"), str(other)):
+        got = collect(
+            tmp_path,
+            path=claude_on_path(tmp_path),
+            overrides={"registered_command": lambda wired=wired: [wired, ""]},
+        )
+        assert got["claude"]["mcp_python_ok"] is False
+        assert any("different or missing Python" in line for line in got["fix"])
+
+
+def test_last_connected_is_the_newest_client(tmp_path):
+    env = {"EMBEDDINGTON_HOME": str(tmp_path / "state")}
+    for name, stamp in (("a", "2026-01-01T00:00:00+00:00"), ("b", "2026-03-01T00:00:00+00:00")):
+        path = mcp_clients.clients_path(env=env, home=tmp_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = json.loads(path.read_text()) if path.exists() else {}
+        data[name] = {"last_seen": stamp, "version": None}
+        path.write_text(json.dumps(data))
+    assert collect(tmp_path)["claude"]["last_connected"] == "2026-03-01T00:00:00+00:00"
+
+
+def test_no_clients_means_none(tmp_path):
+    assert collect(tmp_path)["claude"]["last_connected"] is None
+
+
+def test_render_status_prints_without_markup_errors(tmp_path):
+    out = Console(file=io.StringIO(), force_terminal=False, width=120)
+    status.render_status(out, collect(tmp_path))
+    text = out.file.getvalue()
+    assert "v1.2.3" in text and "Stack" in text

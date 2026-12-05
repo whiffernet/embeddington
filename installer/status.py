@@ -1,0 +1,180 @@
+"""One structured picture of an install: what is running, how fresh it is, who can reach it.
+
+`collect_status` gathers it (read-only; it never starts, repairs or writes anything) and
+`render_status` prints it for a person. ``embeddington status --json`` prints the same dict,
+so its keys are a contract: ``schema`` is bumped when one is renamed or removed.
+
+A field the machine cannot actually know says so ("unknown", None) instead of guessing:
+a daemon that did not answer means the containers' state is unknown, not "down".
+"""
+
+import os
+import shutil
+from datetime import datetime, timezone
+from pathlib import Path
+
+from installer import mcp_clients, mcp_env, update_record
+
+STATUS_SCHEMA = 1
+SCHEDULE_LABEL = "cron 06:00"
+
+
+def _newest_seen(clients):
+    """The latest ``last_seen`` across recorded clients, as it was written, or None."""
+    newest, newest_at = None, None
+    for entry in clients.values():
+        raw = entry.get("last_seen")
+        try:
+            at = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        if newest_at is None or at > newest_at:
+            newest, newest_at = str(raw), at
+    return newest
+
+
+def _claude(deps, repo_root, env, home):
+    """The ``claude`` section: Claude Code registration, interpreter health, last contact."""
+    expected = mcp_env.mcp_python(repo_root)
+    on_path = shutil.which("claude", path=env.get("PATH")) is not None
+    registered = deps["registered_command"]() if on_path else None
+    if not on_path:
+        code = "not installed"
+    else:
+        code = "registered" if registered is not None else "not registered"
+
+    python_ok = None
+    if registered is not None:
+        wired = Path(registered[0])
+        python_ok = wired.exists() and wired == expected
+
+    return {
+        "code": code,
+        # Filled in by the Claude Desktop work; "unknown" until it knows.
+        "desktop": "unknown",
+        "mcp_python": str(expected),
+        "mcp_python_ok": python_ok,
+        "last_connected": _newest_seen(mcp_clients.read_clients(env=env, home=home)),
+    }
+
+
+def collect_status(deps, *, run, repo_root, env=None, home=None):
+    """Gather the install's status without changing anything.
+
+    Args:
+        deps: the step-function bundle (needs detect_state, read_update_record,
+            cron_present, registered_command).
+        run: runner.run-compatible callable (for the clone's version).
+        repo_root: the clone root.
+        env: environment mapping (default: os.environ).
+        home: home directory (default: Path.home()).
+
+    Returns:
+        A JSON-serializable dict with keys schema, install_path, version, stack, updates,
+        claude and fix (a list of plain-language next steps, empty when all is well).
+    """
+    env = os.environ if env is None else env
+    home = Path.home() if home is None else Path(home)
+    repo_root = Path(repo_root)
+
+    st = deps["detect_state"](None)
+    if not st.docker_present:
+        docker = "not installed"
+    else:
+        docker = "running" if st.docker_reachable else "not answering"
+    # Without a daemon we could not ask, so the containers are unknown rather than down.
+    if not st.docker_reachable:
+        qdrant = arango = embed = "unknown"
+    else:
+        qdrant = arango = "running" if st.containers_running else "down"
+        embed = "running" if st.embed_running else "down"
+
+    record = deps["read_update_record"]()
+    tier, days = update_record.staleness(record)
+    updates = {
+        "last": (record or {}).get("at"),
+        "tier": tier,
+        "days": days,
+        "schedule": SCHEDULE_LABEL if deps["cron_present"]() else None,
+    }
+
+    claude = _claude(deps, repo_root, env, home)
+
+    fix = []
+    if not st.docker_present:
+        fix.append(
+            "Install Docker (OrbStack, Docker Desktop or Colima), then run: embeddington start"
+        )
+    elif not st.docker_reachable:
+        fix.append("Start Docker, then run: embeddington start")
+    elif not (st.containers_running and st.embed_running):
+        fix.append("Bring the stack up with: embeddington start")
+    if st.containers_running and not st.stores_populated:
+        fix.append("The graph looks empty. Run: embeddington-setup (choose Repair)")
+    if tier in ("stale", "very-stale"):
+        fix.append(f"Updates are {days} days old. Run: embeddington update")
+    if claude["mcp_python_ok"] is False:
+        fix.append(
+            "Claude points at a different or missing Python for the server. "
+            "Run: embeddington update"
+        )
+
+    return {
+        "schema": STATUS_SCHEMA,
+        "install_path": str(repo_root),
+        "version": update_record.clone_version(repo_root, run),
+        "stack": {
+            "docker": docker,
+            "qdrant": qdrant,
+            "arango": arango,
+            "embed": embed,
+            "stores_populated": st.stores_populated,
+        },
+        "updates": updates,
+        "claude": claude,
+        "fix": fix,
+    }
+
+
+def _mark(value):
+    if value in ("running", "registered"):
+        return "[green]✓[/green]"
+    if value in ("down", "not answering", "not installed", "not registered"):
+        return "[red]✗[/red]"
+    return "[yellow]?[/yellow]"
+
+
+def render_status(console, status):
+    """Print a status dict for a person.
+
+    Args:
+        console: rich Console.
+        status: the dict `collect_status` returned.
+    """
+    stack, updates, claude = status["stack"], status["updates"], status["claude"]
+    console.print(
+        f"[bold]embeddington[/bold] {status['version']}  [dim]{status['install_path']}[/dim]"
+    )
+    console.print(
+        f"  Stack:    docker {_mark(stack['docker'])} {stack['docker']}  ·  "
+        f"qdrant {_mark(stack['qdrant'])}  ·  arango {_mark(stack['arango'])}  ·  "
+        f"embed {_mark(stack['embed'])} {stack['embed']}"
+    )
+    if stack["qdrant"] != "running":
+        graph = "not checked (the stack isn't running)"
+    else:
+        graph = "populated" if stack["stores_populated"] else "empty"
+    console.print(f"  Graph:    {graph}")
+    if updates["last"]:
+        age = f"{updates['days']}d ago" if updates["days"] is not None else "at an unknown time"
+        console.print(f"  Updates:  last ran {age} ({updates['tier']})")
+    else:
+        console.print("  Updates:  no successful run recorded yet")
+    console.print(f"  Schedule: {updates['schedule'] or 'not scheduled'}")
+    console.print(f"  Claude Code: {_mark(claude['code'])} {claude['code']}")
+    if claude["last_connected"]:
+        console.print(f"  Last client connection: {claude['last_connected']}")
+    for line in status["fix"]:
+        console.print(f"  [yellow]→ {line}[/yellow]")

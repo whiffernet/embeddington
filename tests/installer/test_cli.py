@@ -1,6 +1,7 @@
 """CLI flow: flag parsing, doctor exit codes, step ordering, error rendering."""
 
 import io
+import json
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -32,6 +33,7 @@ class Recorder:
         self.recorded_pull = []
         # Whether this box has the MCP server's dependencies installed at all.
         self.mcp_deps = True
+        self.shim_calls = []
 
     def step(self, name, ret=None):
         def _step(*args, **kwargs):
@@ -94,6 +96,11 @@ def make_deps(rec):
             rec.recorded_pull.append(pull_ok) or rec._record("record_update") or True
         ),
         "read_update_record": lambda: rec.update_record,
+        # Never the real ~/.local/bin or a real shell profile.
+        "write_shim": lambda: rec.shim_calls.append("write") or "current",
+        "offer_path_entry": lambda console, assume_yes, input_fn: (
+            rec.shim_calls.append(("offer", assume_yes)) or "on-path"
+        ),
     }
 
 
@@ -991,3 +998,70 @@ def test_update_flow_skips_smoke_when_mcp_not_installed():
     deps["smoke_test_server"] = lambda: (_ for _ in ()).throw(AssertionError("must not run"))
     assert cli.main([], console=con, deps=deps, input_fn=lambda: "u") == 0
     assert "Claude tools" not in con.export_text()
+
+
+# --- the embeddington command (shim + PATH offer) ---------------------------------------
+
+
+def _run_capturing(argv, rec, **kw):
+    out = console()
+    deps = make_deps(rec)
+    deps.update(kw)
+    rc = cli.main(argv, console=out, deps=deps, input_fn=lambda: "")
+    return rc, out.file.getvalue()
+
+
+def test_install_flow_writes_the_shim_and_offers_the_path_entry():
+    rec = Recorder(state=FRESH)
+    rc, text = _run_capturing(["--yes"], rec)
+    assert rc == 0
+    assert rec.shim_calls == ["write", ("offer", True)]  # unattended is passed through
+    assert "embeddington status | update | start | check" in text
+
+
+def test_receipt_says_what_is_left_to_do_when_the_path_choice_is_pending():
+    rec = Recorder(state=FRESH)
+    rc, text = _run_capturing(["--yes"], rec, offer_path_entry=lambda c, y, i: "pending-unattended")
+    assert rc == 0
+    assert "add ~/.local/bin to your PATH" in text
+
+
+def test_a_foreign_shim_is_reported_and_no_path_offer_is_made():
+    rec = Recorder(state=FRESH)
+    rc, text = _run_capturing(["--yes"], rec, write_shim=lambda: "foreign")
+    assert rc == 0
+    assert "left alone" in text
+    assert ("offer", True) not in rec.shim_calls
+
+
+def test_update_flow_writes_the_shim():
+    rec = Recorder(state=ALL_GOOD)
+    assert _run_capturing(["--update", "--yes"], rec)[0] == 0
+    assert rec.shim_calls == ["write", ("offer", True)]
+
+
+def test_menu_update_writes_the_shim_before_updating():
+    # The previous release's in-memory update can't write it; this (new) code can.
+    rec = Recorder(state=ALL_GOOD)
+    assert _run_capturing(["--yes"], rec)[0] == 0  # --yes picks Update from the menu
+    assert rec.shim_calls[0] == "write"
+
+
+def test_menu_quit_writes_nothing():
+    rec = Recorder(state=ALL_GOOD)
+    out = console()
+    assert cli.main([], console=out, deps=make_deps(rec), input_fn=lambda: "q") == 0
+    assert rec.shim_calls == []
+
+
+def test_the_doctor_never_touches_the_shim():
+    rec = Recorder(state=ALL_GOOD)
+    _run_capturing(["--check"], rec)
+    assert rec.shim_calls == []
+
+
+def test_check_json_prints_only_json(capsys):
+    rec = Recorder(state=ALL_GOOD)
+    assert cli.main(["--check", "--json"], console=console(), deps=make_deps(rec)) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["healthy"] is True and doc["schema"] == 1

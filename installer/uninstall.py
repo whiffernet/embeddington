@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from consumer import state_paths
-from installer import claude_step, ui
+from installer import claude_step, path_shim, ui
 from installer.cron import CRON_MARKERS, strip_cron_lines
 from installer.errors import SetupError
 
@@ -119,6 +119,13 @@ def build_manifest(repo_root, run, *, env=None, home=None, crontab_text=None):
                 f"Claude MCP registration ({claude_step.USER_SCOPE_NAME})",
                 "1 entry, user scope",
                 "safe",
+            )
+        )
+    owned = path_shim.owned_items(home)
+    if owned:
+        items.append(
+            ManifestItem(
+                "path-shim", "the embeddington command and its PATH line", ", ".join(owned), "safe"
             )
         )
     items.append(
@@ -309,6 +316,18 @@ def run_uninstall(
         "mcp-registration",
         f"Remove the Claude MCP registration ({claude_step.USER_SCOPE_NAME})?",
         lambda: claude_step.remove_user_scope(run),
+        default=assume_yes,
+    )
+
+    # 1c. the `embeddington` shim and the PATH block we added: only what carries our marker
+    def rm_shim():
+        path_shim.remove_shim_and_profile_block(home)
+        return not path_shim.owned_items(home)  # rc-checked: anything left is a failure
+
+    offer(
+        "path-shim",
+        "Remove the embeddington command and the PATH line we added to your shell profile?",
+        rm_shim,
         default=assume_yes,
     )
 

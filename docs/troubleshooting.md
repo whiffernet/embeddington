@@ -244,6 +244,13 @@ cleanly.
 empty or still the placeholder `change-me`. Re-run the installer to generate one, or
 open the file and set `ARANGO_ROOT_PASSWORD` to any non-empty value yourself.
 
+<a id="emb-34"></a>
+### EMB-34 — nothing installed here yet
+
+You ran `embeddington update` or `embeddington start`, but this machine has no finished
+install (no `consumer/.env`, or the data cursor is missing). Run `embeddington-setup` to
+install first; once it finishes, `embeddington update` and `embeddington start` work.
+
 <a id="emb-41"></a>
 ### EMB-41 — download failed (network)
 

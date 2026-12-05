@@ -28,6 +28,7 @@ CODES = {
     "EMB-31": "docker compose up failed",
     "EMB-32": "embed service did not come up",
     "EMB-33": "consumer/.env exists but has no usable ARANGO_ROOT_PASSWORD",
+    "EMB-34": "update/start asked for, but nothing is installed here yet",
     "EMB-41": "download failed (network)",
     "EMB-42": "asset checksum mismatch",
     "EMB-43": "populated store with no cursor — refusing to re-restore (guard)",

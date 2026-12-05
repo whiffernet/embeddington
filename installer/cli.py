@@ -8,6 +8,7 @@ stays import-free of the others.
 import argparse
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from installer import (
     import_step,
     install_record,
     mcp_env,
+    path_shim,
     preflight,
     runlog,
     runner,
@@ -171,6 +173,15 @@ def _production_deps(repo_root, args, run=None, note=None):
             repo_root, mode, run, pull_ok=pull_ok
         ),
         "read_update_record": lambda: update_record.read_record(),
+        "write_shim": lambda: path_shim.write_shim(repo_root, Path.home()),
+        "offer_path_entry": lambda console, assume_yes, input_fn: path_shim.offer_path_entry(
+            console,
+            home=Path.home(),
+            env=os.environ,
+            platform=sys.platform,
+            assume_yes=assume_yes,
+            input_fn=input_fn,
+        ),
     }
 
 
@@ -233,6 +244,39 @@ def _claude_receipt(wiring):
             f"  Claude:    verified — available in every directory as {claude_step.USER_SCOPE_NAME}"
         )
     return "  Claude:    verified — run `claude` from this clone to query the graph"
+
+
+def _command_step(console, deps, args, input_fn):
+    """Put the ``embeddington`` command in place and say how it went.
+
+    The shim is idempotent and silent; the PATH question is only asked when the shim is
+    usable, and never in an unattended run (the choice is left for a person).
+
+    Args:
+        console: rich Console.
+        deps: the step-function bundle (needs "write_shim" and "offer_path_entry").
+        args: parsed CLI args (needs .yes).
+        input_fn: prompt reader.
+
+    Returns:
+        A ready-to-print receipt line.
+    """
+    shim = deps["write_shim"]()
+    if shim == "foreign":
+        return "  Command:   a different file is at ~/.local/bin/embeddington — left alone"
+    if shim == "failed":
+        return "  Command:   couldn't write ~/.local/bin/embeddington"
+    outcome = deps["offer_path_entry"](console, args.yes, input_fn)
+    if outcome == "on-path":
+        return "  Command:   embeddington status | update | start | check"
+    if outcome == "added":
+        return (
+            "  Command:   embeddington status | update | start | check (open a new terminal first)"
+        )
+    return (
+        "  Command:   installed at ~/.local/bin/embeddington; add ~/.local/bin to your PATH "
+        "to use it anywhere"
+    )
 
 
 def _update_receipt(
@@ -456,12 +500,16 @@ def _update_flow(console, deps, args, input_fn):
 
     deps["record_install_path"]()  # keeps the breadcrumb fresh if the clone ever moves
 
+    ui.rule(console, "Command")
+    command_line = _command_step(console, deps, args, input_fn)
+
     ui.rule(console, "Receipt")
     console.print(
         _update_receipt(
             did, points, entities, mcp_changed, cron_outcome, _repo_root(), wiring, smoke
         )
     )
+    console.print(command_line)
     return 0
 
 
@@ -649,6 +697,79 @@ def _doctor(console, deps):
     return 0 if healthy else 1
 
 
+def _doctor_json(deps):
+    """--check --json: one JSON document on stdout, nothing else; exit 0 iff healthy.
+
+    Reuses `_doctor_rows`, so it can never disagree with the human doctor.
+    """
+
+    def rows_of(items):
+        return [{"name": n, "ok": bool(ok), "detail": d} for n, ok, d in items]
+
+    try:
+        results, rows, healthy = _doctor_rows(deps)
+    except errors.SetupError as err:
+        print(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "healthy": False,
+                    "error": {"code": err.code, "friendly": err.friendly, "fix": err.fix},
+                },
+                indent=2,
+            )
+        )
+        return 1
+    print(
+        json.dumps(
+            {
+                "schema": 1,
+                "healthy": healthy,
+                "preflight": rows_of((r.name, r.ok, r.detail) for r in results),
+                "rows": rows_of(rows),
+            },
+            indent=2,
+        )
+    )
+    return 0 if healthy else 1
+
+
+def _not_installed_error(verb):
+    return errors.SetupError(
+        "EMB-34",
+        f"There is no embeddington install here yet, so there is nothing to {verb}.",
+        "Run embeddington-setup to install it first.",
+    )
+
+
+def _start_flow(console, deps, args, input_fn):
+    """Bring the stack up: Docker (never installed unattended), compose, readiness.
+
+    Args:
+        console: rich Console.
+        deps: the step-function bundle.
+        args: parsed CLI args.
+        input_fn: prompt reader.
+
+    Returns:
+        0 when the containers and the embed service are running afterwards, else 1.
+        Docker, compose and readiness failures raise EMB-2x/EMB-31/EMB-32 from the steps.
+    """
+    ui.rule(console, "Local stack")
+    deps["ensure_docker"](console, args.yes, input_fn)
+    deps["compose_up"](console)
+    deps["wait_for_services"](console)
+    st = deps["detect_state"](console)
+    if st.containers_running and st.embed_running:
+        console.print("[green]✓[/green] embeddington is up. Check it with: embeddington status")
+        return 0
+    console.print(
+        "[red]✗[/red] The stack didn't come up cleanly. See: embeddington check "
+        f"({errors.anchor('EMB-31')})"
+    )
+    return 1
+
+
 def _gate_preflight(console, results):
     """Turn fatal CheckResults into SetupErrors; warnings just render."""
     _render_rows(console, results)
@@ -708,6 +829,9 @@ def _install_flow(console, deps, st, args, input_fn):
             "for the path again next time.[/dim]"
         )
 
+    ui.rule(console, "Command")
+    command_line = _command_step(console, deps, args, input_fn)
+
     ui.rule(console, "Receipt")
     console.print(
         f"  Install:   {_repo_root()}\n"
@@ -715,6 +839,7 @@ def _install_flow(console, deps, st, args, input_fn):
         f"  Version:   {result['cursor']}\n"
         f"{_claude_receipt(wiring)}\n"
         f"{_cron_receipt(cron_outcome, _repo_root())}\n"
+        f"{command_line}\n"
         f"  Health:    embeddington-setup --check\n"
         f"  Leaving?   embeddington-setup --uninstall\n"
     )
@@ -742,6 +867,9 @@ def _menu(console, deps, st, args, input_fn):
         return deps["run_uninstall"](console, args.yes, args.really_delete_data, input_fn)
     if choice == "r":
         return _install_flow(console, deps, st, args, input_fn)
+    # An update already running in memory is the previous release's code, so the first
+    # update after the command shipped could not write the shim. This run is the new code.
+    deps["write_shim"]()
     # Update: the fast idempotent pass (data + container config + .env + conditional venv).
     return _update_flow(console, deps, args, input_fn)
 
@@ -758,6 +886,13 @@ def _build_parser():
         "--uninstall",
         action="store_true",
         help="interactively remove embeddington (per-item consent)",
+    )
+    parser.add_argument(
+        "--update", action="store_true", help="run the update flow directly (no menu)"
+    )
+    parser.add_argument("--start", action="store_true", help="bring the local stack up")
+    parser.add_argument(
+        "--json", action="store_true", help="with --check: print one JSON document, nothing else"
     )
     parser.add_argument(
         "--really-delete-data",
@@ -807,6 +942,9 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
             repo_root, args, runlog.wrap(runner.run, log), lambda text: runlog.note(log, text)
         )
 
+    if args.check and args.json:
+        return _doctor_json(deps)  # before the banner: stdout must be JSON only
+
     ui.show_banner(console)
     try:
         if args.check:
@@ -818,6 +956,13 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
         st = deps["detect_state"](console)
         if args.uninstall:
             return deps["run_uninstall"](console, args.yes, args.really_delete_data, input_fn)
+
+        # `embeddington update|start`: set up means a clone with its settings and a cursor.
+        # The stack itself may be stopped, which is exactly when `start` is wanted.
+        if (args.update or args.start) and not (st.env_present and st.cursor_present):
+            raise _not_installed_error("update" if args.update else "start")
+        if args.start:
+            return _start_flow(console, deps, args, input_fn)
 
         # [#87] A daemon that isn't answering makes a complete install look like a bare
         # machine: `docker compose ps` fails, containers read as not-running, and routing
@@ -832,6 +977,9 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
         if st.docker_present and not st.docker_reachable:
             deps["ensure_docker"](console, args.yes, input_fn)
             st = deps["detect_state"](console)
+
+        if args.update:
+            return _update_flow(console, deps, args, input_fn)
 
         installed = st.containers_running and st.stores_populated and st.cursor_present
         if installed:

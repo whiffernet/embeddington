@@ -1,0 +1,135 @@
+"""The `embeddington` command: subcommand routing, JSON hygiene, update/start flows."""
+
+import io
+import json
+
+import pytest
+from rich.console import Console
+
+from installer import cli, command, errors
+from installer.state import InstallState
+from tests.installer.test_cli import ALL_GOOD, FRESH, Recorder, make_deps
+
+
+@pytest.fixture(autouse=True)
+def hermetic_env(tmp_path, monkeypatch):
+    """status reads the state dir and PATH; point both at tmp_path, never the real ones."""
+    monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
+
+
+def console():
+    return Console(file=io.StringIO(), force_terminal=False, width=100)
+
+
+def run(argv, rec, **kw):
+    return command.main(argv, console=console(), deps=make_deps(rec), input_fn=lambda: "", **kw)
+
+
+def test_bare_command_opens_wizard_on_a_tty(monkeypatch):
+    calls = []
+    monkeypatch.setattr(command, "_interactive", lambda: True)
+    monkeypatch.setattr(cli, "main", lambda argv, **kw: calls.append(argv) or 0)
+    assert run([], Recorder(state=ALL_GOOD)) == 0
+    assert calls == [[]]
+
+
+def test_bare_command_prints_status_without_a_tty(monkeypatch, capsys):
+    monkeypatch.setattr(command, "_interactive", lambda: False)
+    monkeypatch.setattr(cli, "main", lambda *a, **k: pytest.fail("wizard must not open"))
+    out = console()
+    rec = Recorder(state=ALL_GOOD)
+    assert command.main([], console=out, deps=make_deps(rec)) == 0
+    assert "Stack" in out.file.getvalue()
+    assert capsys.readouterr().out == ""
+
+
+def test_status_json_has_schema_1_and_all_keys(capsys):
+    assert run(["status", "--json"], Recorder(state=ALL_GOOD)) == 0
+    doc = json.loads(capsys.readouterr().out)  # the whole of stdout is one document
+    assert doc["schema"] == 1
+    assert set(doc) == {"schema", "install_path", "version", "stack", "updates", "claude", "fix"}
+    assert doc["claude"]["desktop"] == "unknown"
+
+
+def test_check_json_mirrors_doctor_rows(capsys):
+    rec = Recorder(state=InstallState(True, True, False, True, True, True))
+    deps = make_deps(rec)
+    _, rows, healthy = cli._doctor_rows(deps)
+    code = command.main(["check", "--json"], console=console(), deps=deps)
+    out = capsys.readouterr().out
+    doc = json.loads(out)  # nothing but JSON: no banner, no markup
+    assert code == 1 and healthy is False and doc["healthy"] is False
+    assert [(r["name"], r["ok"]) for r in doc["rows"]] == [(n, bool(ok)) for n, ok, _ in rows]
+
+
+def test_check_json_healthy_exits_0(capsys):
+    assert run(["check", "--json"], Recorder(state=ALL_GOOD)) == 0
+    assert json.loads(capsys.readouterr().out)["healthy"] is True
+
+
+def test_check_without_json_is_the_human_doctor():
+    out = console()
+    assert command.main(["check"], console=out, deps=make_deps(Recorder(state=ALL_GOOD))) == 0
+    assert "Doctor" in out.file.getvalue()
+
+
+def test_update_on_installed_machine_runs_update_flow_without_menu():
+    rec = Recorder(state=ALL_GOOD)
+    asked = []
+    deps = make_deps(rec)
+    deps["run_uninstall"] = lambda *a: asked.append("menu") or 0
+    assert command.main(["update", "--yes"], console=console(), deps=deps) == 0
+    assert "git_pull" in rec.order and "import" in rec.order and "record_update" in rec.order
+    assert asked == []
+    assert "write" in rec.shim_calls  # the update flow lays the shim down
+
+
+def test_update_on_bare_machine_raises_emb34(monkeypatch):
+    out = console()
+    rec = Recorder(state=FRESH)
+    assert command.main(["update"], console=out, deps=make_deps(rec)) == 1
+    assert "EMB-34" in out.file.getvalue()
+    assert rec.order == ["state"]  # nothing ran
+
+
+def test_start_on_bare_machine_raises_emb34():
+    out = console()
+    assert command.main(["start"], console=out, deps=make_deps(Recorder(state=FRESH))) == 1
+    assert "EMB-34" in out.file.getvalue()
+
+
+def test_start_runs_docker_ladder_then_compose_then_waits():
+    rec = Recorder(state=ALL_GOOD)
+    assert run(["start"], rec) == 0
+    assert rec.order == ["state", "docker", "compose", "wait", "state"]
+
+
+def test_start_unattended_never_installs_a_runtime():
+    rec = Recorder(state=ALL_GOOD)
+    seen = []
+    deps = make_deps(rec)
+    deps["ensure_docker"] = lambda console, assume_yes, input_fn: seen.append(assume_yes)
+    assert command.main(["start", "--yes"], console=console(), deps=deps) == 0
+    # The ladder auto-declines every install offer when assume_yes is True
+    # (docker_ladder: _consented -> declined; no binary -> EMB-20).
+    assert seen == [True]
+
+
+def test_start_exits_1_when_the_stack_is_not_up_afterwards():
+    rec = Recorder(state=InstallState(True, True, False, True, True, True))
+    out = console()
+    assert command.main(["start"], console=out, deps=make_deps(rec)) == 1
+    assert "didn't come up" in out.file.getvalue()
+
+
+def test_start_surfaces_a_compose_failure_as_its_code():
+    rec = Recorder(state=ALL_GOOD, fail_at="compose")
+    out = console()
+    assert command.main(["start"], console=out, deps=make_deps(rec)) == 1
+    assert "EMB-31" in out.file.getvalue()
+
+
+def test_emb34_is_registered():
+    assert "EMB-34" in errors.CODES
