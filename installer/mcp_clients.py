@@ -25,6 +25,12 @@ CLIENTS_NAME = "mcp_clients.json"
 # mcp_smoke.py cannot import this package and holds the same literal; a test pins them.
 SMOKE_CLIENT_NAME = "embeddington-smoke"
 
+# Client names and versions are self-reported by whatever connects, so the record is
+# bounded: at most this many clients (the least recently seen are dropped), and names and
+# versions cut to this many characters.
+MAX_CLIENTS = 20
+MAX_NAME_LENGTH = 100
+
 
 def clients_path(env=None, home=None):
     """Where the record lives, following the same ladder as every other state file.
@@ -60,8 +66,31 @@ def read_clients(env=None, home=None):
     return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, dict)}
 
 
+def _seen_at(entry):
+    """An entry's last_seen as an aware datetime; unreadable ones sort as the oldest."""
+    try:
+        seen = datetime.fromisoformat(str(entry.get("last_seen")))
+    except (TypeError, ValueError):
+        return datetime.min.replace(tzinfo=timezone.utc)
+    return seen if seen.tzinfo else seen.replace(tzinfo=timezone.utc)
+
+
+def _bounded(clients, keep):
+    """`clients` cut to MAX_CLIENTS: `keep` plus the most recently seen others."""
+    others = sorted(
+        (name for name in clients if name != keep),
+        key=lambda name: _seen_at(clients[name]),
+        reverse=True,
+    )
+    kept = [keep, *others[: MAX_CLIENTS - 1]]
+    return {name: clients[name] for name in clients if name in kept}
+
+
 def record_client(name, version, *, env=None, home=None, now=None):
     """Record that ``name`` just connected. Atomic (tmp + rename); never raises.
+
+    The record stays bounded (see MAX_CLIENTS and MAX_NAME_LENGTH): names and versions
+    are cut to length, and past MAX_CLIENTS the least recently seen others are dropped.
 
     Args:
         name: the client's self-reported name, e.g. "claude-ai".
@@ -75,10 +104,12 @@ def record_client(name, version, *, env=None, home=None, now=None):
     try:
         stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         clients = read_clients(env=env, home=home)
-        clients[str(name)] = {
+        name = str(name)[:MAX_NAME_LENGTH]
+        clients[name] = {
             "last_seen": stamp.replace(microsecond=0).isoformat(),
-            "version": None if version is None else str(version),
+            "version": None if version is None else str(version)[:MAX_NAME_LENGTH],
         }
+        clients = _bounded(clients, name)
         target = clients_path(env=env, home=home)
         target.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".mcp_clients.", suffix=".tmp")

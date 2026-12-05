@@ -111,8 +111,14 @@ def _init_context(name="claude-ai", version="0.9", field="client_info"):
     return SimpleNamespace(message=SimpleNamespace(params=params))
 
 
+@pytest.fixture
+def managed(monkeypatch):
+    """This clone is the installer's: the server may record clients and read its records."""
+    monkeypatch.setattr(srv, "_consumer_managed", lambda: True)
+
+
 @pytest.mark.asyncio
-async def test_client_recorder_records_client_name(monkeypatch):
+async def test_client_recorder_records_client_name(monkeypatch, managed):
     fake = SimpleNamespace(record_client=lambda *a, **k: calls.append(a))
     calls: list = []
     monkeypatch.setattr(srv, "_import_from_repo", lambda m: fake)
@@ -125,7 +131,7 @@ async def test_client_recorder_records_client_name(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_client_recorder_accepts_the_older_clientinfo_spelling(monkeypatch):
+async def test_client_recorder_accepts_the_older_clientinfo_spelling(monkeypatch, managed):
     calls: list = []
     fake = SimpleNamespace(record_client=lambda *a, **k: calls.append(a))
     monkeypatch.setattr(srv, "_import_from_repo", lambda m: fake)
@@ -136,7 +142,7 @@ async def test_client_recorder_accepts_the_older_clientinfo_spelling(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_client_recorder_failure_never_breaks_initialize(monkeypatch):
+async def test_client_recorder_failure_never_breaks_initialize(monkeypatch, managed):
     def boom(*a, **k):
         raise OSError("disk full")
 
@@ -149,7 +155,7 @@ async def test_client_recorder_failure_never_breaks_initialize(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_client_recorder_tolerates_missing_client_info(monkeypatch):
+async def test_client_recorder_tolerates_missing_client_info(monkeypatch, managed):
     monkeypatch.setattr(srv, "_import_from_repo", lambda m: pytest.fail("must not record"))
     ctx = SimpleNamespace(message=SimpleNamespace(params=SimpleNamespace(client_info=None)))
     sentinel = object()
@@ -159,7 +165,7 @@ async def test_client_recorder_tolerates_missing_client_info(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_handshake_writes_the_record_under_the_state_dir(tmp_path):
+async def test_handshake_writes_the_record_under_the_state_dir(tmp_path, managed):
     """End to end: a real in-memory handshake lands in <EMBEDDINGTON_HOME>/mcp_clients.json.
 
     ``mode="legacy"`` forces the initialize handshake that Claude Desktop and Claude Code
@@ -172,3 +178,79 @@ async def test_handshake_writes_the_record_under_the_state_dir(tmp_path):
     data = json.loads((tmp_path / "mcp_clients.json").read_text())
     assert list(data) == ["fastmcp"]
     assert "last_seen" in data["fastmcp"]
+
+
+# --- reads and writes only for the installer's own clone (#164 F7) --------------------
+
+
+@pytest.mark.asyncio
+async def test_a_deployment_the_installer_does_not_manage_records_no_client(monkeypatch):
+    monkeypatch.setattr(srv, "_consumer_managed", lambda: False)
+    monkeypatch.setattr(srv, "_import_from_repo", lambda m: pytest.fail("must not record"))
+    sentinel = object()
+    result = await srv.ClientRecorder().on_initialize(
+        _init_context(), AsyncMock(return_value=sentinel)
+    )
+    assert result is sentinel
+
+
+@pytest.mark.asyncio
+async def test_a_handshake_with_a_deployment_the_installer_does_not_manage_writes_nothing(
+    tmp_path, monkeypatch
+):
+    from fastmcp import Client
+
+    monkeypatch.setattr(srv, "_consumer_managed", lambda: False)
+    async with Client(srv.mcp, mode="legacy"):
+        pass
+    assert not (tmp_path / "mcp_clients.json").exists()
+
+
+def _installer_records(state_dir):
+    """An install breadcrumb and an update record, as another clone's installer left them."""
+    (state_dir / "install_path").write_text("/elsewhere/embeddington\n")
+    (state_dir / "last_update").write_text(
+        json.dumps({"at": "2026-12-01T00:00:00Z", "version": "v9.9.9", "mode": "diffs"})
+    )
+
+
+@pytest.mark.asyncio
+async def test_status_reports_no_install_fields_for_a_deployment_it_does_not_manage(
+    monkeypatch, tmp_path
+):
+    _set_state(monkeypatch, "full", consumer_managed=False)
+    _installer_records(tmp_path)
+    result = await srv.embeddington_status()
+    assert set(result) == KEYS
+    assert result["install_path"] is None and result["version"] is None
+    assert result["last_update"] is None and result["staleness"] is None
+
+
+@pytest.mark.asyncio
+async def test_status_reports_the_install_fields_for_its_own_clone(monkeypatch, tmp_path):
+    pytest.importorskip("installer.update_record")
+    _set_state(monkeypatch, "full", consumer_managed=True)
+    _installer_records(tmp_path)
+    result = await srv.embeddington_status()
+    assert result["install_path"] == "/elsewhere/embeddington"
+    assert result["version"] == "v9.9.9" and result["staleness"] is not None
+
+
+def _very_stale_record(state_dir):
+    (state_dir / "last_update").write_text(
+        json.dumps({"at": "2025-01-01T00:00:00Z", "version": "v0.1.0", "mode": "diffs"})
+    )
+
+
+def test_no_staleness_notice_for_a_deployment_the_installer_does_not_manage(monkeypatch, tmp_path):
+    monkeypatch.setattr(srv, "_consumer_managed", lambda: False)
+    _very_stale_record(tmp_path)
+    assert srv._startup_staleness_notice() is None
+
+
+def test_the_staleness_notice_still_reaches_the_installers_own_clone(monkeypatch, tmp_path):
+    pytest.importorskip("installer.update_record")
+    monkeypatch.setattr(srv, "_consumer_managed", lambda: True)
+    _very_stale_record(tmp_path)
+    notice = srv._startup_staleness_notice()
+    assert notice is not None and "days ago" in notice

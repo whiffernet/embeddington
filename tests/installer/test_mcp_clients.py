@@ -1,8 +1,9 @@
 """The best-effort record of which MCP clients have connected to the server."""
 
+import json
 import os
 import stat
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -66,3 +67,47 @@ def test_the_smoke_check_is_never_recorded(tmp_path):
     mcp_clients.record_client(mcp_clients.SMOKE_CLIENT_NAME, "0", env={}, home=tmp_path)
     assert not mcp_clients.clients_path(env={}, home=tmp_path).exists()
     assert mcp_clients.read_clients(env={}, home=tmp_path) == {}
+
+
+# --- the record stays small (#164 F8) -------------------------------------------------
+
+
+def test_the_record_keeps_at_most_twenty_clients_evicting_the_oldest(tmp_path):
+    env = {"EMBEDDINGTON_HOME": str(tmp_path)}
+    t0 = datetime(2026, 12, 4, tzinfo=timezone.utc)
+    for i in range(25):
+        mcp_clients.record_client(f"client-{i:02d}", "1", env=env, now=t0 + timedelta(minutes=i))
+    got = mcp_clients.read_clients(env=env)
+    assert len(got) == mcp_clients.MAX_CLIENTS == 20
+    assert sorted(got) == [f"client-{i:02d}" for i in range(5, 25)], "the oldest five went"
+
+
+def test_the_client_just_seen_is_kept_even_when_it_is_the_oldest_name(tmp_path):
+    env = {"EMBEDDINGTON_HOME": str(tmp_path)}
+    t0 = datetime(2026, 12, 4, tzinfo=timezone.utc)
+    for i in range(20):
+        mcp_clients.record_client(f"client-{i:02d}", "1", env=env, now=t0 + timedelta(minutes=i))
+    mcp_clients.record_client("client-00", "2", env=env, now=t0 + timedelta(hours=1))
+    mcp_clients.record_client("newcomer", "1", env=env, now=t0 + timedelta(hours=2))
+    got = mcp_clients.read_clients(env=env)
+    assert len(got) == 20
+    assert "client-00" in got and "newcomer" in got and "client-01" not in got
+
+
+def test_long_names_and_versions_are_cut_to_one_hundred_characters(tmp_path):
+    env = {"EMBEDDINGTON_HOME": str(tmp_path)}
+    mcp_clients.record_client("n" * 300, "v" * 300, env=env)
+    ((name, entry),) = mcp_clients.read_clients(env=env).items()
+    assert name == "n" * mcp_clients.MAX_NAME_LENGTH and mcp_clients.MAX_NAME_LENGTH == 100
+    assert entry["version"] == "v" * 100
+
+
+def test_an_oversized_file_is_trimmed_on_the_next_record(tmp_path):
+    env = {"EMBEDDINGTON_HOME": str(tmp_path)}
+    old = {f"c{i}": {"last_seen": f"2026-01-{i + 1:02d}T00:00:00+00:00"} for i in range(30)}
+    old["unparseable"] = {"last_seen": "not a time"}
+    (tmp_path / mcp_clients.CLIENTS_NAME).write_text(json.dumps(old))
+    mcp_clients.record_client("fresh", "1", env=env)
+    got = mcp_clients.read_clients(env=env)
+    assert len(got) == 20
+    assert "fresh" in got and "unparseable" not in got and "c29" in got and "c0" not in got

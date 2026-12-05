@@ -668,9 +668,13 @@ def _startup_staleness_notice() -> Optional[str]:
     only on `enrich`, and only once per server process. A query response is not a
     notification bus.
 
-    Reads the installer's own record; if the package isn't importable (a hand-assembled
-    deployment), there is simply nothing to say.
+    Reads the installer's own record, and only for the clone the installer manages: any
+    other deployment (production, a hand-pointed server) would otherwise be told to re-run
+    an installer it never had, about a record that belongs to some other clone. If the
+    package isn't importable (a hand-assembled deployment), there is nothing to say.
     """
+    if not _consumer_managed():
+        return None
     # The installer package ships alongside mcp/ in embeddington; claudeGraph is a
     # standalone repo with no such package, and .mcp-venv does not install it.
     update_record = _import_from_repo("installer.update_record")
@@ -754,8 +758,10 @@ class LimitedModeGate(Middleware):
 class ClientRecorder(Middleware):
     """Record which MCP client connected (best effort), for ``embeddington status``.
 
-    The only write the server makes: a small local file under the state dir. It runs
-    after the handshake has been answered and swallows every failure.
+    The only write the server makes: a small local file under the state dir, and only
+    for the clone the installer manages (`_consumer_managed`); any other deployment
+    writes nothing. It runs after the handshake has been answered and swallows every
+    failure.
     """
 
     async def on_initialize(self, context: MiddlewareContext, call_next):
@@ -771,6 +777,8 @@ class ClientRecorder(Middleware):
         """
         result = await call_next(context)
         try:
+            if not _consumer_managed():
+                return result
             params = context.message.params
             # MCP SDK v2 renamed clientInfo to client_info; accept either spelling.
             info = getattr(params, "client_info", None) or getattr(params, "clientInfo", None)
@@ -1469,30 +1477,34 @@ async def embeddington_status() -> dict[str, Any]:
     Returns:
         dict with keys schema (1), mode ("full" | "limited"), reasons (list of str),
         services (qdrant/embed/arango -> ok/down/not-restored/warn/unknown),
-        install_path, version, last_update, staleness (each None when unavailable),
-        and fix (list of runnable commands or instructions; empty in full mode).
+        install_path, version, last_update, staleness (each None when unavailable, and
+        always None unless the installer manages this clone: the records belong to the
+        installer's clone, not to whatever deployment is answering), and fix (list of
+        runnable commands or instructions; empty in full mode).
     """
     install_path = version = last_update = staleness = None
-    try:
-        record_mod = _import_from_repo("installer.install_record")
-        if record_mod is not None:
-            install_path = record_mod.pointer_path().read_text().strip() or None
-    except Exception:  # noqa: BLE001 — status must answer even with no breadcrumb
-        pass
-    try:
-        update = _import_from_repo("installer.update_record")
-        if update is not None:
-            rec = update.read_record()
-            if rec:
-                last_update = rec.get("at")
-                version = rec.get("version")
-            staleness = update.staleness(rec)[0]
-    except Exception:  # noqa: BLE001
-        pass
+    managed = _consumer_managed()
+    if managed:
+        try:
+            record_mod = _import_from_repo("installer.install_record")
+            if record_mod is not None:
+                install_path = record_mod.pointer_path().read_text().strip() or None
+        except Exception:  # noqa: BLE001 — status must answer even with no breadcrumb
+            pass
+        try:
+            update = _import_from_repo("installer.update_record")
+            if update is not None:
+                rec = update.read_record()
+                if rec:
+                    last_update = rec.get("at")
+                    version = rec.get("version")
+                staleness = update.staleness(rec)[0]
+        except Exception:  # noqa: BLE001
+            pass
 
     fix: list[str] = []
     if _mode == "limited":
-        if _consumer_managed():
+        if managed:
             fix = ["embeddington start"]
         else:
             fix = [_unreachable_fix()]
