@@ -7,16 +7,23 @@ actions the default answers would lead to, each with its change level. It never 
 state directory, never writes settings or a journal, and never runs a command that changes
 anything. The plan holds findings and questions only: no ``.env`` value is ever read into it.
 
+`parse_answers` checks a set of answers against a plan, and `apply_install` carries them
+out (``embeddington install --answers``): just-do-it work runs at once, and every
+preview-first change is proposed to Pending for a person to approve. Nothing here approves
+or applies a preview-first change.
+
 Plan mode runs on a machine with only ``rich`` installed (the launcher's first step), so
-this module and everything it imports at module level stay light.
+this module and everything it imports at module level stay light: the wizard and its steps
+are imported inside `apply_install`.
 """
 
-from dataclasses import asdict, dataclass, field
+import json
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
-from installer import cron, path_shim
+from installer import cron, docker_ladder, path_shim
 from installer.docker_probe import find_runtimes, rank_runtimes
-from installer.engine import paths, settings
+from installer.engine import cards, jsonout, paths, settings
 from installer.engine.appliers import RuntimeInstall
 from installer.engine.findings import collect_findings, findings_to_json
 from installer.engine.levels import Level
@@ -463,3 +470,546 @@ def render_plan(ctx, doc):
         display.say(ctx.console, f"will do ({action['level']}): {action['label']}")
     for note in doc["notes"]:
         display.say(ctx.console, note)
+
+
+# --- answers ------------------------------------------------------------------------------
+
+# The answers that aren't one of their question's options: a time, and the clone's folder.
+_TIME_ANSWER = "updates_time"
+_FOLDER_ANSWER = "install_dir"
+
+
+class Answers(dict):
+    """Answers by question id (a plain ``dict[str, str]``) that remembers which were given.
+
+    Attributes:
+        given: The question ids the caller answered; every other answer came from the
+            plan's defaults. A change a person rejected before is proposed again only for
+            an answer the caller gave.
+    """
+
+    def __init__(self, values, given):
+        """Create the answers.
+
+        Args:
+            values: ``{question id: answer}``.
+            given: The ids the caller answered.
+        """
+        super().__init__(values)
+        self.given = frozenset(given)
+
+
+def _mismatch(friendly, fix):
+    return SetupError("EMB-73", friendly, fix)
+
+
+def _answers_from_file(path):
+    """Read ``{question id: answer}`` from a JSON object of text (EMB-73 otherwise)."""
+    path = Path(path)
+    shape = 'Write the file as one JSON object of text answers, like {"runtime": "use"}.'
+    try:
+        data = json.loads(path.read_text())
+    except OSError as exc:
+        raise _mismatch(
+            f"Couldn't read the answers file {path}: {exc.strerror or exc}.",
+            "Check the path, then run this again.",
+        ) from None
+    except ValueError:
+        raise _mismatch(f"The answers file {path} isn't valid JSON.", shape) from None
+    if not isinstance(data, dict):
+        raise _mismatch(f"The answers file {path} isn't a JSON object.", shape)
+    for key, value in data.items():
+        if not isinstance(value, str):
+            raise _mismatch(f"In the answers file {path}, the answer to {key} isn't text.", shape)
+    return data
+
+
+def _answers_from_items(items):
+    """Turn ``["question=answer", ...]`` into a dict; EMB-73 names a malformed item."""
+    found = {}
+    for item in items or ():
+        key, sep, value = item.partition("=")
+        if not sep or not key.strip():
+            raise _mismatch(
+                f"The answer {item!r} isn't in the form question=answer.",
+                "Write each answer as question=answer, for example runtime=use.",
+            )
+        found[key.strip()] = value.strip()
+    return found
+
+
+def _checked(question, value):
+    """The answer to ``question`` as it will be used; EMB-73 when it isn't one it takes."""
+    qid = question["id"]
+    allowed = [option["value"] for option in question["options"]]
+    if value in allowed:
+        return value
+    choices = f"one of: {', '.join(allowed)}"
+    if qid == _TIME_ANSWER:
+        try:
+            return cron.normalize_time(value)
+        except ValueError:
+            choices = f"a 24-hour time like 06:00, or {choices}"
+    raise _mismatch(f"{value!r} isn't an answer to {qid}.", f"Answer {qid} with {choices}.")
+
+
+def parse_answers(plan, items=None, path=None):
+    """Check answers against a plan and fill in the ones not given.
+
+    Args:
+        plan: The plan from `build_install_plan`.
+        items: ``["question=answer", ...]`` (``--answer``); these win over the file.
+        path: A JSON file holding one object of ``{"question": "answer"}`` (``--answers``).
+
+    Returns:
+        `Answers`: one per question, the plan's default where none was given, plus
+        ``install_dir`` when it was given. ``updates_time`` takes any 24-hour time
+        (stored as ``HH:MM``) and ``install_dir`` any folder; every other answer must be
+        one of its question's options.
+
+    Raises:
+        SetupError: EMB-73 for a question the plan doesn't ask, an answer that isn't one
+            of its options, a malformed item, or a file that isn't a JSON object of text.
+    """
+    questions = {q["id"]: q for q in plan["questions"]}
+    raw = _answers_from_file(path) if path is not None else {}
+    raw.update(_answers_from_items(items))
+    answers = {}
+    for key, value in raw.items():
+        if key == _FOLDER_ANSWER:
+            # Always accepted: the launcher asks it before the clone exists, and
+            # apply_install only checks that it names this clone.
+            if not value:
+                raise _mismatch(
+                    "The answer to install_dir is empty.",
+                    "Answer install_dir with the folder embeddington is in.",
+                )
+            answers[key] = value
+        elif key in questions:
+            answers[key] = _checked(questions[key], value)
+        else:
+            raise _mismatch(
+                f"The install plan has no question called {key!r}.",
+                f"Answer only what this plan asks: {', '.join(questions)}.",
+            )
+    given = set(answers)
+    for qid, question in questions.items():
+        answers.setdefault(qid, question["default"])
+    return Answers(answers, given)
+
+
+# --- apply --------------------------------------------------------------------------------
+
+OTHER_RUNTIME = "Start or install a container app, then run this again."
+DESKTOP_CLICK = "Claude Desktop: Click Install in Claude Desktop's window to add embeddington."
+_DONE = {
+    "update": "Updated embeddington.",
+    "repair": "Repaired embeddington: every part was re-checked.",
+}
+_INSTALLED = "Installed embeddington and started it."
+
+
+def colima_steps():
+    """The installer's manual Colima steps, word for word, as plain lines; the fix last.
+
+    Returns:
+        The lines the Docker ladder prints when Colima is picked, without markup, then
+        its fix sentence.
+    """
+    from rich.text import Text
+
+    plain = Text.from_markup(docker_ladder.COLIMA_STEPS).plain
+    return [*plain.splitlines(), docker_ladder.COLIMA_FIX]
+
+
+def _no_answer(*_args):
+    """A prompt reader that never waits: an unattended run takes every default."""
+    return ""
+
+
+class _Job:
+    """One apply: the receipt, the changes left waiting, and the error cards raised."""
+
+    def __init__(self, ctx, given):
+        self.ctx = ctx
+        self.given = given
+        self.receipt = []
+        self.pending = []
+        self.errors = []
+        self.failed = False
+        self.held = False  # stopped to wait for a person, with nothing to approve
+        self.wiring = None  # Claude Code's WiringResult, when the answers connect it
+
+    def error(self, err):
+        """Journal and report a SetupError raised by the apply itself."""
+        cards.record(
+            self.ctx.state_dir(),
+            err,
+            flow="install",
+            at=self.ctx.now().isoformat(timespec="seconds"),
+        )
+        self.errors.append(cards.card(err))
+        self.receipt.append(f"{err.code}: {err.friendly}")
+
+    def propose(self, kind, params, why, *, answered):
+        """Propose a preview-first change for a person to approve.
+
+        A change asked for by an answer the caller gave goes in even if a person rejected
+        it before (someone asked again); one that comes from the plan's defaults leaves
+        that "no" standing.
+
+        Args:
+            kind: The change kind.
+            params: Its params.
+            why: The reason shown with it.
+            answered: The question ids the change comes from.
+
+        Returns:
+            The Proposal, or None when proposing it raised (the card is recorded).
+        """
+        from installer.engine import pending
+
+        explicit = any(key in self.given for key in answered)
+        try:
+            proposal = pending.propose(
+                self.ctx, kind, params, why=why, skip_if_rejected=not explicit
+            )
+        except SetupError as err:
+            self.error(err)
+            return None
+        title = str(proposal.preview.get("title", kind))
+        if proposal.status == "pending":
+            entry = {"id": proposal.id, "title": title}
+            if entry not in self.pending:
+                self.pending.append(entry)
+                self.receipt.append(
+                    f"Waiting for you: {title}. Approve it in your own terminal: "
+                    f"embeddington approve {proposal.id}"
+                )
+        elif proposal.status == "rejected":
+            self.receipt.append(
+                f"Not proposed again: {title} was rejected before ({proposal.id}). "
+                f"Answer {answered[0]} yourself to ask for it again."
+            )
+        else:
+            self.receipt.append(f"Nothing to change for {kind}: it's already in place.")
+        return proposal
+
+
+def _check_folder(ctx, answers, given):
+    """EMB-73 when a given ``install_dir`` isn't this clone; this never moves or clones."""
+    if _FOLDER_ANSWER not in given:
+        return
+    folder = answers[_FOLDER_ANSWER]
+    if paths.same_folder(folder, ctx.repo_root, home=ctx.home, platform=ctx.platform):
+        return
+    raise _mismatch(
+        f"The answers install into {folder}, but this embeddington is in {ctx.repo_root}. "
+        "Nothing was moved or copied.",
+        f"Run install --answers from the embeddington in {folder}, or answer "
+        f"install_dir={ctx.repo_root}.",
+    )
+
+
+def _runtime_holds(job, runtime):
+    """Act on the runtime answer; True when the run stops here to wait for a person."""
+    if runtime == "install:colima":
+        job.receipt.extend(colima_steps())
+        job.held = True
+        return True
+    if runtime == "other":
+        job.receipt.append(OTHER_RUNTIME)
+        job.held = True
+        return True
+    if not runtime.startswith("install:"):
+        return False
+    name = runtime.split(":", 1)[1]
+    proposal = job.propose(
+        "runtime-install",
+        {"runtime": name},
+        f"No container runtime answers here, and the install answers chose {name}.",
+        answered=("runtime",),
+    )
+    if proposal is not None and proposal.status == "pending":
+        job.receipt.append("Nothing else was done. Once it's installed, run this again.")
+        return True
+    # Already in place (a runtime answers by now), or a person said no before: carry on,
+    # and the run says plainly if there is still no runtime. An error card stops here.
+    return proposal is None
+
+
+def _wizard_steps(ctx, argv, deps):
+    """The wizard's steps, the command runner they share, and this run's log (or None).
+
+    Injected steps run on ``ctx.run`` and keep no log. The production ones run through a
+    journaled ``ctx.run``, exactly as the wizard's own would.
+    """
+    if deps is not None:
+        return dict(deps), ctx.run, None
+    from installer import cli, runlog
+
+    log = runlog.open_log(ctx.state_dir())
+    run = runlog.wrap(ctx.run, log)
+    args = cli._build_parser().parse_args(argv)
+    steps = cli._production_deps(ctx.repo_root, args, run, lambda text: runlog.note(log, text))
+    return steps, run, log
+
+
+def _close(log):
+    try:
+        if log is not None and log.handle is not None:
+            log.handle.close()
+    except OSError:
+        pass
+
+
+def _for_this_run(ctx, answers, steps, run, job):
+    """The wizard's steps for this run: it proposes nothing itself, and Claude follows answers.
+
+    Every preview-first change comes from the answers, so the wizard's own unattended
+    proposals (the schedule, the PATH entry, a runtime from the Docker ladder) are silenced
+    and its Claude Desktop offer is never made. Claude Code is connected or skipped as
+    answered; connecting it is just-do-it: the server's deps are installed and verified as
+    under ``--yes``, then it is registered for every directory.
+    """
+    from installer import claude_step, desktop
+
+    inner = dict(steps)
+    inner["propose"] = lambda _kind, _params, _why: None
+    inner["waiting"] = lambda: []
+    inner["has_terminal"] = lambda: False
+    inner["offer_desktop"] = lambda _console, _input_fn: desktop.DesktopResult("skipped", False)
+    choice = answers.get("claude_code")
+    if choice == "no":
+        inner["claude_wiring"] = lambda _console, _yes, _input_fn: claude_step.WiringResult(
+            "skipped", "not-run", "not-offered"
+        )
+    elif choice == "yes":
+        wire = steps["claude_wiring"]
+
+        def connect(console):
+            wiring = wire(console, True, _no_answer)
+            if wiring.verify == "verified":
+                stuck = claude_step.register_user_scope(run, ctx.repo_root)
+                wiring = replace(wiring, registration="registered" if stuck else "failed")
+            job.wiring = wiring
+            return wiring
+
+        inner["claude_wiring"] = lambda console, _yes, _input_fn: connect(console)
+        inner["ensure_claude_wiring"] = connect
+    return inner
+
+
+def _run_wizard(ctx, job, argv, steps, mode, log):
+    """Run the wizard unattended; True when it finished without an error."""
+    from installer import cli, runlog
+
+    raised = []
+    code = cli.main(
+        argv, console=ctx.console, deps=steps, input_fn=_no_answer, on_error=raised.append
+    )
+    for err in raised:  # the wizard already put its card in the errors journal
+        runlog.note(log, f"{err.code} {err.friendly}")
+        job.errors.append(cards.card(err))
+        job.receipt.append(f"The run stopped: {err.code} {err.friendly}")
+        job.receipt.append(f"To fix it: {err.fix}")
+    if code == 0 and not raised:
+        job.receipt.append(_DONE.get(mode, _INSTALLED))
+        return True
+    job.failed = True
+    if not raised:
+        job.receipt.append("The run didn't finish; the output above says why.")
+    if log is not None and log.enabled:
+        job.receipt.append(f"A log of this run is at {runlog.log_path(ctx.state_dir())}.")
+    return False
+
+
+def _claude_code_line(answers, job):
+    """The receipt's Claude Code line, from what connecting it proved."""
+    from installer.claude_step import USER_SCOPE_NAME
+
+    choice, wiring = answers.get("claude_code"), job.wiring
+    if choice == "no":
+        job.receipt.append("Claude Code: not connected, as answered.")
+    elif choice != "yes" or wiring is None:
+        return
+    elif wiring.registration == "registered":
+        job.receipt.append(
+            f"Claude Code: connected; it's available in every directory as {USER_SCOPE_NAME}."
+        )
+    elif wiring.verify == "verified":
+        job.receipt.append(
+            f"Claude Code: the server works, but registering {USER_SCOPE_NAME} didn't stick. "
+            "Run embeddington-setup to try again."
+        )
+    else:
+        job.receipt.append(
+            f"Claude Code: not connected; the server check said {wiring.verify}. "
+            "Run embeddington-setup to try again."
+        )
+
+
+def _desktop(ctx, answers, steps, run, job):
+    """Claude Desktop as answered: open the extension's install window, or propose the config.
+
+    Either way the server needs its own dependencies, and asking for Desktop is consent
+    to installing them. The extension is opened only after the server passes its check,
+    and nothing waits for the click.
+    """
+    from installer import desktop, update_record
+
+    choice = answers.get("claude_desktop")
+    if choice not in ("extension", "config"):
+        return
+    later = f"Later, run: {desktop.OFFER_COMMAND}"
+    if not steps["mcp_deps_installed"]() and steps["resync_mcp_deps"](ctx.console) == "failed":
+        job.receipt.append(
+            f"Claude Desktop: not set up; the server's dependencies didn't install (EMB-51). "
+            f"{later}"
+        )
+        return
+    if choice == "config":
+        job.propose(
+            "desktop-config",
+            {},
+            "Connect Claude Desktop to embeddington.",
+            answered=("claude_desktop",),
+        )
+        return
+    status, _detail = steps["smoke_test_server"]()
+    if status != "ok":
+        job.receipt.append(
+            f"Claude Desktop: the server check failed ({status}), so its install window "
+            f"wasn't opened. {later}"
+        )
+        return
+    try:
+        version = update_record.clone_version(ctx.repo_root, run)
+        bundle = desktop.build_bundle(
+            ctx.repo_root, ctx.state_dir() / "desktop", version, home=ctx.home
+        )
+    except OSError as exc:
+        job.receipt.append(
+            f"Claude Desktop: couldn't write the extension ({exc.strerror or exc}). {later}"
+        )
+        return
+    if not desktop.open_bundle(run, bundle):
+        job.receipt.append(f"Claude Desktop: macOS wouldn't open {bundle}. {later}")
+        return
+    job.receipt.append(DESKTOP_CLICK)
+
+
+def _update_time(plan, answers):
+    """The nightly time answered; "other" (pick it later) takes the plan's default time."""
+    chosen = answers.get(_TIME_ANSWER, "other")
+    if chosen != "other":
+        return chosen
+    question = next((q for q in plan["questions"] if q["id"] == _TIME_ANSWER), None)
+    return question["default"] if question else DEFAULT_UPDATE_TIME
+
+
+def _after_the_run(ctx, plan, answers, steps, run, job):
+    """After a run that finished: Claude, then the preview-first changes the answers ask for."""
+    _claude_code_line(answers, job)
+    _desktop(ctx, answers, steps, run, job)
+    if answers.get("updates") == "on":
+        job.propose(
+            "schedule-install",
+            {"time": _update_time(plan, answers)},
+            "Keep embeddington up to date every night.",
+            answered=("updates", _TIME_ANSWER),
+        )
+    if answers.get("path_entry") == "yes":
+        job.propose(
+            "path-entry", {}, "Put the embeddington command on your PATH.", answered=("path_entry",)
+        )
+
+
+def _status(ctx, steps, run, job):
+    """The ``status --json`` document after the run, or None when it couldn't be read."""
+    from installer import status
+
+    try:
+        return status.collect_status(
+            steps,
+            run=run,
+            repo_root=ctx.repo_root,
+            env=ctx.env,
+            home=ctx.home,
+            platform=ctx.platform,
+        )
+    except SetupError as err:
+        job.error(err)
+        return None
+
+
+def apply_install(ctx, plan, answers, *, deps=None):
+    """Carry out a set of answers: just-do-it work runs, the rest waits for a person.
+
+    The wizard runs unattended (``embeddington-setup --yes``): ``--update`` for
+    ``mode=update``, ``--repair`` for ``mode=repair``, the install flow for a machine
+    without an install. Its own unattended proposals are silenced, so every proposal comes
+    from an answer:
+
+    - ``runtime``: ``use`` runs; ``install:<name>`` proposes ``runtime-install`` and stops;
+      ``install:colima`` shows the installer's manual steps and stops, proposing nothing;
+      ``other`` stops with one sentence. Stopping runs nothing else.
+    - ``claude_code``: ``yes`` connects Claude Code (just-do-it); ``no`` doesn't connect
+      it (an update still repoints a registration that already exists, as every update
+      does).
+    - ``claude_desktop``: ``extension`` opens Claude Desktop's install window after the
+      server passes its check, without waiting; ``config`` proposes ``desktop-config``.
+    - ``updates=on`` proposes ``schedule-install`` at ``updates_time``; ``path_entry=yes``
+      proposes ``path-entry``.
+
+    Claude and the preview-first proposals follow only a run that finished. Nothing is
+    moved or cloned: a given ``install_dir`` must be this clone. Nothing preview-first is
+    approved or applied here.
+
+    Args:
+        ctx: The EngineContext; its console gets the wizard's output.
+        plan: The plan from `build_install_plan`.
+        answers: From `parse_answers` (a plain dict counts every answer as given).
+        deps: The wizard's step functions (default: the production ones, journaled).
+            Tests inject stubs here.
+
+    Returns:
+        The ``install-result`` document: ``schema``, ``kind``, ``ok``, ``exit_code`` (0
+        done, 3 waiting for a person, 1 failed), ``receipt`` (plain lines), ``pending``
+        (``{id, title}`` of each change left waiting), ``errors`` (the cards this run
+        raised) and ``status`` (the ``status --json`` document afterwards).
+
+    Raises:
+        SetupError: EMB-73 when a given ``install_dir`` isn't this clone; nothing has run.
+    """
+    given = getattr(answers, "given", frozenset(answers))
+    _check_folder(ctx, answers, given)
+    job = _Job(ctx, given)
+    mode = answers.get("mode")
+    argv = {"update": ["--update", "--yes"], "repair": ["--repair", "--yes"]}.get(mode, ["--yes"])
+    steps, run, log = _wizard_steps(ctx, argv, deps)
+    try:
+        if not _runtime_holds(job, answers.get("runtime", "use")):
+            inner = _for_this_run(ctx, answers, steps, run, job)
+            if _run_wizard(ctx, job, argv, inner, mode, log):
+                _after_the_run(ctx, plan, answers, inner, run, job)
+        status_doc = _status(ctx, steps, run, job)
+    finally:
+        _close(log)
+    failed = job.failed or bool(job.errors)
+    if failed:
+        code = jsonout.EXIT_FAILED
+    elif job.pending or job.held:
+        code = jsonout.EXIT_WAITING
+    else:
+        code = jsonout.EXIT_OK
+    return {
+        "schema": SCHEMA,
+        "kind": "install-result",
+        "ok": not failed,
+        "exit_code": code,
+        "receipt": job.receipt,
+        "pending": job.pending,
+        "errors": job.errors,
+        "status": status_doc,
+    }

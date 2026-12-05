@@ -287,6 +287,17 @@ def _manual_start_wait(console, run, assume_yes, input_fn, sleep, wait_seconds, 
     _wait_for_daemon(console, run, sleep, wait_seconds, diag)
 
 
+# The Colima guide, in Rich markup. `install --answers` shows the same words when Colima is
+# the answer, so both read from here.
+COLIMA_STEPS = (
+    "Colima needs three manual steps:\n"
+    "  [bold]brew install colima docker docker-compose[/bold]\n"
+    "  add Homebrew's cliPluginsExtraDirs caveat to [bold]~/.docker/config.json[/bold]\n"
+    "  [bold]colima start[/bold]"
+)
+COLIMA_FIX = "Run the three steps above, then re-run the installer."
+
+
 def _macos_ladder(console, run, *, assume_yes, which, input_fn, sleep, wait_seconds, exists, env):
     if which("brew") is None:
         raise SetupError(
@@ -342,17 +353,8 @@ def _macos_ladder(console, run, *, assume_yes, which, input_fn, sleep, wait_seco
         # Guide-only: Homebrew's docker-compose formula does NOT wire itself in as the
         # `docker compose` v2 plugin (it only prints a cliPluginsExtraDirs caveat), and
         # this installer doesn't edit ~/.docker/config.json on the user's behalf.
-        console.print(
-            "Colima needs three manual steps:\n"
-            "  [bold]brew install colima docker docker-compose[/bold]\n"
-            "  add Homebrew's cliPluginsExtraDirs caveat to [bold]~/.docker/config.json[/bold]\n"
-            "  [bold]colima start[/bold]"
-        )
-        raise SetupError(
-            "EMB-22",
-            "Colima selected — it's a short manual install.",
-            "Run the three steps above, then re-run the installer.",
-        )
+        console.print(COLIMA_STEPS)
+        raise SetupError("EMB-22", "Colima selected — it's a short manual install.", COLIMA_FIX)
     elif choice == "d":
         raise SetupError(
             "EMB-22",

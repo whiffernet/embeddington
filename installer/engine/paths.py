@@ -60,14 +60,41 @@ def _under(path, base, *, fold=False):
 
 
 def _expand(text, home, cwd):
-    """Expand a leading ``~`` or ``~/`` only, then anchor a relative path to ``cwd``."""
+    """Expand a leading ``~`` or ``~/`` only, anchor a relative path to ``cwd``, normalize.
+
+    ``..`` segments are folded away, so ``~/x/../Documents`` is checked as
+    ``~/Documents`` even when ``x`` doesn't exist.
+    """
     if text == "~":
         target = home
     elif text.startswith("~/"):
         target = home / text[2:]
     else:
         target = Path(text)
-    return target if target.is_absolute() else Path(cwd()) / target
+    target = target if target.is_absolute() else Path(cwd()) / target
+    return Path(os.path.normpath(target))
+
+
+def same_folder(path, other, *, home, platform, realpath=os.path.realpath, cwd=Path.cwd):
+    """True when ``path``, as typed, names the folder ``other``. Changes nothing.
+
+    Args:
+        path: The folder as typed (a leading ``~`` is expanded against ``home``; a relative
+            path is anchored to ``cwd``; ``..`` segments are folded).
+        other: The folder to compare with.
+        home: The user's home directory.
+        platform: ``darwin``, ``linux`` or ``wsl2``; macOS compares without case.
+        realpath: ``os.path.realpath``-compatible, so a symlink and its target match.
+        cwd: Current-directory callable.
+
+    Returns:
+        Whether both resolve to the same folder.
+    """
+    mine = str(realpath(_expand(str(path), Path(home), cwd)))
+    theirs = str(realpath(Path(os.path.normpath(other))))
+    if platform == "darwin":
+        return mine.casefold() == theirs.casefold()
+    return mine == theirs
 
 
 def _nearest_existing(path, exists):
@@ -144,7 +171,8 @@ def check_install_dir(
     def hit(bases, names=()):
         """The first of target/resolved that lies in one of ``bases``, else None."""
         for place in dict.fromkeys([target, resolved]):
-            rel = [place.relative_to(h).parts for h in homes if _under(place, h, fold=fold)]
+            # Sliced, not relative_to: on macOS "/users/pat/x" is under "/Users/pat".
+            rel = [place.parts[len(h.parts) :] for h in homes if _under(place, h, fold=fold)]
             rel = rel or [place.parts]
             if any(_under(place, b, fold=fold) for b in bases) or any(
                 part.casefold().startswith(names) for parts in rel for part in parts

@@ -5,8 +5,10 @@ it is deliberately thin: ``check``, ``update`` and ``start`` map onto flags of
 `installer.cli.main`, ``status`` onto `installer.status`, and the engine verbs
 (``errors``, ``propose``, ``pending``, ``approve``, ``reject``, ``settings``) onto
 `installer.engine.verbs`. ``install`` opens the wizard like bare ``embeddington`` (``--yes``
-runs it unattended, ``--plan`` prints the read-only plan). With no subcommand it opens the
-wizard on a terminal and prints the status report anywhere else.
+runs it unattended, ``--plan`` prints the read-only plan, and ``--answers FILE`` or
+``--answer KEY=VALUE`` applies answers to that plan: just-do-it work runs, the rest waits
+in Pending; ``--plan`` wins over both). With no subcommand it opens the wizard on a
+terminal and prints the status report anywhere else.
 ``update`` and ``start`` with no terminal on stdin run unattended, exactly as with ``--yes``.
 
 ``--json`` output is exactly one JSON document on stdout, with no banner and no markup.
@@ -37,7 +39,19 @@ def _build_parser():
     p = sub.add_parser("install", help="install embeddington (or show the plan first)")
     p.add_argument("--yes", action="store_true", help="unattended: defaults everywhere, no prompts")
     p.add_argument("--plan", action="store_true", help="show what would happen; change nothing")
-    p.add_argument("--json", action="store_true", help="with --plan: print one JSON document")
+    p.add_argument(
+        "--answers", metavar="FILE", help="apply the answers in this JSON file to the plan"
+    )
+    p.add_argument(
+        "--answer",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="answer one question of the plan; repeat for more",
+    )
+    p.add_argument(
+        "--json", action="store_true", help="with --plan or --answers: print one JSON document"
+    )
     p = sub.add_parser("errors", help="show the most recent errors, newest first")
     p.add_argument("--json", action="store_true", help="print one JSON document")
     p = sub.add_parser("propose", help="put a change in Pending for a person to approve")
@@ -66,12 +80,17 @@ def _build_parser():
     return parser
 
 
+def _answering(args):
+    """True for ``install --answers FILE`` or ``install --answer KEY=VALUE``."""
+    return args.command == "install" and bool(args.answers or args.answer)
+
+
 def _parse(argv):
-    """Parse ``argv``; ``install --json`` without ``--plan`` is a usage error (exit 2)."""
+    """Parse ``argv``; ``install --json`` without ``--plan`` or answers is a usage error (2)."""
     parser = _build_parser()
     args = parser.parse_args(argv)
-    if args.command == "install" and args.json and not args.plan:
-        parser.error("--json goes with --plan")
+    if args.command == "install" and args.json and not (args.plan or _answering(args)):
+        parser.error("--json goes with --plan or --answers")
     return args
 
 
@@ -122,6 +141,13 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
 
         ctx = EngineContext.production(repo_root, json_mode=args.json)
         return verbs.install_verb(args, ctx)
+
+    if _answering(args):
+        from installer.engine import verbs
+        from installer.engine.context import EngineContext
+
+        ctx = EngineContext.production(repo_root, assume_yes=True, json_mode=args.json)
+        return verbs.install_answers_verb(args, ctx, deps=deps)
 
     if args.command == "install":
         return cli.main(

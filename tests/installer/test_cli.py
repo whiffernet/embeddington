@@ -1366,3 +1366,36 @@ def test_the_command_line_only_claims_ready_when_it_is_on_path(outcome, expected
     )
     assert rc == 0
     assert _under_the_heading(text, "Command", "Receipt") == [expected]
+
+
+def test_repair_flag_runs_the_install_flow_without_the_menu():
+    # On a healthy install, --yes alone opens the menu and takes its default, Update.
+    rec = Recorder(state=ALL_GOOD)
+    assert run_main(["--repair", "--yes"], rec) == 0
+    assert "preflight" in rec.order and "import" in rec.order
+    assert "git_pull" not in rec.order and "uninstall" not in rec.order
+
+
+def test_on_error_sees_the_setup_error_that_ended_the_run():
+    rec = Recorder(fail_at="compose")
+    seen = []
+    code = cli.main(
+        ["--yes"], console=console(), deps=make_deps(rec), input_fn=lambda: "", on_error=seen.append
+    )
+    assert code == 1 and [e.code for e in seen] == ["EMB-31"]
+
+
+def test_production_ensure_docker_proposes_through_the_propose_dep(monkeypatch, tmp_path):
+    import argparse
+
+    from installer import docker_ladder
+    from tests.installer.conftest import FakeRun
+
+    captured = {}
+    monkeypatch.setattr(docker_ladder, "ensure_docker", lambda *a, **kw: captured.update(kw))
+    deps = cli._production_deps(tmp_path, argparse.Namespace(yes=True), FakeRun())
+    proposed = []
+    deps["propose"] = lambda kind, params, why: proposed.append(kind) or "runtime-install-abc123"
+    deps["ensure_docker"](console(), True, lambda: "")
+    queued = captured["propose"]("runtime-install", {"runtime": "orbstack"}, "why")
+    assert queued == "runtime-install-abc123" and proposed == ["runtime-install"]

@@ -40,7 +40,8 @@ def main(argv=None, *, ctx=None):
     if ctx is None:
         root = Path(__file__).resolve().parents[2]
         ctx = EngineContext.production(root, json_mode=True)
-    install_dir = Path(args.install_dir).expanduser() if args.install_dir else None
+    # Passed as typed: the engine expands a leading ~ against its own home.
+    install_dir = args.install_dir or None
     try:
         doc = plan.build_install_plan(ctx, launcher=args.launcher, install_dir=install_dir)
     except SetupError as err:

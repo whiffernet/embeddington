@@ -204,3 +204,29 @@ def test_check_install_dir_anchors_a_relative_path_to_the_current_directory():
     assert got["protected-folder"].level == "warn"
     deep = _check("a/b/c/d/e/f/g/h", existing=["/work"], cwd="/work")
     assert deep["depth"].level == "ok"
+
+
+def test_check_install_dir_macos_typed_case_can_differ_from_home():
+    got = _check("/users/pat/Documents/x", existing=["/"])
+    assert got["protected-folder"].level == "warn"
+    got = _check("/users/pat/OneDrive/x", existing=["/"])
+    assert got["cloud-synced"].level == "warn"
+
+
+def test_check_install_dir_sees_through_dot_dot_segments():
+    got = _check("~/x/../Documents/y", existing=[HOME])
+    assert got["protected-folder"].level == "warn"
+    assert str(HOME / "Documents/y") in got["protected-folder"].message
+
+
+def test_same_folder_expands_a_typed_path_and_folds_case_on_macos_only():
+    def same(typed, platform):
+        return paths.same_folder(
+            typed, HOME / "embeddington", home=HOME, platform=platform, realpath=str
+        )
+
+    assert same("/users/PAT/embeddington", "darwin")
+    assert not same("/users/PAT/embeddington", "linux")
+    assert same("~/embeddington", "linux")
+    assert same("~/x/../embeddington", "linux")
+    assert not same("~/other", "darwin")

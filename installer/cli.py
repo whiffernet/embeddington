@@ -224,7 +224,12 @@ def _production_deps(repo_root, args, run=None, note=None):
 
     queue = _ProposalQueue(lambda: _engine_context(repo_root, args, run))
 
-    return {
+    def propose(kind, params, why):
+        # Through the bundle, looked up at call time: a caller that swaps the "propose"
+        # step (install --answers) silences the Docker ladder's proposal too.
+        return deps["propose"](kind, params, why)
+
+    deps = {
         "propose": queue.propose,
         "waiting": queue.waiting,
         "detect_state": detect,
@@ -238,7 +243,7 @@ def _production_deps(repo_root, args, run=None, note=None):
             platform=docker_ladder.detect_platform(),
             assume_yes=assume_yes,
             input_fn=input_fn,
-            propose=queue.propose,
+            propose=propose,
         ),
         "ensure_env": lambda _c: stack.ensure_env_file(repo_root / "consumer"),
         "read_password": lambda _c: stack.read_password(repo_root / "consumer" / ".env"),
@@ -319,6 +324,7 @@ def _production_deps(repo_root, args, run=None, note=None):
             input_fn=input_fn,
         ),
     }
+    return deps
 
 
 def _render_rows(console, results):
@@ -1264,6 +1270,11 @@ def _build_parser():
     parser.add_argument(
         "--update", action="store_true", help="run the update flow directly (no menu)"
     )
+    parser.add_argument(
+        "--repair",
+        action="store_true",
+        help="run the repair flow directly (no menu): re-check every part, fix what's broken",
+    )
     parser.add_argument("--start", action="store_true", help="bring the local stack up")
     parser.add_argument(
         "--desktop",
@@ -1297,6 +1308,7 @@ def _flow_name(args):
         ("check", "check"),
         ("uninstall", "uninstall"),
         ("update", "update"),
+        ("repair", "repair"),
         ("start", "start"),
         ("desktop", "desktop"),
     ):
@@ -1305,7 +1317,7 @@ def _flow_name(args):
     return "install"
 
 
-def main(argv=None, *, console=None, deps=None, input_fn=input):
+def main(argv=None, *, console=None, deps=None, input_fn=input, on_error=None):
     """Entry point: parse flags, build/accept deps, and dispatch to the right flow.
 
     Args:
@@ -1316,6 +1328,9 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
             real production wiring. This is the injection seam tests use to swap any
             step for a stub without touching the flow logic.
         input_fn: callable() -> str used for interactive prompts, defaults to `input`.
+        on_error: optional callable(SetupError), called with the error that ended the run
+            after its card is recorded, so a caller can report this run's error rather
+            than whatever the errors journal last held.
 
     Returns:
         Process exit code. 0 on success; 1 if a `SetupError` was raised anywhere in
@@ -1384,6 +1399,10 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
 
         if args.update:
             return _update_flow(console, deps, args, input_fn)
+        if args.repair:
+            # Repair is the install flow, where every step re-checks itself. Without this
+            # flag only the menu reaches it, and an unattended menu takes Update.
+            return _install_flow(console, deps, st, args, input_fn)
 
         installed = st.containers_running and st.stores_populated and st.cursor_present
         if installed:
@@ -1394,6 +1413,8 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
         from installer.engine import cards
 
         cards.record(_state_dir(), err, flow=_flow_name(args))
+        if on_error is not None:
+            on_error(err)
         ui.show_error(console, err)
         # Only promise a log that exists: open_log degrades to a no-op journal when the
         # state dir is unwritable, and pointing a stuck user at a missing file is worse

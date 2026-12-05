@@ -1,7 +1,9 @@
 """Handlers for the engine's ``embeddington`` verbs (argparse namespace -> exit code)."""
 
+import contextlib
 import sys
 from dataclasses import asdict
+from pathlib import Path
 
 from installer import ui
 from installer.engine import cards, display, jsonout, pending, plan, settings
@@ -237,3 +239,42 @@ def install_verb(args, ctx):
     else:
         plan.render_plan(ctx, doc)
     return jsonout.EXIT_OK
+
+
+def install_answers_verb(args, ctx, *, deps=None):
+    """Apply install answers (``embeddington install --answers FILE | --answer KEY=VALUE``).
+
+    Just-do-it work runs at once; every preview-first change is proposed to Pending and
+    listed as waiting for you. The receipt goes to the console: stdout normally, stderr
+    under ``--json``. Under ``--json`` everything the run prints or streams, a child
+    process's output included, goes to stderr, and stdout carries only the one document.
+
+    Args:
+        args: Parsed arguments: ``answers`` (a JSON file or None), ``answer`` (a list of
+            ``key=value``), ``json``.
+        ctx: The EngineContext.
+        deps: The wizard's step functions (default: the production ones). Tests inject
+            stubs here.
+
+    Returns:
+        The result's exit code: 0 done, 3 waiting for a person, 1 failed or an error card
+        (EMB-73 for answers that don't fit the plan).
+    """
+    failure = None
+    quiet = jsonout.stdout_to_stderr() if args.json else contextlib.nullcontext()
+    with quiet:
+        try:
+            doc = plan.build_install_plan(ctx, launcher=False)
+            path = Path(args.answers) if args.answers else None
+            answers = plan.parse_answers(doc, args.answer, path)
+            result = plan.apply_install(ctx, doc, answers, deps=deps)
+        except SetupError as err:
+            failure = err
+        else:
+            for line in result["receipt"]:
+                _say(ctx, line)
+    if failure is not None:
+        return _fail(ctx, args, failure, "install-result")
+    if args.json:
+        jsonout.emit(result)
+    return result["exit_code"]

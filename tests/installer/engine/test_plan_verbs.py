@@ -111,3 +111,17 @@ def test_engine_main_setup_error_is_one_json_error_document(
     doc = json.loads(out)
     assert doc["kind"] == "install-plan" and doc["error"]["code"] == "EMB-72"
     assert (ctx.state_dir() / "errors.jsonl").exists()
+
+
+def test_engine_main_leaves_a_typed_tilde_to_the_engine(
+    ctx_factory, capsys, no_runtimes, monkeypatch, tmp_path
+):
+    # The engine expands a leading ~ against its own home, never the process's.
+    monkeypatch.setenv("HOME", str(tmp_path / "not-the-engines-home"))
+    engine_main.main(
+        ["plan", "--json", "--launcher", "--install-dir", "~/chosen"], ctx=ctx_factory()
+    )
+    doc = json.loads(capsys.readouterr().out)
+    question = next(x for x in doc["questions"] if x["id"] == "install_dir")
+    assert question["options"][0]["value"] == "~/chosen"
+    assert "not-the-engines-home" not in json.dumps(question)
