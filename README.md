@@ -75,31 +75,28 @@ you where to look. The docs are still the truth.
 
 > _"There's a lot of strands to keep in old Duder's head."_
 
-These are the counts of the current published baseline, **`baseline-2026-09c`** — and, with
-no diffs published on top of it yet, exactly what a fresh install restores today. They move
+These are the counts of the current published baseline, **`baseline-2026-12`** (the
+ServiceNow **Brazil** documentation) — and, with no diffs published on top of it yet,
+exactly what a fresh install restores today. They move
 when the next baseline or diff batch is published.
 
 | Metric                                      | Count       |
 | ------------------------------------------- | ----------- |
-| Vectors (Qdrant chunks, `bge-m3`, 1024-dim) | **70,699**  |
-| Entities (graph nodes)                      | **271,274** |
-| Relationships / triples (graph edges)       | **561,618** |
+| Vectors (Qdrant chunks, `bge-m3`, 1024-dim) | **77,488**  |
+| Entities (graph nodes)                      | **393,448** |
+| Relationships / triples (graph edges)       | **700,408** |
 | Entity types                                | 14          |
 | Relationship predicates                     | 14          |
-| Avg. relationships per entity               | ~2.1        |
+| Avg. relationships per entity               | ~1.8        |
 
 Each edge is one subject–predicate–object triple, so "relationships" and "triples" are the
 same count. Distance metric is cosine; chunking is ~1500 tokens / 200 overlap.
-
-The entity and edge counts are lower than the previous baseline's, which reported 355,523
-and 809,806. This is the first baseline on **KG schema v3**, and v3 re-derives the graph
-from the corpus rather than migrating the old rows forward. The CHANGELOG has the details.
 
 > _"I'm the Dude. So that's what you call me."_ — one document, one id, every time.
 
 Every chunk is **one current version of one document** — no superseded copies, so a search
 never hands you back two versions of the same page. Chunk ids are derived from the document
-path and release, so when a document changes, its new chunks take the old ones' place instead
+path, so when a document changes, its new chunks take the old ones' place instead
 of piling up beside them. One rug, not a stack of them.
 
 ---
@@ -283,7 +280,7 @@ embeddington check
 ```
 
 The `updates` row reads `last successful run 3d ago (v0.14.2)` on a healthy machine and says
-how far behind you are when it isn't, along with the release you're on. An install that has
+how far behind you are when it isn't, along with the version you're on. An install that has
 gone more than a month without updating also gets mentioned once through Claude — someone
 whose updates stopped is by definition not the person running the installer. Nothing is
 reported anywhere: the record is a local file, read locally, and removed by
@@ -345,9 +342,9 @@ whole graph:
 
 ```
 Embeddington update complete.
-  Action:  restored full baseline (baseline-2026-09c)
-  Loaded:  70,699 vectors · 271,274 entities · 561,618 edges
-  Version: ts-161fc74e847211ad
+  Action:  restored full baseline (baseline-2026-12)
+  Loaded:  77,488 vectors · 393,448 entities · 700,408 edges
+  Version: 08d5adb69e2906e0d6c498db7e06a864fd422ffb
   Diffs:   0 applied on top of the baseline
 ```
 
@@ -477,10 +474,10 @@ matters because a GUI app inherits none of your shell's exports.
 
 **Pointing the server at your own remote Arango instead?** `root` is fine against the local
 consumer stack above — it's your container, on loopback. Point `ARANGO_URL` at a non-loopback
-host with `ARANGO_USER` still `root`, though, and the server refuses to start: use the scoped
-read-only user (`kg_servicenow_ro`) for a remote or production store instead. That refusal
-exists to stop a BYO-prod Arango from booting under full-admin creds by accident; if you've
-deliberately decided to accept the risk, set `EMBEDDINGTON_ALLOW_REMOTE_ROOT=1`. See
+host with `ARANGO_USER` still `root`, though, and the server refuses to start: use a
+read-only user for a remote store instead. That refusal exists to stop a remote Arango from
+booting under full-admin creds by accident; if you've deliberately decided to accept the
+risk, set `EMBEDDINGTON_ALLOW_REMOTE_ROOT=1`. See
 **`mcp/README.md`** for the full variable table and the exact `SystemExit` text.
 
 The server runs from its own environment, `.mcp-venv`, which the installer builds and
@@ -506,30 +503,6 @@ signal on the response distinguishes a solid answer from one that's thin or empt
 Claude can say what wasn't found instead of guessing — see `mcp/RESPONSE_SHAPES.md`.
 
 ---
-
-## Releases
-
-A public install holds **one ServiceNow docs release**: the one the producer publishes as
-current. The graph also carries the older Zurich data derived from ServiceNow's PDF
-documentation, which has always shipped alongside it. For a public install, the search and
-graph tools behave the same whether or not you pass `release`.
-
-The `release` option is for installs that hold more than one docs release, such as a
-producer's own copy. Every search and graph tool takes an optional `release`:
-
-- omitted: the **current** release;
-- `"brazil"` (any name): that release only;
-- `"all"`: every release.
-
-Graph data from the Zurich PDF corpus is public in every release, so a release-scoped graph
-call always includes it, exactly as the producer publishes it.
-
-*Current* is declared, never guessed: the `current_release` the producer publishes (the
-updater saves it next to your cursor), or `EMBEDDINGTON_DEFAULT_RELEASE` if you set it
-(`all` keeps the span-everything default). If an install holds several releases and none
-is declared, a default call returns an error telling you to pass `release=` or declare
-one. An unknown release returns nothing plus a warning listing the releases present. Cite
-the returned `release` / `releases` for version-sensitive claims.
 
 ## Take 'er for a spin (example prompts)
 
@@ -680,9 +653,6 @@ per machine — which is why the working directory does not matter.
 | `1`  | Unhandled error |
 | `3`  | **Refused**: a baseline was needed, but the stores already hold data and no cursor was found. Nothing was downloaded. Pass `--force-baseline` if you want the ~1 GB re-restore. |
 
-(There is no `2`: it's reserved for `BaselineRequired`, which only the library can raise —
-the CLI always supplies a baseline importer.)
-
 > _"This is what happens when you float your version tags."_
 >
 > The `docker-compose.yml` pins Qdrant to the exact version the baseline was built and
@@ -715,11 +685,6 @@ pip install -r requirements-dev.txt
 pytest
 cd ..
 ```
-
-Retrieval changes are gated on a frozen, cross-model-validated gold set
-(`mcp/tests/gold/`). The battery (`mcp/tests/battery_sweep.py`) records latency
-(median/IQR over repeats), per-call counts, and machine-readable JSON results;
-past sweeps are kept in `mcp/tests/battery_results/`.
 
 ---
 
@@ -784,7 +749,7 @@ binaries, no images.
 | **Qdrant**          | `v1.16.3`          | Apache 2.0   | No strings. Use it, ship it, sell it.                                      |
 | **ArangoDB**        | `3.12.4`           | **BUSL 1.1** | Not an open-source license. Read the next bit.                             |
 | **BAAI/bge-m3**     | —                  | MIT          | Weights download from Hugging Face on first run; nothing is redistributed. |
-| **ServiceNow docs** | branch `australia` | Apache 2.0   | The source of truth. See the provenance section above.                     |
+| **ServiceNow docs** | branch `brazil`    | Apache 2.0   | The source of truth. See the provenance section above.                     |
 
 ### The ArangoDB bit
 
