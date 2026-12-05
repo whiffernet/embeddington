@@ -10,20 +10,39 @@ configuration the server reads is therefore complete the moment the stack exists
 independent of the shell, the working directory, or whether the client is a GUI.
 """
 
+import json
+import os
+import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
 
-from installer import errors, ui
+from installer import desktop, errors, mcp_clients, mcp_env, ui
 
 
-def offer_claude_wiring(console, run, repo_root, *, assume_yes, which=None, input_fn=input):
-    """Configure the MCP server, install its deps, prove it starts, and offer reach.
+def offer_claude_wiring(
+    console,
+    run,
+    repo_root,
+    *,
+    assume_yes,
+    which=None,
+    input_fn=input,
+    platform=None,
+    home=None,
+    read_clients=None,
+    sleep=None,
+    now=None,
+):
+    """Install the server's deps once, prove it starts, then offer each Claude found.
 
-    Order matters, but not in the way it once did: nothing here writes configuration at
-    all. server.py reads the password from the consumer stack's own .env, so a Claude
-    Desktop user — who has no CLI on PATH and inherits no shell exports — is served without
-    this step running at all.
+    Claude Code (the `claude` CLI on PATH) gets the every-directory registration offer;
+    Claude Desktop (macOS) gets its own offer, made only after a real MCP handshake
+    passes, because Desktop launches the server with nobody watching a terminal. Nothing
+    here writes a password: server.py reads consumer/.env itself.
 
     Never fatal. Every failure here is shown and stepped over; the graph is complete and
     queryable without any of it.
@@ -32,27 +51,49 @@ def offer_claude_wiring(console, run, repo_root, *, assume_yes, which=None, inpu
         console: rich Console for output.
         run: Callable that runs a subprocess command (takes cmd argv list).
         repo_root: Path to the repo root.
-        assume_yes: If True, skip prompts and assume affirmative answers.
+        assume_yes: If True, skip prompts and assume affirmative answers. Unattended
+            runs never register Claude Code or touch Claude Desktop.
         which: Callable to locate a binary on PATH (default: shutil.which).
         input_fn: Callable to read user input (default: builtins.input).
+        platform: `sys.platform`-style name (default: sys.platform).
+        home: home directory (default: Path.home()).
+        read_clients: zero-argument callable returning the MCP client record (default:
+            mcp_clients.read_clients).
+        sleep: pause function for the Desktop connection wait (default: time.sleep).
+        now: zero-argument callable returning an aware datetime (default: UTC now).
 
     Returns:
-        WiringResult describing each half of the outcome.
+        WiringResult describing each part of the outcome.
     """
-    import shutil
-
     which = shutil.which if which is None else which
-    if which("claude") is None:
+    platform = sys.platform if platform is None else platform
+    home = Path.home() if home is None else Path(home)
+    has_code = which("claude") is not None
+    has_desktop = desktop.detect_desktop(platform=platform, home=home).installed
+    if not (has_code or has_desktop):
         console.print(
-            "[dim]Claude Code isn't on your PATH. The server reads its password from "
-            "consumer/.env on its own, so Claude Desktop works once you point it at "
-            "mcp/server.py (see mcp/README.md); the graph works either way.[/dim]"
+            "[dim]Neither Claude Code nor Claude Desktop is installed here, so there is "
+            "nothing to wire up. The graph works either way; mcp/README.md shows how to "
+            "connect Claude later.[/dim]"
         )
         return WiringResult("no-claude", "not-run", "not-offered")
+    if assume_yes and not has_code:
+        # Claude Desktop is wired only with someone at the keyboard, so an unattended run
+        # has nothing to install the server's dependencies for.
+        console.print(
+            "[dim]Claude Desktop is set up only in an interactive run: run "
+            "embeddington-setup again to add embeddington to it.[/dim]"
+        )
+        return WiringResult("skipped", "not-run", "not-offered")
 
+    found = " and ".join(
+        name
+        for name, present in (("Claude Code", has_code), ("Claude Desktop", has_desktop))
+        if present
+    )
     if not ui.confirm(
         console,
-        "Claude Code detected. Wire up the embeddington MCP server (installs mcp/ deps)?",
+        f"{found} detected. Wire up the embeddington MCP server (installs mcp/ deps)?",
         default=True,
         assume_yes=assume_yes,
         input_fn=input_fn,
@@ -60,14 +101,15 @@ def offer_claude_wiring(console, run, repo_root, *, assume_yes, which=None, inpu
         return WiringResult("skipped", "not-run", "not-offered")
 
     req = repo_root / "mcp" / "requirements.txt"
-    result = run([sys.executable, "-m", "pip", "install", "-r", str(req)])
-    if result.rc != 0:
+    if mcp_env.ensure_mcp_env(run, repo_root) == "failed":
         ui.show_error(
             console,
             errors.SetupError(
                 "EMB-51",
                 "Installing the MCP server's dependencies failed (the graph itself is fine).",
-                f"Run `.venv/bin/pip install -r {req}` manually to see why.",
+                f"Run `.mcp-venv/bin/pip install -r {req}` manually to see why. If "
+                f"`.mcp-venv` doesn't exist yet, first run "
+                f"`.venv/bin/python -m venv {repo_root / mcp_env.MCP_ENV_DIR}`.",
             ),
         )
         return WiringResult("failed", "not-run", "not-offered")
@@ -80,22 +122,139 @@ def offer_claude_wiring(console, run, repo_root, *, assume_yes, which=None, inpu
         return WiringResult("installed", verify_status, "not-offered")
 
     console.print("\n[green]✓[/green] MCP server verified — it starts and answers.")
-    registration = offer_user_scope(
-        console, run, repo_root, assume_yes=assume_yes, input_fn=input_fn
-    )
+    registration = "no-cli"
+    if has_code:
+        registration = offer_user_scope(
+            console, run, repo_root, assume_yes=assume_yes, input_fn=input_fn
+        )
+        if registration in ("registered", "refreshed"):
+            console.print(
+                f"  Registered as [bold]{USER_SCOPE_NAME}[/bold] — run [bold]claude[/bold] "
+                "from anywhere and it's there."
+            )
+        else:
+            console.print(
+                "  To query the graph: [bold]cd <your clone> && claude[/bold], then approve "
+                "the 'embeddington' server. No venv activation and no exported password — "
+                "the server reads consumer/.env itself."
+            )
 
-    if registration in ("registered", "refreshed"):
-        console.print(
-            f"  Registered as [bold]{USER_SCOPE_NAME}[/bold] — run [bold]claude[/bold] "
-            "from anywhere and it's there."
+    desktop_result = None
+    if has_desktop:
+        desktop_result = _offer_desktop(
+            console,
+            run,
+            repo_root,
+            assume_yes=assume_yes,
+            input_fn=input_fn,
+            home=home,
+            platform=platform,
+            read_clients=mcp_clients.read_clients if read_clients is None else read_clients,
+            sleep=time.sleep if sleep is None else sleep,
+            now=(lambda: datetime.now(timezone.utc)) if now is None else now,
         )
-    else:
+    return WiringResult("installed", verify_status, registration, desktop_result)
+
+
+def _offer_desktop(console, run, repo_root, *, assume_yes, **wiring):
+    """Gate the Desktop offer on a real handshake, run once, then make the offer.
+
+    Desktop starts the server on its own, so a failure there surfaces only as a closed
+    connection inside the app. The handshake check (in limited mode, so it passes while
+    the stores are still coming up) is what makes the offer safe to make. Unattended runs
+    skip both: they never touch Desktop.
+
+    Returns:
+        desktop.DesktopResult.
+    """
+    if not assume_yes:
+        error = mcp_verification_error(*smoke_test_server(run, repo_root))
+        if error is not None:
+            ui.show_error(console, error)
+            return desktop.DesktopResult("skipped", False)
+    return desktop.offer_desktop_wiring(console, run, repo_root, assume_yes=assume_yes, **wiring)
+
+
+def offer_desktop_only(
+    console,
+    run,
+    repo_root,
+    *,
+    input_fn=input,
+    platform=None,
+    home=None,
+    read_clients=None,
+    sleep=None,
+    now=None,
+):
+    """`embeddington-setup --desktop`: just the Claude Desktop offer, for an install.
+
+    For someone who said no when an update offered it, or who installed Claude Desktop
+    after embeddington. Sets the server's own environment up first when it is missing
+    (asking to add Desktop is consent to what Desktop needs), then the same handshake
+    check and offer the installer makes. Interactive only: the caller never runs it
+    unattended.
+
+    Args:
+        console: rich Console for output.
+        run: runner.run-compatible callable.
+        repo_root: the clone root.
+        input_fn: prompt reader.
+        platform: `sys.platform`-style name (default: sys.platform).
+        home: home directory (default: Path.home()).
+        read_clients: zero-argument callable returning the MCP client record (default:
+            mcp_clients.read_clients).
+        sleep: pause function for the connection wait (default: time.sleep).
+        now: zero-argument callable returning an aware datetime (default: UTC now).
+
+    Returns:
+        desktop.DesktopResult; route "failed" when the server's environment couldn't be
+        set up or the server failed its handshake (the error is shown).
+    """
+    platform = sys.platform if platform is None else platform
+    home = Path.home() if home is None else Path(home)
+    repo_root = Path(repo_root)
+    if platform != "darwin":
+        console.print("Claude Desktop setup is for macOS; there is nothing to add here.")
+        return desktop.DesktopResult("unsupported", False)
+    if not desktop.detect_desktop(platform=platform, home=home).installed:
         console.print(
-            "  To query the graph: [bold]cd <your clone> && claude[/bold], then approve "
-            "the 'embeddington' server. No venv activation and no exported password — "
-            "the server reads consumer/.env itself."
+            "Claude Desktop isn't installed here. Install it, open it once, then run "
+            f"{desktop.OFFER_COMMAND} again."
         )
-    return WiringResult("installed", verify_status, registration)
+        return desktop.DesktopResult("not-installed", False)
+
+    if not mcp_env.mcp_deps_installed(run, repo_root):
+        if mcp_env.ensure_mcp_env(run, repo_root) == "failed":
+            req = repo_root / "mcp" / "requirements.txt"
+            ui.show_error(
+                console,
+                errors.SetupError(
+                    "EMB-51",
+                    "Installing the MCP server's dependencies failed (the graph itself is fine).",
+                    f"Run `.mcp-venv/bin/pip install -r {req}` manually to see why. If "
+                    f"`.mcp-venv` doesn't exist yet, first run "
+                    f"`.venv/bin/python -m venv {repo_root / mcp_env.MCP_ENV_DIR}`.",
+                ),
+            )
+            return desktop.DesktopResult("failed", False)
+
+    error = mcp_verification_error(*smoke_test_server(run, repo_root))
+    if error is not None:
+        ui.show_error(console, error)
+        return desktop.DesktopResult("failed", False)
+    return desktop.offer_desktop_wiring(
+        console,
+        run,
+        repo_root,
+        assume_yes=False,
+        input_fn=input_fn,
+        home=home,
+        platform=platform,
+        read_clients=mcp_clients.read_clients if read_clients is None else read_clients,
+        sleep=time.sleep if sleep is None else sleep,
+        now=(lambda: datetime.now(timezone.utc)) if now is None else now,
+    )
 
 
 def ensure_claude_wiring(console, run, repo_root):
@@ -121,14 +280,32 @@ def ensure_claude_wiring(console, run, repo_root):
     Returns:
         WiringResult (deps here reports what was found, not what was installed).
     """
-    if not mcp_deps_installed(run, repo_root):
-        return WiringResult("absent", "not-run", "not-offered")
+    if not mcp_env.mcp_deps_installed(run, repo_root):
+        # An install from before .mcp-venv has the deps in .venv. That user already opted
+        # in, so migrating them is not new consent; someone with neither never did.
+        if not mcp_env.legacy_mcp_deps(run, repo_root):
+            return WiringResult("absent", "not-run", "not-offered")
+        if mcp_env.ensure_mcp_env(run, repo_root) == "failed":
+            ui.show_error(
+                console,
+                errors.SetupError(
+                    "EMB-51",
+                    "Moving the MCP server to its own environment failed (the graph "
+                    "itself is fine).",
+                    "Run `.venv/bin/python -m venv .mcp-venv` then "
+                    "`.mcp-venv/bin/pip install -r mcp/requirements.txt` to see why.",
+                ),
+            )
+            return WiringResult("failed", "not-run", "not-offered")
 
     verify_status, detail = verify_mcp_server(run, repo_root)
     if verify_status not in ("verified", "stack"):
         # "stack" is the containers being down mid-update, not a wiring problem, and it
-        # resolves itself; anything else is worth a word.
+        # resolves itself; anything else is worth a word. And the registration is left
+        # exactly as it is: repointing it at a server that just failed to start would
+        # trade whatever the user has for something known to be broken.
         ui.show_error(console, mcp_verification_error(verify_status, detail))
+        return WiringResult("present", verify_status, "not-offered")
 
     return WiringResult("present", verify_status, refresh_user_scope(run, repo_root))
 
@@ -175,9 +352,11 @@ def _diagnose(res):
 def verify_mcp_server(run, repo_root, *, timeout=MCP_VERIFY_TIMEOUT):
     """Actually start the server and see what happens. Never raises.
 
-    Spawns exactly what the client will spawn — the clone's venv interpreter, the
+    Spawns exactly what the client will spawn — the server's own `.mcp-venv` interpreter, the
     repo-relative script, the same working directory — with stdin closed. Measured: a
-    healthy server takes the EOF, shuts down cleanly, and exits 0.
+    healthy server takes the EOF, shuts down cleanly, and exits 0. The probe runs
+    WITHOUT limited mode (even if the caller's environment sets it), so a down stack
+    fails loudly here instead of passing as "limited".
 
     Args:
         run: runner.run-compatible callable.
@@ -187,11 +366,13 @@ def verify_mcp_server(run, repo_root, *, timeout=MCP_VERIFY_TIMEOUT):
     Returns:
         (status, detail) — see _diagnose. "timeout" when the server never exited.
     """
-    interpreter = repo_root / ".venv" / "bin" / "python"
+    interpreter = mcp_env.mcp_python(repo_root)
+    strict_env = {k: v for k, v in os.environ.items() if k != "EMBEDDINGTON_LIMITED_MODE"}
     try:
         res = run(
             [str(interpreter), "mcp/server.py"],
             cwd=repo_root,
+            env=strict_env,
             timeout=timeout,
             stdin_devnull=True,
         )
@@ -200,14 +381,64 @@ def verify_mcp_server(run, repo_root, *, timeout=MCP_VERIFY_TIMEOUT):
     return _diagnose(res)
 
 
+EXPECTED_TOOLS = (
+    "enrich",
+    "vector_search",
+    "kg_find_entities",
+    "kg_get_entity",
+    "kg_neighbors",
+    "kg_path",
+    "kg_schema",
+    "embeddington_status",
+)
+
+
+def smoke_test_server(run, repo_root, *, timeout=MCP_VERIFY_TIMEOUT):
+    """Do a real MCP handshake against the server and check its tool list. Never raises.
+
+    Runs installer/mcp_smoke.py under the server's own `.mcp-venv` interpreter, in limited
+    mode so it passes even while the stores are still coming up. Unlike verify_mcp_server
+    (which only proves the process starts and exits on EOF), this proves a client can
+    connect and see every tool.
+
+    Args:
+        run: runner.run-compatible callable.
+        repo_root: the clone root.
+        timeout: seconds before the check is treated as hung.
+
+    Returns:
+        (status, detail): "ok" | "missing-tools" (detail names them) | "failed" (detail
+        is the stderr tail) | "handshake-timeout" (no answer in time).
+    """
+    cmd = [
+        str(mcp_env.mcp_python(repo_root)),
+        str(repo_root / "installer" / "mcp_smoke.py"),
+        str(repo_root / "mcp" / "server.py"),
+    ]
+    try:
+        res = run(cmd, cwd=repo_root, env={**os.environ, **mcp_env.LIMITED_ENV}, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return "handshake-timeout", f"no answer after {timeout}s"
+    if res.rc != 0:
+        return "failed", _stderr_tail(res.err or res.out)
+    try:
+        listed = set(json.loads(res.out)["tools"])
+    except (ValueError, KeyError, TypeError):
+        return "failed", _stderr_tail(res.out or res.err) or "unreadable output"
+    missing = [name for name in EXPECTED_TOOLS if name not in listed]
+    if missing:
+        return "missing-tools", ", ".join(missing)
+    return "ok", ""
+
+
 _VERIFY_FIXES = {
     "no-interpreter": (
-        "The clone's .venv is missing or incomplete. Re-run the install one-liner; it "
-        "rebuilds the environment."
+        "The server's .mcp-venv is missing or incomplete. Re-run embeddington-setup and "
+        "accept the Claude step; it rebuilds the environment."
     ),
     "deps": (
         "Re-run embeddington-setup and accept the Claude step, or install them yourself "
-        "with the clone's own interpreter: .venv/bin/pip install -r mcp/requirements.txt"
+        "with the server's own interpreter: .mcp-venv/bin/pip install -r mcp/requirements.txt"
     ),
     "password": (
         "The server reads ARANGO_ROOT_PASSWORD from consumer/.env, so this usually means "
@@ -220,10 +451,24 @@ _VERIFY_FIXES = {
     ),
     "timeout": (
         "The server started but never exited when its input closed. Run it by hand to "
-        "watch it: .venv/bin/python mcp/server.py < /dev/null"
+        "watch it: .mcp-venv/bin/python mcp/server.py < /dev/null"
+    ),
+    "handshake-timeout": (
+        "The server didn't finish the MCP handshake in time; a stack that is still "
+        "starting can be slow. Run the check yourself to watch it: "
+        ".mcp-venv/bin/python installer/mcp_smoke.py mcp/server.py"
+    ),
+    "missing-tools": (
+        "The server started but doesn't offer every tool, so the code and the install "
+        "are out of step. Run embeddington-setup again to update, then reopen Claude."
+    ),
+    "failed": (
+        "Run the check yourself to see the whole error: "
+        ".mcp-venv/bin/python installer/mcp_smoke.py mcp/server.py"
     ),
     "unknown": (
-        "Run the probe yourself to see the whole error: .venv/bin/python mcp/server.py < /dev/null"
+        "Run the probe yourself to see the whole error: "
+        ".mcp-venv/bin/python mcp/server.py < /dev/null"
     ),
 }
 
@@ -232,18 +477,22 @@ def mcp_verification_error(status, detail):
     """Turn a non-verified probe status into a SetupError; None when it verified.
 
     Args:
-        status: a status from verify_mcp_server.
+        status: a status from verify_mcp_server or smoke_test_server.
         detail: the accompanying detail (the server's own words, when it had any).
 
     Returns:
-        errors.SetupError (EMB-52), or None when status is "verified".
+        errors.SetupError (EMB-52), or None when status is "verified" or "ok".
     """
-    if status == "verified":
+    if status in ("verified", "ok"):
         return None
     said = f" It said: {detail}" if detail else ""
+    what = {
+        "missing-tools": "is missing tools",
+        "handshake-timeout": "didn't answer the MCP handshake",
+    }.get(status, "didn't start when I probed it")
     return errors.SetupError(
         "EMB-52",
-        f"The MCP server didn't start when I probed it ({status}).{said}",
+        f"The MCP server {what} ({status}).{said}",
         _VERIFY_FIXES.get(status, _VERIFY_FIXES["unknown"]),
     )
 
@@ -257,7 +506,9 @@ USER_SCOPE_NAME = "embeddington-local"
 
 def _mcp_add_argv(repo_root):
     """The registration command. Absolute paths are mandatory, not tidy: measured, a
-    relative command under user scope is never spawned at all from another directory."""
+    relative command under user scope is never spawned at all from another directory.
+    The env is `mcp_env.server_env()`: limited mode, plus the state dir when it isn't the
+    default."""
     return [
         "claude",
         "mcp",
@@ -265,10 +516,40 @@ def _mcp_add_argv(repo_root):
         USER_SCOPE_NAME,
         "--scope",
         "user",
+        *(arg for k, v in mcp_env.server_env().items() for arg in ("-e", f"{k}={v}")),
         "--",
-        str(repo_root / ".venv" / "bin" / "python"),
+        str(mcp_env.mcp_python(repo_root)),
         str(repo_root / "mcp" / "server.py"),
     ]
+
+
+def registered_command(run):
+    """The command and args Claude has on file for our user-scope registration.
+
+    Parses `claude mcp get`. Args is returned as ONE element: our registration passes a
+    single arg, and Claude prints args joined by spaces, so splitting would break a clone
+    path that contains a space.
+
+    Args:
+        run: runner.run-compatible callable.
+
+    Returns:
+        [command, args] (args is "" if absent), or None when there is no registration,
+        no `claude` binary, or no Command line.
+    """
+    res = run(["claude", "mcp", "get", USER_SCOPE_NAME])
+    if res.rc != 0:
+        return None
+    command = args = None
+    for line in res.out.splitlines():
+        key, _, value = line.strip().partition(":")
+        if key == "Command" and command is None:
+            command = value.strip()
+        elif key == "Args" and args is None:
+            args = value.strip()
+    if not command:
+        return None
+    return [command, args or ""]
 
 
 def user_scope_present(run):
@@ -339,22 +620,15 @@ def refresh_user_scope(run, repo_root):
     return "refreshed" if register_user_scope(run, repo_root) else "failed"
 
 
-def mcp_deps_installed(run, repo_root):
-    """True iff the server's dependencies import under the interpreter that runs it.
-
-    Deliberately not `find_spec` from the wizard: that tests the WRONG interpreter, and
-    the repo's own `mcp/` directory is importable as a namespace package, so it can
-    report success with no SDK installed at all.
-    """
-    interpreter = repo_root / ".venv" / "bin" / "python"
-    return run([str(interpreter), "-c", "import fastmcp"]).rc == 0
-
-
 @dataclass(frozen=True)
 class WiringResult:
     """What the Claude step actually accomplished, for the receipt to report honestly."""
 
     deps: str  # installed | skipped | failed | no-claude
     verify: str  # verified | deps | password | stack | ... | not-run
-    # registered | refreshed | declined | skipped-unattended | failed | not-offered
+    # registered | refreshed | declined | skipped-unattended | failed | not-offered |
+    # no-cli (Claude Desktop only: there is no Claude Code to register with)
     registration: str
+    # The Claude Desktop part: a desktop.DesktopResult, or None when Desktop wasn't found
+    # or the server never verified.
+    desktop: "desktop.DesktopResult | None" = None

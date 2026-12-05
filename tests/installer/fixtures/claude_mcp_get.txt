@@ -1,0 +1,8 @@
+embeddington-local:
+  Scope: User config (available in all your projects)
+  Status: - Not checked (folder not trusted; run `claude` here)
+  Type: stdio
+  Command: /home/user/embeddington/.mcp-venv/bin/python
+  Args: /home/user/embeddington/mcp/server.py
+
+To remove this server, run: claude mcp remove embeddington-local -s user

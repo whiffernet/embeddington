@@ -14,37 +14,46 @@ citable JSON; Claude reasons over it and answers. That's the whole story.
 
 ## What shows up in Claude
 
-The server registers as **`embeddington`**. Its tools appear as
-`mcp__embeddington__vector_search`, `mcp__embeddington__enrich`, and so on.
+The installer wires this server into Claude for you. The name Claude shows comes straight
+from the config key, not from anything magic in the code:
 
-That display name comes straight from the config key, not from anything magic
-in the code:
+- **Claude Code, inside the clone**, auto-discovers the `.mcp.json` at the repo root. The
+  `embeddington` key under `mcpServers` is the name you'll see, and its tools appear as
+  `mcp__embeddington__vector_search`, `mcp__embeddington__enrich`, and so on. That
+  `.mcp.json` starts `mcp/run-server`, a small launcher that runs the server with the
+  clone's `.mcp-venv` (or the older `.venv` while there's no `.mcp-venv`).
+- **Claude Code, everywhere else**, uses the installer's user-scope registration,
+  **`embeddington-local`** (tools `mcp__embeddington-local__…`).
+- **Claude Desktop (macOS):** the installer adds embeddington to Claude Desktop for you:
+  during install or Repair, and once on an interactive update while Desktop is installed
+  but not wired. It opens Desktop's own install window for a small extension; if that
+  can't work, it shows the exact change to `claude_desktop_config.json`, saves a backup,
+  and adds one `embeddington-local` entry. If your organization blocks extensions (Install
+  is greyed out), press Enter in the installer and answer no: it uses the config file. Said no, or installed Desktop later? Run
+  `embeddington-setup --desktop`. `embeddington status` suggests it while Desktop isn't
+  wired. If your state dir isn't the default, the entry carries `EMBEDDINGTON_HOME`,
+  because Desktop started from the Dock doesn't see your shell's variables.
 
-- **Claude Code** auto-discovers the `.mcp.json` at the repo root. The
-  `embeddington` key under `mcpServers` is the name you'll see. Nothing else to
-  do — open the repo, and Claude Code picks it up.
-- **Claude Desktop** needs a manual entry. Add a block under `mcpServers` in
-  your config (rename the key and you rename the server — keep it
-  `embeddington` to match the docs):
+The registration and the Desktop entry name `.mcp-venv/bin/python` and `mcp/server.py` by
+absolute path. To add the Desktop entry by hand, this is the shape the installer writes;
+use your own clone's path:
 
 ```json
 {
   "mcpServers": {
-    "embeddington": {
-      "command": "python3",
-      "args": ["mcp/server.py"],
-      "env": {
-        "QDRANT_URL": "http://localhost:6333",
-        "ARANGO_URL": "http://localhost:8529",
-        "ARANGO_DATABASE": "technology_kg",
-        "ARANGO_USER": "root",
-        "ARANGO_PASSWORD": "your-arango-password",
-        "EMBED_URL": "http://localhost:8100/embed"
-      }
+    "embeddington-local": {
+      "command": "/Users/you/embeddington/.mcp-venv/bin/python",
+      "args": ["/Users/you/embeddington/mcp/server.py"],
+      "env": { "EMBEDDINGTON_LIMITED_MODE": "1" }
     }
   }
 }
 ```
+
+No password goes in it: the server reads `ARANGO_ROOT_PASSWORD` from the clone's
+`consumer/.env`. Add `"EMBEDDINGTON_HOME": "<your state dir>"` to `env` only when your
+state dir isn't the default. `EMBEDDINGTON_LIMITED_MODE` keeps the server answering while
+the local stack is still starting, instead of the client reporting a closed connection.
 
 Config files live at:
 
@@ -52,14 +61,21 @@ Config files live at:
 - Linux: `~/.config/Claude/claude_desktop_config.json`
 - Windows: `%APPDATA%\Claude\claude_desktop_config.json`
 
-Keep your existing MCPs — just merge the `embeddington` block in. Then restart
-Claude Desktop fully.
+Keep your existing MCPs — just merge the `embeddington-local` block in. Then quit Claude
+Desktop fully and open it again. The Claude Code command for the same thing is in
+[docs/manual-install.md](../docs/manual-install.md).
 
 ## Install the deps
 
 ```bash
-pip install -r mcp/requirements.txt
+# run from: repo root
+.venv/bin/python -m venv .mcp-venv  # or any Python 3.12+ in place of .venv/bin/python
+.mcp-venv/bin/python -m pip install -r mcp/requirements.txt
 ```
+
+The installer does this for you. The server has its own environment, `.mcp-venv`, apart
+from the installer's `.venv`, and every config it writes points at
+`.mcp-venv/bin/python`.
 
 That's `fastmcp`, `python-arango`, `python-dotenv`, `httpx`, and `pydantic`.
 The Dude abides by a short requirements file.
@@ -76,7 +92,7 @@ information is welcome to come to light here:
 | `ARANGO_URL`               | `http://localhost:8529`       | Your ArangoDB instance (holds the ServiceNow graph).                        |
 | `ARANGO_DATABASE`          | `technology_kg`               | The database with `entities_v2`, `relationships_v2`, `servicenow_graph_v2`. |
 | `ARANGO_USER`              | `root`                        | The Arango user the server authenticates as.                                |
-| `ARANGO_PASSWORD`          | _(required)_                  | That user's password. No default — the server refuses to start without it.  |
+| `ARANGO_PASSWORD`          | _(required)_                  | That user's password. Unset, it's read from `ARANGO_ROOT_PASSWORD` in the clone's `consumer/.env`; with neither, the server refuses to start. |
 | `EMBED_URL`                | `http://localhost:8100/embed` | The local embedding service, producing 1024-dim `bge-m3` vectors.           |
 | `EXTRA_QDRANT_COLLECTIONS` | _(unset)_                     | Optional. Additional collections to allow, as `name:embed_index` pairs.     |
 | `EMBEDDINGTON_KG_SCHEMA`   | `v2` (default)                | Which physical Arango collection/graph generation to read. See below.       |
@@ -136,8 +152,8 @@ than the data services.
 **Remote root is refused by default.** If `ARANGO_USER` is `root` (the
 default) and `ARANGO_URL` is a non-loopback host — including a LAN
 hostname, per the note above — the server refuses to start:
-`SystemExit` naming the scoped read-only user (`kg_servicenow_ro`) it
-expects instead. This exists to stop a misconfigured BYO-prod Arango from
+`SystemExit` naming a read-only user it
+expects instead. This exists to stop a misconfigured remote Arango from
 booting clean under full-admin creds. For local root against a loopback
 `ARANGO_URL` (the common dev setup), the gate doesn't apply. To
 deliberately run `root` against a remote store anyway, set
@@ -145,13 +161,13 @@ deliberately run `root` against a remote store anyway, set
 
 ## The tools
 
-Seven of them. Maude would approve of the precise ones.
+Eight of them. Maude would approve of the precise ones.
 
 **`enrich` is the fullest and most robust tool in the box — start there.** A single call
 runs vector search **and** graph traversal (entity match + 1-hop neighbors) in parallel and
 hands Claude both the documents and the connected structure, so it has the most to reason
-over in one shot. The other six are for targeted drill-downs once you know where you're
-headed.
+over in one shot. Six more are for targeted drill-downs once you know where you're
+headed, and `embeddington_status` says whether the stack behind them is up.
 
 | Tool                                      | What it does                                                                                                                                            | Needs embed service? |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
@@ -162,6 +178,12 @@ headed.
 | `kg_neighbors(entity_id, depth, types)`   | Traverse connected entities + edges around a node (depth 1–3).                                                                                          | No                   |
 | `kg_path(from_id, to_id, max_hops)`       | Shortest usable path between two entities; suppresses release-mediated paths and abstains (with the hub named) instead of returning a hub-mediated one. | No                   |
 | `kg_schema()`                             | List the entity types and relationship predicates in the graph.                                                                                         | No                   |
+| `embeddington_status()`                   | Whether the local stack is up, and the commands that fix it when it isn't. Answers even while the stack is down.                                        | No                   |
+
+The install fields `embeddington_status` reports, the client record (`mcp_clients.json`,
+at most 20 clients) and the "updates have stopped" notice apply only to a clone the installer
+manages; any other deployment of the server reads none of the installer's records and
+writes nothing.
 
 `vector_search` and `enrich` embed the query first, so they need `EMBED_URL`
 reachable. The `kg_*` traversal tools talk to ArangoDB only — pure graph, no
@@ -219,7 +241,7 @@ Claude to say what wasn't found rather than answer from prior knowledge. See
 
 | File                  | Purpose                                                                                          |
 | --------------------- | ------------------------------------------------------------------------------------------------ |
-| `server.py`           | The MCP entry point — `FastMCP("embeddington")` and the seven `@mcp.tool` functions. Run this.   |
+| `server.py`           | The MCP entry point — `FastMCP("embeddington")` and the eight `@mcp.tool` functions. Run this.   |
 | `config.py`           | Env-loaded settings, the Qdrant collection allowlist, and the Arango collection/graph names.     |
 | `embedding_client.py` | Async client for the `/embed` endpoint; turns a query into a 1024-dim vector.                    |
 | `qdrant_client.py`    | Async Qdrant client, scoped to one allowlisted collection per instance.                          |

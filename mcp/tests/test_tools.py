@@ -693,6 +693,7 @@ def test_a_broken_record_lookup_never_breaks_a_query(monkeypatch):
         raise RuntimeError("state dir on fire")
 
     monkeypatch.setattr(update_record, "read_record", boom)
+    monkeypatch.setattr(srv, "_consumer_managed", lambda: True)  # past the clone gate
     monkeypatch.setattr(srv, "_stale_notice", "unchecked")
     assert srv._startup_staleness_notice() is None
     assert srv._consume_stale_notice() is None
@@ -705,5 +706,6 @@ def test_a_server_without_the_installer_package_stays_quiet(monkeypatch):
     import sys
 
     monkeypatch.setitem(sys.modules, "installer", None)
+    monkeypatch.setattr(srv, "_consumer_managed", lambda: True)  # past the clone gate
     monkeypatch.setattr(srv, "_stale_notice", "unchecked")
     assert srv._startup_staleness_notice() is None

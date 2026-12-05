@@ -36,3 +36,8 @@ def test_expected_phase_ranges_are_present():
     # The spec's table, pinned: one representative per range.
     for code in ("EMB-10", "EMB-20", "EMB-31", "EMB-41", "EMB-51", "EMB-61"):
         assert code in errors.CODES
+
+
+def test_claude_desktop_codes_are_registered():
+    for code in ("EMB-53", "EMB-54", "EMB-55"):
+        assert code in errors.CODES

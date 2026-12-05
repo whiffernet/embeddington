@@ -82,14 +82,14 @@ def test_containers_need_both_qdrant_and_arango(tmp_path):
 # --- MCP rows ask the interpreter that actually runs the server (issue #85) ---
 
 
-def test_mcp_deps_probe_uses_the_clone_venv_not_this_process(tmp_path):
+def test_mcp_deps_probe_uses_the_mcp_env_not_this_process(tmp_path):
     """find_spec here would test the WRONG interpreter — and the repo's own `mcp/`
     directory has no __init__.py, so it is importable as a namespace package and can
     report success on a machine with no SDK installed at all."""
     run = FakeRun([RunResult(0, "qdrant\narango\nembed\n", "")])
     detect(tmp_path, run=run, find_spec=lambda n: object())
     probe = [c for c in run.calls if c["cmd"][-1] == "import fastmcp"][0]
-    assert probe["cmd"][0] == str(tmp_path / ".venv" / "bin" / "python")
+    assert probe["cmd"][0] == str(tmp_path / ".mcp-venv" / "bin" / "python")
 
 
 def test_mcp_config_row_rejects_an_empty_password(tmp_path):
@@ -161,3 +161,24 @@ def test_compose_is_not_consulted_when_the_daemon_is_unreachable(tmp_path):
     run = _docker(1)
     detect(tmp_path, run=run)
     assert not [c for c in run.calls if "compose" in c["cmd"]]
+
+
+def test_services_and_stores_read_are_reported(tmp_path):
+    ok = detect(tmp_path, run=None)
+    assert ok.stores_read is True
+    unreadable = detect(tmp_path, points=lambda: 1 / 0)
+    assert unreadable.stores_read is False and unreadable.stores_populated is False
+    empty = detect(tmp_path, points=lambda: 0)
+    assert empty.stores_read is True and empty.stores_populated is False
+
+
+def test_services_come_from_compose_ps_and_are_known_only_when_it_answered(tmp_path):
+    st = detect(tmp_path, run=FakeRun([RunResult(0, "", ""), RunResult(0, "qdrant\nembed\n", "")]))
+    assert st.services == frozenset({"qdrant", "embed"}) and st.services_known
+    assert not st.containers_running  # arango is missing
+
+    failed_ps = detect(tmp_path, run=FakeRun([RunResult(0, "", ""), RunResult(1, "", "boom")]))
+    assert failed_ps.services == frozenset() and not failed_ps.services_known
+
+    down = detect(tmp_path, run=_docker(1))
+    assert not down.services_known

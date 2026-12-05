@@ -10,12 +10,13 @@ rc-checked into removed/failed; shared runtimes are never removed.
 
 import os
 import shutil
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
 from consumer import state_paths
-from installer import claude_step, ui
+from installer import claude_step, desktop, mcp_clients, path_shim, ui
 from installer.cron import CRON_MARKERS, strip_cron_lines
 from installer.errors import SetupError
 
@@ -91,15 +92,56 @@ def dirty_files(run, repo_root):
     return lines[:20], len(lines)
 
 
-def build_manifest(repo_root, run, *, env=None, home=None, crontab_text=None):
+def desktop_removal_steps(home, platform, read_clients):
+    """What to tell the user to remove from Claude Desktop, or [] when there is nothing.
+
+    Uninstall never edits Desktop's config: these are steps for a person. Claude Desktop
+    counts as wired when its config has our `embeddington-local` entry, or when it has
+    connected (an extension install leaves no trace in the config). macOS only.
+
+    Args:
+        home: the user's home directory.
+        platform: `sys.platform`-style name.
+        read_clients: zero-argument callable returning the MCP client record.
+
+    Returns:
+        Plain-language steps, in order; empty off macOS or when Desktop never had it.
+    """
+    if platform != "darwin":
+        return []
+    config_path = Path(home) / desktop.CONFIG_RELPATH
+    has_entry = desktop.config_has_our_entry(config_path)
+    connected = desktop.desktop_status(home, platform, read_clients).startswith("connected")
+    if not (has_entry or connected):
+        return []
+    steps = ["In Claude Desktop, open Settings > Extensions; if embeddington is there, remove it."]
+    if has_entry:
+        steps.append(
+            f'In {config_path}, delete the "{desktop.DESKTOP_KEY}" entry inside '
+            '"mcpServers" and leave the rest of the file as it is.'
+        )
+    steps.append("Then quit Claude Desktop (Cmd+Q) and open it again.")
+    return steps
+
+
+def build_manifest(
+    repo_root, run, *, env=None, home=None, crontab_text=None, platform=None, read_clients=None
+):
     """Everything embeddington owns on this machine, with best-effort sizes.
 
     Volume sizes are labeled estimates (measuring named volumes needs root on the
     docker dirs) — an announced deviation from the spec's "measured sizes"; the state
-    dir and clone ARE measured via du.
+    dir and clone ARE measured via du. Claude Desktop is listed (never offered for
+    removal: uninstall doesn't edit its config) when it still knows about embeddington.
     """
     env = os.environ if env is None else env
     home = Path.home() if home is None else Path(home)
+    platform = sys.platform if platform is None else platform
+    if read_clients is None:
+
+        def read_clients():
+            return mcp_clients.read_clients(env=env, home=home)
+
     state_dir = state_paths.resolve_state_dir(env, home)
 
     def du(path):
@@ -119,6 +161,13 @@ def build_manifest(repo_root, run, *, env=None, home=None, crontab_text=None):
                 f"Claude MCP registration ({claude_step.USER_SCOPE_NAME})",
                 "1 entry, user scope",
                 "safe",
+            )
+        )
+    owned = path_shim.owned_items(home)
+    if owned:
+        items.append(
+            ManifestItem(
+                "path-shim", "the embeddington command and its PATH line", ", ".join(owned), "safe"
             )
         )
     items.append(
@@ -152,6 +201,15 @@ def build_manifest(repo_root, run, *, env=None, home=None, crontab_text=None):
             "mcp", "MCP server deps (inside the clone's .venv)", "removed with the clone", "info"
         )
     )
+    if desktop_removal_steps(home, platform, read_clients):
+        items.append(
+            ManifestItem(
+                "desktop",
+                "embeddington in Claude Desktop",
+                "remove it in Claude Desktop yourself; steps at the end",
+                "info",
+            )
+        )
     items.append(ManifestItem("clone", f"the clone at {repo_root}", du(repo_root), "data"))
     return items
 
@@ -205,6 +263,8 @@ def run_uninstall(
     http_get=None,
     list_databases=None,
     crontab_text=None,
+    platform=None,
+    read_clients=None,
     input_fn=input,
     rmtree=None,
     execv=None,
@@ -230,6 +290,12 @@ def run_uninstall(
     """
     env = os.environ if env is None else env
     home = Path.home() if home is None else Path(home)
+    platform = sys.platform if platform is None else platform
+    if read_clients is None:
+
+        def read_clients():
+            return mcp_clients.read_clients(env=env, home=home)
+
     rmtree = shutil.rmtree if rmtree is None else rmtree
     execv = os.execv if execv is None else execv
     mkstemp = tempfile.mkstemp if mkstemp is None else mkstemp
@@ -246,7 +312,17 @@ def run_uninstall(
         list_databases = _production_list_databases(repo_root)
 
     ui.rule(console, "Uninstall — the manifest")
-    manifest = build_manifest(repo_root, run, env=env, home=home, crontab_text=crontab_text)
+    # Read before anything is removed: the client record lives in the state dir.
+    desktop_steps = desktop_removal_steps(home, platform, read_clients)
+    manifest = build_manifest(
+        repo_root,
+        run,
+        env=env,
+        home=home,
+        crontab_text=crontab_text,
+        platform=platform,
+        read_clients=read_clients,
+    )
     for item in manifest:
         tag = {
             "data": "[red]irreversible[/red]",
@@ -311,6 +387,32 @@ def run_uninstall(
         lambda: claude_step.remove_user_scope(run),
         default=assume_yes,
     )
+
+    # 1c. the `embeddington` shim and the PATH block we added: only what carries our marker
+    def rm_shim():
+        path_shim.remove_shim_and_profile_block(home)
+        return not path_shim.owned_items(home)  # rc-checked: anything left is a failure
+
+    if "path-shim" in keys and assume_yes:
+        # Unattended runs never edit a shell profile: only our shim goes.
+        if path_shim.owned_shim(home):
+            path_shim.remove_shim_and_profile_block(home, profiles=False)
+            record("path-shim", not path_shim.owned_shim(home))
+        else:
+            kept.append("path-shim")
+        for profile in path_shim.owned_profiles(home):
+            console.print(
+                f"  {profile} still has the two lines embeddington added "
+                f"({path_shim.PROFILE_MARKER} / {path_shim.PROFILE_EXPORT}); "
+                "unattended mode doesn't edit shell profiles, so delete them by hand."
+            )
+    else:
+        offer(
+            "path-shim",
+            "Remove the embeddington command and the PATH line we added to your shell profile?",
+            rm_shim,
+            default=False,
+        )
 
     # 2. containers
     offer(
@@ -453,6 +555,16 @@ def run_uninstall(
         "  • Docker / OrbStack / Colima / Homebrew (e.g. `brew uninstall --cask orbstack`)\n"
         "  • Python and pip\n"
     )
+    if desktop_steps:
+        # Never edited here, unattended or not: Desktop's config holds other servers'
+        # entries (and their secrets), so this is the user's own step.
+        console.print(
+            "[bold]Claude Desktop still has embeddington.[/bold] Uninstall doesn't change "
+            "Claude Desktop's settings, so remove it there yourself:"
+        )
+        for number, step in enumerate(desktop_steps, 1):
+            console.print(f"  {number}. {step}", markup=False, highlight=False, soft_wrap=True)
+        console.print()
 
     if delete_clone:
         _self_delete(console, repo_root, mkstemp=mkstemp, execv=execv)

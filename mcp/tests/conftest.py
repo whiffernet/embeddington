@@ -4,7 +4,7 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def _safe_env(monkeypatch):
+def _safe_env(monkeypatch, tmp_path):
     """Default safe env values so unit tests never accidentally call out.
 
     Tests that need real env (integration/isolation) override these
@@ -22,3 +22,6 @@ def _safe_env(monkeypatch):
     monkeypatch.setenv("ARANGO_USER", "test-user")
     monkeypatch.setenv("ARANGO_PASSWORD", "test-pw")
     monkeypatch.setenv("EMBED_URL", "http://test-embed/embed")
+    # The ClientRecorder middleware writes <state dir>/mcp_clients.json on every handshake;
+    # keep tests off the real state dir.
+    monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path))

@@ -1,0 +1,116 @@
+<svg class="rich-terminal" viewBox="0 0 1190 416.0" xmlns="http://www.w3.org/2000/svg">
+    <!-- Generated with Rich https://www.textualize.io -->
+    <style>
+
+    @font-face {
+        font-family: "Fira Code";
+        src: local("FiraCode-Regular");
+        font-style: normal;
+        font-weight: 400;
+    }
+    @font-face {
+        font-family: "Fira Code";
+        src: local("FiraCode-Bold");
+        font-style: bold;
+        font-weight: 700;
+    }
+
+    .terminal-1154357627-matrix {
+        font-family: Fira Code, monospace;
+        font-size: 20px;
+        line-height: 24.4px;
+        font-variant-east-asian: full-width;
+    }
+
+    .terminal-1154357627-title {
+        font-size: 18px;
+        font-weight: bold;
+        font-family: arial;
+    }
+
+    .terminal-1154357627-r1 { fill: #00823d }
+.terminal-1154357627-r2 { fill: #c5c8c6;font-weight: bold }
+.terminal-1154357627-r3 { fill: #c5c8c6 }
+.terminal-1154357627-r4 { fill: #00823d;font-weight: bold }
+.terminal-1154357627-r5 { fill: #98a84b }
+.terminal-1154357627-r6 { fill: #98729f }
+.terminal-1154357627-r7 { fill: #ff2c7a }
+    </style>
+
+    <defs>
+    <clipPath id="terminal-1154357627-clip-terminal">
+      <rect x="0" y="0" width="1170.1999999999998" height="365.0" />
+    </clipPath>
+    <clipPath id="terminal-1154357627-line-0">
+    <rect x="0" y="1.5" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1154357627-line-1">
+    <rect x="0" y="25.9" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1154357627-line-2">
+    <rect x="0" y="50.3" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1154357627-line-3">
+    <rect x="0" y="74.7" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1154357627-line-4">
+    <rect x="0" y="99.1" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1154357627-line-5">
+    <rect x="0" y="123.5" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1154357627-line-6">
+    <rect x="0" y="147.9" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1154357627-line-7">
+    <rect x="0" y="172.3" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1154357627-line-8">
+    <rect x="0" y="196.7" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1154357627-line-9">
+    <rect x="0" y="221.1" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1154357627-line-10">
+    <rect x="0" y="245.5" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1154357627-line-11">
+    <rect x="0" y="269.9" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1154357627-line-12">
+    <rect x="0" y="294.3" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-1154357627-line-13">
+    <rect x="0" y="318.7" width="1171.2" height="24.65"/>
+            </clipPath>
+    </defs>
+
+    <rect fill="#292929" stroke="rgba(255,255,255,0.35)" stroke-width="1" x="1" y="1" width="1188" height="414" rx="8"/><text class="terminal-1154357627-title" fill="#c5c8c6" text-anchor="middle" x="594" y="27">embeddington-setup&#160;—&#160;/Users/you/embeddington</text>
+            <g transform="translate(26,22)">
+            <circle cx="0" cy="0" r="7" fill="#ff5f57"/>
+            <circle cx="22" cy="0" r="7" fill="#febc2e"/>
+            <circle cx="44" cy="0" r="7" fill="#28c840"/>
+            </g>
+        
+    <g transform="translate(9, 41)" clip-path="url(#terminal-1154357627-clip-terminal)">
+    
+    <g class="terminal-1154357627-matrix">
+    <text class="terminal-1154357627-r1" x="0" y="20" textLength="512.4" clip-path="url(#terminal-1154357627-line-0)">─────────────────────────────────────────&#160;</text><text class="terminal-1154357627-r2" x="512.4" y="20" textLength="146.4" clip-path="url(#terminal-1154357627-line-0)">Auto-updates</text><text class="terminal-1154357627-r1" x="658.8" y="20" textLength="512.4" clip-path="url(#terminal-1154357627-line-0)">&#160;─────────────────────────────────────────</text><text class="terminal-1154357627-r3" x="1171.2" y="20" textLength="12.2" clip-path="url(#terminal-1154357627-line-0)">
+</text><text class="terminal-1154357627-r3" x="0" y="44.4" textLength="353.8" clip-path="url(#terminal-1154357627-line-1)">Set&#160;up&#160;daily&#160;auto-updates&#160;at&#160;</text><text class="terminal-1154357627-r4" x="353.8" y="44.4" textLength="61" clip-path="url(#terminal-1154357627-line-1)">06:00</text><text class="terminal-1154357627-r3" x="414.8" y="44.4" textLength="24.4" clip-path="url(#terminal-1154357627-line-1)">?&#160;</text><text class="terminal-1154357627-r2" x="439.2" y="44.4" textLength="12.2" clip-path="url(#terminal-1154357627-line-1)">[</text><text class="terminal-1154357627-r3" x="451.4" y="44.4" textLength="36.6" clip-path="url(#terminal-1154357627-line-1)">Y/n</text><text class="terminal-1154357627-r2" x="488" y="44.4" textLength="12.2" clip-path="url(#terminal-1154357627-line-1)">]</text><text class="terminal-1154357627-r3" x="512.4" y="44.4" textLength="12.2" clip-path="url(#terminal-1154357627-line-1)">y</text><text class="terminal-1154357627-r3" x="1171.2" y="44.4" textLength="12.2" clip-path="url(#terminal-1154357627-line-1)">
+</text><text class="terminal-1154357627-r1" x="0" y="68.8" textLength="536.8" clip-path="url(#terminal-1154357627-line-2)">───────────────────────────────────────────&#160;</text><text class="terminal-1154357627-r2" x="536.8" y="68.8" textLength="85.4" clip-path="url(#terminal-1154357627-line-2)">Command</text><text class="terminal-1154357627-r1" x="622.2" y="68.8" textLength="549" clip-path="url(#terminal-1154357627-line-2)">&#160;────────────────────────────────────────────</text><text class="terminal-1154357627-r3" x="1171.2" y="68.8" textLength="12.2" clip-path="url(#terminal-1154357627-line-2)">
+</text><text class="terminal-1154357627-r5" x="0" y="93.2" textLength="12.2" clip-path="url(#terminal-1154357627-line-3)">✓</text><text class="terminal-1154357627-r3" x="12.2" y="93.2" textLength="646.6" clip-path="url(#terminal-1154357627-line-3)">&#160;embeddington&#160;command&#160;ready&#160;—&#160;try&#160;embeddington&#160;status</text><text class="terminal-1154357627-r3" x="1171.2" y="93.2" textLength="12.2" clip-path="url(#terminal-1154357627-line-3)">
+</text><text class="terminal-1154357627-r1" x="0" y="117.6" textLength="536.8" clip-path="url(#terminal-1154357627-line-4)">───────────────────────────────────────────&#160;</text><text class="terminal-1154357627-r2" x="536.8" y="117.6" textLength="85.4" clip-path="url(#terminal-1154357627-line-4)">Receipt</text><text class="terminal-1154357627-r1" x="622.2" y="117.6" textLength="549" clip-path="url(#terminal-1154357627-line-4)">&#160;────────────────────────────────────────────</text><text class="terminal-1154357627-r3" x="1171.2" y="117.6" textLength="12.2" clip-path="url(#terminal-1154357627-line-4)">
+</text><text class="terminal-1154357627-r3" x="0" y="142" textLength="158.6" clip-path="url(#terminal-1154357627-line-5)">&#160;&#160;Install:&#160;&#160;&#160;</text><text class="terminal-1154357627-r6" x="158.6" y="142" textLength="134.2" clip-path="url(#terminal-1154357627-line-5)">/Users/you/</text><text class="terminal-1154357627-r7" x="292.8" y="142" textLength="146.4" clip-path="url(#terminal-1154357627-line-5)">embeddington</text><text class="terminal-1154357627-r3" x="1171.2" y="142" textLength="12.2" clip-path="url(#terminal-1154357627-line-5)">
+</text><text class="terminal-1154357627-r3" x="0" y="166.4" textLength="158.6" clip-path="url(#terminal-1154357627-line-6)">&#160;&#160;State:&#160;&#160;&#160;&#160;&#160;</text><text class="terminal-1154357627-r6" x="158.6" y="166.4" textLength="292.8" clip-path="url(#terminal-1154357627-line-6)">/Users/you/.local/share/</text><text class="terminal-1154357627-r7" x="451.4" y="166.4" textLength="146.4" clip-path="url(#terminal-1154357627-line-6)">embeddington</text><text class="terminal-1154357627-r3" x="1171.2" y="166.4" textLength="12.2" clip-path="url(#terminal-1154357627-line-6)">
+</text><text class="terminal-1154357627-r3" x="0" y="190.8" textLength="646.6" clip-path="url(#terminal-1154357627-line-7)">&#160;&#160;Version:&#160;&#160;&#160;08d5adb69e2906e0d6c498db7e06a864fd422ffb</text><text class="terminal-1154357627-r3" x="1171.2" y="190.8" textLength="12.2" clip-path="url(#terminal-1154357627-line-7)">
+</text><text class="terminal-1154357627-r3" x="0" y="215.2" textLength="902.8" clip-path="url(#terminal-1154357627-line-8)">&#160;&#160;Claude:&#160;&#160;&#160;&#160;verified&#160;—&#160;available&#160;in&#160;every&#160;directory&#160;as&#160;embeddington-local</text><text class="terminal-1154357627-r3" x="1171.2" y="215.2" textLength="12.2" clip-path="url(#terminal-1154357627-line-8)">
+</text><text class="terminal-1154357627-r3" x="0" y="239.6" textLength="536.8" clip-path="url(#terminal-1154357627-line-9)">&#160;&#160;Desktop:&#160;&#160;&#160;connected&#160;through&#160;its&#160;extension</text><text class="terminal-1154357627-r3" x="1171.2" y="239.6" textLength="12.2" clip-path="url(#terminal-1154357627-line-9)">
+</text><text class="terminal-1154357627-r3" x="0" y="264" textLength="292.8" clip-path="url(#terminal-1154357627-line-10)">&#160;&#160;Auto-updates:&#160;enabled&#160;</text><text class="terminal-1154357627-r2" x="292.8" y="264" textLength="12.2" clip-path="url(#terminal-1154357627-line-10)">(</text><text class="terminal-1154357627-r3" x="305" y="264" textLength="73.2" clip-path="url(#terminal-1154357627-line-10)">daily&#160;</text><text class="terminal-1154357627-r4" x="378.2" y="264" textLength="61" clip-path="url(#terminal-1154357627-line-10)">06:00</text><text class="terminal-1154357627-r2" x="439.2" y="264" textLength="12.2" clip-path="url(#terminal-1154357627-line-10)">)</text><text class="terminal-1154357627-r3" x="451.4" y="264" textLength="549" clip-path="url(#terminal-1154357627-line-10)">.&#160;Remove&#160;with&#160;embeddington-setup&#160;--uninstall.</text><text class="terminal-1154357627-r3" x="1171.2" y="264" textLength="12.2" clip-path="url(#terminal-1154357627-line-10)">
+</text><text class="terminal-1154357627-r3" x="0" y="288.4" textLength="695.4" clip-path="url(#terminal-1154357627-line-11)">&#160;&#160;Command:&#160;&#160;&#160;embeddington&#160;status&#160;|&#160;update&#160;|&#160;start&#160;|&#160;check</text><text class="terminal-1154357627-r3" x="1171.2" y="288.4" textLength="12.2" clip-path="url(#terminal-1154357627-line-11)">
+</text><text class="terminal-1154357627-r3" x="0" y="312.8" textLength="475.8" clip-path="url(#terminal-1154357627-line-12)">&#160;&#160;Health:&#160;&#160;&#160;&#160;embeddington-setup&#160;--check</text><text class="terminal-1154357627-r3" x="1171.2" y="312.8" textLength="12.2" clip-path="url(#terminal-1154357627-line-12)">
+</text><text class="terminal-1154357627-r3" x="0" y="337.2" textLength="524.6" clip-path="url(#terminal-1154357627-line-13)">&#160;&#160;Leaving?&#160;&#160;&#160;embeddington-setup&#160;--uninstall</text><text class="terminal-1154357627-r3" x="1171.2" y="337.2" textLength="12.2" clip-path="url(#terminal-1154357627-line-13)">
+</text><text class="terminal-1154357627-r3" x="1171.2" y="361.6" textLength="12.2" clip-path="url(#terminal-1154357627-line-14)">
+</text>
+    </g>
+    </g>
+</svg>

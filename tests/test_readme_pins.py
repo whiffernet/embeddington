@@ -9,9 +9,17 @@ user no longer pulls.
 These tests are cheap insurance, not a licence audit. They prove the table names
 the versions we actually ship. A human still has to re-read the upstream LICENSE
 when a pin moves -- which is exactly the moment these tests fail and force it.
+
+The docs' links and pictures are pinned here too: every image a page shows and every
+file the README links to must exist, and the install walkthrough's pictures
+(docs/images/, made by scripts/readme_shots.py) must carry nothing from the machine
+that drew them.
 """
 
+import getpass
+import html
 import re
+import socket
 from pathlib import Path
 
 import pytest
@@ -21,6 +29,8 @@ _COMPOSE = _ROOT / "consumer" / "docker-compose.yml"
 # The troubleshooting catalog lives here, not in the README (#145). The installer
 # prints anchors into this file, so its path is part of a user-facing contract.
 _TROUBLESHOOTING = _ROOT / "docs" / "troubleshooting.md"
+# The install walkthrough's pictures, drawn by scripts/readme_shots.py.
+_IMAGES = _ROOT / "docs" / "images"
 
 # image name -> the bolded component label used in the README table
 _COMPONENTS = {
@@ -219,3 +229,174 @@ def test_troubleshooting_documents_the_unknown_container_row_verbatim():
         f"docs/troubleshooting.md does not contain the doctor's exact wording: "
         f"{_UNKNOWN_CONTAINERS!r}"
     )
+
+
+# --- the docs' links and pictures ---------------------------------------------------------
+
+
+def _prose(text):
+    """``text`` without its fenced code blocks, so example snippets aren't read as links.
+
+    Args:
+        text: markdown source.
+
+    Returns:
+        The same text with every ``` / ~~~ fenced block removed.
+    """
+    kept, fence = [], None
+    for line in text.splitlines():
+        marker = line.lstrip()[:3]
+        if fence is None and marker in ("```", "~~~"):
+            fence = marker
+        elif fence is not None and marker == fence:
+            fence = None
+        elif fence is None:
+            kept.append(line)
+    return "\n".join(kept)
+
+
+_IMAGE_REF = re.compile(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)>?|<img\b[^>]*\bsrc=\"([^\"]+)\"")
+_LINK_REF = re.compile(r"(?<!!)\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
+
+
+def _is_local(target):
+    return not re.match(r"(?i)^(?:[a-z][a-z0-9+.-]*:|#|//)", target)
+
+
+def _local_targets(doc, pattern):
+    """The local files ``doc`` points at through ``pattern``, as (written, resolved) pairs.
+
+    Args:
+        doc: a markdown file.
+        pattern: _IMAGE_REF or _LINK_REF.
+
+    Returns:
+        One pair per reference: the target as written, and the Path it resolves to
+        relative to the page (fragment and query dropped). URLs and in-page anchors are
+        skipped.
+    """
+    found = []
+    for match in pattern.finditer(_prose(doc.read_text(encoding="utf-8"))):
+        target = next(group for group in match.groups() if group)
+        if not _is_local(target):
+            continue
+        path = re.split(r"[#?]", target, maxsplit=1)[0]
+        if path:
+            found.append((target, (doc.parent / path).resolve()))
+    return found
+
+
+def _picture_pages():
+    return [_ROOT / "README.md", _ROOT / "mcp" / "README.md", *sorted(_ROOT.glob("docs/*.md"))]
+
+
+def test_readme_names_the_embeddington_update_command():
+    """`embeddington update` is the everyday way to stay current; the README must say so."""
+    assert "embeddington update" in _readme_text()
+
+
+@pytest.mark.parametrize("page", _picture_pages(), ids=lambda p: p.relative_to(_ROOT).as_posix())
+def test_every_picture_a_page_shows_exists(page):
+    """A missing picture renders as a broken-image icon with nothing to say what it was."""
+    refs = _local_targets(page, _IMAGE_REF)
+    missing = [written for written, path in refs if not path.is_file()]
+    assert not missing, f"{page.relative_to(_ROOT)} shows pictures not in the repo: {missing}"
+
+
+def test_the_readme_shows_its_walkthrough_pictures():
+    """Not vacuous: the page the pictures are for must actually reference them."""
+    shown = {
+        Path(written).name
+        for written, path in _local_targets(_ROOT / "README.md", _IMAGE_REF)
+        if path.parent == _IMAGES.resolve() or path.parent == _IMAGES
+    }
+    assert len(shown) >= 5, f"README.md references only {sorted(shown)} from docs/images/"
+
+
+def test_every_file_the_readme_links_to_exists():
+    """A dead relative link is a 404 on GitHub; the long-way install guide most of all."""
+    targets = _local_targets(_ROOT / "README.md", _LINK_REF)
+    dead = [written for written, path in targets if not path.exists()]
+    assert not dead, f"README.md links to files that don't exist: {dead}"
+    linked = {path for _written, path in targets}
+    assert (_ROOT / "docs" / "manual-install.md").resolve() in linked, (
+        "README.md no longer links to docs/manual-install.md, the by-hand install"
+    )
+
+
+def visible_text(svg):
+    """The words an SVG shows: its text with the markup, styles and spacing taken out.
+
+    Args:
+        svg: the SVG document.
+
+    Returns:
+        The text content, entities unescaped and runs of whitespace collapsed to one space.
+    """
+    body = re.sub(r"(?s)<style\b.*?</style>|<!--.*?-->", "", svg)
+    text = html.unescape(re.sub(r"<[^>]*>", "", body))
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def identifying_text(svg):
+    """What in a picture's visible words could identify the machine that produced it.
+
+    The README's pictures are drawn on a developer's machine; they must show the demo
+    machine (/Users/you) and nothing of the real one. Only the words a picture shows are
+    searched, not its markup: a login like ``rich`` or ``claude`` is a class name and an
+    ordinary word there, and says nothing about the machine.
+
+    Args:
+        svg: the file's contents (an SVG, read as text).
+
+    Returns:
+        The offending strings, empty when there are none.
+    """
+    text = visible_text(svg)
+    found = [marker for marker in ("/home/", "/root/") if marker in text]
+    found += [m.group(0) for m in re.finditer(r'/Users/(?!you/|you")[^/<"\s&]{0,32}', text)]
+    host = socket.gethostname()
+    if len(host) >= 4 and host in text:
+        found.append(host)
+    try:
+        user = getpass.getuser()
+    except (KeyError, OSError):  # no login name to find: nothing to look for
+        user = ""
+    if len(user) >= 4 and re.search(rf"\b{re.escape(user)}\b", text):
+        found.append(user)
+    return found
+
+
+def _committed_pictures():
+    return sorted(_IMAGES.glob("*.svg"))
+
+
+def test_the_install_walkthrough_has_pictures():
+    """Guards the next test against passing on an empty folder."""
+    assert sorted(_IMAGES.glob("install-*.svg")), f"no install-*.svg in {_IMAGES}"
+
+
+@pytest.mark.parametrize("svg", _committed_pictures(), ids=lambda p: p.name)
+def test_pictures_carry_nothing_from_the_machine_that_drew_them(svg):
+    found = identifying_text(svg.read_text(encoding="utf-8"))
+    assert not found, (
+        f"docs/images/{svg.name} contains machine-identifying text {found}; "
+        "regenerate it with scripts/readme_shots.py, which draws the demo machine"
+    )
+
+
+@pytest.mark.parametrize("svg", _committed_pictures(), ids=lambda p: p.name)
+def test_pictures_fetch_no_remote_fonts(svg):
+    """Rich's SVG export names web fonts on a CDN; the pictures must not fetch anything."""
+    text = svg.read_text(encoding="utf-8")
+    assert 'url("http' not in text, f"docs/images/{svg.name} still loads a remote font"
+
+
+def test_identifying_text_reads_the_words_not_the_markup(monkeypatch):
+    """A login that is also a class name or an ordinary word must not flag a picture."""
+    monkeypatch.setattr(getpass, "getuser", lambda: "rich")
+    svg = '<svg><style>.rich { fill: red }</style><text class="rich claude">ok</text></svg>'
+    assert identifying_text(svg) == []
+    assert identifying_text("<svg><text>logged in as rich</text></svg>") == ["rich"]
+    assert identifying_text("<svg><text>see /home/someone/x</text></svg>") == ["/home/"]
+    assert identifying_text("<svg><text>/Users/other/x</text></svg>") == ["/Users/other"]
