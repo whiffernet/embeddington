@@ -132,17 +132,47 @@ stores and the embedder all run in Docker.
 
 > _"The Dude abides."_
 
-One command. It checks your machine, offers to set up Docker if you don't have it
-(OrbStack/Colima on macOS), starts the local stack, imports the knowledge graph, and
-verifies it — interactively, with taste:
+One command, pasted into a terminal:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/install.sh | bash
 ```
 
-- Re-running it later is safe, from anywhere: the installer remembers where it put things
-  and offers **Update / Repair / Uninstall** on a machine that already has it. You do not
-  need to remember the path or pass it again — just re-run the same one command.
+It asks a few yes-or-no questions on the way, and the suggested answer is the right one for
+most people. Here's a first install on a Mac that already has Docker, Claude Code and Claude
+Desktop:
+
+**1. It checks your machine:** Python, free disk, the four ports the stack needs, and
+Docker. No Docker? It offers to set one up for you (OrbStack or Colima on a Mac), and asks first.
+
+![The installer's checklist: Python, disk space, four free ports and Docker, each with a green tick](docs/images/install-1-check.svg)
+
+**2. It starts the local databases and loads the knowledge graph.** The first run builds
+the embedder and downloads the graph, so give it 10–20 minutes.
+
+![Docker starts three containers, then the installer reports 70,699 vectors and 271,274 entities loaded](docs/images/install-2-graph.svg)
+
+**3. It connects Claude.** Claude Code gets the graph in every folder. On a Mac with Claude
+Desktop, it opens Claude Desktop's own install window: click **Install** there.
+
+![The installer checks the search server, registers it with Claude Code, then waits while Claude Desktop connects](docs/images/install-3-claude.svg)
+
+**4. It offers daily auto-updates, then prints a receipt** of what you have and what to type next.
+
+![The receipt: install and data folders, version, Claude and Claude Desktop connected, auto-updates on, and the commands to use next](docs/images/install-4-receipt.svg)
+
+**5. Later, from any folder, `embeddington status`** shows what's running, how fresh the
+graph is, and whether Claude can reach it.
+
+![embeddington status: the stack running, the graph populated, updates fresh, Claude Code and Claude Desktop connected](docs/images/install-5-status.svg)
+
+That's it: open Claude and ask ([how](#in-the-parlance-of-our-times-query-with-claude)).
+
+**Something wrong?** Run `embeddington check`. It names what's broken, and
+[docs/troubleshooting.md](docs/troubleshooting.md) has the long version of each one.
+
+- Re-running the one command later is safe, from anywhere: the installer remembers where it
+  put things and offers **Update / Repair / Uninstall** on a machine that already has it.
 - **macOS:** if you point it at `~/Documents`, `~/Desktop`, `~/Downloads`, or iCloud Drive,
   it says so and offers `~/embeddington` instead. Background jobs cannot read those folders
   without a Full Disk Access grant, so a clone there never auto-updates.
@@ -151,96 +181,7 @@ curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/instal
   and never deletes data.
 - Prefer to read before you pipe? [`install.sh`](install.sh) is a hundred-odd boring lines; the
   interesting parts run from the versioned clone after it.
-- Health check any time: `embeddington-setup --check`
-
-<details><summary>Manual install (the long way)</summary>
-
-Prefer to run each step yourself instead of piping the one-liner? Here's what it does,
-broken out.
-
-### First, know where you're standing
-
-Almost every confusing moment with this repo comes from running a command in the wrong
-directory. There are only **two** that matter, and each owns a different job:
-
-| Directory       | What lives there                 | What you run there               |
-| --------------- | -------------------------------- | -------------------------------- |
-| **repo root**   | `pyproject.toml`, `src/`, `mcp/` | `pip install -e .`, `pytest`     |
-| **`consumer/`** | `docker-compose.yml`, `.env`     | every `docker compose …` command |
-
-Two rules that follow from the table, and cover ~all of it:
-
-- **`docker compose` only works inside `consumer/`.** That's where the compose file is. Run
-  it from the root and Docker will tell you it can't find a configuration file.
-- **`embeddington-consume` works from anywhere**, once installed. It's a real command on
-  your `PATH`, and it keeps its bookkeeping in one per-user state directory
-  (`~/.local/share/embeddington/`, or `$EMBEDDINGTON_HOME` if you set it) — not in whatever
-  folder you happen to be standing in. You never need to `cd` into `consumer/` to use it.
-
-Every code block below starts with a `# run from:` comment. When in doubt, that's the
-answer. `~/embeddington` is used as the example clone location — substitute your own.
-
-### The steps
-
-**1. Clone.**
-
-```bash
-# run from: anywhere you keep code (e.g. ~)
-git clone https://github.com/whiffernet/embeddington.git
-cd embeddington          # <- you are now at the REPO ROOT
-```
-
-**2. Start the local stack** (Qdrant + ArangoDB + the embedder). This is the one step that
-must happen inside `consumer/`, because that's where `docker-compose.yml` lives:
-
-```bash
-# run from: repo root
-cd consumer
-
-cp .env.example .env      # then open .env and set ARANGO_ROOT_PASSWORD to anything you like
-docker compose up -d      # <- must be run from consumer/
-
-cd ..                     # <- back to the REPO ROOT for step 3
-```
-
-Check it came up before moving on:
-
-```bash
-# run from: consumer/
-docker compose ps   # all services should read "running" — the embed service keeps building/downloading for a while after
-```
-
-The `embed` service builds on first run and downloads the `bge-m3` model (~2 GB) the first
-time it starts — that one-time pull is what powers semantic search.
-
-> _"Sometimes you eat the bar, and sometimes, well, the bar eats you."_ That first build
-> also compiles a CPU embedder, which pulls ~150 MB of PyTorch and takes **10–20 minutes**
-> — Qdrant and ArangoDB are quick pre-built pulls, but the embedder is built locally so it
-> runs on both Intel and Apple Silicon. **If the build times out** on a slow connection,
-> just re-run `docker compose up -d --build` — Docker doesn't cache a failed layer, so the
-> retry picks up cleanly. The Dude doesn't sweat a dropped download.
-
-**3. Install the consumer CLI.** This one needs the **repo root** (where `pyproject.toml`
-lives) — the `cd ..` in step 2 already put you there:
-
-```bash
-# run from: repo root
-python -m venv .venv && . .venv/bin/activate    # Windows: .venv\Scripts\activate
-pip install -e .
-```
-
-Confirm it landed. From here on, `embeddington-consume` is a normal command on your `PATH`:
-
-```bash
-# run from: anywhere
-embeddington-consume --help
-```
-
-> _"Obviously you're not a golfer."_ If that says `command not found`, you almost certainly
-> ran `pip install -e .` from `consumer/` instead of the repo root, or you opened a new
-> shell and forgot to re-activate the venv (`. .venv/bin/activate` from the repo root).
-
-</details>
+- Rather do every step by hand? [docs/manual-install.md](docs/manual-install.md) breaks it out.
 
 ---
 
@@ -255,14 +196,25 @@ Once installed, `embeddington` works from any directory:
 - `embeddington start` — bring the local stack up (it starts Docker if it can, and never
   installs a Docker runtime when you pass `--yes`).
 
+Run without a terminal (as Claude does when it suggests `embeddington start`), `update` and
+`start` run unattended, exactly as with `--yes`, and say so: no Docker runtime is installed,
+no shell profile is edited, and Claude Desktop is not touched.
+
 On its own, `embeddington` opens the wizard in a terminal and prints `status` anywhere else.
+
+**No `embeddington` command yet?** Your install predates it. To update, re-run the one-liner
+and choose **Update**; that run puts the command in place too. `embeddington-setup` → Update
+also updates, but on an older release that run is still the old code, so the command
+arrives with the update after it.
 
 The command is a small script at `~/.local/bin/embeddington` that points into your clone
 (safe to delete). If `~/.local/bin` isn't on your PATH, the installer offers to add one line to
 your shell profile (`~/.zshrc`, `~/.zprofile`, `~/.bashrc` or `~/.bash_profile`) and saves
 a `.embeddington-bak-<timestamp>` copy first. It only ever asks; unattended runs (`--yes`,
 the nightly job) never touch a shell profile. `embeddington-setup --uninstall` removes the
-script and exactly that one block.
+script and exactly that one block. If the clone's own `embeddington` command is missing (a
+clone pulled by hand), the installer re-installs the clone's package once; the receipt
+mentions the command only when it really exists.
 
 ## Roll it forward (staying current)
 
@@ -282,11 +234,19 @@ Re-running the one-liner on a box that already has embeddington opens a short me
   image needs rebuilding that can take 10–20 minutes; if everything's actually healthy
   it finishes fast.
 
-From then on, the shortcut is `embeddington update` (it runs the same **Update** with no
-menu). **The first update after this release is `embeddington-setup` → Update:** the update
-that's running at that moment is the previous release's code, so it can't install the
-shortcut; the new code does it on that run. If you'd rather skip the menu, `embeddington-setup`
-with `--update` does the same.
+Day to day, the shortcut is `embeddington update`, from any directory: the same **Update**,
+no menu. (No `embeddington` command yet? Re-run the one-liner and choose **Update**, or
+`embeddington-setup` → Update.)
+
+**Coming from an older release?** The simplest way to move to this one is to re-run the
+one-line installer and choose **Update**. The installer pulls the new code, reinstalls, and
+then runs the new wizard, so one run does everything: an install that already uses the MCP
+server gets its own `.mcp-venv` (and an existing `embeddington-local` registration is
+repointed at it), and the `embeddington` command is put in place. A plain
+`embeddington-setup` → Update, or the nightly job, also works, but that run is still the
+previous release's code: Claude keeps working, because the in-clone `.mcp.json` falls back to
+the old `.venv`, and the _next_ update finishes the move and adds the `embeddington` command.
+From then on, `embeddington update` does the same job from any directory.
 
 After a code update your data works immediately; to load new Claude search-tool code,
 reopen Claude Desktop (Claude Code picks it up on its next run).
@@ -319,7 +279,7 @@ folder, the laptop was asleep at 06:00 (cron skips; it does not catch up), the W
 was shut down. So the install records each successful run, and tells you when they stop:
 
 ```bash
-embeddington-setup --check
+embeddington check
 ```
 
 The `updates` row reads `last successful run 3d ago (v0.14.2)` on a healthy machine and says
@@ -422,43 +382,49 @@ volume deletion until you acknowledge. The knowledge-graph volumes require typin
 Homebrew) is never removed — the receipt lists the manual commands if you want them
 gone too.
 
+On a Mac, uninstall doesn't change Claude Desktop's settings. When Claude Desktop still has
+embeddington, it prints the steps to remove it there (Settings > Extensions, and the
+`embeddington-local` entry in its config file if there is one).
+
 ---
 
 ## In the parlance of our times (query with Claude)
 
 > _"You're entering a world of context."_
 
-`mcp/` is a stdio MCP server exposing vector search and graph traversal over your local
-stores. It shows up in Claude Code under **`/mcp`** as **embeddington** (its tools as
-`mcp__embeddington__…`). It is not a plugin and will never appear under `/plugin` — if
-that's where you went looking, nothing is broken.
+**The installer already wired it, so open Claude and ask.** `mcp/` is a stdio MCP server
+exposing vector search and graph traversal over your local stores; during install the wizard
+connected it and started it once to prove it answers, rather than assuming it does.
 
-**The installer wires it for you.** It points the config at the clone's own interpreter,
-then starts the server once to prove it works rather than assuming it does. The password
-needs no wiring at all: the server reads `ARANGO_ROOT_PASSWORD` straight from
+- **Claude Code:** run `claude` from any directory. The server is registered at user scope
+  as **`embeddington-local`**, so `/mcp` lists it everywhere (its tools as
+  `mcp__embeddington-local__…`). Inside the clone, the shipped `.mcp.json` adds it as
+  **`embeddington`** too; approve it when Claude asks.
+- **Claude Desktop (macOS):** the installer adds embeddington to Claude Desktop for you:
+  during install or Repair, and once on an interactive update while Desktop is installed but
+  not wired. It opens Desktop's own install window for a small extension; if that can't
+  work, it shows the exact change to `claude_desktop_config.json`, saves a backup, and adds
+  one `embeddington-local` entry. Said no, or installed Desktop later? Run
+  `embeddington-setup --desktop`. `embeddington status` suggests it while Desktop isn't
+  wired. If your state dir isn't the default, the entry carries `EMBEDDINGTON_HOME`,
+  because Desktop started from the Dock doesn't see your shell's variables.
+
+It is an MCP server, not a plugin, and will never appear under `/plugin` — if that's where
+you went looking, nothing is broken. `embeddington status` shows whether each Claude is
+connected, and `embeddington-setup --uninstall` removes the registration along with
+everything else.
+
+The in-clone `.mcp.json` starts `mcp/run-server`, a small launcher that runs the server with
+the clone's `.mcp-venv` (or the older `.venv` until an update creates `.mcp-venv`). The
+registration and Claude Desktop's entry name `.mcp-venv/bin/python` by absolute path. The
+password needs no wiring at all: the server reads `ARANGO_ROOT_PASSWORD` straight from
 `consumer/.env`, so the credential stays in the one 0600 file that already held it rather
 than being copied into a second one. Nothing depends on the environment you launch from —
-no exported password, no activated venv:
+no exported password, no activated venv.
 
-```bash
-# run from: repo root
-claude
-```
-
-Approve the `embeddington` server when prompted, then `/mcp` to confirm it connected.
-
-**Want it everywhere, not just here?** The shipped `.mcp.json` is *project-scoped*: it
-exists only when the clone is your project directory. During install the wizard offers a
-user-scope registration named **`embeddington-local`**, which works from any directory.
-To add it later by hand:
-
-```bash
-claude mcp add embeddington-local --scope user -e EMBEDDINGTON_LIMITED_MODE=1 -- "$PWD/.mcp-venv/bin/python" "$PWD/mcp/server.py"
-```
-
-(Absolute paths are not optional there — a relative command under user scope is never
-started at all from another directory.) `embeddington-setup --uninstall` removes the
-registration along with everything else.
+Said no to Claude during install? Re-run the one-liner and choose **Repair** to be asked
+again. Rather wire it by hand? [docs/manual-install.md](docs/manual-install.md) has the
+exact commands, the same ones the installer runs.
 
 ### Slash commands
 
@@ -496,11 +462,11 @@ into `~/.claude/commands/` if you want them everywhere.
 Pointing the server at a different store, a scoped read-only user, or a Qdrant that needs an
 API key is what `mcp/.env` is for: `cp mcp/.env.example mcp/.env` and set
 what you need. It takes precedence over `consumer/.env`, and an explicit environment
-variable takes precedence over both. Claude Desktop needs no extra wiring either: point it
-at `mcp/server.py` (see `mcp/README.md`) and the same resolution applies, which matters
-because a GUI app inherits none of your shell's exports.
+variable takes precedence over both. Claude Desktop's entry gets the same resolution, which
+matters because a GUI app inherits none of your shell's exports.
 
-> _"This is a private residence, man."_ `.mcp.json` connects as `ARANGO_USER: root`. That's
+> _"This is a private residence, man."_ The server connects as `ARANGO_USER=root` unless you
+> set another user. That's
 > **your own** ArangoDB container — the one `consumer/docker-compose.yml` started, with the
 > password you chose in `consumer/.env`. No shared credential ships with this repo, and
 > nothing here reaches a database you don't own.
@@ -513,23 +479,16 @@ exists to stop a BYO-prod Arango from booting under full-admin creds by accident
 deliberately decided to accept the risk, set `EMBEDDINGTON_ALLOW_REMOTE_ROOT=1`. See
 **`mcp/README.md`** for the full variable table and the exact `SystemExit` text.
 
-```bash
-# run from: repo root — the installer does this; here it is by hand
-.venv/bin/python -m venv .mcp-venv
-.mcp-venv/bin/python -m pip install -r mcp/requirements.txt
-```
-
-Use the server's own `.mcp-venv`, not a bare `pip` and not the installer's `.venv`: the
-server is launched with `.mcp-venv/bin/python`, and dependencies installed anywhere else
-are invisible to it. If the
-server won't start, `embeddington-setup --check` names the reason, and **EMB-52** in
+The server runs from its own environment, `.mcp-venv`, which the installer builds and
+re-syncs whenever an update changes `mcp/requirements.txt`. If the server won't start,
+`embeddington check` names the reason, and **EMB-52** in
 [docs/troubleshooting.md](docs/troubleshooting.md) walks through it.
 
 Both query styles work out of the box: graph traversal (`kg_find_entities`, `kg_neighbors`,
 `kg_path`, `kg_schema`, `kg_get_entity`) runs against your local ArangoDB, and
 `vector_search` / `enrich` use the local `embed` service — the same `bge-m3` model the
 collection was built with, so a query lands in the exact vector space of the data. No
-outside embedding API. The `.mcp.json` already points `EMBED_URL` at it.
+outside embedding API. The server's default `EMBED_URL` already points at it.
 
 Vector retrieval is hybrid: a dense (cosine) lane is fused with a lexical lane for
 identifier-style tokens (`cmdb_rel_ci`, `com.snc.discovery`), so table/field/plugin names
@@ -663,6 +622,10 @@ These figures track the current baseline and move with it.
 | Flag                   | Purpose                                                                    |
 | ---------------------- | -------------------------------------------------------------------------- |
 | `--check`              | Doctor mode: report health, change nothing, exit 0 (healthy) or 1          |
+| `--json`               | With `--check`: print one JSON document, nothing else                      |
+| `--update`             | Run the **Update** directly, no menu (what `embeddington update` runs)     |
+| `--start`              | Bring the local stack up (what `embeddington start` runs)                  |
+| `--desktop`            | Add embeddington to Claude Desktop (macOS), nothing else                   |
 | `--uninstall`          | Interactively remove embeddington, asking about each owned item separately |
 | `--yes`                | Unattended: defaults everywhere, no prompts                                |
 | `--really-delete-data` | With `--yes`: allow unattended deletion of data volumes/clone              |
@@ -767,8 +730,8 @@ are in one file. It lives outside the clone deliberately, because re-cloning is 
 thing people try. Nothing secret goes in it. **If you're reporting a problem, this is the
 file to send.**
 
-**`embeddington-setup --check`** is the doctor: it reports health, changes nothing, and
-exits 0 or 1.
+**`embeddington check`** (or `embeddington-setup --check`) is the doctor: it reports health,
+changes nothing, and exits 0 or 1.
 
 Every installer failure prints an `[EMB-nn]` code with a fix line attached.
 **[docs/troubleshooting.md](docs/troubleshooting.md)** has the full entry for each one,

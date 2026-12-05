@@ -123,7 +123,8 @@ Three answers, three unrelated problems:
 | not listed at all | Claude isn't treating that directory as the project. Check where you launched it from. |
 
 **Want it from every directory, not just the clone?** That's what the wizard's user-scope
-offer is for — see the registration line under [query with Claude](#in-the-parlance-of-our-times-query-with-claude).
+offer is for: re-run the one-liner and choose **Repair** to be asked again, or register it
+by hand with the command in step 6 of [the manual install](manual-install.md).
 
 <a id="emb-10"></a>
 ### EMB-10 — no interactive terminal
