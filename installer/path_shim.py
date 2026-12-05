@@ -89,7 +89,7 @@ def write_shim(repo_root, home):
             return "foreign"  # unreadable, so not provably ours: leave it alone
         if SHIM_MARKER not in existing:
             return "foreign"
-        if existing == text and (path.stat().st_mode & 0o777) == 0o755:
+        if existing == text and (path.stat().st_mode & 0o777) == 0o700:
             return "current"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -97,7 +97,11 @@ def write_shim(repo_root, home):
         try:
             with os.fdopen(fd, "w") as fh:
                 fh.write(text)
-            os.chmod(tmp, 0o755)
+            # 0o700 is owner-only; the execute bit is required (this is a script) and
+            # mkstemp created the file 0o600, so there is no permissive window. The
+            # nosemgrep waives python.lang.security.audit.insecure-file-permissions
+            # (false positive here).
+            os.chmod(tmp, 0o700)  # nosemgrep
             os.replace(tmp, path)
         except BaseException:
             try:

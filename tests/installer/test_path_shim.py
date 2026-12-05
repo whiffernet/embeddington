@@ -38,7 +38,7 @@ def test_write_shim_is_idempotent(tmp_path):
     first = shim.read_text()
     assert path_shim.write_shim(repo, tmp_path) == "current"
     assert shim.read_text() == first
-    assert shim.stat().st_mode & 0o777 == 0o755
+    assert shim.stat().st_mode & 0o777 == 0o700
     assert first == (
         "#!/bin/sh\n"
         "# embeddington shim — points at the clone below; safe to delete\n"
