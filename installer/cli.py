@@ -16,10 +16,12 @@ from consumer import lexical_index, state_paths
 from installer import (
     claude_step,
     cron,
+    desktop,
     docker_ladder,
     errors,
     import_step,
     install_record,
+    mcp_clients,
     mcp_env,
     path_shim,
     preflight,
@@ -148,6 +150,9 @@ def _production_deps(repo_root, args, run=None, note=None):
         ),
         "smoke_test_server": lambda: claude_step.smoke_test_server(run, repo_root),
         "registered_command": lambda: claude_step.registered_command(run),
+        "desktop_status": lambda: desktop.desktop_status(
+            Path.home(), sys.platform, mcp_clients.read_clients
+        ),
         "install_cron": lambda console, assume_yes, input_fn: install_cron(
             console, run, repo_root, assume_yes=assume_yes, input_fn=input_fn
         ),
@@ -221,11 +226,22 @@ def _cron_receipt(outcome, repo_root):
     )
 
 
+_DESKTOP_RECEIPT = {
+    ("extension", True): "connected through its extension",
+    ("extension", False): "extension offered, not connected yet — `embeddington status` "
+    "shows when it is",
+    ("config", True): "connected (added to its config file)",
+    ("config", False): "added to its config file — restart Claude Desktop to load it",
+    ("manual", False): "not wired — add the entry printed above by hand",
+}
+
+
 def _claude_receipt(wiring):
-    """Render the receipt's Claude line from a WiringResult.
+    """Render the receipt's Claude lines from a WiringResult.
 
     Reports what was PROVEN, not what was attempted — the whole point of probing the
-    server is that "deps installed" was never evidence it runs.
+    server is that "deps installed" was never evidence it runs. Claude Desktop gets its
+    own line whenever it was found.
 
     Args:
         wiring: the WiringResult the Claude step returned.
@@ -235,8 +251,8 @@ def _claude_receipt(wiring):
     """
     if wiring.deps == "no-claude":
         return (
-            "  Claude:    Claude Code not found — the server reads consumer/.env, so "
-            "Claude Desktop works too"
+            "  Claude:    neither Claude Code nor Claude Desktop found — see mcp/README.md "
+            "to connect one later"
         )
     if wiring.deps == "skipped":
         return "  Claude:    skipped (re-run embeddington-setup to wire it up later)"
@@ -245,10 +261,18 @@ def _claude_receipt(wiring):
     if wiring.verify != "verified":
         return f"  Claude:    server didn't start ({wiring.verify}) — see EMB-52 above"
     if wiring.registration in ("registered", "refreshed"):
-        return (
+        line = (
             f"  Claude:    verified — available in every directory as {claude_step.USER_SCOPE_NAME}"
         )
-    return "  Claude:    verified — run `claude` from this clone to query the graph"
+    elif wiring.registration == "no-cli":
+        line = "  Claude:    server verified (Claude Code not found)"
+    else:
+        line = "  Claude:    verified — run `claude` from this clone to query the graph"
+    if wiring.desktop is None:
+        return line
+    route = (wiring.desktop.route, wiring.desktop.connected)
+    detail = _DESKTOP_RECEIPT.get(route, "not wired this run (re-run embeddington-setup to add it)")
+    return f"{line}\n  Desktop:   {detail}"
 
 
 def _command_step(console, deps, args, input_fn):
@@ -623,6 +647,28 @@ def _mcp_wiring_rows(deps, st):
     return [python_row, config_row, tools_row]
 
 
+def _desktop_rows(deps):
+    """The advisory Claude Desktop row; none where Desktop doesn't exist (off macOS).
+
+    "wired, never connected" is the one state worth a red mark: an entry Desktop has but
+    never started. Not wired or not installed is a choice, not a fault.
+
+    Args:
+        deps: the step-function bundle (needs "desktop_status").
+
+    Returns:
+        A list of zero or one (name, ok, detail) rows.
+    """
+    state = deps["desktop_status"]()
+    if state == "unsupported":
+        return []
+    if state == "wired, never connected":
+        return [("desktop", False, "wired, never connected — quit and reopen Claude Desktop")]
+    if state in ("not wired", "not installed"):
+        return [("desktop", True, f"{state} (optional)")]
+    return [("desktop", True, state)]
+
+
 def _doctor_rows(deps):
     """Gather everything --check reports, without printing it.
 
@@ -677,6 +723,7 @@ def _doctor_rows(deps):
             else "this clone only (project scope)",
         ),
         *_mcp_wiring_rows(deps, st),
+        *_desktop_rows(deps),
     ]
     install_ok = (
         st.env_present

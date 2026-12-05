@@ -16,7 +16,7 @@ def console():
 
 def test_no_claude_on_path_skips_quietly(tmp_path):
     got = claude_step.offer_claude_wiring(
-        console(), FakeRun(), tmp_path, assume_yes=False, which=lambda n: None
+        console(), FakeRun(), tmp_path, assume_yes=False, which=lambda n: None, platform="linux"
     )
     assert got.deps == "no-claude"
 
@@ -29,6 +29,7 @@ def test_declined_offer_is_skipped(tmp_path):
         assume_yes=False,
         which=lambda n: "/usr/local/bin/claude",
         input_fn=lambda: "n",
+        platform="linux",
     )
     assert got.deps == "skipped"
 
@@ -42,6 +43,7 @@ def test_consented_offer_pip_installs_mcp_requirements(tmp_path):
         assume_yes=False,
         which=lambda n: "/usr/local/bin/claude",
         input_fn=lambda: "y",
+        platform="linux",
     )
     assert got.deps == "installed"
     cmds = [c["cmd"] for c in run.calls]
@@ -60,6 +62,7 @@ def test_pip_failure_is_failed_not_fatal(tmp_path):
         assume_yes=False,
         which=lambda n: "/usr/local/bin/claude",
         input_fn=lambda: "y",
+        platform="linux",
     )
     assert got.deps == "failed"  # EMB-51 is shown, not raised
 
@@ -67,7 +70,12 @@ def test_pip_failure_is_failed_not_fatal(tmp_path):
 def test_assume_yes_installs_by_default(tmp_path):
     run = FakeRun()
     got = claude_step.offer_claude_wiring(
-        console(), run, tmp_path, assume_yes=True, which=lambda n: "/usr/local/bin/claude"
+        console(),
+        run,
+        tmp_path,
+        assume_yes=True,
+        which=lambda n: "/usr/local/bin/claude",
+        platform="linux",
     )
     assert got.deps == "installed"
 
@@ -158,7 +166,7 @@ def test_no_claude_cli_writes_no_configuration_at_all(tmp_path):
     """A Desktop user is served by server.py reading consumer/.env itself — there is
     nothing for the installer to write, and no second copy of the credential."""
     got = claude_step.offer_claude_wiring(
-        console(), FakeRun(), tmp_path, assume_yes=False, which=lambda n: None
+        console(), FakeRun(), tmp_path, assume_yes=False, which=lambda n: None, platform="linux"
     )
     assert got.deps == "no-claude"
     assert not (tmp_path / "mcp" / ".env").exists()
@@ -171,7 +179,12 @@ def test_registration_is_not_offered_when_the_server_does_not_start(tmp_path):
         [RunResult(0, "", ""), RunResult(0, "", ""), RunResult(1, "", "No module named 'fastmcp'")]
     )  # venv, pip, then the probe
     got = claude_step.offer_claude_wiring(
-        console(), run, tmp_path, assume_yes=True, which=lambda n: "/usr/local/bin/claude"
+        console(),
+        run,
+        tmp_path,
+        assume_yes=True,
+        which=lambda n: "/usr/local/bin/claude",
+        platform="linux",
     )
     assert got.deps == "installed"
     assert got.verify == "deps"
@@ -318,3 +331,115 @@ def test_declined_user_is_not_migrated(tmp_path):
     assert got.deps == "absent"
     assert len(run.calls) == 2, "only the two import probes ran"
     assert all(c["cmd"][1:] == ["-c", "import fastmcp"] for c in run.calls)
+
+
+# --- Claude Desktop on macOS (issue #164) -------------------------------------------
+
+
+def _desktop_wiring(tmp_path, monkeypatch, *, run, answers, which=lambda n: None, yes=False):
+    """Run offer_claude_wiring on a fake Mac where Claude Desktop is installed."""
+    from tests.installer import test_desktop as td
+
+    monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
+    con = console()
+    term = td.Terminal(answers)
+    got = claude_step.offer_claude_wiring(
+        con,
+        run,
+        td.clone(tmp_path),
+        assume_yes=yes,
+        which=which,
+        input_fn=term.input,
+        platform="darwin",
+        home=td.mac_home(tmp_path),
+        read_clients=lambda: td.seen(td.desktop_name(), td.T0 + td.timedelta(seconds=9)),
+        sleep=term.sleep,
+        now=lambda: td.T0,
+    )
+    return got, con.file.getvalue()
+
+
+def _smoke_runs(run):
+    return [c for c in run.calls if any(str(p).endswith("mcp_smoke.py") for p in c["cmd"])]
+
+
+def test_desktop_only_machine_is_offered_wiring(tmp_path, monkeypatch):
+    from installer import desktop
+    from tests.installer.test_desktop import Mac, clone
+
+    run = Mac()
+    got, _ = _desktop_wiring(tmp_path, monkeypatch, run=run, answers=["y", "y"])
+
+    root = clone(tmp_path)
+    cmds = [c["cmd"] for c in run.calls]
+    assert cmds[0][1:] == ["-m", "venv", str(root / ".mcp-venv")]
+    assert cmds[1][0] == str(root / ".mcp-venv" / "bin" / "python") and "pip" in cmds[1]
+    assert not [c for c in cmds if c[0] == "claude"], "no Claude Code, so no `claude mcp`"
+    assert len(_smoke_runs(run)) == 1, "the handshake check runs once per wiring flow"
+    assert run.ran("open"), "Claude Desktop was offered"
+    assert got.deps == "installed" and got.verify == "verified"
+    assert got.registration == "no-cli"
+    assert got.desktop == desktop.DesktopResult("extension", True)
+
+
+def test_desktop_not_offered_before_smoke_test_passes(tmp_path, monkeypatch):
+    from installer import desktop
+    from tests.installer.test_desktop import Mac
+
+    run = Mac(smoke=RunResult(1, "", "Traceback: the server fell over"))
+    got, out = _desktop_wiring(tmp_path, monkeypatch, run=run, answers=["y"])
+
+    assert got.desktop == desktop.DesktopResult("skipped", False)
+    assert not run.ran("open") and not run.ran("osascript")
+    assert "EMB-52" in out
+
+
+def test_unattended_wiring_never_offers_desktop(tmp_path, monkeypatch):
+    from tests.installer.test_desktop import Mac
+
+    run = Mac()
+    got, _ = _desktop_wiring(tmp_path, monkeypatch, run=run, answers=[], yes=True)
+
+    assert got.deps == "skipped", "nothing an unattended run could wire on a Desktop-only Mac"
+    assert run.calls == [], "no deps, no handshake check, no open/osascript"
+
+
+def test_unattended_wiring_with_claude_code_skips_only_desktop(tmp_path, monkeypatch):
+    from installer import desktop
+    from tests.installer.test_desktop import Mac
+
+    run = Mac()
+    got, _ = _desktop_wiring(
+        tmp_path, monkeypatch, run=run, answers=[], yes=True, which=lambda n: "/bin/claude"
+    )
+
+    assert got.deps == "installed" and got.registration == "skipped-unattended"
+    assert got.desktop == desktop.DesktopResult("skipped", False)
+    assert not run.ran("open") and not run.ran("osascript")
+    assert not _smoke_runs(run), "no handshake check for an offer that won't be made"
+
+
+def test_both_clients_are_wired_in_one_pass(tmp_path, monkeypatch):
+    from installer import desktop
+    from tests.installer.test_desktop import Mac
+
+    gets = []
+
+    def refuse(cmd):  # no registration yet; there is one after `claude mcp add`
+        if cmd[:3] == ["claude", "mcp", "get"]:
+            gets.append(cmd)
+            return len(gets) == 1
+        return False
+
+    run = Mac(refuse=refuse)
+    got, _ = _desktop_wiring(
+        tmp_path,
+        monkeypatch,
+        run=run,
+        answers=["y", "y", "y"],  # wiring, every-directory registration, Desktop
+        which=lambda n: "/usr/local/bin/claude",
+    )
+
+    assert got.registration == "registered"
+    assert got.desktop == desktop.DesktopResult("extension", True)
+    assert len(_smoke_runs(run)) == 1

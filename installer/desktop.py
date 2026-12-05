@@ -1,0 +1,777 @@
+"""Claude Desktop wiring on macOS: a one-click extension, with the config file as fallback.
+
+The preferred route hands Claude Desktop a small extension bundle (`.mcpb`) and opens it,
+so Desktop's own install window does the work and the user clicks Install there. When that
+can't happen (an organization that blocks extensions, a window that never connects), the
+fallback adds one entry, `embeddington-local`, to Desktop's config file: the change is
+shown first, a backup is written first, and nothing else in the file is edited.
+
+What this module never does: put a secret anywhere (the server reads `consumer/.env`
+itself), print or edit any other entry in Desktop's config (they may hold passwords), or
+act without a person present (unattended runs return before touching anything).
+"""
+
+import difflib
+import json
+import os
+import re
+import shlex
+import shutil
+import stat
+import tempfile
+import threading
+import time
+import zipfile
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from rich.markup import escape
+
+from consumer import state_paths
+from installer import errors, mcp_env, ui, update_record
+
+# --- PROVISIONAL until the macOS probe (Task 0) reports ---------------------------------
+# Each is one line to change once Erik's Mac has run the probe; tests import these rather
+# than repeating their values.
+#
+# "direct": the manifest's command is the clone's absolute .mcp-venv python. "launcher":
+# the bundle carries server/launch.sh, which execs that same python on server.py.
+BUNDLE_VARIANT = "direct"
+# The clientInfo.name Claude Desktop sends on initialize.
+DESKTOP_CLIENT_NAMES = ("claude-ai",)
+# Whether Desktop must be restarted before a freshly installed extension starts.
+NEEDS_RESTART = False
+# A file (relative to home) Desktop writes when an extension is installed, or None when
+# the only evidence of an install is the server's own client record.
+INSTALL_SIGNAL = None
+# ------------------------------------------------------------------------------------------
+
+DESKTOP_KEY = "embeddington-local"
+BUNDLE_NAME = f"{DESKTOP_KEY}.mcpb"
+LAUNCHER_PATH = "server/launch.sh"
+CONFIG_RELPATH = Path("Library/Application Support/Claude/claude_desktop_config.json")
+APP_PATHS = (Path("/Applications/Claude.app"), Path("Applications/Claude.app"))
+
+# How long to wait for Desktop's first connection after its install window opens, and how
+# often to look. A person is reading a dialog and clicking, so minutes, not seconds.
+WAIT_TIMEOUT = 300
+WAIT_POLL = 2
+# Between quitting Desktop and reopening it: `open -a` on an app that is still shutting
+# down only brings the dying window forward.
+RESTART_PAUSE = 2
+ENTER_THREAD_NAME = "embeddington-desktop-enter"
+
+_UNCHANGED = "(unchanged)"
+_HIDDEN = "(hidden)"
+
+
+@dataclass(frozen=True)
+class DesktopInfo:
+    """Whether Claude Desktop can be wired here, whether it is installed, and its config."""
+
+    supported: bool
+    installed: bool
+    config_path: Path
+
+
+@dataclass(frozen=True)
+class MergePlan:
+    """A proposed edit to Desktop's config, computed before anything is written.
+
+    `before` is the file as read ("" when absent) and `after` what would be written; they
+    are equal when nothing needs to change or when `ok` is False. `foreign` names other
+    entries that look like embeddington (never their values). `reason` says why `ok` is
+    False.
+    """
+
+    ok: bool
+    before: str
+    after: str
+    adopted: bool
+    foreign: list
+    reason: str
+
+
+@dataclass(frozen=True)
+class DesktopResult:
+    """How Claude Desktop was wired, for the receipt.
+
+    `route` is one of extension, config, manual, skipped, not-installed or unsupported;
+    `connected` is True only when Desktop was seen connecting.
+    """
+
+    route: str
+    connected: bool
+
+
+def detect_desktop(*, platform, home, exists=Path.exists):
+    """Find Claude Desktop. macOS only in this release; elsewhere it is unsupported.
+
+    Args:
+        platform: `sys.platform`-style name ("darwin" on macOS).
+        home: the user's home directory.
+        exists: path-existence check (injected in tests).
+
+    Returns:
+        DesktopInfo. Installed means the app is in /Applications or ~/Applications, or
+        Desktop's config dir exists (it has run at least once).
+    """
+    home = Path(home)
+    config_path = home / CONFIG_RELPATH
+    if platform != "darwin":
+        return DesktopInfo(False, False, config_path)
+    apps = [p if p.is_absolute() else home / p for p in APP_PATHS]
+    installed = any(exists(p) for p in [*apps, config_path.parent])
+    return DesktopInfo(True, installed, config_path)
+
+
+def desktop_entry(repo_root):
+    """The server entry Desktop gets: absolute paths, and no secret in it.
+
+    Args:
+        repo_root: the clone root.
+
+    Returns:
+        {"command": <abs .mcp-venv python>, "args": [<abs mcp/server.py>], "env": LIMITED_ENV}.
+    """
+    root = Path(repo_root).absolute()
+    return {
+        "command": str(mcp_env.mcp_python(root)),
+        "args": [str(root / "mcp" / "server.py")],
+        "env": dict(mcp_env.LIMITED_ENV),
+    }
+
+
+def bundle_version(described):
+    """Turn `git describe` output into the semver a bundle manifest needs.
+
+    Args:
+        described: e.g. "v0.14.10", "v0.14.10-3-gabc1234", a bare SHA, or "unknown".
+
+    Returns:
+        "0.14.10", "0.14.10+3.gabc1234", "0.0.0+<sha>", or "0.0.0".
+    """
+    text = (described or "").strip()
+    release = re.fullmatch(r"v?(\d+\.\d+\.\d+)(?:-(.+))?", text)
+    if release:
+        base, extra = release.groups()
+        if not extra:
+            return base
+        return f"{base}+{re.sub(r'[^0-9A-Za-z]+', '.', extra).strip('.')}"
+    if re.fullmatch(r"[0-9a-f]{4,40}", text):
+        return f"0.0.0+{text}"
+    return "0.0.0"
+
+
+def bundle_manifest(repo_root, version):
+    """The extension's manifest.json, pointing at this clone.
+
+    Args:
+        repo_root: the clone root.
+        version: the clone's version as `git describe` gives it (coerced to semver here).
+
+    Returns:
+        The manifest dict. Its env is the limited-mode flag only.
+    """
+    entry = desktop_entry(repo_root)
+    if BUNDLE_VARIANT == "launcher":
+        entry_point, command, args = LAUNCHER_PATH, "${__dirname}/" + LAUNCHER_PATH, []
+    else:
+        entry_point, command, args = entry["command"], entry["command"], entry["args"]
+    return {
+        "manifest_version": "0.3",
+        "name": DESKTOP_KEY,
+        "display_name": "embeddington",
+        "version": bundle_version(version),
+        "description": "Search your local embeddington knowledge graph.",
+        "author": {"name": "embeddington"},
+        "server": {
+            "type": "binary",
+            "entry_point": entry_point,
+            "mcp_config": {"command": command, "args": args, "env": entry["env"]},
+        },
+        "compatibility": {"platforms": ["darwin"]},
+    }
+
+
+def _launcher_script(repo_root):
+    entry = desktop_entry(repo_root)
+    argv = " ".join(shlex.quote(part) for part in [entry["command"], *entry["args"]])
+    return f'#!/bin/sh\nexec {argv} "$@"\n'
+
+
+def build_bundle(repo_root, out_dir, version):
+    """Write the extension bundle (a zip with manifest.json at its root). Atomic.
+
+    Args:
+        repo_root: the clone root.
+        out_dir: where to put it (`<state dir>/desktop`); created if missing.
+        version: the clone's version, as `git describe` gives it.
+
+    Returns:
+        The bundle's path, `<out_dir>/embeddington-local.mcpb`.
+
+    Raises:
+        OSError: the directory or file could not be written.
+    """
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    target = out_dir / BUNDLE_NAME
+    manifest = json.dumps(bundle_manifest(repo_root, version), indent=2) + "\n"
+    fd, tmp = tempfile.mkstemp(dir=out_dir, prefix=".bundle.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh, zipfile.ZipFile(fh, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("manifest.json", manifest)
+            if BUNDLE_VARIANT == "launcher":
+                launcher = zipfile.ZipInfo(LAUNCHER_PATH)
+                launcher.external_attr = (stat.S_IFREG | 0o755) << 16
+                launcher.compress_type = zipfile.ZIP_DEFLATED
+                zf.writestr(launcher, _launcher_script(repo_root))
+        os.replace(tmp, target)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return target
+
+
+def open_bundle(run, path):
+    """Hand the bundle to macOS, which opens Claude Desktop's install window. Never raises.
+
+    Args:
+        run: runner.run-compatible callable.
+        path: the .mcpb file.
+
+    Returns:
+        Whether `open` succeeded.
+    """
+    return run(["open", str(path)]).rc == 0
+
+
+def restart_desktop(run, *, sleep=None):
+    """Quit Claude Desktop and open it again, so it reloads its config. Never raises.
+
+    Args:
+        run: runner.run-compatible callable.
+        sleep: pause function (default: time.sleep; injected in tests).
+
+    Returns:
+        Whether both the quit and the relaunch succeeded. A failed quit is not followed by
+        a relaunch, which would only bring the still-running app forward.
+    """
+    sleep = time.sleep if sleep is None else sleep
+    if run(["osascript", "-e", 'quit app "Claude"']).rc != 0:
+        return False
+    sleep(RESTART_PAUSE)
+    return run(["open", "-a", "Claude"]).rc == 0
+
+
+def _parse_at(raw):
+    try:
+        at = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
+def _desktop_seen(clients):
+    """(datetime, raw ISO) of the newest Desktop connection on record, or None."""
+    newest = None
+    for name in DESKTOP_CLIENT_NAMES:
+        entry = clients.get(name)
+        if not isinstance(entry, dict):
+            continue
+        at = _parse_at(entry.get("last_seen"))
+        if at is not None and (newest is None or at > newest[0]):
+            newest = (at, str(entry["last_seen"]))
+    return newest
+
+
+def _wait(read_clients, *, since, sleep, skip, timeout=WAIT_TIMEOUT, poll=WAIT_POLL):
+    """Poll the client record; "connected", "timeout" or "skipped".
+
+    Time is counted in poll intervals rather than read from a clock, so an injected sleep
+    makes the whole wait instant. The record is written to the second, so `since` is
+    floored to match.
+    """
+    floor = since.replace(microsecond=0)
+    waited = 0
+    while True:
+        seen = _desktop_seen(read_clients())
+        if seen is not None and seen[0] >= floor:
+            return "connected"
+        if waited >= timeout:
+            return "timeout"
+        if skip is not None and skip.is_set():
+            return "skipped"
+        sleep(poll)
+        waited += poll
+
+
+def wait_for_connection(
+    read_clients, *, since, sleep, timeout=WAIT_TIMEOUT, poll=WAIT_POLL, skip=None
+):
+    """Wait until Claude Desktop connects to the server, or give up.
+
+    Only clients named in DESKTOP_CLIENT_NAMES count, and only connections at or after
+    `since`: Claude Code, the installer's own check and old entries are ignored.
+
+    Args:
+        read_clients: zero-argument callable returning mcp_clients.read_clients()'s dict.
+        since: aware datetime; earlier connections don't count.
+        sleep: pause function (injected in tests).
+        timeout: seconds to wait in total.
+        poll: seconds between looks.
+        skip: optional threading.Event; once set, the wait ends at the next look.
+
+    Returns:
+        True iff Desktop connected in time.
+    """
+    outcome = _wait(read_clients, since=since, sleep=sleep, skip=skip, timeout=timeout, poll=poll)
+    return outcome == "connected"
+
+
+def _load(text):
+    """Parse a config's text; blank means an empty config. Raises ValueError."""
+    return {} if text is None or not text.strip() else json.loads(text)
+
+
+def _dump(data, like=""):
+    """2-space JSON, ending in a newline unless `like` (the file as read) didn't."""
+    text = json.dumps(data, indent=2, ensure_ascii=False)
+    return text if like.strip() and not like.endswith("\n") else text + "\n"
+
+
+def _points_at(spec, server_py):
+    args = spec.get("args") if isinstance(spec, dict) else None
+    return isinstance(args, list) and any(str(a) in server_py for a in args)
+
+
+def plan_config_merge(text, entry, repo_root):
+    """Work out the edit to Desktop's config without writing anything.
+
+    Only `mcpServers["embeddington-local"]` is added or updated. Every other key keeps its
+    value (re-serialised as 2-space JSON in key order). Other entries that look like
+    embeddington — the name contains "embeddington", or the args run this clone's
+    server.py — are listed in `foreign` by name and left exactly as they are.
+
+    Args:
+        text: the config file's text, or None when the file doesn't exist.
+        entry: the entry to install (see desktop_entry).
+        repo_root: the clone root.
+
+    Returns:
+        MergePlan. `ok` is False (and nothing may be written) when the text isn't valid
+        JSON, or its top level or `mcpServers` isn't an object.
+    """
+    before = text or ""
+    try:
+        data = _load(text)
+    except ValueError as exc:
+        where = f" (line {exc.lineno}, column {exc.colno})" if hasattr(exc, "lineno") else ""
+        return MergePlan(False, before, before, False, [], f"isn't valid JSON{where}")
+    if not isinstance(data, dict):
+        return MergePlan(False, before, before, False, [], "isn't a JSON object at the top level")
+    servers = data.get("mcpServers", {})
+    if not isinstance(servers, dict):
+        return MergePlan(False, before, before, False, [], "has an mcpServers that isn't an object")
+
+    root = Path(repo_root).absolute()
+    server_py = {str(root / "mcp" / "server.py"), str((root / "mcp" / "server.py").resolve())}
+    foreign = [
+        name
+        for name, spec in servers.items()
+        if name != DESKTOP_KEY and ("embeddington" in name.lower() or _points_at(spec, server_py))
+    ]
+    existing = servers.get(DESKTOP_KEY)
+    adopted = _points_at(existing, server_py)
+    if existing == entry:
+        return MergePlan(True, before, before, adopted, foreign, "")
+    data["mcpServers"] = {**servers, DESKTOP_KEY: entry}
+    return MergePlan(True, before, _dump(data, like=before), adopted, foreign, "")
+
+
+def _backup_path(path, now):
+    stamp = now.astimezone(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    candidate = path.with_name(f"{path.name}.embeddington-backup-{stamp}")
+    n = 1
+    while candidate.exists():
+        candidate = path.with_name(f"{path.name}.embeddington-backup-{stamp}-{n}")
+        n += 1
+    return candidate
+
+
+def apply_config_merge(path, plan, *, now):
+    """Write a planned edit: backup first, then an atomic swap of the real file.
+
+    The backup sits next to `path`. The new text goes to a temp file beside the resolved
+    file and is `os.replace`d onto it, so a symlinked config stays a symlink and the file
+    is never half-written. Its permissions are kept.
+
+    Args:
+        path: Desktop's config path.
+        plan: an ok MergePlan from plan_config_merge.
+        now: aware datetime for the backup's name.
+
+    Returns:
+        The backup's path, or None when there was no file to back up (it is created).
+
+    Raises:
+        ValueError: the plan isn't ok, or the file changed since it was planned.
+        OSError: the backup or the write failed (the original is then untouched).
+    """
+    if not plan.ok:
+        raise ValueError(f"refusing to write a config that {plan.reason}")
+    path = Path(path)
+    target = path.resolve()
+    current = target.read_text(encoding="utf-8") if target.exists() else ""
+    if current != plan.before:
+        raise ValueError("the config changed since it was previewed")
+
+    backup = None
+    mode = None
+    if target.exists():
+        backup = _backup_path(path, now)
+        shutil.copy2(target, backup)
+        mode = stat.S_IMODE(target.stat().st_mode)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(plan.after)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, target)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return backup
+
+
+def _read_config(path):
+    """(text or None, error or None) — an unreadable file is reported, never guessed at."""
+    try:
+        return path.read_text(encoding="utf-8"), None
+    except FileNotFoundError:
+        return None, None
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, f"couldn't be read ({exc.__class__.__name__})"
+
+
+def _plan_for(path, entry, repo_root):
+    text, error = _read_config(path)
+    if error:
+        return MergePlan(False, "", "", False, [], error)
+    return plan_config_merge(text, entry, repo_root)
+
+
+def _our_entry_present(plan):
+    try:
+        return DESKTOP_KEY in _load(plan.before).get("mcpServers", {})
+    except (ValueError, AttributeError, TypeError):
+        return False
+
+
+def _shown(text):
+    """The config as the preview shows it: our entry in full, every other value hidden.
+
+    Other entries can hold passwords and tokens, so only their names reach the screen.
+    In our own old entry, env values other than the limited-mode flag are hidden too.
+    """
+    data = _load(text)
+    shown = {key: _UNCHANGED for key in data if key != "mcpServers"}
+    if "mcpServers" in data:
+        servers = {}
+        for name, spec in data["mcpServers"].items():
+            if name != DESKTOP_KEY:
+                servers[name] = _UNCHANGED
+                continue
+            spec = dict(spec) if isinstance(spec, dict) else spec
+            if isinstance(spec, dict) and isinstance(spec.get("env"), dict):
+                spec["env"] = {
+                    k: v if mcp_env.LIMITED_ENV.get(k) == v else _HIDDEN
+                    for k, v in spec["env"].items()
+                }
+            servers[name] = spec
+        shown["mcpServers"] = servers
+    return json.dumps(shown, indent=2, ensure_ascii=False)
+
+
+def _preview(console, plan, path):
+    console.print(f"\nThe change to {path}:", markup=False, highlight=False, soft_wrap=True)
+    lines = difflib.unified_diff(
+        _shown(plan.before).splitlines(),
+        _shown(plan.after).splitlines(),
+        "now",
+        "after",
+        lineterm="",
+    )
+    for line in lines:
+        style = None
+        if line.startswith("+") and not line.startswith("+++"):
+            style = "green"
+        elif line.startswith("-") and not line.startswith("---"):
+            style = "red"
+        console.print(line, style=style, markup=False, highlight=False, soft_wrap=True)
+    if plan.before.strip() and _dump(_load(plan.before), like=plan.before) != plan.before:
+        console.print(
+            "[dim]The rest of the file is rewritten as plain 2-space JSON; every other "
+            "entry keeps its value.[/dim]"
+        )
+    if plan.foreign:
+        names = ", ".join(escape(name) for name in plan.foreign)
+        console.print(f"[dim]Left alone (yours, never edited): {names}[/dim]")
+
+
+def _print_manual(console, path, entry):
+    console.print("To add it by hand, put this inside [bold]mcpServers[/bold] in")
+    console.print(f"  {path}", markup=False, highlight=False, soft_wrap=True)
+    snippet = f'"{DESKTOP_KEY}": ' + json.dumps(entry, indent=2)
+    console.print(snippet, markup=False, highlight=False, soft_wrap=True)
+    console.print("then quit Claude Desktop (Cmd+Q) and open it again.")
+
+
+def _wait_with_enter(console, read_clients, *, since, sleep, input_fn):
+    """Wait for Desktop to connect while a background read lets Enter end the wait early.
+
+    The read can't be cancelled, so when the wait ends some other way the pending read is
+    finished with one more Enter. Left running, it would swallow the answer to whatever
+    the installer asks next.
+    """
+    console.print("Waiting for Claude Desktop to connect… (press Enter to skip)")
+    pressed = threading.Event()
+
+    def listen():
+        try:
+            input_fn()
+        except (EOFError, OSError, ValueError):
+            return  # no keyboard to skip with; the wait runs to its end
+        pressed.set()
+
+    listener = threading.Thread(target=listen, name=ENTER_THREAD_NAME, daemon=True)
+    listener.start()
+    outcome = _wait(read_clients, since=since, sleep=sleep, skip=pressed)
+    if listener.is_alive() and not pressed.is_set():
+        console.print("[dim]Press Enter to continue.[/dim]")
+    listener.join()
+    return outcome
+
+
+def _extension_error(detail):
+    return errors.SetupError(
+        "EMB-53",
+        f"Claude Desktop's extension couldn't be built or opened ({detail}).",
+        "Your organization may block Claude Desktop extensions. Adding embeddington to "
+        "Claude Desktop's config file works instead; I'll offer that next.",
+    )
+
+
+def _never_connected(after):
+    fixes = {
+        "extension": (
+            "If you clicked Install, quit Claude Desktop (Cmd+Q) and open it again; "
+            "`embeddington status` shows when it connects. If the install window never "
+            "appeared, the config file route below works instead."
+        ),
+        "config": (
+            "Quit Claude Desktop (Cmd+Q) and open it again; `embeddington status` shows "
+            "when it connects. Claude Desktop's Settings > Developer shows the server's "
+            "own error if it won't start."
+        ),
+    }
+    return errors.SetupError(
+        "EMB-55",
+        f"Claude Desktop didn't connect within {WAIT_TIMEOUT // 60} minutes.",
+        fixes[after],
+    )
+
+
+def _extension_route(console, run, repo_root, *, home, input_fn, read_clients, sleep, now):
+    """Build and open the bundle, then wait. A DesktopResult, or None to fall back."""
+    since = now()
+    out_dir = state_paths.resolve_state_dir(os.environ, home) / "desktop"
+    try:
+        bundle = build_bundle(repo_root, out_dir, update_record.clone_version(repo_root, run))
+    except OSError as exc:
+        ui.show_error(console, _extension_error(f"couldn't write it: {exc.strerror or exc}"))
+        return None
+    if not open_bundle(run, bundle):
+        ui.show_error(console, _extension_error("macOS wouldn't open it"))
+        return None
+
+    opened = "I opened Claude Desktop's install window. Click Install there to add embeddington."
+    if NEEDS_RESTART:
+        opened += " Desktop may need a restart."
+    console.print(opened)
+    outcome = _wait_with_enter(console, read_clients, since=since, sleep=sleep, input_fn=input_fn)
+    if outcome == "connected":
+        console.print("[green]✓[/green] Claude Desktop connected")
+        return DesktopResult("extension", True)
+    if outcome == "skipped":
+        console.print(
+            "[dim]Stopped waiting. `embeddington status` shows when Claude Desktop connects.[/dim]"
+        )
+        return DesktopResult("extension", False)
+    ui.show_error(console, _never_connected("extension"))
+    return None
+
+
+def _config_route(console, run, info, repo_root, *, input_fn, read_clients, sleep, now):
+    """Preview, back up and write our one entry; then offer a restart on its own yes."""
+    entry = desktop_entry(repo_root)
+    plan = _plan_for(info.config_path, entry, repo_root)
+    if not plan.ok:
+        ui.show_error(
+            console,
+            errors.SetupError(
+                "EMB-54",
+                f"Claude Desktop's config {plan.reason}, so I left it untouched.",
+                "Fix the file (or move it aside) and run embeddington-setup again, or add "
+                "the entry below by hand.",
+            ),
+        )
+        _print_manual(console, info.config_path, entry)
+        return DesktopResult("manual", False)
+    if plan.after == plan.before:
+        console.print("[green]✓[/green] Claude Desktop's config already has embeddington.")
+    else:
+        _preview(console, plan, info.config_path)
+        if not ui.confirm(
+            console,
+            "Add embeddington to Claude Desktop's config? (backup first)",
+            default=True,
+            input_fn=input_fn,
+        ):
+            _print_manual(console, info.config_path, entry)
+            return DesktopResult("manual", False)
+        try:
+            backup = apply_config_merge(info.config_path, plan, now=now())
+        except (OSError, ValueError) as exc:
+            console.print(
+                f"[yellow]Couldn't update Claude Desktop's config ({escape(str(exc))}); "
+                "it is unchanged.[/yellow]"
+            )
+            _print_manual(console, info.config_path, entry)
+            return DesktopResult("manual", False)
+        console.print("[green]✓[/green] Added embeddington to Claude Desktop's config.")
+        if backup is not None:
+            console.print(f"  The old one is saved as {backup}", markup=False, soft_wrap=True)
+
+    if not ui.confirm(
+        console, "Restart Claude Desktop now? (closes open chats)", input_fn=input_fn
+    ):
+        console.print("Quit Claude Desktop (Cmd+Q) and open it again when you're ready.")
+        return DesktopResult("config", False)
+    since = now()
+    if not restart_desktop(run, sleep=sleep):
+        console.print(
+            "[yellow]Couldn't restart Claude Desktop. Quit it (Cmd+Q) and open it "
+            "again yourself.[/yellow]"
+        )
+        return DesktopResult("config", False)
+    outcome = _wait_with_enter(console, read_clients, since=since, sleep=sleep, input_fn=input_fn)
+    if outcome == "connected":
+        console.print("[green]✓[/green] Claude Desktop connected")
+        return DesktopResult("config", True)
+    if outcome == "timeout":
+        ui.show_error(console, _never_connected("config"))
+    return DesktopResult("config", False)
+
+
+def offer_desktop_wiring(
+    console, run, repo_root, *, assume_yes, input_fn, home, platform, read_clients, sleep, now
+):
+    """Offer to add embeddington to Claude Desktop (macOS, interactive runs only).
+
+    The extension route goes first: build the bundle, open Desktop's install window, wait
+    for Desktop to connect (Enter skips the wait). If the window can't be opened or Desktop
+    never connects, the config route shows the exact change, asks, backs up and writes our
+    one entry, then asks separately before restarting Desktop. A config that already holds
+    our entry is refreshed there rather than doubled up with an extension.
+
+    Args:
+        console: rich Console.
+        run: runner.run-compatible callable.
+        repo_root: the clone root.
+        assume_yes: unattended run; nothing is opened, read for writing or written.
+        input_fn: prompt reader (also read on a background thread for Enter-to-skip).
+        home: the user's home directory.
+        platform: `sys.platform`-style name.
+        read_clients: zero-argument callable returning the MCP client record.
+        sleep: pause function (injected in tests).
+        now: zero-argument callable returning an aware datetime.
+
+    Returns:
+        DesktopResult.
+    """
+    if platform != "darwin":
+        return DesktopResult("unsupported", False)
+    if assume_yes:
+        return DesktopResult("skipped", False)
+    info = detect_desktop(platform=platform, home=home)
+    if not info.installed:
+        return DesktopResult("not-installed", False)
+
+    repo_root = Path(repo_root)
+    plan = _plan_for(info.config_path, desktop_entry(repo_root), repo_root)
+    if plan.ok and plan.after == plan.before and _our_entry_present(plan):
+        console.print("[green]✓[/green] Claude Desktop's config already has embeddington.")
+        return DesktopResult("config", _desktop_seen(read_clients()) is not None)
+
+    console.print(
+        "Claude Desktop can search the graph too: I'll build a small extension and open "
+        "Claude Desktop's own install window for it."
+    )
+    if not ui.confirm(
+        console, "Add embeddington to Claude Desktop?", default=True, input_fn=input_fn
+    ):
+        return DesktopResult("skipped", False)
+
+    flow = {"input_fn": input_fn, "read_clients": read_clients, "sleep": sleep, "now": now}
+    if not (plan.ok and _our_entry_present(plan)):
+        result = _extension_route(console, run, repo_root, home=home, **flow)
+        if result is not None:
+            return result
+    return _config_route(console, run, info, repo_root, **flow)
+
+
+def _config_has_our_entry(path):
+    text, error = _read_config(path)
+    if error or text is None:
+        return False
+    try:
+        servers = _load(text).get("mcpServers", {})
+    except (ValueError, AttributeError):
+        return False
+    return isinstance(servers, dict) and DESKTOP_KEY in servers
+
+
+def desktop_status(home, platform, read_clients):
+    """One phrase for `embeddington status` and the doctor. Read-only.
+
+    A Desktop connection on record wins: an extension install leaves no trace in the
+    config, so the record is the only evidence of it.
+
+    Args:
+        home: the user's home directory.
+        platform: `sys.platform`-style name.
+        read_clients: zero-argument callable returning the MCP client record.
+
+    Returns:
+        "connected <ISO>", "wired, never connected", "not wired", "not installed" or
+        "unsupported".
+    """
+    if platform != "darwin":
+        return "unsupported"
+    seen = _desktop_seen(read_clients())
+    if seen is not None:
+        return f"connected {seen[1]}"
+    info = detect_desktop(platform=platform, home=home)
+    if not info.installed:
+        return "not installed"
+    signal = INSTALL_SIGNAL is not None and (Path(home) / INSTALL_SIGNAL).exists()
+    if signal or _config_has_our_entry(info.config_path):
+        return "wired, never connected"
+    return "not wired"

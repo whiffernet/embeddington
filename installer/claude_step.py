@@ -12,19 +12,37 @@ independent of the shell, the working directory, or whether the client is a GUI.
 
 import json
 import os
+import shutil
 import subprocess
+import sys
+import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
 
-from installer import errors, mcp_env, ui
+from installer import desktop, errors, mcp_clients, mcp_env, ui
 
 
-def offer_claude_wiring(console, run, repo_root, *, assume_yes, which=None, input_fn=input):
-    """Configure the MCP server, install its deps, prove it starts, and offer reach.
+def offer_claude_wiring(
+    console,
+    run,
+    repo_root,
+    *,
+    assume_yes,
+    which=None,
+    input_fn=input,
+    platform=None,
+    home=None,
+    read_clients=None,
+    sleep=None,
+    now=None,
+):
+    """Install the server's deps once, prove it starts, then offer each Claude found.
 
-    Order matters, but not in the way it once did: nothing here writes configuration at
-    all. server.py reads the password from the consumer stack's own .env, so a Claude
-    Desktop user — who has no CLI on PATH and inherits no shell exports — is served without
-    this step running at all.
+    Claude Code (the `claude` CLI on PATH) gets the every-directory registration offer;
+    Claude Desktop (macOS) gets its own offer, made only after a real MCP handshake
+    passes, because Desktop launches the server with nobody watching a terminal. Nothing
+    here writes a password: server.py reads consumer/.env itself.
 
     Never fatal. Every failure here is shown and stepped over; the graph is complete and
     queryable without any of it.
@@ -33,27 +51,49 @@ def offer_claude_wiring(console, run, repo_root, *, assume_yes, which=None, inpu
         console: rich Console for output.
         run: Callable that runs a subprocess command (takes cmd argv list).
         repo_root: Path to the repo root.
-        assume_yes: If True, skip prompts and assume affirmative answers.
+        assume_yes: If True, skip prompts and assume affirmative answers. Unattended
+            runs never register Claude Code or touch Claude Desktop.
         which: Callable to locate a binary on PATH (default: shutil.which).
         input_fn: Callable to read user input (default: builtins.input).
+        platform: `sys.platform`-style name (default: sys.platform).
+        home: home directory (default: Path.home()).
+        read_clients: zero-argument callable returning the MCP client record (default:
+            mcp_clients.read_clients).
+        sleep: pause function for the Desktop connection wait (default: time.sleep).
+        now: zero-argument callable returning an aware datetime (default: UTC now).
 
     Returns:
-        WiringResult describing each half of the outcome.
+        WiringResult describing each part of the outcome.
     """
-    import shutil
-
     which = shutil.which if which is None else which
-    if which("claude") is None:
+    platform = sys.platform if platform is None else platform
+    home = Path.home() if home is None else Path(home)
+    has_code = which("claude") is not None
+    has_desktop = desktop.detect_desktop(platform=platform, home=home).installed
+    if not (has_code or has_desktop):
         console.print(
-            "[dim]Claude Code isn't on your PATH. The server reads its password from "
-            "consumer/.env on its own, so Claude Desktop works once you point it at "
-            "mcp/server.py (see mcp/README.md); the graph works either way.[/dim]"
+            "[dim]Neither Claude Code nor Claude Desktop is installed here, so there is "
+            "nothing to wire up. The graph works either way; mcp/README.md shows how to "
+            "connect Claude later.[/dim]"
         )
         return WiringResult("no-claude", "not-run", "not-offered")
+    if assume_yes and not has_code:
+        # Claude Desktop is wired only with someone at the keyboard, so an unattended run
+        # has nothing to install the server's dependencies for.
+        console.print(
+            "[dim]Claude Desktop is set up only in an interactive run: run "
+            "embeddington-setup again to add embeddington to it.[/dim]"
+        )
+        return WiringResult("skipped", "not-run", "not-offered")
 
+    found = " and ".join(
+        name
+        for name, present in (("Claude Code", has_code), ("Claude Desktop", has_desktop))
+        if present
+    )
     if not ui.confirm(
         console,
-        "Claude Code detected. Wire up the embeddington MCP server (installs mcp/ deps)?",
+        f"{found} detected. Wire up the embeddington MCP server (installs mcp/ deps)?",
         default=True,
         assume_yes=assume_yes,
         input_fn=input_fn,
@@ -82,22 +122,57 @@ def offer_claude_wiring(console, run, repo_root, *, assume_yes, which=None, inpu
         return WiringResult("installed", verify_status, "not-offered")
 
     console.print("\n[green]✓[/green] MCP server verified — it starts and answers.")
-    registration = offer_user_scope(
-        console, run, repo_root, assume_yes=assume_yes, input_fn=input_fn
-    )
+    registration = "no-cli"
+    if has_code:
+        registration = offer_user_scope(
+            console, run, repo_root, assume_yes=assume_yes, input_fn=input_fn
+        )
+        if registration in ("registered", "refreshed"):
+            console.print(
+                f"  Registered as [bold]{USER_SCOPE_NAME}[/bold] — run [bold]claude[/bold] "
+                "from anywhere and it's there."
+            )
+        else:
+            console.print(
+                "  To query the graph: [bold]cd <your clone> && claude[/bold], then approve "
+                "the 'embeddington' server. No venv activation and no exported password — "
+                "the server reads consumer/.env itself."
+            )
 
-    if registration in ("registered", "refreshed"):
-        console.print(
-            f"  Registered as [bold]{USER_SCOPE_NAME}[/bold] — run [bold]claude[/bold] "
-            "from anywhere and it's there."
+    desktop_result = None
+    if has_desktop:
+        desktop_result = _offer_desktop(
+            console,
+            run,
+            repo_root,
+            assume_yes=assume_yes,
+            input_fn=input_fn,
+            home=home,
+            platform=platform,
+            read_clients=mcp_clients.read_clients if read_clients is None else read_clients,
+            sleep=time.sleep if sleep is None else sleep,
+            now=(lambda: datetime.now(timezone.utc)) if now is None else now,
         )
-    else:
-        console.print(
-            "  To query the graph: [bold]cd <your clone> && claude[/bold], then approve "
-            "the 'embeddington' server. No venv activation and no exported password — "
-            "the server reads consumer/.env itself."
-        )
-    return WiringResult("installed", verify_status, registration)
+    return WiringResult("installed", verify_status, registration, desktop_result)
+
+
+def _offer_desktop(console, run, repo_root, *, assume_yes, **wiring):
+    """Gate the Desktop offer on a real handshake, run once, then make the offer.
+
+    Desktop starts the server on its own, so a failure there surfaces only as a closed
+    connection inside the app. The handshake check (in limited mode, so it passes while
+    the stores are still coming up) is what makes the offer safe to make. Unattended runs
+    skip both: they never touch Desktop.
+
+    Returns:
+        desktop.DesktopResult.
+    """
+    if not assume_yes:
+        error = mcp_verification_error(*smoke_test_server(run, repo_root))
+        if error is not None:
+            ui.show_error(console, error)
+            return desktop.DesktopResult("skipped", False)
+    return desktop.offer_desktop_wiring(console, run, repo_root, assume_yes=assume_yes, **wiring)
 
 
 def ensure_claude_wiring(console, run, repo_root):
@@ -456,5 +531,9 @@ class WiringResult:
 
     deps: str  # installed | skipped | failed | no-claude
     verify: str  # verified | deps | password | stack | ... | not-run
-    # registered | refreshed | declined | skipped-unattended | failed | not-offered
+    # registered | refreshed | declined | skipped-unattended | failed | not-offered |
+    # no-cli (Claude Desktop only: there is no Claude Code to register with)
     registration: str
+    # The Claude Desktop part: a desktop.DesktopResult, or None when Desktop wasn't found
+    # or the server never verified.
+    desktop: "desktop.DesktopResult | None" = None

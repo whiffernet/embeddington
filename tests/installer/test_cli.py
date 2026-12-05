@@ -80,6 +80,7 @@ def make_deps(rec):
         ),
         "smoke_test_server": lambda: ("ok", ""),
         "registered_command": lambda: None,
+        "desktop_status": lambda: "unsupported",
         "install_cron": rec.step("install_cron", "skipped-unattended"),
         "refresh_cron": rec.step("refresh_cron", "unchanged"),
         "run_uninstall": rec.step("uninstall", 0),
@@ -551,6 +552,23 @@ def test_install_receipt_states_what_was_proven_not_attempted():
 
     desktop = cli._claude_receipt(WiringResult("no-claude", "not-run", "not-offered"))
     assert "Claude Desktop" in desktop
+    assert "Desktop:" not in verified, "no Desktop line when Desktop wasn't found"
+
+
+def test_install_receipt_reports_claude_desktop_too():
+    from installer.desktop import DesktopResult
+
+    def receipt(route, connected, registration="no-cli"):
+        desktop = DesktopResult(route, connected)
+        return cli._claude_receipt(WiringResult("installed", "verified", registration, desktop))
+
+    both = receipt("extension", True, registration="registered")
+    assert "every directory" in both and "Desktop:" in both and "connected" in both
+    assert "Claude Code" in receipt("extension", True), "says Claude Code wasn't found"
+    assert "restart" in receipt("config", False).lower()
+    assert "connected" in receipt("config", True)
+    assert "by hand" in receipt("manual", False)
+    assert "Desktop:" in receipt("skipped", False)
 
 
 # --- routing waits for the Docker ladder (issue #87) ------------------------
@@ -931,6 +949,23 @@ def test_doctor_passes_when_wired_to_this_clones_interpreter(tmp_path, monkeypat
     deps = make_deps(Recorder(state=ALL_GOOD))
     deps["registered_command"] = lambda: [str(py), str(tmp_path / "mcp" / "server.py")]
     assert _rows(deps)[0]["mcp python"][0] is True
+
+
+def test_doctor_desktop_row_is_advisory_and_only_where_desktop_exists(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path)
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    rows, _ = _rows(deps)
+    assert "desktop" not in rows, "off macOS the doctor stays quiet about Desktop"
+
+    deps["desktop_status"] = lambda: "wired, never connected"
+    rows, healthy = _rows(deps)
+    assert rows["desktop"][0] is False and "never connected" in rows["desktop"][1]
+    assert healthy is True  # advisory: never changes the verdict
+
+    deps["desktop_status"] = lambda: "connected 2026-12-04T12:00:00+00:00"
+    assert _rows(deps)[0]["desktop"] == (True, "connected 2026-12-04T12:00:00+00:00")
+    deps["desktop_status"] = lambda: "not wired"
+    assert _rows(deps)[0]["desktop"][0] is True
 
 
 def test_doctor_checks_the_project_mcp_json_interpreter(tmp_path, monkeypatch):

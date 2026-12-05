@@ -10,10 +10,11 @@ a daemon that did not answer means the containers' state is unknown, not "down".
 
 import os
 import shutil
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from installer import mcp_clients, mcp_env, update_record
+from installer import desktop, mcp_clients, mcp_env, update_record
 
 STATUS_SCHEMA = 1
 SCHEDULE_LABEL = "cron 06:00"
@@ -35,8 +36,8 @@ def _newest_seen(clients):
     return newest
 
 
-def _claude(deps, repo_root, env, home):
-    """The ``claude`` section: Claude Code registration, interpreter health, last contact."""
+def _claude(deps, repo_root, env, home, platform):
+    """The ``claude`` section: Claude Code and Desktop wiring, interpreter health, contact."""
     expected = mcp_env.mcp_python(repo_root)
     on_path = shutil.which("claude", path=env.get("PATH")) is not None
     registered = deps["registered_command"]() if on_path else None
@@ -50,17 +51,17 @@ def _claude(deps, repo_root, env, home):
         wired = Path(registered[0])
         python_ok = wired.exists() and wired == expected
 
+    clients = mcp_clients.read_clients(env=env, home=home)
     return {
         "code": code,
-        # Filled in by the Claude Desktop work; "unknown" until it knows.
-        "desktop": "unknown",
+        "desktop": desktop.desktop_status(home, platform, lambda: clients),
         "mcp_python": str(expected),
         "mcp_python_ok": python_ok,
-        "last_connected": _newest_seen(mcp_clients.read_clients(env=env, home=home)),
+        "last_connected": _newest_seen(clients),
     }
 
 
-def collect_status(deps, *, run, repo_root, env=None, home=None):
+def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
     """Gather the install's status without changing anything.
 
     Args:
@@ -70,6 +71,8 @@ def collect_status(deps, *, run, repo_root, env=None, home=None):
         repo_root: the clone root.
         env: environment mapping (default: os.environ).
         home: home directory (default: Path.home()).
+        platform: `sys.platform`-style name (default: sys.platform); Claude Desktop is
+            reported only on macOS.
 
     Returns:
         A JSON-serializable dict with keys schema, install_path, version, stack, updates,
@@ -77,6 +80,7 @@ def collect_status(deps, *, run, repo_root, env=None, home=None):
     """
     env = os.environ if env is None else env
     home = Path.home() if home is None else Path(home)
+    platform = sys.platform if platform is None else platform
     repo_root = Path(repo_root)
 
     st = deps["detect_state"](None)
@@ -108,7 +112,7 @@ def collect_status(deps, *, run, repo_root, env=None, home=None):
         "schedule": SCHEDULE_LABEL if deps["cron_present"]() else None,
     }
 
-    claude = _claude(deps, repo_root, env, home)
+    claude = _claude(deps, repo_root, env, home, platform)
 
     fix = []
     if not st.docker_present:
@@ -147,9 +151,9 @@ def collect_status(deps, *, run, repo_root, env=None, home=None):
 
 
 def _mark(value):
-    if value in ("running", "registered"):
+    if value in ("running", "registered") or value.startswith("connected"):
         return "[green]✓[/green]"
-    if value in ("down", "not answering", "not installed", "not registered"):
+    if value in ("down", "not answering", "not installed", "not registered", "not wired"):
         return "[red]✗[/red]"
     return "[yellow]?[/yellow]"
 
@@ -182,6 +186,8 @@ def render_status(console, status):
         console.print("  Updates:  no successful run recorded yet")
     console.print(f"  Schedule: {updates['schedule'] or 'not scheduled'}")
     console.print(f"  Claude Code: {_mark(claude['code'])} {claude['code']}")
+    if claude["desktop"] != "unsupported":  # no Claude Desktop on this platform: say nothing
+        console.print(f"  Claude Desktop: {_mark(claude['desktop'])} {claude['desktop']}")
     if claude["last_connected"]:
         console.print(f"  Last client connection: {claude['last_connected']}")
     for line in status["fix"]:

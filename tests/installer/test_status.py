@@ -26,12 +26,14 @@ def claude_on_path(tmp_path):
     return str(bin_dir)
 
 
-def collect(tmp_path, *, rec=None, path="", overrides=None):
+def collect(tmp_path, *, rec=None, path="", overrides=None, platform="linux"):
     deps = make_deps(rec or Recorder(state=UP))
     deps.update(overrides or {})
     env = {"PATH": path, "EMBEDDINGTON_HOME": str(tmp_path / "state")}
     run = FakeRun([RunResult(0, "v1.2.3\n", "")])
-    return status.collect_status(deps, run=run, repo_root=tmp_path, env=env, home=tmp_path)
+    return status.collect_status(
+        deps, run=run, repo_root=tmp_path, env=env, home=tmp_path, platform=platform
+    )
 
 
 def test_all_keys_present_and_json_serializable(tmp_path):
@@ -49,7 +51,7 @@ def test_all_keys_present_and_json_serializable(tmp_path):
     }
     assert got["install_path"] == str(tmp_path)
     assert got["version"] == "v1.2.3"
-    assert got["claude"]["desktop"] == "unknown"
+    assert got["claude"]["desktop"] == "unsupported"
     json.dumps(got)
 
 
@@ -195,3 +197,30 @@ def test_render_status_prints_without_markup_errors(tmp_path):
     status.render_status(out, collect(tmp_path))
     text = out.file.getvalue()
     assert "v1.2.3" in text and "Stack" in text
+
+
+def test_desktop_reads_the_config_and_the_client_record_on_macos(tmp_path):
+    from installer import desktop
+
+    config = tmp_path / "Library/Application Support/Claude/claude_desktop_config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"mcpServers": {"embeddington-local": {}}}))
+    assert collect(tmp_path, platform="darwin")["claude"]["desktop"] == "wired, never connected"
+
+    env = {"EMBEDDINGTON_HOME": str(tmp_path / "state")}
+    path = mcp_clients.clients_path(env=env, home=tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamp = "2026-12-04T12:00:00+00:00"
+    path.write_text(json.dumps({desktop.DESKTOP_CLIENT_NAMES[0]: {"last_seen": stamp}}))
+    got = collect(tmp_path, platform="darwin")
+    assert got["claude"]["desktop"] == f"connected {stamp}"
+
+    out = Console(file=io.StringIO(), force_terminal=False, width=120)
+    status.render_status(out, got)
+    assert "Claude Desktop: " in out.file.getvalue()
+
+
+def test_render_status_leaves_desktop_out_where_it_does_not_exist(tmp_path):
+    out = Console(file=io.StringIO(), force_terminal=False, width=120)
+    status.render_status(out, collect(tmp_path))
+    assert "Claude Desktop" not in out.file.getvalue()

@@ -50,7 +50,9 @@ def test_status_json_has_schema_1_and_all_keys(capsys):
     doc = json.loads(capsys.readouterr().out)  # the whole of stdout is one document
     assert doc["schema"] == 1
     assert set(doc) == {"schema", "install_path", "version", "stack", "updates", "claude", "fix"}
-    assert doc["claude"]["desktop"] == "unknown"
+    desktop = doc["claude"]["desktop"]  # this machine's real answer: unsupported off macOS
+    documented = ("unsupported", "not installed", "not wired", "wired, never connected")
+    assert desktop in documented or desktop.startswith("connected ")
 
 
 def test_check_json_mirrors_doctor_rows(capsys):

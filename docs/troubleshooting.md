@@ -319,6 +319,41 @@ A healthy server prints a startup line and exits cleanly when its input closes. 
 outcome prints the real reason, which your client would otherwise report only as a closed
 connection.
 
+<a id="emb-53"></a>
+### EMB-53 — Desktop extension couldn't be built or opened
+
+On a Mac, the installer offers Claude Desktop a small extension and opens Desktop's own
+install window for it. This code means that didn't happen: the extension file couldn't be
+written, or macOS wouldn't open it. The most common cause is an organization that blocks
+Claude Desktop extensions. Nothing was changed, and the installer goes straight on to the
+other route: adding one entry, `embeddington-local`, to Claude Desktop's config file. It
+shows you the exact change first and backs the file up before writing it.
+
+<a id="emb-54"></a>
+### EMB-54 — Claude Desktop's config isn't valid JSON — left untouched
+
+Claude Desktop's config file (`~/Library/Application Support/Claude/claude_desktop_config.json`)
+couldn't be read as JSON, so the installer didn't touch it. Claude Desktop itself can't
+read a broken file either. Fix the file, or move it aside so Desktop starts a fresh one,
+then run `embeddington-setup` again. Or add the entry the installer printed by hand,
+inside `mcpServers`, and quit and reopen Claude Desktop. The installer only ever adds or
+updates the `embeddington-local` entry; anything else in the file, including an
+`embeddington` entry you added yourself, is left exactly as it is.
+
+<a id="emb-55"></a>
+### EMB-55 — Claude Desktop never connected after wiring
+
+Claude Desktop was given the server, but it didn't connect within five minutes. If you
+clicked Install in Desktop's window, or let the installer add the config entry, quit
+Claude Desktop fully (Cmd+Q) and open it again. `embeddington status` shows when it
+connects. If it still doesn't, Claude Desktop's Settings > Developer shows the server's
+own error, and this check runs the same server by hand:
+
+```bash
+# run from: repo root
+.mcp-venv/bin/python installer/mcp_smoke.py mcp/server.py
+```
+
 <a id="emb-61"></a>
 ### EMB-61 — couldn't inspect store contents before deletion
 
