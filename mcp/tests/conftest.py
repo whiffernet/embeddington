@@ -25,3 +25,14 @@ def _safe_env(monkeypatch, tmp_path):
     # The ClientRecorder middleware writes <state dir>/mcp_clients.json on every handshake;
     # keep tests off the real state dir.
     monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path))
+    # Release scoping: config resolves DEFAULT_RELEASE and CURRENT_RELEASE_FILE at import,
+    # before this fixture runs, so a host's EMBEDDINGTON_DEFAULT_RELEASE or a real
+    # current_release file would rescope every default call. Clear both: the env (for
+    # tests that reload config) and the values config already holds.
+    no_release_file = tmp_path / "no_current_release"
+    monkeypatch.delenv("EMBEDDINGTON_DEFAULT_RELEASE", raising=False)
+    monkeypatch.setenv("EMBEDDINGTON_CURRENT_RELEASE_FILE", str(no_release_file))
+    import config
+
+    monkeypatch.setattr(config, "DEFAULT_RELEASE", None)
+    monkeypatch.setattr(config, "CURRENT_RELEASE_FILE", no_release_file)

@@ -53,9 +53,12 @@ def test_several_releases_and_nothing_declared_fails_loud():
     with pytest.raises(ReleaseUndeclared) as e:
         resolve_scope(None, present=BOTH)
     msg = str(e.value)
-    assert (
-        "australia, brazil" in msg and "release=" in msg and "EMBEDDINGTON_DEFAULT_RELEASE" in msg
-    )
+    # Three asserts, not one wrapped expression: the identifier transform changes this
+    # line's length by one character, and a single expression near the 100-column limit
+    # formats differently in the two repos.
+    assert "australia, brazil" in msg
+    assert "release=" in msg
+    assert "EMBEDDINGTON_DEFAULT_RELEASE" in msg
 
 
 def test_never_derives_current_from_names():

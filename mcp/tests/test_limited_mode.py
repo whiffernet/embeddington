@@ -16,6 +16,17 @@ NOT_RESTORED = "http://q answered HTTP 404 — collection 'technology' does not 
 UNAUTHORIZED = "http://q answered HTTP 401 — credential rejected"
 
 
+def _needs_installer(module):
+    """Skip unless ``module`` imports the way the server imports it (``_import_from_repo``).
+
+    The installer package exists only in embeddington, beside ``mcp/``; the standalone
+    claudeGraph repo has none. Checking through the server's own import path means the
+    test skips exactly where its assertions cannot hold, and never where they can.
+    """
+    if srv._import_from_repo(module) is None:
+        pytest.skip(f"{module} is not importable here: no installer package beside the server")
+
+
 @pytest.fixture(autouse=True)
 def _isolated_state(monkeypatch, tmp_path):
     """Restore module state after each test and keep the real state dir untouched."""
@@ -360,6 +371,7 @@ def test_consumer_managed_false_when_mcp_env_override_exists(tmp_path, monkeypat
 
 
 def test_consumer_managed_true_for_installer_layout(tmp_path, monkeypatch):
+    _needs_installer("installer.install_record")
     monkeypatch.setattr(srv, "_consumer_managed", _REAL_CONSUMER_MANAGED)
     monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
     repo = tmp_path / "repo"
@@ -427,17 +439,24 @@ def test_consumer_managed_false_when_breadcrumb_is_a_directory(tmp_path, monkeyp
 
 
 def test_import_from_repo_does_not_shadow_the_mcp_sdk(monkeypatch):
-    """The repo root must be APPENDED: after every site-packages entry, never first."""
+    """The repo root must be APPENDED: after every site-packages entry, never first.
+
+    The append happens before the import, so the ordering holds whether or not the
+    installer package exists and this runs in both repos. Where the package sits at the
+    repo root (embeddington), the appended root must also resolve it.
+    """
     import sys
 
     root = str(srv.Path(srv.__file__).resolve().parent.parent)
     site = [p for p in sys.path if "site-packages" in p]
     assert site, "test needs a site-packages entry on sys.path"
     monkeypatch.setattr(sys, "path", [p for p in sys.path if p != root])
-    assert srv._import_from_repo("installer.update_record") is not None
+    module = srv._import_from_repo("installer.update_record")
     assert root in sys.path
     assert sys.path[0] != root
     assert sys.path.index(root) > max(i for i, p in enumerate(sys.path) if "site-packages" in p)
+    if (srv.Path(root) / "installer" / "update_record.py").is_file():
+        assert module is not None
 
 
 def test_import_from_repo_returns_none_for_missing_module():

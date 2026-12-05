@@ -8,6 +8,17 @@ import pytest
 import server as srv
 
 
+def _needs_installer(module):
+    """Skip unless ``module`` imports the way the server imports it (``_import_from_repo``).
+
+    The installer package exists only in embeddington, beside ``mcp/``; the standalone
+    claudeGraph repo has none. Checking through the server's own import path means the
+    test skips exactly where its assertions cannot hold, and never where they can.
+    """
+    if srv._import_from_repo(module) is None:
+        pytest.skip(f"{module} is not importable here: no installer package beside the server")
+
+
 def _set_state(monkeypatch, mode, qdrant="ok", consumer_managed=True):
     monkeypatch.setattr(srv, "_mode", mode)
     monkeypatch.setattr(srv, "_limited_reasons", ["Qdrant is down"] if mode == "limited" else [])
@@ -75,6 +86,7 @@ async def test_status_answers_in_full_mode(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_status_reads_update_record(monkeypatch, tmp_path):
+    _needs_installer("installer.update_record")
     _set_state(monkeypatch, "full")
     (tmp_path / "last_update").write_text(
         json.dumps({"at": "2026-12-01T00:00:00Z", "version": "v9.9.9", "mode": "diffs"})
@@ -173,6 +185,7 @@ async def test_handshake_writes_the_record_under_the_state_dir(tmp_path, managed
     """
     from fastmcp import Client
 
+    _needs_installer("installer.mcp_clients")
     async with Client(srv.mcp, mode="legacy"):
         pass
     data = json.loads((tmp_path / "mcp_clients.json").read_text())
