@@ -62,3 +62,40 @@ def test_contract_constants(tmp_path):
     assert mcp_env.MCP_ENV_DIR == ".mcp-venv"
     assert mcp_env.LIMITED_ENV == {"EMBEDDINGTON_LIMITED_MODE": "1"}
     assert mcp_env.mcp_python(tmp_path) == tmp_path / ".mcp-venv" / "bin" / "python"
+
+
+# --- the env every installer-written config carries (#164 F2) -------------------------
+
+
+def test_server_env_is_exactly_limited_mode_for_the_default_state_dir(tmp_path):
+    env = {}
+    assert mcp_env.server_env(env=env, home=tmp_path) == mcp_env.LIMITED_ENV
+    spelled_out = {"EMBEDDINGTON_HOME": str(tmp_path / ".local/share/embeddington")}
+    assert mcp_env.server_env(env=spelled_out, home=tmp_path) == mcp_env.LIMITED_ENV
+    xdg_default = {"XDG_DATA_HOME": str(tmp_path / ".local/share")}
+    assert mcp_env.server_env(env=xdg_default, home=tmp_path) == mcp_env.LIMITED_ENV
+
+
+def test_server_env_names_a_non_default_state_dir(tmp_path):
+    """A server Claude Desktop starts from the Dock has launchd's environment, not the
+    shell's; without this it would read and write a different state dir."""
+    custom = {"EMBEDDINGTON_HOME": str(tmp_path / "state")}
+    assert mcp_env.server_env(env=custom, home=tmp_path) == {
+        **mcp_env.LIMITED_ENV,
+        "EMBEDDINGTON_HOME": str(tmp_path / "state"),
+    }
+    xdg = {"XDG_DATA_HOME": str(tmp_path / "xdg")}
+    assert mcp_env.server_env(env=xdg, home=tmp_path)["EMBEDDINGTON_HOME"] == str(
+        tmp_path / "xdg" / "embeddington"
+    )
+
+
+def test_server_env_makes_a_relative_state_dir_absolute(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    got = mcp_env.server_env(env={"EMBEDDINGTON_HOME": "state"}, home=tmp_path / "home")
+    assert got["EMBEDDINGTON_HOME"] == str(tmp_path / "state")
+
+
+def test_server_env_defaults_to_the_process_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "elsewhere"))
+    assert mcp_env.server_env()["EMBEDDINGTON_HOME"] == str(tmp_path / "elsewhere")

@@ -175,6 +175,88 @@ def _offer_desktop(console, run, repo_root, *, assume_yes, **wiring):
     return desktop.offer_desktop_wiring(console, run, repo_root, assume_yes=assume_yes, **wiring)
 
 
+def offer_desktop_only(
+    console,
+    run,
+    repo_root,
+    *,
+    input_fn=input,
+    platform=None,
+    home=None,
+    read_clients=None,
+    sleep=None,
+    now=None,
+):
+    """`embeddington-setup --desktop`: just the Claude Desktop offer, for an install.
+
+    For someone who said no when an update offered it, or who installed Claude Desktop
+    after embeddington. Sets the server's own environment up first when it is missing
+    (asking to add Desktop is consent to what Desktop needs), then the same handshake
+    check and offer the installer makes. Interactive only: the caller never runs it
+    unattended.
+
+    Args:
+        console: rich Console for output.
+        run: runner.run-compatible callable.
+        repo_root: the clone root.
+        input_fn: prompt reader.
+        platform: `sys.platform`-style name (default: sys.platform).
+        home: home directory (default: Path.home()).
+        read_clients: zero-argument callable returning the MCP client record (default:
+            mcp_clients.read_clients).
+        sleep: pause function for the connection wait (default: time.sleep).
+        now: zero-argument callable returning an aware datetime (default: UTC now).
+
+    Returns:
+        desktop.DesktopResult; route "failed" when the server's environment couldn't be
+        set up or the server failed its handshake (the error is shown).
+    """
+    platform = sys.platform if platform is None else platform
+    home = Path.home() if home is None else Path(home)
+    repo_root = Path(repo_root)
+    if platform != "darwin":
+        console.print("Claude Desktop setup is for macOS; there is nothing to add here.")
+        return desktop.DesktopResult("unsupported", False)
+    if not desktop.detect_desktop(platform=platform, home=home).installed:
+        console.print(
+            "Claude Desktop isn't installed here. Install it, open it once, then run "
+            f"{desktop.OFFER_COMMAND} again."
+        )
+        return desktop.DesktopResult("not-installed", False)
+
+    if not mcp_env.mcp_deps_installed(run, repo_root):
+        if mcp_env.ensure_mcp_env(run, repo_root) == "failed":
+            req = repo_root / "mcp" / "requirements.txt"
+            ui.show_error(
+                console,
+                errors.SetupError(
+                    "EMB-51",
+                    "Installing the MCP server's dependencies failed (the graph itself is fine).",
+                    f"Run `.mcp-venv/bin/pip install -r {req}` manually to see why. If "
+                    f"`.mcp-venv` doesn't exist yet, first run "
+                    f"`.venv/bin/python -m venv {repo_root / mcp_env.MCP_ENV_DIR}`.",
+                ),
+            )
+            return desktop.DesktopResult("failed", False)
+
+    error = mcp_verification_error(*smoke_test_server(run, repo_root))
+    if error is not None:
+        ui.show_error(console, error)
+        return desktop.DesktopResult("failed", False)
+    return desktop.offer_desktop_wiring(
+        console,
+        run,
+        repo_root,
+        assume_yes=False,
+        input_fn=input_fn,
+        home=home,
+        platform=platform,
+        read_clients=mcp_clients.read_clients if read_clients is None else read_clients,
+        sleep=time.sleep if sleep is None else sleep,
+        now=(lambda: datetime.now(timezone.utc)) if now is None else now,
+    )
+
+
 def ensure_claude_wiring(console, run, repo_root):
     """Prompt-free wiring refresh for the update path. Never raises, never asks.
 
@@ -413,7 +495,9 @@ USER_SCOPE_NAME = "embeddington-local"
 
 def _mcp_add_argv(repo_root):
     """The registration command. Absolute paths are mandatory, not tidy: measured, a
-    relative command under user scope is never spawned at all from another directory."""
+    relative command under user scope is never spawned at all from another directory.
+    The env is `mcp_env.server_env()`: limited mode, plus the state dir when it isn't the
+    default."""
     return [
         "claude",
         "mcp",
@@ -421,7 +505,7 @@ def _mcp_add_argv(repo_root):
         USER_SCOPE_NAME,
         "--scope",
         "user",
-        *(arg for k, v in mcp_env.LIMITED_ENV.items() for arg in ("-e", f"{k}={v}")),
+        *(arg for k, v in mcp_env.server_env().items() for arg in ("-e", f"{k}={v}")),
         "--",
         str(mcp_env.mcp_python(repo_root)),
         str(repo_root / "mcp" / "server.py"),

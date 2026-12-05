@@ -132,6 +132,8 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
             "Claude points at a different or missing Python for the server. "
             "Run: embeddington update"
         )
+    if claude["desktop"] == "not wired":
+        fix.append(f"To use the graph from Claude Desktop too, run: {desktop.OFFER_COMMAND}")
 
     return {
         "schema": STATUS_SCHEMA,

@@ -13,6 +13,8 @@ existing interpreter is never recreated and its packages are never force-upgrade
 import os
 from pathlib import Path
 
+from consumer import state_paths
+
 MCP_ENV_DIR = ".mcp-venv"
 LEGACY_ENV_DIR = ".venv"
 
@@ -22,6 +24,32 @@ LAUNCHER = "mcp/run-server"
 # Written into every config for a consumer-managed local install, so a stack that is
 # still starting does not make the client report a closed connection.
 LIMITED_ENV = {"EMBEDDINGTON_LIMITED_MODE": "1"}
+
+
+def server_env(env=None, home=None):
+    """The env block for every config the installer writes (Claude Code, Claude Desktop).
+
+    `LIMITED_ENV`, plus `EMBEDDINGTON_HOME` when the installer's state dir is not the
+    default. A client started outside the shell (Claude Desktop from the Dock gets
+    launchd's environment) does not see the shell's `EMBEDDINGTON_HOME` or
+    `XDG_DATA_HOME`, so its server would otherwise read and write a different state dir
+    from the installer's. The value is a path, never a secret.
+
+    Args:
+        env: environment mapping the installer resolves its state dir from (default:
+            os.environ).
+        home: the user's home directory (default: Path.home()).
+
+    Returns:
+        A new dict: exactly `LIMITED_ENV` when the state dir is
+        `<home>/.local/share/embeddington`, else that plus the absolute state dir.
+    """
+    env = os.environ if env is None else env
+    home = Path.home() if home is None else Path(home)
+    resolved = state_paths.resolve_state_dir(env, home).absolute()
+    if resolved == state_paths.resolve_state_dir({}, home).absolute():
+        return dict(LIMITED_ENV)
+    return {**LIMITED_ENV, "EMBEDDINGTON_HOME": str(resolved)}
 
 
 def mcp_python(repo_root: Path) -> Path:

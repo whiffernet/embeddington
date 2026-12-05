@@ -10,6 +10,7 @@ from rich.console import Console
 
 from installer import cli, errors
 from installer.claude_step import WiringResult
+from installer.desktop import DesktopResult
 from installer.state import InstallState
 
 ALL_GOOD = InstallState(True, True, True, True, True, True)
@@ -36,6 +37,10 @@ class Recorder:
         # Whether the clone's old .venv has them (an install from before .mcp-venv).
         self.legacy_mcp_deps = False
         self.shim_calls = []
+        # The Claude Desktop offer: calls made, what it returns, a remembered decline.
+        self.desktop_calls = []
+        self.desktop_result = DesktopResult("extension", True)
+        self.desktop_declined = False
 
     def step(self, name, ret=None):
         def _step(*args, **kwargs):
@@ -107,6 +112,16 @@ def make_deps(rec):
         ),
         # Whether <clone>/.venv/bin/embeddington (the shim's target) exists.
         "command_target_present": lambda: True,
+        # Claude Desktop on an interactive update, and `embeddington-setup --desktop`.
+        "has_terminal": lambda: True,
+        "offer_desktop": lambda console, input_fn: (
+            rec.desktop_calls.append("offer") or rec.desktop_result
+        ),
+        "desktop_only": lambda console, input_fn: (
+            rec.desktop_calls.append("only") or rec.desktop_result
+        ),
+        "desktop_declined": lambda: rec.desktop_declined,
+        "remember_desktop_decline": lambda: rec.desktop_calls.append("remember"),
     }
 
 
@@ -1203,3 +1218,97 @@ def test_check_json_prints_only_json(capsys):
     assert cli.main(["--check", "--json"], console=console(), deps=make_deps(rec)) == 0
     doc = json.loads(capsys.readouterr().out)
     assert doc["healthy"] is True and doc["schema"] == 1
+
+
+# --- Claude Desktop on an interactive update, and --desktop (#164 F6) ------------------
+
+
+def _update_with_desktop(argv=("--update",), *, status="not wired", smoke=("ok", ""), **rec_kw):
+    from rich.console import Console
+
+    rec = Recorder(state=ALL_GOOD)
+    for key, value in rec_kw.items():
+        setattr(rec, key, value)
+    deps = make_deps(rec)
+    deps["desktop_status"] = lambda: status
+    deps["smoke_test_server"] = lambda: smoke
+    con = Console(record=True, width=200)
+    rc = cli.main(list(argv), console=con, deps=deps, input_fn=lambda: "")
+    return rc, rec, con.export_text()
+
+
+def test_an_interactive_update_offers_desktop_when_it_is_not_wired():
+    rc, rec, text = _update_with_desktop()
+    assert rc == 0
+    assert rec.desktop_calls == ["offer"]
+    assert "Desktop:" in text and "connected through its extension" in text
+
+
+def test_an_unattended_update_never_offers_desktop():
+    rc, rec, _ = _update_with_desktop(("--update", "--yes"))
+    assert rc == 0 and rec.desktop_calls == []
+
+
+def test_an_update_with_no_terminal_never_offers_desktop():
+    from rich.console import Console
+
+    rec = Recorder(state=ALL_GOOD)
+    deps = make_deps(rec)
+    deps["desktop_status"] = lambda: "not wired"
+    deps["has_terminal"] = lambda: False
+    assert cli.main(["--update"], console=Console(record=True), deps=deps, input_fn=input) == 0
+    assert rec.desktop_calls == []
+
+
+def test_desktop_is_offered_only_when_this_runs_smoke_test_passed():
+    rc, rec, _ = _update_with_desktop(smoke=("failed", "boom"))
+    assert rc == 0 and rec.desktop_calls == []
+
+
+def test_desktop_is_not_offered_unless_it_is_installed_and_not_wired():
+    for status in ("unsupported", "not installed", "wired, never connected", "connected 2026"):
+        rc, rec, _ = _update_with_desktop(status=status)
+        assert rc == 0 and rec.desktop_calls == [], status
+
+
+def test_a_declined_desktop_offer_is_remembered_and_names_the_later_command():
+    rc, rec, text = _update_with_desktop(desktop_result=DesktopResult("skipped", False))
+    assert rc == 0
+    assert rec.desktop_calls == ["offer", "remember"]
+    assert "embeddington-setup --desktop" in text
+
+
+def test_a_remembered_decline_is_not_asked_again():
+    rc, rec, _ = _update_with_desktop(desktop_declined=True)
+    assert rc == 0 and rec.desktop_calls == []
+
+
+def test_desktop_flag_runs_only_the_desktop_offer():
+    rec = Recorder(state=ALL_GOOD)
+    out = console()
+    assert cli.main(["--desktop"], console=out, deps=make_deps(rec), input_fn=lambda: "") == 0
+    assert rec.desktop_calls == ["only"]
+    assert "git_pull" not in rec.order and "import" not in rec.order
+
+
+def test_desktop_flag_never_runs_unattended():
+    rec = Recorder(state=ALL_GOOD)
+    out = console()
+    assert cli.main(["--desktop", "--yes"], console=out, deps=make_deps(rec)) == 0
+    assert rec.desktop_calls == []
+    assert "embeddington-setup --desktop" in out.file.getvalue()
+
+
+def test_desktop_flag_on_a_bare_machine_is_emb34():
+    rec = Recorder(state=FRESH)
+    out = console()
+    assert cli.main(["--desktop"], console=out, deps=make_deps(rec), input_fn=lambda: "") == 1
+    assert "EMB-34" in out.file.getvalue() and rec.desktop_calls == []
+
+
+def test_doctor_desktop_row_names_the_command_when_not_wired(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path)
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    deps["desktop_status"] = lambda: "not wired"
+    ok, detail = _rows(deps)[0]["desktop"]
+    assert ok is True and "embeddington-setup --desktop" in detail

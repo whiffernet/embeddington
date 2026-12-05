@@ -24,7 +24,7 @@ from tests.installer.conftest import FakeRun
 T0 = datetime(2026, 12, 4, 12, 0, 0, 500000, tzinfo=timezone.utc)
 CONFIG_REL = Path("Library/Application Support/Claude/claude_desktop_config.json")
 SECRET = "hunter2-never-print-me"
-TOKEN = "ghp_never_print_me_either"
+TOKEN = "sentinel-token-never-print-me"
 SMOKE_OK = RunResult(0, json.dumps({"tools": list(claude_step.EXPECTED_TOOLS)}), "")
 
 
@@ -32,6 +32,13 @@ SMOKE_OK = RunResult(0, json.dumps({"tools": list(claude_step.EXPECTED_TOOLS)}),
 def _state_dir_in_tmp(tmp_path, monkeypatch):
     """The bundle is written under the state dir; never let a test reach the real one."""
     monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
+
+
+def default_state_dir(monkeypatch, home):
+    """Resolve the state dir to its default under `home` (no override in the env)."""
+    monkeypatch.delenv("EMBEDDINGTON_HOME", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(home))
 
 
 def console():
@@ -178,6 +185,7 @@ def test_detect_desktop_on_macos_finds_the_app_or_its_config_dir(tmp_path):
 
 @pytest.mark.parametrize("variant", ["direct", "launcher"])
 def test_bundle_is_a_zip_with_manifest_at_root_and_no_secrets(tmp_path, monkeypatch, variant):
+    default_state_dir(monkeypatch, tmp_path)
     monkeypatch.setattr(desktop, "BUNDLE_VARIANT", variant)
     monkeypatch.setenv("ARANGO_PASSWORD", SECRET)
     root = clone(tmp_path)
@@ -249,13 +257,37 @@ def test_bundle_version_is_semver(described, version):
     assert desktop.bundle_version(described) == version
 
 
-def test_desktop_entry_carries_absolute_paths_and_only_the_limited_flag(tmp_path):
+def test_desktop_entry_carries_absolute_paths_and_only_the_limited_flag(tmp_path, monkeypatch):
+    default_state_dir(monkeypatch, tmp_path)
     root = clone(tmp_path)
     assert desktop.desktop_entry(root) == {
         "command": str(mcp_env.mcp_python(root)),
         "args": [str(root / "mcp" / "server.py")],
         "env": {"EMBEDDINGTON_LIMITED_MODE": "1"},
     }
+
+
+def test_desktop_entry_and_bundle_name_a_non_default_state_dir(tmp_path):
+    """Desktop started from the Dock has launchd's environment, so its server would
+    otherwise read and write the default state dir, not the installer's."""
+    root = clone(tmp_path)
+    expected = {"EMBEDDINGTON_LIMITED_MODE": "1", "EMBEDDINGTON_HOME": str(tmp_path / "state")}
+    assert desktop.desktop_entry(root)["env"] == expected
+    assert desktop.bundle_manifest(root, "v0.14.10")["server"]["mcp_config"]["env"] == expected
+
+
+def test_preview_shows_our_state_dir_but_hides_every_other_env_value(tmp_path):
+    ours = {
+        "command": "/x/python",
+        "args": ["/x/server.py"],
+        "env": {
+            "EMBEDDINGTON_LIMITED_MODE": "1",
+            "EMBEDDINGTON_HOME": "/x/state",
+            "ARANGO_PASSWORD": SECRET,
+        },
+    }
+    shown = desktop._shown(_config({"embeddington-local": ours}))
+    assert "/x/state" in shown and SECRET not in shown
 
 
 def test_open_bundle_and_restart_commands(tmp_path):
@@ -644,17 +676,43 @@ def test_timeout_without_clicking_install_offers_the_previewed_config_merge(tmp_
     assert [b.read_text() for b in backups_of(home / CONFIG_REL)] == [config]
 
 
-def test_enter_skips_the_wait_without_falling_back(tmp_path):
-    home = mac_home(tmp_path, _config({}))
+def test_enter_skip_then_clicked_install_writes_nothing(tmp_path):
+    """Pressing Enter ends the wait; the same question decides whether to fall back."""
+    config = _config({})
+    home = mac_home(tmp_path, config)
     run = Mac()
-    term = Terminal(["y"], enter_at=10)
+    # Yes to the offer; Enter at 10s; Enter (the default, yes) to "did you click Install?".
+    term = Terminal(["y", ""], enter_at=10)
 
     got, out = offer(tmp_path, run=run, term=term, home=home)
 
-    assert got == desktop.DesktopResult("extension", False)
     assert term.clock == 10
-    assert "EMB-55" not in out
-    assert backups_of(home / CONFIG_REL) == []
+    assert CLICKED in out
+    assert got == desktop.DesktopResult("extension", False)
+    assert "EMB-55" not in out, "nothing timed out"
+    assert "embeddington status" in out
+    assert "Add embeddington to Claude Desktop's config?" not in out
+    assert (home / CONFIG_REL).read_text() == config and backups_of(home / CONFIG_REL) == []
+
+
+def test_enter_skip_then_not_clicked_offers_the_previewed_config_merge(tmp_path):
+    """An organization block, or a bundle Desktop rejects, shows only inside Desktop's
+    window; pressing Enter is the natural reaction, and must not strand the fallback."""
+    root = clone(tmp_path)
+    config = _config({})
+    home = mac_home(tmp_path, config)
+    run = Mac()
+    # The offer, Enter at 10s, "no, I didn't click Install", the config edit, no restart.
+    term = Terminal(["y", "n", "y", "n"], enter_at=10)
+
+    got, out = offer(tmp_path, run=run, term=term, home=home)
+
+    assert CLICKED in out
+    assert '+    "embeddington-local": {' in out, "the change is shown before it is made"
+    assert got == desktop.DesktopResult("config", False)
+    servers = json.loads((home / CONFIG_REL).read_text())["mcpServers"]
+    assert servers == {"embeddington-local": desktop.desktop_entry(root)}
+    assert [b.read_text() for b in backups_of(home / CONFIG_REL)] == [config]
 
 
 def test_invalid_desktop_config_is_never_written(tmp_path):
@@ -805,3 +863,31 @@ def test_desktop_status_wired_or_not(tmp_path):
 )
 def test_desktop_status_not_installed(tmp_path):
     assert desktop.desktop_status(tmp_path, "darwin", lambda: {}) == "not installed"
+
+
+# --- a declined offer on update is remembered (#164 F6) -----------------------------
+
+
+def test_a_decline_is_remembered_in_the_state_dir(tmp_path):
+    env = {"EMBEDDINGTON_HOME": str(tmp_path / "state")}
+    assert desktop.offer_declined(env=env, home=tmp_path) is False
+    desktop.remember_decline(env=env, home=tmp_path, now=T0)
+    assert desktop.offer_declined(env=env, home=tmp_path) is True
+    assert (tmp_path / "state" / desktop.DECLINE_NAME).is_file()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_remembering_a_decline_never_raises(tmp_path):
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o500)
+    try:
+        env = {"EMBEDDINGTON_HOME": str(locked / "state")}
+        desktop.remember_decline(env=env, home=tmp_path)  # must not raise
+        assert desktop.offer_declined(env=env, home=tmp_path) is False
+    finally:
+        locked.chmod(0o700)
+
+
+def test_the_later_command_is_the_desktop_flag():
+    assert desktop.OFFER_COMMAND == "embeddington-setup --desktop"

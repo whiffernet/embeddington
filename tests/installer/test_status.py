@@ -224,3 +224,17 @@ def test_render_status_leaves_desktop_out_where_it_does_not_exist(tmp_path):
     out = Console(file=io.StringIO(), force_terminal=False, width=120)
     status.render_status(out, collect(tmp_path))
     assert "Claude Desktop" not in out.file.getvalue()
+
+
+def test_an_installed_but_unwired_desktop_gets_a_fix_line(tmp_path):
+    (tmp_path / "Library/Application Support/Claude").mkdir(parents=True)  # Desktop has run
+    got = collect(tmp_path, platform="darwin")
+    assert got["claude"]["desktop"] == "not wired"
+    assert any("embeddington-setup --desktop" in line for line in got["fix"])
+
+
+def test_no_desktop_fix_line_off_macos_or_when_not_installed(tmp_path):
+    assert not any("--desktop" in line for line in collect(tmp_path)["fix"])
+    got = collect(tmp_path, platform="darwin")  # no app, no config dir: not installed
+    if got["claude"]["desktop"] == "not installed":  # a Mac running this has /Applications
+        assert not any("--desktop" in line for line in got["fix"])

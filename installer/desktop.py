@@ -32,8 +32,8 @@ from consumer import state_paths
 from installer import errors, mcp_env, ui, update_record
 
 # --- PROVISIONAL until the macOS probe (Task 0) reports ---------------------------------
-# Each is one line to change once Erik's Mac has run the probe; tests import these rather
-# than repeating their values.
+# Each is one line to change once the macOS probe has run; tests import these rather than
+# repeating their values.
 #
 # "direct": the manifest's command is the clone's absolute .mcp-venv python. "launcher":
 # the bundle carries server/launch.sh, which execs that same python on server.py.
@@ -64,6 +64,8 @@ ENTER_THREAD_NAME = "embeddington-desktop-enter"
 
 _UNCHANGED = "(unchanged)"
 _HIDDEN = "(hidden)"
+# Env keys of our own entry the preview may print: a path, never a secret.
+_SHOWN_ENV = ("EMBEDDINGTON_HOME",)
 
 
 @dataclass(frozen=True)
@@ -97,7 +99,8 @@ class MergePlan:
 class DesktopResult:
     """How Claude Desktop was wired, for the receipt.
 
-    `route` is one of extension, config, manual, skipped, not-installed or unsupported;
+    `route` is one of extension, config, manual, skipped, not-installed, unsupported or
+    failed (`embeddington-setup --desktop` couldn't get the server ready to offer);
     `connected` is True only when Desktop was seen connecting. `foreign` names the other
     embeddington entries in Desktop's config (names only): with any present, a connection
     may have been theirs, because the record holds only a client name and a time, so it is
@@ -130,20 +133,24 @@ def detect_desktop(*, platform, home, exists=Path.exists):
     return DesktopInfo(True, installed, config_path)
 
 
-def desktop_entry(repo_root):
+def desktop_entry(repo_root, *, home=None):
     """The server entry Desktop gets: absolute paths, and no secret in it.
 
     Args:
         repo_root: the clone root.
+        home: the user's home directory (default: Path.home()); decides whether the
+            installer's state dir is the default one.
 
     Returns:
-        {"command": <abs .mcp-venv python>, "args": [<abs mcp/server.py>], "env": LIMITED_ENV}.
+        {"command": <abs .mcp-venv python>, "args": [<abs mcp/server.py>], "env": ...}
+        where env is `mcp_env.server_env`: the limited-mode flag, plus
+        `EMBEDDINGTON_HOME` when the state dir isn't the default.
     """
     root = Path(repo_root).absolute()
     return {
         "command": str(mcp_env.mcp_python(root)),
         "args": [str(root / "mcp" / "server.py")],
-        "env": dict(mcp_env.LIMITED_ENV),
+        "env": mcp_env.server_env(home=home),
     }
 
 
@@ -168,17 +175,19 @@ def bundle_version(described):
     return "0.0.0"
 
 
-def bundle_manifest(repo_root, version):
+def bundle_manifest(repo_root, version, *, home=None):
     """The extension's manifest.json, pointing at this clone.
 
     Args:
         repo_root: the clone root.
         version: the clone's version as `git describe` gives it (coerced to semver here).
+        home: the user's home directory (default: Path.home()).
 
     Returns:
-        The manifest dict. Its env is the limited-mode flag only.
+        The manifest dict. Its env is `desktop_entry`'s: the limited-mode flag, plus the
+        state dir when it isn't the default.
     """
-    entry = desktop_entry(repo_root)
+    entry = desktop_entry(repo_root, home=home)
     if BUNDLE_VARIANT == "launcher":
         entry_point, command, args = LAUNCHER_PATH, "${__dirname}/" + LAUNCHER_PATH, []
     else:
@@ -199,19 +208,20 @@ def bundle_manifest(repo_root, version):
     }
 
 
-def _launcher_script(repo_root):
-    entry = desktop_entry(repo_root)
+def _launcher_script(repo_root, home=None):
+    entry = desktop_entry(repo_root, home=home)
     argv = " ".join(shlex.quote(part) for part in [entry["command"], *entry["args"]])
     return f'#!/bin/sh\nexec {argv} "$@"\n'
 
 
-def build_bundle(repo_root, out_dir, version):
+def build_bundle(repo_root, out_dir, version, *, home=None):
     """Write the extension bundle (a zip with manifest.json at its root). Atomic.
 
     Args:
         repo_root: the clone root.
         out_dir: where to put it (`<state dir>/desktop`); created if missing.
         version: the clone's version, as `git describe` gives it.
+        home: the user's home directory (default: Path.home()).
 
     Returns:
         The bundle's path, `<out_dir>/embeddington-local.mcpb`.
@@ -222,7 +232,7 @@ def build_bundle(repo_root, out_dir, version):
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     target = out_dir / BUNDLE_NAME
-    manifest = json.dumps(bundle_manifest(repo_root, version), indent=2) + "\n"
+    manifest = json.dumps(bundle_manifest(repo_root, version, home=home), indent=2) + "\n"
     fd, tmp = tempfile.mkstemp(dir=out_dir, prefix=".bundle.", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as fh, zipfile.ZipFile(fh, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -231,7 +241,7 @@ def build_bundle(repo_root, out_dir, version):
                 launcher = zipfile.ZipInfo(LAUNCHER_PATH)
                 launcher.external_attr = (stat.S_IFREG | 0o755) << 16
                 launcher.compress_type = zipfile.ZIP_DEFLATED
-                zf.writestr(launcher, _launcher_script(repo_root))
+                zf.writestr(launcher, _launcher_script(repo_root, home))
         os.replace(tmp, target)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
@@ -482,7 +492,8 @@ def _shown(text):
     """The config as the preview shows it: our entry in full, every other value hidden.
 
     Other entries can hold passwords and tokens, so only their names reach the screen.
-    In our own old entry, env values other than the limited-mode flag are hidden too.
+    In our own old entry, env values other than the limited-mode flag and the state dir
+    are hidden too.
     """
     data = _load(text)
     shown = {key: _UNCHANGED for key in data if key != "mcpServers"}
@@ -495,7 +506,7 @@ def _shown(text):
             spec = dict(spec) if isinstance(spec, dict) else spec
             if isinstance(spec, dict) and isinstance(spec.get("env"), dict):
                 spec["env"] = {
-                    k: v if mcp_env.LIMITED_ENV.get(k) == v else _HIDDEN
+                    k: v if mcp_env.LIMITED_ENV.get(k) == v or k in _SHOWN_ENV else _HIDDEN
                     for k, v in spec["env"].items()
                 }
             servers[name] = spec
@@ -610,7 +621,8 @@ def _extension_route(console, run, repo_root, *, home, foreign, input_fn, read_c
     since = now()
     out_dir = state_paths.resolve_state_dir(os.environ, home) / "desktop"
     try:
-        bundle = build_bundle(repo_root, out_dir, update_record.clone_version(repo_root, run))
+        version = update_record.clone_version(repo_root, run)
+        bundle = build_bundle(repo_root, out_dir, version, home=home)
     except OSError as exc:
         ui.show_error(console, _extension_error(f"couldn't write it: {exc.strerror or exc}"))
         return None
@@ -626,28 +638,32 @@ def _extension_route(console, run, repo_root, *, home, foreign, input_fn, read_c
     if outcome == "connected":
         _report_connected(console, foreign)
         return DesktopResult("extension", True, foreign)
-    if outcome == "skipped":
-        console.print(
-            "[dim]Stopped waiting. `embeddington status` shows when Claude Desktop connects.[/dim]"
-        )
-        return DesktopResult("extension", False, foreign)
-    # The extension may be installed and just not started yet; adding a config entry as
-    # well would register embeddington twice. Only a person can say which it is.
+    # Timed out, or Enter ended the wait. The extension may be installed and just not
+    # started yet, and adding a config entry as well would register embeddington twice.
+    # Or Desktop refused it (an organization block, a bundle it rejects), which shows only
+    # inside Desktop's own window, and pressing Enter is the natural reaction. Only a
+    # person can say which it is, so both endings ask.
     if ui.confirm(
         console,
         "Claude Desktop hasn't connected yet. Did you click Install in Claude Desktop's window?",
         default=True,
         input_fn=input_fn,
     ):
-        ui.show_error(console, _never_connected("extension"))
+        if outcome == "timeout":
+            ui.show_error(console, _never_connected("extension"))
+        else:
+            console.print(
+                "[dim]Stopped waiting. `embeddington status` shows when Claude Desktop "
+                "connects.[/dim]"
+            )
         return DesktopResult("extension", False, foreign)
     console.print("Then I'll add embeddington to Claude Desktop's config file instead.")
     return None
 
 
-def _config_route(console, run, info, repo_root, *, input_fn, read_clients, sleep, now):
+def _config_route(console, run, info, repo_root, *, home, input_fn, read_clients, sleep, now):
     """Preview, back up and write our one entry; then offer a restart on its own yes."""
-    entry = desktop_entry(repo_root)
+    entry = desktop_entry(repo_root, home=home)
     plan = _plan_for(info.config_path, entry, repo_root)
     if not plan.ok:
         ui.show_error(
@@ -713,8 +729,9 @@ def offer_desktop_wiring(
     """Offer to add embeddington to Claude Desktop (macOS, interactive runs only).
 
     The extension route goes first: build the bundle, open Desktop's install window, wait
-    for Desktop to connect (Enter skips the wait). If the window can't be opened, or Desktop
-    never connects and the person says they didn't click Install, the config route shows
+    for Desktop to connect (Enter ends the wait early). If the window can't be opened, or
+    Desktop hasn't connected when the wait ends (timed out or skipped) and the person says
+    they didn't click Install, the config route shows
     the exact change, asks, backs up and writes our one entry, then asks separately before
     restarting Desktop. A config that already holds our entry is refreshed there rather
     than doubled up with an extension. With other embeddington entries in the config, a
@@ -744,7 +761,7 @@ def offer_desktop_wiring(
         return DesktopResult("not-installed", False)
 
     repo_root = Path(repo_root)
-    plan = _plan_for(info.config_path, desktop_entry(repo_root), repo_root)
+    plan = _plan_for(info.config_path, desktop_entry(repo_root, home=home), repo_root)
     if plan.ok and plan.after == plan.before and _our_entry_present(plan):
         console.print("[green]✓[/green] Claude Desktop's config already has embeddington.")
         seen = _desktop_seen(read_clients()) is not None
@@ -766,10 +783,18 @@ def offer_desktop_wiring(
         )
         if result is not None:
             return result
-    return _config_route(console, run, info, repo_root, **flow)
+    return _config_route(console, run, info, repo_root, home=home, **flow)
 
 
-def _config_has_our_entry(path):
+def config_has_our_entry(path):
+    """True iff Desktop's config at `path` has our `embeddington-local` entry. Read-only.
+
+    Args:
+        path: Desktop's config path.
+
+    Returns:
+        False when the file is absent, unreadable, not JSON, or has no such entry.
+    """
     text, error = _read_config(path)
     if error or text is None:
         return False
@@ -804,6 +829,54 @@ def desktop_status(home, platform, read_clients):
     if not info.installed:
         return "not installed"
     signal = INSTALL_SIGNAL is not None and (Path(home) / INSTALL_SIGNAL).exists()
-    if signal or _config_has_our_entry(info.config_path):
+    if signal or config_has_our_entry(info.config_path):
         return "wired, never connected"
     return "not wired"
+
+
+# --- the offer on update, and remembering a "no" (#164 F6) ------------------------------
+
+# What a person runs to be offered Claude Desktop again, after saying no on an update.
+OFFER_COMMAND = "embeddington-setup --desktop"
+# In the state dir: present once someone declined the offer an interactive update made.
+DECLINE_NAME = "desktop_offer_declined.json"
+
+
+def _decline_path(env, home):
+    env = os.environ if env is None else env
+    home = Path.home() if home is None else Path(home)
+    return state_paths.resolve_state_dir(env, home) / DECLINE_NAME
+
+
+def offer_declined(env=None, home=None):
+    """True once someone declined the Claude Desktop offer an update made. Read-only.
+
+    Args:
+        env: environment mapping the state dir resolves from (default: os.environ).
+        home: the user's home directory (default: Path.home()).
+
+    Returns:
+        Whether the decline marker is in the state dir.
+    """
+    return _decline_path(env, home).is_file()
+
+
+def remember_decline(env=None, home=None, now=None):
+    """Note in the state dir that the update's Desktop offer was declined. Never raises.
+
+    Updates then stop asking; `OFFER_COMMAND` still makes the offer on request. A marker
+    that can't be written only means the next interactive update asks again.
+
+    Args:
+        env: environment mapping the state dir resolves from (default: os.environ).
+        home: the user's home directory (default: Path.home()).
+        now: an aware datetime to record (default: UTC now).
+    """
+    now = datetime.now(timezone.utc) if now is None else now
+    path = _decline_path(env, home)
+    body = json.dumps({"declined_at": now.replace(microsecond=0).isoformat()}) + "\n"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+    except OSError:
+        pass

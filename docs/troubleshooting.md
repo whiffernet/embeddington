@@ -360,6 +360,10 @@ Claude Desktop extensions. Nothing was changed, and the installer goes straight 
 other route: adding one entry, `embeddington-local`, to Claude Desktop's config file. It
 shows you the exact change first and backs the file up before writing it.
 
+An organization block can also show up only inside Claude Desktop's own window, after the
+installer opened it. Then press Enter to stop waiting and answer "no" when the installer
+asks whether you clicked Install: it moves on to the config file the same way.
+
 <a id="emb-54"></a>
 ### EMB-54 — Claude Desktop's config isn't valid JSON — left untouched
 
@@ -375,14 +379,17 @@ updates the `embeddington-local` entry. Every other entry keeps its values, incl
 <a id="emb-55"></a>
 ### EMB-55 — Claude Desktop never connected after wiring
 
-Claude Desktop was given the server, but it didn't connect within five minutes. If you
-clicked Install in Desktop's window, the installer leaves it at that rather than also
-adding a config entry, which would register embeddington twice: Desktop may need a
+Claude Desktop was given the server, but it didn't connect within five minutes. (If you
+pressed Enter to stop waiting, the installer asks the same question but doesn't show this
+code.) If you said you clicked Install in Desktop's window, the installer leaves it at
+that rather than also adding a config entry, which would register embeddington twice. If
+you said you didn't, it offers the config entry instead. Desktop may need a
 restart, so quit it fully (Cmd+Q) and open it again, and check in its Settings >
 Extensions that embeddington is there and turned on. If the installer added the config
 entry instead, the same restart applies. `embeddington status` shows when it connects.
 If it still doesn't, Claude Desktop's Settings > Developer shows the server's own error,
-and this check runs the same server by hand:
+and this check runs the same server by hand. To be offered Claude Desktop again later, run
+`embeddington-setup --desktop`.
 
 ```bash
 # run from: repo root

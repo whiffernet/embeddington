@@ -54,7 +54,7 @@ class MapRun:
 def make_repo(tmp_path):
     (tmp_path / "consumer").mkdir()
     (tmp_path / "consumer" / ".env").write_text("ARANGO_ROOT_PASSWORD=pw\n")
-    (tmp_path / "state").mkdir()
+    (tmp_path / "state").mkdir(exist_ok=True)  # a test may have seeded it
     (tmp_path / "state" / ".cursor").write_text("abc\n")
     return tmp_path
 
@@ -70,6 +70,7 @@ def drive(
     crontab="",
     run=None,
     http_get=None,
+    platform="linux",
 ):
     """Run run_uninstall fully faked; returns (rc, recorder, console_output)."""
     repo = make_repo(tmp_path)
@@ -87,6 +88,7 @@ def drive(
         http_get=http_get if http_get is not None else FakeHttp({":6333/collections": qdrant}),
         list_databases=lambda: list(dbs),
         crontab_text=crontab,
+        platform=platform,
         input_fn=lambda: next(it),
         rmtree=lambda p: recorder["rmtree"].append(str(p)),
         execv=lambda *a: recorder["execv"].append(a),
@@ -502,3 +504,69 @@ def test_no_prompt_is_added_when_embeddington_left_nothing(tmp_path):
     # The existing prompt order is unchanged for an install without a shim.
     rc, rec, out = drive(tmp_path, ["n", "n", "n", "n", "n"])
     assert "embeddington command" not in out
+
+
+# --- Claude Desktop: named with removal steps, never edited (#164 F3) -----------------
+
+DESKTOP_CONFIG = "Library/Application Support/Claude/claude_desktop_config.json"
+OUR_DESKTOP_CONFIG = (
+    '{"mcpServers": {"embeddington-local": {"command": "/x/python"}, '
+    '"github": {"env": {"GITHUB_TOKEN": "sentinel-token-never-print-me"}}}}'
+)
+
+
+def _desktop_config(tmp_path, text):
+    path = tmp_path / DESKTOP_CONFIG  # drive() uses tmp_path as home
+    path.parent.mkdir(parents=True)
+    path.write_text(text)
+    return path
+
+
+def test_darwin_with_our_desktop_entry_lists_it_and_prints_steps(tmp_path):
+    path = _desktop_config(tmp_path, OUR_DESKTOP_CONFIG)
+    rc, _, out = drive(tmp_path, ["n", "n", "n", "n", "n"], platform="darwin")
+    assert rc == 0
+    assert "Claude Desktop" in out[: out.index("Receipt")], "named in the manifest"
+    assert "Settings > Extensions" in out
+    assert str(path) in out and "embeddington-local" in out
+    assert path.read_text() == OUR_DESKTOP_CONFIG, "uninstall never edits Desktop's config"
+    assert sorted(p.name for p in path.parent.iterdir()) == [path.name], "not even a backup"
+    assert "sentinel-token-never-print-me" not in out
+
+
+def test_unattended_uninstall_prints_the_same_desktop_steps(tmp_path):
+    path = _desktop_config(tmp_path, OUR_DESKTOP_CONFIG)
+    rc, _, out = drive(tmp_path, [], assume_yes=True, platform="darwin")
+    assert rc == 0
+    assert "Settings > Extensions" in out and str(path) in out
+    assert path.read_text() == OUR_DESKTOP_CONFIG
+
+
+def test_darwin_with_a_desktop_connection_but_no_entry_gives_the_extension_step(tmp_path):
+    import json
+
+    from installer import desktop
+
+    state = tmp_path / "state"
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "mcp_clients.json").write_text(
+        json.dumps({desktop.DESKTOP_CLIENT_NAMES[0]: {"last_seen": "2026-12-04T12:00:00+00:00"}})
+    )
+    rc, _, out = drive(tmp_path, ["n", "n", "n", "n", "n"], platform="darwin")
+    assert rc == 0
+    assert "Settings > Extensions" in out
+    assert DESKTOP_CONFIG not in out, "no config entry to point at"
+
+
+def test_darwin_without_our_entry_or_a_connection_says_nothing_about_desktop(tmp_path):
+    _desktop_config(tmp_path, '{"mcpServers": {"github": {}}}')
+    rc, _, out = drive(tmp_path, ["n", "n", "n", "n", "n"], platform="darwin")
+    assert rc == 0
+    assert "Claude Desktop" not in out
+
+
+def test_linux_never_lists_claude_desktop(tmp_path):
+    _desktop_config(tmp_path, OUR_DESKTOP_CONFIG)
+    rc, _, out = drive(tmp_path, ["n", "n", "n", "n", "n"], platform="linux")
+    assert rc == 0
+    assert "Claude Desktop" not in out

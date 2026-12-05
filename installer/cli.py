@@ -11,6 +11,7 @@ import os
 import shutil
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from rich.markup import escape
@@ -156,6 +157,25 @@ def _production_deps(repo_root, args, run=None, note=None):
         "desktop_status": lambda: desktop.desktop_status(
             Path.home(), sys.platform, mcp_clients.read_clients
         ),
+        # Claude Desktop on an interactive update, and `embeddington-setup --desktop`.
+        "has_terminal": lambda: sys.stdin is not None and sys.stdin.isatty(),
+        "offer_desktop": lambda console, input_fn: desktop.offer_desktop_wiring(
+            console,
+            run,
+            repo_root,
+            assume_yes=False,
+            input_fn=input_fn,
+            home=Path.home(),
+            platform=sys.platform,
+            read_clients=mcp_clients.read_clients,
+            sleep=time.sleep,
+            now=lambda: datetime.now(timezone.utc),
+        ),
+        "desktop_only": lambda console, input_fn: claude_step.offer_desktop_only(
+            console, run, repo_root, input_fn=input_fn
+        ),
+        "desktop_declined": lambda: desktop.offer_declined(),
+        "remember_desktop_decline": lambda: desktop.remember_decline(),
         "install_cron": lambda console, assume_yes, input_fn: install_cron(
             console, run, repo_root, assume_yes=assume_yes, input_fn=input_fn
         ),
@@ -241,6 +261,24 @@ _DESKTOP_RECEIPT = {
 }
 
 
+def _desktop_detail(result):
+    """The receipt's words for a desktop.DesktopResult.
+
+    With other embeddington entries in Desktop's config, a connection is never claimed as
+    ours: the record can't say which entry answered.
+    """
+    if result.connected and result.foreign:
+        names = ", ".join(escape(name) for name in result.foreign)
+        return (
+            f"reached an embeddington server, but you also have {names} — check Claude "
+            f"Desktop's settings that {desktop.DESKTOP_KEY} is on"
+        )
+    return _DESKTOP_RECEIPT.get(
+        (result.route, result.connected),
+        f"not wired this run (to add it later, run: {desktop.OFFER_COMMAND})",
+    )
+
+
 def _claude_receipt(wiring):
     """Render the receipt's Claude lines from a WiringResult.
 
@@ -275,16 +313,7 @@ def _claude_receipt(wiring):
         line = "  Claude:    verified — run `claude` from this clone to query the graph"
     if wiring.desktop is None:
         return line
-    route = (wiring.desktop.route, wiring.desktop.connected)
-    detail = _DESKTOP_RECEIPT.get(route, "not wired this run (re-run embeddington-setup to add it)")
-    if wiring.desktop.connected and wiring.desktop.foreign:
-        # The record can't say which embeddington entry answered, so don't claim it was ours.
-        names = ", ".join(escape(name) for name in wiring.desktop.foreign)
-        detail = (
-            f"reached an embeddington server, but you also have {names} — check Claude "
-            f"Desktop's settings that {desktop.DESKTOP_KEY} is on"
-        )
-    return f"{line}\n  Desktop:   {detail}"
+    return f"{line}\n  Desktop:   {_desktop_detail(wiring.desktop)}"
 
 
 def _command_step(console, deps, args, input_fn):
@@ -334,7 +363,15 @@ def _command_step(console, deps, args, input_fn):
 
 
 def _update_receipt(
-    did, points, entities, mcp_changed, cron_outcome, repo_root, wiring=None, smoke=None
+    did,
+    points,
+    entities,
+    mcp_changed,
+    cron_outcome,
+    repo_root,
+    wiring=None,
+    smoke=None,
+    desktop_result=None,
 ):
     """Render a two-shape Update receipt: light when nothing structural changed,
     heavy (enumerated) when one-time upgrades landed.
@@ -348,6 +385,8 @@ def _update_receipt(
         repo_root: the clone root (unused today; kept for symmetry with _cron_receipt).
         wiring: the WiringResult from the Claude step, or None.
         smoke: (status, detail) from smoke_test_server, or None when it did not run.
+        desktop_result: the desktop.DesktopResult of this run's Claude Desktop offer, or
+            None when none was made.
 
     Returns:
         A ready-to-print receipt string.
@@ -393,6 +432,8 @@ def _update_receipt(
             lines.append("  Claude tools: server answered and lists every tool")
         else:
             lines.append(f"  Claude tools: server check failed ({status}) — see EMB-52 above")
+    if desktop_result is not None:
+        lines.append(f"  Desktop:  {_desktop_detail(desktop_result)}")
     return "\n".join(lines)
 
 
@@ -543,6 +584,7 @@ def _update_flow(console, deps, args, input_fn):
         error = claude_step.mcp_verification_error(*smoke)
         if error is not None:
             ui.show_error(console, error)
+    desktop_result = _offer_desktop_on_update(console, deps, args, input_fn, smoke)
 
     mcp_changed = any(f.startswith("mcp/") for f in changed)
     cron_outcome = None
@@ -560,11 +602,83 @@ def _update_flow(console, deps, args, input_fn):
     ui.rule(console, "Receipt")
     console.print(
         _update_receipt(
-            did, points, entities, mcp_changed, cron_outcome, _repo_root(), wiring, smoke
+            did,
+            points,
+            entities,
+            mcp_changed,
+            cron_outcome,
+            _repo_root(),
+            wiring,
+            smoke,
+            desktop_result,
         )
     )
     console.print(command_line)
     return 0
+
+
+def _offer_desktop_on_update(console, deps, args, input_fn, smoke):
+    """Offer Claude Desktop during an interactive update, once, to whoever has it unwired.
+
+    Before this, an install made before Desktop support (or before Desktop was installed)
+    could only reach the offer through Repair. Made only with a person at the terminal,
+    only after this run's handshake passed, and only while Desktop is installed but not
+    wired. A "no" is remembered so updates stop asking; `embeddington-setup --desktop`
+    still makes the offer on request.
+
+    Args:
+        console: rich Console.
+        deps: the step-function bundle (needs "has_terminal", "desktop_status",
+            "desktop_declined", "offer_desktop" and "remember_desktop_decline").
+        args: parsed CLI args (needs .yes).
+        input_fn: prompt reader.
+        smoke: this run's (status, detail) handshake result, or None when it didn't run.
+
+    Returns:
+        The desktop.DesktopResult, or None when no offer was made.
+    """
+    if args.yes or not deps["has_terminal"]():
+        return None
+    if smoke is None or smoke[0] != "ok":
+        return None
+    if deps["desktop_status"]() != "not wired" or deps["desktop_declined"]():
+        return None
+    ui.rule(console, "Claude Desktop")
+    result = deps["offer_desktop"](console, input_fn)
+    if result.route == "skipped":
+        deps["remember_desktop_decline"]()
+        console.print(
+            f"[dim]Updates won't ask again. To add it later, run: {desktop.OFFER_COMMAND}[/dim]"
+        )
+    return result
+
+
+def _desktop_flow(console, deps, args, input_fn):
+    """`embeddington-setup --desktop`: the Claude Desktop offer and nothing else.
+
+    Args:
+        console: rich Console.
+        deps: the step-function bundle (needs "has_terminal" and "desktop_only").
+        args: parsed CLI args (needs .yes).
+        input_fn: prompt reader.
+
+    Returns:
+        1 when the server couldn't be got ready for Desktop (the error is shown), else 0.
+    """
+    ui.rule(console, "Claude Desktop")
+    if args.yes or not deps["has_terminal"]():
+        # Desktop is only ever wired with someone there to click Install and read the
+        # change, so an unattended run says how instead of doing anything.
+        console.print(
+            "Claude Desktop is set up only with someone at the keyboard. In a terminal, run:"
+        )
+        console.print(f"  {desktop.OFFER_COMMAND}")
+        return 0
+    result = deps["desktop_only"](console, input_fn)
+    if result.route in ("unsupported", "not-installed"):
+        return 0
+    console.print(f"  Desktop:   {_desktop_detail(result)}")
+    return 1 if result.route == "failed" else 0
 
 
 # Said instead of "down" when the daemon never answered: claiming the containers are down
@@ -735,7 +849,9 @@ def _desktop_rows(deps):
         return []
     if state == "wired, never connected":
         return [("desktop", False, "wired, never connected — quit and reopen Claude Desktop")]
-    if state in ("not wired", "not installed"):
+    if state == "not wired":
+        return [("desktop", True, f"not wired (optional) — to add it: {desktop.OFFER_COMMAND}")]
+    if state == "not installed":
         return [("desktop", True, f"{state} (optional)")]
     return [("desktop", True, state)]
 
@@ -1012,6 +1128,11 @@ def _build_parser():
     )
     parser.add_argument("--start", action="store_true", help="bring the local stack up")
     parser.add_argument(
+        "--desktop",
+        action="store_true",
+        help="add embeddington to Claude Desktop (macOS), nothing else",
+    )
+    parser.add_argument(
         "--json", action="store_true", help="with --check: print one JSON document, nothing else"
     )
     parser.add_argument(
@@ -1079,10 +1200,21 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
 
         # `embeddington update|start`: set up means a clone with its settings and a cursor.
         # The stack itself may be stopped, which is exactly when `start` is wanted.
-        if (args.update or args.start) and not (st.env_present and st.cursor_present):
-            raise _not_installed_error("update" if args.update else "start")
+        verb = (
+            "update"
+            if args.update
+            else "start"
+            if args.start
+            else "connect to Claude Desktop"
+            if args.desktop
+            else None
+        )
+        if verb and not (st.env_present and st.cursor_present):
+            raise _not_installed_error(verb)
         if args.start:
             return _start_flow(console, deps, args, input_fn)
+        if args.desktop:
+            return _desktop_flow(console, deps, args, input_fn)
 
         # [#87] A daemon that isn't answering makes a complete install look like a bare
         # machine: `docker compose ps` fails, containers read as not-running, and routing

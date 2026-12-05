@@ -272,6 +272,39 @@ def test_registration_uses_mcp_env_python_and_limited_env(tmp_path):
     assert argv[:5] == ["claude", "mcp", "add", "embeddington-local", "--scope"]
 
 
+def _default_state_dir(monkeypatch, home):
+    monkeypatch.delenv("EMBEDDINGTON_HOME", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(home))
+
+
+def _env_args(argv):
+    return [argv[i + 1] for i, arg in enumerate(argv) if arg == "-e"]
+
+
+def test_registration_env_is_exactly_limited_mode_for_the_default_state_dir(tmp_path, monkeypatch):
+    _default_state_dir(monkeypatch, tmp_path)
+    assert _env_args(claude_step._mcp_add_argv(tmp_path)) == ["EMBEDDINGTON_LIMITED_MODE=1"]
+
+
+def test_registration_names_a_non_default_state_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
+    assert _env_args(claude_step._mcp_add_argv(tmp_path)) == [
+        "EMBEDDINGTON_LIMITED_MODE=1",
+        f"EMBEDDINGTON_HOME={tmp_path / 'state'}",
+    ]
+
+
+def test_verify_and_smoke_keep_the_state_dir(tmp_path, monkeypatch):
+    """The probes run in the installer's own environment, state dir included."""
+    monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
+    run = FakeRun()
+    claude_step.verify_mcp_server(run, tmp_path)
+    claude_step.smoke_test_server(run, tmp_path)
+    for call in run.calls:
+        assert call["env"]["EMBEDDINGTON_HOME"] == str(tmp_path / "state")
+
+
 def test_verify_runs_strict_without_limited_env(tmp_path, monkeypatch):
     """The install-time probe must fail loudly: limited mode would hide a down stack."""
     monkeypatch.setenv("EMBEDDINGTON_LIMITED_MODE", "1")
@@ -443,3 +476,83 @@ def test_both_clients_are_wired_in_one_pass(tmp_path, monkeypatch):
     assert got.registration == "registered"
     assert got.desktop == desktop.DesktopResult("extension", True)
     assert len(_smoke_runs(run)) == 1
+
+
+# --- `embeddington-setup --desktop`: just the Desktop offer (#164 F6) ----------------
+
+
+def _desktop_only(tmp_path, monkeypatch, *, run, answers, platform="darwin", home=None):
+    from tests.installer import test_desktop as td
+
+    monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
+    con = console()
+    term = td.Terminal(answers)
+    got = claude_step.offer_desktop_only(
+        con,
+        run,
+        td.clone(tmp_path),
+        input_fn=term.input,
+        platform=platform,
+        home=td.mac_home(tmp_path) if home is None else home,
+        read_clients=lambda: td.seen(td.desktop_name(), td.T0 + td.timedelta(seconds=9)),
+        sleep=term.sleep,
+        now=lambda: td.T0,
+    )
+    return got, con.file.getvalue()
+
+
+def test_desktop_only_off_macos_says_so_and_runs_nothing(tmp_path, monkeypatch):
+    from tests.installer import test_desktop as td
+
+    run = td.Mac()
+    got, out = _desktop_only(tmp_path, monkeypatch, run=run, answers=[], platform="linux")
+    assert got.route == "unsupported" and "macOS" in out and run.calls == []
+
+
+def test_desktop_only_without_desktop_says_so(tmp_path, monkeypatch):
+    from tests.installer import test_desktop as td
+
+    run = td.Mac()
+    got, out = _desktop_only(
+        tmp_path, monkeypatch, run=run, answers=[], home=tmp_path / "no-desktop"
+    )
+    if got.route == "not-installed":  # a Mac running this has /Applications/Claude.app
+        assert "isn't installed" in out and run.calls == []
+
+
+def test_desktop_only_smoke_tests_then_offers(tmp_path, monkeypatch):
+    from tests.installer import test_desktop as td
+
+    run = td.Mac()
+    got, out = _desktop_only(tmp_path, monkeypatch, run=run, answers=["y"])
+    assert got == td.desktop.DesktopResult("extension", True)
+    assert len(_smoke_runs(run)) == 1
+    assert run.ran("open"), "the extension route ran"
+
+
+def test_desktop_only_sets_up_missing_server_deps_first(tmp_path, monkeypatch):
+    from tests.installer import test_desktop as td
+
+    class NoDeps(td.Mac):
+        def __call__(self, cmd, **kwargs):
+            if [str(c) for c in cmd][1:] == ["-c", "import fastmcp"]:
+                super().__call__(cmd, **kwargs)
+                return RunResult(1, "", "No module named 'fastmcp'")
+            return super().__call__(cmd, **kwargs)
+
+    run = NoDeps()
+    got, _ = _desktop_only(tmp_path, monkeypatch, run=run, answers=["y"])
+    cmds = [[str(c) for c in call["cmd"]] for call in run.calls]
+    pip_at = next(i for i, c in enumerate(cmds) if c[1:4] == ["-m", "pip", "install"])
+    smoke_at = next(i for i, c in enumerate(cmds) if any(p.endswith("mcp_smoke.py") for p in c))
+    assert pip_at < smoke_at
+    assert got.route == "extension"
+
+
+def test_desktop_only_stops_at_emb51_when_deps_fail(tmp_path, monkeypatch):
+    from tests.installer import test_desktop as td
+
+    run = td.Mac(refuse=lambda cmd: cmd[1:3] in (["-c", "import fastmcp"], ["-m", "venv"]))
+    got, out = _desktop_only(tmp_path, monkeypatch, run=run, answers=[])
+    assert "EMB-51" in out
+    assert got.route == "failed" and not _smoke_runs(run) and not run.ran("open")
