@@ -3,10 +3,10 @@
 import json
 
 import pytest
-from installer.engine.appliers import PathEntry
 
 from installer import path_shim
 from installer.engine import changes
+from installer.engine.appliers import PathEntry
 from installer.engine.levels import Level
 from installer.errors import SetupError
 
@@ -129,3 +129,15 @@ def test_fingerprint_is_sha256_of_the_before_lines():
 
     preview = changes.Preview("t", ["a", "b"], ["c"], [], None, "u")
     assert changes.fingerprint(preview) == hashlib.sha256(b"a\nb").hexdigest()
+
+
+@pytest.mark.parametrize("kind", ["Path_Entry", "path entry", "../x", "-x", ""])
+def test_register_refuses_a_kind_ids_cannot_be_built_from(kind):
+    class Odd:
+        level = Level.PREVIEW_FIRST
+
+    odd = Odd()
+    odd.kind = kind
+    with pytest.raises(ValueError):
+        changes.register(odd)
+    assert kind not in changes.REGISTRY

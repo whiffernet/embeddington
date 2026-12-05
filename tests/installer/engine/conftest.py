@@ -22,7 +22,8 @@ def ctx_factory(tmp_path, monkeypatch):
     The env carries SHELL=/bin/zsh, PATH=/usr/bin and HOME=tmp/home unless ``env``
     overrides them, so nothing resolves against the real home or shell profile.
     ``console.file.getvalue()`` returns everything the engine printed; pass ``console`` to
-    capture with a different Console (for example one that keeps escape sequences).
+    capture with a different Console (for example one that keeps escape sequences), and
+    ``clock`` (a callable) instead of the fixed ``now`` for a clock that moves.
     """
     monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
     home = tmp_path / "home"
@@ -38,6 +39,7 @@ def ctx_factory(tmp_path, monkeypatch):
         now=FIXED_NOW,
         platform="linux",
         console=None,
+        clock=None,
     ):
         full_env = {
             "EMBEDDINGTON_HOME": str(tmp_path / "state"),
@@ -53,7 +55,7 @@ def ctx_factory(tmp_path, monkeypatch):
             env=full_env,
             home=home,
             platform=platform,
-            now=lambda: now,
+            now=clock or (lambda: now),
             sleep=lambda _s: None,
             console=console or Console(file=io.StringIO(), width=200),
             interactive=interactive,

@@ -11,6 +11,7 @@ nothing read from one reaches the terminal without `installer.engine.display`, a
 approval screen shows the preview rebuilt from the machine, never the stored one.
 """
 
+import dataclasses
 import json
 import re
 import secrets
@@ -22,7 +23,7 @@ from installer.engine import (
     appliers,  # noqa: F401 - importing it registers the built-ins
     display,
 )
-from installer.engine.changes import REGISTRY, fingerprint
+from installer.engine.changes import KIND_PATTERN, REGISTRY, fingerprint
 from installer.engine.files import write_private
 from installer.engine.levels import actor
 from installer.errors import SetupError
@@ -35,7 +36,10 @@ WHY_LIMIT = 200
 # What `pending --json` and the other verbs show of a proposal (the fingerprint is internal).
 PUBLIC_KEYS = ("id", "kind", "params", "proposed_by", "proposed_at", "why", "preview", "status")
 # "<kind>-<6 hex>": anything else is not an id we made, and never becomes a path.
-_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{6}")
+_ID = re.compile(KIND_PATTERN + r"-[0-9a-f]{6}")
+# Fields that must be strings, and those that may also be null, in a stored proposal.
+_TEXT_FIELDS = ("id", "kind", "proposed_by", "proposed_at", "why", "fingerprint", "status")
+_OPTIONAL_TEXT_FIELDS = ("resolved_at", "result")
 
 
 class NeedsPerson(Exception):
@@ -94,16 +98,47 @@ def _stamp(ctx):
 
 
 def _save(ctx, proposal):
+    """Write a proposal to ``<id>.json`` under the pending directory, and nowhere else."""
+    if not _ID.fullmatch(proposal.id):
+        raise ValueError(f"not a proposal id: {proposal.id!r}")
     write_private(_dir(ctx) / f"{proposal.id}.json", json.dumps(asdict(proposal), indent=2) + "\n")
 
 
+def _well_formed(data, path):
+    """True when ``data`` is a proposal stored under its own id, with the right types."""
+    if not isinstance(data, dict) or any(f.name not in data for f in fields(Proposal)):
+        return False
+    if not (isinstance(data["id"], str) and _ID.fullmatch(data["id"])):
+        return False
+    if data["id"] != path.stem:  # the file is bound to its id: no writes elsewhere
+        return False
+    if not all(isinstance(data[name], str) for name in _TEXT_FIELDS):
+        return False
+    if not all(data[name] is None or isinstance(data[name], str) for name in _OPTIONAL_TEXT_FIELDS):
+        return False
+    params = data["params"]
+    if not isinstance(params, dict):
+        return False
+    if not all(isinstance(k, str) and isinstance(v, str) for k, v in params.items()):
+        return False
+    return isinstance(data["preview"], dict)
+
+
 def _load(path):
-    """Read one proposal file; None when it is missing, unreadable or malformed."""
+    """Read one proposal file; None when it is missing, unreadable or malformed.
+
+    Malformed covers a file whose ``id`` isn't its own file name (it would otherwise be
+    saved over another entry, or outside the pending directory) and any field of the
+    wrong type, so one bad file never breaks the listing or a proposal.
+    """
+    path = Path(path)
     try:
-        data = json.loads(Path(path).read_text())
-        return Proposal(**{f.name: data[f.name] for f in fields(Proposal)})
-    except (OSError, ValueError, KeyError, TypeError):
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
         return None
+    if not _well_formed(data, path):
+        return None
+    return Proposal(**{f.name: data[f.name] for f in fields(Proposal)})
 
 
 def _change(kind):
@@ -311,8 +346,9 @@ def approve(ctx, id):
     The change is re-checked against the machine as it is now. If it is already in place
     it is marked applied ("already done") and nothing is edited. If the state it was
     proposed against has changed, the person is told before seeing the current preview.
-    A no (the default) leaves it waiting. After applying, the change is checked again;
-    if it still isn't in place it is marked failed.
+    A no (the default) leaves it waiting. The preview and the apply share one pinned
+    clock reading, so the backup the preview names is the one made. After applying, the
+    change is checked again; if it still isn't in place it is marked failed.
 
     Args:
         ctx: The EngineContext. ``--yes`` / ``EMBEDDINGTON_YES`` never answers for the
@@ -343,7 +379,11 @@ def approve(ctx, id):
 
     # What the person sees and what gets applied both come from the machine as it is now
     # and the proposal's params; the stored preview only feeds the fingerprint check.
-    preview = change.preview(ctx, proposal.params)
+    # One clock reading serves both, so a name stamped from it (a backup) is the same in
+    # the preview, the undo note and on disk however long the person takes to answer.
+    moment = ctx.now()
+    pinned = dataclasses.replace(ctx, now=lambda: moment)
+    preview = change.preview(pinned, proposal.params)
     reason = f": {proposal.why}" if proposal.why else "."
     say(f"Proposed by {proposal.proposed_by} at {proposal.proposed_at}{reason}")
     if proposal.params:
@@ -357,7 +397,7 @@ def approve(ctx, id):
 
     proposal.preview, proposal.fingerprint = preview.to_dict(), fingerprint(preview)
     try:
-        result = change.apply(ctx, proposal.params)
+        result = change.apply(pinned, proposal.params)
     except SetupError as err:
         _resolve(ctx, proposal, "failed", f"{err.code} {err.friendly}")
         raise

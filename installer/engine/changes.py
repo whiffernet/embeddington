@@ -8,10 +8,15 @@ holds the built-in ones.
 """
 
 import hashlib
+import re
 from dataclasses import asdict, dataclass
 from typing import Any, Protocol
 
 from installer.engine.levels import Level
+
+# A kind is lowercase words joined by hyphens ("path-entry"). Proposal ids and their file
+# names are built from it, so nothing else may register.
+KIND_PATTERN = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 
 
 @dataclass(frozen=True)
@@ -66,6 +71,11 @@ class Change(Protocol):
     def apply(self, ctx: Any, params: dict[str, str]) -> str:
         """Make the change.
 
+        During approval, ``ctx.now()`` is pinned to the moment the preview was built, so
+        a name stamped from it (a backup) matches the preview the person approved. It does
+        not move while this runs: wait with ``ctx.sleep`` and count attempts, never time
+        a wait with ``ctx.now()``.
+
         Returns:
             A one-line result for the person, naming the backup it made, if any.
 
@@ -86,7 +96,12 @@ def register(change):
 
     Returns:
         The same change, so this can wrap an instantiation.
+
+    Raises:
+        ValueError: When the kind isn't lowercase words joined by hyphens.
     """
+    if not re.fullmatch(KIND_PATTERN, change.kind):
+        raise ValueError(f"change kind {change.kind!r} must look like 'path-entry'")
     REGISTRY[change.kind] = change
     return change
 

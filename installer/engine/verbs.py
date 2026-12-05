@@ -85,7 +85,7 @@ def propose_verb(args, ctx):
     if args.json:
         jsonout.emit({"schema": 1, "kind": "propose", "proposal": proposal.public()})
     elif waiting:
-        _say(ctx, proposal.preview["title"])
+        _say(ctx, proposal.preview.get("title", proposal.kind))
         _say(ctx, f"waiting for you: embeddington approve {proposal.id}")
     else:
         _say(ctx, f"Already done: nothing to change for {proposal.kind}.")

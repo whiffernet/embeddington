@@ -457,3 +457,131 @@ def test_a_failed_entry_names_its_error_code(ctx_factory, monkeypatch):
     with pytest.raises(SetupError):
         pending.approve(ctx_factory(interactive=True, input_fn=answers("y")), p.id)
     assert pending.get(ctx, p.id).result.startswith("EMB-82 ")
+
+
+# --- a pending file is bound to its id and type-checked (review fix round 1) ----------
+
+
+def rewrite(ctx, pid, **fields):
+    """Hand-edit one pending file, as a person or a buggy tool could."""
+    path = entry_file(ctx, pid)
+    data = json.loads(path.read_text())
+    data.update(fields)
+    path.write_text(json.dumps(data))
+
+
+def test_a_file_holding_another_id_is_ignored_and_overwrites_nothing(ctx_factory, fake):
+    ctx = ctx_factory()
+    a = pending.propose(ctx, "fake-thing", {"n": "1"}, why="a's reason")
+    b = pending.propose(ctx, "fake-thing", {"n": "2"}, why="b's reason")
+    rewrite(ctx, a.id, id=b.id)  # A.json now claims to be B
+    a_bytes, b_bytes = entry_file(ctx, a.id).read_bytes(), entry_file(ctx, b.id).read_bytes()
+    person = ctx_factory(interactive=True, input_fn=answers("y"))
+    for act in (pending.reject, pending.approve, pending.get):
+        with pytest.raises(SetupError) as exc:
+            act(person, a.id)
+        assert exc.value.code == "EMB-81"
+    assert entry_file(ctx, a.id).read_bytes() == a_bytes
+    assert entry_file(ctx, b.id).read_bytes() == b_bytes
+    assert fake.applied == []
+    assert [p.id for p in pending.list_proposals(ctx)] == [b.id]  # listed ids load as listed
+
+
+def test_a_traversal_id_inside_a_file_never_writes_outside_pending(ctx_factory, tmp_path):
+    ctx = ctx_factory()
+    p = pending.propose(ctx, "path-entry", {}, why="w")
+    rewrite(ctx, p.id, id="../../outside")
+    with pytest.raises(SetupError) as exc:
+        pending.reject(ctx, p.id)
+    assert exc.value.code == "EMB-81"
+    assert not (tmp_path / "outside.json").exists()
+    assert not (ctx.state_dir() / "outside.json").exists()
+    assert sorted(x.name for x in tmp_path.rglob("*.json")) == [f"{p.id}.json"]
+
+
+MALFORMED = {
+    "null proposed_at": {"proposed_at": None},
+    "preview not a dict": {"preview": "a string"},
+    "params value not a string": {"params": {"n": 1}},
+    "params not a dict": {"params": ["n=1"]},
+    "why not a string": {"why": 5},
+    "status not a string": {"status": None},
+    "result not a string or null": {"result": ["x"]},
+    "not an object": None,
+}
+
+
+@pytest.mark.parametrize("case", sorted(MALFORMED))
+def test_a_malformed_sibling_does_not_stop_propose_or_pending(ctx_factory, fake, capsys, case):
+    ctx = ctx_factory()
+    bad = pending.propose(ctx, "fake-thing", {"n": "9"}, why="w")
+    if MALFORMED[case] is None:
+        entry_file(ctx, bad.id).write_text("[1, 2, 3]")
+    else:
+        rewrite(ctx, bad.id, **MALFORMED[case])
+    with pytest.raises(SetupError) as exc:
+        pending.get(ctx, bad.id)
+    assert exc.value.code == "EMB-81"
+    good = pending.propose(ctx, "path-entry", {}, why="w")  # sorts every pending entry
+    assert good.status == "pending"
+    assert [p.id for p in pending.list_proposals(ctx, include_resolved=True)] == [good.id]
+    assert verbs.pending_verb(Namespace(all=True, json=False), ctx) == 0
+    assert verbs.pending_verb(Namespace(all=True, json=True), ctx) == 0
+    assert [e["id"] for e in json.loads(capsys.readouterr().out)["pending"]] == [good.id]
+
+
+def test_propose_verb_survives_a_stored_preview_without_a_title(ctx_factory, fake):
+    ctx = ctx_factory()
+    p = pending.propose(ctx, "fake-thing", {"n": "1"}, why="w")
+    rewrite(ctx, p.id, preview={})
+    args = Namespace(kind="fake-thing", params=["n=1"], why="", json=False)
+    assert verbs.propose_verb(args, ctx) == 3  # the waiting entry, found by kind and params
+    assert f"waiting for you: embeddington approve {p.id}" in ctx.console.file.getvalue()
+
+
+# --- one clock for preview and apply (review fix round 1) -----------------------------
+
+
+def ticking(start=FIXED_NOW, step=timedelta(seconds=7)):
+    """A clock that moves on every read, like a person taking time to answer."""
+    state = {"t": start}
+
+    def now():
+        current = state["t"]
+        state["t"] = current + step
+        return current
+
+    return now
+
+
+def test_the_backup_named_in_the_preview_and_undo_note_is_the_one_made(ctx_factory):
+    ctx = ctx_factory()
+    profile = ctx.home / ".zshrc"
+    profile.write_bytes(b"export A=1\n")
+    p = pending.propose(ctx, "path-entry", {}, why="w")
+    person = ctx_factory(interactive=True, input_fn=answers("y"), clock=ticking())
+    got = pending.approve(person, p.id)
+    (made,) = ctx.home.glob(".zshrc.embeddington-bak-*")
+    assert got.preview["backup"] == str(made)
+    assert str(made) in got.preview["undo"]
+    assert str(made) in got.result
+    assert f"  Backup: {made}" in person.console.file.getvalue()  # what the person saw
+    undo_note = (ctx.state_dir() / "run.log").read_text().split("Undo:")[-1]
+    assert str(made) in undo_note
+    assert got.resolved_at is not None
+
+
+def test_a_file_whose_name_is_not_an_id_is_ignored(ctx_factory):
+    ctx = ctx_factory()
+    p = pending.propose(ctx, "path-entry", {}, why="w")
+    odd = dataclasses.replace(p, id="Not_An_Id")
+    (ctx.state_dir() / "pending" / "Not_An_Id.json").write_text(json.dumps(dataclasses.asdict(odd)))
+    assert [x.id for x in pending.list_proposals(ctx, include_resolved=True)] == [p.id]
+
+
+def test_save_refuses_an_id_that_is_not_one(ctx_factory, tmp_path):
+    ctx = ctx_factory()
+    p = pending.propose(ctx, "path-entry", {}, why="w")
+    with pytest.raises(ValueError):
+        pending._save(ctx, dataclasses.replace(p, id="../../outside"))
+    assert not (tmp_path / "outside.json").exists()
