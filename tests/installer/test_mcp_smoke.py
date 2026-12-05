@@ -74,7 +74,15 @@ def test_smoke_timeout_is_a_result_not_a_crash(tmp_path):
         raise subprocess.TimeoutExpired(cmd, 5)
 
     status, detail = claude_step.smoke_test_server(hung, tmp_path, timeout=5)
-    assert status == "timeout" and "5s" in detail
+    assert status == "handshake-timeout" and "5s" in detail
+
+
+def test_a_handshake_timeout_has_its_own_words():
+    """Not verify's "never exited when its input closed": the handshake never answered."""
+    err = claude_step.mcp_verification_error("handshake-timeout", "no answer after 60s")
+    assert err.code == "EMB-52"
+    assert "handshake" in err.friendly
+    assert "input closed" not in err.fix and "mcp_smoke.py" in err.fix
 
 
 def test_registered_command_parses_real_claude_output():

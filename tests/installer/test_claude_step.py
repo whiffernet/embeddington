@@ -3,6 +3,7 @@
 import io
 import subprocess
 
+import pytest
 from rich.console import Console
 
 from installer import claude_step
@@ -152,7 +153,8 @@ def test_a_hung_server_is_a_timeout_not_a_crash(tmp_path):
 
 
 def test_every_failure_status_maps_to_a_registered_error(tmp_path):
-    for status in ("deps", "password", "stack", "no-interpreter", "timeout", "unknown"):
+    statuses = ("deps", "password", "stack", "no-interpreter", "timeout", "unknown")
+    for status in (*statuses, "handshake-timeout", "missing-tools", "failed"):
         err = claude_step.mcp_verification_error(status, "detail here")
         assert err.code == "EMB-52"
         assert err.fix  # every one tells the user what to do next
@@ -556,3 +558,79 @@ def test_desktop_only_stops_at_emb51_when_deps_fail(tmp_path, monkeypatch):
     got, out = _desktop_only(tmp_path, monkeypatch, run=run, answers=[])
     assert "EMB-51" in out
     assert got.route == "failed" and not _smoke_runs(run) and not run.ran("open")
+
+
+# --- a failed verify leaves the registration alone (#164 F9) --------------------------
+
+
+class _Verify(FakeRun):
+    """Deps present in .mcp-venv; the strict probe answers `probe`; claude calls succeed."""
+
+    def __init__(self, probe):
+        super().__init__()
+        self.probe = probe
+
+    def __call__(self, cmd, **kwargs):
+        super().__call__(cmd, **kwargs)
+        if [str(c) for c in cmd][-1] == "mcp/server.py":
+            return self.probe
+        return RunResult(0, "", "")
+
+
+@pytest.mark.parametrize(
+    "probe",
+    [
+        RunResult(1, "", "ModuleNotFoundError: No module named 'fastmcp'"),
+        RunResult(1, "", "Missing required env var ARANGO_PASSWORD"),
+        RunResult(127, "", "command not found"),
+        RunResult(1, "", "something new"),
+    ],
+)
+def test_a_failed_verify_leaves_the_registration_untouched(tmp_path, probe):
+    run = _Verify(probe)
+    con = console()
+    got = claude_step.ensure_claude_wiring(con, run, tmp_path)
+    assert "EMB-52" in con.file.getvalue()
+    assert _claude_cmds(run) == [], "no claude mcp get/remove/add"
+    assert got.registration == "not-offered" and got.verify != "verified"
+
+
+@pytest.mark.parametrize("probe", [RunResult(0, "", ""), RunResult(1, "", "Refusing to start")])
+def test_a_verified_or_stack_down_probe_still_refreshes(tmp_path, probe):
+    run = _Verify(probe)
+    got = claude_step.ensure_claude_wiring(console(), run, tmp_path)
+    assert got.verify in ("verified", "stack")
+    assert ["claude", "mcp", "get", claude_step.USER_SCOPE_NAME] in _claude_cmds(run)
+
+
+def test_a_hung_verify_leaves_the_registration_untouched(tmp_path):
+    def run(cmd, **kwargs):
+        calls.append(list(cmd))
+        if [str(c) for c in cmd][-1] == "mcp/server.py":
+            raise subprocess.TimeoutExpired(cmd, 1)
+        return RunResult(0, "", "")
+
+    calls = []
+    got = claude_step.ensure_claude_wiring(console(), run, tmp_path)
+    assert got.verify == "timeout" and not [c for c in calls if c[0] == "claude"]
+
+
+# --- a failed legacy migration (#164 F12-L81) -----------------------------------------
+
+
+def test_a_failed_legacy_migration_shows_emb51_and_never_touches_the_registration(tmp_path):
+    # .mcp-venv can't import fastmcp, the old .venv can (a pre-.mcp-venv install), and
+    # creating .mcp-venv fails.
+    run = FakeRun(
+        [RunResult(1, "", "no fastmcp"), RunResult(0, "", ""), RunResult(1, "", "venv broke")]
+    )
+    con = console()
+    got = claude_step.ensure_claude_wiring(con, run, tmp_path)
+    assert "EMB-51" in con.file.getvalue()
+    assert got == claude_step.WiringResult("failed", "not-run", "not-offered")
+    assert _claude_cmds(run) == [], "no claude mcp remove or add"
+    assert [c["cmd"][1:3] for c in run.calls] == [
+        ["-c", "import fastmcp"],
+        ["-c", "import fastmcp"],
+        ["-m", "venv"],
+    ]

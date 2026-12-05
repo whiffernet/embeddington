@@ -333,10 +333,14 @@ cause it was: the server's `.mcp-venv` is missing or incomplete, its dependencie
 installed in it, no password is resolvable (`consumer/.env` is missing or empty and
 `mcp/.env` doesn't supply one), the local stack isn't answering (the stack being down, not
 the wiring being wrong), the server started but never exited when its input closed
-(`timeout`), it answered but is **missing tools** (the code and the install are out of
+(`timeout`), it didn't answer the MCP handshake in time (`handshake-timeout`; a stack
+that is still starting can be slow, so try again once `embeddington status` shows it up),
+it answered but is **missing tools** (the code and the install are out of
 step, so run `embeddington-setup` → Update and reopen Claude), or it failed outright
 (`failed`; the message shows the server's own words). After an update this is a warning
-only and the update still counts as done.
+only and the update still counts as done. Unless the cause is the stack being down, the
+update also leaves your Claude Code registration exactly as it was, rather than pointing it
+at a server that just failed to start.
 
 Your knowledge graph is unaffected either way — this step only concerns querying it from
 Claude. To watch the failure yourself:

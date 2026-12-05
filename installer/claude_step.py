@@ -301,8 +301,11 @@ def ensure_claude_wiring(console, run, repo_root):
     verify_status, detail = verify_mcp_server(run, repo_root)
     if verify_status not in ("verified", "stack"):
         # "stack" is the containers being down mid-update, not a wiring problem, and it
-        # resolves itself; anything else is worth a word.
+        # resolves itself; anything else is worth a word. And the registration is left
+        # exactly as it is: repointing it at a server that just failed to start would
+        # trade whatever the user has for something known to be broken.
         ui.show_error(console, mcp_verification_error(verify_status, detail))
+        return WiringResult("present", verify_status, "not-offered")
 
     return WiringResult("present", verify_status, refresh_user_scope(run, repo_root))
 
@@ -405,7 +408,7 @@ def smoke_test_server(run, repo_root, *, timeout=MCP_VERIFY_TIMEOUT):
 
     Returns:
         (status, detail): "ok" | "missing-tools" (detail names them) | "failed" (detail
-        is the stderr tail) | "timeout".
+        is the stderr tail) | "handshake-timeout" (no answer in time).
     """
     cmd = [
         str(mcp_env.mcp_python(repo_root)),
@@ -415,7 +418,7 @@ def smoke_test_server(run, repo_root, *, timeout=MCP_VERIFY_TIMEOUT):
     try:
         res = run(cmd, cwd=repo_root, env={**os.environ, **mcp_env.LIMITED_ENV}, timeout=timeout)
     except subprocess.TimeoutExpired:
-        return "timeout", f"no answer after {timeout}s"
+        return "handshake-timeout", f"no answer after {timeout}s"
     if res.rc != 0:
         return "failed", _stderr_tail(res.err or res.out)
     try:
@@ -450,6 +453,11 @@ _VERIFY_FIXES = {
         "The server started but never exited when its input closed. Run it by hand to "
         "watch it: .mcp-venv/bin/python mcp/server.py < /dev/null"
     ),
+    "handshake-timeout": (
+        "The server didn't finish the MCP handshake in time; a stack that is still "
+        "starting can be slow. Run the check yourself to watch it: "
+        ".mcp-venv/bin/python installer/mcp_smoke.py mcp/server.py"
+    ),
     "missing-tools": (
         "The server started but doesn't offer every tool, so the code and the install "
         "are out of step. Run embeddington-setup again to update, then reopen Claude."
@@ -469,16 +477,19 @@ def mcp_verification_error(status, detail):
     """Turn a non-verified probe status into a SetupError; None when it verified.
 
     Args:
-        status: a status from verify_mcp_server.
+        status: a status from verify_mcp_server or smoke_test_server.
         detail: the accompanying detail (the server's own words, when it had any).
 
     Returns:
-        errors.SetupError (EMB-52), or None when status is "verified".
+        errors.SetupError (EMB-52), or None when status is "verified" or "ok".
     """
     if status in ("verified", "ok"):
         return None
     said = f" It said: {detail}" if detail else ""
-    what = "is missing tools" if status == "missing-tools" else "didn't start when I probed it"
+    what = {
+        "missing-tools": "is missing tools",
+        "handshake-timeout": "didn't answer the MCP handshake",
+    }.get(status, "didn't start when I probed it")
     return errors.SetupError(
         "EMB-52",
         f"The MCP server {what} ({status}).{said}",
