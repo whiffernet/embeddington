@@ -147,7 +147,7 @@ Docker. No Docker? It offers to set one up for you (OrbStack or Colima on a Mac)
 **2. It starts the local databases and loads the knowledge graph.** The first run builds
 the embedder and downloads the graph, so give it 10–20 minutes.
 
-![The local stack starts (Docker's own output left out), then the graph loads: 70,699 vectors and 271,274 entities](docs/images/install-2-graph.svg)
+![The local stack starts (Docker's own output left out), then the graph loads: 77,488 vectors and 393,448 entities](docs/images/install-2-graph.svg)
 
 **3. It connects Claude.** Claude Code gets the graph in every folder. On a Mac with Claude
 Desktop, it opens Claude Desktop's own install window: click **Install** there.
@@ -201,7 +201,7 @@ On its own, `embeddington` opens the wizard in a terminal and prints `status` an
 
 **No `embeddington` command yet?** Your install predates it. To update, re-run the one-liner
 and choose **Update**; that run puts the command in place too. `embeddington-setup` → Update
-also updates, but on an older release that run is still the old code, so the command
+also updates, but on an older version that run is still the old code, so the command
 arrives with the update after it.
 
 The command is a small script at `~/.local/bin/embeddington` that points into your clone
@@ -235,13 +235,13 @@ Day to day, the shortcut is `embeddington update`, from any directory: the same 
 no menu. (No `embeddington` command yet? Re-run the one-liner and choose **Update**, or
 `embeddington-setup` → Update.)
 
-**Coming from an older release?** The simplest way to move to this one is to re-run the
+**Coming from an older version?** The simplest way to move to this one is to re-run the
 one-line installer and choose **Update**. The installer pulls the new code, reinstalls, and
 then runs the new wizard, so one run does everything: an install that already uses the MCP
 server gets its own `.mcp-venv` (and an existing `embeddington-local` registration is
 repointed at it), and the `embeddington` command is put in place. A plain
 `embeddington-setup` → Update, or the nightly job, also works, but that run is still the
-previous release's code: Claude keeps working, because the in-clone `.mcp.json` falls back to
+previous version's code: Claude keeps working, because the in-clone `.mcp.json` falls back to
 the old `.venv`, and the _next_ update finishes the move and adds the `embeddington` command.
 From then on, `embeddington update` does the same job from any directory.
 

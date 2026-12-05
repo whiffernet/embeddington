@@ -87,8 +87,8 @@ PYTHON = (3, 13, 1)
 DISK_FREE_GB = 212
 VERSION = "v0.15.0"
 # The counts of the published baseline (the README's "By the numbers").
-POINTS, ENTITIES = 70_699, 271_274
-CURSOR = "ts-161fc74e847211ad"
+POINTS, ENTITIES = 77_488, 393_448
+CURSOR = "08d5adb69e2906e0d6c498db7e06a864fd422ffb"
 INSTALLED_AT = datetime(2026, 12, 4, 17, 42, 10, tzinfo=timezone.utc)
 DESKTOP_SEEN = INSTALLED_AT + timedelta(seconds=40)
 CODE_SEEN = INSTALLED_AT + timedelta(minutes=23, seconds=21)

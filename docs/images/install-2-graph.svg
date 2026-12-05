@@ -15,64 +15,64 @@
         font-weight: 700;
     }
 
-    .terminal-1596459441-matrix {
+    .terminal-1884162492-matrix {
         font-family: Fira Code, monospace;
         font-size: 20px;
         line-height: 24.4px;
         font-variant-east-asian: full-width;
     }
 
-    .terminal-1596459441-title {
+    .terminal-1884162492-title {
         font-size: 18px;
         font-weight: bold;
         font-family: arial;
     }
 
-    .terminal-1596459441-r1 { fill: #00823d }
-.terminal-1596459441-r2 { fill: #c5c8c6;font-weight: bold }
-.terminal-1596459441-r3 { fill: #c5c8c6 }
-.terminal-1596459441-r4 { fill: #868887 }
-.terminal-1596459441-r5 { fill: #98a84b }
-.terminal-1596459441-r6 { fill: #68a0b3;font-weight: bold }
+    .terminal-1884162492-r1 { fill: #00823d }
+.terminal-1884162492-r2 { fill: #c5c8c6;font-weight: bold }
+.terminal-1884162492-r3 { fill: #c5c8c6 }
+.terminal-1884162492-r4 { fill: #868887 }
+.terminal-1884162492-r5 { fill: #98a84b }
+.terminal-1884162492-r6 { fill: #68a0b3;font-weight: bold }
     </style>
 
     <defs>
-    <clipPath id="terminal-1596459441-clip-terminal">
+    <clipPath id="terminal-1884162492-clip-terminal">
       <rect x="0" y="0" width="1170.1999999999998" height="145.39999999999998" />
     </clipPath>
-    <clipPath id="terminal-1596459441-line-0">
+    <clipPath id="terminal-1884162492-line-0">
     <rect x="0" y="1.5" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-1596459441-line-1">
+<clipPath id="terminal-1884162492-line-1">
     <rect x="0" y="25.9" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-1596459441-line-2">
+<clipPath id="terminal-1884162492-line-2">
     <rect x="0" y="50.3" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-1596459441-line-3">
+<clipPath id="terminal-1884162492-line-3">
     <rect x="0" y="74.7" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-1596459441-line-4">
+<clipPath id="terminal-1884162492-line-4">
     <rect x="0" y="99.1" width="1171.2" height="24.65"/>
             </clipPath>
     </defs>
 
-    <rect fill="#292929" stroke="rgba(255,255,255,0.35)" stroke-width="1" x="1" y="1" width="1188" height="194.4" rx="8"/><text class="terminal-1596459441-title" fill="#c5c8c6" text-anchor="middle" x="594" y="27">embeddington-setup&#160;—&#160;/Users/you/embeddington</text>
+    <rect fill="#292929" stroke="rgba(255,255,255,0.35)" stroke-width="1" x="1" y="1" width="1188" height="194.4" rx="8"/><text class="terminal-1884162492-title" fill="#c5c8c6" text-anchor="middle" x="594" y="27">embeddington-setup&#160;—&#160;/Users/you/embeddington</text>
             <g transform="translate(26,22)">
             <circle cx="0" cy="0" r="7" fill="#ff5f57"/>
             <circle cx="22" cy="0" r="7" fill="#febc2e"/>
             <circle cx="44" cy="0" r="7" fill="#28c840"/>
             </g>
         
-    <g transform="translate(9, 41)" clip-path="url(#terminal-1596459441-clip-terminal)">
+    <g transform="translate(9, 41)" clip-path="url(#terminal-1884162492-clip-terminal)">
     
-    <g class="terminal-1596459441-matrix">
-    <text class="terminal-1596459441-r1" x="0" y="20" textLength="512.4" clip-path="url(#terminal-1596459441-line-0)">─────────────────────────────────────────&#160;</text><text class="terminal-1596459441-r2" x="512.4" y="20" textLength="134.2" clip-path="url(#terminal-1596459441-line-0)">Local&#160;stack</text><text class="terminal-1596459441-r1" x="646.6" y="20" textLength="524.6" clip-path="url(#terminal-1596459441-line-0)">&#160;──────────────────────────────────────────</text><text class="terminal-1596459441-r3" x="1171.2" y="20" textLength="12.2" clip-path="url(#terminal-1596459441-line-0)">
-</text><text class="terminal-1596459441-r4" x="0" y="44.4" textLength="915" clip-path="url(#terminal-1596459441-line-1)">…&#160;Docker&#x27;s&#160;own&#160;output:&#160;downloads,&#160;the&#160;embedder&#160;build,&#160;containers&#160;starting&#160;…</text><text class="terminal-1596459441-r3" x="1171.2" y="44.4" textLength="12.2" clip-path="url(#terminal-1596459441-line-1)">
-</text><text class="terminal-1596459441-r1" x="0" y="68.8" textLength="488" clip-path="url(#terminal-1596459441-line-2)">───────────────────────────────────────&#160;</text><text class="terminal-1596459441-r2" x="488" y="68.8" textLength="183" clip-path="url(#terminal-1596459441-line-2)">Knowledge&#160;graph</text><text class="terminal-1596459441-r1" x="671" y="68.8" textLength="500.2" clip-path="url(#terminal-1596459441-line-2)">&#160;────────────────────────────────────────</text><text class="terminal-1596459441-r3" x="1171.2" y="68.8" textLength="12.2" clip-path="url(#terminal-1596459441-line-2)">
-</text><text class="terminal-1596459441-r3" x="0" y="93.2" textLength="402.6" clip-path="url(#terminal-1596459441-line-3)">search&#160;analyzers&#160;created:&#160;norm_en</text><text class="terminal-1596459441-r3" x="1171.2" y="93.2" textLength="12.2" clip-path="url(#terminal-1596459441-line-3)">
-</text><text class="terminal-1596459441-r3" x="0" y="117.6" textLength="280.6" clip-path="url(#terminal-1596459441-line-4)">chunk_text&#160;index:&#160;ready</text><text class="terminal-1596459441-r3" x="1171.2" y="117.6" textLength="12.2" clip-path="url(#terminal-1596459441-line-4)">
-</text><text class="terminal-1596459441-r5" x="0" y="142" textLength="12.2" clip-path="url(#terminal-1596459441-line-5)">✓</text><text class="terminal-1596459441-r6" x="24.4" y="142" textLength="24.4" clip-path="url(#terminal-1596459441-line-5)">70</text><text class="terminal-1596459441-r3" x="48.8" y="142" textLength="12.2" clip-path="url(#terminal-1596459441-line-5)">,</text><text class="terminal-1596459441-r6" x="61" y="142" textLength="36.6" clip-path="url(#terminal-1596459441-line-5)">699</text><text class="terminal-1596459441-r3" x="97.6" y="142" textLength="134.2" clip-path="url(#terminal-1596459441-line-5)">&#160;vectors&#160;·&#160;</text><text class="terminal-1596459441-r6" x="231.8" y="142" textLength="36.6" clip-path="url(#terminal-1596459441-line-5)">271</text><text class="terminal-1596459441-r3" x="268.4" y="142" textLength="12.2" clip-path="url(#terminal-1596459441-line-5)">,</text><text class="terminal-1596459441-r6" x="280.6" y="142" textLength="36.6" clip-path="url(#terminal-1596459441-line-5)">274</text><text class="terminal-1596459441-r3" x="317.2" y="142" textLength="439.2" clip-path="url(#terminal-1596459441-line-5)">&#160;entities&#160;—&#160;she&#x27;s&#160;a&#160;real&#160;graph,&#160;man.</text><text class="terminal-1596459441-r3" x="1171.2" y="142" textLength="12.2" clip-path="url(#terminal-1596459441-line-5)">
+    <g class="terminal-1884162492-matrix">
+    <text class="terminal-1884162492-r1" x="0" y="20" textLength="512.4" clip-path="url(#terminal-1884162492-line-0)">─────────────────────────────────────────&#160;</text><text class="terminal-1884162492-r2" x="512.4" y="20" textLength="134.2" clip-path="url(#terminal-1884162492-line-0)">Local&#160;stack</text><text class="terminal-1884162492-r1" x="646.6" y="20" textLength="524.6" clip-path="url(#terminal-1884162492-line-0)">&#160;──────────────────────────────────────────</text><text class="terminal-1884162492-r3" x="1171.2" y="20" textLength="12.2" clip-path="url(#terminal-1884162492-line-0)">
+</text><text class="terminal-1884162492-r4" x="0" y="44.4" textLength="915" clip-path="url(#terminal-1884162492-line-1)">…&#160;Docker&#x27;s&#160;own&#160;output:&#160;downloads,&#160;the&#160;embedder&#160;build,&#160;containers&#160;starting&#160;…</text><text class="terminal-1884162492-r3" x="1171.2" y="44.4" textLength="12.2" clip-path="url(#terminal-1884162492-line-1)">
+</text><text class="terminal-1884162492-r1" x="0" y="68.8" textLength="488" clip-path="url(#terminal-1884162492-line-2)">───────────────────────────────────────&#160;</text><text class="terminal-1884162492-r2" x="488" y="68.8" textLength="183" clip-path="url(#terminal-1884162492-line-2)">Knowledge&#160;graph</text><text class="terminal-1884162492-r1" x="671" y="68.8" textLength="500.2" clip-path="url(#terminal-1884162492-line-2)">&#160;────────────────────────────────────────</text><text class="terminal-1884162492-r3" x="1171.2" y="68.8" textLength="12.2" clip-path="url(#terminal-1884162492-line-2)">
+</text><text class="terminal-1884162492-r3" x="0" y="93.2" textLength="402.6" clip-path="url(#terminal-1884162492-line-3)">search&#160;analyzers&#160;created:&#160;norm_en</text><text class="terminal-1884162492-r3" x="1171.2" y="93.2" textLength="12.2" clip-path="url(#terminal-1884162492-line-3)">
+</text><text class="terminal-1884162492-r3" x="0" y="117.6" textLength="280.6" clip-path="url(#terminal-1884162492-line-4)">chunk_text&#160;index:&#160;ready</text><text class="terminal-1884162492-r3" x="1171.2" y="117.6" textLength="12.2" clip-path="url(#terminal-1884162492-line-4)">
+</text><text class="terminal-1884162492-r5" x="0" y="142" textLength="12.2" clip-path="url(#terminal-1884162492-line-5)">✓</text><text class="terminal-1884162492-r6" x="24.4" y="142" textLength="24.4" clip-path="url(#terminal-1884162492-line-5)">77</text><text class="terminal-1884162492-r3" x="48.8" y="142" textLength="12.2" clip-path="url(#terminal-1884162492-line-5)">,</text><text class="terminal-1884162492-r6" x="61" y="142" textLength="36.6" clip-path="url(#terminal-1884162492-line-5)">488</text><text class="terminal-1884162492-r3" x="97.6" y="142" textLength="134.2" clip-path="url(#terminal-1884162492-line-5)">&#160;vectors&#160;·&#160;</text><text class="terminal-1884162492-r6" x="231.8" y="142" textLength="36.6" clip-path="url(#terminal-1884162492-line-5)">393</text><text class="terminal-1884162492-r3" x="268.4" y="142" textLength="12.2" clip-path="url(#terminal-1884162492-line-5)">,</text><text class="terminal-1884162492-r6" x="280.6" y="142" textLength="36.6" clip-path="url(#terminal-1884162492-line-5)">448</text><text class="terminal-1884162492-r3" x="317.2" y="142" textLength="439.2" clip-path="url(#terminal-1884162492-line-5)">&#160;entities&#160;—&#160;she&#x27;s&#160;a&#160;real&#160;graph,&#160;man.</text><text class="terminal-1884162492-r3" x="1171.2" y="142" textLength="12.2" clip-path="url(#terminal-1884162492-line-5)">
 </text>
     </g>
     </g>
