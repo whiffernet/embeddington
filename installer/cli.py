@@ -6,18 +6,28 @@ stays import-free of the others.
 """
 
 import argparse
+import json
 import os
+import shutil
+import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
+
+from rich.markup import escape
 
 from consumer import lexical_index, state_paths
 from installer import (
     claude_step,
     cron,
+    desktop,
     docker_ladder,
     errors,
     import_step,
     install_record,
+    mcp_clients,
+    mcp_env,
+    path_shim,
     preflight,
     runlog,
     runner,
@@ -84,7 +94,12 @@ def _production_deps(repo_root, args, run=None, note=None):
         try:
             points, entities = counters()
         except Exception:
-            points, entities = (lambda: 0), (lambda: 0)
+            # Callables that raise, not zeros: detect_state must be able to tell "the
+            # stores are empty" from "the stores could not be read".
+            def unreadable():
+                raise OSError("stores not readable")
+
+            points, entities = unreadable, unreadable
         return state.detect_state(repo_root, run, points, entities)
 
     def proof(_console):
@@ -137,6 +152,30 @@ def _production_deps(repo_root, args, run=None, note=None):
         "ensure_claude_wiring": lambda console: claude_step.ensure_claude_wiring(
             console, run, repo_root
         ),
+        "smoke_test_server": lambda: claude_step.smoke_test_server(run, repo_root),
+        "registered_command": lambda: claude_step.registered_command(run),
+        "desktop_status": lambda: desktop.desktop_status(
+            Path.home(), sys.platform, mcp_clients.read_clients
+        ),
+        # Claude Desktop on an interactive update, and `embeddington-setup --desktop`.
+        "has_terminal": lambda: sys.stdin is not None and sys.stdin.isatty(),
+        "offer_desktop": lambda console, input_fn: desktop.offer_desktop_wiring(
+            console,
+            run,
+            repo_root,
+            assume_yes=False,
+            input_fn=input_fn,
+            home=Path.home(),
+            platform=sys.platform,
+            read_clients=mcp_clients.read_clients,
+            sleep=time.sleep,
+            now=lambda: datetime.now(timezone.utc),
+        ),
+        "desktop_only": lambda console, input_fn: claude_step.offer_desktop_only(
+            console, run, repo_root, input_fn=input_fn
+        ),
+        "desktop_declined": lambda: desktop.offer_declined(),
+        "remember_desktop_decline": lambda: desktop.remember_decline(),
         "install_cron": lambda console, assume_yes, input_fn: install_cron(
             console, run, repo_root, assume_yes=assume_yes, input_fn=input_fn
         ),
@@ -146,17 +185,9 @@ def _production_deps(repo_root, args, run=None, note=None):
         "git_changed_files": lambda pre_sha: (lambda r: r.out.split() if r.rc == 0 else [])(
             run(["git", "-C", str(repo_root), "diff", "--name-only", pre_sha, "HEAD"])
         ),
-        "mcp_deps_installed": lambda: claude_step.mcp_deps_installed(run, repo_root),
-        "resync_mcp_deps": lambda _c: run(
-            [
-                str(repo_root / ".venv" / "bin" / "pip"),
-                "install",
-                "-r",
-                str(repo_root / "mcp" / "requirements.txt"),
-            ],
-            cwd=repo_root,
-            stream=True,
-        ),
+        "mcp_deps_installed": lambda: mcp_env.mcp_deps_installed(run, repo_root),
+        "legacy_mcp_deps": lambda: mcp_env.legacy_mcp_deps(run, repo_root),
+        "resync_mcp_deps": lambda _c: mcp_env.ensure_mcp_env(run, repo_root),
         "resync_venv": lambda _c: run(
             [str(repo_root / ".venv" / "bin" / "pip"), "install", "-e", ".[setup]"],
             cwd=repo_root,
@@ -176,6 +207,16 @@ def _production_deps(repo_root, args, run=None, note=None):
             repo_root, mode, run, pull_ok=pull_ok
         ),
         "read_update_record": lambda: update_record.read_record(),
+        "write_shim": lambda: path_shim.write_shim(repo_root, Path.home()),
+        "command_target_present": lambda: path_shim.shim_target(repo_root).exists(),
+        "offer_path_entry": lambda console, assume_yes, input_fn: path_shim.offer_path_entry(
+            console,
+            home=Path.home(),
+            env=os.environ,
+            platform=sys.platform,
+            assume_yes=assume_yes,
+            input_fn=input_fn,
+        ),
     }
 
 
@@ -210,11 +251,40 @@ def _cron_receipt(outcome, repo_root):
     )
 
 
+_DESKTOP_RECEIPT = {
+    ("extension", True): "connected through its extension",
+    ("extension", False): "extension offered, not connected yet — `embeddington status` "
+    "shows when it is",
+    ("config", True): "connected (added to its config file)",
+    ("config", False): "added to its config file — restart Claude Desktop to load it",
+    ("manual", False): "not wired — add the entry printed above by hand",
+}
+
+
+def _desktop_detail(result):
+    """The receipt's words for a desktop.DesktopResult.
+
+    With other embeddington entries in Desktop's config, a connection is never claimed as
+    ours: the record can't say which entry answered.
+    """
+    if result.connected and result.foreign:
+        names = ", ".join(escape(name) for name in result.foreign)
+        return (
+            f"reached an embeddington server, but you also have {names} — check Claude "
+            f"Desktop's settings that {desktop.DESKTOP_KEY} is on"
+        )
+    return _DESKTOP_RECEIPT.get(
+        (result.route, result.connected),
+        f"not wired this run (to add it later, run: {desktop.OFFER_COMMAND})",
+    )
+
+
 def _claude_receipt(wiring):
-    """Render the receipt's Claude line from a WiringResult.
+    """Render the receipt's Claude lines from a WiringResult.
 
     Reports what was PROVEN, not what was attempted — the whole point of probing the
-    server is that "deps installed" was never evidence it runs.
+    server is that "deps installed" was never evidence it runs. Claude Desktop gets its
+    own line whenever it was found.
 
     Args:
         wiring: the WiringResult the Claude step returned.
@@ -224,8 +294,8 @@ def _claude_receipt(wiring):
     """
     if wiring.deps == "no-claude":
         return (
-            "  Claude:    Claude Code not found — the server reads consumer/.env, so "
-            "Claude Desktop works too"
+            "  Claude:    neither Claude Code nor Claude Desktop found — see mcp/README.md "
+            "to connect one later"
         )
     if wiring.deps == "skipped":
         return "  Claude:    skipped (re-run embeddington-setup to wire it up later)"
@@ -234,13 +304,89 @@ def _claude_receipt(wiring):
     if wiring.verify != "verified":
         return f"  Claude:    server didn't start ({wiring.verify}) — see EMB-52 above"
     if wiring.registration in ("registered", "refreshed"):
-        return (
+        line = (
             f"  Claude:    verified — available in every directory as {claude_step.USER_SCOPE_NAME}"
         )
-    return "  Claude:    verified — run `claude` from this clone to query the graph"
+    elif wiring.registration == "no-cli":
+        line = "  Claude:    server verified (Claude Code not found)"
+    else:
+        line = "  Claude:    verified — run `claude` from this clone to query the graph"
+    if wiring.desktop is None:
+        return line
+    return f"{line}\n  Desktop:   {_desktop_detail(wiring.desktop)}"
 
 
-def _update_receipt(did, points, entities, mcp_changed, cron_outcome, repo_root, wiring=None):
+_COMMAND_NOT_READY = "[yellow]![/yellow] embeddington command not set up — see the receipt"
+_COMMAND_NOT_ON_PATH = (
+    "[green]✓[/green] embeddington command installed in ~/.local/bin "
+    "(not on your PATH yet; see the receipt)"
+)
+_COMMAND_READY = "[green]✓[/green] embeddington command ready — try embeddington status"
+
+
+def _command_step(console, deps, args, input_fn):
+    """Put the ``embeddington`` command in place and say how it went.
+
+    The shim is idempotent and silent; the PATH question is only asked when the shim is
+    usable, and never in an unattended run (the choice is left for a person).
+
+    The shim points at the clone's ``.venv/bin/embeddington``, which exists only once the
+    package is installed in ``.venv``. An update re-syncs ``.venv`` only when packaging
+    changed in the pull, so a clone pulled by hand can be missing it: re-sync once here,
+    and claim the command only when its target is really there.
+
+    Args:
+        console: rich Console.
+        deps: the step-function bundle (needs "write_shim", "offer_path_entry",
+            "command_target_present" and "resync_venv").
+        args: parsed CLI args (needs .yes).
+        input_fn: prompt reader.
+
+    Returns:
+        A ready-to-print receipt line.
+    """
+    shim = deps["write_shim"]()
+    if shim == "foreign":
+        console.print(_COMMAND_NOT_READY)
+        return "  Command:   a different file is at ~/.local/bin/embeddington — left alone"
+    if shim == "failed":
+        console.print(_COMMAND_NOT_READY)
+        return "  Command:   couldn't write ~/.local/bin/embeddington"
+    if not deps["command_target_present"]():
+        deps["resync_venv"](console)
+        if not deps["command_target_present"]():
+            console.print(_COMMAND_NOT_READY)
+            return (
+                "  Command:   not installed yet — re-run the one-line installer to add the "
+                "embeddington command"
+            )
+    outcome = deps["offer_path_entry"](console, args.yes, input_fn)
+    if outcome in ("on-path", "pending-unattended"):
+        # Nothing was asked or printed; the heading above must not stand over nothing.
+        console.print(_COMMAND_READY if outcome == "on-path" else _COMMAND_NOT_ON_PATH)
+    if outcome == "on-path":
+        return "  Command:   embeddington status | update | start | check"
+    if outcome == "added":
+        return (
+            "  Command:   embeddington status | update | start | check (open a new terminal first)"
+        )
+    return (
+        "  Command:   installed at ~/.local/bin/embeddington; add ~/.local/bin to your PATH "
+        "to use it anywhere"
+    )
+
+
+def _update_receipt(
+    did,
+    points,
+    entities,
+    mcp_changed,
+    cron_outcome,
+    repo_root,
+    wiring=None,
+    smoke=None,
+    desktop_result=None,
+):
     """Render a two-shape Update receipt: light when nothing structural changed,
     heavy (enumerated) when one-time upgrades landed.
 
@@ -251,6 +397,10 @@ def _update_receipt(did, points, entities, mcp_changed, cron_outcome, repo_root,
         cron_outcome: install_cron's or refresh_cron_line's return, or None if not
             offered.
         repo_root: the clone root (unused today; kept for symmetry with _cron_receipt).
+        wiring: the WiringResult from the Claude step, or None.
+        smoke: (status, detail) from smoke_test_server, or None when it did not run.
+        desktop_result: the desktop.DesktopResult of this run's Claude Desktop offer, or
+            None when none was made.
 
     Returns:
         A ready-to-print receipt string.
@@ -290,6 +440,14 @@ def _update_receipt(did, points, entities, mcp_changed, cron_outcome, repo_root,
         lines.extend(heavy)
     else:
         lines.append("  Stack, index, and settings already current.")
+    if smoke is not None:
+        status, _detail = smoke
+        if status == "ok":
+            lines.append("  Claude tools: server answered and lists every tool")
+        else:
+            lines.append(f"  Claude tools: server check failed ({status}) — see EMB-52 above")
+    if desktop_result is not None:
+        lines.append(f"  Desktop:  {_desktop_detail(desktop_result)}")
     return "\n".join(lines)
 
 
@@ -393,7 +551,7 @@ def _update_flow(console, deps, args, input_fn):
     # venv by a different command. Only for a user who has them: installing dependencies
     # for a component someone declined is not an upgrade, it is a surprise.
     if "mcp/requirements.txt" in changed and deps["mcp_deps_installed"]():
-        did["mcp_deps"] = deps["resync_mcp_deps"](console).rc == 0
+        did["mcp_deps"] = deps["resync_mcp_deps"](console) != "failed"
         if not did["mcp_deps"]:
             console.print(
                 "[yellow]Couldn't update the Claude server's dependencies — the graph is "
@@ -431,6 +589,17 @@ def _update_flow(console, deps, args, input_fn):
     ui.rule(console, "Claude")
     wiring = deps["ensure_claude_wiring"](console)
 
+    # A real handshake, not just "the process starts": the only thing that proves a client
+    # can connect and see every tool. Only when the user has the server at all, and never
+    # fatal — the graph is already updated.
+    smoke = None
+    if deps["mcp_deps_installed"]():
+        smoke = deps["smoke_test_server"]()
+        error = claude_step.mcp_verification_error(*smoke)
+        if error is not None:
+            ui.show_error(console, error)
+    desktop_result = _offer_desktop_on_update(console, deps, args, input_fn, smoke)
+
     mcp_changed = any(f.startswith("mcp/") for f in changed)
     cron_outcome = None
     if deps["cron_present"]():
@@ -441,11 +610,89 @@ def _update_flow(console, deps, args, input_fn):
 
     deps["record_install_path"]()  # keeps the breadcrumb fresh if the clone ever moves
 
+    ui.rule(console, "Command")
+    command_line = _command_step(console, deps, args, input_fn)
+
     ui.rule(console, "Receipt")
     console.print(
-        _update_receipt(did, points, entities, mcp_changed, cron_outcome, _repo_root(), wiring)
+        _update_receipt(
+            did,
+            points,
+            entities,
+            mcp_changed,
+            cron_outcome,
+            _repo_root(),
+            wiring,
+            smoke,
+            desktop_result,
+        )
     )
+    console.print(command_line)
     return 0
+
+
+def _offer_desktop_on_update(console, deps, args, input_fn, smoke):
+    """Offer Claude Desktop during an interactive update, once, to whoever has it unwired.
+
+    Before this, an install made before Desktop support (or before Desktop was installed)
+    could only reach the offer through Repair. Made only with a person at the terminal,
+    only after this run's handshake passed, and only while Desktop is installed but not
+    wired. A "no" is remembered so updates stop asking; `embeddington-setup --desktop`
+    still makes the offer on request.
+
+    Args:
+        console: rich Console.
+        deps: the step-function bundle (needs "has_terminal", "desktop_status",
+            "desktop_declined", "offer_desktop" and "remember_desktop_decline").
+        args: parsed CLI args (needs .yes).
+        input_fn: prompt reader.
+        smoke: this run's (status, detail) handshake result, or None when it didn't run.
+
+    Returns:
+        The desktop.DesktopResult, or None when no offer was made.
+    """
+    if args.yes or not deps["has_terminal"]():
+        return None
+    if smoke is None or smoke[0] != "ok":
+        return None
+    if deps["desktop_status"]() != "not wired" or deps["desktop_declined"]():
+        return None
+    ui.rule(console, "Claude Desktop")
+    result = deps["offer_desktop"](console, input_fn)
+    if result.route == "skipped":
+        deps["remember_desktop_decline"]()
+        console.print(
+            f"[dim]Updates won't ask again. To add it later, run: {desktop.OFFER_COMMAND}[/dim]"
+        )
+    return result
+
+
+def _desktop_flow(console, deps, args, input_fn):
+    """`embeddington-setup --desktop`: the Claude Desktop offer and nothing else.
+
+    Args:
+        console: rich Console.
+        deps: the step-function bundle (needs "has_terminal" and "desktop_only").
+        args: parsed CLI args (needs .yes).
+        input_fn: prompt reader.
+
+    Returns:
+        1 when the server couldn't be got ready for Desktop (the error is shown), else 0.
+    """
+    ui.rule(console, "Claude Desktop")
+    if args.yes or not deps["has_terminal"]():
+        # Desktop is only ever wired with someone there to click Install and read the
+        # change, so an unattended run says how instead of doing anything.
+        console.print(
+            "Claude Desktop is set up only with someone at the keyboard. In a terminal, run:"
+        )
+        console.print(f"  {desktop.OFFER_COMMAND}")
+        return 0
+    result = deps["desktop_only"](console, input_fn)
+    if result.route in ("unsupported", "not-installed"):
+        return 0
+    console.print(f"  Desktop:   {_desktop_detail(result)}")
+    return 1 if result.route == "failed" else 0
 
 
 # Said instead of "down" when the daemon never answered: claiming the containers are down
@@ -495,17 +742,147 @@ def _notice_if_stale(console, deps):
     )
 
 
-def _doctor(console, deps):
-    """--check: render state + preflight, mutate nothing, exit 0 iff healthy.
+_NOT_SET_UP = "not set up (optional)"
 
-    [CRITIC] embed is part of health: it powers vector_search, and a doctor that exits
-    0 with the embed container down blesses an install whose query path is dead. Only
-    mcp deps stay advisory (the graph is usable without Claude).
+
+def _launcher_row(deps, st, root):
+    """The `.mcp.json` row when the file names the in-clone launcher.
+
+    Reports which interpreter `mcp/run-server` would pick. Falling back to the legacy
+    `.venv` is what an install looks like after its first update under the previous
+    release's code: the server still starts, and the next update moves it to `.mcp-venv`.
     """
-    ui.rule(console, "Doctor")
-    st = deps["detect_state"](console)
-    results = deps["run_preflight"](console)
-    _render_rows(console, results)
+    if not (root / mcp_env.LAUNCHER).exists():
+        return (".mcp.json", False, f"names {mcp_env.LAUNCHER}, which isn't there")
+    python = mcp_env.launcher_python(root)
+    if python is None:
+        return (
+            ".mcp.json",
+            False,
+            f"{mcp_env.LAUNCHER} finds no Python environment — run embeddington-setup",
+        )
+    if python == mcp_env.mcp_python(root):
+        if not st.mcp_deps:
+            return (".mcp.json", True, _NOT_SET_UP)
+        return (".mcp.json", True, f"{mcp_env.LAUNCHER} runs {mcp_env.MCP_ENV_DIR}/bin/python")
+    if not deps["legacy_mcp_deps"]():
+        # .venv without the server's deps is the installer's own env: nobody set MCP up.
+        return (".mcp.json", True, _NOT_SET_UP)
+    return (
+        ".mcp.json",
+        False,
+        f"{mcp_env.LAUNCHER} falls back to the legacy .venv — run `embeddington update`",
+    )
+
+
+def _project_config_row(deps, st, root):
+    """The advisory `.mcp.json` row: does the in-clone config's server start?
+
+    Args:
+        deps: the step-function bundle (needs "legacy_mcp_deps").
+        st: the detected InstallState.
+        root: the clone root.
+
+    Returns:
+        (".mcp.json", ok, detail).
+    """
+    try:
+        servers = json.loads((root / ".mcp.json").read_text()).get("mcpServers", {})
+        commands = [spec.get("command", "") for spec in servers.values()]
+    except FileNotFoundError:
+        return (".mcp.json", True, "none in this clone")
+    except (OSError, ValueError, AttributeError):
+        return (".mcp.json", False, "can't be read as JSON")
+    if mcp_env.LAUNCHER in commands:
+        return _launcher_row(deps, st, root)
+    if not st.mcp_deps:
+        return (".mcp.json", True, _NOT_SET_UP)
+    # A bare name (`uv`, `python3`) is looked up on PATH, not in the clone.
+    gone = [c for c in commands if c and not ((root / c).exists() if "/" in c else shutil.which(c))]
+    if gone:
+        return (".mcp.json", False, f"names {gone[0]}, which isn't there")
+    return (".mcp.json", True, "its interpreter exists")
+
+
+def _mcp_wiring_rows(deps, st):
+    """The three advisory doctor rows about how Claude reaches the server.
+
+    All three are advisory: MCP stays optional, so none of them may change the exit code.
+
+    Args:
+        deps: the step-function bundle (needs "registered_command", "smoke_test_server"
+            and "legacy_mcp_deps").
+        st: the detected InstallState.
+
+    Returns:
+        Rows of (name, ok, detail): mcp python, .mcp.json, mcp tools.
+    """
+    root = _repo_root()
+    config_row = _project_config_row(deps, st, root)
+    if not st.mcp_deps:
+        return [("mcp python", True, _NOT_SET_UP), config_row, ("mcp tools", True, _NOT_SET_UP)]
+    expected = mcp_env.mcp_python(root)
+
+    registered = deps["registered_command"]()
+    if registered is None:
+        python_row = ("mcp python", True, f"not registered as {claude_step.USER_SCOPE_NAME}")
+    elif not Path(registered[0]).exists():
+        python_row = ("mcp python", False, f"Claude is wired to {registered[0]}, which is gone")
+    elif Path(registered[0]) != expected:
+        python_row = (
+            "mcp python",
+            False,
+            f"Claude is wired to {registered[0]}, not this clone's {expected}",
+        )
+    else:
+        python_row = ("mcp python", True, f"Claude is wired to {expected}")
+
+    status, detail = deps["smoke_test_server"]()
+    tools_row = (
+        ("mcp tools", True, "server answered and lists every tool")
+        if status == "ok"
+        else ("mcp tools", False, f"{status}" + (f": {detail}" if detail else ""))
+    )
+    return [python_row, config_row, tools_row]
+
+
+def _desktop_rows(deps):
+    """The advisory Claude Desktop row; none where Desktop doesn't exist (off macOS).
+
+    "wired, never connected" is the one state worth a red mark: an entry Desktop has but
+    never started. Not wired or not installed is a choice, not a fault.
+
+    Args:
+        deps: the step-function bundle (needs "desktop_status").
+
+    Returns:
+        A list of zero or one (name, ok, detail) rows.
+    """
+    state = deps["desktop_status"]()
+    if state == "unsupported":
+        return []
+    if state == "wired, never connected":
+        return [("desktop", False, "wired, never connected — quit and reopen Claude Desktop")]
+    if state == "not wired":
+        return [("desktop", True, f"not wired (optional) — to add it: {desktop.OFFER_COMMAND}")]
+    if state == "not installed":
+        return [("desktop", True, f"{state} (optional)")]
+    return [("desktop", True, state)]
+
+
+def _doctor_rows(deps):
+    """Gather everything --check reports, without printing it.
+
+    Args:
+        deps: the step-function bundle.
+
+    Returns:
+        (preflight results, rows of (name, ok, detail), healthy). `healthy` is the exit
+        decision: preflight plus the core install checks. The MCP rows are advisory and
+        never feed it.
+    """
+    st = deps["detect_state"](None)
+    results = deps["run_preflight"](None)
     rows = [
         ("consumer/.env", st.env_present, "present" if st.env_present else "missing (EMB-33)"),
         (
@@ -546,9 +923,9 @@ def _doctor(console, deps):
             if st.mcp_registered
             else "this clone only (project scope)",
         ),
+        *_mcp_wiring_rows(deps, st),
+        *_desktop_rows(deps),
     ]
-    ui.check_rows(console, rows)
-    hard_checks_ok = all(r.ok for r in results)
     install_ok = (
         st.env_present
         and st.containers_running
@@ -556,7 +933,94 @@ def _doctor(console, deps):
         and st.stores_populated
         and st.cursor_present
     )
-    return 0 if (hard_checks_ok and install_ok) else 1
+    return results, rows, all(r.ok for r in results) and install_ok
+
+
+def _doctor(console, deps):
+    """--check: render state + preflight, mutate nothing, exit 0 iff healthy.
+
+    [CRITIC] embed is part of health: it powers vector_search, and a doctor that exits
+    0 with the embed container down blesses an install whose query path is dead. The MCP
+    rows stay advisory (the graph is usable without Claude).
+    """
+    ui.rule(console, "Doctor")
+    results, rows, healthy = _doctor_rows(deps)
+    _render_rows(console, results)
+    ui.check_rows(console, rows)
+    return 0 if healthy else 1
+
+
+def _doctor_json(deps):
+    """--check --json: one JSON document on stdout, nothing else; exit 0 iff healthy.
+
+    Reuses `_doctor_rows`, so it can never disagree with the human doctor.
+    """
+
+    def rows_of(items):
+        return [{"name": n, "ok": bool(ok), "detail": d} for n, ok, d in items]
+
+    try:
+        results, rows, healthy = _doctor_rows(deps)
+    except errors.SetupError as err:
+        print(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "healthy": False,
+                    "error": {"code": err.code, "friendly": err.friendly, "fix": err.fix},
+                },
+                indent=2,
+            )
+        )
+        return 1
+    print(
+        json.dumps(
+            {
+                "schema": 1,
+                "healthy": healthy,
+                "preflight": rows_of((r.name, r.ok, r.detail) for r in results),
+                "rows": rows_of(rows),
+            },
+            indent=2,
+        )
+    )
+    return 0 if healthy else 1
+
+
+def _not_installed_error(verb):
+    return errors.SetupError(
+        "EMB-34",
+        f"There is no embeddington install here yet, so there is nothing to {verb}.",
+        "Run embeddington-setup to install it first.",
+    )
+
+
+def _start_flow(console, deps, args, input_fn):
+    """Bring the stack up: Docker (never installed unattended), compose, readiness.
+
+    Args:
+        console: rich Console.
+        deps: the step-function bundle.
+        args: parsed CLI args.
+        input_fn: prompt reader.
+
+    Returns:
+        0 when the containers and the embed service are running afterwards, else 1.
+        Docker, compose and readiness failures raise EMB-2x/EMB-31/EMB-32 from the steps.
+    """
+    ui.rule(console, "Local stack")
+    deps["ensure_docker"](console, args.yes, input_fn)
+    deps["compose_up"](console)
+    deps["wait_for_services"](console)
+    st = deps["detect_state"](console)
+    if st.containers_running and st.embed_running:
+        console.print("[green]✓[/green] embeddington is up. Check it with: embeddington status")
+        return 0
+    console.print(
+        "[red]✗[/red] The stack didn't come up cleanly. See: embeddington check "
+        f"({errors.anchor('EMB-31')})"
+    )
+    return 1
 
 
 def _gate_preflight(console, results):
@@ -618,6 +1082,9 @@ def _install_flow(console, deps, st, args, input_fn):
             "for the path again next time.[/dim]"
         )
 
+    ui.rule(console, "Command")
+    command_line = _command_step(console, deps, args, input_fn)
+
     ui.rule(console, "Receipt")
     console.print(
         f"  Install:   {_repo_root()}\n"
@@ -625,6 +1092,7 @@ def _install_flow(console, deps, st, args, input_fn):
         f"  Version:   {result['cursor']}\n"
         f"{_claude_receipt(wiring)}\n"
         f"{_cron_receipt(cron_outcome, _repo_root())}\n"
+        f"{command_line}\n"
         f"  Health:    embeddington-setup --check\n"
         f"  Leaving?   embeddington-setup --uninstall\n"
     )
@@ -668,6 +1136,18 @@ def _build_parser():
         "--uninstall",
         action="store_true",
         help="interactively remove embeddington (per-item consent)",
+    )
+    parser.add_argument(
+        "--update", action="store_true", help="run the update flow directly (no menu)"
+    )
+    parser.add_argument("--start", action="store_true", help="bring the local stack up")
+    parser.add_argument(
+        "--desktop",
+        action="store_true",
+        help="add embeddington to Claude Desktop (macOS), nothing else",
+    )
+    parser.add_argument(
+        "--json", action="store_true", help="with --check: print one JSON document, nothing else"
     )
     parser.add_argument(
         "--really-delete-data",
@@ -717,6 +1197,9 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
             repo_root, args, runlog.wrap(runner.run, log), lambda text: runlog.note(log, text)
         )
 
+    if args.check and args.json:
+        return _doctor_json(deps)  # before the banner: stdout must be JSON only
+
     ui.show_banner(console)
     try:
         if args.check:
@@ -728,6 +1211,24 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
         st = deps["detect_state"](console)
         if args.uninstall:
             return deps["run_uninstall"](console, args.yes, args.really_delete_data, input_fn)
+
+        # `embeddington update|start`: set up means a clone with its settings and a cursor.
+        # The stack itself may be stopped, which is exactly when `start` is wanted.
+        verb = (
+            "update"
+            if args.update
+            else "start"
+            if args.start
+            else "connect to Claude Desktop"
+            if args.desktop
+            else None
+        )
+        if verb and not (st.env_present and st.cursor_present):
+            raise _not_installed_error(verb)
+        if args.start:
+            return _start_flow(console, deps, args, input_fn)
+        if args.desktop:
+            return _desktop_flow(console, deps, args, input_fn)
 
         # [#87] A daemon that isn't answering makes a complete install look like a bare
         # machine: `docker compose ps` fails, containers read as not-running, and routing
@@ -742,6 +1243,9 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
         if st.docker_present and not st.docker_reachable:
             deps["ensure_docker"](console, args.yes, input_fn)
             st = deps["detect_state"](console)
+
+        if args.update:
+            return _update_flow(console, deps, args, input_fn)
 
         installed = st.containers_running and st.stores_populated and st.cursor_present
         if installed:

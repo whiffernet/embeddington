@@ -1,0 +1,101 @@
+"""The MCP server's own environment, .mcp-venv (issue #122)."""
+
+from installer import mcp_env
+from installer.runner import RunResult
+from tests.installer.conftest import FakeRun
+
+
+def _cmds(run):
+    return [c["cmd"] for c in run.calls]
+
+
+def test_ensure_creates_env_from_the_clone_venv_then_installs_requirements(tmp_path):
+    run = FakeRun()
+    assert mcp_env.ensure_mcp_env(run, tmp_path) == "created"
+    assert _cmds(run) == [
+        [str(tmp_path / ".venv/bin/python"), "-m", "venv", str(tmp_path / ".mcp-venv")],
+        [
+            str(tmp_path / ".mcp-venv/bin/python"),
+            "-m",
+            "pip",
+            "install",
+            "-r",
+            str(tmp_path / "mcp/requirements.txt"),
+        ],
+    ]
+
+
+def test_ensure_adopts_existing_env_without_upgrading(tmp_path):
+    py = tmp_path / ".mcp-venv" / "bin" / "python"
+    py.parent.mkdir(parents=True)
+    py.write_text("")
+    run = FakeRun()
+    assert mcp_env.ensure_mcp_env(run, tmp_path) == "synced"
+    cmds = _cmds(run)
+    assert len(cmds) == 1 and "venv" not in cmds[0]
+    assert cmds[0][0] == str(py)
+    assert "-U" not in cmds[0] and "--upgrade" not in cmds[0]
+
+
+def test_ensure_reports_failed_on_pip_error(tmp_path):
+    run = FakeRun([RunResult(0, "", ""), RunResult(1, "", "resolver exploded")])
+    assert mcp_env.ensure_mcp_env(run, tmp_path) == "failed"
+
+
+def test_ensure_reports_failed_when_venv_creation_fails(tmp_path):
+    run = FakeRun([RunResult(1, "", "no venv module")])
+    assert mcp_env.ensure_mcp_env(run, tmp_path) == "failed"
+    assert len(run.calls) == 1, "no pip attempt without an environment"
+
+
+def test_deps_checks_name_their_own_interpreter(tmp_path):
+    run = FakeRun([RunResult(0, "", ""), RunResult(1, "", "")])
+    assert mcp_env.mcp_deps_installed(run, tmp_path) is True
+    assert mcp_env.legacy_mcp_deps(run, tmp_path) is False
+    assert _cmds(run) == [
+        [str(tmp_path / ".mcp-venv/bin/python"), "-c", "import fastmcp"],
+        [str(tmp_path / ".venv/bin/python"), "-c", "import fastmcp"],
+    ]
+
+
+def test_contract_constants(tmp_path):
+    assert mcp_env.MCP_ENV_DIR == ".mcp-venv"
+    assert mcp_env.LIMITED_ENV == {"EMBEDDINGTON_LIMITED_MODE": "1"}
+    assert mcp_env.mcp_python(tmp_path) == tmp_path / ".mcp-venv" / "bin" / "python"
+
+
+# --- the env every installer-written config carries (#164 F2) -------------------------
+
+
+def test_server_env_is_exactly_limited_mode_for_the_default_state_dir(tmp_path):
+    env = {}
+    assert mcp_env.server_env(env=env, home=tmp_path) == mcp_env.LIMITED_ENV
+    spelled_out = {"EMBEDDINGTON_HOME": str(tmp_path / ".local/share/embeddington")}
+    assert mcp_env.server_env(env=spelled_out, home=tmp_path) == mcp_env.LIMITED_ENV
+    xdg_default = {"XDG_DATA_HOME": str(tmp_path / ".local/share")}
+    assert mcp_env.server_env(env=xdg_default, home=tmp_path) == mcp_env.LIMITED_ENV
+
+
+def test_server_env_names_a_non_default_state_dir(tmp_path):
+    """A server Claude Desktop starts from the Dock has launchd's environment, not the
+    shell's; without this it would read and write a different state dir."""
+    custom = {"EMBEDDINGTON_HOME": str(tmp_path / "state")}
+    assert mcp_env.server_env(env=custom, home=tmp_path) == {
+        **mcp_env.LIMITED_ENV,
+        "EMBEDDINGTON_HOME": str(tmp_path / "state"),
+    }
+    xdg = {"XDG_DATA_HOME": str(tmp_path / "xdg")}
+    assert mcp_env.server_env(env=xdg, home=tmp_path)["EMBEDDINGTON_HOME"] == str(
+        tmp_path / "xdg" / "embeddington"
+    )
+
+
+def test_server_env_makes_a_relative_state_dir_absolute(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    got = mcp_env.server_env(env={"EMBEDDINGTON_HOME": "state"}, home=tmp_path / "home")
+    assert got["EMBEDDINGTON_HOME"] == str(tmp_path / "state")
+
+
+def test_server_env_defaults_to_the_process_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "elsewhere"))
+    assert mcp_env.server_env()["EMBEDDINGTON_HOME"] == str(tmp_path / "elsewhere")

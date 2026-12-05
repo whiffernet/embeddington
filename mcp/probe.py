@@ -30,6 +30,26 @@ logger = logging.getLogger("embeddington.probe")
 # reporting a failure that was knowable on the first attempt.
 RETRYABLE_TRANSPORT_ERRORS = (httpx.TimeoutException, httpx.NetworkError)
 
+# Message prefix `probe_with_retry` gives a probe that exhausted its transport
+# retries. Classification below keys on it, so the two cannot drift apart.
+UNREACHABLE_PREFIX = "no response from "
+_MISSING_COLLECTION_MARKER = "answered HTTP 404"
+
+
+def is_unreachable(detail: str) -> bool:
+    """True when a probe detail says the host never answered (transport failure)."""
+    return detail.startswith(UNREACHABLE_PREFIX)
+
+
+def is_missing_collection(detail: str) -> bool:
+    """True when a Qdrant probe detail is an HTTP 404 (collection not restored yet)."""
+    return _MISSING_COLLECTION_MARKER in detail
+
+
+def is_recoverable(detail: str) -> bool:
+    """True for failures that can fix themselves: unreachable or not restored yet."""
+    return is_unreachable(detail) or is_missing_collection(detail)
+
 
 async def probe_with_retry(
     attempt: Callable[[], Awaitable[tuple[bool, str]]],
@@ -76,7 +96,7 @@ async def probe_with_retry(
             out_of_budget = deadline is not None and elapsed + wait >= deadline
             if attempt_n >= retries or out_of_budget:
                 return False, (
-                    f"no response from {target} after {attempt_n + 1} attempt(s) "
+                    f"{UNREACHABLE_PREFIX}{target} after {attempt_n + 1} attempt(s) "
                     f"in {elapsed:.1f}s — last error: {reason}. The host is down, "
                     f"still starting, or unreachable from here"
                 )

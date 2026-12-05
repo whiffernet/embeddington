@@ -67,6 +67,32 @@ Each major is a gate on a change an older client would get silently wrong:
   MCP went on reading the v2 collections it already had. Serving yesterday's graph and
   calling it today's is worse than refusing, which is why the gate is here.
 
+### "Claude shows embeddington's tools but says the stack isn't answering"
+
+This is limited mode, and it means the wiring is fine. embeddington's search runs on a
+local stack (the vector store, the graph database and the embedding service, in Docker
+or OrbStack). If that stack is stopped when Claude starts the server, the server doesn't
+fail. It stays up, still lists its tools, and answers each call with a plain message naming
+the fix. It is on only for installs the installer wired itself (it sets
+`EMBEDDINGTON_LIMITED_MODE=1`).
+
+**Fix:** start the stack, from any terminal:
+
+```bash
+embeddington start
+```
+
+If Docker or OrbStack itself isn't running, start that first (or let `embeddington start`
+try). You do **not** need to restart Claude. The server re-checks at most once every 20
+seconds (`EMBEDDINGTON_LIMITED_REPROBE_SECONDS`, kept between 15 and 30), so a running
+Claude recovers on the first question asked about 20 to 30 seconds after the stack is up.
+
+To see what is down, run `embeddington status`: it shows Docker, then Qdrant, Arango and
+embed each as up or down, whether the graph is populated, and arrow lines with the next
+command to run. Ask Claude to call `embeddington_status` for the same picture from inside
+the chat. If `embeddington` isn't found, your shell can't see `~/.local/bin`; run
+`embeddington-setup` once and say yes to the PATH offer.
+
 ### "I installed it, but I don't see embeddington in Claude"
 
 **First, the surface.** embeddington is an MCP server, not a plugin. It shows up under
@@ -97,7 +123,8 @@ Three answers, three unrelated problems:
 | not listed at all | Claude isn't treating that directory as the project. Check where you launched it from. |
 
 **Want it from every directory, not just the clone?** That's what the wizard's user-scope
-offer is for — see the registration line under [query with Claude](#in-the-parlance-of-our-times-query-with-claude).
+offer is for: re-run the one-liner and choose **Repair** to be asked again, or register it
+by hand with the command in step 6 of [the manual install](manual-install.md).
 
 <a id="emb-10"></a>
 ### EMB-10 — no interactive terminal
@@ -244,6 +271,13 @@ cleanly.
 empty or still the placeholder `change-me`. Re-run the installer to generate one, or
 open the file and set `ARANGO_ROOT_PASSWORD` to any non-empty value yourself.
 
+<a id="emb-34"></a>
+### EMB-34 — nothing installed here yet
+
+You ran `embeddington update` or `embeddington start`, but this machine has no finished
+install (no `consumer/.env`, or the data cursor is missing). Run `embeddington-setup` to
+install first; once it finishes, `embeddington update` and `embeddington start` work.
+
 <a id="emb-41"></a>
 ### EMB-41 — download failed (network)
 
@@ -285,30 +319,89 @@ gap, a schema version mismatch, ...). Re-run the installer; if it repeats, run
 ### EMB-51 — MCP dependency install failed
 
 `pip install -r mcp/requirements.txt` failed while wiring up Claude — the graph
-itself is unaffected and fully usable without it. Run that `pip install` manually with
-the clone's own interpreter (`.venv/bin/pip`) to see why.
+itself is unaffected and fully usable without it. The server has its own environment,
+`.mcp-venv`, separate from the installer's `.venv`. Run that `pip install` manually with
+the server's own interpreter (`.mcp-venv/bin/pip`) to see why. If `.mcp-venv` doesn't
+exist yet, create it first with `.venv/bin/python -m venv .mcp-venv`.
 
 <a id="emb-52"></a>
-### EMB-52 — the MCP server didn't start when probed
+### EMB-52 — the MCP server didn't start or answer when probed
 
-After wiring Claude, the installer starts the server once to prove it works, instead of
-assuming it does. This code means that probe failed, and the message names which of the
-few possible causes it was: the clone's `.venv` is missing, the server's dependencies
-aren't installed in it, no password is resolvable (`consumer/.env` is missing or empty and
-`mcp/.env` doesn't supply one), or the local stack isn't answering (which is the stack
-being down, not the wiring being wrong).
+The installer starts the server once to prove it works, instead of assuming it does:
+after wiring Claude, and again after every update (a real MCP handshake, the same
+conversation a client has). This code means that check failed, and the message names which
+cause it was: the server's `.mcp-venv` is missing or incomplete, its dependencies aren't
+installed in it, no password is resolvable (`consumer/.env` is missing or empty and
+`mcp/.env` doesn't supply one), the local stack isn't answering (the stack being down, not
+the wiring being wrong), the server started but never exited when its input closed
+(`timeout`), it didn't answer the MCP handshake in time (`handshake-timeout`; a stack
+that is still starting can be slow, so try again once `embeddington status` shows it up),
+it answered but is **missing tools** (the code and the install are out of
+step, so run `embeddington-setup` → Update and reopen Claude), or it failed outright
+(`failed`; the message shows the server's own words). After an update this is a warning
+only and the update still counts as done. Unless the cause is the stack being down, the
+update also leaves your Claude Code registration exactly as it was, rather than pointing it
+at a server that just failed to start.
 
 Your knowledge graph is unaffected either way — this step only concerns querying it from
 Claude. To watch the failure yourself:
 
 ```bash
 # run from: repo root
-.venv/bin/python mcp/server.py < /dev/null
+.mcp-venv/bin/python mcp/server.py < /dev/null
 ```
 
 A healthy server prints a startup line and exits cleanly when its input closes. Any other
 outcome prints the real reason, which your client would otherwise report only as a closed
 connection.
+
+<a id="emb-53"></a>
+### EMB-53 — Desktop extension couldn't be built or opened
+
+On a Mac, the installer offers Claude Desktop a small extension and opens Desktop's own
+install window for it. This code means that didn't happen: the extension file couldn't be
+written, or macOS wouldn't open it. The most common cause is an organization that blocks
+Claude Desktop extensions. Nothing was changed, and the installer goes straight on to the
+other route: adding one entry, `embeddington-local`, to Claude Desktop's config file. It
+shows you the exact change first and backs the file up before writing it.
+
+An organization block can also show up only inside Claude Desktop's own window, after the
+installer opened it: **Install is greyed out**, and hovering over it says "contact your
+organization owner". Right after it opens the window, the installer tells you what to do if that happens. Press Enter to
+stop waiting and answer "no" when it asks whether you clicked Install: it moves on to the
+config file the same way. (Config-file entries are not blocked by this.)
+
+<a id="emb-54"></a>
+### EMB-54 — Claude Desktop's config isn't valid JSON — left untouched
+
+Claude Desktop's config file (`~/Library/Application Support/Claude/claude_desktop_config.json`)
+couldn't be read as JSON, so the installer didn't touch it. Claude Desktop itself can't
+read a broken file either. Fix the file, or move it aside so Desktop starts a fresh one,
+then run `embeddington-setup` again. Or add the entry the installer printed by hand,
+inside `mcpServers`, and quit and reopen Claude Desktop. The installer only ever adds or
+updates the `embeddington-local` entry. Every other entry keeps its values, including an
+`embeddington` entry you added yourself, but the file as a whole may be re-formatted
+(spacing and key layout) when it is rewritten, and a backup copy is saved first.
+
+<a id="emb-55"></a>
+### EMB-55 — Claude Desktop never connected after wiring
+
+Claude Desktop was given the server, but it didn't connect within five minutes. (If you
+pressed Enter to stop waiting, the installer asks the same question but doesn't show this
+code.) If you said you clicked Install in Desktop's window, the installer leaves it at
+that rather than also adding a config entry, which would register embeddington twice. If
+you said you didn't, it offers the config entry instead. Desktop may need a
+restart, so quit it fully (Cmd+Q) and open it again, and check in its Settings >
+Extensions that embeddington is there and turned on. If the installer added the config
+entry instead, the same restart applies. `embeddington status` shows when it connects.
+If it still doesn't, Claude Desktop's Settings > Developer shows the server's own error,
+and this check runs the same server by hand. To be offered Claude Desktop again later, run
+`embeddington-setup --desktop`.
+
+```bash
+# run from: repo root
+.mcp-venv/bin/python installer/mcp_smoke.py mcp/server.py
+```
 
 <a id="emb-61"></a>
 ### EMB-61 — couldn't inspect store contents before deletion

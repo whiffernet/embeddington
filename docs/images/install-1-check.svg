@@ -1,0 +1,80 @@
+<svg class="rich-terminal" viewBox="0 0 1190 220.79999999999998" xmlns="http://www.w3.org/2000/svg">
+    <!-- Generated with Rich https://www.textualize.io -->
+    <style>
+
+    @font-face {
+        font-family: "Fira Code";
+        src: local("FiraCode-Regular");
+        font-style: normal;
+        font-weight: 400;
+    }
+    @font-face {
+        font-family: "Fira Code";
+        src: local("FiraCode-Bold");
+        font-style: bold;
+        font-weight: 700;
+    }
+
+    .terminal-2037732467-matrix {
+        font-family: Fira Code, monospace;
+        font-size: 20px;
+        line-height: 24.4px;
+        font-variant-east-asian: full-width;
+    }
+
+    .terminal-2037732467-title {
+        font-size: 18px;
+        font-weight: bold;
+        font-family: arial;
+    }
+
+    .terminal-2037732467-r1 { fill: #98a84b }
+.terminal-2037732467-r2 { fill: #c5c8c6 }
+.terminal-2037732467-r3 { fill: #868887 }
+    </style>
+
+    <defs>
+    <clipPath id="terminal-2037732467-clip-terminal">
+      <rect x="0" y="0" width="1170.1999999999998" height="169.79999999999998" />
+    </clipPath>
+    <clipPath id="terminal-2037732467-line-0">
+    <rect x="0" y="1.5" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-2037732467-line-1">
+    <rect x="0" y="25.9" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-2037732467-line-2">
+    <rect x="0" y="50.3" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-2037732467-line-3">
+    <rect x="0" y="74.7" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-2037732467-line-4">
+    <rect x="0" y="99.1" width="1171.2" height="24.65"/>
+            </clipPath>
+<clipPath id="terminal-2037732467-line-5">
+    <rect x="0" y="123.5" width="1171.2" height="24.65"/>
+            </clipPath>
+    </defs>
+
+    <rect fill="#292929" stroke="rgba(255,255,255,0.35)" stroke-width="1" x="1" y="1" width="1188" height="218.8" rx="8"/><text class="terminal-2037732467-title" fill="#c5c8c6" text-anchor="middle" x="594" y="27">embeddington-setup&#160;—&#160;/Users/you/embeddington</text>
+            <g transform="translate(26,22)">
+            <circle cx="0" cy="0" r="7" fill="#ff5f57"/>
+            <circle cx="22" cy="0" r="7" fill="#febc2e"/>
+            <circle cx="44" cy="0" r="7" fill="#28c840"/>
+            </g>
+        
+    <g transform="translate(9, 41)" clip-path="url(#terminal-2037732467-clip-terminal)">
+    
+    <g class="terminal-2037732467-matrix">
+    <text class="terminal-2037732467-r1" x="0" y="20" textLength="12.2" clip-path="url(#terminal-2037732467-line-0)">✓</text><text class="terminal-2037732467-r2" x="36.6" y="20" textLength="109.8" clip-path="url(#terminal-2037732467-line-0)">python&#160;&#160;&#160;</text><text class="terminal-2037732467-r3" x="170.8" y="20" textLength="207.4" clip-path="url(#terminal-2037732467-line-0)">3.13&#160;(need&#160;3.12+)</text><text class="terminal-2037732467-r2" x="1171.2" y="20" textLength="12.2" clip-path="url(#terminal-2037732467-line-0)">
+</text><text class="terminal-2037732467-r1" x="0" y="44.4" textLength="12.2" clip-path="url(#terminal-2037732467-line-1)">✓</text><text class="terminal-2037732467-r2" x="36.6" y="44.4" textLength="109.8" clip-path="url(#terminal-2037732467-line-1)">disk&#160;&#160;&#160;&#160;&#160;</text><text class="terminal-2037732467-r3" x="170.8" y="44.4" textLength="414.8" clip-path="url(#terminal-2037732467-line-1)">212&#160;GB&#160;free&#160;(want&#160;12+&#160;for&#160;comfort)</text><text class="terminal-2037732467-r2" x="1171.2" y="44.4" textLength="12.2" clip-path="url(#terminal-2037732467-line-1)">
+</text><text class="terminal-2037732467-r1" x="0" y="68.8" textLength="12.2" clip-path="url(#terminal-2037732467-line-2)">✓</text><text class="terminal-2037732467-r2" x="36.6" y="68.8" textLength="109.8" clip-path="url(#terminal-2037732467-line-2)">port&#160;6333</text><text class="terminal-2037732467-r3" x="170.8" y="68.8" textLength="158.6" clip-path="url(#terminal-2037732467-line-2)">free&#160;(qdrant)</text><text class="terminal-2037732467-r2" x="1171.2" y="68.8" textLength="12.2" clip-path="url(#terminal-2037732467-line-2)">
+</text><text class="terminal-2037732467-r1" x="0" y="93.2" textLength="12.2" clip-path="url(#terminal-2037732467-line-3)">✓</text><text class="terminal-2037732467-r2" x="36.6" y="93.2" textLength="109.8" clip-path="url(#terminal-2037732467-line-3)">port&#160;6334</text><text class="terminal-2037732467-r3" x="170.8" y="93.2" textLength="219.6" clip-path="url(#terminal-2037732467-line-3)">free&#160;(qdrant-grpc)</text><text class="terminal-2037732467-r2" x="1171.2" y="93.2" textLength="12.2" clip-path="url(#terminal-2037732467-line-3)">
+</text><text class="terminal-2037732467-r1" x="0" y="117.6" textLength="12.2" clip-path="url(#terminal-2037732467-line-4)">✓</text><text class="terminal-2037732467-r2" x="36.6" y="117.6" textLength="109.8" clip-path="url(#terminal-2037732467-line-4)">port&#160;8529</text><text class="terminal-2037732467-r3" x="170.8" y="117.6" textLength="158.6" clip-path="url(#terminal-2037732467-line-4)">free&#160;(arango)</text><text class="terminal-2037732467-r2" x="1171.2" y="117.6" textLength="12.2" clip-path="url(#terminal-2037732467-line-4)">
+</text><text class="terminal-2037732467-r1" x="0" y="142" textLength="12.2" clip-path="url(#terminal-2037732467-line-5)">✓</text><text class="terminal-2037732467-r2" x="36.6" y="142" textLength="109.8" clip-path="url(#terminal-2037732467-line-5)">port&#160;8100</text><text class="terminal-2037732467-r3" x="170.8" y="142" textLength="146.4" clip-path="url(#terminal-2037732467-line-5)">free&#160;(embed)</text><text class="terminal-2037732467-r2" x="1171.2" y="142" textLength="12.2" clip-path="url(#terminal-2037732467-line-5)">
+</text><text class="terminal-2037732467-r1" x="0" y="166.4" textLength="12.2" clip-path="url(#terminal-2037732467-line-6)">✓</text><text class="terminal-2037732467-r2" x="36.6" y="166.4" textLength="109.8" clip-path="url(#terminal-2037732467-line-6)">docker&#160;&#160;&#160;</text><text class="terminal-2037732467-r3" x="170.8" y="166.4" textLength="195.2" clip-path="url(#terminal-2037732467-line-6)">daemon&#160;reachable</text><text class="terminal-2037732467-r2" x="1171.2" y="166.4" textLength="12.2" clip-path="url(#terminal-2037732467-line-6)">
+</text>
+    </g>
+    </g>
+</svg>

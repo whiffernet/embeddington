@@ -54,7 +54,7 @@ class MapRun:
 def make_repo(tmp_path):
     (tmp_path / "consumer").mkdir()
     (tmp_path / "consumer" / ".env").write_text("ARANGO_ROOT_PASSWORD=pw\n")
-    (tmp_path / "state").mkdir()
+    (tmp_path / "state").mkdir(exist_ok=True)  # a test may have seeded it
     (tmp_path / "state" / ".cursor").write_text("abc\n")
     return tmp_path
 
@@ -70,6 +70,7 @@ def drive(
     crontab="",
     run=None,
     http_get=None,
+    platform="linux",
 ):
     """Run run_uninstall fully faked; returns (rc, recorder, console_output)."""
     repo = make_repo(tmp_path)
@@ -87,6 +88,7 @@ def drive(
         http_get=http_get if http_get is not None else FakeHttp({":6333/collections": qdrant}),
         list_databases=lambda: list(dbs),
         crontab_text=crontab,
+        platform=platform,
         input_fn=lambda: next(it),
         rmtree=lambda p: recorder["rmtree"].append(str(p)),
         execv=lambda *a: recorder["execv"].append(a),
@@ -339,11 +341,15 @@ def test_registration_appears_in_the_manifest_when_present(tmp_path):
     from tests.installer.conftest import FakeRun
 
     present = FakeRun()  # every probe rc 0 -> registration exists
-    keys = [i.key for i in uninstall.build_manifest(tmp_path, present, crontab_text="")]
+    keys = [
+        i.key for i in uninstall.build_manifest(tmp_path, present, home=tmp_path, crontab_text="")
+    ]
     assert "mcp-registration" in keys
 
     absent = FakeRun([RunResult(1, "", "no server found")])
-    keys = [i.key for i in uninstall.build_manifest(tmp_path, absent, crontab_text="")]
+    keys = [
+        i.key for i in uninstall.build_manifest(tmp_path, absent, home=tmp_path, crontab_text="")
+    ]
     assert "mcp-registration" not in keys
     assert claude_step.USER_SCOPE_NAME  # named, not hardcoded at the call site
 
@@ -431,3 +437,136 @@ def test_a_stack_already_down_reports_that_it_could_not_look(tmp_path):
     http = StackAwareHttp(run, {":6333/collections": KNOWN_QDRANT})
     _, _, out = drive(tmp_path, [], assume_yes=True, really=False, run=run, http_get=http)
     assert "EMB-61" in out
+
+
+# --- the embeddington command shim + PATH block -----------------------------------------
+
+PROFILE_BLOCK = '# added by embeddington\nexport PATH="$HOME/.local/bin:$PATH"\n'
+
+
+def _seed_shim(tmp_path):
+    """Our shim and a profile with our block between two lines of the user's own."""
+    from installer import path_shim
+
+    repo = tmp_path  # drive() builds the rest of the repo and uses it as home
+    path_shim.write_shim(repo, repo)
+    profile = repo / ".zshrc"
+    profile.write_text("export A=1\n" + PROFILE_BLOCK + "alias x=y\n")
+    return repo, profile
+
+
+def test_uninstall_removes_shim_and_only_our_block(tmp_path):
+    from installer import path_shim
+
+    repo, profile = _seed_shim(tmp_path)
+    # prompts: cron, [mcp-registration absent], path-shim, containers, embed_models, volumes,
+    # state, clone
+    drive(tmp_path, ["y", "n", "n", "n", "n", "n", "n"])
+    assert not path_shim.shim_path(repo).exists()
+    assert profile.read_text() == "export A=1\nalias x=y\n"
+
+
+def test_uninstall_declining_keeps_the_shim_and_the_block(tmp_path):
+    from installer import path_shim
+
+    repo, profile = _seed_shim(tmp_path)
+    before = profile.read_text()
+    drive(tmp_path, ["n", "n", "n", "n", "n", "n", "n"])
+    assert path_shim.shim_path(repo).exists()
+    assert profile.read_text() == before
+
+
+def test_unattended_uninstall_never_deletes_a_foreign_shim(tmp_path):
+    from installer import path_shim
+
+    repo = tmp_path
+    shim = path_shim.shim_path(repo)
+    shim.parent.mkdir(parents=True)
+    shim.write_text("#!/bin/sh\necho theirs\n")
+    drive(tmp_path, [], assume_yes=True)
+    assert shim.read_text() == "#!/bin/sh\necho theirs\n"
+
+
+def test_unattended_uninstall_removes_our_shim_but_never_edits_a_profile(tmp_path):
+    from installer import path_shim
+
+    repo, profile = _seed_shim(tmp_path)
+    before = profile.read_bytes()
+    rc, _, out = drive(tmp_path, [], assume_yes=True)
+    assert rc == 0
+    assert not path_shim.shim_path(repo).exists()
+    assert profile.read_bytes() == before  # byte-identical
+    assert list(tmp_path.glob(".zshrc.embeddington-bak-*")) == []  # not even a backup
+    assert str(profile) in out and "by hand" in out
+
+
+def test_no_prompt_is_added_when_embeddington_left_nothing(tmp_path):
+    # The existing prompt order is unchanged for an install without a shim.
+    rc, rec, out = drive(tmp_path, ["n", "n", "n", "n", "n"])
+    assert "embeddington command" not in out
+
+
+# --- Claude Desktop: named with removal steps, never edited (#164 F3) -----------------
+
+DESKTOP_CONFIG = "Library/Application Support/Claude/claude_desktop_config.json"
+OUR_DESKTOP_CONFIG = (
+    '{"mcpServers": {"embeddington-local": {"command": "/x/python"}, '
+    '"github": {"env": {"GITHUB_TOKEN": "sentinel-token-never-print-me"}}}}'
+)
+
+
+def _desktop_config(tmp_path, text):
+    path = tmp_path / DESKTOP_CONFIG  # drive() uses tmp_path as home
+    path.parent.mkdir(parents=True)
+    path.write_text(text)
+    return path
+
+
+def test_darwin_with_our_desktop_entry_lists_it_and_prints_steps(tmp_path):
+    path = _desktop_config(tmp_path, OUR_DESKTOP_CONFIG)
+    rc, _, out = drive(tmp_path, ["n", "n", "n", "n", "n"], platform="darwin")
+    assert rc == 0
+    assert "Claude Desktop" in out[: out.index("Receipt")], "named in the manifest"
+    assert "Settings > Extensions" in out
+    assert str(path) in out and "embeddington-local" in out
+    assert path.read_text() == OUR_DESKTOP_CONFIG, "uninstall never edits Desktop's config"
+    assert sorted(p.name for p in path.parent.iterdir()) == [path.name], "not even a backup"
+    assert "sentinel-token-never-print-me" not in out
+
+
+def test_unattended_uninstall_prints_the_same_desktop_steps(tmp_path):
+    path = _desktop_config(tmp_path, OUR_DESKTOP_CONFIG)
+    rc, _, out = drive(tmp_path, [], assume_yes=True, platform="darwin")
+    assert rc == 0
+    assert "Settings > Extensions" in out and str(path) in out
+    assert path.read_text() == OUR_DESKTOP_CONFIG
+
+
+def test_darwin_with_a_desktop_connection_but_no_entry_gives_the_extension_step(tmp_path):
+    import json
+
+    from installer import desktop
+
+    state = tmp_path / "state"
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "mcp_clients.json").write_text(
+        json.dumps({desktop.DESKTOP_CLIENT_NAMES[0]: {"last_seen": "2026-12-04T12:00:00+00:00"}})
+    )
+    rc, _, out = drive(tmp_path, ["n", "n", "n", "n", "n"], platform="darwin")
+    assert rc == 0
+    assert "Settings > Extensions" in out
+    assert DESKTOP_CONFIG not in out, "no config entry to point at"
+
+
+def test_darwin_without_our_entry_or_a_connection_says_nothing_about_desktop(tmp_path):
+    _desktop_config(tmp_path, '{"mcpServers": {"github": {}}}')
+    rc, _, out = drive(tmp_path, ["n", "n", "n", "n", "n"], platform="darwin")
+    assert rc == 0
+    assert "Claude Desktop" not in out
+
+
+def test_linux_never_lists_claude_desktop(tmp_path):
+    _desktop_config(tmp_path, OUR_DESKTOP_CONFIG)
+    rc, _, out = drive(tmp_path, ["n", "n", "n", "n", "n"], platform="linux")
+    assert rc == 0
+    assert "Claude Desktop" not in out

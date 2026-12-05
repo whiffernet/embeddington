@@ -1,0 +1,304 @@
+"""collect_status: the contract `embeddington status --json` prints. Read-only, tmp_path only."""
+
+import io
+import json
+import stat
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from rich.console import Console
+
+from installer import mcp_clients, mcp_env, status
+from installer.runner import RunResult
+from tests.installer.conftest import FakeRun
+from tests.installer.test_cli import ALL_GOOD, Recorder, make_deps
+
+ALL = frozenset({"qdrant", "arango", "embed"})
+UP = replace(ALL_GOOD, services=ALL, services_known=True, stores_read=True)
+KEYS = {"schema", "install_path", "version", "stack", "updates", "claude", "fix"}
+
+
+def claude_on_path(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    exe = bin_dir / "claude"
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    return str(bin_dir)
+
+
+def collect(tmp_path, *, rec=None, path="", overrides=None, platform="linux"):
+    deps = make_deps(rec or Recorder(state=UP))
+    deps.update(overrides or {})
+    env = {"PATH": path, "EMBEDDINGTON_HOME": str(tmp_path / "state")}
+    run = FakeRun([RunResult(0, "v1.2.3\n", "")])
+    return status.collect_status(
+        deps, run=run, repo_root=tmp_path, env=env, home=tmp_path, platform=platform
+    )
+
+
+def test_all_keys_present_and_json_serializable(tmp_path):
+    got = collect(tmp_path)
+    assert set(got) == KEYS
+    assert got["schema"] == status.STATUS_SCHEMA == 1
+    assert set(got["stack"]) == {"docker", "qdrant", "arango", "embed", "stores_populated"}
+    assert set(got["updates"]) == {"last", "tier", "days", "schedule"}
+    assert set(got["claude"]) == {
+        "code",
+        "desktop",
+        "mcp_python",
+        "mcp_python_ok",
+        "last_connected",
+    }
+    assert got["install_path"] == str(tmp_path)
+    assert got["version"] == "v1.2.3"
+    assert got["claude"]["desktop"] == "unsupported"
+    json.dumps(got)
+
+
+def test_healthy_stack_has_nothing_to_fix(tmp_path):
+    got = collect(tmp_path)
+    assert got["stack"] == {
+        "docker": "running",
+        "qdrant": "running",
+        "arango": "running",
+        "embed": "running",
+        "stores_populated": True,
+    }
+    assert got["fix"] == []
+
+
+def test_unreachable_docker_reports_unknown_not_down(tmp_path):
+    rec = Recorder(
+        state=replace(UP, containers_running=False, embed_running=False, docker_reachable=False)
+    )
+    got = collect(tmp_path, rec=rec)
+    assert got["stack"]["docker"] == "not answering"
+    assert got["stack"]["qdrant"] == got["stack"]["arango"] == got["stack"]["embed"] == "unknown"
+    assert got["stack"]["stores_populated"] is None
+    assert any("Start Docker" in line for line in got["fix"])
+
+
+def test_failed_compose_ps_is_unknown_not_down(tmp_path):
+    rec = Recorder(state=replace(UP, services=frozenset(), services_known=False))
+    got = collect(tmp_path, rec=rec)
+    assert got["stack"]["qdrant"] == got["stack"]["arango"] == got["stack"]["embed"] == "unknown"
+
+
+def test_only_arango_down_does_not_blame_qdrant(tmp_path):
+    rec = Recorder(
+        state=replace(UP, services=frozenset({"qdrant", "embed"}), containers_running=False)
+    )
+    got = collect(tmp_path, rec=rec)
+    assert got["stack"]["qdrant"] == "running"
+    assert got["stack"]["arango"] == "down"
+    assert got["stack"]["embed"] == "running"
+    assert got["stack"]["stores_populated"] is None  # the stack isn't fully up
+    assert any("embeddington start" in line for line in got["fix"])
+
+
+def test_stopped_stack_points_at_start(tmp_path):
+    rec = Recorder(
+        state=replace(
+            UP,
+            services=frozenset(),
+            containers_running=False,
+            embed_running=False,
+            stores_read=False,
+        )
+    )
+    got = collect(tmp_path, rec=rec)
+    assert got["stack"]["qdrant"] == got["stack"]["embed"] == "down"
+    assert any("embeddington start" in line for line in got["fix"])
+    assert not any("graph looks empty" in line for line in got["fix"])
+
+
+def test_running_stack_with_empty_stores_says_false(tmp_path):
+    got = collect(tmp_path, rec=Recorder(state=replace(UP, stores_populated=False)))
+    assert got["stack"]["stores_populated"] is False
+    assert any("graph looks empty" in line for line in got["fix"])
+
+
+def test_running_stack_with_unreadable_stores_says_none(tmp_path):
+    got = collect(
+        tmp_path, rec=Recorder(state=replace(UP, stores_populated=False, stores_read=False))
+    )
+    assert got["stack"]["stores_populated"] is None
+    assert not any("graph looks empty" in line for line in got["fix"])
+
+
+def test_updates_section_and_schedule(tmp_path):
+    rec = Recorder(state=UP, update_record={"at": "2020-01-01T00:00:00Z", "version": "v1"})
+    got = collect(tmp_path, rec=rec, overrides={"cron_present": lambda: True})
+    assert got["updates"]["last"] == "2020-01-01T00:00:00Z"
+    assert got["updates"]["tier"] == "very-stale"
+    assert got["updates"]["schedule"] == "cron 06:00"
+    assert any("embeddington update" in line for line in got["fix"])
+    assert collect(tmp_path)["updates"]["schedule"] is None
+
+
+def test_claude_not_installed_when_no_binary_on_path(tmp_path):
+    called = []
+    got = collect(tmp_path, overrides={"registered_command": lambda: called.append(1) or ["x", ""]})
+    assert got["claude"]["code"] == "not installed"
+    assert got["claude"]["mcp_python_ok"] is None
+    assert called == []
+
+
+def test_claude_installed_but_not_registered(tmp_path):
+    got = collect(tmp_path, path=claude_on_path(tmp_path))
+    assert got["claude"]["code"] == "not registered"
+    assert got["claude"]["mcp_python_ok"] is None
+
+
+def test_registered_with_this_clones_interpreter_is_ok(tmp_path):
+    python = mcp_env.mcp_python(tmp_path)
+    python.parent.mkdir(parents=True)
+    python.write_text("")
+    got = collect(
+        tmp_path,
+        path=claude_on_path(tmp_path),
+        overrides={"registered_command": lambda: [str(python), "server.py"]},
+    )
+    assert got["claude"]["code"] == "registered"
+    assert got["claude"]["mcp_python"] == str(python)
+    assert got["claude"]["mcp_python_ok"] is True
+
+
+def test_registered_interpreter_that_is_gone_or_elsewhere_is_not_ok(tmp_path):
+    other = tmp_path / "other-python"
+    other.write_text("")
+    for wired in (str(tmp_path / "gone"), str(other)):
+        got = collect(
+            tmp_path,
+            path=claude_on_path(tmp_path),
+            overrides={"registered_command": lambda wired=wired: [wired, ""]},
+        )
+        assert got["claude"]["mcp_python_ok"] is False
+        assert any("different or missing Python" in line for line in got["fix"])
+
+
+def test_last_connected_is_the_newest_client(tmp_path):
+    env = {"EMBEDDINGTON_HOME": str(tmp_path / "state")}
+    for name, stamp in (("a", "2026-01-01T00:00:00+00:00"), ("b", "2026-03-01T00:00:00+00:00")):
+        path = mcp_clients.clients_path(env=env, home=tmp_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = json.loads(path.read_text()) if path.exists() else {}
+        data[name] = {"last_seen": stamp, "version": None}
+        path.write_text(json.dumps(data))
+    assert collect(tmp_path)["claude"]["last_connected"] == "2026-03-01T00:00:00+00:00"
+
+
+def test_no_clients_means_none(tmp_path):
+    assert collect(tmp_path)["claude"]["last_connected"] is None
+
+
+def test_render_status_prints_without_markup_errors(tmp_path):
+    out = Console(file=io.StringIO(), force_terminal=False, width=120)
+    status.render_status(out, collect(tmp_path))
+    text = out.file.getvalue()
+    assert "v1.2.3" in text and "Stack" in text
+
+
+def test_desktop_reads_the_config_and_the_client_record_on_macos(tmp_path):
+    from installer import desktop
+
+    config = tmp_path / "Library/Application Support/Claude/claude_desktop_config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"mcpServers": {"embeddington-local": {}}}))
+    assert collect(tmp_path, platform="darwin")["claude"]["desktop"] == "wired, never connected"
+
+    env = {"EMBEDDINGTON_HOME": str(tmp_path / "state")}
+    path = mcp_clients.clients_path(env=env, home=tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamp = "2026-12-04T12:00:00+00:00"
+    path.write_text(json.dumps({desktop.DESKTOP_CLIENT_NAMES[0]: {"last_seen": stamp}}))
+    got = collect(tmp_path, platform="darwin")
+    assert got["claude"]["desktop"] == f"connected {stamp}"
+
+    out = Console(file=io.StringIO(), force_terminal=False, width=120)
+    status.render_status(out, got)
+    assert "Claude Desktop: " in out.file.getvalue()
+
+
+def test_render_status_leaves_desktop_out_where_it_does_not_exist(tmp_path):
+    out = Console(file=io.StringIO(), force_terminal=False, width=120)
+    status.render_status(out, collect(tmp_path))
+    assert "Claude Desktop" not in out.file.getvalue()
+
+
+def test_an_installed_but_unwired_desktop_gets_a_fix_line(tmp_path):
+    (tmp_path / "Library/Application Support/Claude").mkdir(parents=True)  # Desktop has run
+    got = collect(tmp_path, platform="darwin")
+    assert got["claude"]["desktop"] == "not wired"
+    assert any("embeddington-setup --desktop" in line for line in got["fix"])
+
+
+def test_no_desktop_fix_line_off_macos_or_when_not_installed(tmp_path):
+    assert not any("--desktop" in line for line in collect(tmp_path)["fix"])
+    got = collect(tmp_path, platform="darwin")  # no app, no config dir: not installed
+    if got["claude"]["desktop"] == "not installed":  # a Mac running this has /Applications
+        assert not any("--desktop" in line for line in got["fix"])
+
+
+NOW = datetime(2026, 12, 4, 18, 0, 0, tzinfo=timezone.utc)
+
+
+def _ago(**delta):
+    return (NOW - timedelta(**delta)).isoformat()
+
+
+@pytest.mark.parametrize(
+    "ago, words",
+    [
+        (timedelta(seconds=0), "just now"),
+        (timedelta(seconds=59), "just now"),
+        (timedelta(seconds=60), "1 min ago"),
+        (timedelta(minutes=25), "25 min ago"),
+        (timedelta(minutes=59, seconds=59), "59 min ago"),
+        (timedelta(hours=1), "1 h ago"),
+        (timedelta(hours=23, minutes=59), "23 h ago"),
+        (timedelta(hours=24), "yesterday"),
+        (timedelta(hours=47, minutes=59), "yesterday"),
+        (timedelta(hours=48), "2 days ago"),
+        (timedelta(days=9), "9 days ago"),
+        (timedelta(seconds=-30), "just now"),  # a clock a little ahead is not "in the future"
+    ],
+)
+def test_relative_time_boundaries(ago, words):
+    assert status.relative_time(_ago(seconds=ago.total_seconds()), now=NOW) == words
+
+
+def test_relative_time_reads_zulu_and_naive_stamps_and_gives_up_gracefully():
+    assert status.relative_time("2026-12-04T17:35:00Z", now=NOW) == "25 min ago"
+    assert status.relative_time("2026-12-04T17:35:00", now=NOW) == "25 min ago"  # taken as UTC
+    assert status.relative_time("not a time", now=NOW) is None
+    assert status.relative_time(None, now=NOW) is None
+
+
+def test_human_status_says_when_in_friendly_words_but_json_keeps_the_iso(tmp_path):
+    from installer import desktop
+
+    env = {"EMBEDDINGTON_HOME": str(tmp_path / "state")}
+    (tmp_path / "Library/Application Support/Claude").mkdir(parents=True)
+    path = mcp_clients.clients_path(env=env, home=tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamp = _ago(minutes=25)
+    path.write_text(json.dumps({desktop.DESKTOP_CLIENT_NAMES[0]: {"last_seen": stamp}}))
+    rec = Recorder(state=UP)
+    rec.update_record = {"at": _ago(hours=3), "mode": "update"}
+    got = collect(tmp_path, rec=rec, platform="darwin")
+
+    out = Console(file=io.StringIO(), force_terminal=False, width=120)
+    status.render_status(out, got, now=NOW)
+    text = out.file.getvalue()
+    assert "Claude Desktop: ✓ connected 25 min ago" in text
+    assert "Last client connection: 25 min ago" in text
+    assert "last ran 3 h ago" in text
+    assert "2026-12-04T" not in text and "0d ago" not in text
+
+    assert got["claude"]["desktop"] == f"connected {stamp}"
+    assert got["claude"]["last_connected"] == stamp
+    assert got["updates"]["last"] == _ago(hours=3)
+    assert got["schema"] == 1 and set(got) == KEYS

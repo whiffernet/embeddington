@@ -1,0 +1,146 @@
+"""The MCP server's own virtualenv, `.mcp-venv` (issue #122).
+
+The server's dependencies (fastmcp and friends) live apart from the clone's `.venv`,
+which holds the installer. Every config the installer writes names this interpreter by
+absolute path, so the server starts the same way no matter who launches it. The
+in-clone `.mcp.json` is the exception: it is committed, so it names `mcp/run-server`, a
+launcher that picks the interpreter at start time (see `launcher_python`).
+
+Real installs may already have a hand-made `.mcp-venv`. This module adopts it: an
+existing interpreter is never recreated and its packages are never force-upgraded.
+"""
+
+import os
+from pathlib import Path
+
+from consumer import state_paths
+
+MCP_ENV_DIR = ".mcp-venv"
+LEGACY_ENV_DIR = ".venv"
+
+# The launcher the committed .mcp.json names, relative to the clone root.
+LAUNCHER = "mcp/run-server"
+
+# Written into every config for a consumer-managed local install, so a stack that is
+# still starting does not make the client report a closed connection.
+LIMITED_ENV = {"EMBEDDINGTON_LIMITED_MODE": "1"}
+
+
+def server_env(env=None, home=None):
+    """The env block for every config the installer writes (Claude Code, Claude Desktop).
+
+    `LIMITED_ENV`, plus `EMBEDDINGTON_HOME` when the installer's state dir is not the
+    default. A client started outside the shell (Claude Desktop from the Dock gets
+    launchd's environment) does not see the shell's `EMBEDDINGTON_HOME` or
+    `XDG_DATA_HOME`, so its server would otherwise read and write a different state dir
+    from the installer's. The value is a path, never a secret.
+
+    Args:
+        env: environment mapping the installer resolves its state dir from (default:
+            os.environ).
+        home: the user's home directory (default: Path.home()).
+
+    Returns:
+        A new dict: exactly `LIMITED_ENV` when the state dir is
+        `<home>/.local/share/embeddington`, else that plus the absolute state dir.
+    """
+    env = os.environ if env is None else env
+    home = Path.home() if home is None else Path(home)
+    resolved = state_paths.resolve_state_dir(env, home).absolute()
+    if resolved == state_paths.resolve_state_dir({}, home).absolute():
+        return dict(LIMITED_ENV)
+    return {**LIMITED_ENV, "EMBEDDINGTON_HOME": str(resolved)}
+
+
+def mcp_python(repo_root: Path) -> Path:
+    """Path to the MCP server's interpreter.
+
+    Args:
+        repo_root: the clone root.
+
+    Returns:
+        `<root>/.mcp-venv/bin/python` (it may not exist yet).
+    """
+    return repo_root / MCP_ENV_DIR / "bin" / "python"
+
+
+def launcher_python(repo_root: Path) -> Path | None:
+    """The interpreter `mcp/run-server` would start the server with, or None.
+
+    Mirrors the launcher: `.mcp-venv`'s python when it is executable, else the clone's
+    older `.venv` python, else nothing.
+
+    Args:
+        repo_root: the clone root.
+
+    Returns:
+        The chosen interpreter's path, or None when neither is executable.
+    """
+    for env_dir in (MCP_ENV_DIR, LEGACY_ENV_DIR):
+        python = Path(repo_root) / env_dir / "bin" / "python"
+        if os.access(python, os.X_OK):
+            return python
+    return None
+
+
+def _imports_fastmcp(run, interpreter: Path) -> bool:
+    return run([str(interpreter), "-c", "import fastmcp"]).rc == 0
+
+
+def mcp_deps_installed(run, repo_root: Path) -> bool:
+    """True iff the server's dependencies import under `.mcp-venv`'s own interpreter.
+
+    Deliberately not `find_spec` from the wizard: that tests the WRONG interpreter, and
+    the repo's own `mcp/` directory is importable as a namespace package, so it can
+    report success with no SDK installed at all.
+
+    Args:
+        run: runner.run-compatible callable.
+        repo_root: the clone root.
+
+    Returns:
+        Whether `import fastmcp` succeeds there.
+    """
+    return _imports_fastmcp(run, mcp_python(repo_root))
+
+
+def legacy_mcp_deps(run, repo_root: Path) -> bool:
+    """True iff the clone's old `.venv` has the server's dependencies.
+
+    That is how installs made before `.mcp-venv` existed look; they are migrated, not
+    treated as having declined Claude wiring.
+
+    Args:
+        run: runner.run-compatible callable.
+        repo_root: the clone root.
+
+    Returns:
+        Whether `import fastmcp` succeeds under `.venv`'s interpreter.
+    """
+    return _imports_fastmcp(run, repo_root / LEGACY_ENV_DIR / "bin" / "python")
+
+
+def ensure_mcp_env(run, repo_root: Path) -> str:
+    """Create `.mcp-venv` if absent, then install the server's requirements into it.
+
+    The env is built from the clone's `.venv` interpreter, the same base `install.sh`
+    chose. An existing `.mcp-venv` is adopted as-is (never recreated), and pip is never
+    run with `-U`, so a hand-tuned environment keeps its pinned versions.
+
+    Args:
+        run: runner.run-compatible callable.
+        repo_root: the clone root.
+
+    Returns:
+        "created", "synced" (existing env adopted) or "failed".
+    """
+    python = mcp_python(repo_root)
+    created = not python.exists()
+    if created:
+        base = repo_root / ".venv" / "bin" / "python"
+        if run([str(base), "-m", "venv", str(repo_root / MCP_ENV_DIR)]).rc != 0:
+            return "failed"
+    requirements = repo_root / "mcp" / "requirements.txt"
+    if run([str(python), "-m", "pip", "install", "-r", str(requirements)]).rc != 0:
+        return "failed"
+    return "created" if created else "synced"

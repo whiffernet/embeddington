@@ -1,0 +1,24 @@
+#!/bin/sh
+# embeddington MCP launcher — what the in-clone .mcp.json starts.
+#
+# Runs mcp/server.py with the server's own interpreter, found relative to this file (never
+# the working directory): <clone>/.mcp-venv/bin/python when it is executable, otherwise the
+# clone's older <clone>/.venv/bin/python. The fallback covers an install the previous
+# release made: its first update pulls this file but builds no .mcp-venv, and the server
+# must keep starting until the next update builds one.
+#
+# The configs the installer writes (the Claude Code user-scope registration, the Claude
+# Desktop entry) do not use this; they name <clone>/.mcp-venv/bin/python directly.
+# Arguments are passed through to server.py.
+
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) || exit 1
+root=$(dirname -- "$here")
+
+for python in "$root/.mcp-venv/bin/python" "$root/.venv/bin/python"; do
+  if [ -x "$python" ]; then
+    exec "$python" "$root/mcp/server.py" "$@"
+  fi
+done
+
+echo "embeddington: the MCP server has no Python environment in $root; run embeddington-setup to set it up." >&2
+exit 1

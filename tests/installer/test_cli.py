@@ -1,14 +1,17 @@
 """CLI flow: flag parsing, doctor exit codes, step ordering, error rendering."""
 
 import io
+import json
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
 from rich.console import Console
 
 from installer import cli, errors
 from installer.claude_step import WiringResult
+from installer.desktop import DesktopResult
 from installer.state import InstallState
 
 ALL_GOOD = InstallState(True, True, True, True, True, True)
@@ -32,6 +35,13 @@ class Recorder:
         self.recorded_pull = []
         # Whether this box has the MCP server's dependencies installed at all.
         self.mcp_deps = True
+        # Whether the clone's old .venv has them (an install from before .mcp-venv).
+        self.legacy_mcp_deps = False
+        self.shim_calls = []
+        # The Claude Desktop offer: calls made, what it returns, a remembered decline.
+        self.desktop_calls = []
+        self.desktop_result = DesktopResult("extension", True)
+        self.desktop_declined = False
 
     def step(self, name, ret=None):
         def _step(*args, **kwargs):
@@ -76,6 +86,9 @@ def make_deps(rec):
         "ensure_claude_wiring": rec.step(
             "claude_wiring", WiringResult("present", "verified", "refreshed")
         ),
+        "smoke_test_server": lambda: ("ok", ""),
+        "registered_command": lambda: None,
+        "desktop_status": lambda: "unsupported",
         "install_cron": rec.step("install_cron", "skipped-unattended"),
         "refresh_cron": rec.step("refresh_cron", "unchanged"),
         "run_uninstall": rec.step("uninstall", 0),
@@ -83,7 +96,8 @@ def make_deps(rec):
         "git_changed_files": lambda _pre: rec._record("git_changed_files") or [],
         "resync_venv": rec.step("resync_venv", RunResult(0, "", "")),
         "mcp_deps_installed": lambda: rec._record("mcp_deps_installed") or rec.mcp_deps,
-        "resync_mcp_deps": rec.step("resync_mcp_deps", RunResult(0, "", "")),
+        "legacy_mcp_deps": lambda: rec.legacy_mcp_deps,
+        "resync_mcp_deps": rec.step("resync_mcp_deps", "synced"),
         "merge_env": rec.step("merge_env", []),
         "index_absent": lambda: rec._record("index_absent") or False,
         "cron_present": lambda: rec._record("cron_present") or False,
@@ -92,6 +106,23 @@ def make_deps(rec):
             rec.recorded_pull.append(pull_ok) or rec._record("record_update") or True
         ),
         "read_update_record": lambda: rec.update_record,
+        # Never the real ~/.local/bin or a real shell profile.
+        "write_shim": lambda: rec.shim_calls.append("write") or "current",
+        "offer_path_entry": lambda console, assume_yes, input_fn: (
+            rec.shim_calls.append(("offer", assume_yes)) or "on-path"
+        ),
+        # Whether <clone>/.venv/bin/embeddington (the shim's target) exists.
+        "command_target_present": lambda: True,
+        # Claude Desktop on an interactive update, and `embeddington-setup --desktop`.
+        "has_terminal": lambda: True,
+        "offer_desktop": lambda console, input_fn: (
+            rec.desktop_calls.append("offer") or rec.desktop_result
+        ),
+        "desktop_only": lambda console, input_fn: (
+            rec.desktop_calls.append("only") or rec.desktop_result
+        ),
+        "desktop_declined": lambda: rec.desktop_declined,
+        "remember_desktop_decline": lambda: rec.desktop_calls.append("remember"),
     }
 
 
@@ -542,6 +573,23 @@ def test_install_receipt_states_what_was_proven_not_attempted():
 
     desktop = cli._claude_receipt(WiringResult("no-claude", "not-run", "not-offered"))
     assert "Claude Desktop" in desktop
+    assert "Desktop:" not in verified, "no Desktop line when Desktop wasn't found"
+
+
+def test_install_receipt_reports_claude_desktop_too():
+    from installer.desktop import DesktopResult
+
+    def receipt(route, connected, registration="no-cli"):
+        desktop = DesktopResult(route, connected)
+        return cli._claude_receipt(WiringResult("installed", "verified", registration, desktop))
+
+    both = receipt("extension", True, registration="registered")
+    assert "every directory" in both and "Desktop:" in both and "connected" in both
+    assert "Claude Code" in receipt("extension", True), "says Claude Code wasn't found"
+    assert "restart" in receipt("config", False).lower()
+    assert "connected" in receipt("config", True)
+    assert "by hand" in receipt("manual", False)
+    assert "Desktop:" in receipt("skipped", False)
 
 
 # --- routing waits for the Docker ladder (issue #87) ------------------------
@@ -874,14 +922,435 @@ def test_a_user_without_mcp_deps_is_not_given_any():
 
 
 def test_a_failed_mcp_resync_is_reported_and_not_claimed():
-    from installer.runner import RunResult
 
     rec = Recorder(state=ALL_GOOD)
     deps = make_deps(rec)
     deps["git_changed_files"] = lambda _pre: ["mcp/requirements.txt"]
-    deps["resync_mcp_deps"] = lambda _c: RunResult(1, "", "resolver exploded")
+    deps["resync_mcp_deps"] = lambda _c: "failed"
     con = Console(record=True, width=200)
     assert cli.main([], console=con, deps=deps, input_fn=lambda: "u") == 0
     text = con.export_text()
     assert "Couldn't update the Claude server's dependencies" in text
     assert "Claude server dependencies updated" not in text, "no success claim on a failure"
+
+
+def _rows(deps):
+    _results, rows, healthy = cli._doctor_rows(deps)
+    return {name: (ok, detail) for name, ok, detail in rows}, healthy
+
+
+def test_doctor_flags_registration_pointing_at_missing_python(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path)
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    deps["registered_command"] = lambda: ["/gone/.venv/bin/python", "/gone/mcp/server.py"]
+    rows, healthy = _rows(deps)
+    ok, detail = rows["mcp python"]
+    assert ok is False and "/gone/.venv/bin/python" in detail
+    assert healthy is True  # advisory: never changes the verdict
+
+
+def test_doctor_flags_registration_pointing_at_another_interpreter(tmp_path, monkeypatch):
+    other = tmp_path / "other" / "python"
+    other.parent.mkdir()
+    other.write_text("")
+    monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path / "clone")
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    deps["registered_command"] = lambda: [str(other), "x"]
+    ok, detail = _rows(deps)[0]["mcp python"]
+    assert ok is False and "not this clone's" in detail
+
+
+def test_doctor_passes_when_wired_to_this_clones_interpreter(tmp_path, monkeypatch):
+    from installer import mcp_env
+
+    py = mcp_env.mcp_python(tmp_path)
+    py.parent.mkdir(parents=True)
+    py.write_text("")
+    monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path)
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    deps["registered_command"] = lambda: [str(py), str(tmp_path / "mcp" / "server.py")]
+    assert _rows(deps)[0]["mcp python"][0] is True
+
+
+def test_install_receipt_never_claims_a_connection_another_entry_could_have_made():
+    from installer.desktop import DesktopResult
+
+    for route in ("extension", "config"):
+        desktop = DesktopResult(route, True, ("embeddington-prod",))
+        text = cli._claude_receipt(WiringResult("installed", "verified", "no-cli", desktop))
+        line = text.splitlines()[-1]
+        assert line.startswith("  Desktop:")
+        assert "connected" not in line
+        assert "embeddington-prod" in line and "embeddington-local" in line
+
+
+def test_doctor_desktop_row_is_advisory_and_only_where_desktop_exists(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path)
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    rows, _ = _rows(deps)
+    assert "desktop" not in rows, "off macOS the doctor stays quiet about Desktop"
+
+    deps["desktop_status"] = lambda: "wired, never connected"
+    rows, healthy = _rows(deps)
+    assert rows["desktop"][0] is False and "never connected" in rows["desktop"][1]
+    assert healthy is True  # advisory: never changes the verdict
+
+    deps["desktop_status"] = lambda: "connected 2026-12-04T12:00:00+00:00"
+    assert _rows(deps)[0]["desktop"] == (True, "connected 2026-12-04T12:00:00+00:00")
+    deps["desktop_status"] = lambda: "not wired"
+    assert _rows(deps)[0]["desktop"][0] is True
+
+
+def test_doctor_checks_the_project_mcp_json_interpreter(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path)
+    (tmp_path / ".mcp.json").write_text(
+        '{"mcpServers": {"embeddington": {"command": ".mcp-venv/bin/python"}}}'
+    )
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    ok, detail = _rows(deps)[0][".mcp.json"]
+    assert ok is False and ".mcp-venv/bin/python" in detail
+
+
+def _launcher_clone(root, *, envs):
+    """A clone whose .mcp.json names mcp/run-server, with an executable python per env."""
+    (root / "mcp").mkdir(parents=True)
+    (root / "mcp" / "run-server").write_text("#!/bin/sh\n")
+    (root / ".mcp.json").write_text(
+        '{"mcpServers": {"embeddington": {"command": "mcp/run-server", "args": []}}}'
+    )
+    for env in envs:
+        python = root / env / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_text("#!/bin/sh\n")
+        python.chmod(0o755)
+    return root
+
+
+def test_doctor_mcp_json_row_names_the_mcp_venv_the_launcher_picks(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_repo_root", lambda: _launcher_clone(tmp_path, envs=[".mcp-venv"]))
+    ok, detail = _rows(make_deps(Recorder(state=ALL_GOOD)))[0][".mcp.json"]
+    assert ok is True and ".mcp-venv/bin/python" in detail and "mcp/run-server" in detail
+
+
+def test_doctor_mcp_json_row_flags_the_legacy_venv_fallback(tmp_path, monkeypatch):
+    """The first update after this release runs the previous release's code, which pulls
+    the launcher but builds no .mcp-venv. The server still starts (from .venv); the row
+    says so and names the fix instead of hiding it behind "not set up"."""
+    monkeypatch.setattr(cli, "_repo_root", lambda: _launcher_clone(tmp_path, envs=[".venv"]))
+    rec = Recorder(state=replace(ALL_GOOD, mcp_deps=False))
+    rec.legacy_mcp_deps = True
+    rows, healthy = _rows(make_deps(rec))
+    ok, detail = rows[".mcp.json"]
+    assert ok is False and "legacy .venv" in detail and "embeddington update" in detail
+    assert healthy is True  # advisory: never changes the verdict
+    assert rows["mcp python"] == (True, "not set up (optional)")
+
+
+def test_doctor_mcp_json_row_is_optional_without_any_server_deps(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_repo_root", lambda: _launcher_clone(tmp_path, envs=[".venv"]))
+    rows, _ = _rows(make_deps(Recorder(state=replace(ALL_GOOD, mcp_deps=False))))
+    assert rows[".mcp.json"] == (True, "not set up (optional)")
+
+
+def test_doctor_mcp_json_row_flags_a_launcher_with_no_environment(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_repo_root", lambda: _launcher_clone(tmp_path, envs=[]))
+    rec = Recorder(state=replace(ALL_GOOD, mcp_deps=False))
+    ok, detail = _rows(make_deps(rec))[0][".mcp.json"]
+    assert ok is False and "embeddington-setup" in detail
+
+
+def test_doctor_reports_the_smoke_result_without_failing(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path)
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    deps["smoke_test_server"] = lambda: ("missing-tools", "kg_path")
+    rows, healthy = _rows(deps)
+    assert rows["mcp tools"] == (False, "missing-tools: kg_path")
+    assert healthy is True
+    assert run_main(["--check"], Recorder(state=ALL_GOOD)) == 0
+
+
+def test_doctor_says_not_set_up_and_runs_nothing_when_mcp_deps_are_absent(monkeypatch):
+    # Hermetic: the real clone may have no .venv at all (CI), so name the legacy one.
+    monkeypatch.setattr(
+        cli.mcp_env, "launcher_python", lambda root: root / ".venv" / "bin" / "python"
+    )
+    called = []
+    deps = make_deps(Recorder(state=replace(ALL_GOOD, mcp_deps=False)))
+    deps["smoke_test_server"] = lambda: called.append(1) or ("failed", "x")
+    rows, healthy = _rows(deps)
+    for name in ("mcp python", ".mcp.json", "mcp tools"):
+        assert rows[name] == (True, "not set up (optional)")
+    assert not called and healthy is True
+
+
+def test_update_flow_runs_smoke_test_and_shows_emb52_on_failure():
+    from rich.console import Console
+
+    con = Console(record=True, width=200)
+    rec = Recorder(state=ALL_GOOD)
+    deps = make_deps(rec)
+    deps["smoke_test_server"] = lambda: ("missing-tools", "kg_path")
+    assert cli.main([], console=con, deps=deps, input_fn=lambda: "u") == 0
+    text = con.export_text()
+    assert "EMB-52" in text and "kg_path" in text
+    assert "server check failed (missing-tools)" in text
+
+
+def test_update_flow_reports_a_passing_smoke_in_the_receipt():
+    from rich.console import Console
+
+    con = Console(record=True, width=200)
+    assert (
+        cli.main([], console=con, deps=make_deps(Recorder(state=ALL_GOOD)), input_fn=lambda: "u")
+        == 0
+    )
+    text = con.export_text()
+    assert "EMB-52" not in text and "lists every tool" in text
+
+
+def test_update_flow_skips_smoke_when_mcp_not_installed():
+    from rich.console import Console
+
+    con = Console(record=True, width=200)
+    rec = Recorder(state=ALL_GOOD)
+    rec.mcp_deps = False
+    deps = make_deps(rec)
+    deps["smoke_test_server"] = lambda: (_ for _ in ()).throw(AssertionError("must not run"))
+    assert cli.main([], console=con, deps=deps, input_fn=lambda: "u") == 0
+    assert "Claude tools" not in con.export_text()
+
+
+# --- the embeddington command (shim + PATH offer) ---------------------------------------
+
+
+def _run_capturing(argv, rec, **kw):
+    out = console()
+    deps = make_deps(rec)
+    deps.update(kw)
+    rc = cli.main(argv, console=out, deps=deps, input_fn=lambda: "")
+    return rc, out.file.getvalue()
+
+
+def test_install_flow_writes_the_shim_and_offers_the_path_entry():
+    rec = Recorder(state=FRESH)
+    rc, text = _run_capturing(["--yes"], rec)
+    assert rc == 0
+    assert rec.shim_calls == ["write", ("offer", True)]  # unattended is passed through
+    assert "embeddington status | update | start | check" in text
+
+
+def test_receipt_says_what_is_left_to_do_when_the_path_choice_is_pending():
+    rec = Recorder(state=FRESH)
+    rc, text = _run_capturing(["--yes"], rec, offer_path_entry=lambda c, y, i: "pending-unattended")
+    assert rc == 0
+    assert "add ~/.local/bin to your PATH" in text
+
+
+def test_a_foreign_shim_is_reported_and_no_path_offer_is_made():
+    rec = Recorder(state=FRESH)
+    rc, text = _run_capturing(["--yes"], rec, write_shim=lambda: "foreign")
+    assert rc == 0
+    assert "left alone" in text
+    assert ("offer", True) not in rec.shim_calls
+
+
+def test_update_flow_writes_the_shim():
+    rec = Recorder(state=ALL_GOOD)
+    assert _run_capturing(["--update", "--yes"], rec)[0] == 0
+    assert rec.shim_calls == ["write", ("offer", True)]
+
+
+def test_menu_update_writes_the_shim_once_through_the_update_flow():
+    """The update flow's own command step writes it; the menu adds no second write."""
+    rec = Recorder(state=ALL_GOOD)
+    assert _run_capturing(["--yes"], rec)[0] == 0  # --yes picks Update from the menu
+    assert rec.shim_calls == ["write", ("offer", True)]
+
+
+def _target_appears_after_resync(rec, *, ever=True):
+    """command_target_present: False until resync_venv runs, then `ever`."""
+    return lambda: ever and "resync_venv" in rec.order
+
+
+def test_a_missing_command_target_is_resynced_once_then_claimed():
+    """A hand-pulled clone never re-synced .venv, so the shim would point at nothing."""
+    rec = Recorder(state=ALL_GOOD)
+    rc, text = _run_capturing(
+        ["--update", "--yes"], rec, command_target_present=_target_appears_after_resync(rec)
+    )
+    assert rc == 0
+    assert rec.order.count("resync_venv") == 1
+    assert "embeddington status | update | start | check" in text
+
+
+def test_a_command_target_still_missing_is_never_claimed():
+    rec = Recorder(state=ALL_GOOD)
+    rc, text = _run_capturing(
+        ["--update", "--yes"],
+        rec,
+        command_target_present=_target_appears_after_resync(rec, ever=False),
+    )
+    assert rc == 0
+    assert rec.order.count("resync_venv") == 1
+    assert "embeddington status | update" not in text
+    assert "Command:" in text and "one-line installer" in text
+    assert not [c for c in rec.shim_calls if c != "write"], "no PATH offer for a missing command"
+
+
+def test_a_present_command_target_is_not_resynced():
+    rec = Recorder(state=ALL_GOOD)
+    rc, text = _run_capturing(["--update", "--yes"], rec)
+    assert rc == 0
+    assert "resync_venv" not in rec.order
+    assert "embeddington status | update | start | check" in text
+
+
+def test_menu_quit_writes_nothing():
+    rec = Recorder(state=ALL_GOOD)
+    out = console()
+    assert cli.main([], console=out, deps=make_deps(rec), input_fn=lambda: "q") == 0
+    assert rec.shim_calls == []
+
+
+def test_the_doctor_never_touches_the_shim():
+    rec = Recorder(state=ALL_GOOD)
+    _run_capturing(["--check"], rec)
+    assert rec.shim_calls == []
+
+
+def test_check_json_prints_only_json(capsys):
+    rec = Recorder(state=ALL_GOOD)
+    assert cli.main(["--check", "--json"], console=console(), deps=make_deps(rec)) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["healthy"] is True and doc["schema"] == 1
+
+
+# --- Claude Desktop on an interactive update, and --desktop (#164 F6) ------------------
+
+
+def _update_with_desktop(argv=("--update",), *, status="not wired", smoke=("ok", ""), **rec_kw):
+    from rich.console import Console
+
+    rec = Recorder(state=ALL_GOOD)
+    for key, value in rec_kw.items():
+        setattr(rec, key, value)
+    deps = make_deps(rec)
+    deps["desktop_status"] = lambda: status
+    deps["smoke_test_server"] = lambda: smoke
+    con = Console(record=True, width=200)
+    rc = cli.main(list(argv), console=con, deps=deps, input_fn=lambda: "")
+    return rc, rec, con.export_text()
+
+
+def test_an_interactive_update_offers_desktop_when_it_is_not_wired():
+    rc, rec, text = _update_with_desktop()
+    assert rc == 0
+    assert rec.desktop_calls == ["offer"]
+    assert "Desktop:" in text and "connected through its extension" in text
+
+
+def test_an_unattended_update_never_offers_desktop():
+    rc, rec, _ = _update_with_desktop(("--update", "--yes"))
+    assert rc == 0 and rec.desktop_calls == []
+
+
+def test_an_update_with_no_terminal_never_offers_desktop():
+    from rich.console import Console
+
+    rec = Recorder(state=ALL_GOOD)
+    deps = make_deps(rec)
+    deps["desktop_status"] = lambda: "not wired"
+    deps["has_terminal"] = lambda: False
+    assert cli.main(["--update"], console=Console(record=True), deps=deps, input_fn=input) == 0
+    assert rec.desktop_calls == []
+
+
+def test_desktop_is_offered_only_when_this_runs_smoke_test_passed():
+    rc, rec, _ = _update_with_desktop(smoke=("failed", "boom"))
+    assert rc == 0 and rec.desktop_calls == []
+
+
+def test_desktop_is_not_offered_unless_it_is_installed_and_not_wired():
+    for status in ("unsupported", "not installed", "wired, never connected", "connected 2026"):
+        rc, rec, _ = _update_with_desktop(status=status)
+        assert rc == 0 and rec.desktop_calls == [], status
+
+
+def test_a_declined_desktop_offer_is_remembered_and_names_the_later_command():
+    rc, rec, text = _update_with_desktop(desktop_result=DesktopResult("skipped", False))
+    assert rc == 0
+    assert rec.desktop_calls == ["offer", "remember"]
+    assert "embeddington-setup --desktop" in text
+
+
+def test_a_remembered_decline_is_not_asked_again():
+    rc, rec, _ = _update_with_desktop(desktop_declined=True)
+    assert rc == 0 and rec.desktop_calls == []
+
+
+def test_desktop_flag_runs_only_the_desktop_offer():
+    rec = Recorder(state=ALL_GOOD)
+    out = console()
+    assert cli.main(["--desktop"], console=out, deps=make_deps(rec), input_fn=lambda: "") == 0
+    assert rec.desktop_calls == ["only"]
+    assert "git_pull" not in rec.order and "import" not in rec.order
+
+
+def test_desktop_flag_never_runs_unattended():
+    rec = Recorder(state=ALL_GOOD)
+    out = console()
+    assert cli.main(["--desktop", "--yes"], console=out, deps=make_deps(rec)) == 0
+    assert rec.desktop_calls == []
+    assert "embeddington-setup --desktop" in out.file.getvalue()
+
+
+def test_desktop_flag_on_a_bare_machine_is_emb34():
+    rec = Recorder(state=FRESH)
+    out = console()
+    assert cli.main(["--desktop"], console=out, deps=make_deps(rec), input_fn=lambda: "") == 1
+    assert "EMB-34" in out.file.getvalue() and rec.desktop_calls == []
+
+
+def test_doctor_desktop_row_names_the_command_when_not_wired(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path)
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    deps["desktop_status"] = lambda: "not wired"
+    ok, detail = _rows(deps)[0]["desktop"]
+    assert ok is True and "embeddington-setup --desktop" in detail
+
+
+def _under_the_heading(text, heading, until):
+    """The lines printed between a section's rule and the next rule."""
+    lines = text.splitlines()
+    start = next(i for i, ln in enumerate(lines) if "─" in ln and heading in ln)
+    end = next(i for i, ln in enumerate(lines) if i > start and "─" in ln and until in ln)
+    return [ln.strip() for ln in lines[start + 1 : end] if ln.strip()]
+
+
+@pytest.mark.parametrize("argv", [["--yes"], ["--update", "--yes"]], ids=["install", "update"])
+def test_the_command_heading_is_never_left_empty(argv):
+    """On the happy path the command step asks nothing; the heading still says something."""
+    rc, text = _run_capturing(argv, Recorder(state=ALL_GOOD))
+    assert rc == 0
+    assert _under_the_heading(text, "Command", "Receipt") == [
+        "✓ embeddington command ready — try embeddington status"
+    ]
+
+
+@pytest.mark.parametrize(
+    "outcome, expected",
+    [
+        ("on-path", "✓ embeddington command ready — try embeddington status"),
+        (
+            "pending-unattended",
+            "✓ embeddington command installed in ~/.local/bin (not on your PATH yet; "
+            "see the receipt)",
+        ),
+    ],
+)
+def test_the_command_line_only_claims_ready_when_it_is_on_path(outcome, expected):
+    rc, text = _run_capturing(
+        ["--update", "--yes"], Recorder(state=ALL_GOOD), offer_path_entry=lambda c, y, i: outcome
+    )
+    assert rc == 0
+    assert _under_the_heading(text, "Command", "Receipt") == [expected]

@@ -1,33 +1,39 @@
 """Pins on the shipped .mcp.json — the config Claude Code auto-discovers.
 
-The interpreter is the sharp edge (issue #85): the wizard installs mcp/requirements.txt
-with its OWN interpreter (the clone's venv), so a config that launches a different
-`python3` off PATH starts a server that cannot import its dependencies. These pins keep
-the two ends pointed at the same interpreter.
+The interpreter is the sharp edge (issue #85): a config that launches a different
+`python3` off PATH starts a server that cannot import its dependencies. The file names
+`mcp/run-server`, a launcher in the clone that picks the server's own `.mcp-venv`
+interpreter, and the clone's older `.venv` while an install the previous release made
+still has its dependencies there (tests/installer/test_run_server.py runs it).
 """
 
 import json
 from pathlib import Path
 
-MCP_JSON = Path(__file__).resolve().parent.parent / ".mcp.json"
+ROOT = Path(__file__).resolve().parent.parent
+MCP_JSON = ROOT / ".mcp.json"
 
 
 def _server():
     return json.loads(MCP_JSON.read_text())["mcpServers"]["embeddington"]
 
 
-def test_interpreter_is_the_clone_venv_not_bare_python3():
-    """A bare `python3` off PATH is the wrong interpreter on every machine."""
-    assert _server()["command"] == ".venv/bin/python"
+def test_command_is_the_in_clone_launcher():
+    """Not a bare `python3` off PATH (the wrong interpreter on every machine), and not
+    `.mcp-venv/bin/python` directly: an update run by the previous release pulls this file
+    without building `.mcp-venv`, and the server must still start until the next one."""
+    server = _server()
+    assert server["command"] == "mcp/run-server"
+    assert server["args"] == []
+    launcher = ROOT / server["command"]
+    assert launcher.is_file() and launcher.stat().st_mode & 0o111 == 0o111
 
 
 def test_paths_stay_relative_to_the_project_root():
     """Relative resolves against the client's working directory, which for a
     project-scoped .mcp.json is the clone. Absolute paths would have to be generated
     into this committed file, dirtying the tree against `git pull --ff-only`."""
-    server = _server()
-    assert server["args"] == ["mcp/server.py"]
-    assert not server["command"].startswith("/")
+    assert not _server()["command"].startswith("/")
 
 
 def test_no_variable_expansion_anywhere():
@@ -39,7 +45,7 @@ def test_no_variable_expansion_anywhere():
     assert "${" not in MCP_JSON.read_text()
 
 
-def test_no_env_block_shadowing_mcp_env():
-    """config.py's defaults already equal the values this file used to set, and any
-    entry here wins over mcp/.env — silently reverting a user's own customization."""
-    assert "env" not in _server()
+def test_env_block_is_exactly_limited_mode():
+    """Limited mode is the one thing this file sets. config.py's defaults already equal
+    every other value, and any entry here wins over mcp/.env — so nothing else belongs."""
+    assert _server()["env"] == {"EMBEDDINGTON_LIMITED_MODE": "1"}
