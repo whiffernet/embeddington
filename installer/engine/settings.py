@@ -189,10 +189,13 @@ def _detect_state_dir(ctx):
 
 
 def _detect_runtime(ctx):
-    # Interim: Task 6 replaces this with the ranked runtime detection.
-    res = ctx.run(["docker", "context", "show"])
-    name = res.out.strip() if res.rc == 0 else ""
-    return (name, "docker context show") if name else None
+    """The best container runtime: the top supported one that answered, ranked."""
+    from installer.docker_probe import find_runtimes, rank_runtimes
+
+    for rt in rank_runtimes(find_runtimes(ctx)):
+        if rt.supported and rt.answering:
+            return rt.name, f"{rt.context or 'default'}, answered in {rt.answer_ms} ms"
+    return None
 
 
 def _no_detect(_ctx):

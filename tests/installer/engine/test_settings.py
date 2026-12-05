@@ -1,7 +1,9 @@
 """Settings: the registry, sources and levels, the TOML file, and the settings verbs."""
 
+import dataclasses
 import io
 import json
+import re
 import tomllib
 from argparse import Namespace
 
@@ -29,8 +31,11 @@ class ByCommand(FakeRun):
         super().__call__(cmd, **kw)
         if cmd[:2] == ["crontab", "-l"] and self.crontab is not None:
             return RunResult(0, self.crontab, "")
-        if cmd[:3] == ["docker", "context", "show"] and self.docker is not None:
-            return RunResult(0, self.docker + "\n", "")
+        if self.docker is not None and cmd[0] == "/usr/bin/docker":
+            if cmd[1:3] == ["context", "ls"]:
+                return RunResult(0, f"{self.docker}\ttrue\n", "")
+            if "info" in cmd:
+                return RunResult(0, "27.1.1\n", "")
         return RunResult(1, "", "not here")
 
 
@@ -42,11 +47,16 @@ def test_view_shows_source_default_detected_and_you(ctx_factory):
     crontab = "45 5 * * * cd /x && .venv/bin/embeddington-setup --yes\n"
     ctx = ctx_factory()
     assert settings.set_value(ctx, "ui.theme", "synthwave").value == "synthwave"
-    views = by_key(ctx_factory(run=ByCommand(crontab=crontab, docker="desktop-linux")))
+    ctx = dataclasses.replace(
+        ctx_factory(run=ByCommand(crontab=crontab, docker="desktop-linux")),
+        which=lambda n: "/usr/bin/docker" if n == "docker" else None,
+    )
+    views = by_key(ctx)
     assert (views["runtime.active"].value, views["runtime.active"].source) == (
-        "desktop-linux",
+        "docker-desktop",
         "detected",
     )
+    assert re.fullmatch(r"desktop-linux, answered in \d+ ms", views["runtime.active"].evidence)
     assert list(views)[:3] == ["ui.theme", "updates.enabled", "updates.time"]
     assert (views["ui.theme"].value, views["ui.theme"].source) == ("synthwave", "you")
     assert (views["updates.enabled"].value, views["updates.enabled"].source) == ("on", "detected")

@@ -558,3 +558,42 @@ def test_adoption_appends_rather_than_shadowing_the_users_own_tools():
     entries = env["PATH"].split(":")
     assert entries[0] == "/usr/bin", entries
     assert entries[-1] == "/home/tester/.orbstack/bin", entries
+
+
+ORB_BIN = "/home/tester/.orbstack/bin/docker"
+DESKTOP_BIN = "/usr/local/bin/docker"
+
+
+def both_on_disk(path):
+    return str(path) in (ORB_BIN, DESKTOP_BIN)
+
+
+def test_ladder_adopts_the_binary_that_answers():
+    """Issue 134: first-on-disk is not first-that-answers."""
+    env = {"PATH": "/usr/bin"}
+    # info (no PATH docker), probe orbstack (down), probe desktop (up), info after adopt, compose
+    run = FakeRun([DOWN, DOWN, UP, UP, OK])
+    out, err = ensure_with_console(run, which=lambda n: None, exists=both_on_disk, env=env)
+    assert err is None
+    assert env["PATH"].split(":")[-1] == "/usr/local/bin"
+    assert f"Found docker at {DESKTOP_BIN}" in out.replace("\n", "")
+    probes = [c["cmd"] for c in run.calls if c["cmd"][1:] == ["info"] and c["cmd"][0] != "docker"]
+    assert probes == [[ORB_BIN, "info"], [DESKTOP_BIN, "info"]]
+
+
+def test_ladder_falls_back_to_first_on_disk_when_none_answer():
+    env = {"PATH": "/usr/bin"}
+    run = FakeRun([DOWN, DOWN, DOWN, DOWN, *NO_CONTEXT, UP, OK])
+    ensure(run, which=lambda n: None, exists=both_on_disk, env=env, answers=("",))
+    assert env["PATH"].split(":")[-1] == "/home/tester/.orbstack/bin"
+
+
+def test_ladder_probe_uses_a_five_second_timeout():
+    seen = []
+
+    def run(cmd, **kw):
+        seen.append((list(cmd), kw.get("timeout")))
+        return DOWN if len(seen) == 1 else UP
+
+    ensure(run, which=lambda n: None, exists=both_on_disk)
+    assert ([ORB_BIN, "info"], 5) in seen

@@ -24,6 +24,7 @@ seconds to re-learn the same fact.
 
 import getpass
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -86,15 +87,30 @@ def _put_on_path(console, env, path):
     )
 
 
-def _adopt_sensed(console, exists, env, home):
+def _adopt_sensed(console, exists, env, home, run=None):
     """Look for a docker binary on disk and adopt it. Returns the Path, or None.
 
     Only locations that were actually stat'd are ever named — nothing is suggested on
     the strength of being a likely spot (see docker_probe).
+
+    With several binaries on disk and a `run`, each is asked `info` (5 s, at most
+    INFO_PROBE_BUDGET of them) and the first that answers is adopted: first on disk is not
+    first that answers (issue 134). When none answers, or there is only one binary and so
+    nothing to choose between, the first on disk is adopted as before.
     """
-    found = docker_probe.find_docker_binary(exists=exists, home=home, env=env)
-    if found is None:
+    candidates = docker_probe.find_docker_binaries(exists=exists, home=home, env=env)
+    if not candidates:
         return None
+    found = candidates[0]
+    if run is not None and len(candidates) > 1:
+        for path in candidates[: docker_probe.INFO_PROBE_BUDGET]:
+            try:
+                answered = run([str(path), "info"], timeout=docker_probe.INFO_PROBE_TIMEOUT).rc == 0
+            except subprocess.TimeoutExpired:
+                answered = False
+            if answered:
+                found = path
+                break
     _put_on_path(console, env, found)
     return found
 
@@ -479,7 +495,7 @@ def ensure_docker(
     # Before offering to install anything: is one already here, just not on PATH?
     adopted = None
     if info.rc != 0 and which("docker") is None:
-        adopted = _adopt_sensed(console, exists, env, home)
+        adopted = _adopt_sensed(console, exists, env, home, run)
         if adopted is not None:
             info = docker_probe.docker_info(run)
 

@@ -5,7 +5,7 @@ Importing this module registers each one in `installer.engine.changes.REGISTRY`.
 
 from pathlib import Path
 
-from installer import cron, path_shim
+from installer import cron, docker_ladder, docker_probe, path_shim
 from installer.engine.changes import Preview, register
 from installer.engine.levels import Level
 from installer.errors import SetupError
@@ -660,8 +660,188 @@ class MemoryCap:
         return f"Set ARANGO_MEMORY_CAP to {value} ({was}) and recreated the containers."
 
 
+_COLIMA_FIX = (
+    "Run brew install colima docker docker-compose; add Homebrew's cliPluginsExtraDirs "
+    "caveat to ~/.docker/config.json; run colima start; then re-run the installer."
+)
+_RUNTIMES = ("orbstack", "colima", "docker-engine")
+_RUNTIME_WAIT_ATTEMPTS = 6
+_RUNTIME_WAIT_SECONDS = 5
+
+
+def _read_os_release():
+    """The text of /etc/os-release, or "" when it can't be read."""
+    try:
+        return Path("/etc/os-release").read_text()
+    except OSError:
+        return ""
+
+
+class RuntimeInstall:
+    """Install a container runtime with the same commands the installer's ladder uses.
+
+    One setting, ``runtime``: ``orbstack`` (macOS, through Homebrew) or ``docker-engine``
+    (Linux and WSL2, through the distro's package manager). ``colima`` is recognised but
+    guide-only: Homebrew's docker-compose does not become the ``docker compose`` plugin
+    without a line in ``~/.docker/config.json``, and this installer never edits that file,
+    so asking for it explains the manual steps instead. The commands need a terminal (sudo
+    may ask for your password), so only a person approving in one can apply it.
+    """
+
+    kind = "runtime-install"
+    level = Level.PREVIEW_FIRST
+
+    def _runtime(self, params):
+        """The validated runtime name (EMB-72 for anything else)."""
+        extra = sorted(set(params) - {"runtime"})
+        if extra or params.get("runtime") not in _RUNTIMES:
+            raise SetupError(
+                "EMB-72",
+                "The runtime-install change needs exactly one setting, runtime, "
+                f"which is one of: {', '.join(_RUNTIMES)}.",
+                "Propose it with a runtime: embeddington propose runtime-install runtime=orbstack",
+                fix_command="embeddington propose runtime-install runtime=orbstack",
+            )
+        return params["runtime"]
+
+    def _command(self, ctx, params):
+        """(runtime, argv, undo argv) for this machine, or EMB-72 when it can't be done."""
+        runtime = self._runtime(params)
+        if runtime == "colima":
+            raise SetupError(
+                "EMB-72",
+                "Colima is a short manual install, so I won't run it for you.",
+                _COLIMA_FIX,
+            )
+        if runtime == "orbstack":
+            if ctx.platform != "darwin":
+                raise SetupError(
+                    "EMB-72",
+                    "OrbStack is a macOS app, so it can't be installed on this machine.",
+                    "On Linux, propose the docker-engine runtime instead.",
+                    fix_command="embeddington propose runtime-install runtime=docker-engine",
+                )
+            if ctx.which("brew") is None:
+                raise SetupError(
+                    "EMB-72",
+                    "There is no Homebrew here to install OrbStack with.",
+                    "Install Homebrew (https://brew.sh), or install OrbStack yourself, "
+                    "then re-run the installer.",
+                )
+            return runtime, ["brew", "install", "--cask", "orbstack"], [
+                "brew", "uninstall", "--cask", "orbstack",
+            ]  # fmt: skip
+        if ctx.platform == "darwin":
+            raise SetupError(
+                "EMB-72",
+                "Docker Engine is for Linux, so it can't be installed on a Mac.",
+                "On macOS, propose the orbstack runtime instead.",
+                fix_command="embeddington propose runtime-install runtime=orbstack",
+            )
+        argv = docker_ladder._linux_install_cmd(_read_os_release())
+        if argv is None:
+            raise SetupError(
+                "EMB-72",
+                "I don't recognize this Linux distribution, so I won't guess at package managers.",
+                "Install Docker Engine per https://docs.docker.com/engine/install/ and re-run.",
+            )
+        return runtime, argv, ["remove" if word == "install" else word for word in argv]
+
+    def preview(self, ctx, params):
+        """Describe the install as it would happen now.
+
+        Args:
+            ctx: The EngineContext.
+            params: ``{"runtime": "orbstack" | "docker-engine"}``.
+
+        Returns:
+            The Preview. Its steps are the exact commands that will run.
+
+        Raises:
+            SetupError: EMB-72 for colima (guide only), an unknown runtime, a runtime that
+                doesn't fit this platform, no Homebrew, or an unrecognised distribution.
+        """
+        runtime, argv, undo = self._command(ctx, params)
+        answering = [r for r in docker_probe.find_runtimes(ctx) if r.supported and r.answering]
+        name = "OrbStack" if runtime == "orbstack" else "Docker Engine"
+        if answering:
+            before = [f"A container runtime already answers: {answering[0].name}."]
+        else:
+            before = ["No supported container runtime answers on this machine."]
+        steps = [" ".join(argv)]
+        after = [f"{name} is installed and a container runtime answers."]
+        if runtime == "orbstack":
+            after.append("OrbStack needs to be opened once to finish its setup.")
+        if ctx.platform == "wsl2":
+            before.append(
+                "On WSL2, Docker Desktop on Windows with WSL integration is the easier path."
+            )
+        return Preview(
+            title=f"Install {name}",
+            before=before,
+            after=after,
+            steps=steps,
+            backup=None,
+            undo=" ".join(undo)
+            if runtime == "orbstack"
+            else f"Remove it with your package manager: {' '.join(undo)}",
+        )
+
+    def is_done(self, ctx, params):
+        """True when a supported container runtime already answers.
+
+        Args:
+            ctx: The EngineContext.
+            params: ``{"runtime": ...}``.
+
+        Returns:
+            Whether there is nothing left to install.
+
+        Raises:
+            SetupError: EMB-72 for bad params.
+        """
+        self._runtime(params)
+        return any(r.supported and r.answering for r in docker_probe.find_runtimes(ctx))
+
+    def apply(self, ctx, params):
+        """Run the install command with its output streamed to the terminal.
+
+        Args:
+            ctx: The EngineContext.
+            params: ``{"runtime": "orbstack" | "docker-engine"}``.
+
+        Returns:
+            One line saying what was installed, and what to do next if it isn't answering.
+
+        Raises:
+            SetupError: EMB-22 when the OrbStack install fails, EMB-23 when the Docker
+                Engine install fails; EMB-72 for params or a machine it doesn't fit.
+        """
+        runtime, argv, _undo = self._command(ctx, params)
+        result = ctx.run(argv, stream=True)
+        if result.rc != 0:
+            code, name = ("EMB-22", "OrbStack") if runtime == "orbstack" else ("EMB-23", "Docker")
+            raise SetupError(
+                code,
+                f"The {name} install failed (the package manager's error is above).",
+                "Fix that error or install a runtime yourself, then propose the change again.",
+                fix_command=f"embeddington propose runtime-install runtime={runtime}",
+            )
+        for _ in range(_RUNTIME_WAIT_ATTEMPTS):
+            if self.is_done(ctx, params):
+                break
+            ctx.sleep(_RUNTIME_WAIT_SECONDS)
+        if runtime == "orbstack":
+            return (
+                "Installed OrbStack. Open it once so it can finish its setup; "
+                "the installer will find it then."
+            )
+        return "Installed Docker Engine."
+
+
 register(PathEntry())
 register(ScheduleInstall())
 register(ScheduleRemove())
 register(DesktopConfig())
 register(MemoryCap())
+register(RuntimeInstall())

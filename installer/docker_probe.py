@@ -66,27 +66,225 @@ def stderr_tail(text, lines=3):
     return "\n".join(kept[-lines:]).strip()
 
 
-def find_docker_binary(*, exists, home, env):
-    """Locate a docker CLI on disk, for when `shutil.which` came back empty.
+def find_docker_binaries(*, exists, home, env):
+    """Every docker CLI on disk, most- to least-specific, for when `which` came back empty.
 
     Args:
         exists: callable(Path) -> bool (production: Path.exists).
         home: the user's home directory, used to resolve the "~" candidates.
-        env: environment mapping; an explicit BIN_ENV_VAR override is honored first.
+        env: environment mapping; an explicit BIN_ENV_VAR override comes first.
 
     Returns:
-        Path to a docker binary that exists, or None. None means "we found nothing",
-        which callers must render as a question, never as a suggested location.
+        Every candidate that exists, deduplicated by resolved path (a symlink and its
+        target are one binary). Empty means "we found nothing", which callers must
+        render as a question, never as a suggested location.
     """
     home = Path(home)
     override = (env or {}).get(BIN_ENV_VAR, "").strip()
     candidates = ([override] if override else []) + list(CANDIDATE_PATHS)
+    found, seen = [], set()
     for raw in candidates:
         # A stale override falls through to sensing rather than dead-ending the run.
         path = home / raw[2:] if raw.startswith("~/") else Path(raw)
-        if exists(path):
-            return path
-    return None
+        if not exists(path):
+            continue
+        try:
+            key = path.resolve()
+        except OSError:
+            key = path
+        if key not in seen:
+            seen.add(key)
+            found.append(path)
+    return found
+
+
+def find_docker_binary(*, exists, home, env):
+    """The first docker CLI on disk, or None. See `find_docker_binaries`."""
+    return next(iter(find_docker_binaries(exists=exists, home=home, env=env)), None)
+
+
+# At most this many `info` probes per sensing run, across every binary and context. Each
+# can cost its full timeout against a wedged daemon, so the total is what bounds the wait.
+INFO_PROBE_BUDGET = 6
+INFO_PROBE_TIMEOUT = 5
+
+
+@dataclass(frozen=True)
+class Runtime:
+    """One container runtime seen on this machine, and whether it answered.
+
+    Attributes:
+        name: orbstack, docker-desktop, colima, rancher-desktop, docker-engine, podman
+            or unknown.
+        binary: The docker CLI used to reach it.
+        context: The docker context it is reached through, if any.
+        current: True when that context is the one docker uses by default.
+        answering: True when `info` came back in time.
+        answer_ms: Milliseconds the answer took, when it answered.
+        server_version: The server version it reported, when it answered.
+        compose_version: The `docker compose` plugin version, when present.
+        supported: False for runtimes we don't run the stack on yet.
+        detail: A short plain-words note.
+    """
+
+    name: str
+    binary: str
+    context: str | None
+    current: bool
+    answering: bool
+    answer_ms: int | None
+    server_version: str | None
+    compose_version: str | None
+    supported: bool
+    detail: str
+
+
+def _name_runtime(context, binary, platform):
+    """Name a runtime by its context first, then by where its binary lives."""
+    ctx = (context or "").lower()
+    if ctx.startswith("orbstack"):
+        return "orbstack"
+    if ctx.startswith("desktop"):
+        return "docker-desktop"
+    if ctx.startswith("colima"):
+        return "colima"
+    if ctx.startswith("rancher-desktop"):
+        return "rancher-desktop"
+    if ctx == "default" and platform in ("linux", "wsl2"):
+        return "docker-engine"
+    path = str(binary)
+    if ".orbstack" in path:
+        return "orbstack"
+    if ".rd/" in path:
+        return "rancher-desktop"
+    if "Docker.app" in path or ".docker/bin" in path:
+        return "docker-desktop"
+    return "unknown"
+
+
+def _contexts(run, binary):
+    """[(name, current)] from `docker context ls`, or [] when it can't say."""
+    res = run(
+        [binary, "context", "ls", "--format", "{{.Name}}\\t{{.Current}}"],
+        timeout=INFO_PROBE_TIMEOUT,
+    )
+    if res.rc != 0:
+        return []
+    rows = []
+    for line in res.out.splitlines():
+        parts = line.split()
+        if parts:
+            rows.append((parts[0], len(parts) > 1 and parts[1].lower() == "true"))
+    # The current context is probed first, so a spent budget never skips the likely answer.
+    return sorted(rows, key=lambda row: not row[1])
+
+
+def _compose_version(run, binary):
+    res = run([binary, "compose", "version", "--short"], timeout=INFO_PROBE_TIMEOUT)
+    return res.out.strip() or None if res.rc == 0 else None
+
+
+def find_runtimes(ctx, *, clock=None):
+    """Probe every docker CLI on disk and report what each context answers.
+
+    Only the server version and context names are kept from docker: the full `info` and
+    `context inspect` output can carry registry and proxy settings, and what this returns
+    ends up in reports.
+
+    Args:
+        ctx: An EngineContext (uses run, which, exists, home, env, platform).
+        clock: Monotonic seconds callable (default: time.monotonic); injected in tests.
+
+    Returns:
+        One Runtime per (binary, context), in discovery order, plus a Runtime for podman
+        when it is on PATH. At most INFO_PROBE_BUDGET info probes are made in total; a
+        context left unprobed is reported as not answering with a detail saying so.
+    """
+    import time
+
+    clock = time.monotonic if clock is None else clock
+    binaries = []
+    on_path = ctx.which("docker")
+    if on_path:
+        binaries.append(Path(on_path))
+    for path in find_docker_binaries(exists=ctx.exists, home=ctx.home, env=ctx.env):
+        if path not in binaries:
+            binaries.append(path)
+
+    runtimes, probes = [], 0
+    for path in binaries:
+        binary = str(path)
+        contexts = _contexts(ctx.run, binary) or [(None, True)]
+        compose = _compose_version(ctx.run, binary)
+        for name, current in contexts:
+            answering, ms, server, detail = False, None, None, "didn't answer"
+            if probes >= INFO_PROBE_BUDGET:
+                detail = "not probed (probe limit reached)"
+            else:
+                probes += 1
+                cmd = [binary]
+                if name is not None:
+                    cmd += ["--context", name]
+                cmd += ["info", "--format", "{{.ServerVersion}}"]
+                started = clock()
+                try:
+                    res = ctx.run(cmd, timeout=INFO_PROBE_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    res = None
+                    detail = "no answer in time"
+                if res is not None and res.rc == 0:
+                    answering = True
+                    ms = round((clock() - started) * 1000)
+                    server = res.out.strip() or None
+                    detail = "answering"
+                elif res is not None and res.rc == RC_TIMEOUT:
+                    detail = "no answer in time"
+            runtimes.append(
+                Runtime(
+                    name=_name_runtime(name, binary, ctx.platform),
+                    binary=binary,
+                    context=name,
+                    current=current,
+                    answering=answering,
+                    answer_ms=ms,
+                    server_version=server,
+                    compose_version=compose,
+                    supported=True,
+                    detail=detail,
+                )
+            )
+    podman = ctx.which("podman")
+    if podman:
+        runtimes.append(
+            Runtime(
+                "podman", podman, None, False, False, None, None, None, False, "not supported yet"
+            )
+        )
+    return runtimes
+
+
+def rank_runtimes(runtimes):
+    """Order runtimes so the one that actually answers comes first.
+
+    Supported and answering first (the current context, then the quickest), then
+    supported ones that are installed but silent, then unsupported ones. A runtime that
+    is merely first on disk gains nothing from that.
+
+    Args:
+        runtimes: Runtime list from `find_runtimes`.
+
+    Returns:
+        A new list, best first. Ties keep their discovery order.
+    """
+
+    def key(rt):
+        if not rt.supported:
+            return (2, False, 0)
+        if rt.answering:
+            return (0, not rt.current, rt.answer_ms if rt.answer_ms is not None else 10**9)
+        return (1, False, 0)
+
+    return sorted(runtimes, key=key)
 
 
 def docker_info(run, *, timeout=DEFAULT_INFO_TIMEOUT):
