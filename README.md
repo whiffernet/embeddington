@@ -427,7 +427,7 @@ user-scope registration named **`embeddington-local`**, which works from any dir
 To add it later by hand:
 
 ```bash
-claude mcp add embeddington-local --scope user -- "$PWD/.venv/bin/python" "$PWD/mcp/server.py"
+claude mcp add embeddington-local --scope user -e EMBEDDINGTON_LIMITED_MODE=1 -- "$PWD/.mcp-venv/bin/python" "$PWD/mcp/server.py"
 ```
 
 (Absolute paths are not optional there — a relative command under user scope is never
@@ -489,11 +489,13 @@ deliberately decided to accept the risk, set `EMBEDDINGTON_ALLOW_REMOTE_ROOT=1`.
 
 ```bash
 # run from: repo root — the installer does this; here it is by hand
-.venv/bin/pip install -r mcp/requirements.txt
+.venv/bin/python -m venv .mcp-venv
+.mcp-venv/bin/python -m pip install -r mcp/requirements.txt
 ```
 
-Use the clone's own `.venv/bin/pip`, not a bare `pip`: the server is launched with
-`.venv/bin/python`, and dependencies installed anywhere else are invisible to it. If the
+Use the server's own `.mcp-venv`, not a bare `pip` and not the installer's `.venv`: the
+server is launched with `.mcp-venv/bin/python`, and dependencies installed anywhere else
+are invisible to it. If the
 server won't start, `embeddington-setup --check` names the reason, and **EMB-52** in
 [docs/troubleshooting.md](docs/troubleshooting.md) walks through it.
 

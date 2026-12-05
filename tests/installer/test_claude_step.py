@@ -287,15 +287,29 @@ def test_update_migrates_a_legacy_install(tmp_path):
     assert got.deps == "present"
 
 
-def test_refresh_touches_only_embeddington_local(tmp_path):
-    run = FakeRun()
-    claude_step.ensure_claude_wiring(console(), run, tmp_path)
-    claude_cmds = [c for c in _only(run, "claude")]
-    assert claude_cmds, "expected a refresh"
-    for cmd in claude_cmds:
+def _claude_cmds(run):
+    return [c["cmd"] for c in run.calls if c["cmd"][0] == "claude"]
+
+
+def _assert_only_local(cmds):
+    assert cmds, "expected at least one claude command"
+    for cmd in cmds:
         assert cmd[:2] == ["claude", "mcp"]
         assert "embeddington-local" in cmd
         assert "embeddington-prod" not in cmd and "embeddington" not in cmd
+
+
+def test_refresh_touches_only_embeddington_local_when_registered(tmp_path):
+    run = FakeRun()  # everything succeeds: registration present, deps present
+    claude_step.ensure_claude_wiring(console(), run, tmp_path)
+    _assert_only_local(_claude_cmds(run))
+
+
+def test_refresh_touches_only_embeddington_local_when_absent(tmp_path):
+    # mcp probe, then verify pass; `claude mcp get` -> absent
+    run = FakeRun([RunResult(0, "", ""), RunResult(0, "", ""), RunResult(1, "", "")])
+    claude_step.ensure_claude_wiring(console(), run, tmp_path)
+    _assert_only_local(_claude_cmds(run))
 
 
 def test_declined_user_is_not_migrated(tmp_path):
