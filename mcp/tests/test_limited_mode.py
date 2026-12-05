@@ -205,6 +205,28 @@ async def test_limited_mode_recovers_on_next_call_after_window(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_recovery_never_probes_arango(monkeypatch):
+    _limit(monkeypatch)
+    _fake_stack(monkeypatch)
+    arango = MagicMock()
+    monkeypatch.setattr(srv, "_get_arango", lambda: arango)
+    assert await srv._try_recover() is True
+    arango.probe_read.assert_not_called()
+    assert srv._service_state["arango"] == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_probe_exception_clears_in_flight_and_stays_limited(monkeypatch):
+    _limit(monkeypatch)
+    _, fake_embed = _fake_stack(monkeypatch)
+    fake_embed.probe = AsyncMock(side_effect=RuntimeError("boom"))
+    assert await srv._try_recover() is False
+    assert srv._limited_probe_in_flight is False
+    assert srv._mode == "limited"
+    assert srv._service_state["qdrant"] == "down"  # untouched by the failed attempt
+
+
+@pytest.mark.asyncio
 async def test_failed_recovery_stays_limited(monkeypatch):
     _limit(monkeypatch)
     _fake_stack(monkeypatch, qdrant=(False, UNREACHABLE))
@@ -311,13 +333,13 @@ async def test_classifier_matches_what_probe_with_retry_emits():
 # --- consumer-managed detection and repo imports ------------------------------
 
 
-def _layout(tmp_path, *, consumer_env=True, mcp_env=False):
+def _layout(tmp_path, *, consumer_env=True, mcp_env=None):
     (tmp_path / "consumer").mkdir()
     (tmp_path / "mcp").mkdir()
     if consumer_env:
         (tmp_path / "consumer" / ".env").write_text("ARANGO_ROOT_PASSWORD=x\n")
-    if mcp_env:
-        (tmp_path / "mcp" / ".env").write_text("ARANGO_PASSWORD=x\n")
+    if mcp_env is not None:
+        (tmp_path / "mcp" / ".env").write_text(mcp_env)
 
 
 def _breadcrumb(tmp_path, monkeypatch, target):
@@ -331,7 +353,7 @@ def test_consumer_managed_false_when_mcp_env_override_exists(tmp_path, monkeypat
     monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
     repo = tmp_path / "repo"
     repo.mkdir()
-    _layout(repo, mcp_env=True)
+    _layout(repo, mcp_env="QDRANT_URL=http://prod-qdrant:6333\nEMBEDDINGTON_KG_SCHEMA=v2\n")
     _breadcrumb(tmp_path, monkeypatch, repo)
     monkeypatch.setattr(srv, "_REPO_ROOT", repo)
     assert srv._consumer_managed() is False
@@ -342,7 +364,8 @@ def test_consumer_managed_true_for_installer_layout(tmp_path, monkeypatch):
     monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
     repo = tmp_path / "repo"
     repo.mkdir()
-    _layout(repo)
+    # Real installs have an installer-written mcp/.env (restore/update create it).
+    _layout(repo, mcp_env="EMBEDDINGTON_KG_SCHEMA=v2\n")
     _breadcrumb(tmp_path, monkeypatch, repo)
     monkeypatch.setattr(srv, "_REPO_ROOT", repo)
     assert srv._consumer_managed() is True
@@ -380,11 +403,41 @@ def test_consumer_managed_false_without_breadcrumb(tmp_path, monkeypatch):
     assert srv._consumer_managed() is False
 
 
-def test_import_from_repo_does_not_shadow_the_mcp_sdk():
-    assert srv._import_from_repo("installer.update_record") is not None
-    import mcp.types
+def test_consumer_managed_false_and_quiet_on_undecodable_breadcrumb(tmp_path, monkeypatch):
+    monkeypatch.setattr(srv, "_consumer_managed", _REAL_CONSUMER_MANAGED)
+    monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _layout(repo)
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "install_path").write_bytes(b"\xff\xfe\x00bad")
+    monkeypatch.setattr(srv, "_REPO_ROOT", repo)
+    assert srv._consumer_managed() is False
 
-    assert "site-packages" in mcp.types.__file__
+
+def test_consumer_managed_false_when_breadcrumb_is_a_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr(srv, "_consumer_managed", _REAL_CONSUMER_MANAGED)
+    monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _layout(repo)
+    (tmp_path / "state" / "install_path").mkdir(parents=True)
+    monkeypatch.setattr(srv, "_REPO_ROOT", repo)
+    assert srv._consumer_managed() is False
+
+
+def test_import_from_repo_does_not_shadow_the_mcp_sdk(monkeypatch):
+    """The repo root must be APPENDED: after every site-packages entry, never first."""
+    import sys
+
+    root = str(srv.Path(srv.__file__).resolve().parent.parent)
+    site = [p for p in sys.path if "site-packages" in p]
+    assert site, "test needs a site-packages entry on sys.path"
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if p != root])
+    assert srv._import_from_repo("installer.update_record") is not None
+    assert root in sys.path
+    assert sys.path[0] != root
+    assert sys.path.index(root) > max(i for i, p in enumerate(sys.path) if "site-packages" in p)
 
 
 def test_import_from_repo_returns_none_for_missing_module():

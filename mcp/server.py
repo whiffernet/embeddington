@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Annotated, Any, Optional, TypedDict
 from urllib.parse import urlparse
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import Middleware, MiddlewareContext
@@ -453,10 +453,12 @@ async def _try_recover() -> bool:
                 reasons.append(f"Embedding endpoint is not usable — {embed_detail}")
             _enter_limited_mode(reasons, failed, embed_ok)
             return False
-        _mode = "full"
+        # No await from here on: mode, reasons and per-service state flip together.
+        # Arango stays as startup left it ("unknown" after a limited start): its probe
+        # can take the full HTTP timeout and does not decide whether the call is served.
+        _service_state.update(qdrant="ok", embed="ok")
         _limited_reasons = []
-        arango_state = await asyncio.to_thread(_probe_arango_state)
-        _service_state.update(qdrant="ok", embed="ok", arango=arango_state)
+        _mode = "full"
         logger.info("Stack answered; leaving limited mode")
         return True
     finally:
@@ -504,24 +506,34 @@ def _import_from_repo(module: str) -> types.ModuleType | None:
         return None
 
 
+_STORE_LOCATION_KEYS = ("QDRANT_URL", "ARANGO_URL", "EMBED_URL")
+
+
 def _consumer_managed() -> bool:
     """True when the installer owns this clone: it may say ``embeddington start``.
 
-    All three must hold: ``consumer/.env`` exists; ``mcp/.env`` does not (that file
-    marks a hand-assembled, e.g. production, deployment); and the installer's
-    breadcrumb points at this repo root.
+    All three must hold: ``consumer/.env`` exists; the installer's breadcrumb points
+    at this repo root; and ``mcp/.env``, if present, sets none of the store-location
+    overrides (``QDRANT_URL`` / ``ARANGO_URL`` / ``EMBED_URL``) — those mark a
+    hand-pointed, e.g. production, deployment. The installer itself writes other
+    keys into ``mcp/.env``, so its mere existence proves nothing. Never raises.
     """
-    if not (_REPO_ROOT / "consumer" / ".env").is_file():
-        return False
-    if (_REPO_ROOT / "mcp" / ".env").exists():
-        return False
-    record = _import_from_repo("installer.install_record")
-    if record is None:
-        return False
     try:
+        if not (_REPO_ROOT / "consumer" / ".env").is_file():
+            return False
+        record = _import_from_repo("installer.install_record")
+        if record is None:
+            return False
         recorded = record.pointer_path().read_text().strip()
-        return bool(recorded) and Path(recorded).resolve() == _REPO_ROOT.resolve()
-    except OSError:
+        if not recorded or Path(recorded).resolve() != _REPO_ROOT.resolve():
+            return False
+        mcp_env = _REPO_ROOT / "mcp" / ".env"
+        if mcp_env.exists():
+            values = dotenv_values(mcp_env)
+            if any(values.get(k) for k in _STORE_LOCATION_KEYS):
+                return False
+        return True
+    except Exception:  # noqa: BLE001 — a fix-text hint must never break a tool call
         return False
 
 
