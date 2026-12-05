@@ -3,7 +3,8 @@
 ``embeddington-setup`` stays the installer and menu. This is the everyday front door, and
 it is deliberately thin: ``check``, ``update`` and ``start`` map onto flags of
 `installer.cli.main`, ``status`` onto `installer.status`, and the engine verbs
-(``errors``, ``propose``, ``pending``, ``approve``, ``reject``, ``settings``) onto
+(``errors``, ``propose``, ``pending``, ``approve``, ``reject``, ``settings``,
+``bundle``, ``logs``) onto
 `installer.engine.verbs`. ``install`` opens the wizard like bare ``embeddington`` (``--yes``
 runs it unattended, ``--plan`` prints the read-only plan, and ``--answers FILE`` or
 ``--answer KEY=VALUE`` applies answers to that plan: just-do-it work runs, the rest waits
@@ -19,6 +20,18 @@ import json
 import sys
 
 from installer import cli, runner, status, ui
+from installer.engine import bundle
+
+
+def _log_lines(text):
+    """argparse type for ``logs --lines``: a whole number from 1 to the cap."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number") from None
+    if not 1 <= value <= bundle.MAX_LOG_LINES:
+        raise argparse.ArgumentTypeError(f"must be between 1 and {bundle.MAX_LOG_LINES}")
+    return value
 
 
 def _build_parser():
@@ -77,6 +90,22 @@ def _build_parser():
     # SUPPRESS keeps a flag given before ``set`` from being reset by the subparser.
     q.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print JSON")
     q.add_argument("--yes", action="store_true", default=argparse.SUPPRESS, help="unattended")
+    p = sub.add_parser(
+        "bundle", help="write one file to hand your own Claude when something breaks"
+    )
+    p.add_argument(
+        "--no-copy", action="store_true", help="don't copy the file's text to the clipboard"
+    )
+    p.add_argument("--json", action="store_true", help="print one JSON document")
+    p = sub.add_parser("logs", help="show recent container logs, with secrets masked")
+    p.add_argument("--service", choices=bundle.SERVICES, help="one service (default: all three)")
+    p.add_argument(
+        "--lines",
+        type=_log_lines,
+        default=bundle.DEFAULT_LOG_LINES,
+        help=f"lines per service, 1 to {bundle.MAX_LOG_LINES} (default {bundle.DEFAULT_LOG_LINES})",
+    )
+    p.add_argument("--json", action="store_true", help="print one JSON document")
     return parser
 
 
@@ -102,6 +131,8 @@ ENGINE_VERBS = {
     "approve": "approve_verb",
     "reject": "reject_verb",
     "settings": "settings_verb",
+    "bundle": "bundle_verb",
+    "logs": "logs_verb",
 }
 
 

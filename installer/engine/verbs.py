@@ -6,7 +6,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from installer import ui
-from installer.engine import cards, display, jsonout, pending, plan, settings
+from installer.engine import bundle, cards, display, jsonout, pending, plan, settings
 from installer.engine.levels import Route
 from installer.errors import SetupError
 
@@ -278,3 +278,52 @@ def install_answers_verb(args, ctx, *, deps=None):
     if args.json:
         jsonout.emit(result)
     return result["exit_code"]
+
+
+def bundle_verb(args, ctx):
+    """Write the debug bundle, and copy it to the clipboard unless ``--no-copy``.
+
+    The file is always written (mode 0600, under the state directory). Passwords, tokens
+    and keys never reach it; they read ``set (length N)``.
+
+    Args:
+        args: Parsed arguments: ``no_copy``, ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        0 when written, 1 on an error card (EMB-74).
+    """
+    try:
+        text = bundle.build_bundle(ctx)
+        path = bundle.write_bundle(ctx, text)
+    except SetupError as err:
+        return _fail(ctx, args, err, "bundle")
+    copied = False if args.no_copy else bundle.copy_to_clipboard(ctx, text)
+    if args.json:
+        size = path.stat().st_size
+        jsonout.emit(
+            {"schema": 1, "kind": "bundle", "path": str(path), "bytes": size, "copied": copied}
+        )
+        return jsonout.EXIT_OK
+    if copied:
+        _say(ctx, "The bundle is also on your clipboard.")
+    _say(ctx, f"Give this file to your Claude: {path}")
+    return jsonout.EXIT_OK
+
+
+def logs_verb(args, ctx):
+    """Show recent container logs, with secrets masked.
+
+    Args:
+        args: Parsed arguments: ``service`` (None for all three), ``lines``, ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        Exit code 0; a service that can't be read says so in its section.
+    """
+    text = bundle.logs_text(ctx, service=args.service, lines=args.lines)
+    if args.json:
+        jsonout.emit({"schema": 1, "kind": "logs", "text": text})
+    else:
+        _say(ctx, text)
+    return jsonout.EXIT_OK
