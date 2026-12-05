@@ -31,19 +31,27 @@ from rich.markup import escape
 from consumer import state_paths
 from installer import errors, mcp_env, ui, update_record
 
-# --- PROVISIONAL until the macOS probe (Task 0) reports ---------------------------------
-# Each is one line to change once the macOS probe has run; tests import these rather than
-# repeating their values.
+# --- What the macOS probe established ----------------------------------------------------
+# Probed on an organization-managed Mac with a throwaway extension and a stub server:
+#  - Config-file servers connect; an existing hand-added entry worked.
+#  - The client name below is confirmed: every `initialize` in Desktop's own MCP logs
+#    carried clientInfo.name "claude-ai".
+#  - That Mac's organization blocks extension installs (Install is greyed out, "contact
+#    your organization owner"), so the extension route itself could not be tried there.
+# Still unverified: that the direct bundle shape works (MCPB reads entry_point as relative
+# to the bundle, so an absolute one outside it is unproven), whether Desktop needs a
+# restart after an install, and any file Desktop writes when an extension is installed.
+# Tests import these rather than repeating their values.
 #
 # "direct": the manifest's command is the clone's absolute .mcp-venv python. "launcher":
 # the bundle carries server/launch.sh, which execs that same python on server.py.
-BUNDLE_VARIANT = "direct"
-# The clientInfo.name Claude Desktop sends on initialize.
+BUNDLE_VARIANT = "launcher"
+# The clientInfo.name Claude Desktop sends on initialize (confirmed).
 DESKTOP_CLIENT_NAMES = ("claude-ai",)
-# Whether Desktop must be restarted before a freshly installed extension starts.
+# Whether Desktop must be restarted before a freshly installed extension starts (unverified).
 NEEDS_RESTART = False
 # A file (relative to home) Desktop writes when an extension is installed, or None when
-# the only evidence of an install is the server's own client record.
+# the only evidence of an install is the server's own client record (unverified).
 INSTALL_SIGNAL = None
 # ------------------------------------------------------------------------------------------
 
@@ -634,6 +642,11 @@ def _extension_route(console, run, repo_root, *, home, foreign, input_fn, read_c
     if NEEDS_RESTART:
         opened += " Desktop may need a restart."
     console.print(opened)
+    console.print(
+        'If Install is greyed out ("contact your organization owner"), your organization '
+        "blocks extensions: press Enter here and answer no, and I'll add embeddington to "
+        "Claude Desktop's config file instead."
+    )
     outcome = _wait_with_enter(console, read_clients, since=since, sleep=sleep, input_fn=input_fn)
     if outcome == "connected":
         _report_connected(console, foreign)

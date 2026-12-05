@@ -230,6 +230,23 @@ def test_bundle_paths_are_absolute(tmp_path, monkeypatch, variant):
             assert f"exec {python} {server}" in script
 
 
+def test_the_installer_builds_the_launcher_bundle_by_default(tmp_path):
+    """MCPB reads entry_point as bundle-relative; the absolute-path shape is unproven."""
+    assert desktop.BUNDLE_VARIANT == "launcher"
+    root = clone(tmp_path)
+
+    path = desktop.build_bundle(root, tmp_path / "out", "v0.14.10")
+
+    with zipfile.ZipFile(path) as zf:
+        manifest = json.loads(zf.read("manifest.json"))
+        assert "server/launch.sh" in zf.namelist()
+        assert manifest["server"]["entry_point"] == "server/launch.sh"
+        assert manifest["server"]["mcp_config"]["command"] == "${__dirname}/server/launch.sh"
+        assert not Path(manifest["server"]["entry_point"]).is_absolute()
+        script = zf.read("server/launch.sh").decode()
+        assert f"exec {mcp_env.mcp_python(root)} {root / 'mcp' / 'server.py'}" in script
+
+
 def test_bundle_manifest_shape(tmp_path):
     manifest = desktop.bundle_manifest(clone(tmp_path), "v0.14.10")
     assert manifest["manifest_version"] == "0.3"
@@ -582,6 +599,12 @@ def test_extension_route_opens_bundle_and_reports_connected(tmp_path):
     assert (
         "I opened Claude Desktop's install window. Click Install there to add embeddington." in out
     )
+    assert (
+        'If Install is greyed out ("contact your organization owner"), your organization '
+        "blocks extensions: press Enter here and answer no, and I'll add embeddington to "
+        "Claude Desktop's config file instead."
+    ) in out
+    assert out.index("greyed out") < out.index("Waiting for Claude Desktop")
     assert "Waiting for Claude Desktop to connect… (press Enter to skip)" in out
     assert "✓ Claude Desktop connected" in out
     assert ("may need a restart" in out) is desktop.NEEDS_RESTART
@@ -891,3 +914,4 @@ def test_remembering_a_decline_never_raises(tmp_path):
 
 def test_the_later_command_is_the_desktop_flag():
     assert desktop.OFFER_COMMAND == "embeddington-setup --desktop"
+

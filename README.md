@@ -404,7 +404,8 @@ connected it and started it once to prove it answers, rather than assuming it do
   during install or Repair, and once on an interactive update while Desktop is installed but
   not wired. It opens Desktop's own install window for a small extension; if that can't
   work, it shows the exact change to `claude_desktop_config.json`, saves a backup, and adds
-  one `embeddington-local` entry. Said no, or installed Desktop later? Run
+  one `embeddington-local` entry. If your organization blocks extensions (Install
+  is greyed out), press Enter in the installer and answer no: it uses the config file. Said no, or installed Desktop later? Run
   `embeddington-setup --desktop`. `embeddington status` suggests it while Desktop isn't
   wired. If your state dir isn't the default, the entry carries `EMBEDDINGTON_HOME`,
   because Desktop started from the Dock doesn't see your shell's variables.

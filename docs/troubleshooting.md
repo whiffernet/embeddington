@@ -366,8 +366,10 @@ other route: adding one entry, `embeddington-local`, to Claude Desktop's config 
 shows you the exact change first and backs the file up before writing it.
 
 An organization block can also show up only inside Claude Desktop's own window, after the
-installer opened it. Then press Enter to stop waiting and answer "no" when the installer
-asks whether you clicked Install: it moves on to the config file the same way.
+installer opened it: **Install is greyed out**, and hovering over it says "contact your
+organization owner". The installer says so right after it opens the window. Press Enter to
+stop waiting and answer "no" when it asks whether you clicked Install: it moves on to the
+config file the same way. (Config-file entries are not blocked by this.)
 
 <a id="emb-54"></a>
 ### EMB-54 — Claude Desktop's config isn't valid JSON — left untouched
