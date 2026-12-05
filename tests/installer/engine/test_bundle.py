@@ -35,16 +35,20 @@ SECTIONS = [
 class Router:
     """A ``ctx.run`` fake that answers by what was asked, and records every call."""
 
-    def __init__(self, compose_log="", compose_error=None):
+    def __init__(self, compose_log="", compose_error=None, compose_rc=0, compose_err=""):
         self.calls = []
         self.compose_log = compose_log
         self.compose_error = compose_error
+        self.compose_rc = compose_rc
+        self.compose_err = compose_err
 
     def __call__(self, cmd, *, cwd=None, env=None, timeout=None, stream=False, stdin_devnull=False):
         self.calls.append({"cmd": list(cmd), "timeout": timeout, "stream": stream})
         if cmd[:3] == ["docker", "compose", "logs"]:
             if self.compose_error is not None:
                 raise self.compose_error
+            if self.compose_rc:
+                return RunResult(self.compose_rc, "", self.compose_err)
             return RunResult(0, f"{cmd[-1]}: {self.compose_log}\n", "")
         if cmd[:2] == ["docker", "version"]:
             return RunResult(0, "27.0.1\n", "")
@@ -79,7 +83,8 @@ def make_ctx(ctx_factory, **kw):
     return seed(
         ctx_factory(
             env=env,
-            run=kw.pop("run", None) or Router("echo CANARYONE at http://u:CANARYTWO@h:6333"),
+            run=kw.pop("run", None)
+            or Router("echo CANARYONE CANARYTHREE at http://u:CANARYTWO@h:6333"),
             **kw,
         )
     )
@@ -154,6 +159,7 @@ def test_bundle_masks_secrets_wherever_they_appear(ctx_factory):
     for word in ("CANARYONE", "CANARYTWO", "CANARYTHREE"):
         assert word not in text
     assert "set (length 9)" in text  # CANARYONE / CANARYTWO
+    assert "echo set (length 9) set (length 11) at" in text  # CANARYTHREE came from ctx.env
     assert "password=set (length 9)" in text  # the run.log line
     assert "http://u:set (length 9)@h:6333" in text  # the URL's user part stays
     # the compose log line that echoed the password still reads, with the value gone
@@ -189,13 +195,16 @@ def test_compose_logs_use_a_timeout_and_never_stream(ctx_factory):
 
 
 def test_bundle_never_reads_claude_configs(ctx_factory):
-    ctx = make_ctx(ctx_factory)
+    ctx = make_ctx(ctx_factory, platform="darwin")
     (ctx.home / ".claude.json").write_text('{"mcpServers": {"other": {"command": "OTHERONE"}}}')
     desktop = ctx.home / "Library" / "Application Support" / "Claude"
     desktop.mkdir(parents=True)
-    (desktop / "claude_desktop_config.json").write_text('{"x": "OTHERTWO"}')
+    config = desktop / "claude_desktop_config.json"
+    config.write_text('{"x": "OTHERTWO", "mcpServers": {"embeddington-local": {}}}')
     text = build(ctx)
     assert "OTHERONE" not in text and "OTHERTWO" not in text
+    # the darwin branch was consulted: status read the file's state, not its content
+    assert '"desktop": "wired, never connected"' in text
 
 
 def test_run_journal_keeps_only_the_last_200_lines(ctx_factory):
@@ -351,3 +360,183 @@ def test_logs_verb_json_is_one_masked_document(ctx_factory, capsys):
     assert code == 0
     assert (doc["schema"], doc["kind"]) == (1, "logs")
     assert "CANARYONE" not in doc["text"] and "set (length 9)" in doc["text"]
+
+
+# --- masking before serialising, before truncating, and wherever a key appears ------
+
+
+def echo_everywhere(ctx_factory, secret, tmp_env_name="NEO4J_PASSWORD"):
+    """A bundle for a ctx whose known secret is echoed into a card's output tail and a log."""
+    from installer.engine import cards
+    from installer.errors import Evidence
+
+    ctx = ctx_factory(run=Router(f"auth failed for {secret}"))
+    (ctx.repo_root / "mcp").mkdir(parents=True)
+    (ctx.repo_root / "mcp" / ".env").write_text(f"{tmp_env_name}={secret}\n")
+    err = SetupError(
+        "EMB-31",
+        "compose failed",
+        "fix it",
+        evidence=Evidence("docker compose up", 1, f"neo4j | auth failed for {secret}"),
+    )
+    cards.record(ctx.state_dir(), err, flow="start", at="2026-12-05T12:00:00+00:00")
+    assert secret in bundle.secret_values(ctx)
+    return ctx
+
+
+@pytest.mark.parametrize(
+    "secret, fragment",
+    [
+        ('pa"ssCANARYQ', "ssCANARYQ"),
+        ("pa\\ssCANARYB", "ssCANARYB"),
+        ("p\u00e4ssCANARYU", "ssCANARYU"),
+    ],
+)
+def test_known_secret_never_leaks_in_any_json_spelling(ctx_factory, secret, fragment):
+    ctx = echo_everywhere(ctx_factory, secret)
+    text = build(ctx)
+    assert fragment not in text
+    for spelling in (
+        secret,
+        json.dumps(secret)[1:-1],
+        json.dumps(secret, ensure_ascii=False)[1:-1],
+    ):
+        assert spelling not in text
+    assert fragment not in bundle.logs_text(ctx, service=None, lines=5)
+
+
+def test_secret_straddling_the_reason_cut_leaks_no_prefix(ctx_factory):
+    secret = "CANARYTRUNCATEDSECRET1"
+    assert len(secret) == 22
+    err = "Error response from daemon: " + "x" * 160 + f" {secret} more"
+    ctx = ctx_factory(run=Router(compose_rc=1, compose_err=err))
+    (ctx.repo_root / "consumer").mkdir(parents=True)
+    (ctx.repo_root / "consumer" / ".env").write_text(f"ARANGO_ROOT_PASSWORD={secret}\n")
+    for text in (build(ctx), bundle.logs_text(ctx, service="arango", lines=5)):
+        assert "CANARYTR" not in text
+        assert "(couldn't read:" in text
+
+
+def test_unlisted_key_value_nested_inside_a_string_is_masked():
+    for text in (
+        '{"output_tail": "arango | PASSWORD=CANARYNEST"}',
+        'level=info msg="connecting with password=CANARYNEST now"',
+        '{"detail": "{\\"password\\": \\"CANARYNEST\\"}"}',
+        "{'cmd': 'curl -H api_token: CANARYNEST'}",
+    ):
+        assert "CANARYNEST" not in bundle.mask(text, []), text
+
+
+def test_status_failure_reason_is_masked_in_both_status_and_wiring(ctx_factory):
+    ctx = make_ctx(ctx_factory)
+    deps = make_deps(Recorder(state=UP))
+
+    def boom(_console):
+        raise RuntimeError(
+            "connect failed " + "x" * 150 + " http://root:CANARYNEST@a:8529 token=CANARYNEST"
+        )
+
+    deps["detect_state"] = boom
+    text = bundle.build_bundle(ctx, deps=deps)
+    assert "CANARYNEST" not in text
+    assert text.count("(couldn't read:") >= 2  # the Status section and the Claude wiring one
+
+
+@pytest.mark.parametrize(
+    "text, hidden",
+    [
+        ("password: CANARY WORDTWO", ("CANARY", "WORDTWO")),
+        ("PASSWORD=CANARY,TAIL", ("CANARY", "TAIL")),
+        ("PASSWORD=CANARY}TAIL", ("CANARY", "TAIL")),
+        ('PASSWORD=CAN"ARY', ("CAN", "ARY")),
+        ("api-key: CANARY", ("CANARY",)),
+        ("X-Api-Key: CANARY", ("CANARY",)),
+        ("Authorization: Basic CANARY", ("CANARY",)),
+        ("Authorization: Token CANARY", ("CANARY",)),
+        ("https://CANARYTOK@host/x.git", ("CANARYTOK",)),
+        ("http://u:CAN/ARY@h", ("CAN/ARY", "ARY")),
+        ("http://me@x.com:CANARY@h", ("CANARY",)),
+        ("DB_PASS=CANARY", ("CANARY",)),
+        ("--server.password CANARY", ("CANARY",)),
+    ],
+)
+def test_unlisted_secret_shapes_and_boundaries_leak_nothing(text, hidden):
+    out = bundle.mask(text, [])
+    assert not [w for w in hidden if w in out], out
+
+
+def test_masking_keeps_what_is_not_secret():
+    assert bundle.mask("PASSWORD=\nNEXT=fine", []) == "PASSWORD=\nNEXT=fine"
+    assert bundle.mask('{"QDRANT_API_KEY": null, "n": 1}', []) == '{"QDRANT_API_KEY": null, "n": 1}'
+    assert bundle.mask("https://github.com/org/repo@v1", []) == "https://github.com/org/repo@v1"
+    assert '"QDRANT_API_KEY": null' in bundle._json({"QDRANT_API_KEY": None, "T": True, "N": 3}, [])
+
+
+def test_data_under_a_secret_key_is_masked_before_serialising():
+    doc = {"QDRANT_API_KEY": "CANARYDATA", "nested": {"my_token": ["CANARYONE"], "ok": "fine"}}
+    out = json.loads(bundle._json(doc, [])[len("```json\n") : -len("\n```")])
+    assert out["QDRANT_API_KEY"] == "set (length 10)"
+    assert out["nested"] == {"my_token": ["set (length 9)"], "ok": "fine"}
+
+
+def test_env_comment_forms_both_land_on_the_secrets_list(ctx_factory):
+    ctx = ctx_factory(run=Router("arango | echo CANARYC"))
+    (ctx.repo_root / "consumer").mkdir(parents=True)
+    (ctx.repo_root / "consumer" / ".env").write_text(
+        'ARANGO_ROOT_PASSWORD=CANARYC # note\nOTHER_TOKEN="CANARYD" # why\n'
+    )
+    found = bundle.secret_values(ctx)
+    assert {"CANARYC", "CANARYC # note", "CANARYD"} <= set(found)
+    text = build(ctx)
+    assert "CANARYC" not in text and "CANARYD" not in text
+
+
+def journal_ctx(ctx_factory):
+    ctx = make_ctx(ctx_factory)
+    (ctx.state_dir() / "run.log").write_text("password=CANARYZ\n")
+    return ctx
+
+
+def test_the_final_pass_alone_masks(ctx_factory, monkeypatch):
+    monkeypatch.setattr(bundle, "_mask_section", lambda body, secrets: body)
+    assert "CANARYZ" not in build(journal_ctx(ctx_factory))
+
+
+def test_the_per_section_pass_alone_masks(ctx_factory, monkeypatch):
+    monkeypatch.setattr(bundle, "_mask_whole", lambda text, secrets: text)
+    assert "CANARYZ" not in build(journal_ctx(ctx_factory))
+
+
+def test_secret_values_reads_the_environment(ctx_factory):
+    ctx = ctx_factory(env={"SOME_API_KEY": "CANARYTHREE"})
+    assert bundle.secret_values(ctx) == ["CANARYTHREE"]
+
+
+def test_the_bundles_folder_is_private(ctx_factory):
+    ctx = make_ctx(ctx_factory)
+    path = bundle.write_bundle(ctx, "x")
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+
+
+def test_feed_stdin_really_delivers_the_text():
+    import sys
+
+    assert bundle._feed_stdin([sys.executable, "-c", "import sys; sys.stdin.read()"], "hi") is True
+    assert bundle._feed_stdin([sys.executable, "-c", "import sys; sys.exit(3)"], "hi") is False
+
+
+def test_logs_human_output_is_one_line_per_log_line(ctx_factory):
+    ctx = make_ctx(ctx_factory, run=Router("line [bold]x[/bold]"))
+    code = verbs.logs_verb(argparse.Namespace(service=None, lines=5, json=False), ctx)
+    shown = ctx.console.file.getvalue().splitlines()
+    assert code == 0
+    assert "== qdrant ==" in shown and "qdrant: line [bold]x[/bold]" in shown
+    assert len(shown) >= 8
+    assert "⏎" not in "".join(shown)
+
+
+def test_logs_exit_1_only_when_every_service_is_unreadable(ctx_factory):
+    down = make_ctx(ctx_factory, run=Router(compose_error=OSError("no docker")))
+    args = argparse.Namespace(service=None, lines=5, json=False)
+    assert verbs.logs_verb(args, down) == 1
+    assert "(couldn't read: no docker)" in down.console.file.getvalue()

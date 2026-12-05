@@ -40,20 +40,31 @@ MIN_SECRET_LENGTH = 4
 COMMAND_TIMEOUT = 30
 CLIPBOARD_TIMEOUT = 5
 
+EXTRA_SECRET_KEY = re.compile(r"(API[-_]?KEY|_PASS$|AUTHORIZATION)", re.I)
+
 _MASKED = r"set \(length \d+\)"
-# KEY=value, KEY: value and "KEY": "value". The unquoted value is possessive so a value
-# that is already masked (`set (length 9)`) is skipped instead of masked a second time.
-_KEYED = re.compile(
-    r"""(?P<q>["']?)(?P<key>[A-Za-z0-9_.-]+)(?P=q)(?P<sep>\s*[=:]\s*)"""
-    r"""(?P<val>"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\s"',}]++(?!\ \(length\ \d+\)))"""
+_MASKED_RE = re.compile(_MASKED)
+# A secret-named key, its separator and, for a quoted value, the opening quote. Only the
+# key is matched, never the value, so a non-secret key's text is scanned like any other.
+_KEY_AT = re.compile(
+    r"""(?P<key>[A-Za-z0-9_.-]+)(?:\\?["'])?(?P<sep>[ \t]*[=:][ \t]*)(?P<open>(?:\\?["'])?)"""
 )
-_USERINFO = re.compile(r"(?P<head>[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:)(?P<pw>[^\s/]*)(?=@)")
+_FLAG = re.compile(
+    r"(?<![\w-])(?P<key>--[A-Za-z0-9_.-]+)(?P<gap>[ \t]+)(?!set \(length )(?P<val>\S+)"
+)
+_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://(?P<run>\S+)")
 _BEARER = re.compile(r"(?P<head>\bBearer\s+)(?P<val>[A-Za-z0-9._~+/=-]{4,})", re.I)
 _ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(.*?)\s*$")
+_PLAIN_LEAD = re.compile(r"(?:null|none|true|false|-?\d+(?:\.\d+)?)\s*[,}\]]", re.I)
+_PLAIN_VALUE = re.compile(r"(?:null|none|true|false|[{\[]\]?}?|-?\d+(?:\.\d+)?)", re.I)
 
 
 def _label(length):
     return f"set (length {length})"
+
+
+def _is_secret_key(key):
+    return bool(SECRET_KEY.search(key) or EXTRA_SECRET_KEY.search(key))
 
 
 def _unquote(value):
@@ -62,13 +73,45 @@ def _unquote(value):
     return value
 
 
-def _userinfo_passwords(value):
-    """Return the passwords of every ``scheme://user:pass@`` in ``value``, raw and decoded."""
+def _userinfo_span(run):
+    """Locate the secret in the text after ``scheme://``: ``(start, end)`` or None.
+
+    The userinfo ends at the last ``@``. With a colon before any slash, the secret is the
+    password after the first colon (the user stays); with no colon and no slash, the whole
+    userinfo is the secret (``https://TOKEN@host``).
+    """
+    at = run.rfind("@")
+    if at <= 0:
+        return None
+    colon, slash = run.find(":"), run.find("/")
+    if 0 <= colon < at and (slash < 0 or colon < slash):
+        return colon + 1, at
+    if slash < 0 or slash > at:
+        return 0, at
+    return None
+
+
+def _userinfo_secrets(value):
+    """Return the URL userinfo secrets in ``value``, raw and percent-decoded."""
     found = []
-    for hit in _USERINFO.finditer(value):
-        raw = hit.group("pw")
-        found.extend([raw, urllib.parse.unquote(raw)])
+    for hit in _URL.finditer(value):
+        run = hit.group("run")
+        span = _userinfo_span(run)
+        if span and span[0] < span[1]:
+            raw = run[span[0] : span[1]]
+            found.extend([raw, urllib.parse.unquote(raw)])
     return found
+
+
+def _env_values(raw):
+    """Every form a dotenv value might be echoed in: as written, quoted-out, comment cut."""
+    forms = {raw, _unquote(raw)}
+    quoted = re.match(r"""(["'])(.*?)\1""", raw)
+    if quoted:
+        forms.add(quoted.group(2))
+    else:
+        forms.add(re.split(r"\s+#", raw, maxsplit=1)[0].strip())
+    return forms
 
 
 def _pairs_from_env_file(path):
@@ -80,15 +123,17 @@ def _pairs_from_env_file(path):
     for line in lines:
         hit = _ENV_LINE.match(line)
         if hit and not line.lstrip().startswith("#"):
-            yield hit.group(1), _unquote(hit.group(2))
+            for form in _env_values(hit.group(2)):
+                yield hit.group(1), form
 
 
 def secret_values(ctx):
     """Collect the secret values this machine holds, longest first.
 
     Sources are ``consumer/.env``, ``mcp/.env`` and ``ctx.env``: the value of every
-    secret-named key, plus the password of any ``scheme://user:pass@`` URL found in any
-    value there (as written and percent-decoded).
+    secret-named key (a dotenv value both as written and with its quotes or trailing
+    ``# comment`` removed), plus the secret part of any ``scheme://user:pass@`` URL found
+    in any value there, as written and percent-decoded.
 
     Args:
         ctx: The EngineContext.
@@ -102,33 +147,89 @@ def secret_values(ctx):
     pairs.extend((str(k), str(v)) for k, v in ctx.env.items())
     values = set()
     for key, value in pairs:
-        if SECRET_KEY.search(key):
+        if _is_secret_key(key):
             values.add(value)
-        values.update(_userinfo_passwords(value))
+        values.update(_userinfo_secrets(value))
     kept = [v for v in values if len(v) >= MIN_SECRET_LENGTH]
     return sorted(kept, key=lambda v: (-len(v), v))
 
 
-def _mask_keyed(hit):
-    if not SECRET_KEY.search(hit.group("key")):
+def _spellings(secret):
+    """The value as written and as JSON would spell it (escaped, ASCII or not)."""
+    return {secret, json.dumps(secret)[1:-1], json.dumps(secret, ensure_ascii=False)[1:-1]}
+
+
+def _quoted_end(text, start, opener):
+    """Index where the quoted value starting at ``start`` ends; the line's end if unclosed."""
+    closer = opener
+    i = start
+    while True:
+        i = text.find(closer, i)
+        if i < 0:
+            line_end = text.find("\n", start)
+            return len(text) if line_end < 0 else line_end
+        if opener != '"' or text[i - 1] != "\\" or i == start:
+            return i
+        i += 1
+
+
+def _mask_keyed(text):
+    """Mask the value of every secret-named key, wherever the key appears in the text."""
+    out, pos, scan = [], 0, 0
+    while True:
+        hit = _KEY_AT.search(text, scan)
+        if hit is None:
+            break
+        scan = hit.end()
+        if not _is_secret_key(hit.group("key")):
+            continue
+        start, opener = hit.end(), hit.group("open")
+        if opener:
+            end = _quoted_end(text, start, opener)
+            value = text[start:end]
+        elif "=" in hit.group("sep"):
+            end = start + len(re.match(r"\S*", text[start:]).group(0))
+            value = text[start:end]
+            if _MASKED_RE.match(text, start):
+                continue
+        else:
+            line_end = text.find("\n", start)
+            end = len(text) if line_end < 0 else line_end
+            value = text[start:end].rstrip()
+            end = start + len(value)
+            if _PLAIN_VALUE.fullmatch(value.rstrip(",")) or _PLAIN_LEAD.match(value):
+                continue
+        if not value or re.fullmatch(_MASKED, value):
+            continue
+        out.append(text[pos:start] + _label(len(value)))
+        pos = scan = end
+    return "".join(out) + text[pos:]
+
+
+def _mask_url(hit):
+    run = hit.group("run")
+    span = _userinfo_span(run)
+    if span is None or re.fullmatch(_MASKED, run[span[0] : span[1]]):
         return hit.group(0)
-    value = hit.group("val")
-    inner = _unquote(value)
-    if re.fullmatch(_MASKED, inner):
-        return hit.group(0)
-    quote = value[0] if inner != value else ""
-    return f"{hit.group('q')}{hit.group('key')}{hit.group('q')}{hit.group('sep')}" + (
-        f"{quote}{_label(len(inner))}{quote}"
-    )
+    head = hit.group(0)[: len(hit.group(0)) - len(run)]
+    return head + run[: span[0]] + _label(span[1] - span[0]) + run[span[1] :]
 
 
 def mask(text, secrets):
     """Replace secret values in ``text`` with ``set (length N)``.
 
-    Known values go first, longest first, so a value that contains a shorter one leaves
-    no tail. Then, regardless of the list: secret-named keys in ``KEY=value``,
-    ``KEY: value`` and JSON forms, the password of ``scheme://user:pass@`` (the user part
-    stays) and ``Bearer`` tokens. Masking masked text changes nothing.
+    Known values go first, longest first and in each of their JSON spellings, so a value
+    that contains a shorter one leaves no tail. Then, regardless of the list:
+
+    - the value of any secret-named key (``SECRET_KEY`` plus ``EXTRA_SECRET_KEY``) in
+      ``KEY=value`` (to the next whitespace), ``KEY: value`` (to the end of the line) and
+      quoted forms, wherever the key sits, inside a longer string included;
+    - ``--flag value`` for secret-named flags;
+    - the secret in ``scheme://user:pass@`` (the user stays) and ``scheme://TOKEN@``;
+    - ``Bearer`` tokens.
+
+    Over-masking is accepted. ``null``, booleans and numbers are left alone. Masking
+    masked text changes nothing.
 
     Args:
         text: Any text.
@@ -137,20 +238,45 @@ def mask(text, secrets):
     Returns:
         The masked text.
     """
-    for secret in sorted(set(secrets), key=len, reverse=True):
-        if secret:
-            text = text.replace(secret, _label(len(secret)))
-    text = _KEYED.sub(_mask_keyed, text)
-    text = _USERINFO.sub(lambda m: m.group("head") + _label(len(m.group("pw"))), text)
+    forms = {form: len(secret) for secret in secrets if secret for form in _spellings(secret)}
+    for form in sorted(forms, key=len, reverse=True):
+        if form:
+            text = text.replace(form, _label(forms[form]))
+    text = _mask_keyed(text)
+    text = _FLAG.sub(
+        lambda m: (
+            m.group("key") + m.group("gap") + _label(len(m.group("val")))
+            if _is_secret_key(m.group("key"))
+            else m.group(0)
+        ),
+        text,
+    )
+    text = _URL.sub(_mask_url, text)
     return _BEARER.sub(lambda m: m.group("head") + _label(len(m.group("val"))), text)
 
 
-def _reason(exc):
-    return display.one_line(str(exc) or type(exc).__name__, limit=200)
+def _mask_data(value, secrets, *, secret=False):
+    """Mask a JSON-ready structure before it is serialised, so escaping can't re-spell it.
+
+    Every string leaf goes through `mask`. A non-empty string under a secret-named key
+    becomes ``set (length N)``. ``None``, booleans and numbers are never touched.
+    """
+    if isinstance(value, dict):
+        return {
+            mask(str(k), secrets): _mask_data(v, secrets, secret=_is_secret_key(str(k)))
+            for k, v in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_mask_data(v, secrets, secret=secret) for v in value]
+    if isinstance(value, str):
+        return _label(len(value)) if secret and value else mask(value, secrets)
+    return value
 
 
-def _unreadable(exc):
-    return f"(couldn't read: {_reason(exc)})"
+def _unreadable(exc, secrets):
+    """``(couldn't read: <reason>)``: the reason is masked in full, then cut."""
+    reason = mask(str(exc) or type(exc).__name__, secrets)
+    return f"(couldn't read: {display.one_line(reason, limit=200)})"
 
 
 def _try_run(ctx, cmd):
@@ -204,10 +330,13 @@ def _status_doc(ctx, deps):
     )
 
 
-def _claude_wiring(status_doc, error):
-    """The status ``claude`` block plus the client names and versions, nothing more."""
-    block = _unreadable(error) if status_doc is None else status_doc["claude"]
-    return {"status": block}
+def _claude_block(status_doc, error, secrets):
+    """The ``claude`` block of the status document, or why status couldn't be read.
+
+    This is all the Claude wiring holds besides ``mcp_clients.json``: Claude Desktop's
+    config and ``~/.claude.json`` are never read.
+    """
+    return _unreadable(error, secrets) if status_doc is None else status_doc["claude"]
 
 
 def _journal(ctx):
@@ -219,24 +348,31 @@ def _journal(ctx):
     return "\n".join(lines[-JOURNAL_LINES:])
 
 
-def _service_log(ctx, service, lines):
-    """Return one service's log tail, or ``(couldn't read: ...)``; never raises."""
+def _service_log(ctx, service, lines, secrets):
+    """Return ``(text, readable)`` for one service's log tail; never raises."""
     cmd = ["docker", "compose", "logs", "--tail", str(lines), service]
     try:
         result = ctx.run(cmd, cwd=ctx.repo_root / "consumer", timeout=COMMAND_TIMEOUT)
     except Exception as exc:  # noqa: BLE001 - timeouts and a missing docker end up here
-        return _unreadable(exc)
+        return _unreadable(exc, secrets), False
     if result.rc != 0:
-        return _unreadable(RuntimeError((result.err or result.out).strip() or f"rc {result.rc}"))
-    return result.out.rstrip("\n") or "(no output)"
+        reason = RuntimeError((result.err or result.out).strip() or f"rc {result.rc}")
+        return _unreadable(reason, secrets), False
+    return result.out.rstrip("\n") or "(no output)", True
 
 
-def _service_logs(ctx, services, lines):
-    return "\n".join(f"== {svc} ==\n{_service_log(ctx, svc, lines)}\n" for svc in services)
+def _service_logs(ctx, services, lines, secrets):
+    """Return ``(text, any_readable)`` for the services' log tails, headed per service."""
+    blocks, readable = [], False
+    for svc in services:
+        text, ok = _service_log(ctx, svc, lines, secrets)
+        blocks.append(f"== {svc} ==\n{text}\n")
+        readable = readable or ok
+    return "\n".join(blocks), readable
 
 
-def logs_text(ctx, *, service, lines):
-    """Return recent container logs, masked.
+def logs_report(ctx, *, service, lines):
+    """Return recent container logs, masked, and whether any service could be read.
 
     Args:
         ctx: The EngineContext.
@@ -244,10 +380,18 @@ def logs_text(ctx, *, service, lines):
         lines: How many trailing lines per service.
 
     Returns:
-        The text, headed per service. A service that can't be read says why.
+        ``(text, any_readable)``: the text is headed per service, and a service that can't
+        be read says why.
     """
     services = SERVICES if service is None else (service,)
-    return mask(_service_logs(ctx, services, lines), _safe_secrets(ctx))
+    secrets = _safe_secrets(ctx)
+    text, readable = _service_logs(ctx, services, lines, secrets)
+    return mask(text, secrets), readable
+
+
+def logs_text(ctx, *, service, lines):
+    """Return recent container logs, masked (see `logs_report`)."""
+    return logs_report(ctx, service=service, lines=lines)[0]
 
 
 def _safe_secrets(ctx):
@@ -261,8 +405,19 @@ def _fence(body, lang):
     return f"```{lang}\n{body.replace('```', chr(39) * 3)}\n```"
 
 
-def _json(value):
-    return _fence(json.dumps(value, indent=2, default=str), "json")
+def _json(value, secrets):
+    """Mask the data, then serialise it: JSON escaping can't re-spell a masked secret."""
+    return _fence(json.dumps(_mask_data(value, secrets), indent=2, default=str), "json")
+
+
+def _mask_section(body, secrets):
+    """The per-section masking pass."""
+    return mask(body, secrets)
+
+
+def _mask_whole(text, secrets):
+    """The final masking pass over the assembled bundle."""
+    return mask(text, secrets)
 
 
 def build_bundle(ctx, *, deps=None):
@@ -290,23 +445,29 @@ def build_bundle(ctx, *, deps=None):
         except Exception as exc:  # noqa: BLE001 - reported in this section and in the wiring one
             holder["error"] = exc
             raise
-        return _json(holder["doc"])
+        return _json(holder["doc"], secrets)
 
     def wiring_section():
-        doc = _claude_wiring(holder.get("doc"), holder.get("error"))
-        doc["clients"] = mcp_clients.read_clients(env=ctx.env, home=ctx.home)
-        return _json(doc)
+        clients = mcp_clients.read_clients(env=ctx.env, home=ctx.home)
+        block = _claude_block(holder.get("doc"), holder.get("error"), secrets)
+        return _json({"status": block, "clients": clients}, secrets)
 
     plan = [
-        ("Versions", lambda: _json(_versions(ctx))),
-        ("Machine", lambda: _json(findings_to_json(collect_findings(ctx)))),
-        ("Settings", lambda: _json(_settings(ctx))),
+        ("Versions", lambda: _json(_versions(ctx), secrets)),
+        ("Machine", lambda: _json(findings_to_json(collect_findings(ctx)), secrets)),
+        ("Settings", lambda: _json(_settings(ctx), secrets)),
         ("Status", status_section),
-        ("Pending changes", lambda: _json([p.public() for p in pending.list_proposals(ctx)])),
-        ("Open errors", lambda: _json(cards.recent_cards(state, ERROR_CARDS))),
+        (
+            "Pending changes",
+            lambda: _json([p.public() for p in pending.list_proposals(ctx)], secrets),
+        ),
+        ("Open errors", lambda: _json(cards.recent_cards(state, ERROR_CARDS), secrets)),
         ("Claude wiring", wiring_section),
         ("Run journal", lambda: _fence(_journal(ctx), "text")),
-        ("Service logs", lambda: _fence(_service_logs(ctx, SERVICES, BUNDLE_LOG_LINES), "text")),
+        (
+            "Service logs",
+            lambda: _fence(_service_logs(ctx, SERVICES, BUNDLE_LOG_LINES, secrets)[0], "text"),
+        ),
     ]
     parts = [
         "# embeddington debug bundle",
@@ -318,9 +479,9 @@ def build_bundle(ctx, *, deps=None):
         try:
             body = collect()
         except Exception as exc:  # noqa: BLE001 - one bad section must not stop the bundle
-            body = _unreadable(exc)
-        parts.append(f"## {name}\n\n{mask(body, secrets)}")
-    return mask("\n\n".join(parts) + "\n", secrets)
+            body = _unreadable(exc, secrets)
+        parts.append(f"## {name}\n\n{_mask_section(body, secrets)}")
+    return _mask_whole("\n\n".join(parts) + "\n", secrets)
 
 
 def write_bundle(ctx, text):
@@ -339,6 +500,8 @@ def write_bundle(ctx, text):
     stamp = ctx.now().astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     path = ctx.state_dir() / "bundles" / f"embeddington-debug-{stamp}.md"
     try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.parent.chmod(0o700)
         files.write_private(path, text)
     except OSError as exc:
         raise SetupError(

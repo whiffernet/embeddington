@@ -319,11 +319,13 @@ def logs_verb(args, ctx):
         ctx: The EngineContext.
 
     Returns:
-        Exit code 0; a service that can't be read says so in its section.
+        0, or 1 when none of the requested services could be read; a service that
+        can't be read says why in its section.
     """
-    text = bundle.logs_text(ctx, service=args.service, lines=args.lines)
+    text, readable = bundle.logs_report(ctx, service=args.service, lines=args.lines)
     if args.json:
         jsonout.emit({"schema": 1, "kind": "logs", "text": text})
     else:
-        _say(ctx, text)
-    return jsonout.EXIT_OK
+        for line in text.splitlines():
+            _say(ctx, line)
+    return jsonout.EXIT_OK if readable else jsonout.EXIT_FAILED
