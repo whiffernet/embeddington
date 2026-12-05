@@ -33,6 +33,7 @@ from installer import (
     runner,
     stack,
     state,
+    status,
     ui,
     update_record,
 )
@@ -202,6 +203,7 @@ def _production_deps(repo_root, args, run=None, note=None):
             == "absent"
         ),
         "cron_present": lambda: cron.cron_line_present(run),
+        "cron_time": lambda: cron.installed_time(run),
         "record_install_path": lambda: install_record.record_install_path(repo_root),
         "record_update": lambda mode, pull_ok=None: update_record.record_update(
             repo_root, mode, run, pull_ok=pull_ok
@@ -700,16 +702,27 @@ def _desktop_flow(console, deps, args, input_fn):
 _UNKNOWN_CONTAINERS = "unknown — Docker isn't answering"
 
 
-def _staleness_row(record):
+def _staleness_row(record, schedule=None):
     """Render the doctor's `updates` row from a record. Advisory: a machine that is behind
-    is not a machine that is broken, so this never changes the exit code."""
+    is not a machine that is broken, so this never changes the exit code.
+
+    Args:
+        record: The last-update record, or None.
+        schedule: The nightly schedule label (for example ``"cron 06:00"``), or None.
+
+    Returns:
+        ``(name, ok, detail)``; the detail ends with the schedule when there is one.
+    """
     tier, days = update_record.staleness(record)
     version = (record or {}).get("version", "unknown")
     if tier == "unknown":
-        return ("updates", True, "no successful run recorded yet")
-    if tier == "fresh":
-        return ("updates", True, f"last successful run {days}d ago ({version})")
-    return ("updates", False, f"last successful run {days}d ago ({version}) — {tier}")
+        name, ok, detail = "updates", True, "no successful run recorded yet"
+    elif tier == "fresh":
+        name, ok, detail = "updates", True, f"last successful run {days}d ago ({version})"
+    else:
+        name, ok = "updates", False
+        detail = f"last successful run {days}d ago ({version}) — {tier}"
+    return (name, ok, f"{detail} · {schedule}" if schedule else detail)
 
 
 def _notice_if_stale(console, deps):
@@ -915,7 +928,7 @@ def _doctor_rows(deps):
             if st.mcp_password_resolvable
             else "no password in mcp/.env or consumer/.env — Claude can't authenticate",
         ),
-        _staleness_row(deps["read_update_record"]()),
+        _staleness_row(deps["read_update_record"](), schedule=status.schedule_label(deps)),
         (
             "mcp reach",
             st.mcp_registered,

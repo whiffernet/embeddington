@@ -604,6 +604,7 @@ def draw_status(machine, stills):
             "mode": "baseline",
         },
         "cron_present": lambda: True,
+        "cron_time": lambda: "06:00",
         "registered_command": lambda: [
             str(mcp_env.mcp_python(CLONE)),
             str(CLONE / "mcp" / "server.py"),

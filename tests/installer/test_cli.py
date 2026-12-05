@@ -101,6 +101,7 @@ def make_deps(rec):
         "merge_env": rec.step("merge_env", []),
         "index_absent": lambda: rec._record("index_absent") or False,
         "cron_present": lambda: rec._record("cron_present") or False,
+        "cron_time": lambda: None,
         "record_install_path": lambda: rec._record("record_install") or True,
         "record_update": lambda mode, pull_ok=None: (
             rec.recorded_pull.append(pull_ok) or rec._record("record_update") or True
@@ -158,7 +159,8 @@ def test_step_failure_prints_the_code_and_exits_1():
 def test_doctor_mode_mutates_nothing_and_exit_reflects_state():
     healthy = Recorder(state=ALL_GOOD)
     assert run_main(["--check"], healthy) == 0
-    assert healthy.order == ["state", "preflight"]  # read-only steps only
+    # read-only steps only; the crontab is read to show the schedule
+    assert healthy.order == ["state", "preflight", "cron_present"]
 
     broken = Recorder(state=InstallState(True, False, True, True, True, True))
     assert run_main(["--check"], broken) == 1
@@ -701,7 +703,7 @@ def test_doctor_never_runs_the_ladder_even_with_the_daemon_down():
     """--check is a read-only probe; it must report, not repair."""
     rec = SequenceRecorder([DOWN_BUT_INSTALLED])
     assert cli.main(["--check"], console=console(), deps=_deps_with(rec)) == 1
-    assert rec.order == ["state", "preflight"]
+    assert rec.order == ["state", "preflight", "cron_present"]
 
 
 def test_uninstall_never_runs_the_ladder():
@@ -804,6 +806,12 @@ def test_the_doctor_row_reports_age_and_version():
 
     name, ok, detail = cli._staleness_row(None)
     assert ok is True and "no successful run recorded" in detail
+
+
+def test_the_doctor_row_shows_the_installed_time():
+    _name, _ok, detail = cli._staleness_row(None, schedule="cron 07:30")
+    assert detail.endswith("cron 07:30")
+    assert "cron" not in cli._staleness_row(None)[2]
 
 
 def test_being_behind_never_fails_the_doctor():

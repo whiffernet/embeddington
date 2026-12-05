@@ -321,3 +321,108 @@ def test_installed_time_never_raises():
         raise OSError("no crontab binary")
 
     assert cron.installed_time(boom) is None
+
+
+# ---- Task 4: the time is a parameter --------------------------------------------------
+
+DEFAULT_LINE = (
+    "0 6 * * * cd /opt/emb && set -a && . consumer/.env && set +a && "
+    ".venv/bin/embeddington-setup --yes >> $HOME/embeddington-update.log 2>&1"
+)
+
+
+def test_cron_line_default_unchanged():
+    assert cron.cron_line("/opt/emb", **NO_DOCKER) == DEFAULT_LINE
+    assert cron.cron_line("/opt/emb", time="06:00", **NO_DOCKER) == DEFAULT_LINE
+
+
+def test_cron_line_honours_time():
+    line = cron.cron_line("/opt/emb", time="07:05", **NO_DOCKER)
+    assert line == DEFAULT_LINE.replace("0 6 * * *", "5 7 * * *")
+    assert cron.cron_line("/opt/emb", time="23:59", **NO_DOCKER).startswith("59 23 * * * ")
+
+
+def test_normalize_time_rejects_bad_times():
+    assert cron.normalize_time(" 6:30 ") == "06:30"
+    for bad in ("24:00", "6", "06:60", "noon", ""):
+        try:
+            cron.normalize_time(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"{bad!r} should be rejected")
+
+
+def test_refresh_keeps_the_existing_time_by_default(tmp_path):
+    stale = "30 7 * * * cd /x && .venv/bin/embeddington-setup --yes"
+    written = {}
+
+    def run(cmd, **kw):
+        if cmd == ["crontab", "-l"]:
+            return RunResult(0, stale + "\n", "")
+        written["tab"] = __import__("pathlib").Path(cmd[1]).read_text()
+        return RunResult(0, "", "")
+
+    assert cron.refresh_cron_line(run, "/x", **NO_DOCKER) == "refreshed"
+    assert written["tab"].startswith("30 7 * * * cd /x")
+
+
+def test_refresh_with_a_time_rewrites_only_the_time():
+    current = cron.cron_line("/x", **NO_DOCKER)
+    written = {}
+
+    def run(cmd, **kw):
+        if cmd == ["crontab", "-l"]:
+            return RunResult(0, "MAILTO=a\n" + current + "\n", "")
+        written["tab"] = __import__("pathlib").Path(cmd[1]).read_text()
+        return RunResult(0, "", "")
+
+    assert cron.refresh_cron_line(run, "/x", time="09:15", which=lambda n: None) == "refreshed"
+    assert written["tab"] == "MAILTO=a\n" + cron.cron_line("/x", time="09:15", **NO_DOCKER) + "\n"
+
+
+def test_install_cron_line_writes_and_reports_the_daemon(tmp_path):
+    seen = {}
+
+    def run(cmd, **kw):
+        if cmd == ["crontab", "-l"]:
+            return RunResult(1, "", "no crontab for me")
+        if cmd[0] == "crontab":
+            seen["tab"] = __import__("pathlib").Path(cmd[1]).read_text()
+        return RunResult(0, "", "")
+
+    assert cron.install_cron_line(run, "/x", time="08:00", which=lambda n: None) == "installed"
+    assert seen["tab"] == cron.cron_line("/x", time="08:00", **NO_DOCKER) + "\n"
+
+
+def test_install_cron_line_raises_emb62_when_the_write_fails():
+    def run(cmd, **kw):
+        return (
+            RunResult(1, "", "denied")
+            if cmd[0] == "crontab" and cmd[1] != "-l"
+            else (RunResult(1, "", ""))
+        )
+
+    try:
+        cron.install_cron_line(run, "/x")
+    except SetupError as err:
+        assert err.code == "EMB-62"
+    else:
+        raise AssertionError("expected EMB-62")
+
+
+def test_remove_cron_lines_keeps_everything_else():
+    written = {}
+    tab = "MAILTO=a\n" + cron.cron_line("/x", **NO_DOCKER) + "\n0 1 * * * backup\n"
+
+    def run(cmd, **kw):
+        if cmd == ["crontab", "-l"]:
+            return RunResult(0, tab, "")
+        written["tab"] = __import__("pathlib").Path(cmd[1]).read_text()
+        return RunResult(0, "", "")
+
+    assert cron.remove_cron_lines(run) == "removed"
+    assert written["tab"] == "MAILTO=a\n0 1 * * * backup\n"
+    assert (
+        cron.remove_cron_lines(lambda c, **kw: RunResult(0, "0 1 * * * backup\n", "")) == "absent"
+    )
+    assert cron.remove_cron_lines(lambda c, **kw: RunResult(1, "", "no crontab")) == "absent"

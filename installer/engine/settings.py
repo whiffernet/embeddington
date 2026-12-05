@@ -36,7 +36,6 @@ THEMES = ("lane-oil", "synthwave", "pastel-pop", "phosphor", "high-contrast")
 DEFAULT_PORTS = "6333,6334,8529,8100"
 
 _BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
-_TIME = re.compile(r"(\d{1,2}):(\d{2})")
 _CAP = re.compile(r"(\d+)([MG])", re.IGNORECASE)
 
 
@@ -56,6 +55,8 @@ class SettingSpec:
             callable(value) -> kind when the value picks the kind. None for just-do-it
             and read-only settings.
         help: One line of plain help.
+        change_params: Callable(ctx, value) -> the params the proposal carries, for a
+            setting whose change needs more than the value. None means ``{"value": v}``.
     """
 
     key: str
@@ -67,6 +68,7 @@ class SettingSpec:
     validate: Callable[[str], str]
     change_kind: str | Callable[[str], str] | None
     help: str
+    change_params: Callable[[EngineContext, str], dict[str, str]] | None = None
 
 
 @dataclass(frozen=True)
@@ -126,10 +128,9 @@ def _one_of(choices):
 
 
 def _validate_time(raw):
-    match = _TIME.fullmatch(raw.strip())
-    if not match or int(match.group(1)) > 23 or int(match.group(2)) > 59:
-        raise ValueError("must be a 24-hour time like 06:00")
-    return f"{int(match.group(1)):02d}:{match.group(2)}"
+    from installer import cron
+
+    return cron.normalize_time(raw)
 
 
 def _validate_cap(raw):
@@ -202,8 +203,52 @@ def _schedule_kind(value):
     return "schedule-install" if value == "on" else "schedule-remove"
 
 
-def _spec(key, label, level, changeable, default, detect, validate, change_kind, help):
-    return SettingSpec(key, label, level, changeable, default, detect, validate, change_kind, help)
+def _schedule_params(ctx, value):
+    """Params for the schedule proposal: the time to install at, or none to remove.
+
+    A schedule that already exists keeps its own time (the crontab is the truth); with
+    none, the time saved with ``updates.time`` is used, then the default.
+    """
+    from installer import cron
+
+    if value != "on":
+        return {}
+    installed = cron.installed_time(ctx.run)
+    if installed:
+        return {"time": installed}
+    saved = load_or_defaults(ctx)[0].get("updates.time")
+    try:
+        return {"time": _validate_time(saved)}
+    except (ValueError, AttributeError):
+        return {"time": _default_updates_time(ctx)}
+
+
+def _default_updates_time(_ctx):
+    return "06:00"
+
+
+def _apply_updates_time(ctx, value):
+    """Rewrite the time on an existing crontab line, at once; with none, do nothing.
+
+    Raises:
+        SetupError: EMB-62 when the crontab couldn't be rewritten.
+    """
+    from installer import cron
+
+    if cron.refresh_cron_line(ctx.run, ctx.repo_root, time=value, which=ctx.which) == "failed":
+        raise SetupError(
+            "EMB-62",
+            "Couldn't write the crontab, so the update time wasn't changed.",
+            "Change the time yourself with `crontab -e`, or try again.",
+        )
+
+
+def _spec(
+    key, label, level, changeable, default, detect, validate, change_kind, help, change_params=None
+):
+    return SettingSpec(
+        key, label, level, changeable, default, detect, validate, change_kind, help, change_params
+    )
 
 
 def _read_only(raw):
@@ -232,13 +277,14 @@ _SPECS = (
         _one_of(("on", "off")),
         _schedule_kind,
         "Whether your computer updates embeddington every night (on or off).",
+        _schedule_params,
     ),
     _spec(
         "updates.time",
         "Update time",
         Level.JUST_DO_IT,
         True,
-        lambda ctx: "06:00",
+        _default_updates_time,
         _detect_updates_time,
         _validate_time,
         None,
@@ -304,9 +350,12 @@ _SPECS = (
 # key -> spec, in display order. Tests add and remove entries with monkeypatch.setitem.
 SETTINGS: dict[str, SettingSpec] = {spec.key: spec for spec in _SPECS}
 
-# key -> callable(ctx, value) run before a just-do-it value is saved (Task 4 wires
-# ``updates.time``). Empty means saving the value is all there is to do.
-APPLIERS: dict[str, Callable[[EngineContext, str], object]] = {}
+# key -> callable(ctx, value) run before a just-do-it value is saved. A key with none is
+# just saved. ``updates.time`` rewrites the time on an existing crontab line.
+APPLIERS: dict[str, Callable[[EngineContext, str], object]] = {"updates.time": _apply_updates_time}
+
+# Settings whose live value is read from the crontab: it outranks anything saved.
+_CRONTAB_TRUTH = ("updates.enabled", "updates.time")
 
 
 # ---- the file ---------------------------------------------------------------------
@@ -460,8 +509,41 @@ def save(ctx, values):
 # ---- views and changes ------------------------------------------------------------
 
 
+def _stored_valid(spec, stored):
+    """The saved value for ``spec`` when it is present and allowed, else None."""
+    raw = stored.get(spec.key)
+    try:
+        return spec.validate(raw) if isinstance(raw, str) else None
+    except ValueError:
+        return None
+
+
+def _view_from_crontab(ctx, spec, stored):
+    """View of a crontab-truth setting: the live line wins over what is saved."""
+    saved = _stored_valid(spec, stored) if spec.changeable else None
+    found = spec.detect(ctx)
+    if found:
+        evidence = found[1]
+        if saved is not None and saved != found[0]:
+            evidence += f"; settings.toml says {saved}"
+        return _make_view(spec, found[0], "detected", evidence)
+    if spec.key == "updates.enabled":
+        # No line means off, whatever was saved; a saved "on" is out of date.
+        note = None
+        if saved == "on":
+            note = "settings.toml says on, but your crontab has no embeddington line"
+        return _make_view(spec, "off", "default", note)
+    if saved is not None:
+        return _make_view(spec, saved, "you", None)
+    return None
+
+
 def _view_one(ctx, spec, stored):
     note = None
+    if spec.key in _CRONTAB_TRUTH:
+        crontab_view = _view_from_crontab(ctx, spec, stored)
+        if crontab_view is not None:
+            return crontab_view
     if spec.changeable and spec.key in stored:
         raw = stored[spec.key]
         try:
@@ -554,7 +636,8 @@ def set_value(ctx, key, raw):
     if kind is None or how not in (Route.CONFIRM, Route.QUEUE):
         raise _not_available(f"{key} can't be changed from here.")
     who = actor(ctx.env, interactive=ctx.interactive)
-    proposal = pending.propose(ctx, kind, {"value": value}, why=f"{who} set {key}")
+    params = spec.change_params(ctx, value) if spec.change_params else {"value": value}
+    proposal = pending.propose(ctx, kind, params, why=f"{who} set {key}")
     if proposal.status == "applied":  # it was already so
         store()
         return SetOutcome(key, value, Route.APPLY, None)

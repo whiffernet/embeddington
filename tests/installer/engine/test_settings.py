@@ -132,15 +132,6 @@ def test_read_only_key_is_emb72(ctx_factory):
     assert exc.value.code == "EMB-72" and "install.path is read-only here." in exc.value.friendly
 
 
-def test_unregistered_change_kind_is_emb72_for_now(ctx_factory):
-    ctx = ctx_factory()
-    if "schedule-install" in changes.REGISTRY:  # Task 4 landed; the interim no longer applies
-        pytest.skip("real schedule appliers are registered")
-    with pytest.raises(SetupError) as exc:
-        settings.set_value(ctx, "updates.enabled", "on")
-    assert exc.value.code == "EMB-72"
-
-
 class FakeKind(FakeChange):
     kind = "fake-kind"
 
