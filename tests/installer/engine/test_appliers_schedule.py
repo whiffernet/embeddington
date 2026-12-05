@@ -193,3 +193,22 @@ def test_the_crontab_outranks_a_saved_value(ctx_factory):
     assert (views["updates.time"].value, views["updates.time"].source) == ("08:00", "you")
     assert views["updates.enabled"].value == "off"
     assert "crontab" in views["updates.enabled"].evidence
+
+
+def test_schedule_apply_never_writes_over_an_unreadable_crontab(ctx_factory):
+    class Unreadable(CrontabRun):
+        def __call__(self, cmd, **kw):
+            if cmd == ["crontab", "-l"]:
+                self.calls.append(list(cmd))
+                return RunResult(1, "", "crontab: permission denied")
+            return super().__call__(cmd, **kw)
+
+    run = Unreadable("0 1 * * * backup\n")
+    ctx = ctx_factory(run=run)
+    with pytest.raises(SetupError) as exc:
+        ScheduleInstall().apply(ctx, {"time": "06:00"})
+    assert exc.value.code == "EMB-62"
+    with pytest.raises(SetupError) as exc:
+        ScheduleRemove().apply(ctx, {})
+    assert exc.value.code == "EMB-62"
+    assert run.writes == []

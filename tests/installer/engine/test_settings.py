@@ -339,3 +339,11 @@ def test_command_line_parses_the_settings_verbs():
     assert c.json is True
     d = parser.parse_args(["settings", "set", "ui.theme", "phosphor"])
     assert d.json is False and d.yes is False
+
+
+def test_a_commented_out_line_reads_as_updates_off(ctx_factory):
+    commented = "# 0 6 * * * cd /x && .venv/bin/embeddington-setup --yes\n"
+    views = by_key(ctx_factory(run=ByCommand(crontab=commented)))
+    assert views["updates.enabled"].value == "off"
+    assert views["updates.time"].value == "06:00"
+    assert views["updates.time"].source == "default"

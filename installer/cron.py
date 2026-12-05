@@ -146,6 +146,44 @@ def cron_daemon_running(run):
     return False
 
 
+def _is_live(line):
+    """True for a crontab line that is ours and not commented out."""
+    return not line.lstrip().startswith("#") and any(m in line for m in CRON_MARKERS)
+
+
+def _has_live_line(crontab_text):
+    return any(_is_live(line) for line in crontab_text.splitlines())
+
+
+def _read_crontab(run):
+    """Read the current crontab for a caller that is about to rewrite it.
+
+    Args:
+        run: runner.run-compatible callable.
+
+    Returns:
+        The crontab text ("" when the user has none yet), or None when there is no
+        ``crontab`` command at all (rc 127).
+
+    Raises:
+        SetupError: EMB-62 when ``crontab -l`` failed for any other reason. Writing then
+            could drop lines we never saw, so callers must not write.
+    """
+    res = run(["crontab", "-l"])
+    if res.rc == 0:
+        return res.out
+    if res.rc == 127:
+        return None
+    if re.search(r"no crontab for", res.err or "", re.IGNORECASE):
+        return ""
+    tail = " ".join((res.err or "").split())[-200:] or "no message"
+    raise SetupError(
+        "EMB-62",
+        f"Couldn't read your crontab (`crontab -l` exited {res.rc}: {tail}), so it was left alone.",
+        "Run `crontab -l` yourself to see why it fails, fix that, then try again.",
+    )
+
+
 def cron_line_present(run):
     """True iff the user's crontab already has an embeddington line (old or new form).
 
@@ -157,18 +195,20 @@ def cron_line_present(run):
         run: runner.run-compatible callable.
 
     Returns:
-        True only when a line containing any CRON_MARKERS entry is found.
+        True only when a line containing any CRON_MARKERS entry is found and is not
+        commented out.
     """
-    res = run(["crontab", "-l"])
-    if res.rc != 0:
+    try:
+        res = run(["crontab", "-l"])
+        return res.rc == 0 and _has_live_line(res.out)
+    except Exception:  # noqa: BLE001 - best-effort detection must never raise
         return False
-    return any(m in line for line in res.out.splitlines() for m in CRON_MARKERS)
 
 
 def _time_in(crontab_text):
     """The ``"HH:MM"`` of the first live embeddington line in a crontab body, or None."""
     for line in crontab_text.splitlines():
-        if line.lstrip().startswith("#") or not any(m in line for m in CRON_MARKERS):
+        if not _is_live(line):
             continue
         fields = line.split()
         if len(fields) < 6 or not (fields[0].isdigit() and fields[1].isdigit()):
@@ -260,11 +300,11 @@ def install_cron(console, run, repo_root, *, assume_yes, input_fn=input):
     ):
         return "declined"
 
-    res = run(["crontab", "-l"])
-    if res.rc == 127:  # no crontab binary at all
-        return "no-crontab"
     try:
-        return _install(run, repo_root, res.out if res.rc == 0 else "", DEFAULT_TIME, None)
+        existing = _read_crontab(run)
+        if existing is None:  # no crontab binary at all
+            return "no-crontab"
+        return _install(run, repo_root, existing, DEFAULT_TIME, None)
     except SetupError as err:
         ui.show_error(console, err)
         return "declined"
@@ -304,12 +344,13 @@ def install_cron_line(run, repo_root, *, time=DEFAULT_TIME, which=None):
         "installed", or "installed-cron-down" when no cron daemon was detected.
 
     Raises:
-        SetupError: EMB-62 when there is no crontab command or the write fails.
+        SetupError: EMB-62 when there is no crontab command, the current crontab can't be
+            read (nothing is written), or the write fails.
     """
-    res = run(["crontab", "-l"])
-    if res.rc == 127:
+    existing = _read_crontab(run)
+    if existing is None:
         raise _write_error()
-    return _install(run, repo_root, res.out if res.rc == 0 else "", time, which)
+    return _install(run, repo_root, existing, time, which)
 
 
 def remove_cron_lines(run):
@@ -322,12 +363,13 @@ def remove_cron_lines(run):
         "removed", or "absent" when there was nothing to remove.
 
     Raises:
-        SetupError: EMB-62 when the rewritten crontab couldn't be written.
+        SetupError: EMB-62 when the crontab can't be read (nothing is written) or the
+            rewritten one couldn't be written.
     """
-    res = run(["crontab", "-l"])
-    if res.rc != 0 or not any(m in line for line in res.out.splitlines() for m in CRON_MARKERS):
+    existing = _read_crontab(run)
+    if not existing or not _has_live_line(existing):
         return "absent"
-    if not _write_crontab(run, strip_cron_lines(res.out)):
+    if not _write_crontab(run, strip_cron_lines(existing)):
         raise SetupError(
             "EMB-62",
             "Couldn't write the crontab, so auto-updates weren't turned off.",
@@ -352,14 +394,15 @@ def refresh_cron_line(run, repo_root, *, time=None, which=None):
     Returns:
         "refreshed" | "unchanged" | "absent" | "failed".
     """
-    res = run(["crontab", "-l"])
-    if res.rc != 0:
+    try:
+        existing = _read_crontab(run)
+    except SetupError:
+        return "failed"  # unreadable: never write over what we couldn't see
+    if not existing or not _has_live_line(existing):
         return "absent"
-    if not any(m in line for line in res.out.splitlines() for m in CRON_MARKERS):
-        return "absent"
-    keep = time or _time_in(res.out) or DEFAULT_TIME
-    body = strip_cron_lines(res.out).rstrip("\n")
+    keep = time or _time_in(existing) or DEFAULT_TIME
+    body = strip_cron_lines(existing).rstrip("\n")
     new_tab = (body + "\n" if body else "") + cron_line(repo_root, which=which, time=keep) + "\n"
-    if new_tab == (res.out if res.out.endswith("\n") else res.out + "\n"):
+    if new_tab == (existing if existing.endswith("\n") else existing + "\n"):
         return "unchanged"
     return "refreshed" if _write_crontab(run, new_tab) else "failed"

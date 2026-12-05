@@ -425,4 +425,70 @@ def test_remove_cron_lines_keeps_everything_else():
     assert (
         cron.remove_cron_lines(lambda c, **kw: RunResult(0, "0 1 * * * backup\n", "")) == "absent"
     )
-    assert cron.remove_cron_lines(lambda c, **kw: RunResult(1, "", "no crontab")) == "absent"
+    assert cron.remove_cron_lines(lambda c, **kw: RunResult(1, "", "No crontab for e")) == "absent"
+
+
+# ---- never rewrite a crontab we could not read ------------------------------------------
+
+UNREADABLE = RunResult(1, "", "crontab: permission denied")
+
+
+class Tab:
+    """A runner whose `crontab -l` gives a fixed result; records every crontab write."""
+
+    def __init__(self, listing):
+        self.listing, self.writes = listing, []
+
+    def __call__(self, cmd, **kw):
+        if cmd == ["crontab", "-l"]:
+            return self.listing
+        if cmd[0] == "crontab":
+            self.writes.append(cmd)
+        return RunResult(0, "", "")
+
+
+def test_no_crontab_for_user_installs_fine():
+    run = Tab(RunResult(1, "", "no crontab for e"))
+    assert cron.install_cron_line(run, "/x", which=lambda n: None) == "installed"
+    assert len(run.writes) == 1
+
+
+def test_unreadable_crontab_is_never_written_over():
+    for call in (
+        lambda run: cron.install_cron_line(run, "/x"),
+        lambda run: cron.remove_cron_lines(run),
+    ):
+        run = Tab(UNREADABLE)
+        try:
+            call(run)
+        except SetupError as err:
+            assert err.code == "EMB-62"
+            assert "permission denied" in err.friendly and "exited 1" in err.friendly
+        else:
+            raise AssertionError("expected EMB-62")
+        assert run.writes == []
+    run = Tab(UNREADABLE)
+    assert cron.refresh_cron_line(run, "/x") == "failed"
+    assert run.writes == []
+
+
+def test_wizard_install_cron_shows_emb62_and_writes_nothing():
+    run = Tab(UNREADABLE)
+    out = io.StringIO()
+    result = cron.install_cron(
+        Console(file=out, width=120), run, "/x", assume_yes=False, input_fn=lambda _p="": "y"
+    )
+    assert result == "declined" and run.writes == []
+    assert "EMB-62" in out.getvalue()
+
+
+def test_a_commented_line_is_not_a_live_schedule():
+    commented = "# 0 6 * * * cd /x && .venv/bin/embeddington-setup --yes\n"
+    run = Tab(RunResult(0, commented, ""))
+    assert cron.cron_line_present(run) is False
+    assert cron.installed_time(run) is None
+    assert cron.refresh_cron_line(run, "/x") == "absent"
+    assert cron.remove_cron_lines(run) == "absent"
+    assert run.writes == []
+    # stripping still takes our commented lines out when we rewrite or uninstall
+    assert cron.strip_cron_lines(commented + "keep\n") == "keep\n"
