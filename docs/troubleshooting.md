@@ -278,6 +278,13 @@ You ran `embeddington update` or `embeddington start`, but this machine has no f
 install (no `consumer/.env`, or the data cursor is missing). Run `embeddington-setup` to
 install first; once it finishes, `embeddington update` and `embeddington start` work.
 
+<a id="emb-35"></a>
+### EMB-35 — couldn't stop the stack
+
+Docker didn't stop the embeddington containers when asked. Check that Docker is running
+(`docker ps`), then run `docker compose down` in `consumer/` and read what it says. Your
+data stays in its volumes either way.
+
 <a id="emb-41"></a>
 ### EMB-41 — download failed (network)
 
@@ -423,5 +430,46 @@ Uninstall couldn't rewrite your crontab to strip the embeddington line. Run
 Uninstall hands off to a tiny detached script to delete the clone (so the running
 Python process isn't deleting the directory it's executing from); the handoff
 `execv` itself failed. Remove the clone yourself: `rm -rf <clone path>`.
+
+<a id="emb-71"></a>
+### EMB-71 — settings file unreadable
+
+Your settings file couldn't be read, either because the file can't be opened or because
+it isn't valid TOML. The message names the file and the line. Fix that line, or move the
+file aside and embeddington uses its defaults. Everything else keeps working in the
+meantime, and the file is never rewritten for you.
+
+<a id="emb-72"></a>
+### EMB-72 — that setting or change isn't available here
+
+The name you gave isn't a setting or a change embeddington knows, it's one you can only
+read, or the value isn't allowed for it. The message lists what is available. Check the
+spelling and try again.
+
+<a id="emb-73"></a>
+### EMB-73 — answers don't match the plan
+
+The answers you supplied don't fit the install plan: one is missing, one isn't a choice
+the plan offers, or one is the wrong kind of value. The message names the question.
+Look at the plan again and answer every question it asks.
+
+<a id="emb-74"></a>
+### EMB-74 — debug bundle couldn't be written
+
+The file with your diagnostics couldn't be saved, usually because the folder doesn't
+exist, isn't writable, or the disk is full. Choose another location and run it again.
+
+<a id="emb-81"></a>
+### EMB-81 — no waiting change with that id
+
+There's no change waiting for approval with the id you gave. It may already have been
+approved or rejected, or the id has a typo. List what's waiting, then use an id from
+that list.
+
+<a id="emb-82"></a>
+### EMB-82 — an approved change failed
+
+You approved a change, but making it failed part way. The message says what went wrong.
+Fix that, then ask for the change again.
 
 ---

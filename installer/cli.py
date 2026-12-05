@@ -1167,6 +1167,20 @@ def _build_parser():
     return parser
 
 
+def _flow_name(args):
+    """Name the flow a run was in, for the errors journal."""
+    for flag, name in (
+        ("check", "check"),
+        ("uninstall", "uninstall"),
+        ("update", "update"),
+        ("start", "start"),
+        ("desktop", "desktop"),
+    ):
+        if getattr(args, flag, False):
+            return name
+    return "install"
+
+
 def main(argv=None, *, console=None, deps=None, input_fn=input):
     """Entry point: parse flags, build/accept deps, and dispatch to the right flow.
 
@@ -1253,6 +1267,9 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
         return _install_flow(console, deps, st, args, input_fn)
     except errors.SetupError as err:
         runlog.note(log, f"{err.code} {err.friendly}")
+        from installer.engine import cards
+
+        cards.record(_state_dir(), err, flow=_flow_name(args))
         ui.show_error(console, err)
         # Only promise a log that exists: open_log degrades to a no-op journal when the
         # state dir is unwritable, and pointing a stuck user at a missing file is worse

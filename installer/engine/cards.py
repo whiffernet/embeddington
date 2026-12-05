@@ -1,0 +1,88 @@
+"""Error cards: a SetupError as plain data, and the journal that keeps the recent ones."""
+
+import json
+from pathlib import Path
+
+from installer.errors import SetupError, anchor
+
+JOURNAL = "errors.jsonl"
+KEEP = 200
+
+
+def card(err: SetupError) -> dict:
+    """Turn a SetupError into a JSON-ready card.
+
+    Args:
+        err: The error.
+
+    Returns:
+        A dict with code, summary, fix, fix_command, evidence and anchor.
+    """
+    ev = err.evidence
+    return {
+        "code": err.code,
+        "summary": err.friendly,
+        "fix": err.fix,
+        "fix_command": err.fix_command,
+        "evidence": (
+            None
+            if ev is None
+            else {"command": ev.command, "exit_code": ev.exit_code, "output_tail": ev.output_tail}
+        ),
+        "anchor": anchor(err.code),
+    }
+
+
+def record(state_dir, err, *, flow, at=None):
+    """Append a card to ``<state>/errors.jsonl``, keeping the last 200 lines.
+
+    Best effort: any failure is swallowed, and nothing outside ``state_dir`` is touched.
+
+    Args:
+        state_dir: The state directory.
+        err: The error to record.
+        flow: Which flow failed ("install", "update", "start", ...).
+        at: ISO-8601 UTC timestamp; defaults to now.
+    """
+    try:
+        from datetime import datetime, timezone
+
+        stamp = at or datetime.now(timezone.utc).isoformat(timespec="seconds")
+        path = Path(state_dir) / JOURNAL
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            lines = path.read_text().splitlines()
+        except OSError:
+            lines = []
+        lines.append(json.dumps({"at": stamp, "flow": flow, "card": card(err)}))
+        path.write_text("\n".join(lines[-KEEP:]) + "\n")
+    except Exception:  # noqa: BLE001 - the journal must never break a failing run
+        pass
+
+
+def recent_cards(state_dir, limit=20):
+    """Return journaled entries, newest first.
+
+    Args:
+        state_dir: The state directory.
+        limit: Most entries to return.
+
+    Returns:
+        A list of card dicts, each with ``at`` and ``flow`` added; unreadable lines
+        are skipped.
+    """
+    try:
+        lines = (Path(state_dir) / JOURNAL).read_text().splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and isinstance(entry.get("card"), dict):
+            out.append({**entry["card"], "at": entry.get("at"), "flow": entry.get("flow")})
+        if len(out) >= limit:
+            break
+    return out

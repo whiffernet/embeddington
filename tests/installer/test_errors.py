@@ -41,3 +41,8 @@ def test_expected_phase_ranges_are_present():
 def test_claude_desktop_codes_are_registered():
     for code in ("EMB-53", "EMB-54", "EMB-55"):
         assert code in errors.CODES
+
+
+def test_engine_codes_are_registered():
+    for code in ("EMB-35", "EMB-71", "EMB-72", "EMB-73", "EMB-74", "EMB-81", "EMB-82"):
+        assert code in errors.CODES

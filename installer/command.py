@@ -1,4 +1,4 @@
-"""The ``embeddington`` command: status, check, update and start, from any directory.
+"""The ``embeddington`` command: status, check, update, start and errors, from any directory.
 
 ``embeddington-setup`` stays the installer and menu. This is the everyday front door, and
 it is deliberately thin: each subcommand maps onto a flag of `installer.cli.main` (or, for
@@ -31,6 +31,8 @@ def _build_parser():
     ):
         p = sub.add_parser(name, help=text)
         p.add_argument("--yes", action="store_true", help="unattended: no prompts")
+    p = sub.add_parser("errors", help="show the most recent errors, newest first")
+    p.add_argument("--json", action="store_true", help="print one JSON document")
     return parser
 
 
@@ -63,6 +65,13 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
 
     def get_deps():
         return cli._production_deps(repo_root, None, runner.run) if deps is None else deps
+
+    if args.command == "errors":
+        from installer.engine import verbs
+        from installer.engine.context import EngineContext
+
+        ctx = EngineContext.production(repo_root, json_mode=args.json)
+        return verbs.errors_verb(args, ctx)
 
     if args.command in (None, "status"):
         if args.command is None and _interactive():
