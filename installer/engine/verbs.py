@@ -3,21 +3,26 @@
 import sys
 
 from installer import ui
-from installer.engine import cards, jsonout, pending
+from installer.engine import cards, display, jsonout, pending
 from installer.errors import SetupError
 
 
 def _say(ctx, text):
-    ctx.console.print(text, markup=False, highlight=False, soft_wrap=True)
+    display.say(ctx.console, text)
 
 
 def _fail(ctx, args, err, kind):
-    """Record an error card, show it (as JSON under ``--json``), and return exit 1."""
+    """Record an error card, show it (as JSON under ``--json``), and return exit 1.
+
+    The panel renders Rich markup, and the error's text can quote a hand-edited pending
+    file, so it is shown `display.escaped`. The card and the JSON keep the raw text.
+    """
     cards.record(ctx.state_dir(), err, flow=kind, at=ctx.now().isoformat(timespec="seconds"))
     if getattr(args, "json", False):
         jsonout.emit({"schema": 1, "kind": kind, "error": cards.card(err)})
     else:
-        ui.show_error(ctx.console, err)
+        shown = SetupError(err.code, display.escaped(err.friendly), display.escaped(err.fix))
+        ui.show_error(ctx.console, shown)
     return jsonout.EXIT_FAILED
 
 
@@ -47,11 +52,11 @@ def errors_verb(args, ctx):
         jsonout.emit({"schema": 1, "kind": "errors", "errors": found})
         return jsonout.EXIT_OK
     if not found:
-        ctx.console.print("No errors recorded.")
+        _say(ctx, "No errors recorded.")
         return jsonout.EXIT_OK
     for c in found:
         when = c["at"] or "unknown time"
-        ctx.console.print(f"{c['code']}  {when}  {c['summary']}", markup=False, highlight=False)
+        _say(ctx, f"{c['code']}  {when}  {c['summary']}")
     return jsonout.EXIT_OK
 
 

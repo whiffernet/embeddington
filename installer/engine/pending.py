@@ -6,7 +6,9 @@ atomically. Resolved proposals stay on disk with their outcome, so ``pending --a
 as a history.
 
 The terminal check is a guardrail against accidents, not a security boundary: it only
-asks whether stdin and stdout are terminals.
+asks whether stdin and stdout are terminals. A pending file can be edited by hand, so
+nothing read from one reaches the terminal without `installer.engine.display`, and the
+approval screen shows the preview rebuilt from the machine, never the stored one.
 """
 
 import json
@@ -16,7 +18,10 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 from installer import runlog, ui
-from installer.engine import appliers  # noqa: F401 - importing it registers the built-ins
+from installer.engine import (
+    appliers,  # noqa: F401 - importing it registers the built-ins
+    display,
+)
 from installer.engine.changes import REGISTRY, fingerprint
 from installer.engine.files import write_private
 from installer.engine.levels import actor
@@ -26,6 +31,7 @@ PENDING_DIR = "pending"
 ALREADY_DONE = "already done"
 REFUSAL = "A person needs to approve this. Run `embeddington approve {id}` in your own terminal."
 MOVED = "Things changed since this was proposed. Here is the change as it stands now:"
+WHY_LIMIT = 200
 # What `pending --json` and the other verbs show of a proposal (the fingerprint is internal).
 PUBLIC_KEYS = ("id", "kind", "params", "proposed_by", "proposed_at", "why", "preview", "status")
 # "<kind>-<6 hex>": anything else is not an id we made, and never becomes a path.
@@ -141,7 +147,7 @@ def _resolve(ctx, proposal, status, result):
     note = f"pending {proposal.id} ({proposal.kind}) {status} by {who}: {result}"
     if status == "applied" and result != ALREADY_DONE:
         note += f" Undo: {proposal.preview.get('undo')}"
-    _journal(ctx, note)
+    _journal(ctx, display.clean(note))
 
 
 def propose(ctx, kind, params, *, why):
@@ -166,6 +172,7 @@ def propose(ctx, kind, params, *, why):
     """
     change = _change(kind)
     params = {str(key): str(value) for key, value in params.items()}
+    why = display.one_line(why, limit=WHY_LIMIT)
     who = actor(ctx.env, interactive=ctx.interactive)
     now = _stamp(ctx)
     if change.is_done(ctx, params):
@@ -246,7 +253,7 @@ def _waiting(ctx, id):
     if proposal.status != "pending":
         raise SetupError(
             "EMB-81",
-            f"The change {id} isn't waiting any more: it was {proposal.status}.",
+            f"The change {id} isn't waiting any more: it was {display.clean(proposal.status)}.",
             "List what's waiting with embeddington pending, then use an id from that list.",
             fix_command="embeddington pending",
         )
@@ -282,7 +289,7 @@ def render(console, preview):
     """
 
     def say(text):
-        console.print(text, markup=False, highlight=False, soft_wrap=True)
+        display.say(console, text)
 
     say(preview.title)
     say("  Before:")
@@ -327,16 +334,20 @@ def approve(ctx, id):
     change = _change(proposal.kind)
 
     def say(text):
-        ctx.console.print(text, markup=False, highlight=False, soft_wrap=True)
+        display.say(ctx.console, text)
 
     if change.is_done(ctx, proposal.params):
         _resolve(ctx, proposal, "applied", ALREADY_DONE)
-        say(f"Already done: {proposal.preview.get('title', proposal.kind)}. Nothing was changed.")
+        say(f"Already done: nothing to change for {proposal.kind}.")
         return proposal
 
+    # What the person sees and what gets applied both come from the machine as it is now
+    # and the proposal's params; the stored preview only feeds the fingerprint check.
     preview = change.preview(ctx, proposal.params)
     reason = f": {proposal.why}" if proposal.why else "."
     say(f"Proposed by {proposal.proposed_by} at {proposal.proposed_at}{reason}")
+    if proposal.params:
+        say("With: " + ", ".join(f"{key}={value}" for key, value in proposal.params.items()))
     if fingerprint(preview) != proposal.fingerprint:
         say(MOVED)
     render(ctx.console, preview)

@@ -6,7 +6,10 @@ from datetime import datetime, timezone
 import pytest
 from rich.console import Console
 
+from installer.engine import changes
+from installer.engine.changes import Preview
 from installer.engine.context import EngineContext
+from installer.engine.levels import Level
 from tests.installer.conftest import FakeHttp, FakeRun
 
 FIXED_NOW = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
@@ -18,7 +21,8 @@ def ctx_factory(tmp_path, monkeypatch):
 
     The env carries SHELL=/bin/zsh, PATH=/usr/bin and HOME=tmp/home unless ``env``
     overrides them, so nothing resolves against the real home or shell profile.
-    ``console.file.getvalue()`` returns everything the engine printed.
+    ``console.file.getvalue()`` returns everything the engine printed; pass ``console`` to
+    capture with a different Console (for example one that keeps escape sequences).
     """
     monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
     home = tmp_path / "home"
@@ -33,6 +37,7 @@ def ctx_factory(tmp_path, monkeypatch):
         run=None,
         now=FIXED_NOW,
         platform="linux",
+        console=None,
     ):
         full_env = {
             "EMBEDDINGTON_HOME": str(tmp_path / "state"),
@@ -50,7 +55,7 @@ def ctx_factory(tmp_path, monkeypatch):
             platform=platform,
             now=lambda: now,
             sleep=lambda _s: None,
-            console=Console(file=io.StringIO(), width=200),
+            console=console or Console(file=io.StringIO(), width=200),
             interactive=interactive,
             assume_yes=assume_yes,
             input_fn=input_fn or (lambda _p="": ""),
@@ -59,3 +64,32 @@ def ctx_factory(tmp_path, monkeypatch):
         )
 
     return make
+
+
+class FakeChange:
+    """A preview-first change that only records what it was asked to do."""
+
+    kind = "fake-thing"
+    level = Level.PREVIEW_FIRST
+
+    def __init__(self):
+        self.done = False
+        self.applied = []
+
+    def preview(self, ctx, params):
+        return Preview(f"Fake {params}", ["before"], ["after"], ["step"], None, "undo it")
+
+    def is_done(self, ctx, params):
+        return self.done
+
+    def apply(self, ctx, params):
+        self.applied.append(params)
+        self.done = True
+        return "did it"
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    change = FakeChange()
+    monkeypatch.setitem(changes.REGISTRY, change.kind, change)
+    return change

@@ -13,9 +13,7 @@ import pytest
 from installer import command, path_shim
 from installer.engine import cards, changes, jsonout, pending, verbs
 from installer.engine.appliers import PathEntry
-from installer.engine.changes import Preview
 from installer.engine.context import EngineContext
-from installer.engine.levels import Level
 from installer.errors import SetupError
 from tests.installer.engine.conftest import FIXED_NOW
 
@@ -40,35 +38,6 @@ def answers(*replies):
 
 def entry_file(ctx, pid):
     return ctx.state_dir() / "pending" / f"{pid}.json"
-
-
-class FakeChange:
-    """A preview-first change that only records what it was asked to do."""
-
-    kind = "fake-thing"
-    level = Level.PREVIEW_FIRST
-
-    def __init__(self):
-        self.done = False
-        self.applied = []
-
-    def preview(self, ctx, params):
-        return Preview(f"Fake {params}", ["before"], ["after"], ["step"], None, "undo it")
-
-    def is_done(self, ctx, params):
-        return self.done
-
-    def apply(self, ctx, params):
-        self.applied.append(params)
-        self.done = True
-        return "did it"
-
-
-@pytest.fixture
-def fake(monkeypatch):
-    change = FakeChange()
-    monkeypatch.setitem(changes.REGISTRY, change.kind, change)
-    return change
 
 
 # --- propose --------------------------------------------------------------------------
