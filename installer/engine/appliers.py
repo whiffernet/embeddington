@@ -827,6 +827,8 @@ class RuntimeInstall:
                 "Fix that error or install a runtime yourself, then propose the change again.",
                 fix_command=f"embeddington propose runtime-install runtime={runtime}",
             )
+        # Each round re-probes (is_done runs find_runtimes), so a round can itself take up
+        # to 6 x 5 s on top of the sleep.
         for _ in range(_RUNTIME_WAIT_ATTEMPTS):
             if self.is_done(ctx, params):
                 break

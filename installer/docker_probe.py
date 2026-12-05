@@ -163,11 +163,14 @@ def _name_runtime(context, binary, platform):
 
 
 def _contexts(run, binary):
-    """[(name, current)] from `docker context ls`, or [] when it can't say."""
-    res = run(
-        [binary, "context", "ls", "--format", "{{.Name}}\\t{{.Current}}"],
-        timeout=INFO_PROBE_TIMEOUT,
-    )
+    """[(name, current)] from `docker context ls`; [] when it can't say; None when it hung."""
+    try:
+        res = run(
+            [binary, "context", "ls", "--format", "{{.Name}}\\t{{.Current}}"],
+            timeout=INFO_PROBE_TIMEOUT,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None  # hung or vanished: distinct from "no contexts listed"
     if res.rc != 0:
         return []
     rows = []
@@ -180,7 +183,10 @@ def _contexts(run, binary):
 
 
 def _compose_version(run, binary):
-    res = run([binary, "compose", "version", "--short"], timeout=INFO_PROBE_TIMEOUT)
+    try:
+        res = run([binary, "compose", "version", "--short"], timeout=INFO_PROBE_TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
     return res.out.strip() or None if res.rc == 0 else None
 
 
@@ -205,17 +211,33 @@ def find_runtimes(ctx, *, clock=None):
     clock = time.monotonic if clock is None else clock
     binaries = []
     on_path = ctx.which("docker")
-    if on_path:
-        binaries.append(Path(on_path))
-    for path in find_docker_binaries(exists=ctx.exists, home=ctx.home, env=ctx.env):
-        if path not in binaries:
+    candidates = [Path(on_path)] if on_path else []
+    candidates += find_docker_binaries(exists=ctx.exists, home=ctx.home, env=ctx.env)
+    seen = set()
+    for path in candidates:
+        try:
+            key = path.resolve()
+        except OSError:
+            key = path
+        if key not in seen:
+            seen.add(key)
             binaries.append(path)
 
     runtimes, probes = [], 0
     for path in binaries:
         binary = str(path)
-        contexts = _contexts(ctx.run, binary) or [(None, True)]
+        listed = _contexts(ctx.run, binary)
         compose = _compose_version(ctx.run, binary)
+        if listed is None:
+            # A hung `context ls` is a runtime that didn't answer; it spends no info probe.
+            runtimes.append(
+                Runtime(
+                    _name_runtime(None, binary, ctx.platform), binary, None, True, False,
+                    None, None, compose, True, "no answer in time",
+                )
+            )  # fmt: skip
+            continue
+        contexts = listed or [(None, True)]
         for name, current in contexts:
             answering, ms, server, detail = False, None, None, "didn't answer"
             if probes >= INFO_PROBE_BUDGET:

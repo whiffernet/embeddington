@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from consumer import state_paths
-from installer import desktop, preflight, stack
+from installer import desktop, install_record, preflight, stack
 from installer.docker_probe import find_runtimes, rank_runtimes
 from installer.runner import RunResult
 
@@ -62,12 +62,20 @@ def _os_finding(ctx):
     )  # fmt: skip
 
 
+# The stack wants about 6-8 GB of RAM (README); below this the finding warns.
+MIN_RAM_GIB = 6
+
+
 def _memory_finding(ctx):
     total = stack.detect_total_ram_bytes(ctx.run)
     if total is None:
         return Finding("memory", "Memory", WARN, "unknown", None, {})
     gib = total / 2**30
-    return Finding("memory", "Memory", OK, f"{gib:.0f} GB", True, {"bytes": str(total)})
+    evidence = {"bytes": str(total), "detected": f"{gib:.1f} GB"}
+    if gib < MIN_RAM_GIB:
+        evidence["wanted"] = "the stack wants about 6-8 GB"
+        return Finding("memory", "Memory", WARN, f"{gib:.0f} GB", None, evidence)
+    return Finding("memory", "Memory", OK, f"{gib:.0f} GB", True, evidence)
 
 
 def _disk_finding(row):
@@ -110,7 +118,7 @@ def _runtime_findings(runtimes):
 
 def _existing_install_finding(ctx):
     places = {
-        "install_path": ctx.state_dir() / "install_path",  # the install breadcrumb
+        "install_path": install_record.pointer_path(ctx.env, ctx.home),
         "cursor": state_paths.default_cursor_path(ctx.env, ctx.home),
         "consumer_env": ctx.repo_root / "consumer" / ".env",
     }

@@ -2,6 +2,7 @@
 
 import dataclasses
 import json
+import subprocess
 from pathlib import Path
 
 from installer.docker_probe import Runtime, find_runtimes, rank_runtimes
@@ -227,3 +228,67 @@ def test_existing_install_reads_presence_only(ctx_factory, tmp_path):
     row = next(f for f in rows if f.key == "existing_install")
     assert row.evidence["consumer_env"] == "present"
     assert "hunter2" not in json.dumps(findings.findings_to_json(rows))
+
+
+class Hung(Docker):
+    """Raises TimeoutExpired for chosen subcommands."""
+
+    def __init__(self, table, hang):
+        super().__init__(table)
+        self.hang = hang
+
+    def __call__(self, cmd, **kw):
+        if self.hang in cmd:
+            super().__call__(cmd, **kw)
+            raise subprocess.TimeoutExpired(cmd, 5)
+        return super().__call__(cmd, **kw)
+
+
+def test_hung_context_ls_does_not_crash_and_spends_no_probe(ctx_factory):
+    run = Hung({}, "context")
+    ctx = _ctx(ctx_factory, run, present=[DESKTOP])
+    run.table = {DESKTOP: {"desktop-linux": ANSWERS}}
+    runtimes = find_runtimes(ctx, clock=Tick())
+    assert [(r.name, r.answering) for r in runtimes] == [("unknown", False)]
+    assert not [c for c in run.calls if "info" in c["cmd"]]
+    assert rank_runtimes(runtimes)[0].answering is False
+    keys = [f.key for f in _collect(ctx_factory, runtimes)]
+    assert keys[3] == "runtime:unknown" and keys[-1] == "python"
+
+
+def test_hung_compose_version_is_unknown_not_a_crash(ctx_factory):
+    run = Hung({}, "compose")
+    ctx = _ctx(ctx_factory, run, present=[DESKTOP])
+    run.table = {DESKTOP: {"desktop-linux": ANSWERS}}
+    (rt,) = find_runtimes(ctx, clock=Tick())
+    assert rt.answering and rt.compose_version is None
+
+
+def test_on_path_symlink_to_a_binary_on_disk_is_one_runtime(ctx_factory, tmp_path):
+    real = tmp_path / "real-docker"
+    real.write_text("")
+    link = tmp_path / "docker"
+    link.symlink_to(real)
+    run = Docker({str(link): {"default": ANSWERS}, str(real): {"default": ANSWERS}})
+    ctx = dataclasses.replace(
+        ctx_factory(run=run, platform="linux"),
+        which=lambda n: str(link) if n == "docker" else None,
+        exists=lambda p: str(p) == str(real),
+        env={"EMBEDDINGTON_DOCKER_BIN": str(real)},
+    )
+    runtimes = find_runtimes(ctx, clock=Tick())
+    assert len(runtimes) == 1
+    assert len([c for c in run.calls if "info" in c["cmd"]]) == 1
+
+
+def _memory(ctx_factory, monkeypatch, gib):
+    monkeypatch.setattr(findings.stack, "detect_total_ram_bytes", lambda _run: gib * 2**30)
+    return next(f for f in _collect(ctx_factory, []) if f.key == "memory")
+
+
+def test_memory_warns_below_six_gib(ctx_factory, monkeypatch):
+    low = _memory(ctx_factory, monkeypatch, 4)
+    assert (low.state, low.ok) == ("WARN", None)
+    assert "6-8 GB" in low.evidence["wanted"] and low.evidence["detected"] == "4.0 GB"
+    assert _memory(ctx_factory, monkeypatch, 16).state == "OK"
+    assert findings.MIN_RAM_GIB == 6
