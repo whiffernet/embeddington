@@ -166,11 +166,88 @@ def profile_path(shell, home, platform):
     raise ValueError(f"no profile choice for shell {shell!r}")
 
 
-def _backup(profile, now):
-    """Copy ``profile`` to ``<profile>.embeddington-bak-<YYYYmmddHHMMSS>``."""
+def backup_path(profile, now=None):
+    """Where a backup of ``profile`` taken at ``now`` goes.
+
+    Args:
+        profile: the shell profile's path.
+        now: the backup's time (default: the local time now).
+
+    Returns:
+        ``<profile>.embeddington-bak-<YYYYmmddHHMMSS>``. Not created here.
+    """
     stamp = (now or datetime.now()).strftime("%Y%m%d%H%M%S")
-    backup = profile.with_name(profile.name + BACKUP_INFIX + stamp)
+    return profile.with_name(profile.name + BACKUP_INFIX + stamp)
+
+
+def _backup(profile, now):
+    """Copy ``profile`` to `backup_path` and return that path."""
+    backup = backup_path(profile, now)
     shutil.copy2(profile, backup)
+    return backup
+
+
+class ProfileEditError(OSError):
+    """Adding the PATH block to a shell profile failed part way.
+
+    Attributes:
+        backup: The copy of the profile saved before the edit, or None when none was made.
+    """
+
+    def __init__(self, cause, backup):
+        super().__init__(str(cause))
+        self.backup = backup
+
+
+def has_profile_block(profile):
+    """True iff ``profile`` already carries `PROFILE_MARKER`.
+
+    Args:
+        profile: the shell profile's path.
+
+    Returns:
+        Whether the marker is in the file; False when it is missing or unreadable.
+    """
+    try:
+        return PROFILE_MARKER.encode() in Path(profile).read_bytes()
+    except OSError:
+        return False
+
+
+def add_profile_block(profile, *, now=None):
+    """Append the marked two-line PATH block to ``profile``, backing it up first.
+
+    Bytes throughout: a profile may be Latin-1 or CRLF, and none of it is ours to
+    re-encode. The edit is a true append (preceded by one newline when the file lacks a
+    trailing one). Nothing is written when the marker is already there, and a missing
+    profile is created holding just the block.
+
+    Args:
+        profile: the shell profile's path.
+        now: datetime override for the backup stamp (tests).
+
+    Returns:
+        The backup's path (``<profile>.embeddington-bak-<stamp>``), or None when no backup
+        was made: there was no profile, or it already had the block.
+
+    Raises:
+        ProfileEditError: the profile could not be read, backed up or appended to; its
+            ``backup`` names the copy saved before the failure, if any.
+    """
+    profile = Path(profile)
+    backup = None
+    try:
+        raw = profile.read_bytes() if profile.exists() else b""
+        if PROFILE_MARKER.encode() in raw:
+            return None
+        if profile.exists():
+            backup = _backup(profile, now)
+        with open(profile, "ab") as fh:
+            if raw and not raw.endswith(b"\n"):
+                fh.write(b"\n")
+            fh.write(f"{PROFILE_MARKER}\n{PROFILE_EXPORT}\n".encode())
+    except OSError as exc:
+        raise ProfileEditError(exc, backup) from exc
     return backup
 
 
@@ -220,22 +297,13 @@ def offer_path_entry(console, *, home, env, platform, assume_yes, input_fn, now=
     if not ui.confirm(console, "Add them?", default=True, input_fn=input_fn):
         return "declined"
 
-    backup = None
+    if has_profile_block(profile):
+        console.print(f"  {profile} already has the line — open a new terminal.")
+        return "added"
     try:
-        # Bytes throughout: a profile may be Latin-1 or CRLF, and none of it is ours to
-        # re-encode. The edit is a true append after a backup.
-        raw = profile.read_bytes() if profile.exists() else b""
-        if PROFILE_MARKER.encode() in raw:
-            console.print(f"  {profile} already has the line — open a new terminal.")
-            return "added"
-        if profile.exists():
-            backup = _backup(profile, now)
-        with open(profile, "ab") as fh:
-            if raw and not raw.endswith(b"\n"):
-                fh.write(b"\n")
-            fh.write(f"{PROFILE_MARKER}\n{PROFILE_EXPORT}\n".encode())
-    except OSError as exc:
-        saved = f" Your original is saved as {backup}." if backup else ""
+        add_profile_block(profile, now=now)
+    except ProfileEditError as exc:
+        saved = f" Your original is saved as {exc.backup}." if exc.backup else ""
         console.print(f"[yellow]Couldn't edit {profile}: {exc}.{saved}[/yellow]")
         _manual_instruction(console)
         return "failed"

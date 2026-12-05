@@ -1,6 +1,35 @@
 """Handlers for the engine's ``embeddington`` verbs (argparse namespace -> exit code)."""
 
-from installer.engine import cards, jsonout
+import sys
+
+from installer import ui
+from installer.engine import cards, jsonout, pending
+from installer.errors import SetupError
+
+
+def _say(ctx, text):
+    ctx.console.print(text, markup=False, highlight=False, soft_wrap=True)
+
+
+def _fail(ctx, args, err, kind):
+    """Record an error card, show it (as JSON under ``--json``), and return exit 1."""
+    cards.record(ctx.state_dir(), err, flow=kind, at=ctx.now().isoformat(timespec="seconds"))
+    if getattr(args, "json", False):
+        jsonout.emit({"schema": 1, "kind": kind, "error": cards.card(err)})
+    else:
+        ui.show_error(ctx.console, err)
+    return jsonout.EXIT_FAILED
+
+
+def _parse_params(items):
+    """Turn ``["key=value", ...]`` into a dict; ValueError names the bad item."""
+    params = {}
+    for item in items:
+        key, sep, value = item.partition("=")
+        if not sep or not key:
+            raise ValueError(f"expected key=value, got {item!r}")
+        params[key] = value
+    return params
 
 
 def errors_verb(args, ctx):
@@ -21,5 +50,106 @@ def errors_verb(args, ctx):
         ctx.console.print("No errors recorded.")
         return jsonout.EXIT_OK
     for c in found:
-        ctx.console.print(f"{c['code']}  {c['at']}  {c['summary']}", markup=False, highlight=False)
+        when = c["at"] or "unknown time"
+        ctx.console.print(f"{c['code']}  {when}  {c['summary']}", markup=False, highlight=False)
+    return jsonout.EXIT_OK
+
+
+def propose_verb(args, ctx):
+    """Record a preview-first change in Pending for a person to approve.
+
+    Args:
+        args: Parsed arguments: ``kind``, ``params`` (``key=value`` strings), ``why``,
+            ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        3 when the change is waiting for a person, 0 when it was already done, 1 on an
+        error card, 2 for a malformed ``key=value``.
+    """
+    try:
+        params = _parse_params(args.params)
+    except ValueError as exc:
+        print(f"embeddington propose: {exc}", file=sys.stderr)
+        return jsonout.EXIT_USAGE
+    try:
+        proposal = pending.propose(ctx, args.kind, params, why=args.why)
+    except SetupError as err:
+        return _fail(ctx, args, err, "propose")
+    waiting = proposal.status == "pending"
+    if args.json:
+        jsonout.emit({"schema": 1, "kind": "propose", "proposal": proposal.public()})
+    elif waiting:
+        _say(ctx, proposal.preview["title"])
+        _say(ctx, f"waiting for you: embeddington approve {proposal.id}")
+    else:
+        _say(ctx, f"Already done: nothing to change for {proposal.kind}.")
+    return jsonout.EXIT_WAITING if waiting else jsonout.EXIT_OK
+
+
+def pending_verb(args, ctx):
+    """List the changes waiting for a person, oldest first.
+
+    Args:
+        args: Parsed arguments: ``all`` (include resolved ones), ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        Exit code 0.
+    """
+    found = pending.list_proposals(ctx, include_resolved=args.all)
+    if args.json:
+        jsonout.emit({"schema": 1, "kind": "pending", "pending": [p.public() for p in found]})
+        return jsonout.EXIT_OK
+    if not found:
+        _say(ctx, "Nothing is waiting for you.")
+        return jsonout.EXIT_OK
+    for p in found:
+        line = f"{p.id}  {p.kind}  {p.proposed_by}  {p.proposed_at}  {p.preview.get('title', '')}"
+        _say(ctx, line if p.status == "pending" else f"{line}  ({p.status})")
+    return jsonout.EXIT_OK
+
+
+def approve_verb(args, ctx):
+    """Review a waiting change on this terminal and apply it on a yes.
+
+    There is no ``--json``: approving always needs a person. Without a terminal the
+    refusal sentence goes to stderr.
+
+    Args:
+        args: Parsed arguments: ``id``.
+        ctx: The EngineContext.
+
+    Returns:
+        0 when applied (or already done), 3 when it is still waiting (no terminal, or the
+        person said no), 1 on an error card.
+    """
+    try:
+        proposal = pending.approve(ctx, args.id)
+    except pending.NeedsPerson as exc:
+        print(exc, file=sys.stderr)
+        return jsonout.EXIT_WAITING
+    except SetupError as err:
+        return _fail(ctx, args, err, "approve")
+    return jsonout.EXIT_WAITING if proposal.status == "pending" else jsonout.EXIT_OK
+
+
+def reject_verb(args, ctx):
+    """Drop a waiting change without applying it.
+
+    Args:
+        args: Parsed arguments: ``id``, ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        0 when rejected, 1 on an error card.
+    """
+    try:
+        proposal = pending.reject(ctx, args.id)
+    except SetupError as err:
+        return _fail(ctx, args, err, "reject")
+    if args.json:
+        jsonout.emit({"schema": 1, "kind": "reject", "proposal": proposal.public()})
+    else:
+        _say(ctx, f"Rejected {proposal.id}. Nothing was changed.")
     return jsonout.EXIT_OK

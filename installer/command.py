@@ -1,10 +1,12 @@
-"""The ``embeddington`` command: status, check, update, start and errors, from any directory.
+"""The ``embeddington`` command: the everyday verbs, from any directory.
 
 ``embeddington-setup`` stays the installer and menu. This is the everyday front door, and
-it is deliberately thin: each subcommand maps onto a flag of `installer.cli.main` (or, for
-``status``, onto `installer.status`). With no subcommand it opens the wizard on a terminal
-and prints the status report anywhere else. ``update`` and ``start`` with no terminal on
-stdin run unattended, exactly as with ``--yes``.
+it is deliberately thin: ``check``, ``update`` and ``start`` map onto flags of
+`installer.cli.main`, ``status`` onto `installer.status`, and the engine verbs
+(``errors``, ``propose``, ``pending``, ``approve``, ``reject``) onto
+`installer.engine.verbs`. With no subcommand it opens the wizard on a terminal and prints
+the status report anywhere else. ``update`` and ``start`` with no terminal on stdin run
+unattended, exactly as with ``--yes``.
 
 ``--json`` output is exactly one JSON document on stdout, with no banner and no markup.
 """
@@ -33,7 +35,30 @@ def _build_parser():
         p.add_argument("--yes", action="store_true", help="unattended: no prompts")
     p = sub.add_parser("errors", help="show the most recent errors, newest first")
     p.add_argument("--json", action="store_true", help="print one JSON document")
+    p = sub.add_parser("propose", help="put a change in Pending for a person to approve")
+    p.add_argument("kind", help="the change, e.g. path-entry")
+    p.add_argument("params", nargs="*", metavar="key=value", help="the change's settings")
+    p.add_argument("--why", default="", help="why the change is wanted")
+    p.add_argument("--json", action="store_true", help="print one JSON document")
+    p = sub.add_parser("pending", help="list the changes waiting for your OK")
+    p.add_argument("--all", action="store_true", help="include approved and rejected ones")
+    p.add_argument("--json", action="store_true", help="print one JSON document")
+    p = sub.add_parser("approve", help="review a waiting change and apply it (needs a terminal)")
+    p.add_argument("id", help="the id from embeddington pending")
+    p = sub.add_parser("reject", help="drop a waiting change without applying it")
+    p.add_argument("id", help="the id from embeddington pending")
+    p.add_argument("--json", action="store_true", help="print one JSON document")
     return parser
+
+
+# Subcommands handled by installer.engine.verbs, and the handler for each.
+ENGINE_VERBS = {
+    "errors": "errors_verb",
+    "propose": "propose_verb",
+    "pending": "pending_verb",
+    "approve": "approve_verb",
+    "reject": "reject_verb",
+}
 
 
 def _interactive():
@@ -66,12 +91,12 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
     def get_deps():
         return cli._production_deps(repo_root, None, runner.run) if deps is None else deps
 
-    if args.command == "errors":
+    if args.command in ENGINE_VERBS:
         from installer.engine import verbs
         from installer.engine.context import EngineContext
 
-        ctx = EngineContext.production(repo_root, json_mode=args.json)
-        return verbs.errors_verb(args, ctx)
+        ctx = EngineContext.production(repo_root, json_mode=getattr(args, "json", False))
+        return getattr(verbs, ENGINE_VERBS[args.command])(args, ctx)
 
     if args.command in (None, "status"):
         if args.command is None and _interactive():

@@ -293,3 +293,73 @@ def test_shim_target_is_the_clones_console_script(tmp_path):
     assert target == tmp_path.resolve() / ".venv" / "bin" / "embeddington"
     path_shim.write_shim(tmp_path, tmp_path)
     assert f'exec "{target}" "$@"' in path_shim.shim_path(tmp_path).read_text()
+
+
+# --- add_profile_block: the write itself, shared by the offer and the path-entry applier --
+
+
+def test_offer_path_entry_unchanged_behaviour(tmp_path, monkeypatch):
+    """The offer still backs up and appends, and it does so through add_profile_block."""
+    calls = []
+    real = path_shim.add_profile_block
+
+    def spy(profile, *, now=None):
+        calls.append((profile, now))
+        return real(profile, now=now)
+
+    monkeypatch.setattr(path_shim, "add_profile_block", spy)
+    profile = tmp_path / ".zshrc"
+    profile.write_bytes(b"export A=1\n")
+    assert offer(tmp_path) == "added"
+    assert calls == [(profile, NOW)]
+    assert profile.read_bytes() == b"export A=1\n" + BLOCK_B
+    assert (tmp_path / ".zshrc.embeddington-bak-20261204060000").read_bytes() == b"export A=1\n"
+
+
+def test_add_profile_block_backs_up_appends_and_returns_the_backup(tmp_path):
+    profile = tmp_path / ".zshrc"
+    profile.write_bytes(LATIN1)
+    backup = path_shim.add_profile_block(profile, now=NOW)
+    assert backup == tmp_path / ".zshrc.embeddington-bak-20261204060000"
+    assert backup.read_bytes() == LATIN1
+    assert profile.read_bytes() == LATIN1 + BLOCK_B
+
+
+def test_add_profile_block_is_idempotent(tmp_path):
+    profile = tmp_path / ".zshrc"
+    profile.write_bytes(b"x\n")
+    path_shim.add_profile_block(profile, now=NOW)
+    later = datetime(2026, 12, 4, 7, 0, 0)
+    assert path_shim.add_profile_block(profile, now=later) is None
+    assert profile.read_bytes() == b"x\n" + BLOCK_B
+    assert [p.name for p in tmp_path.glob("*.embeddington-bak-*")] == [
+        ".zshrc.embeddington-bak-20261204060000"
+    ]
+
+
+def test_add_profile_block_creates_a_missing_profile_without_a_backup(tmp_path):
+    profile = tmp_path / ".bashrc"
+    assert path_shim.add_profile_block(profile, now=NOW) is None
+    assert profile.read_bytes() == BLOCK_B
+    assert list(tmp_path.glob("*.embeddington-bak-*")) == []
+
+
+def test_add_profile_block_failure_carries_the_backup(tmp_path):
+    profile = tmp_path / ".zshrc"
+    profile.write_text("x\n")
+    profile.chmod(0o444)  # readable (so it is backed up), not appendable
+    if os.access(profile, os.W_OK):
+        pytest.skip("running as a user that ignores file modes")
+    with pytest.raises(path_shim.ProfileEditError) as exc:
+        path_shim.add_profile_block(profile, now=NOW)
+    assert isinstance(exc.value, OSError)
+    assert exc.value.backup == tmp_path / ".zshrc.embeddington-bak-20261204060000"
+
+
+def test_has_profile_block(tmp_path):
+    profile = tmp_path / ".zshrc"
+    assert path_shim.has_profile_block(profile) is False  # missing
+    profile.write_bytes(b"export A=1\n")
+    assert path_shim.has_profile_block(profile) is False
+    profile.write_bytes(b"export A=1\n" + BLOCK_B)
+    assert path_shim.has_profile_block(profile) is True

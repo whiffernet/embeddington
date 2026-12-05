@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+from installer.engine.files import write_private
 from installer.errors import SetupError, anchor
 
 JOURNAL = "errors.jsonl"
@@ -36,7 +37,9 @@ def card(err: SetupError) -> dict:
 def record(state_dir, err, *, flow, at=None):
     """Append a card to ``<state>/errors.jsonl``, keeping the last 200 lines.
 
-    Best effort: any failure is swallowed, and nothing outside ``state_dir`` is touched.
+    The journal is rewritten atomically and kept mode 0600: cards can carry container log
+    tails. Best effort: any failure is swallowed, and nothing outside ``state_dir`` is
+    touched.
 
     Args:
         state_dir: The state directory.
@@ -49,13 +52,12 @@ def record(state_dir, err, *, flow, at=None):
 
         stamp = at or datetime.now(timezone.utc).isoformat(timespec="seconds")
         path = Path(state_dir) / JOURNAL
-        path.parent.mkdir(parents=True, exist_ok=True)
         try:
             lines = path.read_text().splitlines()
         except OSError:
             lines = []
         lines.append(json.dumps({"at": stamp, "flow": flow, "card": card(err)}))
-        path.write_text("\n".join(lines[-KEEP:]) + "\n")
+        write_private(path, "\n".join(lines[-KEEP:]) + "\n")
     except Exception:  # noqa: BLE001 - the journal must never break a failing run
         pass
 

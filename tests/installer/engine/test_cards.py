@@ -130,3 +130,18 @@ def test_errors_human_output_is_one_line_per_card_newest_first(tmp_path, capsys)
     assert lines[0].startswith("EMB-34")
     assert "2026-12-05T02:00:00" in lines[0] and "Nothing here." in lines[0]
     assert lines[1].startswith("EMB-31")
+
+
+def test_record_writes_a_private_journal_atomically(tmp_path):
+    record(tmp_path, _err(), flow="install")
+    journal = tmp_path / "errors.jsonl"
+    assert journal.stat().st_mode & 0o777 == 0o600
+    assert [p.name for p in tmp_path.iterdir()] == ["errors.jsonl"]  # no temp file left
+
+
+def test_errors_human_line_without_a_time_says_unknown_time(tmp_path, capsys):
+    entry = {"flow": "install", "card": card(_err())}  # an entry that lost its "at"
+    (tmp_path / "errors.jsonl").write_text(json.dumps(entry) + "\n")
+    assert command.main(["errors"]) == 0
+    line = capsys.readouterr().out.strip()
+    assert "unknown time" in line and "None" not in line

@@ -1,0 +1,368 @@
+"""The Pending queue: preview-first changes waiting for a person, under ``<state>/pending/``.
+
+Anyone may propose a change: Claude Code, an unattended run, the app. Only a person at a
+terminal approves one. Each proposal is one JSON file, ``<id>.json``, mode 0600, written
+atomically. Resolved proposals stay on disk with their outcome, so ``pending --all`` reads
+as a history.
+
+The terminal check is a guardrail against accidents, not a security boundary: it only
+asks whether stdin and stdout are terminals.
+"""
+
+import json
+import re
+import secrets
+from dataclasses import asdict, dataclass, fields
+from pathlib import Path
+
+from installer import runlog, ui
+from installer.engine import appliers  # noqa: F401 - importing it registers the built-ins
+from installer.engine.changes import REGISTRY, fingerprint
+from installer.engine.files import write_private
+from installer.engine.levels import actor
+from installer.errors import SetupError
+
+PENDING_DIR = "pending"
+ALREADY_DONE = "already done"
+REFUSAL = "A person needs to approve this. Run `embeddington approve {id}` in your own terminal."
+MOVED = "Things changed since this was proposed. Here is the change as it stands now:"
+# What `pending --json` and the other verbs show of a proposal (the fingerprint is internal).
+PUBLIC_KEYS = ("id", "kind", "params", "proposed_by", "proposed_at", "why", "preview", "status")
+# "<kind>-<6 hex>": anything else is not an id we made, and never becomes a path.
+_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{6}")
+
+
+class NeedsPerson(Exception):
+    """Approval was asked for where no person can answer (no terminal).
+
+    Attributes:
+        id: The proposal's id; the message tells a person how to approve it.
+    """
+
+    def __init__(self, id):
+        self.id = id
+        super().__init__(REFUSAL.format(id=id))
+
+
+@dataclass
+class Proposal:
+    """One proposed change and what became of it.
+
+    Attributes:
+        id: ``<kind>-<6 hex digits>``.
+        kind: The change's kind in `REGISTRY`.
+        params: The change's parameters.
+        proposed_by: Who proposed it ("Claude Code", "you", "an unattended run").
+        proposed_at: ISO-8601 UTC time of the proposal.
+        why: The proposer's reason, possibly empty.
+        preview: The `Preview` as a dict: as proposed, or as approved once applied.
+        fingerprint: `fingerprint` of that preview.
+        status: "pending", "applied", "rejected" or "failed".
+        resolved_at: ISO-8601 UTC time it left "pending", else None.
+        result: The outcome in one line ("already done", the apply result, the error).
+    """
+
+    id: str
+    kind: str
+    params: dict[str, str]
+    proposed_by: str
+    proposed_at: str
+    why: str
+    preview: dict
+    fingerprint: str
+    status: str = "pending"
+    resolved_at: str | None = None
+    result: str | None = None
+
+    def public(self):
+        """Return the `PUBLIC_KEYS` view the verbs print."""
+        return {key: getattr(self, key) for key in PUBLIC_KEYS}
+
+
+def _dir(ctx):
+    return Path(ctx.state_dir()) / PENDING_DIR
+
+
+def _stamp(ctx):
+    return ctx.now().isoformat(timespec="seconds")
+
+
+def _save(ctx, proposal):
+    write_private(_dir(ctx) / f"{proposal.id}.json", json.dumps(asdict(proposal), indent=2) + "\n")
+
+
+def _load(path):
+    """Read one proposal file; None when it is missing, unreadable or malformed."""
+    try:
+        data = json.loads(Path(path).read_text())
+        return Proposal(**{f.name: data[f.name] for f in fields(Proposal)})
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _change(kind):
+    """The registered change for ``kind``; EMB-72 when there is none."""
+    change = REGISTRY.get(kind)
+    if change is None:
+        raise SetupError(
+            "EMB-72",
+            f"There's no change called {kind!r}.",
+            f"Changes embeddington can propose: {', '.join(sorted(REGISTRY))}. "
+            "Check the spelling and try again.",
+        )
+    return change
+
+
+def _new_id(ctx, kind):
+    while True:
+        candidate = f"{kind}-{secrets.token_hex(3)}"
+        if not (_dir(ctx) / f"{candidate}.json").exists():
+            return candidate
+
+
+def _journal(ctx, text):
+    """Add a line to the run journal; never raises."""
+    log = runlog.open_log(ctx.state_dir())
+    runlog.note(log, text)
+    try:
+        if log.handle is not None:
+            log.handle.close()
+    except OSError:
+        pass
+
+
+def _resolve(ctx, proposal, status, result):
+    """Record a proposal's outcome on disk and in the run journal."""
+    proposal.status = status
+    proposal.resolved_at = _stamp(ctx)
+    proposal.result = result
+    _save(ctx, proposal)
+    who = actor(ctx.env, interactive=ctx.interactive)
+    note = f"pending {proposal.id} ({proposal.kind}) {status} by {who}: {result}"
+    if status == "applied" and result != ALREADY_DONE:
+        note += f" Undo: {proposal.preview.get('undo')}"
+    _journal(ctx, note)
+
+
+def propose(ctx, kind, params, *, why):
+    """Record a change that needs a person's OK. Changes nothing on the machine.
+
+    One entry per kind and params: proposing the same change again (the nightly run does)
+    returns the entry already waiting. A change that is already in place is reported as
+    applied ("already done") without writing anything.
+
+    Args:
+        ctx: The EngineContext.
+        kind: A kind in `REGISTRY`.
+        params: The change's parameters.
+        why: The proposer's reason (may be empty).
+
+    Returns:
+        The Proposal: the new or existing pending one, or an unsaved "already done" one.
+
+    Raises:
+        SetupError: EMB-72 for an unknown kind, or when the change doesn't fit this
+            machine or these params.
+    """
+    change = _change(kind)
+    params = {str(key): str(value) for key, value in params.items()}
+    who = actor(ctx.env, interactive=ctx.interactive)
+    now = _stamp(ctx)
+    if change.is_done(ctx, params):
+        return Proposal(
+            id=_new_id(ctx, kind),
+            kind=kind,
+            params=params,
+            proposed_by=who,
+            proposed_at=now,
+            why=why,
+            preview={},
+            fingerprint="",
+            status="applied",
+            resolved_at=now,
+            result=ALREADY_DONE,
+        )
+    for waiting in list_proposals(ctx):
+        if waiting.kind == kind and waiting.params == params:
+            return waiting
+    preview = change.preview(ctx, params)
+    proposal = Proposal(
+        id=_new_id(ctx, kind),
+        kind=kind,
+        params=params,
+        proposed_by=who,
+        proposed_at=now,
+        why=why,
+        preview=preview.to_dict(),
+        fingerprint=fingerprint(preview),
+    )
+    _save(ctx, proposal)
+    return proposal
+
+
+def list_proposals(ctx, *, include_resolved=False):
+    """Return proposals, oldest first; unreadable files are skipped.
+
+    Args:
+        ctx: The EngineContext.
+        include_resolved: Also return applied, rejected and failed ones.
+
+    Returns:
+        A list of Proposals.
+    """
+    found = [p for p in map(_load, sorted(_dir(ctx).glob("*.json"))) if p is not None]
+    if not include_resolved:
+        found = [p for p in found if p.status == "pending"]
+    return sorted(found, key=lambda p: (p.proposed_at, p.id))
+
+
+def get(ctx, id):
+    """Return one proposal, whatever its status.
+
+    Args:
+        ctx: The EngineContext.
+        id: The proposal's id.
+
+    Returns:
+        The Proposal.
+
+    Raises:
+        SetupError: EMB-81 when there is no proposal with that id.
+    """
+    proposal = _load(_dir(ctx) / f"{id}.json") if _ID.fullmatch(id or "") else None
+    if proposal is None:
+        raise SetupError(
+            "EMB-81",
+            f"There's no change waiting with the id {id!r}.",
+            "List what's waiting with embeddington pending, then use an id from that list.",
+            fix_command="embeddington pending",
+        )
+    return proposal
+
+
+def _waiting(ctx, id):
+    """`get`, but only a pending proposal will do (EMB-81 otherwise)."""
+    proposal = get(ctx, id)
+    if proposal.status != "pending":
+        raise SetupError(
+            "EMB-81",
+            f"The change {id} isn't waiting any more: it was {proposal.status}.",
+            "List what's waiting with embeddington pending, then use an id from that list.",
+            fix_command="embeddington pending",
+        )
+    return proposal
+
+
+def reject(ctx, id):
+    """Drop a waiting change without applying it.
+
+    Args:
+        ctx: The EngineContext.
+        id: The proposal's id.
+
+    Returns:
+        The Proposal, now "rejected".
+
+    Raises:
+        SetupError: EMB-81 when nothing with that id is waiting.
+    """
+    proposal = _waiting(ctx, id)
+    _resolve(
+        ctx, proposal, "rejected", f"rejected by {actor(ctx.env, interactive=ctx.interactive)}"
+    )
+    return proposal
+
+
+def render(console, preview):
+    """Print a preview for a person: title, before, after, steps, backup and undo.
+
+    Args:
+        console: A Rich console.
+        preview: A Preview.
+    """
+
+    def say(text):
+        console.print(text, markup=False, highlight=False, soft_wrap=True)
+
+    say(preview.title)
+    say("  Before:")
+    for line in preview.before:
+        say(f"    {line}")
+    say("  After:")
+    for line in preview.after:
+        say(f"    {line}")
+    say("  Steps:")
+    for number, step in enumerate(preview.steps, 1):
+        say(f"    {number}. {step}")
+    say(f"  Backup: {preview.backup or 'none needed'}")
+    say(f"  Undo: {preview.undo}")
+
+
+def approve(ctx, id):
+    """Show a waiting change to the person at this terminal and apply it on their yes.
+
+    The change is re-checked against the machine as it is now. If it is already in place
+    it is marked applied ("already done") and nothing is edited. If the state it was
+    proposed against has changed, the person is told before seeing the current preview.
+    A no (the default) leaves it waiting. After applying, the change is checked again;
+    if it still isn't in place it is marked failed.
+
+    Args:
+        ctx: The EngineContext. ``--yes`` / ``EMBEDDINGTON_YES`` never answers for the
+            person.
+        id: The proposal's id.
+
+    Returns:
+        The Proposal: "applied", or still "pending" after a no.
+
+    Raises:
+        NeedsPerson: When ``ctx.interactive`` is false.
+        SetupError: EMB-81 when nothing with that id is waiting; EMB-72 when its kind is
+            unknown or no longer fits; EMB-82 (or the applier's own error) when applying
+            failed, after the proposal is marked failed.
+    """
+    if not ctx.interactive:
+        raise NeedsPerson(id)
+    proposal = _waiting(ctx, id)
+    change = _change(proposal.kind)
+
+    def say(text):
+        ctx.console.print(text, markup=False, highlight=False, soft_wrap=True)
+
+    if change.is_done(ctx, proposal.params):
+        _resolve(ctx, proposal, "applied", ALREADY_DONE)
+        say(f"Already done: {proposal.preview.get('title', proposal.kind)}. Nothing was changed.")
+        return proposal
+
+    preview = change.preview(ctx, proposal.params)
+    reason = f": {proposal.why}" if proposal.why else "."
+    say(f"Proposed by {proposal.proposed_by} at {proposal.proposed_at}{reason}")
+    if fingerprint(preview) != proposal.fingerprint:
+        say(MOVED)
+    render(ctx.console, preview)
+    if not ui.confirm(ctx.console, "Apply this change?", default=False, input_fn=ctx.input_fn):
+        say(f"Left waiting. Approve it later with: embeddington approve {proposal.id}")
+        return proposal
+
+    proposal.preview, proposal.fingerprint = preview.to_dict(), fingerprint(preview)
+    try:
+        result = change.apply(ctx, proposal.params)
+    except SetupError as err:
+        _resolve(ctx, proposal, "failed", f"{err.code} {err.friendly}")
+        raise
+    if not change.is_done(ctx, proposal.params):
+        again = " ".join(
+            ["embeddington propose", proposal.kind]
+            + [f"{key}={value}" for key, value in proposal.params.items()]
+        )
+        err = SetupError(
+            "EMB-82",
+            f"{preview.title}: the change didn't take. It reported: {result}",
+            f"Fix what stopped it, then propose the change again: {again}",
+            fix_command=again,
+        )
+        _resolve(ctx, proposal, "failed", f"{err.code} {err.friendly}")
+        raise err
+    _resolve(ctx, proposal, "applied", result)
+    say(result)
+    return proposal
