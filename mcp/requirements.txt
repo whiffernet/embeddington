@@ -10,6 +10,6 @@ regex>=2024.1.1
 # (e.g. "added": 2.x "ad", 3.x "add"). The live candidate-set parity test
 # (test_find_candidate_sets_parity) has the final say on stemming equivalence.
 snowballstemmer==2.2.0
-python-dotenv>=1.2.2
+python-dotenv>=1.2.4
 httpx>=0.28.1
 pydantic>=2.13.4
