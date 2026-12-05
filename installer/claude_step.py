@@ -10,11 +10,11 @@ configuration the server reads is therefore complete the moment the stack exists
 independent of the shell, the working directory, or whether the client is a GUI.
 """
 
+import os
 import subprocess
-import sys
 from dataclasses import dataclass
 
-from installer import errors, ui
+from installer import errors, mcp_env, ui
 
 
 def offer_claude_wiring(console, run, repo_root, *, assume_yes, which=None, input_fn=input):
@@ -60,14 +60,15 @@ def offer_claude_wiring(console, run, repo_root, *, assume_yes, which=None, inpu
         return WiringResult("skipped", "not-run", "not-offered")
 
     req = repo_root / "mcp" / "requirements.txt"
-    result = run([sys.executable, "-m", "pip", "install", "-r", str(req)])
-    if result.rc != 0:
+    if mcp_env.ensure_mcp_env(run, repo_root) == "failed":
         ui.show_error(
             console,
             errors.SetupError(
                 "EMB-51",
                 "Installing the MCP server's dependencies failed (the graph itself is fine).",
-                f"Run `.venv/bin/pip install -r {req}` manually to see why.",
+                f"Run `.mcp-venv/bin/pip install -r {req}` manually to see why. If "
+                f"`.mcp-venv` doesn't exist yet, first run "
+                f"`.venv/bin/python -m venv {repo_root / mcp_env.MCP_ENV_DIR}`.",
             ),
         )
         return WiringResult("failed", "not-run", "not-offered")
@@ -121,8 +122,23 @@ def ensure_claude_wiring(console, run, repo_root):
     Returns:
         WiringResult (deps here reports what was found, not what was installed).
     """
-    if not mcp_deps_installed(run, repo_root):
-        return WiringResult("absent", "not-run", "not-offered")
+    if not mcp_env.mcp_deps_installed(run, repo_root):
+        # An install from before .mcp-venv has the deps in .venv. That user already opted
+        # in, so migrating them is not new consent; someone with neither never did.
+        if not mcp_env.legacy_mcp_deps(run, repo_root):
+            return WiringResult("absent", "not-run", "not-offered")
+        if mcp_env.ensure_mcp_env(run, repo_root) == "failed":
+            ui.show_error(
+                console,
+                errors.SetupError(
+                    "EMB-51",
+                    "Moving the MCP server to its own environment failed (the graph "
+                    "itself is fine).",
+                    "Run `.venv/bin/python -m venv .mcp-venv` then "
+                    "`.mcp-venv/bin/pip install -r mcp/requirements.txt` to see why.",
+                ),
+            )
+            return WiringResult("failed", "not-run", "not-offered")
 
     verify_status, detail = verify_mcp_server(run, repo_root)
     if verify_status not in ("verified", "stack"):
@@ -175,9 +191,11 @@ def _diagnose(res):
 def verify_mcp_server(run, repo_root, *, timeout=MCP_VERIFY_TIMEOUT):
     """Actually start the server and see what happens. Never raises.
 
-    Spawns exactly what the client will spawn — the clone's venv interpreter, the
+    Spawns exactly what the client will spawn — the server's own `.mcp-venv` interpreter, the
     repo-relative script, the same working directory — with stdin closed. Measured: a
-    healthy server takes the EOF, shuts down cleanly, and exits 0.
+    healthy server takes the EOF, shuts down cleanly, and exits 0. The probe runs
+    WITHOUT limited mode (even if the caller's environment sets it), so a down stack
+    fails loudly here instead of passing as "limited".
 
     Args:
         run: runner.run-compatible callable.
@@ -187,11 +205,13 @@ def verify_mcp_server(run, repo_root, *, timeout=MCP_VERIFY_TIMEOUT):
     Returns:
         (status, detail) — see _diagnose. "timeout" when the server never exited.
     """
-    interpreter = repo_root / ".venv" / "bin" / "python"
+    interpreter = mcp_env.mcp_python(repo_root)
+    strict_env = {k: v for k, v in os.environ.items() if k != "EMBEDDINGTON_LIMITED_MODE"}
     try:
         res = run(
             [str(interpreter), "mcp/server.py"],
             cwd=repo_root,
+            env=strict_env,
             timeout=timeout,
             stdin_devnull=True,
         )
@@ -202,12 +222,12 @@ def verify_mcp_server(run, repo_root, *, timeout=MCP_VERIFY_TIMEOUT):
 
 _VERIFY_FIXES = {
     "no-interpreter": (
-        "The clone's .venv is missing or incomplete. Re-run the install one-liner; it "
-        "rebuilds the environment."
+        "The server's .mcp-venv is missing or incomplete. Re-run embeddington-setup and "
+        "accept the Claude step; it rebuilds the environment."
     ),
     "deps": (
         "Re-run embeddington-setup and accept the Claude step, or install them yourself "
-        "with the clone's own interpreter: .venv/bin/pip install -r mcp/requirements.txt"
+        "with the server's own interpreter: .mcp-venv/bin/pip install -r mcp/requirements.txt"
     ),
     "password": (
         "The server reads ARANGO_ROOT_PASSWORD from consumer/.env, so this usually means "
@@ -220,10 +240,11 @@ _VERIFY_FIXES = {
     ),
     "timeout": (
         "The server started but never exited when its input closed. Run it by hand to "
-        "watch it: .venv/bin/python mcp/server.py < /dev/null"
+        "watch it: .mcp-venv/bin/python mcp/server.py < /dev/null"
     ),
     "unknown": (
-        "Run the probe yourself to see the whole error: .venv/bin/python mcp/server.py < /dev/null"
+        "Run the probe yourself to see the whole error: "
+        ".mcp-venv/bin/python mcp/server.py < /dev/null"
     ),
 }
 
@@ -265,8 +286,9 @@ def _mcp_add_argv(repo_root):
         USER_SCOPE_NAME,
         "--scope",
         "user",
+        *(arg for k, v in mcp_env.LIMITED_ENV.items() for arg in ("-e", f"{k}={v}")),
         "--",
-        str(repo_root / ".venv" / "bin" / "python"),
+        str(mcp_env.mcp_python(repo_root)),
         str(repo_root / "mcp" / "server.py"),
     ]
 
@@ -337,17 +359,6 @@ def refresh_user_scope(run, repo_root):
     if not user_scope_present(run):
         return "absent"
     return "refreshed" if register_user_scope(run, repo_root) else "failed"
-
-
-def mcp_deps_installed(run, repo_root):
-    """True iff the server's dependencies import under the interpreter that runs it.
-
-    Deliberately not `find_spec` from the wizard: that tests the WRONG interpreter, and
-    the repo's own `mcp/` directory is importable as a namespace package, so it can
-    report success with no SDK installed at all.
-    """
-    interpreter = repo_root / ".venv" / "bin" / "python"
-    return run([str(interpreter), "-c", "import fastmcp"]).rc == 0
 
 
 @dataclass(frozen=True)

@@ -58,8 +58,13 @@ Claude Desktop fully.
 ## Install the deps
 
 ```bash
-pip install -r mcp/requirements.txt
+python3 -m venv .mcp-venv
+.mcp-venv/bin/pip install -r mcp/requirements.txt
 ```
+
+The installer does this for you. The server has its own environment, `.mcp-venv`, apart
+from the installer's `.venv`, and every config it writes points at
+`.mcp-venv/bin/python`.
 
 That's `fastmcp`, `python-arango`, `python-dotenv`, `httpx`, and `pydantic`.
 The Dude abides by a short requirements file.

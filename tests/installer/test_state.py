@@ -82,14 +82,14 @@ def test_containers_need_both_qdrant_and_arango(tmp_path):
 # --- MCP rows ask the interpreter that actually runs the server (issue #85) ---
 
 
-def test_mcp_deps_probe_uses_the_clone_venv_not_this_process(tmp_path):
+def test_mcp_deps_probe_uses_the_mcp_env_not_this_process(tmp_path):
     """find_spec here would test the WRONG interpreter — and the repo's own `mcp/`
     directory has no __init__.py, so it is importable as a namespace package and can
     report success on a machine with no SDK installed at all."""
     run = FakeRun([RunResult(0, "qdrant\narango\nembed\n", "")])
     detect(tmp_path, run=run, find_spec=lambda n: object())
     probe = [c for c in run.calls if c["cmd"][-1] == "import fastmcp"][0]
-    assert probe["cmd"][0] == str(tmp_path / ".venv" / "bin" / "python")
+    assert probe["cmd"][0] == str(tmp_path / ".mcp-venv" / "bin" / "python")
 
 
 def test_mcp_config_row_rejects_an_empty_password(tmp_path):

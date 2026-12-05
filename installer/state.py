@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from consumer import state_paths
-from installer import claude_step
+from installer import claude_step, mcp_env
 
 
 @dataclass(frozen=True)
@@ -103,7 +103,7 @@ def detect_state(repo_root, run, point_count, entity_count, *, env=None, home=No
     # the one .mcp.json launches — and the repo's own `mcp/` directory (no __init__.py)
     # is importable as a namespace package, so find_spec("mcp") can report success on a
     # machine with no SDK installed at all. Ask the interpreter that does the work.
-    mcp_deps = claude_step.mcp_deps_installed(run, repo_root)
+    mcp_deps = mcp_env.mcp_deps_installed(run, repo_root)
     return InstallState(
         env_present,
         containers_running,

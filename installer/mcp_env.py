@@ -1,0 +1,92 @@
+"""The MCP server's own virtualenv, `.mcp-venv` (issue #122).
+
+The server's dependencies (fastmcp and friends) live apart from the clone's `.venv`,
+which holds the installer. Every config the installer writes names this interpreter by
+absolute path, so the server starts the same way no matter who launches it.
+
+Real installs may already have a hand-made `.mcp-venv`. This module adopts it: an
+existing interpreter is never recreated and its packages are never force-upgraded.
+"""
+
+from pathlib import Path
+
+MCP_ENV_DIR = ".mcp-venv"
+
+# Written into every config for a consumer-managed local install, so a stack that is
+# still starting does not make the client report a closed connection.
+LIMITED_ENV = {"EMBEDDINGTON_LIMITED_MODE": "1"}
+
+
+def mcp_python(repo_root: Path) -> Path:
+    """Path to the MCP server's interpreter.
+
+    Args:
+        repo_root: the clone root.
+
+    Returns:
+        `<root>/.mcp-venv/bin/python` (it may not exist yet).
+    """
+    return repo_root / MCP_ENV_DIR / "bin" / "python"
+
+
+def _imports_fastmcp(run, interpreter: Path) -> bool:
+    return run([str(interpreter), "-c", "import fastmcp"]).rc == 0
+
+
+def mcp_deps_installed(run, repo_root: Path) -> bool:
+    """True iff the server's dependencies import under `.mcp-venv`'s own interpreter.
+
+    Deliberately not `find_spec` from the wizard: that tests the WRONG interpreter, and
+    the repo's own `mcp/` directory is importable as a namespace package, so it can
+    report success with no SDK installed at all.
+
+    Args:
+        run: runner.run-compatible callable.
+        repo_root: the clone root.
+
+    Returns:
+        Whether `import fastmcp` succeeds there.
+    """
+    return _imports_fastmcp(run, mcp_python(repo_root))
+
+
+def legacy_mcp_deps(run, repo_root: Path) -> bool:
+    """True iff the clone's old `.venv` has the server's dependencies.
+
+    That is how installs made before `.mcp-venv` existed look; they are migrated, not
+    treated as having declined Claude wiring.
+
+    Args:
+        run: runner.run-compatible callable.
+        repo_root: the clone root.
+
+    Returns:
+        Whether `import fastmcp` succeeds under `.venv`'s interpreter.
+    """
+    return _imports_fastmcp(run, repo_root / ".venv" / "bin" / "python")
+
+
+def ensure_mcp_env(run, repo_root: Path) -> str:
+    """Create `.mcp-venv` if absent, then install the server's requirements into it.
+
+    The env is built from the clone's `.venv` interpreter, the same base `install.sh`
+    chose. An existing `.mcp-venv` is adopted as-is (never recreated), and pip is never
+    run with `-U`, so a hand-tuned environment keeps its pinned versions.
+
+    Args:
+        run: runner.run-compatible callable.
+        repo_root: the clone root.
+
+    Returns:
+        "created", "synced" (existing env adopted) or "failed".
+    """
+    python = mcp_python(repo_root)
+    created = not python.exists()
+    if created:
+        base = repo_root / ".venv" / "bin" / "python"
+        if run([str(base), "-m", "venv", str(repo_root / MCP_ENV_DIR)]).rc != 0:
+            return "failed"
+    requirements = repo_root / "mcp" / "requirements.txt"
+    if run([str(python), "-m", "pip", "install", "-r", str(requirements)]).rc != 0:
+        return "failed"
+    return "created" if created else "synced"

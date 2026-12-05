@@ -34,7 +34,7 @@ def test_declined_offer_is_skipped(tmp_path):
 
 
 def test_consented_offer_pip_installs_mcp_requirements(tmp_path):
-    run = FakeRun([RunResult(0, "", "")])
+    run = FakeRun()
     got = claude_step.offer_claude_wiring(
         console(),
         run,
@@ -44,13 +44,15 @@ def test_consented_offer_pip_installs_mcp_requirements(tmp_path):
         input_fn=lambda: "y",
     )
     assert got.deps == "installed"
-    cmd = run.calls[0]["cmd"]
-    assert cmd[-2:] == ["-r", str(tmp_path / "mcp" / "requirements.txt")]
-    assert "pip" in " ".join(cmd)
+    cmds = [c["cmd"] for c in run.calls]
+    assert cmds[0][:3] == [str(tmp_path / ".venv/bin/python"), "-m", "venv"]
+    assert cmds[1][0] == str(tmp_path / ".mcp-venv/bin/python")
+    assert cmds[1][-2:] == ["-r", str(tmp_path / "mcp" / "requirements.txt")]
+    assert "pip" in " ".join(cmds[1])
 
 
 def test_pip_failure_is_failed_not_fatal(tmp_path):
-    run = FakeRun([RunResult(1, "", "resolver exploded")])
+    run = FakeRun([RunResult(0, "", ""), RunResult(1, "", "resolver exploded")])
     got = claude_step.offer_claude_wiring(
         console(),
         run,
@@ -63,7 +65,7 @@ def test_pip_failure_is_failed_not_fatal(tmp_path):
 
 
 def test_assume_yes_installs_by_default(tmp_path):
-    run = FakeRun([RunResult(0, "", "")])
+    run = FakeRun()
     got = claude_step.offer_claude_wiring(
         console(), run, tmp_path, assume_yes=True, which=lambda n: "/usr/local/bin/claude"
     )
@@ -91,7 +93,7 @@ def test_verify_uses_the_clone_venv_and_closes_stdin(tmp_path):
     run = FakeRun([RunResult(0, "", "")])
     claude_step.verify_mcp_server(run, tmp_path)
     call = run.calls[0]
-    assert call["cmd"][0] == str(tmp_path / ".venv" / "bin" / "python")
+    assert call["cmd"][0] == str(tmp_path / ".mcp-venv" / "bin" / "python")
     assert call["cmd"][1:] == ["mcp/server.py"]
     assert call["cwd"] == tmp_path
     assert call["stdin_devnull"] is True
@@ -165,7 +167,9 @@ def test_no_claude_cli_writes_no_configuration_at_all(tmp_path):
 def test_registration_is_not_offered_when_the_server_does_not_start(tmp_path):
     """Registering a server that cannot start just spreads the failure to every
     directory instead of one."""
-    run = FakeRun([RunResult(0, "", ""), RunResult(1, "", "No module named 'fastmcp'")])
+    run = FakeRun(
+        [RunResult(0, "", ""), RunResult(0, "", ""), RunResult(1, "", "No module named 'fastmcp'")]
+    )  # venv, pip, then the probe
     got = claude_step.offer_claude_wiring(
         console(), run, tmp_path, assume_yes=True, which=lambda n: "/usr/local/bin/claude"
     )
@@ -181,9 +185,11 @@ def test_registration_uses_absolute_paths(tmp_path):
     )
     assert got == "registered"
     add = [c for c in run.calls if c["cmd"][2:3] == ["add"]][0]["cmd"]
-    assert add[-2] == str(tmp_path / ".venv" / "bin" / "python")
+    assert add[-2] == str(tmp_path / ".mcp-venv" / "bin" / "python")
     assert add[-1] == str(tmp_path / "mcp" / "server.py")
     assert "--scope" in add and "user" in add
+    assert add.index("-e") < add.index("--"), "-e must precede the -- separator"
+    assert add[add.index("-e") + 1] == "EMBEDDINGTON_LIMITED_MODE=1"
     assert all(not part.startswith(".venv") for part in add), "relative never spawns"
 
 
@@ -222,7 +228,7 @@ def test_update_path_refreshes_but_never_creates_a_registration(tmp_path):
 
 def test_update_path_does_not_probe_when_deps_were_never_installed(tmp_path):
     """A user who declined Claude wiring should not be warned about it every night."""
-    run = FakeRun([RunResult(1, "", "No module named 'fastmcp'")])
+    run = FakeRun([RunResult(1, "", "No module named 'fastmcp'")] * 2)  # both envs
     got = claude_step.ensure_claude_wiring(console(), run, tmp_path)
     assert got.deps == "absent"
     assert got.verify == "not-run"
@@ -241,3 +247,60 @@ def test_uninstall_removes_the_registration(tmp_path):
     run = FakeRun([RunResult(0, "", ""), RunResult(1, "", "")])  # remove ok, then absent
     assert claude_step.remove_user_scope(run) is True
     assert run.calls[0]["cmd"][:4] == ["claude", "mcp", "remove", claude_step.USER_SCOPE_NAME]
+
+
+# --- the server's own environment, .mcp-venv (issue #122) --------------------
+
+
+def test_registration_uses_mcp_env_python_and_limited_env(tmp_path):
+    argv = claude_step._mcp_add_argv(tmp_path)
+    assert str(tmp_path / ".mcp-venv/bin/python") in argv
+    assert "EMBEDDINGTON_LIMITED_MODE=1" in argv
+    assert argv[:5] == ["claude", "mcp", "add", "embeddington-local", "--scope"]
+
+
+def test_verify_runs_strict_without_limited_env(tmp_path, monkeypatch):
+    """The install-time probe must fail loudly: limited mode would hide a down stack."""
+    monkeypatch.setenv("EMBEDDINGTON_LIMITED_MODE", "1")
+    monkeypatch.setenv("KEEP_ME", "yes")
+    run = FakeRun()
+    claude_step.verify_mcp_server(run, tmp_path)
+    call = run.calls[0]
+    assert call["cmd"][0] == str(claude_step.mcp_env.mcp_python(tmp_path))
+    assert "EMBEDDINGTON_LIMITED_MODE" not in call["env"]
+    assert call["env"]["KEEP_ME"] == "yes"
+
+
+def _only(run, needle):
+    return [c["cmd"] for c in run.calls if needle in " ".join(c["cmd"])]
+
+
+def test_update_migrates_a_legacy_install(tmp_path):
+    # mcp env probe fails (absent), legacy probe passes; then venv, pip, verify, claude calls
+    run = FakeRun([RunResult(1, "", "no env"), RunResult(0, "", "")])
+    got = claude_step.ensure_claude_wiring(console(), run, tmp_path)
+    cmds = [c["cmd"] for c in run.calls]
+    venv_at = next(i for i, c in enumerate(cmds) if c[1:3] == ["-m", "venv"])
+    verify_at = next(i for i, c in enumerate(cmds) if c[-1] == "mcp/server.py")
+    refresh_at = next(i for i, c in enumerate(cmds) if c[:3] == ["claude", "mcp", "get"])
+    assert venv_at < verify_at < refresh_at
+    assert got.deps == "present"
+
+
+def test_refresh_touches_only_embeddington_local(tmp_path):
+    run = FakeRun()
+    claude_step.ensure_claude_wiring(console(), run, tmp_path)
+    claude_cmds = [c for c in _only(run, "claude")]
+    assert claude_cmds, "expected a refresh"
+    for cmd in claude_cmds:
+        assert cmd[:2] == ["claude", "mcp"]
+        assert "embeddington-local" in cmd
+        assert "embeddington-prod" not in cmd and "embeddington" not in cmd
+
+
+def test_declined_user_is_not_migrated(tmp_path):
+    run = FakeRun([RunResult(1, "", "no fastmcp"), RunResult(1, "", "no fastmcp")])
+    got = claude_step.ensure_claude_wiring(console(), run, tmp_path)
+    assert got.deps == "absent"
+    assert len(run.calls) == 2, "only the two import probes ran"
+    assert all(c["cmd"][1:] == ["-c", "import fastmcp"] for c in run.calls)

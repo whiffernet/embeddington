@@ -14,7 +14,13 @@ class FakeRun:
 
     def __call__(self, cmd, *, cwd=None, env=None, timeout=None, stream=False, stdin_devnull=False):
         self.calls.append(
-            {"cmd": list(cmd), "cwd": cwd, "stream": stream, "stdin_devnull": stdin_devnull}
+            {
+                "cmd": list(cmd),
+                "cwd": cwd,
+                "env": env,
+                "stream": stream,
+                "stdin_devnull": stdin_devnull,
+            }
         )
         if self.results:
             return self.results.pop(0)

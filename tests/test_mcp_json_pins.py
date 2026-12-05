@@ -16,9 +16,10 @@ def _server():
     return json.loads(MCP_JSON.read_text())["mcpServers"]["embeddington"]
 
 
-def test_interpreter_is_the_clone_venv_not_bare_python3():
-    """A bare `python3` off PATH is the wrong interpreter on every machine."""
-    assert _server()["command"] == ".venv/bin/python"
+def test_interpreter_is_the_mcp_env_not_bare_python3():
+    """A bare `python3` off PATH is the wrong interpreter on every machine, and the
+    clone's `.venv` no longer holds the server's dependencies (issue #122)."""
+    assert _server()["command"] == ".mcp-venv/bin/python"
 
 
 def test_paths_stay_relative_to_the_project_root():
@@ -39,7 +40,7 @@ def test_no_variable_expansion_anywhere():
     assert "${" not in MCP_JSON.read_text()
 
 
-def test_no_env_block_shadowing_mcp_env():
-    """config.py's defaults already equal the values this file used to set, and any
-    entry here wins over mcp/.env — silently reverting a user's own customization."""
-    assert "env" not in _server()
+def test_env_block_is_exactly_limited_mode():
+    """Limited mode is the one thing this file sets. config.py's defaults already equal
+    every other value, and any entry here wins over mcp/.env — so nothing else belongs."""
+    assert _server()["env"] == {"EMBEDDINGTON_LIMITED_MODE": "1"}

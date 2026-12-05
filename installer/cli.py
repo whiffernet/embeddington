@@ -18,6 +18,7 @@ from installer import (
     errors,
     import_step,
     install_record,
+    mcp_env,
     preflight,
     runlog,
     runner,
@@ -146,17 +147,8 @@ def _production_deps(repo_root, args, run=None, note=None):
         "git_changed_files": lambda pre_sha: (lambda r: r.out.split() if r.rc == 0 else [])(
             run(["git", "-C", str(repo_root), "diff", "--name-only", pre_sha, "HEAD"])
         ),
-        "mcp_deps_installed": lambda: claude_step.mcp_deps_installed(run, repo_root),
-        "resync_mcp_deps": lambda _c: run(
-            [
-                str(repo_root / ".venv" / "bin" / "pip"),
-                "install",
-                "-r",
-                str(repo_root / "mcp" / "requirements.txt"),
-            ],
-            cwd=repo_root,
-            stream=True,
-        ),
+        "mcp_deps_installed": lambda: mcp_env.mcp_deps_installed(run, repo_root),
+        "resync_mcp_deps": lambda _c: mcp_env.ensure_mcp_env(run, repo_root),
         "resync_venv": lambda _c: run(
             [str(repo_root / ".venv" / "bin" / "pip"), "install", "-e", ".[setup]"],
             cwd=repo_root,
@@ -393,7 +385,7 @@ def _update_flow(console, deps, args, input_fn):
     # venv by a different command. Only for a user who has them: installing dependencies
     # for a component someone declined is not an upgrade, it is a surprise.
     if "mcp/requirements.txt" in changed and deps["mcp_deps_installed"]():
-        did["mcp_deps"] = deps["resync_mcp_deps"](console).rc == 0
+        did["mcp_deps"] = deps["resync_mcp_deps"](console) != "failed"
         if not did["mcp_deps"]:
             console.print(
                 "[yellow]Couldn't update the Claude server's dependencies — the graph is "

@@ -83,7 +83,7 @@ def make_deps(rec):
         "git_changed_files": lambda _pre: rec._record("git_changed_files") or [],
         "resync_venv": rec.step("resync_venv", RunResult(0, "", "")),
         "mcp_deps_installed": lambda: rec._record("mcp_deps_installed") or rec.mcp_deps,
-        "resync_mcp_deps": rec.step("resync_mcp_deps", RunResult(0, "", "")),
+        "resync_mcp_deps": rec.step("resync_mcp_deps", "synced"),
         "merge_env": rec.step("merge_env", []),
         "index_absent": lambda: rec._record("index_absent") or False,
         "cron_present": lambda: rec._record("cron_present") or False,
@@ -874,12 +874,11 @@ def test_a_user_without_mcp_deps_is_not_given_any():
 
 
 def test_a_failed_mcp_resync_is_reported_and_not_claimed():
-    from installer.runner import RunResult
 
     rec = Recorder(state=ALL_GOOD)
     deps = make_deps(rec)
     deps["git_changed_files"] = lambda _pre: ["mcp/requirements.txt"]
-    deps["resync_mcp_deps"] = lambda _c: RunResult(1, "", "resolver exploded")
+    deps["resync_mcp_deps"] = lambda _c: "failed"
     con = Console(record=True, width=200)
     assert cli.main([], console=con, deps=deps, input_fn=lambda: "u") == 0
     text = con.export_text()

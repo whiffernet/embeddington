@@ -1,8 +1,9 @@
 {
   "mcpServers": {
     "embeddington": {
-      "command": ".venv/bin/python",
-      "args": ["mcp/server.py"]
+      "command": ".mcp-venv/bin/python",
+      "args": ["mcp/server.py"],
+      "env": { "EMBEDDINGTON_LIMITED_MODE": "1" }
     }
   }
 }
