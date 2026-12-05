@@ -317,6 +317,10 @@ def _claude_receipt(wiring):
 
 
 _COMMAND_NOT_READY = "[yellow]![/yellow] embeddington command not set up — see the receipt"
+_COMMAND_NOT_ON_PATH = (
+    "[green]✓[/green] embeddington command installed in ~/.local/bin "
+    "(not on your PATH yet; see the receipt)"
+)
 _COMMAND_READY = "[green]✓[/green] embeddington command ready — try embeddington status"
 
 
@@ -359,7 +363,7 @@ def _command_step(console, deps, args, input_fn):
     outcome = deps["offer_path_entry"](console, args.yes, input_fn)
     if outcome in ("on-path", "pending-unattended"):
         # Nothing was asked or printed; the heading above must not stand over nothing.
-        console.print(_COMMAND_READY)
+        console.print(_COMMAND_READY if outcome == "on-path" else _COMMAND_NOT_ON_PATH)
     if outcome == "on-path":
         return "  Command:   embeddington status | update | start | check"
     if outcome == "added":

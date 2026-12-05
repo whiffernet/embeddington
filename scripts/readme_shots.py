@@ -172,7 +172,7 @@ def _audit(event, args):
         path, mode, flags = args[0], args[1], args[2]
         writing = bool(flags & _WRITE_FLAGS) if isinstance(flags, int) else False
         writing = writing or (isinstance(mode, str) and any(c in mode for c in "wax+"))
-        if writing and _outside(path, out) and not str(path).endswith(".pyc"):
+        if writing and _outside(path, out):
             what = f"opened {path} for writing outside {out}"
     elif event == "os.mkdir":
         if _outside(args[0], out):
@@ -212,9 +212,13 @@ def guarded(out):
     """
     _guard.violations = []
     _guard.out = Path(os.path.abspath(out))
+    # Importing would write bytecode (and its __pycache__) wherever the module lives.
+    wrote_bytecode = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
     try:
         yield
     finally:
+        sys.dont_write_bytecode = wrote_bytecode
         _guard.out = None
 
 

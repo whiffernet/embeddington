@@ -1331,3 +1331,22 @@ def test_the_command_heading_is_never_left_empty(argv):
     assert _under_the_heading(text, "Command", "Receipt") == [
         "✓ embeddington command ready — try embeddington status"
     ]
+
+
+@pytest.mark.parametrize(
+    "outcome, expected",
+    [
+        ("on-path", "✓ embeddington command ready — try embeddington status"),
+        (
+            "pending-unattended",
+            "✓ embeddington command installed in ~/.local/bin (not on your PATH yet; "
+            "see the receipt)",
+        ),
+    ],
+)
+def test_the_command_line_only_claims_ready_when_it_is_on_path(outcome, expected):
+    rc, text = _run_capturing(
+        ["--update", "--yes"], Recorder(state=ALL_GOOD), offer_path_entry=lambda c, y, i: outcome
+    )
+    assert rc == 0
+    assert _under_the_heading(text, "Command", "Receipt") == [expected]

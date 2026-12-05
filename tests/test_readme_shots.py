@@ -198,14 +198,15 @@ def test_the_guard_refuses_subprocesses_and_connections(shots, tmp_path):
         with pytest.raises(shots.DemoError):
             subprocess.Popen(["true"])
         with pytest.raises(shots.DemoError):
-            socket.socket().connect(("127.0.0.1", 9))
+            with socket.socket() as sock:
+                sock.connect(("127.0.0.1", 9))
     assert len(shots.violations()) == 2
 
 
 def test_a_clean_run_records_nothing(shots, tmp_path):
     with shots.guarded(tmp_path):
         (tmp_path / "ok.txt").write_text("fine")
-        open(tmp_path / "ok.txt").read()  # reading is never refused
+        (tmp_path / "ok.txt").read_text()  # reading is never refused
     assert shots.violations() == []
 
 
@@ -217,3 +218,9 @@ def test_a_swallowed_violation_is_still_recorded(shots, tmp_path):
         except Exception:
             pass
     assert any("/Users/you/x" in v for v in shots.violations())
+
+
+def test_it_runs_with_a_cold_bytecode_cache(tmp_path_factory):
+    """Importing writes .pyc files; the guard must not take that for the demo writing."""
+    cache = tmp_path_factory.mktemp("pycache")
+    _draw(tmp_path_factory, PYTHONPYCACHEPREFIX=str(cache))

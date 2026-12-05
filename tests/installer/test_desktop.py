@@ -222,7 +222,8 @@ def test_bundle_paths_are_absolute(tmp_path, monkeypatch, variant):
             assert config["args"] == [server] and Path(config["args"][0]).is_absolute()
             assert manifest["server"]["entry_point"] == python
         else:
-            assert config["command"] == "${__dirname}/server/launch.sh"
+            assert config["command"] == "/bin/sh"
+            assert config["args"] == ["${__dirname}/server/launch.sh"]
             info = zf.getinfo("server/launch.sh")
             assert stat.S_IMODE(info.external_attr >> 16) == 0o755
             script = zf.read("server/launch.sh").decode()
@@ -241,7 +242,11 @@ def test_the_installer_builds_the_launcher_bundle_by_default(tmp_path):
         manifest = json.loads(zf.read("manifest.json"))
         assert "server/launch.sh" in zf.namelist()
         assert manifest["server"]["entry_point"] == "server/launch.sh"
-        assert manifest["server"]["mcp_config"]["command"] == "${__dirname}/server/launch.sh"
+        # Desktop extracts bundle files at 0600 (mcpb issue 294), so the script is run
+        # through /bin/sh rather than exec'd.
+        config = manifest["server"]["mcp_config"]
+        assert config["command"] == "/bin/sh"
+        assert config["args"] == ["${__dirname}/server/launch.sh"]
         assert not Path(manifest["server"]["entry_point"]).is_absolute()
         script = zf.read("server/launch.sh").decode()
         assert f"exec {mcp_env.mcp_python(root)} {root / 'mcp' / 'server.py'}" in script

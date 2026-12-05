@@ -164,7 +164,7 @@ Desktop, it opens Claude Desktop's own install window: click **Install** there.
 **5. Later, from any folder, `embeddington status`** shows what's running, how fresh the
 graph is, and whether Claude can reach it.
 
-![embeddington status: the stack running, the graph populated, updates fresh, Claude Code and Claude Desktop connected](docs/images/install-5-status.svg)
+![embeddington status: the stack running, the graph populated, updates fresh, Claude Code registered and Claude Desktop connected](docs/images/install-5-status.svg)
 
 That's it: open Claude and ask ([how](#in-the-parlance-of-our-times-query-with-claude)).
 

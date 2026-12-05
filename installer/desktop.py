@@ -38,8 +38,12 @@ from installer import errors, mcp_env, ui, update_record
 #    carried clientInfo.name "claude-ai".
 #  - That Mac's organization blocks extension installs (Install is greyed out, "contact
 #    your organization owner"), so the extension route itself could not be tried there.
-# Still unverified: that the direct bundle shape works (MCPB reads entry_point as relative
-# to the bundle, so an absolute one outside it is unproven), whether Desktop needs a
+#  - Desktop extracts every bundle file at mode 0600 and ignores the zip's permission bits
+#    (https://github.com/modelcontextprotocol/mcpb/issues/294), so a script inside the
+#    bundle can't be exec'd; the launcher variant runs it through /bin/sh instead.
+# Still unverified, because no extension has been installed end to end on a Mac: either
+# bundle shape (MCPB reads entry_point as relative to the bundle, so the direct one's
+# absolute path outside it is unproven; the launcher is untried), whether Desktop needs a
 # restart after an install, and any file Desktop writes when an extension is installed.
 # Tests import these rather than repeating their values.
 #
@@ -197,7 +201,7 @@ def bundle_manifest(repo_root, version, *, home=None):
     """
     entry = desktop_entry(repo_root, home=home)
     if BUNDLE_VARIANT == "launcher":
-        entry_point, command, args = LAUNCHER_PATH, "${__dirname}/" + LAUNCHER_PATH, []
+        entry_point, command, args = LAUNCHER_PATH, "/bin/sh", ["${__dirname}/" + LAUNCHER_PATH]
     else:
         entry_point, command, args = entry["command"], entry["command"], entry["args"]
     return {
