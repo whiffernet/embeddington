@@ -94,8 +94,7 @@ same count. Distance metric is cosine; chunking is ~1500 tokens / 200 overlap.
 
 This baseline moved the feed from the Australia docs release to Brazil. The previous
 baseline, `baseline-2026-09c` (Australia), had 70,699 vectors, 271,274 entities and 561,618
-edges. The graph also keeps the older Zurich data derived from ServiceNow's PDF corpus (see
-[Releases](#releases)). The CHANGELOG has the details.
+edges. The CHANGELOG has the details.
 
 > _"I'm the Dude. So that's what you call me."_ — one document, one id, every time.
 
@@ -521,9 +520,9 @@ Claude can say what wasn't found instead of guessing — see `mcp/RESPONSE_SHAPE
 ## Releases
 
 A public install holds **one ServiceNow docs release**: the one the producer publishes as
-current. The graph also carries the older Zurich data derived from ServiceNow's PDF
-documentation, which has always shipped alongside it. For a public install, the search and
-graph tools behave the same whether or not you pass `release`.
+current (Brazil today). When a new release is promoted, your next update replaces the old
+one. For a public install, the search and graph tools behave the same whether or not you
+pass `release`.
 
 The `release` option is for installs that hold more than one docs release, such as a
 producer's own copy. Every search and graph tool takes an optional `release`:
@@ -531,9 +530,6 @@ producer's own copy. Every search and graph tool takes an optional `release`:
 - omitted: the **current** release;
 - `"brazil"` (any name): that release only;
 - `"all"`: every release.
-
-Graph data from the Zurich PDF corpus is public in every release, so a release-scoped graph
-call always includes it, exactly as the producer publishes it.
 
 *Current* is declared, never guessed: the `current_release` the producer publishes (the
 updater saves it next to your cursor), or `EMBEDDINGTON_DEFAULT_RELEASE` if you set it
