@@ -742,8 +742,40 @@ class LimitedModeGate(Middleware):
         return await call_next(context)
 
 
+class ClientRecorder(Middleware):
+    """Record which MCP client connected (best effort), for ``embeddington status``.
+
+    The only write the server makes: a small local file under the state dir. It runs
+    after the handshake has been answered and swallows every failure.
+    """
+
+    async def on_initialize(self, context: MiddlewareContext, call_next):
+        """Finish the handshake, then note the client's name and version.
+
+        Args:
+            context: The middleware context; ``context.message.params.client_info``
+                carries the client's self-reported name and version.
+            call_next: Continues the chain.
+
+        Returns:
+            Whatever the rest of the chain returned, unchanged.
+        """
+        result = await call_next(context)
+        try:
+            params = context.message.params
+            # MCP SDK v2 renamed clientInfo to client_info; accept either spelling.
+            info = getattr(params, "client_info", None) or getattr(params, "clientInfo", None)
+            clients = _import_from_repo("installer.mcp_clients") if info is not None else None
+            if clients is not None:
+                clients.record_client(info.name, getattr(info, "version", None))
+        except Exception as exc:  # noqa: BLE001 — recording must never break a handshake
+            logger.debug("client record skipped: %s", exc)
+        return result
+
+
 mcp = FastMCP("embeddington")
 mcp.add_middleware(LimitedModeGate())
+mcp.add_middleware(ClientRecorder())
 
 
 # Release scoping (issue #154) ------------------------------------------------
@@ -1416,6 +1448,61 @@ async def kg_schema() -> dict[str, Any]:
             "kg_schema": config.KG_SCHEMA,
             "error": str(exc),
         }
+
+
+@mcp.tool
+async def embeddington_status() -> dict[str, Any]:
+    """Report whether embeddington's local stack is up, and how to fix it if not.
+
+    Always answers, even in limited mode, and never raises. Arango is reported as
+    last known (it is not probed here).
+
+    Returns:
+        dict with keys schema (1), mode ("full" | "limited"), reasons (list of str),
+        services (qdrant/embed/arango -> ok/down/not-restored/warn/unknown),
+        install_path, version, last_update, staleness (each None when unavailable),
+        and fix (list of runnable commands or instructions; empty in full mode).
+    """
+    install_path = version = last_update = staleness = None
+    try:
+        record_mod = _import_from_repo("installer.install_record")
+        if record_mod is not None:
+            install_path = record_mod.pointer_path().read_text().strip() or None
+    except Exception:  # noqa: BLE001 — status must answer even with no breadcrumb
+        pass
+    try:
+        update = _import_from_repo("installer.update_record")
+        if update is not None:
+            rec = update.read_record()
+            if rec:
+                last_update = rec.get("at")
+                version = rec.get("version")
+            staleness = update.staleness(rec)[0]
+    except Exception:  # noqa: BLE001
+        pass
+
+    fix: list[str] = []
+    if _mode == "limited":
+        if _consumer_managed():
+            fix = ["embeddington start"]
+        else:
+            urls = []
+            if _service_state.get("qdrant") != "ok":
+                urls.append(config.NEO4J_URI if config.STORE == "neo4j" else config.QDRANT_URL)
+            if _service_state.get("embed") != "ok":
+                urls.append(config.EMBED_URL)
+            fix = [f"check that {' and '.join(urls) or 'the stack'} is reachable"]
+    return {
+        "schema": 1,
+        "mode": _mode,
+        "reasons": list(_limited_reasons),
+        "services": dict(_service_state),
+        "install_path": install_path,
+        "version": version,
+        "last_update": last_update,
+        "staleness": staleness,
+        "fix": fix,
+    }
 
 
 # --- Entry point ----------------------------------------------------------

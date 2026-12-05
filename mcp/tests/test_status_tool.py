@@ -1,0 +1,161 @@
+"""The embeddington_status tool and the ClientRecorder middleware."""
+
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+import server as srv
+
+
+def _set_state(monkeypatch, mode, qdrant="ok", consumer_managed=True):
+    monkeypatch.setattr(srv, "_mode", mode)
+    monkeypatch.setattr(srv, "_limited_reasons", ["Qdrant is down"] if mode == "limited" else [])
+    monkeypatch.setattr(
+        srv, "_service_state", {"qdrant": qdrant, "embed": "ok", "arango": "unknown"}
+    )
+    monkeypatch.setattr(srv, "_consumer_managed", lambda: consumer_managed)
+
+
+KEYS = {
+    "schema",
+    "mode",
+    "reasons",
+    "services",
+    "install_path",
+    "version",
+    "last_update",
+    "staleness",
+    "fix",
+}
+
+
+@pytest.mark.asyncio
+async def test_status_answers_in_limited_mode(monkeypatch):
+    _set_state(monkeypatch, "limited", qdrant="down")
+    result = await srv.embeddington_status()
+    assert set(result) == KEYS
+    assert result["schema"] == 1
+    assert result["mode"] == "limited"
+    assert result["services"]["qdrant"] == "down"
+    assert result["fix"] == ["embeddington start"]
+    json.dumps(result)
+
+
+@pytest.mark.asyncio
+async def test_status_names_url_when_not_consumer_managed(monkeypatch):
+    _set_state(monkeypatch, "limited", qdrant="down", consumer_managed=False)
+    result = await srv.embeddington_status()
+    assert len(result["fix"]) == 1
+    assert result["fix"][0].startswith("check that ")
+    assert "reachable" in result["fix"][0]
+
+
+@pytest.mark.asyncio
+async def test_status_answers_in_full_mode(monkeypatch):
+    _set_state(monkeypatch, "full")
+    result = await srv.embeddington_status()
+    assert result["mode"] == "full"
+    assert result["fix"] == []
+    assert result["reasons"] == []
+
+
+@pytest.mark.asyncio
+async def test_status_reads_update_record(monkeypatch, tmp_path):
+    _set_state(monkeypatch, "full")
+    (tmp_path / "last_update").write_text(
+        json.dumps({"at": "2026-12-01T00:00:00Z", "version": "v9.9.9", "mode": "diffs"})
+    )
+    result = await srv.embeddington_status()
+    assert result["version"] == "v9.9.9"
+    assert result["last_update"] == "2026-12-01T00:00:00Z"
+    assert result["staleness"] in {"fresh", "stale", "very-stale"}
+
+
+@pytest.mark.asyncio
+async def test_status_never_raises_when_repo_helpers_missing(monkeypatch):
+    _set_state(monkeypatch, "full")
+    monkeypatch.setattr(srv, "_import_from_repo", lambda m: None)
+    result = await srv.embeddington_status()
+    assert result["version"] is None and result["last_update"] is None
+    assert result["install_path"] is None and result["staleness"] is None
+
+
+@pytest.mark.asyncio
+async def test_status_is_served_through_the_gate_in_limited_mode(monkeypatch):
+    from fastmcp import Client
+
+    _set_state(monkeypatch, "limited", qdrant="down")
+    monkeypatch.setattr(srv, "_try_recover", AsyncMock(return_value=False))
+    async with Client(srv.mcp) as client:
+        res = await client.call_tool("embeddington_status", {})
+    assert res.data["mode"] == "limited"
+
+
+def _init_context(name="claude-ai", version="0.9", field="client_info"):
+    info = SimpleNamespace(name=name, version=version)
+    params = SimpleNamespace(**{field: info})
+    return SimpleNamespace(message=SimpleNamespace(params=params))
+
+
+@pytest.mark.asyncio
+async def test_client_recorder_records_client_name(monkeypatch):
+    fake = SimpleNamespace(record_client=lambda *a, **k: calls.append(a))
+    calls: list = []
+    monkeypatch.setattr(srv, "_import_from_repo", lambda m: fake)
+    sentinel = object()
+    result = await srv.ClientRecorder().on_initialize(
+        _init_context(), AsyncMock(return_value=sentinel)
+    )
+    assert result is sentinel
+    assert calls == [("claude-ai", "0.9")]
+
+
+@pytest.mark.asyncio
+async def test_client_recorder_accepts_the_older_clientinfo_spelling(monkeypatch):
+    calls: list = []
+    fake = SimpleNamespace(record_client=lambda *a, **k: calls.append(a))
+    monkeypatch.setattr(srv, "_import_from_repo", lambda m: fake)
+    await srv.ClientRecorder().on_initialize(
+        _init_context(field="clientInfo"), AsyncMock(return_value=None)
+    )
+    assert calls == [("claude-ai", "0.9")]
+
+
+@pytest.mark.asyncio
+async def test_client_recorder_failure_never_breaks_initialize(monkeypatch):
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(srv, "_import_from_repo", lambda m: SimpleNamespace(record_client=boom))
+    sentinel = object()
+    result = await srv.ClientRecorder().on_initialize(
+        _init_context(), AsyncMock(return_value=sentinel)
+    )
+    assert result is sentinel
+
+
+@pytest.mark.asyncio
+async def test_client_recorder_tolerates_missing_client_info(monkeypatch):
+    monkeypatch.setattr(srv, "_import_from_repo", lambda m: pytest.fail("must not record"))
+    ctx = SimpleNamespace(message=SimpleNamespace(params=SimpleNamespace(client_info=None)))
+    sentinel = object()
+    assert (
+        await srv.ClientRecorder().on_initialize(ctx, AsyncMock(return_value=sentinel)) is sentinel
+    )
+
+
+@pytest.mark.asyncio
+async def test_handshake_writes_the_record_under_the_state_dir(tmp_path):
+    """End to end: a real in-memory handshake lands in <EMBEDDINGTON_HOME>/mcp_clients.json.
+
+    ``mode="legacy"`` forces the initialize handshake that Claude Desktop and Claude Code
+    use today; fastmcp's default ``auto`` mode probes ``server/discover`` first.
+    """
+    from fastmcp import Client
+
+    async with Client(srv.mcp, mode="legacy"):
+        pass
+    data = json.loads((tmp_path / "mcp_clients.json").read_text())
+    assert list(data) == ["fastmcp"]
+    assert "last_seen" in data["fastmcp"]
