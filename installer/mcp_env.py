@@ -2,15 +2,22 @@
 
 The server's dependencies (fastmcp and friends) live apart from the clone's `.venv`,
 which holds the installer. Every config the installer writes names this interpreter by
-absolute path, so the server starts the same way no matter who launches it.
+absolute path, so the server starts the same way no matter who launches it. The
+in-clone `.mcp.json` is the exception: it is committed, so it names `mcp/run-server`, a
+launcher that picks the interpreter at start time (see `launcher_python`).
 
 Real installs may already have a hand-made `.mcp-venv`. This module adopts it: an
 existing interpreter is never recreated and its packages are never force-upgraded.
 """
 
+import os
 from pathlib import Path
 
 MCP_ENV_DIR = ".mcp-venv"
+LEGACY_ENV_DIR = ".venv"
+
+# The launcher the committed .mcp.json names, relative to the clone root.
+LAUNCHER = "mcp/run-server"
 
 # Written into every config for a consumer-managed local install, so a stack that is
 # still starting does not make the client report a closed connection.
@@ -27,6 +34,25 @@ def mcp_python(repo_root: Path) -> Path:
         `<root>/.mcp-venv/bin/python` (it may not exist yet).
     """
     return repo_root / MCP_ENV_DIR / "bin" / "python"
+
+
+def launcher_python(repo_root: Path) -> Path | None:
+    """The interpreter `mcp/run-server` would start the server with, or None.
+
+    Mirrors the launcher: `.mcp-venv`'s python when it is executable, else the clone's
+    older `.venv` python, else nothing.
+
+    Args:
+        repo_root: the clone root.
+
+    Returns:
+        The chosen interpreter's path, or None when neither is executable.
+    """
+    for env_dir in (MCP_ENV_DIR, LEGACY_ENV_DIR):
+        python = Path(repo_root) / env_dir / "bin" / "python"
+        if os.access(python, os.X_OK):
+            return python
+    return None
 
 
 def _imports_fastmcp(run, interpreter: Path) -> bool:
@@ -63,7 +89,7 @@ def legacy_mcp_deps(run, repo_root: Path) -> bool:
     Returns:
         Whether `import fastmcp` succeeds under `.venv`'s interpreter.
     """
-    return _imports_fastmcp(run, repo_root / ".venv" / "bin" / "python")
+    return _imports_fastmcp(run, repo_root / LEGACY_ENV_DIR / "bin" / "python")
 
 
 def ensure_mcp_env(run, repo_root: Path) -> str:

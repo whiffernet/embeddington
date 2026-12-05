@@ -44,8 +44,20 @@ def shim_path(home):
     return shim_dir(home) / "embeddington"
 
 
+def shim_target(repo_root):
+    """What the shim executes: the clone's ``.venv/bin/embeddington`` console script.
+
+    Args:
+        repo_root: the clone root.
+
+    Returns:
+        The target's path. It exists only once the package is installed in ``.venv``.
+    """
+    return Path(repo_root).resolve() / ".venv" / "bin" / "embeddington"
+
+
 def _shim_text(repo_root):
-    target = Path(repo_root).resolve() / ".venv" / "bin" / "embeddington"
+    target = shim_target(repo_root)
     return (
         "#!/bin/sh\n"
         "# embeddington shim — points at the clone below; safe to delete\n"

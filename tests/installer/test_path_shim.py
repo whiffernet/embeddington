@@ -286,3 +286,10 @@ def test_failed_edit_names_the_backup(tmp_path):
     )
     assert got == "failed"
     assert ".zshrc.embeddington-bak-20261204060000" in out.file.getvalue()
+
+
+def test_shim_target_is_the_clones_console_script(tmp_path):
+    target = path_shim.shim_target(tmp_path)
+    assert target == tmp_path.resolve() / ".venv" / "bin" / "embeddington"
+    path_shim.write_shim(tmp_path, tmp_path)
+    assert f'exec "{target}" "$@"' in path_shim.shim_path(tmp_path).read_text()

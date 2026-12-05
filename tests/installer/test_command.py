@@ -77,14 +77,21 @@ def test_check_without_json_is_the_human_doctor():
     assert "Doctor" in out.file.getvalue()
 
 
-def test_update_on_installed_machine_runs_update_flow_without_menu():
+def _never_asked():
+    pytest.fail("the flow read input it must not ask for")
+
+
+MENU_PROMPT = "What'll it be?"
+
+
+def test_update_on_installed_machine_runs_update_flow_without_menu(monkeypatch):
+    """Interactive, so nothing forces --yes: the menu would read input, and this fails."""
+    monkeypatch.setattr(command, "_stdin_is_terminal", lambda: True)
     rec = Recorder(state=ALL_GOOD)
-    asked = []
-    deps = make_deps(rec)
-    deps["run_uninstall"] = lambda *a: asked.append("menu") or 0
-    assert command.main(["update", "--yes"], console=console(), deps=deps) == 0
+    out = console()
+    assert command.main(["update"], console=out, deps=make_deps(rec), input_fn=_never_asked) == 0
+    assert MENU_PROMPT not in out.file.getvalue()
     assert "git_pull" in rec.order and "import" in rec.order and "record_update" in rec.order
-    assert asked == []
     assert "write" in rec.shim_calls  # the update flow lays the shim down
 
 
@@ -135,3 +142,48 @@ def test_start_surfaces_a_compose_failure_as_its_code():
 
 def test_emb34_is_registered():
     assert "EMB-34" in errors.CODES
+
+
+# --- no terminal: update and start run unattended (#164 F10) --------------------------
+
+
+@pytest.mark.parametrize("verb", ["update", "start"])
+def test_without_a_terminal_update_and_start_run_as_yes(monkeypatch, verb):
+    """Claude runs `embeddington start` with no TTY; a prompt there ends in EOFError."""
+    seen = []
+    monkeypatch.setattr(command, "_stdin_is_terminal", lambda: False)
+    monkeypatch.setattr(cli, "main", lambda argv, **kw: seen.append(argv) or 0)
+    out = console()
+    assert command.main([verb], console=out, deps=make_deps(Recorder(state=ALL_GOOD))) == 0
+    assert seen == [[f"--{verb}", "--yes"]]
+    assert "unattended" in out.file.getvalue()
+
+
+@pytest.mark.parametrize("verb", ["update", "start"])
+def test_with_a_terminal_update_and_start_stay_interactive(monkeypatch, verb):
+    seen = []
+    monkeypatch.setattr(command, "_stdin_is_terminal", lambda: True)
+    monkeypatch.setattr(cli, "main", lambda argv, **kw: seen.append(argv) or 0)
+    out = console()
+    assert command.main([verb], console=out, deps=make_deps(Recorder(state=ALL_GOOD))) == 0
+    assert seen == [[f"--{verb}"]]
+    assert "unattended" not in out.file.getvalue()
+
+
+def test_start_without_a_terminal_reads_nothing_and_never_installs_a_runtime(monkeypatch):
+    monkeypatch.setattr(command, "_stdin_is_terminal", lambda: False)
+    rec = Recorder(state=ALL_GOOD)
+    seen = []
+    deps = make_deps(rec)
+    deps["ensure_docker"] = lambda console, assume_yes, input_fn: seen.append(assume_yes)
+    assert command.main(["start"], console=console(), deps=deps, input_fn=_never_asked) == 0
+    assert seen == [True]
+
+
+def test_update_without_a_terminal_reads_nothing_and_edits_no_profile(monkeypatch):
+    monkeypatch.setattr(command, "_stdin_is_terminal", lambda: False)
+    rec = Recorder(state=ALL_GOOD)
+    assert (
+        command.main(["update"], console=console(), deps=make_deps(rec), input_fn=_never_asked) == 0
+    )
+    assert ("offer", True) in rec.shim_calls  # the PATH offer ran unattended: no edit

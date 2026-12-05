@@ -3,7 +3,8 @@
 ``embeddington-setup`` stays the installer and menu. This is the everyday front door, and
 it is deliberately thin: each subcommand maps onto a flag of `installer.cli.main` (or, for
 ``status``, onto `installer.status`). With no subcommand it opens the wizard on a terminal
-and prints the status report anywhere else.
+and prints the status report anywhere else. ``update`` and ``start`` with no terminal on
+stdin run unattended, exactly as with ``--yes``.
 
 ``--json`` output is exactly one JSON document on stdout, with no banner and no markup.
 """
@@ -36,6 +37,11 @@ def _build_parser():
 def _interactive():
     """True when both stdin and stdout are a terminal."""
     return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _stdin_is_terminal():
+    """True when a person could answer a prompt: stdin is a terminal."""
+    return sys.stdin is not None and sys.stdin.isatty()
 
 
 def main(argv=None, *, console=None, deps=None, input_fn=input):
@@ -71,7 +77,16 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
     forwarded = {"check": ["--check"], "update": ["--update"], "start": ["--start"]}[args.command]
     if getattr(args, "json", False):
         forwarded.append("--json")
-    if getattr(args, "yes", False):
+    unattended = getattr(args, "yes", False)
+    if args.command in ("update", "start") and not unattended and not _stdin_is_terminal():
+        # Nobody can answer a prompt (Claude runs `embeddington start` this way), and a
+        # prompt would end in EOFError. Unattended mode's guarantees apply instead: no
+        # runtime install, no shell-profile edit, nothing touched in Claude Desktop.
+        console.print(
+            "[dim]No terminal to answer questions, so this runs unattended (as --yes).[/dim]"
+        )
+        unattended = True
+    if unattended:
         forwarded.append("--yes")
     return cli.main(forwarded, console=console, deps=deps, input_fn=input_fn)
 

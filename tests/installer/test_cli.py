@@ -33,6 +33,8 @@ class Recorder:
         self.recorded_pull = []
         # Whether this box has the MCP server's dependencies installed at all.
         self.mcp_deps = True
+        # Whether the clone's old .venv has them (an install from before .mcp-venv).
+        self.legacy_mcp_deps = False
         self.shim_calls = []
 
     def step(self, name, ret=None):
@@ -88,6 +90,7 @@ def make_deps(rec):
         "git_changed_files": lambda _pre: rec._record("git_changed_files") or [],
         "resync_venv": rec.step("resync_venv", RunResult(0, "", "")),
         "mcp_deps_installed": lambda: rec._record("mcp_deps_installed") or rec.mcp_deps,
+        "legacy_mcp_deps": lambda: rec.legacy_mcp_deps,
         "resync_mcp_deps": rec.step("resync_mcp_deps", "synced"),
         "merge_env": rec.step("merge_env", []),
         "index_absent": lambda: rec._record("index_absent") or False,
@@ -102,6 +105,8 @@ def make_deps(rec):
         "offer_path_entry": lambda console, assume_yes, input_fn: (
             rec.shim_calls.append(("offer", assume_yes)) or "on-path"
         ),
+        # Whether <clone>/.venv/bin/embeddington (the shim's target) exists.
+        "command_target_present": lambda: True,
     }
 
 
@@ -990,6 +995,54 @@ def test_doctor_checks_the_project_mcp_json_interpreter(tmp_path, monkeypatch):
     assert ok is False and ".mcp-venv/bin/python" in detail
 
 
+def _launcher_clone(root, *, envs):
+    """A clone whose .mcp.json names mcp/run-server, with an executable python per env."""
+    (root / "mcp").mkdir(parents=True)
+    (root / "mcp" / "run-server").write_text("#!/bin/sh\n")
+    (root / ".mcp.json").write_text(
+        '{"mcpServers": {"embeddington": {"command": "mcp/run-server", "args": []}}}'
+    )
+    for env in envs:
+        python = root / env / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_text("#!/bin/sh\n")
+        python.chmod(0o755)
+    return root
+
+
+def test_doctor_mcp_json_row_names_the_mcp_venv_the_launcher_picks(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_repo_root", lambda: _launcher_clone(tmp_path, envs=[".mcp-venv"]))
+    ok, detail = _rows(make_deps(Recorder(state=ALL_GOOD)))[0][".mcp.json"]
+    assert ok is True and ".mcp-venv/bin/python" in detail and "mcp/run-server" in detail
+
+
+def test_doctor_mcp_json_row_flags_the_legacy_venv_fallback(tmp_path, monkeypatch):
+    """The first update after this release runs the previous release's code, which pulls
+    the launcher but builds no .mcp-venv. The server still starts (from .venv); the row
+    says so and names the fix instead of hiding it behind "not set up"."""
+    monkeypatch.setattr(cli, "_repo_root", lambda: _launcher_clone(tmp_path, envs=[".venv"]))
+    rec = Recorder(state=replace(ALL_GOOD, mcp_deps=False))
+    rec.legacy_mcp_deps = True
+    rows, healthy = _rows(make_deps(rec))
+    ok, detail = rows[".mcp.json"]
+    assert ok is False and "legacy .venv" in detail and "embeddington update" in detail
+    assert healthy is True  # advisory: never changes the verdict
+    assert rows["mcp python"] == (True, "not set up (optional)")
+
+
+def test_doctor_mcp_json_row_is_optional_without_any_server_deps(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_repo_root", lambda: _launcher_clone(tmp_path, envs=[".venv"]))
+    rows, _ = _rows(make_deps(Recorder(state=replace(ALL_GOOD, mcp_deps=False))))
+    assert rows[".mcp.json"] == (True, "not set up (optional)")
+
+
+def test_doctor_mcp_json_row_flags_a_launcher_with_no_environment(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_repo_root", lambda: _launcher_clone(tmp_path, envs=[]))
+    rec = Recorder(state=replace(ALL_GOOD, mcp_deps=False))
+    ok, detail = _rows(make_deps(rec))[0][".mcp.json"]
+    assert ok is False and "embeddington-setup" in detail
+
+
 def test_doctor_reports_the_smoke_result_without_failing(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path)
     deps = make_deps(Recorder(state=ALL_GOOD))
@@ -1087,11 +1140,49 @@ def test_update_flow_writes_the_shim():
     assert rec.shim_calls == ["write", ("offer", True)]
 
 
-def test_menu_update_writes_the_shim_before_updating():
-    # The previous release's in-memory update can't write it; this (new) code can.
+def test_menu_update_writes_the_shim_once_through_the_update_flow():
+    """The update flow's own command step writes it; the menu adds no second write."""
     rec = Recorder(state=ALL_GOOD)
     assert _run_capturing(["--yes"], rec)[0] == 0  # --yes picks Update from the menu
-    assert rec.shim_calls[0] == "write"
+    assert rec.shim_calls == ["write", ("offer", True)]
+
+
+def _target_appears_after_resync(rec, *, ever=True):
+    """command_target_present: False until resync_venv runs, then `ever`."""
+    return lambda: ever and "resync_venv" in rec.order
+
+
+def test_a_missing_command_target_is_resynced_once_then_claimed():
+    """A hand-pulled clone never re-synced .venv, so the shim would point at nothing."""
+    rec = Recorder(state=ALL_GOOD)
+    rc, text = _run_capturing(
+        ["--update", "--yes"], rec, command_target_present=_target_appears_after_resync(rec)
+    )
+    assert rc == 0
+    assert rec.order.count("resync_venv") == 1
+    assert "embeddington status | update | start | check" in text
+
+
+def test_a_command_target_still_missing_is_never_claimed():
+    rec = Recorder(state=ALL_GOOD)
+    rc, text = _run_capturing(
+        ["--update", "--yes"],
+        rec,
+        command_target_present=_target_appears_after_resync(rec, ever=False),
+    )
+    assert rc == 0
+    assert rec.order.count("resync_venv") == 1
+    assert "embeddington status | update" not in text
+    assert "Command:" in text and "one-line installer" in text
+    assert not [c for c in rec.shim_calls if c != "write"], "no PATH offer for a missing command"
+
+
+def test_a_present_command_target_is_not_resynced():
+    rec = Recorder(state=ALL_GOOD)
+    rc, text = _run_capturing(["--update", "--yes"], rec)
+    assert rc == 0
+    assert "resync_venv" not in rec.order
+    assert "embeddington status | update | start | check" in text
 
 
 def test_menu_quit_writes_nothing():

@@ -8,6 +8,7 @@ stays import-free of the others.
 import argparse
 import json
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -165,6 +166,7 @@ def _production_deps(repo_root, args, run=None, note=None):
             run(["git", "-C", str(repo_root), "diff", "--name-only", pre_sha, "HEAD"])
         ),
         "mcp_deps_installed": lambda: mcp_env.mcp_deps_installed(run, repo_root),
+        "legacy_mcp_deps": lambda: mcp_env.legacy_mcp_deps(run, repo_root),
         "resync_mcp_deps": lambda _c: mcp_env.ensure_mcp_env(run, repo_root),
         "resync_venv": lambda _c: run(
             [str(repo_root / ".venv" / "bin" / "pip"), "install", "-e", ".[setup]"],
@@ -186,6 +188,7 @@ def _production_deps(repo_root, args, run=None, note=None):
         ),
         "read_update_record": lambda: update_record.read_record(),
         "write_shim": lambda: path_shim.write_shim(repo_root, Path.home()),
+        "command_target_present": lambda: path_shim.shim_target(repo_root).exists(),
         "offer_path_entry": lambda console, assume_yes, input_fn: path_shim.offer_path_entry(
             console,
             home=Path.home(),
@@ -290,9 +293,15 @@ def _command_step(console, deps, args, input_fn):
     The shim is idempotent and silent; the PATH question is only asked when the shim is
     usable, and never in an unattended run (the choice is left for a person).
 
+    The shim points at the clone's ``.venv/bin/embeddington``, which exists only once the
+    package is installed in ``.venv``. An update re-syncs ``.venv`` only when packaging
+    changed in the pull, so a clone pulled by hand can be missing it: re-sync once here,
+    and claim the command only when its target is really there.
+
     Args:
         console: rich Console.
-        deps: the step-function bundle (needs "write_shim" and "offer_path_entry").
+        deps: the step-function bundle (needs "write_shim", "offer_path_entry",
+            "command_target_present" and "resync_venv").
         args: parsed CLI args (needs .yes).
         input_fn: prompt reader.
 
@@ -304,6 +313,13 @@ def _command_step(console, deps, args, input_fn):
         return "  Command:   a different file is at ~/.local/bin/embeddington — left alone"
     if shim == "failed":
         return "  Command:   couldn't write ~/.local/bin/embeddington"
+    if not deps["command_target_present"]():
+        deps["resync_venv"](console)
+        if not deps["command_target_present"]():
+            return (
+                "  Command:   not installed yet — re-run the one-line installer to add the "
+                "embeddington command"
+            )
     outcome = deps["offer_path_entry"](console, args.yes, input_fn)
     if outcome == "on-path":
         return "  Command:   embeddington status | update | start | check"
@@ -598,25 +614,85 @@ def _notice_if_stale(console, deps):
     )
 
 
+_NOT_SET_UP = "not set up (optional)"
+
+
+def _launcher_row(deps, st, root):
+    """The `.mcp.json` row when the file names the in-clone launcher.
+
+    Reports which interpreter `mcp/run-server` would pick. Falling back to the legacy
+    `.venv` is what an install looks like after its first update under the previous
+    release's code: the server still starts, and the next update moves it to `.mcp-venv`.
+    """
+    if not (root / mcp_env.LAUNCHER).exists():
+        return (".mcp.json", False, f"names {mcp_env.LAUNCHER}, which isn't there")
+    python = mcp_env.launcher_python(root)
+    if python is None:
+        return (
+            ".mcp.json",
+            False,
+            f"{mcp_env.LAUNCHER} finds no Python environment — run embeddington-setup",
+        )
+    if python == mcp_env.mcp_python(root):
+        if not st.mcp_deps:
+            return (".mcp.json", True, _NOT_SET_UP)
+        return (".mcp.json", True, f"{mcp_env.LAUNCHER} runs {mcp_env.MCP_ENV_DIR}/bin/python")
+    if not deps["legacy_mcp_deps"]():
+        # .venv without the server's deps is the installer's own env: nobody set MCP up.
+        return (".mcp.json", True, _NOT_SET_UP)
+    return (
+        ".mcp.json",
+        False,
+        f"{mcp_env.LAUNCHER} falls back to the legacy .venv — run `embeddington update`",
+    )
+
+
+def _project_config_row(deps, st, root):
+    """The advisory `.mcp.json` row: does the in-clone config's server start?
+
+    Args:
+        deps: the step-function bundle (needs "legacy_mcp_deps").
+        st: the detected InstallState.
+        root: the clone root.
+
+    Returns:
+        (".mcp.json", ok, detail).
+    """
+    try:
+        servers = json.loads((root / ".mcp.json").read_text()).get("mcpServers", {})
+        commands = [spec.get("command", "") for spec in servers.values()]
+    except FileNotFoundError:
+        return (".mcp.json", True, "none in this clone")
+    except (OSError, ValueError, AttributeError):
+        return (".mcp.json", False, "can't be read as JSON")
+    if mcp_env.LAUNCHER in commands:
+        return _launcher_row(deps, st, root)
+    if not st.mcp_deps:
+        return (".mcp.json", True, _NOT_SET_UP)
+    # A bare name (`uv`, `python3`) is looked up on PATH, not in the clone.
+    gone = [c for c in commands if c and not ((root / c).exists() if "/" in c else shutil.which(c))]
+    if gone:
+        return (".mcp.json", False, f"names {gone[0]}, which isn't there")
+    return (".mcp.json", True, "its interpreter exists")
+
+
 def _mcp_wiring_rows(deps, st):
     """The three advisory doctor rows about how Claude reaches the server.
 
     All three are advisory: MCP stays optional, so none of them may change the exit code.
 
     Args:
-        deps: the step-function bundle (needs "registered_command" and
-            "smoke_test_server").
+        deps: the step-function bundle (needs "registered_command", "smoke_test_server"
+            and "legacy_mcp_deps").
         st: the detected InstallState.
 
     Returns:
         Rows of (name, ok, detail): mcp python, .mcp.json, mcp tools.
     """
-    if not st.mcp_deps:
-        return [
-            (name, True, "not set up (optional)")
-            for name in ("mcp python", ".mcp.json", "mcp tools")
-        ]
     root = _repo_root()
+    config_row = _project_config_row(deps, st, root)
+    if not st.mcp_deps:
+        return [("mcp python", True, _NOT_SET_UP), config_row, ("mcp tools", True, _NOT_SET_UP)]
     expected = mcp_env.mcp_python(root)
 
     registered = deps["registered_command"]()
@@ -632,20 +708,6 @@ def _mcp_wiring_rows(deps, st):
         )
     else:
         python_row = ("mcp python", True, f"Claude is wired to {expected}")
-
-    project_file = root / ".mcp.json"
-    try:
-        servers = json.loads(project_file.read_text()).get("mcpServers", {})
-        commands = [spec.get("command", "") for spec in servers.values()]
-    except (OSError, ValueError, AttributeError):
-        config_row = (".mcp.json", True, "none in this clone")
-    else:
-        gone = [c for c in commands if c and not (root / c).exists()]
-        config_row = (
-            (".mcp.json", False, f"names {gone[0]}, which isn't there")
-            if gone
-            else (".mcp.json", True, "its interpreter exists")
-        )
 
     status, detail = deps["smoke_test_server"]()
     tools_row = (
@@ -928,9 +990,6 @@ def _menu(console, deps, st, args, input_fn):
         return deps["run_uninstall"](console, args.yes, args.really_delete_data, input_fn)
     if choice == "r":
         return _install_flow(console, deps, st, args, input_fn)
-    # An update already running in memory is the previous release's code, so the first
-    # update after the command shipped could not write the shim. This run is the new code.
-    deps["write_shim"]()
     # Update: the fast idempotent pass (data + container config + .env + conditional venv).
     return _update_flow(console, deps, args, input_fn)
 
