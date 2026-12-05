@@ -8,8 +8,9 @@ import argparse
 import sys
 from pathlib import Path
 
-from installer.engine import jsonout, plan
+from installer.engine import cards, jsonout, plan
 from installer.engine.context import EngineContext
+from installer.errors import SetupError
 
 
 def _build_parser():
@@ -32,12 +33,22 @@ def main(argv=None, *, ctx=None):
     Returns:
         The process exit code.
     """
-    args = _build_parser().parse_args(argv)
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if args.install_dir and not args.launcher:
+        parser.error("--install-dir goes with --launcher")
     if ctx is None:
         root = Path(__file__).resolve().parents[2]
         ctx = EngineContext.production(root, json_mode=True)
     install_dir = Path(args.install_dir).expanduser() if args.install_dir else None
-    doc = plan.build_install_plan(ctx, launcher=args.launcher, install_dir=install_dir)
+    try:
+        doc = plan.build_install_plan(ctx, launcher=args.launcher, install_dir=install_dir)
+    except SetupError as err:
+        cards.record(
+            ctx.state_dir(), err, flow="install-plan", at=ctx.now().isoformat(timespec="seconds")
+        )
+        jsonout.emit({"schema": 1, "kind": "install-plan", "error": cards.card(err)})
+        return jsonout.EXIT_FAILED
     jsonout.emit(doc)
     return jsonout.EXIT_OK
 

@@ -10,6 +10,12 @@ GB = 2**30
 Usage = namedtuple("Usage", "total used free")
 
 
+def _listdir(p, contents, unreadable):
+    if p in {Path(u) for u in unreadable}:
+        raise PermissionError(13, "denied")
+    return contents.get(p, [])
+
+
 def _check(
     path,
     *,
@@ -19,25 +25,37 @@ def _check(
     writable=True,
     free_gb=100,
     clone=False,
+    realpath=None,
+    cwd="/work",
+    files=(),
+    unreadable=(),
 ):
     """Run check_install_dir on a fake filesystem; returns {name: PathCheck}."""
     existing = {Path(p) for p in existing}
+    files = {Path(p) for p in files}
     contents = {Path(k): v for k, v in (contents or {}).items()}
     markers = {"install.sh", "installer", "consumer", ".git"} if clone else set()
 
     def exists(p):
         p = Path(p)
-        return p in existing or p in contents or (p.name in markers and p.parent == Path(path))
+        return (
+            p in existing
+            or p in files
+            or p in contents
+            or (p.name in markers and p.parent == Path(path))
+        )
 
     result = paths.check_install_dir(
         path,
         home=HOME,
         platform=platform,
         exists=exists,
-        is_dir=lambda p: Path(p) in existing or Path(p) in contents,
-        listdir=lambda p: contents.get(Path(p), []),
+        is_dir=lambda p: (Path(p) in existing or Path(p) in contents) and Path(p) not in files,
+        listdir=lambda p: _listdir(Path(p), contents, unreadable),
         access=lambda _p, _mode: writable,
         disk_usage=lambda _p: Usage(500 * GB, 0, free_gb * GB),
+        realpath=realpath or (lambda p: str(p)),
+        cwd=lambda: Path(cwd),
     )
     return {c.name: c for c in result}
 
@@ -134,3 +152,55 @@ def test_is_embeddington_clone_needs_markers(tmp_path):
     (tmp_path / ".git").unlink()
     (tmp_path / ".git").mkdir()
     assert paths.is_embeddington_clone(tmp_path)
+
+
+def test_check_install_dir_macos_paths_are_case_insensitive():
+    for rel in ("documents/x", "DOCUMENTS/x", "library/mobile documents/x", "downloads"):
+        assert _check(HOME / rel, existing=[HOME])["protected-folder"].level == "warn", rel
+    assert _check(HOME / "library/cloudstorage/x", existing=[HOME])["cloud-synced"].level == "warn"
+
+
+def test_check_install_dir_lowercase_documents_is_fine_on_linux():
+    assert "protected-folder" not in _check(HOME / "documents/x", platform="linux", existing=[HOME])
+
+
+def test_check_install_dir_sees_a_symlink_into_documents_and_names_the_target():
+    real = lambda p: str(HOME / "Documents/code") if str(p) == str(HOME / "code") else str(p)  # noqa: E731
+    got = _check(HOME / "code", existing=[HOME, HOME / "code"], realpath=real)
+    assert got["protected-folder"].level == "warn"
+    assert str(HOME / "Documents/code") in got["protected-folder"].message
+
+
+def test_check_install_dir_sees_a_symlink_into_cloud_storage():
+    real = lambda p: str(HOME / "Library/CloudStorage/Box") if str(p) == str(HOME / "b") else str(p)  # noqa: E731
+    got = _check(HOME / "b/new", existing=[HOME, HOME / "b"], realpath=real)
+    assert got["cloud-synced"].level == "warn"
+    assert "Library/CloudStorage/Box/new" in got["cloud-synced"].message
+
+
+def test_check_install_dir_expands_only_a_leading_tilde():
+    odd = _check("foo~bar", existing=["/work"], cwd="/work")
+    assert odd["writable"].level == "ok"
+    for text, shown in (("~user/x", "/work/~user/x"), ("foo~bar", "/work/foo~bar")):
+        got = _check(text, existing=["/work"], contents={shown: ["f"]})
+        assert shown in got["empty"].message, text
+
+
+def test_check_install_dir_refuses_a_regular_file():
+    target = HOME / "afile"
+    got = _check(target, existing=[HOME], files=[target])
+    assert got["empty"].level == "refuse" and "file" in got["empty"].message
+
+
+def test_check_install_dir_refuses_an_unreadable_folder_without_crashing():
+    target = HOME / "locked"
+    got = _check(target, existing=[HOME], contents={target: ["x"]}, unreadable=[target])
+    assert got["empty"].level == "refuse"
+    assert "can't read" in got["empty"].message
+
+
+def test_check_install_dir_anchors_a_relative_path_to_the_current_directory():
+    got = _check("sub/dir", existing=["/work"], cwd=str(HOME / "Documents"))
+    assert got["protected-folder"].level == "warn"
+    deep = _check("a/b/c/d/e/f/g/h", existing=["/work"], cwd="/work")
+    assert deep["depth"].level == "ok"

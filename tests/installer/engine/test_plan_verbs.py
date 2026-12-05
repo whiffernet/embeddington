@@ -88,3 +88,26 @@ def test_install_json_without_plan_is_a_usage_error(capsys):
     with pytest.raises(SystemExit) as exc:
         command.main(["install", "--json"])
     assert exc.value.code == 2
+
+
+def test_engine_main_install_dir_without_launcher_is_a_usage_error(capsys):
+    with pytest.raises(SystemExit) as exc:
+        engine_main.main(["plan", "--json", "--install-dir", "/tmp/x"])
+    assert exc.value.code == 2
+
+
+def test_engine_main_setup_error_is_one_json_error_document(
+    ctx_factory, capsys, monkeypatch, tmp_path
+):
+    from installer.errors import SetupError
+
+    def boom(*_a, **_k):
+        raise SetupError("EMB-72", "Plan failed on purpose.", "Try again.")
+
+    monkeypatch.setattr(plan, "build_install_plan", boom)
+    ctx = ctx_factory()
+    assert engine_main.main(["plan", "--json"], ctx=ctx) == 1
+    out, _err = capsys.readouterr()
+    doc = json.loads(out)
+    assert doc["kind"] == "install-plan" and doc["error"]["code"] == "EMB-72"
+    assert (ctx.state_dir() / "errors.jsonl").exists()

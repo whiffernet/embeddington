@@ -51,14 +51,50 @@ def is_embeddington_clone(path, *, exists=Path.exists):
     return all(exists(root / name) for name in ("install.sh", "installer", "consumer", ".git"))
 
 
-def _under(path, base):
-    return path == base or base in path.parents
+def _under(path, base, *, fold=False):
+    """True when ``path`` is ``base`` or inside it (parts compared casefolded when ``fold``)."""
+    mine, theirs = Path(path).parts, Path(base).parts
+    if fold:
+        mine, theirs = tuple(p.casefold() for p in mine), tuple(p.casefold() for p in theirs)
+    return mine[: len(theirs)] == theirs
+
+
+def _expand(text, home, cwd):
+    """Expand a leading ``~`` or ``~/`` only, then anchor a relative path to ``cwd``."""
+    if text == "~":
+        target = home
+    elif text.startswith("~/"):
+        target = home / text[2:]
+    else:
+        target = Path(text)
+    return target if target.is_absolute() else Path(cwd()) / target
 
 
 def _nearest_existing(path, exists):
     while not exists(path) and path != path.parent:
         path = path.parent
     return path
+
+
+def _emptiness(target, exists, is_dir, listdir):
+    """The ``empty`` check: a file, an unreadable folder or a non-clone with files refuses."""
+    if not exists(target):
+        return PathCheck("empty", "ok", "The folder doesn't exist yet.")
+    if not is_dir(target):
+        return PathCheck("empty", "refuse", f"{target} is a file, not a folder.")
+    try:
+        entries = listdir(target)
+    except OSError:
+        return PathCheck("empty", "refuse", f"I can't read the folder {target}.")
+    if not entries:
+        return PathCheck("empty", "ok", "The folder is empty.")
+    if is_embeddington_clone(target, exists=exists):
+        return PathCheck("empty", "ok", "This is already an embeddington folder.")
+    return PathCheck(
+        "empty",
+        "refuse",
+        f"{target} already has other files in it. Use {target / 'embeddington'} instead.",
+    )
 
 
 def check_install_dir(
@@ -71,11 +107,14 @@ def check_install_dir(
     listdir=os.listdir,
     access=os.access,
     disk_usage=shutil.disk_usage,
+    realpath=os.path.realpath,
+    cwd=Path.cwd,
 ):
     """Check a folder as a place to install embeddington. Changes nothing.
 
     Args:
-        path: The proposed folder (``~`` is expanded against ``home``).
+        path: The proposed folder (a leading ``~`` is expanded against ``home``; a
+            relative path is anchored to ``cwd``).
         home: The user's home directory.
         platform: ``darwin``, ``linux`` or ``wsl2``.
         exists: Path existence check.
@@ -83,37 +122,56 @@ def check_install_dir(
         listdir: Directory listing.
         access: ``os.access``-compatible check; called as ``access(path, os.W_OK)``.
         disk_usage: ``shutil.disk_usage``-compatible callable.
+        realpath: ``os.path.realpath``-compatible; the nearest existing ancestor is resolved
+            so a symlink into a protected or synced folder is seen.
+        cwd: Current-directory callable, used to anchor a relative path.
 
     Returns:
         A list of PathCheck: a warning or refusal for each problem, a ``depth`` note for a
         very long path, and ``ok`` rows for the checks that passed.
     """
     home = Path(home)
-    text = str(path)
-    target = home / text[2:] if text.startswith("~/") else Path(text.replace("~", str(home), 1))
+    target = _expand(str(path), home, cwd)
+    near = _nearest_existing(target, exists)
+    resolved = Path(realpath(near)) / target.relative_to(near)
+    homes = [home, Path(realpath(home))]
+    fold = platform == "darwin"
     checks = []
 
-    protected = platform == "darwin" and any(_under(target, home / p) for p in _MAC_PROTECTED)
-    if protected:
-        checks.append(
-            PathCheck(
-                "protected-folder",
-                "warn",
-                "macOS keeps Documents, Desktop, Downloads and iCloud Drive private, so "
-                "background updates can't read them. A folder like ~/embeddington works better.",
+    def where(place):
+        return f"{target}" if place == target else f"{place} (where {target} points)"
+
+    def hit(bases, names=()):
+        """The first of target/resolved that lies in one of ``bases``, else None."""
+        for place in dict.fromkeys([target, resolved]):
+            rel = [place.relative_to(h).parts for h in homes if _under(place, h, fold=fold)]
+            rel = rel or [place.parts]
+            if any(_under(place, b, fold=fold) for b in bases) or any(
+                part.casefold().startswith(names) for parts in rel for part in parts
+            ):
+                return place
+        return None
+
+    if fold:
+        place = hit([h / p for h in homes for p in _MAC_PROTECTED])
+        if place:
+            checks.append(
+                PathCheck(
+                    "protected-folder",
+                    "warn",
+                    f"{where(place)} is in a folder macOS keeps private (Documents, Desktop, "
+                    "Downloads, iCloud Drive), so background updates can't read it. "
+                    "A folder like ~/embeddington works better.",
+                )
             )
-        )
-    relative = target.relative_to(home).parts if _under(target, home) else target.parts
-    cloud = any(_under(target, home / p) for p in _CLOUD) or any(
-        part.lower().startswith(_CLOUD_NAMES) for part in relative
-    )
-    if cloud:
+    place = hit([h / p for h in homes for p in _CLOUD], _CLOUD_NAMES)
+    if place:
         checks.append(
             PathCheck(
                 "cloud-synced",
                 "warn",
-                "This folder is synced to the cloud. Syncing can slow the data folders down "
-                "or conflict with them; a plain local folder is safer.",
+                f"{where(place)} is synced to the cloud. Syncing can slow the data folders "
+                "down or conflict with them; a plain local folder is safer.",
             )
         )
 
@@ -123,20 +181,7 @@ def check_install_dir(
     else:
         checks.append(PathCheck("writable", "refuse", f"You can't write to {anchor}."))
 
-    if exists(target) and is_dir(target) and listdir(target):
-        if is_embeddington_clone(target, exists=exists):
-            checks.append(PathCheck("empty", "ok", "This is already an embeddington folder."))
-        else:
-            checks.append(
-                PathCheck(
-                    "empty",
-                    "refuse",
-                    f"{target} already has other files in it. "
-                    f"Use {target / 'embeddington'} instead.",
-                )
-            )
-    else:
-        checks.append(PathCheck("empty", "ok", "The folder is empty or doesn't exist yet."))
+    checks.append(_emptiness(target, exists, is_dir, listdir))
 
     free = disk_usage(anchor).free
     shown = f"{free / GB:.0f} GB free"
