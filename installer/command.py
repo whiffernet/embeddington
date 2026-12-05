@@ -4,9 +4,10 @@
 it is deliberately thin: ``check``, ``update`` and ``start`` map onto flags of
 `installer.cli.main`, ``status`` onto `installer.status`, and the engine verbs
 (``errors``, ``propose``, ``pending``, ``approve``, ``reject``, ``settings``) onto
-`installer.engine.verbs`. With no subcommand it opens the wizard on a terminal and prints
-the status report anywhere else. ``update`` and ``start`` with no terminal on stdin run
-unattended, exactly as with ``--yes``.
+`installer.engine.verbs`. ``install`` opens the wizard like bare ``embeddington`` (``--yes``
+runs it unattended, ``--plan`` prints the read-only plan). With no subcommand it opens the
+wizard on a terminal and prints the status report anywhere else.
+``update`` and ``start`` with no terminal on stdin run unattended, exactly as with ``--yes``.
 
 ``--json`` output is exactly one JSON document on stdout, with no banner and no markup.
 """
@@ -33,6 +34,10 @@ def _build_parser():
     ):
         p = sub.add_parser(name, help=text)
         p.add_argument("--yes", action="store_true", help="unattended: no prompts")
+    p = sub.add_parser("install", help="install embeddington (or show the plan first)")
+    p.add_argument("--yes", action="store_true", help="unattended: defaults everywhere, no prompts")
+    p.add_argument("--plan", action="store_true", help="show what would happen; change nothing")
+    p.add_argument("--json", action="store_true", help="with --plan: print one JSON document")
     p = sub.add_parser("errors", help="show the most recent errors, newest first")
     p.add_argument("--json", action="store_true", help="print one JSON document")
     p = sub.add_parser("propose", help="put a change in Pending for a person to approve")
@@ -59,6 +64,15 @@ def _build_parser():
     q.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print JSON")
     q.add_argument("--yes", action="store_true", default=argparse.SUPPRESS, help="unattended")
     return parser
+
+
+def _parse(argv):
+    """Parse ``argv``; ``install --json`` without ``--plan`` is a usage error (exit 2)."""
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "install" and args.json and not args.plan:
+        parser.error("--json goes with --plan")
+    return args
 
 
 # Subcommands handled by installer.engine.verbs, and the handler for each.
@@ -95,12 +109,24 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
     Returns:
         The process exit code.
     """
-    args = _build_parser().parse_args(argv)
+    args = _parse(argv)
     console = ui.make_console() if console is None else console
     repo_root = cli._repo_root()
 
     def get_deps():
         return cli._production_deps(repo_root, None, runner.run) if deps is None else deps
+
+    if args.command == "install" and args.plan:
+        from installer.engine import verbs
+        from installer.engine.context import EngineContext
+
+        ctx = EngineContext.production(repo_root, json_mode=args.json)
+        return verbs.install_verb(args, ctx)
+
+    if args.command == "install":
+        return cli.main(
+            ["--yes"] if args.yes else [], console=console, deps=deps, input_fn=input_fn
+        )
 
     if args.command in ENGINE_VERBS:
         from installer.engine import verbs

@@ -4,7 +4,7 @@ import sys
 from dataclasses import asdict
 
 from installer import ui
-from installer.engine import cards, display, jsonout, pending, settings
+from installer.engine import cards, display, jsonout, pending, plan, settings
 from installer.engine.levels import Route
 from installer.errors import SetupError
 
@@ -213,3 +213,27 @@ def _settings_set(args, ctx):
     else:
         _say(ctx, f"{out.key} is now {out.value}.")
     return jsonout.EXIT_WAITING if waiting else jsonout.EXIT_OK
+
+
+def install_verb(args, ctx):
+    """Print the read-only install plan (``embeddington install --plan``).
+
+    Only plan mode lives here; ``install`` without ``--plan`` runs the wizard or the
+    unattended installer from `installer.command`. Nothing is written on success.
+
+    Args:
+        args: Parsed arguments: ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        0 when printed, 1 on an error card.
+    """
+    try:
+        doc = plan.build_install_plan(ctx, launcher=False)
+    except SetupError as err:
+        return _fail(ctx, args, err, "install-plan")
+    if args.json:
+        jsonout.emit(doc)
+    else:
+        plan.render_plan(ctx, doc)
+    return jsonout.EXIT_OK
