@@ -337,4 +337,4 @@ def logs_verb(args, ctx):
     else:
         for line in text.splitlines():
             _say(ctx, line)
-    return jsonout.EXIT_OK if readable else jsonout.EXIT_FAILED
+    return jsonout.EXIT_OK

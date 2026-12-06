@@ -660,16 +660,87 @@ def test_a_literal_does_not_hide_the_rest_of_an_unquoted_value():
     assert bundle.mask(plain, []) == plain
 
 
-def test_short_numeric_known_values_stay_off_the_list(ctx_factory):
+def test_numeric_known_values_keep_json_valid_and_match_whole_numbers(ctx_factory):
     ctx = make_ctx(ctx_factory, env={"MAX_TOKENS": "12000", "DB_PASSWORD": "83920174"})
     found = bundle.secret_values(ctx)
-    assert "12000" not in found and "83920174" in found
-    assert bundle.mask('{"limit": 12000, "pin": 83920174}', found) == (
-        '{"limit": 12000, "pin": set (length 8)}'
-    )
+    assert "12000" in found and "83920174" in found
+    block = bundle._json({"limit": 12000, "pin": 83920174, "ratio": 12000.5, "n": 7}, found)
+    assert json.loads(block[len("```json\n") : -len("\n```")]) == {
+        "limit": "set (length 5)",
+        "pin": "set (length 8)",
+        "ratio": 12000.5,
+        "n": 7,
+    }
+    assert bundle.mask("took 12000 ms", found) == "took set (length 5) ms"
+    assert bundle.mask("took 12000ms", found) == "took set (length 5)ms"
+    assert bundle.mask("v120001 and 12000.5 and x12000", found) == "v120001 and 12000.5 and x12000"
     text = bundle.build_bundle(ctx, deps=make_deps(Recorder(state=UP)))
+    for blk in json_blocks(text):
+        json.loads(blk)
+    assert "83920174" not in text
+
+
+def test_a_four_digit_numeric_secret_echoed_bare_in_a_log_is_masked(ctx_factory):
+    ctx = make_ctx(ctx_factory, env={"PIN_TOKEN": "4821"}, run=Router("pin is 4821 ok"))
+    text = build(ctx)
+    assert "4821" not in text
+    assert "pin is set (length 4) ok" in text
+
+
+def test_unclosed_quotes_are_bounded_by_the_line_and_never_remasked(ctx_factory):
+    from installer.engine import cards
+    from installer.errors import Evidence
+
+    ctx = make_ctx(ctx_factory, run=Router('log line with a stray " quote'))
+    (ctx.state_dir() / "run.log").write_text('note: api_token: "abc\nnext line\n')
+    for i, tail in enumerate(
+        [
+            'arango | password: "CANARYUQ',
+            "embed | token: 'CANARYUA",
+            'x api_key: "CANARYU3',
+        ]
+    ):
+        err = SetupError("EMB-31", "failed", "fix", evidence=Evidence("docker compose up", 1, tail))
+        cards.record(ctx.state_dir(), err, flow="start", at=f"2026-12-05T12:00:0{i}+00:00")
+    text = build(ctx)
+    heads = [line[3:] for line in text.splitlines() if line.startswith("## ")]
+    assert heads == SECTIONS
     for block in json_blocks(text):
         json.loads(block)
+    for word in ("CANARYUQ", "CANARYUA", "CANARYU3"):
+        assert word not in text
+    assert text.count("set (length 8)") >= 3
+
+
+def test_a_known_value_does_not_hide_the_unlisted_rest_of_a_secret_value():
+    known = ["CANARYKNOWN"]
+    out = bundle.mask("password: CANARYKNOWN CANARYUNLISTED", known)
+    assert "CANARYKNOWN" not in out and "CANARYUNLISTED" not in out
+    out = bundle.mask("PASSWORD=CANARYKNOWN,CANARYUNL", known)
+    assert "CANARYKNOWN" not in out and "CANARYUNL" not in out
+    once = bundle.mask("a PASSWORD=CANARYKNOWN,CANARYUNL b password: CANARYKNOWN x", known)
+    assert bundle.mask(once, known) == once
+
+
+@pytest.mark.parametrize(
+    "text, word",
+    [
+        ("1http://u:CANARYU1@h", "CANARYU1"),
+        ("x.https://CANARYU2@h", "CANARYU2"),
+        ("-postgres://u:CANARYU3@h", "CANARYU3"),
+    ],
+)
+def test_urls_glued_to_other_characters_are_masked(text, word):
+    assert word not in bundle.mask(text, [])
+
+
+@pytest.mark.parametrize("make_text", [lambda n: "a1" * (n // 2), lambda n: "a://" * (n // 4)])
+def test_url_scan_is_linear(make_text):
+    import time
+
+    start = time.monotonic()
+    bundle.mask(make_text(PERF_SIZE), [])
+    assert time.monotonic() - start < 2
 
 
 def test_known_values_are_masked_in_their_json_spellings():

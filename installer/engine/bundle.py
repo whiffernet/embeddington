@@ -53,7 +53,6 @@ _KEY_AT = re.compile(
 _FLAG = re.compile(
     r"(?<![\w-])(?P<key>--[A-Za-z0-9_.-]+)(?P<gap>[ \t]+)(?!set \(length )(?P<val>\S+)"
 )
-_URL = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://(?P<run>\S+)")
 _BEARER = re.compile(r"(?P<head>\bBearer\s+)(?P<val>[A-Za-z0-9._~+/=-]{4,})", re.I)
 _ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=(.*)$")
 _NON_SPACE = re.compile(r"\S*")
@@ -96,15 +95,31 @@ def _userinfo_span(run):
     return None
 
 
+def _url_secret_spans(text):
+    """Yield ``(start, end)`` of the userinfo secret after each ``://`` in ``text``.
+
+    The scheme is not matched, so a URL glued to other characters is still found. Each
+    run of non-space text after ``://`` is looked at once, so the scan is linear.
+    """
+    i = 0
+    while True:
+        i = text.find("://", i)
+        if i < 0:
+            return
+        start = i + 3
+        end = _NON_SPACE.match(text, start).end()
+        span = _userinfo_span(text[start:end])
+        if span is not None and span[0] < span[1]:
+            yield start + span[0], start + span[1]
+        i = max(end, start)
+
+
 def _userinfo_secrets(value):
     """Return the URL userinfo secrets in ``value``, raw and percent-decoded."""
     found = []
-    for hit in _URL.finditer(value):
-        run = hit.group("run")
-        span = _userinfo_span(run)
-        if span and span[0] < span[1]:
-            raw = run[span[0] : span[1]]
-            found.extend([raw, urllib.parse.unquote(raw)])
+    for start, end in _url_secret_spans(value):
+        raw = value[start:end]
+        found.extend([raw, urllib.parse.unquote(raw)])
     return found
 
 
@@ -155,9 +170,7 @@ def secret_values(ctx):
         if _is_secret_key(key):
             values.add(value)
         values.update(_userinfo_secrets(value))
-    # Short all-digit values are limits and ports, not secrets: listing them would break
-    # every JSON number of that value. Key-form masking still covers them.
-    kept = [v for v in values if len(v) >= MIN_SECRET_LENGTH and not (v.isdigit() and len(v) < 6)]
+    kept = [v for v in values if len(v) >= MIN_SECRET_LENGTH]
     return sorted(kept, key=lambda v: (-len(v), v))
 
 
@@ -167,14 +180,15 @@ def _spellings(secret):
 
 
 def _quoted_end(text, start, opener):
-    """Index where the quoted value starting at ``start`` ends; the line's end if unclosed."""
-    closer = opener
+    """Index where the quoted value starting at ``start`` ends: its closing quote on this
+    line, else the end of the line."""
+    line_end = text.find("\n", start)
+    line_end = len(text) if line_end < 0 else line_end
     i = start
     while True:
-        i = text.find(closer, i)
+        i = text.find(opener, i, line_end)
         if i < 0:
-            line_end = text.find("\n", start)
-            return len(text) if line_end < 0 else line_end
+            return line_end
         if opener != '"' or text[i - 1] != "\\" or i == start:
             return i
         i += 1
@@ -191,20 +205,20 @@ def _mask_keyed(text):
         if not _is_secret_key(hit.group("key")):
             continue
         start, opener = hit.end(), hit.group("open")
+        if _MASKED_RE.match(text, start):
+            continue
         if opener:
             end = _quoted_end(text, start, opener)
             value = text[start:end]
         elif "=" in hit.group("sep"):
             end = _NON_SPACE.match(text, start).end()
             value = text[start:end]
-            if _MASKED_RE.match(text, start):
-                continue
         else:
             line_end = text.find("\n", start)
             end = len(text) if line_end < 0 else line_end
             value = text[start:end].rstrip()
             end = start + len(value)
-            if _MASKED_RE.match(text, start) or _PLAIN_VALUE.fullmatch(value.rstrip(",")):
+            if _PLAIN_VALUE.fullmatch(value.rstrip(",")):
                 continue
             if hit.group("close") and _PLAIN_LEAD.match(value):
                 continue
@@ -215,20 +229,39 @@ def _mask_keyed(text):
     return "".join(out) + text[pos:]
 
 
-def _mask_url(hit):
-    run = hit.group("run")
-    span = _userinfo_span(run)
-    if span is None or re.fullmatch(_MASKED, run[span[0] : span[1]]):
-        return hit.group(0)
-    head = hit.group(0)[: len(hit.group(0)) - len(run)]
-    return head + run[: span[0]] + _label(span[1] - span[0]) + run[span[1] :]
+def _mask_urls(text):
+    """Mask the userinfo secret after every ``://`` (the user part stays)."""
+    out, pos = [], 0
+    for start, end in _url_secret_spans(text):
+        if _MASKED_RE.fullmatch(text, start, end):
+            continue
+        out.append(text[pos:start] + _label(end - start))
+        pos = end
+    return "".join(out) + text[pos:]
+
+
+def _replace_known(text, secrets):
+    """Replace each known value, longest first, in each of its JSON spellings.
+
+    An all-digit value is matched only as a whole number (not inside a longer number or
+    word, not before a decimal part), so a secret ``12000`` leaves ``120001`` alone.
+    """
+    forms = {form: len(secret) for secret in secrets if secret for form in _spellings(secret)}
+    for form in sorted(forms, key=len, reverse=True):
+        if not form:
+            continue
+        if form.isdigit():
+            text = re.sub(rf"(?<![\w.]){form}(?!\d|\.\d)", _label(forms[form]), text)
+        else:
+            text = text.replace(form, _label(forms[form]))
+    return text
 
 
 def mask(text, secrets):
     """Replace secret values in ``text`` with ``set (length N)``.
 
-    Known values go first, longest first and in each of their JSON spellings, so a value
-    that contains a shorter one leaves no tail. Then, regardless of the list:
+    The structure is masked first, regardless of the list, so a known value inside a longer
+    secret-named value can't hide the rest of it:
 
     - the value of any secret-named key (``SECRET_KEY`` plus ``EXTRA_SECRET_KEY``) in
       ``KEY=value`` (to the next whitespace), ``KEY: value`` (to the end of the line) and
@@ -237,8 +270,11 @@ def mask(text, secrets):
     - the secret in ``scheme://user:pass@`` (the user stays) and ``scheme://TOKEN@``;
     - ``Bearer`` tokens.
 
-    Over-masking is accepted. ``null``, booleans and numbers are left alone. Masking
-    masked text changes nothing.
+    Then each known value goes, longest first and in each of its JSON spellings, so a
+    value that contains a shorter one leaves no tail.
+
+    Over-masking is accepted. ``null``, booleans and empty containers under a secret key
+    are left alone; numbers there are masked. Masking masked text changes nothing.
 
     Args:
         text: Any text.
@@ -247,10 +283,6 @@ def mask(text, secrets):
     Returns:
         The masked text.
     """
-    forms = {form: len(secret) for secret in secrets if secret for form in _spellings(secret)}
-    for form in sorted(forms, key=len, reverse=True):
-        if form:
-            text = text.replace(form, _label(forms[form]))
     text = _mask_keyed(text)
     text = _FLAG.sub(
         lambda m: (
@@ -260,15 +292,18 @@ def mask(text, secrets):
         ),
         text,
     )
-    text = _URL.sub(_mask_url, text)
-    return _BEARER.sub(lambda m: m.group("head") + _label(len(m.group("val"))), text)
+    text = _mask_urls(text)
+    text = _BEARER.sub(lambda m: m.group("head") + _label(len(m.group("val"))), text)
+    return _replace_known(text, secrets)
 
 
 def _mask_data(value, secrets, *, secret=False):
     """Mask a JSON-ready structure before it is serialised, so escaping can't re-spell it.
 
     Every string leaf goes through `mask`. A non-empty string under a secret-named key
-    becomes ``set (length N)``. ``None``, booleans and numbers are never touched.
+    becomes ``set (length N)``. ``None`` and booleans are never touched. A number becomes a
+    label string when it is under a secret key or equals a known value, so the text passes
+    find no JSON number to break.
     """
     if isinstance(value, dict):
         return {
@@ -279,8 +314,10 @@ def _mask_data(value, secrets, *, secret=False):
         return [_mask_data(v, secrets, secret=secret) for v in value]
     if isinstance(value, str):
         return _label(len(value)) if secret and value else mask(value, secrets)
-    if secret and isinstance(value, (int, float)) and not isinstance(value, bool):
-        return _label(len(str(value)))
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        shown = str(value)
+        if secret or mask(shown, secrets) != shown:
+            return _label(len(shown))
     return value
 
 
