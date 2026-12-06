@@ -400,3 +400,39 @@ def test_identifying_text_reads_the_words_not_the_markup(monkeypatch):
     assert identifying_text("<svg><text>logged in as rich</text></svg>") == ["rich"]
     assert identifying_text("<svg><text>see /home/someone/x</text></svg>") == ["/home/"]
     assert identifying_text("<svg><text>/Users/other/x</text></svg>") == ["/Users/other"]
+
+
+def _embeddington_verbs():
+    """Every verb the ``embeddington`` command's own parser knows, read from the parser."""
+    import argparse
+
+    from installer import command
+
+    parser = command._build_parser()
+    (action,) = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+    return sorted(action.choices)
+
+
+def _verbs_missing_from(text, verbs):
+    """The verbs that never appear as ``embeddington <verb>`` in ``text``."""
+    return [v for v in verbs if not re.search(rf"embeddington {re.escape(v)}\b", text)]
+
+
+def test_readme_names_every_embeddington_verb():
+    """Each verb in the command's parser is in the README's table or docs/commands.md."""
+    verbs = _embeddington_verbs()
+    assert len(verbs) >= 15, f"the parser yielded too few verbs to trust: {verbs}"
+    commands = _ROOT / "docs" / "commands.md"
+    text = _readme_text() + (commands.read_text(encoding="utf-8") if commands.exists() else "")
+    missing = _verbs_missing_from(text, verbs)
+    assert not missing, f"README.md / docs/commands.md never name: {missing}"
+
+
+def test_the_verb_check_goes_red_when_a_verb_is_missing():
+    """Not vacuous: drop one verb from the text and the check must name exactly it."""
+    verbs = _embeddington_verbs()
+    full = "\n".join(f"`embeddington {v}`" for v in verbs)
+    assert _verbs_missing_from(full, verbs) == []
+    without = full.replace("`embeddington bundle`", "")
+    assert _verbs_missing_from(without, verbs) == ["bundle"]
+    assert _verbs_missing_from("embeddington statusx", ["status"]) == ["status"]

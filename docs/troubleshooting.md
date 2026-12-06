@@ -4,7 +4,9 @@
 
 Every installer *failure* prints an `[EMB-nn]` code with a fix line already attached.
 Find yours below for the full story. If you are reporting a problem, send the run log —
-the first section says where it is.
+the first section says where it is — or run `embeddington bundle` and hand your own Claude
+the file it writes (passwords, tokens and keys are masked; the other verbs are in
+[commands.md](commands.md)).
 
 Back to the [README](../README.md).
 
