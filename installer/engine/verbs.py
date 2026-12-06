@@ -383,16 +383,26 @@ def stop_verb(args, ctx, *, get_deps):
     Returns:
         0 when stopped, 1 with an error card (EMB-35) when docker couldn't.
     """
-    from installer import stack
+    from installer import runlog, stack
 
     failure = None
     quiet = jsonout.stdout_to_stderr() if args.json else contextlib.nullcontext()
-    with quiet:
+    log = runlog.open_log(ctx.state_dir())  # just-do-it work is logged; never raises
+    try:
+        with quiet:
+            try:
+                stack.compose_stop(runlog.wrap(ctx.run, log), ctx.repo_root / "consumer")
+                runlog.note(log, "stop: the containers are stopped")
+                report = _status_document(ctx, get_deps) if args.json else None
+            except SetupError as err:
+                runlog.note(log, f"{err.code} {err.friendly}")
+                failure = err
+    finally:
         try:
-            stack.compose_stop(ctx.run, ctx.repo_root / "consumer")
-            report = _status_document(ctx, get_deps) if args.json else None
-        except SetupError as err:
-            failure = err
+            if log.handle is not None:
+                log.handle.close()
+        except OSError:
+            pass
     if failure is not None:
         return _fail(ctx, args, failure, "stop-result")
     if args.json:

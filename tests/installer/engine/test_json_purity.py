@@ -121,6 +121,30 @@ def test_stop_failure_is_emb35_with_evidence(machine, capfd):
     assert cards.recent_cards(m.ctx.state_dir())[0]["code"] == "EMB-35"
 
 
+def _journal(m):
+    from installer import runlog
+
+    return runlog.log_path(m.ctx.state_dir()).read_text()
+
+
+@pytest.mark.parametrize("flag", [[], ["--json"]])
+def test_stop_writes_the_command_and_outcome_to_the_run_journal(machine, capfd, flag):
+    m = machine()
+    assert command.main(["stop", *flag], deps=m.deps) == 0
+    capfd.readouterr()
+    text = _journal(m)
+    assert "docker compose stop  rc=0" in text
+    assert "stopped" in text.lower()
+
+
+def test_a_failing_stop_is_in_the_run_journal(machine, capfd):
+    m = machine(run=FakeRun([RunResult(1, "", "cannot reach daemon")]))
+    assert command.main(["stop", "--json"], deps=m.deps) == 1
+    capfd.readouterr()
+    text = _journal(m)
+    assert "docker compose stop  rc=1" in text and "EMB-35" in text
+
+
 def test_compose_stop_redacts_known_passwords_from_evidence(tmp_path):
     (tmp_path / ".env").write_text(f"ARANGO_ROOT_PASSWORD={CANARY}\n")
     bad = FakeRun([RunResult(1, f"stopping with {CANARY}", "")])
