@@ -203,3 +203,100 @@ def trim_edge_provenance(stored, release):
     if not kept:
         return None
     return _with_entries(stored, kept)
+
+
+_ENTITY_LIST_FIELDS = ("name_variants", "source_documents")
+
+
+def _entity_list(doc, field, which):
+    """Return ``doc[field]`` as a list, treating a missing key as empty.
+
+    Raises:
+        RecordError: If ``doc`` is not a dict or the field is present but not
+            a list.
+    """
+    if not isinstance(doc, dict):
+        raise RecordError(f"{which} entity must be a dict")
+    value = doc.get(field, [])
+    if not isinstance(value, list):
+        raise RecordError(f"{which} entity {field} must be a list; refusing to guess")
+    return value
+
+
+def _entity_releases(doc, which):
+    """Return ``doc["releases"]``, which must be present and a list."""
+    if not isinstance(doc, dict):
+        raise RecordError(f"{which} entity must be a dict")
+    releases = doc.get("releases")
+    if not isinstance(releases, list):
+        raise RecordError(f"{which} entity has no releases list; refusing to guess")
+    return releases
+
+
+def merge_entity(stored, incoming, release):
+    """Merge one release's version of an entity into the stored entity.
+
+    ``name`` and ``type`` never change once stored. ``name_variants``,
+    ``source_documents`` and ``releases`` become the sorted union of both
+    docs' values (a missing list counts as empty). ``updated_at`` and
+    ``schema_version`` are the larger of the two, and every other key is the
+    stored doc's.
+
+    Args:
+        stored: The entity doc already in the store, or None if there is none.
+        incoming: The release's entity doc; its ``releases`` must be exactly
+            ``[release]``.
+        release: The release being applied.
+
+    Returns:
+        A new entity doc with canonical (sorted, de-duplicated) lists.
+
+    Raises:
+        RecordError: If ``incoming["releases"]`` is not ``[release]``, if
+            ``stored`` has no ``releases`` list, or if a list field on either
+            doc is present but not a list.
+    """
+    if _entity_releases(incoming, "incoming") != [release]:
+        raise RecordError(f"incoming entity releases must be exactly [{release!r}]")
+    base = incoming if stored is None else stored
+    stored_releases = [] if stored is None else _entity_releases(stored, "stored")
+    out = copy.deepcopy(base)
+    for field in _ENTITY_LIST_FIELDS:
+        both = _entity_list(stored or {}, field, "stored") + _entity_list(
+            incoming, field, "incoming"
+        )
+        out[field] = sorted(set(both))
+    out["releases"] = sorted(set(stored_releases) | {release})
+    if stored is not None:
+        for key in ("updated_at", "schema_version"):
+            value = _max_present(stored.get(key), incoming.get(key))
+            if value is not None:
+                out[key] = value
+    return out
+
+
+def drop_release_from_entity(entity, release, has_edges):
+    """Remove one release from an entity's ``releases``.
+
+    ``source_documents`` is left alone.
+
+    Args:
+        entity: The entity doc in the store (not mutated).
+        release: The release to drop.
+        has_edges: Whether any edge, from any release, still touches the entity.
+
+    Returns:
+        None when no releases remain and no edge touches the entity (it should
+        be deleted); otherwise a new doc. An entity kept only by an edge ends
+        up with ``releases == []``.
+
+    Raises:
+        RecordError: If ``entity`` has no ``releases`` list.
+    """
+    releases = _entity_releases(entity, "stored")
+    kept = [r for r in releases if r != release]
+    if not kept and not has_edges:
+        return None
+    out = copy.deepcopy(entity)
+    out["releases"] = kept
+    return out
