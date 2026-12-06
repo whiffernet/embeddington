@@ -16,10 +16,8 @@ own platform documentation, © ServiceNow, published under the Apache License 2.
 derived artifacts shipped here (Qdrant chunk embeddings, `entities_v3`, `relationships_v3`)
 are redistributed under those same terms.
 
-Nothing in this graph is authoritative on its own. Every relationship carries the
-`source_document` it came from and the `source_quote` that produced it, precisely so a claim
-can be checked against the sentence that produced it. When the graph and the docs disagree,
-**the docs are right** — extraction is lossy, and an edge is a compression of a sentence.
+Nothing in this graph is authoritative on its own: when the graph and the docs disagree,
+**the docs are right** ([why](../README.md#why-the-juice-is-worth-the-squeeze-graph-vs-search-vs-the-docs)).
 
 ## Careful, man (third-party components)
 

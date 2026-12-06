@@ -41,6 +41,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 
 ## The verbs
 
+`embeddington` on its own opens the wizard in a terminal and prints `status` anywhere else.
+
 - `embeddington status` (`--json`): what's running, how fresh the data is, who has connected.
 - `embeddington check` (`--json`): the health check. Changes nothing; exit 0 when healthy.
 - `embeddington update`, `embeddington start` (`--yes`, `--json`): get the latest code and
@@ -71,10 +73,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 - `embeddington bundle` (`--no-copy`, `--json`): write one Markdown file with versions,
   settings, status, pending changes, recent errors and logs, and copy its text to the
   clipboard unless `--no-copy`. Passwords, tokens and keys are masked. It lands in
-  `bundles/` under your state directory: `$EMBEDDINGTON_HOME` when that is set, else
-  `$XDG_DATA_HOME/embeddington` when that is set, else `~/.local/share/embeddington`.
-  Paste it into your own Claude. If it can't be written, that's
-  [EMB-74](troubleshooting.md#emb-74).
+  `bundles/` under your [state directory](configuration.md#the-state-directory). Paste it
+  into your own Claude. If it can't be written, that's [EMB-74](troubleshooting.md#emb-74).
 - `embeddington uninstall` (`--yes`, `--really-delete-data`): remove embeddington, asking
   about each item. With `--yes` it removes these without asking: the daily-update crontab
   line, the Claude MCP registration, the `embeddington` command (not the PATH lines in

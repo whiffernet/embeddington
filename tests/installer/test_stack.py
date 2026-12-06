@@ -74,6 +74,11 @@ def test_compose_up_streams_and_raises_emb31_on_failure(tmp_path):
     with pytest.raises(errors.SetupError) as exc:
         stack.compose_up(bad, tmp_path)
     assert exc.value.code == "EMB-31"
+    # The run log's whereabouts, by URL: the card prints from any folder, not the clone (#175).
+    assert (
+        "https://github.com/whiffernet/embeddington/blob/main/docs/troubleshooting.md#the-run-log"
+        in exc.value.fix
+    )
 
 
 def make_clock(step=5):

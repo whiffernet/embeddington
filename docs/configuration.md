@@ -1,6 +1,6 @@
 # Configuration
 
-> _"That rug really tied the room together."_
+> _"Or His Dudeness, or Duder, or El Duderino, if you're not into the whole brevity thing."_
 
 Flags, pointing it at other services, the ArangoDB settings, and storage. Back to the
 [README](../README.md).
@@ -18,13 +18,6 @@ Flags, pointing it at other services, the ArangoDB settings, and storage. Back t
 | `EMBEDDINGTON_INSTALL_DIR` | remembered install, else `~/embeddington`        | Where to clone and install. Overrides the remembered location; skips the prompt           |
 | `EMBEDDINGTON_CLONE_URL`   | `https://github.com/whiffernet/embeddington.git` | Clone source override (CI, forks)                                                         |
 | `EMBEDDINGTON_DOCKER_BIN`  | unset                                            | Full path to your `docker` CLI, for a runtime installed somewhere the wizard doesn't look |
-
-**Already have Docker?** It's found first — before any install is offered — even when it
-isn't on your `PATH`. OrbStack in particular puts its CLI in `~/.orbstack/bin` and gets
-it onto `PATH` through a shell-init edit, which a non-login shell (a VS Code integrated
-terminal, say) never reads. The wizard checks the usual homes, uses whatever it finds
-for that run, and if yours lives somewhere unusual it asks rather than guessing —
-`EMBEDDINGTON_DOCKER_BIN=/path/to/docker` skips the question entirely.
 
 `embeddington-consume update` flags (all optional — `--repo` defaults to
 `whiffernet/embeddington`; override it only if you've forked):
@@ -49,6 +42,15 @@ for that run, and if yours lives somewhere unusual it asks rather than guessing 
 | `0`  | Success (restored, applied diffs, or already up to date)                                                                                                                        |
 | `1`  | Unhandled error                                                                                                                                                                 |
 | `3`  | **Refused**: a baseline was needed, but the stores already hold data and no cursor was found. Nothing was downloaded. Pass `--force-baseline` if you want the ~1 GB re-restore. |
+
+### If Docker isn't on your PATH
+
+**Already have Docker?** It's found first — before any install is offered — even when it
+isn't on your `PATH`. OrbStack in particular puts its CLI in `~/.orbstack/bin` and gets
+it onto `PATH` through a shell-init edit, which a non-login shell (a VS Code integrated
+terminal, say) never reads. The wizard checks the usual homes, uses whatever it finds
+for that run, and if yours lives somewhere unusual it asks rather than guessing —
+`EMBEDDINGTON_DOCKER_BIN=/path/to/docker` skips the question entirely.
 
 ## The state directory
 

@@ -47,7 +47,7 @@ from consumer import (
 from consumer.fetcher import HttpFetcher
 from embeddington.apply import schema_names
 from embeddington.errors import ChecksumError, EmbeddingtonError, SchemaVersionError
-from installer.errors import SetupError
+from installer.errors import SetupError, anchor
 
 QDRANT_URL = "http://localhost:6333"
 ARANGO_URL = "http://localhost:8529"
@@ -226,7 +226,8 @@ def run_import(
             "EMB-45",
             f"The updater could not complete: {exc}",
             "Re-run the installer; if it repeats, run `embeddington-consume update` "
-            "directly for the full error and see docs/troubleshooting.md (EMB-45).",
+            "directly for the full error; what it means is at "
+            f"{anchor('EMB-45')}",
         )
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
         raise SetupError(

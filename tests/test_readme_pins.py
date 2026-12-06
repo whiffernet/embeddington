@@ -13,12 +13,13 @@ when a pin moves -- which is exactly the moment these tests fail and force it.
 The table lives in docs/licenses.md since the README became a landing page (#175).
 
 The docs' links and pictures are pinned here too: every image a page shows must exist,
-every relative link between the README, CONTRIBUTING.md and docs/ must land (anchor
+every relative link between the README, CONTRIBUTING.md, SECURITY.md and docs/ must land (anchor
 included), the README must stay a landing page of 300 lines or fewer, and the install
 walkthrough's pictures (docs/images/, made by scripts/readme_shots.py) must carry nothing
 from the machine that drew them.
 """
 
+import ast
 import getpass
 import html
 import re
@@ -163,7 +164,7 @@ def _reachable_fragments(doc):
     prose = _prose(doc)
     found = set(re.findall(r'<a\s+(?:id|name)="([^"]+)"', prose))
     seen: dict[str, int] = {}
-    for heading in re.findall(r"(?m)^#{1,6}\s+(.+?)\s*$", prose):
+    for heading in re.findall(r"(?m)^#{1,6}[ \t]+(.+?)[ \t]*$", prose):
         slug = _github_slug(heading)
         repeats = seen.get(slug, 0)
         found.add(slug if repeats == 0 else f"{slug}-{repeats}")
@@ -346,20 +347,28 @@ _HREF = re.compile(r"<a\b[^>]*\bhref=\"([^\"]+)\"")
 
 
 def _linked_pages():
-    """The pages whose relative links must resolve: the README, CONTRIBUTING.md and docs/."""
-    return [_ROOT / "README.md", _ROOT / "CONTRIBUTING.md", *sorted(_ROOT.glob("docs/*.md"))]
+    """The pages whose relative links must resolve: the README, CONTRIBUTING.md,
+    SECURITY.md and docs/."""
+    return [
+        _ROOT / "README.md",
+        _ROOT / "CONTRIBUTING.md",
+        _ROOT / "SECURITY.md",
+        *sorted(_ROOT.glob("docs/*.md")),
+    ]
 
 
-def _dead_links(page):
+def _dead_links(page, root=_ROOT):
     """The relative links in ``page`` that land nowhere.
 
-    A link is dead when the file it names does not exist, or when its ``#anchor`` names
-    no heading and no explicit anchor in the markdown page it points at (a bare
-    ``#anchor`` points into ``page`` itself). URLs are skipped, and so is anything in a
-    fenced code block.
+    A link is dead when the file it names does not exist, when it resolves outside
+    ``root`` (on GitHub there is nothing above the repo, whatever this machine has
+    there), or when its ``#anchor`` names no heading and no explicit anchor in the
+    markdown page it points at (a bare ``#anchor`` points into ``page`` itself). URLs
+    are skipped, and so is anything in a fenced code block.
 
     Args:
         page: a markdown file.
+        root: the repository the page belongs to.
 
     Returns:
         The dead targets, as written, in the order they appear.
@@ -373,7 +382,7 @@ def _dead_links(page):
         path, _, fragment = target.partition("#")
         path = path.split("?", 1)[0]
         resolved = (page.parent / path).resolve() if path else page.resolve()
-        if not resolved.exists():
+        if not resolved.is_relative_to(root.resolve()) or not resolved.exists():
             dead.append(target)
         elif fragment and resolved.suffix == ".md":
             if fragment not in _reachable_fragments(resolved.read_text(encoding="utf-8")):
@@ -408,7 +417,7 @@ def test_the_link_check_goes_red_on_a_dead_link(tmp_path):
         "[j](#not-a-heading)\n",
         encoding="utf-8",
     )
-    assert _dead_links(page) == [
+    assert _dead_links(page, root=tmp_path) == [
         "docs/missing.md",
         "docs/target.md#no-such-heading",
         "#nowhere",
@@ -416,9 +425,32 @@ def test_the_link_check_goes_red_on_a_dead_link(tmp_path):
     ]
 
 
+def test_a_link_out_of_the_repo_is_dead_even_when_the_file_is_there(tmp_path):
+    """M-11: `../outside.md` resolves on this machine, but on GitHub there is no above."""
+    repo = tmp_path / "repo"
+    (repo / "docs").mkdir(parents=True)
+    (tmp_path / "outside.md").write_text("# Outside\n", encoding="utf-8")
+    (repo / "inside.md").write_text("# Inside\n", encoding="utf-8")
+    page = repo / "docs" / "page.md"
+    page.write_text("[in](../inside.md) [out](../../outside.md)\n", encoding="utf-8")
+    assert _dead_links(page, root=repo) == ["../../outside.md"]
+
+
 def test_a_repeated_heading_gets_a_numbered_anchor():
     """GitHub numbers repeats, so the second "Usage" is #usage-1; the first stays #usage."""
     assert {"usage", "usage-1"} <= _reachable_fragments("## Usage\n\ntext\n\n## Usage\n")
+
+
+def test_a_bare_hash_line_makes_no_anchor():
+    """M-11: a lone "##" is not a heading, so the line after it is not one either."""
+    assert _reachable_fragments("##\nPhantom heading text\n") == set()
+    assert _reachable_fragments("## Real\t\n") == {"real"}
+
+
+def test_readme_shows_how_flags_reach_the_piped_installer():
+    """`curl … | bash --plan --json` fails: bash reads `--plan` as its own option. The
+    unattended bullet is read by CI, scripts and Claude, which copy it literally."""
+    assert "bash -s -- --plan --json" in _readme_text()
 
 
 def test_readme_is_a_landing_page():
@@ -454,20 +486,113 @@ def test_product_messages_name_pages_that_exist():
     assert not missing, f"product messages name pages that don't exist: {missing}"
 
 
-def test_no_product_message_sends_anyone_to_a_readme_section():
-    """The README is a landing page (#175): its sections move, so messages name the page.
+_README_SECTION = re.compile(r"(?i)\b(?:see|in) the README\b|\bthe README's\b")
 
-    Code comments are skipped: they talk to whoever reads the source, not to a user. So
-    is scripts/: readme_shots.py draws the README's own install pictures and says so.
+
+def _shown_text(path, text):
+    """The parts of a product file a person or their Claude can be shown.
+
+    A shipped slash command is shown whole. In Python that is the string literals
+    (implicitly joined pieces count as one, and f-strings count by their fixed text),
+    leaving out docstrings and comments: they talk to whoever reads the source.
+
+    Args:
+        path: the file.
+        text: its contents.
+
+    Returns:
+        The shown strings.
     """
+    if path.suffix != ".py":
+        return [text]
+    tree = ast.parse(text)
+    docstrings = {
+        id(node.body[0].value)
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.body
+        and isinstance(node.body[0], ast.Expr)
+        and isinstance(node.body[0].value, ast.Constant)
+        and isinstance(node.body[0].value.value, str)
+    }
+    return [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and id(node) not in docstrings
+    ]
+
+
+def _readme_section_pointers(path, text):
+    """The shown strings in ``path`` that send someone to a section of the README."""
+    return [s for s in _shown_text(path, text) if _README_SECTION.search(s)]
+
+
+def test_no_product_message_sends_anyone_to_a_readme_section():
+    """The README is a landing page (#175): its sections move, so messages name the page."""
     pointing = sorted(
         path.relative_to(_ROOT).as_posix()
         for path, text in _product_text().items()
-        if path.parent.name != "scripts"
-        for line in text.splitlines()
-        if not line.lstrip().startswith("#") and re.search(r"\bthe README's\b", line)
+        if _readme_section_pointers(path, text)
     )
     assert not pointing, f"these still send people to a section of the README: {pointing}"
+
+
+def test_the_readme_section_guard_goes_red_on_a_planted_message(tmp_path):
+    """Not vacuous: a message is caught in each phrasing, split across implicitly joined
+    strings or inside an f-string, while a docstring and a comment saying it are not."""
+    source = (
+        '"""Module docstring: see the README for the layout."""\n'
+        "\n"
+        "def fail(n):\n"
+        '    """In the README: the install section, says the docstring."""\n'
+        "    # see the README for why\n"
+        '    raise SetupError("EMB-99", "x", "Fix it, then see the "\n'
+        '                     "README for the rest.")\n'
+        "\n"
+        "\n"
+        'NOTE = f"{1} things are in the README\'s Configuration section"\n'
+        'TIP = "Look in the README under Flags"\n'
+    )
+    found = _readme_section_pointers(tmp_path / "planted.py", source)
+    assert sorted(found) == [
+        " things are in the README's Configuration section",
+        "Fix it, then see the README for the rest.",
+        "Look in the README under Flags",
+    ], found
+    md = "Run it, then see the README for what's next.\n"
+    assert _readme_section_pointers(tmp_path / "planted.md", md) == [md]
+
+
+def _docs_links_in_product():
+    """Every (page, section) a product message links to through ``errors.docs_url``."""
+    return sorted(
+        {
+            (path.relative_to(_ROOT).as_posix(), page, section)
+            for path, text in _product_text().items()
+            for page, section in re.findall(
+                r"docs_url\(\s*['\"]([\w.-]+)['\"]\s*,\s*['\"]([\w-]+)['\"]\s*\)", text
+            )
+        }
+    )
+
+
+def test_product_links_into_docs_land_on_a_heading():
+    """M-8: a message printed from any folder names the page by URL, and the URL's anchor
+    must exist, or the page opens at the top and the section looks gone."""
+    from installer import errors
+
+    assert errors.ANCHOR_BASE == errors.DOCS_BASE + "troubleshooting.md#"
+    links = _docs_links_in_product()
+    assert len(links) >= 2, f"too few docs_url() links found to trust the check: {links}"
+    dead = [
+        (src, page, section)
+        for src, page, section in links
+        if not (_ROOT / "docs" / page).is_file()
+        or section not in _reachable_fragments((_ROOT / "docs" / page).read_text(encoding="utf-8"))
+    ]
+    assert not dead, f"product messages link to sections that don't exist: {dead}"
 
 
 def visible_text(svg):
@@ -565,7 +690,7 @@ def _verbs_missing_from(text, verbs):
 
 
 def test_readme_names_every_embeddington_verb():
-    """Each verb in the command's parser is in the README's table or docs/commands.md."""
+    """Each verb in the command's parser is named in the README or docs/commands.md."""
     verbs = _embeddington_verbs()
     assert len(verbs) >= 15, f"the parser yielded too few verbs to trust: {verbs}"
     commands = _ROOT / "docs" / "commands.md"
@@ -626,8 +751,11 @@ def test_commands_md_says_status_and_check_have_no_kind():
     assert "`status` and `check`" in lead and "no `kind`" in lead
 
 
-def test_commands_md_gives_the_state_folder_in_the_order_the_code_reads_it():
-    """M-9: EMBEDDINGTON_HOME, then $XDG_DATA_HOME/embeddington, then the default."""
+def test_configuration_md_gives_the_state_folder_in_the_order_the_code_reads_it():
+    """M-9: EMBEDDINGTON_HOME, then $XDG_DATA_HOME/embeddington, then the default.
+
+    The order is written once, in configuration.md's state-directory section; the
+    other pages link there (#175)."""
     from consumer import state_paths
 
     home = Path("/h")
@@ -635,7 +763,9 @@ def test_commands_md_gives_the_state_folder_in_the_order_the_code_reads_it():
         {"EMBEDDINGTON_HOME": "/e", "XDG_DATA_HOME": "/x"}, home
     ) == Path("/e")
     assert state_paths.resolve_state_dir({"XDG_DATA_HOME": "/x"}, home) == Path("/x/embeddington")
-    text = _commands_text()
+    page = (_ROOT / "docs" / "configuration.md").read_text(encoding="utf-8")
+    section = page[page.index("## The state directory") :]
+    text = " ".join(section[: section.index("\n## ")].split())
     order = [
         text.find("`$EMBEDDINGTON_HOME`"),
         text.find("`$XDG_DATA_HOME/embeddington`"),

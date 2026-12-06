@@ -14,9 +14,7 @@ Everything here is derived from one source of truth:
 ServiceNow's own platform documentation, published by ServiceNow under the Apache License
 2.0. embeddington doesn't replace those docs and doesn't know anything they don't say. It
 reads them, extracts the entities and relationships buried in the prose, and hands you the
-result as something you can query and traverse. Every triple in the graph carries the
-`source_document` it came from and the `source_quote` that produced it, so any claim walks
-back to a real sentence in a real ServiceNow page.
+result as something you can query and traverse.
 
 It comes in two parts that stay in sync:
 
@@ -106,10 +104,9 @@ of piling up beside them. One rug, not a stack of them.
 
 - **Python** — not on your list. If the machine has no Python 3.12, the launcher fetches one
   through [uv](https://docs.astral.sh/uv/), into uv's own folder and touching no shell profile.
-- **Docker** (with the Compose plugin) — runs the local Qdrant + ArangoDB + embedder. You
-  don't have to install it yourself first: if it's absent, the one-liner installer detects
-  that and offers to set it up for you (OrbStack/Colima on macOS, apt/dnf on Linux), all
-  consent-gated. So you can start from the one command either way.
+- **Docker** (with the Compose plugin) — runs the local Qdrant + ArangoDB + embedder. You don't
+  have to install it yourself first: if it's absent, the one-liner installer detects that and
+  offers to set it up for you (OrbStack/Colima on macOS, apt/dnf on Linux), all consent-gated.
 
 No account, no token, no access request — the download is a plain HTTPS GET.
 
@@ -162,7 +159,8 @@ graph is, and whether Claude can reach it.
 That's it: open Claude and ask ([how](#in-the-parlance-of-our-times-query-with-claude)).
 
 **Something wrong?** Run `embeddington check`. It names what's broken, and
-[docs/troubleshooting.md](docs/troubleshooting.md) has the long version of each one.
+[docs/troubleshooting.md](docs/troubleshooting.md) has the long version of each one;
+`embeddington bundle` writes one file, secrets masked, to paste into your Claude.
 
 - Re-running the one command later is safe, from anywhere: the installer remembers where it
   put things and offers **Update / Repair / Uninstall** on a machine that already has it.
@@ -170,7 +168,8 @@ That's it: open Claude and ask ([how](#in-the-parlance-of-our-times-query-with-c
   it says so and offers `~/embeddington` instead ([why](docs/updates.md#auto-updates-on-your-platform)).
 - Unattended (CI, scripts, Claude): `EMBEDDINGTON_YES=1` or `--yes`, install dir via
   `EMBEDDINGTON_INSTALL_DIR`. Unattended mode never installs Docker (it can't consent)
-  and never deletes data. To look first: `--plan --json` ([the flags](docs/commands.md#the-launcher-flags)).
+  and never deletes data. To look first, add `bash -s -- --plan --json` to the one-liner
+  ([the flags](docs/commands.md#the-launcher-flags)).
 - Prefer to read before you pipe? [`install.sh`](install.sh) is about seven hundred boring lines
   of shell; the interesting parts run from the versioned clone after it.
 - Rather do every step by hand? [docs/manual-install.md](docs/manual-install.md) breaks it out.
@@ -179,28 +178,9 @@ That's it: open Claude and ask ([how](#in-the-parlance-of-our-times-query-with-c
 
 ## The embeddington command
 
-Once installed, `embeddington` works from any directory. On its own it opens the wizard in a
-terminal and prints `status` anywhere else.
-
-| Verb                                                      | What it does                                                   |
-| --------------------------------------------------------- | -------------------------------------------------------------- |
-| `embeddington status`                                     | What's running, how fresh the data is, whether Claude can reach it |
-| `embeddington check`                                      | The health check; changes nothing, exits 0 when healthy        |
-| `embeddington update` / `embeddington start`              | Get the latest code and data / bring the local stack up        |
-| `embeddington stop`                                       | Stop the containers; your data stays                           |
-| `embeddington install --plan`                             | Show what an install would do, then install with `--answers`   |
-| `embeddington settings`                                   | Show your settings, or change one                              |
-| `embeddington pending` / `approve` / `reject`             | The changes waiting for your OK                                |
-| `embeddington propose`                                    | Put a change in Pending (what Claude does)                     |
-| `embeddington errors` / `logs` / `bundle`                 | Recent errors, container logs, and the file to hand your Claude |
-| `embeddington uninstall`                                  | Remove it, asking before anything is deleted                   |
-
-Flags, exit codes and the `--json` documents are in [docs/commands.md](docs/commands.md).
-So are [the three levels of change](docs/commands.md#the-change-levels), and what waits for you.
-
-**Give your Claude the bundle.** When something breaks, `embeddington bundle` writes one
-file (and copies its text) with versions, status, recent errors and logs. Passwords, tokens
-and keys are masked. Paste it into Claude and ask what went wrong.
+Once installed, `embeddington` works from any directory: `status`, `update`, `bundle` and the
+rest are in [docs/commands.md](docs/commands.md). A change Claude proposes waits in `pending`
+until you `approve` it in your own terminal ([the three levels of change](docs/commands.md#the-change-levels)).
 
 ---
 
@@ -260,9 +240,10 @@ The installer also offers to run that **Update** for you every day at 06:00.
 
 > _"Sometimes there's a man... sometimes, there's a man."_
 
-Same command, or `embeddington-setup --uninstall` from the clone. It shows everything
-embeddington owns (containers, volumes, state dir, cron line, the Claude MCP registration,
-the clone), asks about each item separately — every default is **No** — and looks _inside_ the stores first:
+`embeddington uninstall`, the one-liner's **Uninstall**, or `embeddington-setup --uninstall`
+from the clone. It shows everything embeddington owns (containers, volumes, state dir, cron
+line, the Claude MCP registration, the clone), asks about each item separately — every
+default is **No** — and looks _inside_ the stores first:
 if it finds collections or databases you created, it names them and refuses to offer
 volume deletion until you acknowledge. The knowledge-graph volumes require typing
 `delete`; a plain `y` won't do it. Shared infrastructure (Docker, OrbStack, Colima,
@@ -283,8 +264,8 @@ gone too.
 - [docs/configuration.md](docs/configuration.md): flags, pointing it at other services, the
   ArangoDB settings, and storage.
 - [docs/troubleshooting.md](docs/troubleshooting.md): the run log, and the full entry for
-  every `[EMB-nn]` code, plus the two failures that have no code: the schema-version gate,
-  and embeddington not showing up in Claude.
+  every `[EMB-nn]` code, plus the three failures that have no code: the schema-version gate,
+  a stack that isn't answering, and embeddington not showing up in Claude.
 - [docs/manual-install.md](docs/manual-install.md): every install step, by hand.
 - [docs/licenses.md](docs/licenses.md): the license, where the data comes from, and the
   third-party components (ArangoDB's terms are worth a read).
