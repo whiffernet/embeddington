@@ -3,6 +3,8 @@
 import copy
 
 import pytest
+
+from embeddington.errors import RecordError
 from embeddington.release_ops import (
     ORIGIN_PDF_LEGACY,
     canonical_provenance,
@@ -10,8 +12,6 @@ from embeddington.release_ops import (
     merge_edge_provenance,
     trim_edge_provenance,
 )
-
-from embeddington.errors import RecordError
 
 merge = merge_edge_provenance
 
@@ -181,7 +181,9 @@ def test_merge_into_absent_creates():
 
 
 def test_merge_replaces_only_that_releases_entries():
-    stored = merge(None, edge(["brazil:a.md", "australia:a.md"]), "brazil")
+    stored = merge(
+        merge(None, edge(["brazil:a.md"]), "brazil"), edge(["australia:a.md"]), "australia"
+    )
     incoming = edge(["brazil:b.md"])
     out = merge_edge_provenance(stored, incoming, "brazil")
     assert sources(out) == {("australia", "a.md"), ("brazil", "b.md")}
@@ -283,7 +285,9 @@ def test_merge_refuses_incoming_without_provenance_list():
 
 
 def test_inputs_are_not_mutated():
-    stored = merge(None, edge(["brazil:a.md", "australia:a.md"]), "brazil")
+    stored = merge(
+        merge(None, edge(["brazil:a.md"]), "brazil"), edge(["australia:a.md"]), "australia"
+    )
     incoming = edge(["brazil:b.md", "brazil:a.md"], updated_at="2027-01-01")
     entries = list(reversed(stored["provenance"]))
     snap = copy.deepcopy((stored, incoming, entries))
@@ -300,3 +304,15 @@ def test_inputs_are_not_mutated():
     created["provenance"][0]["source_quote"] = "changed"
     trimmed["provenance"][0]["source_quote"] = "changed"
     assert (stored, incoming, entries) == snap
+
+
+def test_merge_refuses_incoming_entry_from_another_release():
+    stored = merge(None, edge(["brazil:a.md"]), "brazil")
+    foreign = edge(["australia:b.md", "brazil:a.md"])
+    with pytest.raises(RecordError):
+        merge_edge_provenance(stored, foreign, "australia")
+    with pytest.raises(RecordError):
+        merge_edge_provenance(None, foreign, "australia")
+    untagged = edge([{k: v for k, v in entry("australia", "c.md").items() if k != "release"}])
+    with pytest.raises(RecordError):
+        merge_edge_provenance(stored, untagged, "australia")

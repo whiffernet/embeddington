@@ -150,13 +150,19 @@ def merge_edge_provenance(stored, incoming, release):
         A new edge doc with canonical provenance and derived fields.
 
     Raises:
-        RecordError: If ``incoming`` has no non-empty provenance list, if
-            ``stored`` has no provenance list, or if the two docs' ``_from``
-            or ``_to`` differ.
+        RecordError: If ``incoming`` has no non-empty provenance list or holds
+            an entry not from ``release``, if ``stored`` has no provenance
+            list, or if the two docs' ``_from`` or ``_to`` differ.
     """
     incoming_prov = _provenance_of(incoming, "incoming")
     if not incoming_prov:
         raise RecordError("incoming edge provenance must be a non-empty list")
+    for e in incoming_prov:
+        if e.get("release") != release:
+            raise RecordError(
+                f"incoming edge provenance entry is from release {e.get('release')!r}, "
+                f"not {release!r}"
+            )
     if stored is None:
         return _with_entries(incoming, incoming_prov)
 
