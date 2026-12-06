@@ -181,8 +181,12 @@ def test_commands_only_point_at_commands_that_exist(path):
     assert not unknown, f"{path.name} points at non-existent command(s): {sorted(unknown)}"
 
 
-def test_the_readme_only_names_commands_that_exist():
-    readme = (_ROOT / "README.md").read_text(encoding="utf-8")
-    referenced = {m for m in _COMMAND_REF.findall(readme) if "emb" in m}
+@pytest.mark.parametrize("page", ["README.md", "docs/claude.md"])
+def test_the_docs_only_name_commands_that_exist(page):
+    """The README names /embeddington-ask; the slash-command table lives in docs/claude.md
+    since the README became a landing page (#175)."""
+    text = (_ROOT / page).read_text(encoding="utf-8")
+    referenced = {m for m in _COMMAND_REF.findall(text) if "emb" in m}
+    assert referenced, f"{page} names no slash command; the check found nothing to check"
     unknown = referenced - EXPECTED
-    assert not unknown, f"README points at non-existent command(s): {sorted(unknown)}"
+    assert not unknown, f"{page} points at non-existent command(s): {sorted(unknown)}"

@@ -175,7 +175,7 @@ def compose_up(run, consumer_dir, *, note=None):
             "if the containers were already running, still queryable. If this box has under "
             "~5 GB RAM and arango won't stay up, lower ARANGO_MEMORY_CAP in consumer/.env "
             "(e.g. 1G) and re-run. What the containers themselves said is in the run log "
-            "(see the README's troubleshooting section) — that's the file to send if you "
+            "(docs/troubleshooting.md says where it is) — that's the file to send if you "
             "need a hand.",
             evidence=Evidence("docker compose up -d --build", result.rc, tail),
         )

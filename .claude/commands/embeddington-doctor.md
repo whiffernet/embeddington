@@ -28,6 +28,6 @@ Explain the rows that are not ✓, in the user's terms rather than the table's:
 - **mcp reach** — informational: whether the server is registered for every directory or
   only inside this clone.
 
-Any `EMB-nn` code has a matching section in the README's troubleshooting table with a fix
-line already attached; quote it rather than improvising. The doctor never repairs anything,
+Any `EMB-nn` code has a matching section in `docs/troubleshooting.md` with a fix line
+already attached; quote it rather than improvising. The doctor never repairs anything,
 so if something is wrong, say what would fix it and let the user decide.

@@ -10,5 +10,5 @@ You'll get an acknowledgement within a few days. This is a personal project;
 there is no bounty, but reports are genuinely appreciated and acted on.
 
 The graph data itself is derived from public ServiceNow documentation — see the
-provenance section in the README. If you believe the _data_ contains something
-it shouldn't, the same channel works.
+provenance section in [docs/licenses.md](docs/licenses.md). If you believe the _data_
+contains something it shouldn't, the same channel works.

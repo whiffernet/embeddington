@@ -329,7 +329,7 @@ re-fetches cleanly. If it repeats, open an issue.
 The stores already hold data and no cursor was found, so the updater refuses to
 guess whether a full re-restore is safe (this is the same guard `embeddington-consume
 update` exits `3` for). If the store is healthy, copy your old cursor into the state
-dir (see **Configuration** in the [README](../README.md)); to deliberately re-restore everything, re-run with
+dir (see [the state directory](configuration.md#the-state-directory)); to deliberately re-restore everything, re-run with
 `--force-baseline`.
 
 <a id="emb-44"></a>

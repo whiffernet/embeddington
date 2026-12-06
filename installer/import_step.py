@@ -226,7 +226,7 @@ def run_import(
             "EMB-45",
             f"The updater could not complete: {exc}",
             "Re-run the installer; if it repeats, run `embeddington-consume update` "
-            "directly for the full error and see the README's troubleshooting table.",
+            "directly for the full error and see docs/troubleshooting.md (EMB-45).",
         )
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
         raise SetupError(

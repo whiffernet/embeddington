@@ -85,12 +85,16 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 
 ## The change levels
 
+Every change the installer makes has one:
+
 - **Just do it** runs at once and is logged. Claude may run these.
 - **Preview first** shows the exact before and after; a person approves it.
 - **Type to confirm** needs a person to type a confirmation word. It is never available
-  to Claude or to `--yes`.
+  to Claude or to a plain `--yes`.
 
 Approval needs a terminal. That is a guardrail against accidents, not a security boundary.
+Claude can `embeddington propose` a change; it sits in `embeddington pending` until you run
+`embeddington approve <id>` yourself.
 
 ## The launcher flags
 

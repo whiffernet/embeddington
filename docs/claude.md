@@ -1,0 +1,123 @@
+# Using it with Claude
+
+> _"Let's go bowling."_
+
+Claude Code and Claude Desktop in depth, the tools, the slash commands, and more example
+prompts. The short version is in the
+[README](../README.md#in-the-parlance-of-our-times-query-with-claude).
+
+## How it's wired
+
+`embeddington status` shows Claude Code as registered, Claude Desktop as connected or not
+wired, and when a client last connected, and `embeddington-setup --uninstall` removes the
+registration along with everything else.
+
+The in-clone `.mcp.json` starts `mcp/run-server`, a small launcher that runs the server with
+the clone's `.mcp-venv` (or the older `.venv` while there's no `.mcp-venv`). The
+registration and Claude Desktop's entry name `.mcp-venv/bin/python` by absolute path. The
+password needs no wiring at all: the server reads `ARANGO_ROOT_PASSWORD` straight from
+`consumer/.env`, so the credential stays in the one 0600 file that already held it rather
+than being copied into a second one. Nothing depends on the environment you launch from —
+no exported password, no activated venv.
+
+The server runs from its own environment, `.mcp-venv`, which the installer builds and
+re-syncs whenever an update changes `mcp/requirements.txt`. If the server won't start,
+`embeddington check` names the reason, and **EMB-52** in
+[troubleshooting.md](troubleshooting.md#emb-52) walks through it.
+
+Said no to Claude during install? Re-run the one-liner and choose **Repair** to be asked
+again. Rather wire it by hand? [manual-install.md](manual-install.md) has the exact
+commands, the same ones the installer runs.
+
+Don't see embeddington in Claude at all?
+[troubleshooting.md](troubleshooting.md#i-installed-it-but-i-dont-see-embeddington-in-claude)
+starts with the surface it shows up under.
+
+## Claude Desktop (macOS)
+
+When the installer adds embeddington to Claude Desktop, it opens Desktop's own install
+window for a small extension; if that can't work, it shows the exact change to
+`claude_desktop_config.json`, saves a backup, and adds one `embeddington-local` entry (it
+asks first: "Add embeddington to Claude Desktop's config? (backup first)"). If your
+organization blocks extensions (Install is greyed out), press Enter in the installer and
+answer no: it uses the config file. Said no, or installed Desktop later? Run
+`embeddington-setup --desktop`. `embeddington status` suggests it while Desktop isn't
+wired. If your state dir isn't the default, the entry carries `EMBEDDINGTON_HOME`,
+because Desktop started from the Dock doesn't see your shell's variables.
+
+On a Mac, uninstall doesn't change Claude Desktop's settings. When Claude Desktop still has
+embeddington, it prints the steps to remove it there (Settings > Extensions, and the
+`embeddington-local` entry in its config file if there is one).
+
+## The tools
+
+Both query styles work out of the box: graph traversal (`kg_find_entities`, `kg_neighbors`,
+`kg_path`, `kg_schema`, `kg_get_entity`) runs against your local ArangoDB, and
+`vector_search` / `enrich` use the local `embed` service — the same `bge-m3` model the
+collection was built with, so a query lands in the exact vector space of the data. No
+outside embedding API. The server's default `EMBED_URL` already points at it.
+
+**Start with `enrich`** — it's the fullest, most robust tool in the box. One call runs
+vector search **and** graph traversal (entity match + neighbors) in parallel and hands Claude
+both, so it has the documents _and_ the connected structure to reason over. The other `kg_*`
+tools are there for when you want to drill into one specific entity or trace a single path.
+
+Vector retrieval is hybrid: a dense (cosine) lane is fused with a lexical lane for
+identifier-style tokens (`cmdb_rel_ci`, `com.snc.discovery`), so table/field/plugin names
+hit their exact chunks instead of getting buried in prose matches. Weak dense matches are
+dropped rather than padded in, so `vector_search` and `enrich` can honestly return fewer
+results than you asked for when nothing clears the relevance floor — see `mcp/README.md`
+and `mcp/RESPONSE_SHAPES.md` for the details.
+
+`enrich` also tells you when it didn't actually find what you asked about: a `grounding`
+signal on the response distinguishes a solid answer from one that's thin or empty, so
+Claude can say what wasn't found instead of guessing — see `mcp/RESPONSE_SHAPES.md`.
+
+## Slash commands
+
+Launch Claude Code from the clone and nine commands come with it — thin wrappers over the
+MCP tools that carry the caveats you would otherwise have to remember:
+
+| Command                          | What it does                                                                                                  |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `/embeddington-ask <question>`   | The main path. Answers from the graph and refuses to fill gaps from memory when the retrieval came back thin. |
+| `/embeddington-search <terms>`   | Raw semantic hits with scores — the evidence, not a synthesis.                                                |
+| `/embeddington-find <name>`      | What something is actually called in here, with the ids the other commands need.                              |
+| `/embeddington-entity <name>`    | Resolves a name to an entity and shows what it connects to.                                                   |
+| `/embeddington-neighbors <name>` | Deeper exploration, with depth and predicate filters chosen deliberately.                                     |
+| `/embeddington-path <a> <b>`     | How two things connect, with the hub caveat applied (see below).                                              |
+| `/embeddington-schema`           | The entity types and predicate vocabulary — what you can actually ask for.                                    |
+| `/embeddington-doctor`           | Runs the health check and translates the rows.                                                                |
+| `/embeddington-update`           | Runs the unattended update and reads the receipt back.                                                        |
+
+Three of these encode things that are easy to get wrong. `/embeddington-ask` carries
+`enrich`'s do-not-fabricate contract: when the `grounding` signal says the retrieval was
+weak or empty, it tells you what was _not_ found instead of answering from prior knowledge.
+`/embeddington-path` applies the measured hub caveat — most paths between arbitrary
+entities in this graph route through a handful of very popular nodes, and such a path means
+"both of these touch something popular", not "these two are related". And
+`/embeddington-neighbors` insists on `/embeddington-schema` before filtering by predicate,
+because predicates are a controlled vocabulary and a guessed one returns nothing while
+looking exactly like an empty neighbourhood.
+
+Unlike the MCP server, these are **project-scoped only**: they live in the clone's
+`.claude/commands/` and are available when the clone is your project directory. Copy them
+into `~/.claude/commands/` if you want them everywhere.
+
+## More example prompts
+
+> _"This is a very complicated case. A lotta ins, a lotta outs, a lotta what-have-yous."_
+
+The README has one. Here's another to steal from, with **`/embeddington-ask`** in front:
+
+**CI identification & deduplication strategy**
+
+> /embeddington-ask We're loading CMDB from three places — Discovery, a Service Graph
+> Connector, and a legacy import — and we're drowning in duplicate CIs. When should we trust
+> Discovery's identification rules versus the identifiers a connector hands us versus our own
+> IRE rules, and how is datasource precedence supposed to resolve it when two sources claim
+> the same attribute? Where does the line fall between dependent and independent CI
+> identification?
+>
+> Reason it through rather than jumping to an answer, then land on a default
+> authoritative-source model and name the exceptions. Point at the docs behind the big calls.
