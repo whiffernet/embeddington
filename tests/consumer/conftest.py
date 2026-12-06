@@ -47,6 +47,7 @@ class FakeQdrantClient:
         self.created = None  # captures the config passed to create_collection
         self.upsert_batches = []  # each upsert() call's points list, in call order
         self.deleted = False  # True once delete_collection has been called
+        self.filters = []  # each filter-based delete()'s Filter, in call order
 
     def collection_exists(self, collection_name):
         return self.exists
@@ -82,10 +83,15 @@ class FakeQdrantClient:
         if isinstance(points_selector, qmodels.PointIdsList):
             for pid in points_selector.points:
                 self.points.pop(pid, None)
-        else:  # FilterSelector on payload.filename
-            cond = points_selector.filter.must[0]
-            fn = cond.match.value
-            for pid in [p for p, v in self.points.items() if v["payload"].get("filename") == fn]:
+        else:  # FilterSelector: every `must` condition is an exact payload-field match
+            self.filters.append(points_selector.filter)
+            conds = {c.key: c.match.value for c in points_selector.filter.must}
+            doomed = [
+                pid
+                for pid, v in self.points.items()
+                if all(v["payload"].get(k) == want for k, want in conds.items())
+            ]
+            for pid in doomed:
                 del self.points[pid]
 
 
@@ -119,6 +125,15 @@ class _FakeCollection:
 
     def delete(self, key, ignore_missing=False):
         self._store.pop(key, None)
+
+    def get(self, key):
+        """Return the stored document, or None when absent (as python-arango does for 1202)."""
+        return self._store.get(key)
+
+    def find(self, filters, limit=None):
+        """Return an iterator over documents whose fields equal every filter value."""
+        hits = [d for d in self._store.values() if all(d.get(k) == v for k, v in filters.items())]
+        return iter(hits if limit is None else hits[:limit])
 
 
 class FakeArangoDb:

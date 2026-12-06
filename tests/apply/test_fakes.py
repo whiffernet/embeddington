@@ -21,3 +21,26 @@ def test_fake_arango_entity_and_edge(fake_arango):
     fake_arango.delete_edge("R1")
     fake_arango.delete_edge("R1")  # idempotent, no error
     assert fake_arango.edges == {}
+
+
+def test_fakes_implement_release_protocols(fake_qdrant, fake_arango):
+    fake_qdrant.upsert_point("pA", [0.1], {"filename": "a.md", "release": "R1"})
+    fake_qdrant.upsert_point("pB", [0.1], {"filename": "a.md", "release": "R2"})
+    fake_qdrant.upsert_point("pC", [0.1], {"filename": "b.md", "release": "R1"})
+    fake_qdrant.delete_points_by_filename_in_release("a.md", "R1")
+    assert set(fake_qdrant.points) == {"pB", "pC"}
+
+    assert fake_arango.get_entity("E1") is None and fake_arango.get_edge("R1") is None
+    fake_arango.put_entity("E1", {"name": "x", "_rev": "old"})
+    assert fake_arango.get_entity("E1") == {"name": "x"}
+    eid = fake_arango.entity_id("E1")
+    assert eid.endswith("/E1")
+    assert fake_arango.entity_has_edges(eid) is False
+    fake_arango.put_edge("R1", eid, fake_arango.entity_id("E2"), {"predicate": "USES", "_id": "z"})
+    assert fake_arango.get_edge("R1") == {"predicate": "USES"}
+    assert fake_arango.entity_has_edges(eid) is True
+    assert fake_arango.entity_has_edges(fake_arango.entity_id("E2")) is True
+    fake_arango.delete_edge("R1")
+    assert fake_arango.entity_has_edges(eid) is False
+    fake_arango.delete_entity("E1")
+    assert fake_arango.get_entity("E1") is None
