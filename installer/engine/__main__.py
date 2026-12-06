@@ -50,6 +50,13 @@ def main(argv=None, *, ctx=None):
         )
         jsonout.emit({"schema": 1, "kind": "install-plan", "error": cards.card(err)})
         return jsonout.EXIT_FAILED
+    except Exception as exc:  # noqa: BLE001 - the launcher is promised one document
+        err = cards.unexpected_error(exc)
+        cards.record(
+            ctx.state_dir(), err, flow="install-plan", at=ctx.now().isoformat(timespec="seconds")
+        )
+        jsonout.emit({"schema": 1, "kind": "install-plan", "error": cards.card(err)})
+        return jsonout.EXIT_FAILED
     jsonout.emit(doc)
     return jsonout.EXIT_OK
 

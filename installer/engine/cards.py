@@ -34,6 +34,32 @@ def card(err: SetupError) -> dict:
     }
 
 
+def unexpected_error(exc):
+    """Turn an exception nobody expected into an EMB-99 error, and print its traceback.
+
+    The friendly text names the exception's type and nothing else: an exception's message
+    can carry secrets. The traceback goes to stderr, where it can't reach a ``--json``
+    document on stdout.
+
+    Args:
+        exc: The exception (not a SetupError; those already have their own codes).
+
+    Returns:
+        A SetupError with code EMB-99.
+    """
+    import sys
+    import traceback
+
+    traceback.print_exception(exc, file=sys.stderr)
+    return SetupError(
+        "EMB-99",
+        f"Something unexpected went wrong ({type(exc).__name__}).",
+        "Run `embeddington bundle`, then open an issue at "
+        "https://github.com/whiffernet/embeddington/issues and attach the file it writes.",
+        fix_command="embeddington bundle",
+    )
+
+
 def record(state_dir, err, *, flow, at=None):
     """Append a card to ``<state>/errors.jsonl``, keeping the last 200 lines.
 

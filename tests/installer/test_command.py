@@ -187,3 +187,59 @@ def test_update_without_a_terminal_reads_nothing_and_edits_no_profile(monkeypatc
         command.main(["update"], console=console(), deps=make_deps(rec), input_fn=_never_asked) == 0
     )
     assert ("offer", True) in rec.shim_calls  # the PATH offer ran unattended: no edit
+
+
+# --- uninstall, and what the production deps are built with (#176) ----------------------
+
+
+@pytest.mark.parametrize(
+    ("argv", "forwarded"),
+    [
+        (["uninstall"], ["--uninstall"]),
+        (["uninstall", "--yes"], ["--uninstall", "--yes"]),
+        (
+            ["uninstall", "--yes", "--really-delete-data"],
+            ["--uninstall", "--yes", "--really-delete-data"],
+        ),
+        (["uninstall", "--really-delete-data"], ["--uninstall", "--really-delete-data"]),
+    ],
+)
+def test_uninstall_forwards_flags(monkeypatch, argv, forwarded):
+    seen = []
+    monkeypatch.setattr(cli, "main", lambda args, **kw: seen.append(args) or 0)
+    assert command.main(argv, console=console(), deps=make_deps(Recorder(state=ALL_GOOD))) == 0
+    assert seen == [forwarded]
+
+
+def test_uninstall_has_no_json_twin():
+    with pytest.raises(SystemExit) as exc:
+        command.main(["uninstall", "--json"], console=console())
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize(("argv", "yes"), [(["status"], False), (["status", "--json"], False)])
+def test_production_deps_get_an_args_object_the_queue_can_read(monkeypatch, argv, yes):
+    """cli._engine_context reads ``args.yes``; ``None`` would fail on the first proposal."""
+    seen = []
+
+    def fake_production_deps(repo_root, args, run=None, note=None, **kw):
+        seen.append(args)
+        return make_deps(Recorder(state=ALL_GOOD))
+
+    monkeypatch.setattr(cli, "_production_deps", fake_production_deps)
+    command.main(argv, console=console())
+    [args] = seen
+    assert args is not None and args.yes is yes
+
+
+def test_production_deps_carry_the_runs_unattended_flag(monkeypatch, capfd):
+    seen = []
+
+    def fake_production_deps(repo_root, args, run=None, note=None, **kw):
+        seen.append(args)
+        return make_deps(Recorder(state=ALL_GOOD))
+
+    monkeypatch.setattr(cli, "_production_deps", fake_production_deps)
+    monkeypatch.setattr(cli, "main", lambda *a, **k: 0)
+    command.main(["update", "--yes", "--json"], console=console())
+    assert [a.yes for a in seen] == [True]

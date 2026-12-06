@@ -51,6 +51,7 @@ CODES = {
     "EMB-74": "debug bundle couldn't be written",
     "EMB-81": "no pending change with that id",
     "EMB-82": "an approved change failed while applying",
+    "EMB-99": "something unexpected went wrong (not one of the errors above)",
 }
 
 

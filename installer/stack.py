@@ -181,6 +181,30 @@ def compose_up(run, consumer_dir, *, note=None):
         )
 
 
+def compose_stop(run, consumer_dir):
+    """docker compose stop: stop the containers, keep their data.
+
+    Args:
+        run: Callable that executes a subprocess command (injected for testing).
+        consumer_dir: Path where docker-compose.yml is located.
+
+    Raises:
+        SetupError: If docker compose exits with non-zero status (EMB-35), carrying what
+            it said with this machine's known passwords redacted.
+    """
+    result = run(["docker", "compose", "stop"], cwd=consumer_dir)
+    if result.rc != 0:
+        said = _redact((result.err or result.out).strip(), _known_passwords(consumer_dir))
+        tail = "\n".join(said.splitlines()[-EVIDENCE_TAIL_LINES:])
+        raise SetupError(
+            "EMB-35",
+            "Docker couldn't stop the embeddington containers.",
+            "Check that Docker is running (docker ps), then run docker compose stop in "
+            "consumer/ and read what it says. Your data stays in its volumes either way.",
+            evidence=Evidence("docker compose stop", result.rc, tail),
+        )
+
+
 def adaptive_memory_cap(total_ram_bytes, *, ceiling_gb=4):
     """Pick an ARANGO_MEMORY_CAP that never exceeds what the host can honor.
 

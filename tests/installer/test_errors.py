@@ -29,7 +29,7 @@ def test_setup_error_carries_code_friendly_fix():
 
 def test_setup_error_rejects_unregistered_codes():
     with pytest.raises(ValueError):
-        errors.SetupError("EMB-99", "nope", "nope")
+        errors.SetupError("EMB-98", "nope", "nope")
 
 
 def test_expected_phase_ranges_are_present():
@@ -44,5 +44,5 @@ def test_claude_desktop_codes_are_registered():
 
 
 def test_engine_codes_are_registered():
-    for code in ("EMB-35", "EMB-71", "EMB-72", "EMB-73", "EMB-74", "EMB-81", "EMB-82"):
+    for code in ("EMB-35", "EMB-71", "EMB-72", "EMB-73", "EMB-74", "EMB-81", "EMB-82", "EMB-99"):
         assert code in errors.CODES

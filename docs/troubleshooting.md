@@ -474,4 +474,14 @@ that list.
 You approved a change, but making it failed part way. The message says what went wrong.
 Fix that, then ask for the change again.
 
+<a id="emb-99"></a>
+### EMB-99 — something unexpected went wrong
+
+embeddington hit a problem it doesn't have a name for. The message gives the kind of
+problem (for example `RuntimeError`) and nothing else, because the details can include
+private values. The full trace was printed to the error output, not the screen's normal
+output, so scripts reading `--json` still get one clean answer. Run `embeddington bundle`,
+then open an issue at https://github.com/whiffernet/embeddington/issues and attach the
+file it writes. Passwords, tokens and keys are masked in that file.
+
 ---

@@ -30,6 +30,29 @@ def _fail(ctx, args, err, kind):
     return jsonout.EXIT_FAILED
 
 
+def unexpected_failure(args, ctx, exc, kind):
+    """Report an exception nobody expected as one EMB-99 document (``--json`` runs only).
+
+    A SetupError keeps its own code; anything else becomes EMB-99, whose text names only
+    the exception's type. Either way the card is recorded and printed as
+    ``{"schema": 1, "kind": kind, "error": card}``, and the exit code is 1.
+
+    Args:
+        args: Parsed arguments (``json`` is set).
+        ctx: The EngineContext, or None when even building it failed (nothing is recorded).
+        exc: The exception.
+        kind: The verb's document kind.
+
+    Returns:
+        1.
+    """
+    err = exc if isinstance(exc, SetupError) else cards.unexpected_error(exc)
+    if ctx is None:
+        jsonout.emit({"schema": 1, "kind": kind, "error": cards.card(err)})
+        return jsonout.EXIT_FAILED
+    return _fail(ctx, args, err, kind)
+
+
 def _parse_params(items):
     """Turn ``["key=value", ...]`` into a dict; ValueError names the bad item."""
     params = {}
@@ -181,7 +204,9 @@ def settings_verb(args, ctx):
             return _settings_set(args, ctx)
         shown = settings.view(ctx)
     except SetupError as err:
-        return _fail(ctx, args, err, "settings")
+        return _fail(
+            ctx, args, err, "settings-set" if args.settings_action == "set" else "settings"
+        )
     if args.json:
         doc = [{**asdict(v), "level": str(v.level)} for v in shown]
         jsonout.emit({"schema": 1, "kind": "settings", "settings": doc})
@@ -338,3 +363,88 @@ def logs_verb(args, ctx):
         for line in text.splitlines():
             _say(ctx, line)
     return jsonout.EXIT_OK
+
+
+def _status_document(ctx, get_deps):
+    """The ``status --json`` document for this machine, collected without changing anything."""
+    from installer import status
+
+    return status.collect_status(get_deps(), run=ctx.run, repo_root=ctx.repo_root)
+
+
+def stop_verb(args, ctx, *, get_deps):
+    """Stop the containers (``embeddington stop``). Just-do-it: the data stays in its volumes.
+
+    Args:
+        args: Parsed arguments: ``json``.
+        ctx: The EngineContext.
+        get_deps: Callable returning the step-function bundle, for the status document.
+
+    Returns:
+        0 when stopped, 1 with an error card (EMB-35) when docker couldn't.
+    """
+    from installer import stack
+
+    failure = None
+    quiet = jsonout.stdout_to_stderr() if args.json else contextlib.nullcontext()
+    with quiet:
+        try:
+            stack.compose_stop(ctx.run, ctx.repo_root / "consumer")
+            report = _status_document(ctx, get_deps) if args.json else None
+        except SetupError as err:
+            failure = err
+    if failure is not None:
+        return _fail(ctx, args, failure, "stop-result")
+    if args.json:
+        jsonout.emit({"schema": 1, "kind": "stop-result", "ok": True, "status": report})
+    else:
+        _say(ctx, "Stopped. Your data is untouched; embeddington start brings it back.")
+    return jsonout.EXIT_OK
+
+
+def flow_json_verb(args, ctx, *, kind, argv, deps, get_deps, input_fn):
+    """Run ``update`` or ``start`` and print one result document (``--json``).
+
+    The flow runs exactly as without ``--json`` (``--json`` is not forwarded), with its
+    words and everything its steps print or stream going to stderr. The document lists the
+    errors the run journaled (cards whose ``at`` is at or after the run's start, to the
+    second), what is waiting in Pending, and the status afterwards.
+
+    Args:
+        args: Parsed arguments.
+        ctx: The EngineContext, whose console writes to stderr.
+        kind: ``"update-result"`` or ``"start-result"``.
+        argv: The arguments for ``installer.cli.main``, without ``--json``.
+        deps: The step-function bundle for the flow, or None for the production one.
+        get_deps: Callable returning a step-function bundle, for the status document.
+        input_fn: Prompt reader for the flow.
+
+    Returns:
+        The flow's own exit code.
+    """
+    from installer import cli
+
+    started = ctx.now().isoformat(timespec="seconds")
+    with jsonout.stdout_to_stderr():
+        code = cli.main(argv, console=ctx.console, deps=deps, input_fn=input_fn)
+        report = _status_document(ctx, get_deps)
+    raised = [
+        c
+        for c in cards.recent_cards(ctx.state_dir(), limit=cards.KEEP)
+        if (c["at"] or "") >= started
+    ]
+    waiting = [
+        {"id": p.id, "title": p.preview.get("title", p.kind)} for p in pending.list_proposals(ctx)
+    ]
+    jsonout.emit(
+        {
+            "schema": 1,
+            "kind": kind,
+            "ok": code == 0,
+            "exit_code": code,
+            "errors": raised[::-1],
+            "pending": waiting,
+            "status": report,
+        }
+    )
+    return code
