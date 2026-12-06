@@ -129,9 +129,20 @@ by hand with the command in step 6 of [the manual install](manual-install.md).
 <a id="emb-10"></a>
 ### EMB-10 — no interactive terminal
 
-`install.sh` was piped without a TTY and `EMBEDDINGTON_YES` isn't set — it can't prompt
-for anything. Run it from a real terminal, or set `EMBEDDINGTON_YES=1` for an
-unattended install.
+`install.sh` ran with no terminal to ask its questions in (piped from another program,
+or started by an agent), and nothing told it what to do instead. Rather than fail, it
+prints this and stops with exit code 2:
+
+```text
+No terminal here, so I can't ask you anything. Pick one:
+  … | bash -s -- --plan --json     (see what I'd do; changes nothing)
+  … | bash -s -- --yes             (install with the recommended answers)
+```
+
+The `…` stands for the `curl -fsSL …/install.sh` part of the command you ran. Run it
+again with one of those options, or from a real terminal. `EMBEDDINGTON_YES=1` works the
+same as `--yes`. After `--plan --json`, you can put your answers to its questions in a
+JSON file and install with them: `… | bash -s -- --answers FILE`.
 
 <a id="emb-11"></a>
 ### EMB-11 — git missing
@@ -142,9 +153,15 @@ install git` on Linux), then re-run.
 <a id="emb-12"></a>
 ### EMB-12 — python too old or missing
 
-No `python3.13`, `python3.12`, or `python3` on `PATH` resolves to 3.12+. Install
-Python 3.12 or newer (python.org, `brew install python@3.12`, or your distro), then
-re-run.
+No `python3.13`, `python3.12`, or `python3` on `PATH` resolves to 3.12+, and the
+installer couldn't fetch one either. On a machine without Python 3.12+, it downloads
+[uv](https://docs.astral.sh/uv/) from astral.sh and has uv install Python 3.12: uv goes
+in `~/.local/bin` and the Python in uv's own folder, and no shell profile is changed
+(with `--plan`, both go in `~/.cache/embeddington` instead). That needs your network to
+reach astral.sh, and github.com, where uv downloads Python from.
+
+Install Python 3.12+ yourself (python.org, `brew install python@3.12`, or your distro),
+or check your network to astral.sh, then re-run.
 
 <a id="emb-13"></a>
 ### EMB-13 — can't reach the repo

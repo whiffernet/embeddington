@@ -9,9 +9,14 @@ Each test extracts the function under test from the shipped script and runs it, 
 here can pass against a copy that has drifted from what users download.
 """
 
+import json
 import re
+import shlex
+import shutil
 import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -281,10 +286,20 @@ def test_the_bootstrap_hands_the_wizard_a_do_not_repeat_flag():
 
 def test_the_banner_is_the_first_thing_the_script_does():
     """The whole point: a piped install used to show a bare prompt first and the logo only
-    after the venv build, which is the slowest step in the run."""
+    after the venv build, which is the slowest step in the run.
+
+    Only the flags and the terminal check come before it: `--help`, a usage error and the
+    no-terminal guidance must not print a logo, and with `--plan --json` the logo has to
+    land on stderr, which means the streams are set up before it prints.
+    """
     text = _INSTALL_SH.read_text()
-    assert text.index("\nshow_banner\n") < text.index("command -v git")
-    assert text.index("\nshow_banner\n") < text.index("Checking prerequisites")
+    banner = text.index("\nshow_banner\n")
+    assert text.index('\nparse_flags ${1+"$@"}\n') < banner
+    assert text.index("\ncheck_terminal\n") < banner
+    assert banner < text.index("\ncheck_prerequisites\n")
+    assert banner < text.index("plan_mode; fi")
+    assert banner < text.index("command -v git")
+    assert banner < text.index("Checking prerequisites")
 
 
 # --- the bootstrap journal: one log file, not two (#128) --------------------
@@ -504,3 +519,544 @@ def test_the_loud_warning_fires_only_on_the_failure_path():
     block = re.search(r"# --- Clone or refresh.*?^cd \"\$DIR\"", text, re.S | re.M)
     assert block, "the clone/refresh block moved"
     assert block.group(0).lower().count("could not pull new code") == 1
+
+
+# --- the launcher: flags, uv, plan and answers modes (#176) -----------------
+#
+# These run extracted functions on a PATH that holds stubs plus a short list of harmless
+# real tools, and nothing else. A missing stub fails as "command not found": it can never
+# fall through to the real git, curl, uv or Python, so no test here reaches the network or
+# writes the real HOME. None of them runs install.sh as a whole file.
+
+_BASH = shutil.which("bash")
+_TOOLS = ("cat", "chmod", "cp", "env", "grep", "head", "mkdir", "rm", "sh", "tr")
+_PLAN_JSON = '{"schema": 1, "kind": "install-plan"}\n'
+_GUIDANCE = (
+    "No terminal here, so I can't ask you anything. Pick one:\n"
+    "  … | bash -s -- --plan --json     (see what I'd do; changes nothing)\n"
+    "  … | bash -s -- --yes             (install with the recommended answers)\n"
+)
+_EMB_12_FIX = (
+    "Install Python 3.12+ (or let the installer fetch it through uv: check your network to "
+    "astral.sh)"
+)
+_LAUNCHER = (
+    "usage",
+    "usage_error",
+    "parse_flags",
+    "json_streams",
+    "has_terminal",
+    "check_terminal",
+    "show_banner",
+    "state_dir",
+    "recorded_install_dir",
+    "default_install_dir",
+    "expand_home",
+    "installed_uv",
+    "ensure_uv",
+    "find_python",
+    "check_prerequisites",
+    "plan_env",
+    "plan_mode",
+    "read_answers",
+    "answers_dir",
+    "hand_off",
+)
+
+# Stand-ins for the outside world. Each logs how it was called to $STUB_LOG/<name>, and
+# each writes where the real program would, given the same environment, so a variable the
+# launcher forgets to set shows up as a file in the wrong place.
+_GIT = r"""printf '%s\n' "$*" >> "$STUB_LOG/git"
+case "$1" in
+  ls-remote) ;;
+  clone)
+    for dest in "$@"; do :; done
+    mkdir -p "$dest/.git" "$dest/installer"
+    echo "git chatter on stdout"
+    ;;
+  -C) echo "git chatter on stdout" ;;
+  *) exit 1 ;;
+esac
+"""
+_CURL = r"""printf '%s\n' "$*" >> "$STUB_LOG/curl"
+cat "$STUB_DIR/uv-installer.sh"
+"""
+# astral.sh's installer reads the same two variables: UV_UNMANAGED_INSTALL picks the folder
+# (and turns off profile edits), otherwise uv goes to ~/.local/bin and a profile is edited
+# unless UV_NO_MODIFY_PATH=1.
+_UV_INSTALLER = r"""printf 'UV_NO_MODIFY_PATH=%s UV_UNMANAGED_INSTALL=%s\n' \
+  "${UV_NO_MODIFY_PATH:-}" "${UV_UNMANAGED_INSTALL:-}" >> "$STUB_LOG/uv-installer"
+dest="${UV_UNMANAGED_INSTALL:-$HOME/.local/bin}"
+mkdir -p "$dest"
+cp "$STUB_DIR/uv" "$dest/uv"
+chmod +x "$dest/uv"
+if [ -z "${UV_UNMANAGED_INSTALL:-}" ] && [ "${UV_NO_MODIFY_PATH:-0}" != 1 ]; then
+  echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.profile"
+fi
+echo "uv installer chatter on stdout"
+"""
+# uv's own defaults: Pythons under ~/.local/share/uv/python, a cache under ~/.cache/uv, and
+# a python3.12 command in ~/.local/bin unless UV_PYTHON_INSTALL_BIN turns that off.
+_UV = r"""printf '%s\n' "$*" >> "$STUB_LOG/uv"
+pythons="${UV_PYTHON_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/uv/python}"
+python="$pythons/cpython-3.12/bin/python3.12"
+case "$1 $2" in
+  "python install")
+    mkdir -p "${python%/*}" "${UV_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/uv}"
+    cp "$STUB_DIR/python" "$python"
+    chmod +x "$python"
+    case "${UV_PYTHON_INSTALL_BIN:-1}" in
+      0|false|no|off) ;;
+      *)
+        bindir="${UV_PYTHON_BIN_DIR:-${XDG_BIN_HOME:-$HOME/.local/bin}}"
+        mkdir -p "$bindir"
+        cp "$python" "$bindir/python3.12"
+        ;;
+    esac
+    echo "uv chatter on stdout"
+    ;;
+  "python find") [ -x "$python" ] && printf '%s\n' "$python" ;;
+  *) exit 2 ;;
+esac
+"""
+# A Python 3.12 that passes the version check and can make a venv.
+_PYTHON = r"""printf '%s\n' "$*" >> "$STUB_LOG/python"
+if [ "$1 $2" = "-m venv" ]; then
+  for venv in "$@"; do :; done
+  mkdir -p "$venv/bin"
+  cp "$STUB_DIR/venv-python" "$venv/bin/python"
+  chmod +x "$venv/bin/python"
+  echo "venv chatter on stdout"
+fi
+"""
+# The planning venv's python: pip (with pip's own cache default), and the engine's plan.
+_VENV_PYTHON = r"""here="${0%/*}"
+printf '%s | PYTHONPATH=%s\n' "$*" "${PYTHONPATH:-}" >> "$STUB_LOG/venv-python"
+case "$*" in
+  "-c import rich") [ -e "$here/rich-installed" ] ;;
+  "-m pip install"*)
+    mkdir -p "${PIP_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/pip}"
+    : > "$here/rich-installed"
+    echo "pip chatter on stdout"
+    ;;
+  *"-m installer.engine plan"*)
+    echo "engine notes on stderr" >&2
+    printf '{"schema": 1, "kind": "install-plan"}\n'
+    ;;
+  *) exit 2 ;;
+esac
+"""
+
+
+def _one_liner(name):
+    """A one-line shell function, verbatim from install.sh (`_extract` needs a body)."""
+    found = re.search(rf"^{name}\(\)\s*\{{.*\}}$", _INSTALL_SH.read_text(), re.M)
+    assert found, f"install.sh no longer defines {name}() on one line"
+    return found.group(0)
+
+
+def _quotes_block():
+    found = re.search(r"^QUOTES=\(\n.*?^\)$", _INSTALL_SH.read_text(), re.S | re.M)
+    assert found, "install.sh no longer defines QUOTES"
+    return found.group(0)
+
+
+def _preamble():
+    """The script's first top-level lines, verbatim: flags, streams, terminal, banner."""
+    found = re.search(
+        r'^parse_flags \$\{1\+"\$@"\}$.*?^show_banner$', _INSTALL_SH.read_text(), re.S | re.M
+    )
+    assert found, "install.sh's top level no longer starts with parse_flags ... show_banner"
+    return found.group(0)
+
+
+def _script(path, body):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n" + body)
+    path.chmod(0o755)
+
+
+def _rig(tmp_path):
+    """A HOME, a log folder, a stubs folder and a PATH of harmless tools, all in tmp_path."""
+    rig = SimpleNamespace(
+        root=tmp_path,
+        home=tmp_path / "home",
+        bin=tmp_path / "bin",
+        log=tmp_path / "log",
+        stubs=tmp_path / "stubs",
+    )
+    for folder in (rig.home, rig.bin, rig.log, rig.stubs):
+        folder.mkdir(parents=True)
+    for tool in _TOOLS:
+        real = shutil.which(tool)
+        assert real, f"these tests need {tool} on PATH"
+        (rig.bin / tool).symlink_to(real)
+    rig.cache = rig.home / ".cache" / "embeddington"
+    rig.env = {
+        "HOME": str(rig.home),
+        "PATH": str(rig.bin),
+        "XDG_CACHE_HOME": str(rig.home / ".cache"),
+        "STUB_LOG": str(rig.log),
+        "STUB_DIR": str(rig.stubs),
+    }
+    return rig
+
+
+def _world(rig):
+    """git, curl, uv and the Pythons uv fetches; no Python of its own on PATH."""
+    _script(rig.bin / "git", _GIT)
+    _script(rig.bin / "curl", _CURL)
+    (rig.stubs / "uv-installer.sh").write_text(_UV_INSTALLER)
+    _script(rig.stubs / "uv", _UV)
+    _script(rig.stubs / "python", _PYTHON)
+    _script(rig.stubs / "venv-python", _VENV_PYTHON)
+    return rig
+
+
+def _logged(rig, name):
+    path = rig.log / name
+    return path.read_text().splitlines() if path.exists() else []
+
+
+def _launch(rig, script, *, env=None, cwd=None):
+    """Run `script` with the launcher's functions in scope, under the script's own `set`.
+
+    start_new_session leaves the shell without a controlling terminal, so /dev/tty can't
+    be opened whoever runs the tests: the same as a piped install with no terminal.
+    """
+    prelude = "\n".join(
+        [
+            _one_liner("say"),
+            _extract("fail"),
+            _constants("ANCHOR", "CLONE_URL", "UV_VERSION", "CACHE"),
+            _quotes_block(),
+            *(_extract(name) for name in _LAUNCHER),
+        ]
+    )
+    return subprocess.run(
+        [_BASH, "-c", f"set -euo pipefail\n{prelude}\n{script}"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={**rig.env, **(env or {})},
+        cwd=cwd or rig.root,
+        start_new_session=True,
+    )
+
+
+def _flags(rig, *args, env=None):
+    quoted = " ".join(shlex.quote(a) for a in args)
+    return _launch(
+        rig,
+        f'parse_flags {quoted}\nprintf "%s|%s|%s|%s\\n" "$PLAN" "$JSON" "$YES" "$ANSWERS"',
+        env=env,
+    )
+
+
+def _plan(rig, *, env=None):
+    """The launcher's own top level for `--plan --json`, then plan mode."""
+    return _launch(rig, f"set -- --plan --json\n{_preamble()}\nplan_mode", env=env)
+
+
+def test_flags_parse_and_unknown_flag_is_usage_exit_2(tmp_path):
+    rig = _rig(tmp_path)
+    assert _flags(rig, "--plan", "--json").stdout == "1|1||\n"
+    assert _flags(rig, "--yes").stdout == "0|0|1|\n"
+    assert _flags(rig, env={"EMBEDDINGTON_YES": "1"}).stdout == "0|0|1|\n"
+    assert _flags(rig, "--answers", "/srv/a.json").stdout == "0|0||/srv/a.json\n"
+    assert _flags(rig, "--answers=/srv/a.json", "--json").stdout == "0|1||/srv/a.json\n"
+    # A relative path still names the same file after the launcher moves into the clone.
+    assert _flags(rig, "--answers", "a.json").stdout == f"0|0||{tmp_path}/a.json\n"
+
+    for bad in (["--bogus"], ["--yes", "extra"], ["--answers"], ["--answers", "--yes"]):
+        proc = _flags(rig, *bad)
+        assert proc.returncode == 2, (bad, proc.stdout, proc.stderr)
+        assert proc.stdout == ""
+        assert "Usage:" in proc.stderr
+    assert "--bogus" in _flags(rig, "--bogus").stderr
+
+    helped = _flags(rig, "--help")
+    assert helped.returncode == 0
+    assert helped.stdout.startswith("Usage:")
+    for flag in ("--plan --json", "--answers FILE", "--yes", "--help"):
+        assert flag in helped.stdout
+    assert "ties the room together" not in helped.stdout + helped.stderr  # no logo
+
+
+def test_plan_without_json_is_usage(tmp_path):
+    rig = _rig(tmp_path)
+    proc = _flags(rig, "--plan")
+    assert proc.returncode == 2
+    assert "--plan --json" in proc.stderr
+    assert "Usage:" in proc.stderr
+    # --json on its own has nothing to describe: it goes with --plan or --answers.
+    alone = _flags(rig, "--json")
+    assert alone.returncode == 2
+    assert "Usage:" in alone.stderr
+
+
+def test_no_tty_no_flags_prints_the_two_commands_and_exits_2(tmp_path):
+    rig = _rig(tmp_path)
+    proc = _launch(rig, f"set --\n{_preamble()}\necho REACHED")
+    assert proc.returncode == 2, proc.stderr
+    assert proc.stdout == ""
+    assert proc.stderr == _GUIDANCE  # exactly this, and no logo before it
+
+
+@pytest.mark.parametrize(
+    "args, env",
+    [
+        (["--yes"], {}),
+        ([], {"EMBEDDINGTON_YES": "1"}),
+        (["--plan", "--json"], {}),
+        (["--answers", "a.json"], {}),
+    ],
+)
+def test_no_tty_with_an_unattended_flag_carries_on(tmp_path, args, env):
+    rig = _rig(tmp_path)
+    quoted = " ".join(shlex.quote(a) for a in args)
+    proc = _launch(
+        rig,
+        f'set -- {quoted}\n{_preamble()}\necho "REACHED interactive=$INTERACTIVE" >&2',
+        env=env,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "REACHED interactive=0" in proc.stderr
+    assert "No terminal here" not in proc.stderr
+
+
+def test_python_fast_path_skips_uv(tmp_path):
+    rig = _rig(tmp_path)
+    _script(rig.bin / "python3.12", "exit 0\n")  # passes the version check
+    _script(rig.bin / "curl", 'printf "%s\\n" "$*" >> "$STUB_LOG/curl"; exit 1\n')
+    proc = _launch(rig, 'PLAN=0\nfind_python\nprintf "%s\\n" "$PY"')
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.splitlines()[-1] == "python3.12"
+    assert _logged(rig, "curl") == []
+
+
+def test_a_python_that_is_too_old_is_passed_over(tmp_path):
+    rig = _world(_rig(tmp_path))
+    _script(rig.bin / "python3", "exit 1\n")  # answers the version check with "too old"
+    proc = _launch(rig, 'PLAN=0\nfind_python\nprintf "%s\\n" "$PY"')
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.splitlines()[-1].endswith("/uv/python/cpython-3.12/bin/python3.12")
+
+
+def test_uv_install_never_edits_profiles(tmp_path):
+    """Installing: uv lands in ~/.local/bin with UV_NO_MODIFY_PATH=1, Python 3.12 in uv's
+    own folder (so the venv's base outlives a cache cleanup), and no profile is touched."""
+    rig = _world(_rig(tmp_path / "install"))
+    proc = _launch(rig, 'PLAN=0\nfind_python\nprintf "%s\\n" "$PY"')
+    assert proc.returncode == 0, proc.stderr
+    assert _logged(rig, "curl") == ["-LsSf https://astral.sh/uv/0.13.13/install.sh"]
+    assert _logged(rig, "uv-installer") == ["UV_NO_MODIFY_PATH=1 UV_UNMANAGED_INSTALL="]
+    assert _logged(rig, "uv") == ["python install 3.12", "python find 3.12"]
+    managed = rig.home / ".local/share/uv/python/cpython-3.12/bin/python3.12"
+    assert proc.stdout.splitlines()[-1] == str(managed)
+    for profile in (".profile", ".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".zshenv"):
+        assert not (rig.home / profile).exists(), profile
+    assert not (rig.home / ".config/fish").exists()
+    # uv also drops a python3.12 command into ~/.local/bin by default; nobody asked for it.
+    assert sorted(p.name for p in (rig.home / ".local/bin").iterdir()) == ["uv"]
+
+    # Planning: the same download, but uv goes into the cache instead.
+    rig = _world(_rig(tmp_path / "plan"))
+    proc = _launch(rig, 'PLAN=1\nplan_env\nfind_python\nprintf "%s\\n" "$PY"')
+    assert proc.returncode == 0, proc.stderr
+    assert _logged(rig, "uv-installer") == [
+        f"UV_NO_MODIFY_PATH=1 UV_UNMANAGED_INSTALL={rig.cache}/uv"
+    ]
+    assert proc.stdout.splitlines()[-1].startswith(f"{rig.cache}/")
+    assert not (rig.home / ".profile").exists()
+
+
+def test_a_uv_already_on_the_machine_is_used_not_downloaded(tmp_path):
+    rig = _world(_rig(tmp_path))
+    _script(rig.home / ".local/bin/uv", _UV)
+    proc = _launch(rig, 'PLAN=0\nfind_python\nprintf "%s\\n" "$PY"')
+    assert proc.returncode == 0, proc.stderr
+    assert _logged(rig, "curl") == []
+    assert _logged(rig, "uv") == ["python install 3.12", "python find 3.12"]
+
+
+def test_no_python_and_no_uv_is_emb_12_with_the_uv_fix(tmp_path):
+    rig = _rig(tmp_path)
+    _script(rig.bin / "git", _GIT)
+    _script(rig.bin / "curl", "exit 6\n")  # couldn't resolve host
+    proc = _launch(rig, "PLAN=0\ncheck_prerequisites")
+    assert proc.returncode == 1
+    assert "[EMB-12]" in proc.stderr
+    assert f"Fix: {_EMB_12_FIX}" in proc.stderr
+    assert "#emb-12" in proc.stderr
+
+
+def test_plan_mode_writes_nothing_outside_cache(tmp_path):
+    """HOME is a tmp dir. After a plan run that had to fetch uv, a Python and the planning
+    code, the only thing in it is $XDG_CACHE_HOME/embeddington: not uv's own Python folder
+    or cache, not a python3.12 in ~/.local/bin, not pip's cache, not the state dir."""
+    rig = _world(_rig(tmp_path))
+    proc = _plan(rig)
+    assert proc.returncode == 0, proc.stderr
+
+    def inside(path):
+        return path == rig.cache or rig.cache in path.parents or path in rig.cache.parents
+
+    outside = sorted(str(p.relative_to(rig.home)) for p in rig.home.rglob("*") if not inside(p))
+    assert outside == []
+    assert not (rig.home / ".local/share/uv").exists()
+    assert not (rig.home / ".cache/uv").exists()
+    # ... and it really did go the long way round, all of it into the cache.
+    assert (rig.cache / "uv/uv").is_file()
+    assert (rig.cache / "uv-python").is_dir()
+    assert (rig.cache / "plan-src/.git").is_dir()
+    assert (rig.cache / "plan-venv/bin/python").is_file()
+    engine = [line for line in _logged(rig, "venv-python") if "installer.engine" in line]
+    assert engine == [
+        f"-P -m installer.engine plan --json --launcher | PYTHONPATH={rig.cache}/plan-src"
+    ]
+
+
+def test_plan_mode_stdout_is_only_json(tmp_path):
+    """The banner, the notes, and whatever git, uv, venv and pip print all go to stderr;
+    stdout carries the plan document and nothing else."""
+    rig = _world(_rig(tmp_path))
+    proc = _plan(rig)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == _PLAN_JSON
+    assert json.loads(proc.stdout)["kind"] == "install-plan"
+    assert "ties the room together" in proc.stderr  # moved, not lost
+    for chatter in ("git chatter", "uv chatter", "venv chatter", "pip chatter"):
+        assert chatter in proc.stderr, chatter
+
+
+def test_plan_mode_reuses_what_an_earlier_plan_fetched(tmp_path):
+    rig = _world(_rig(tmp_path))
+    assert _plan(rig).returncode == 0
+    for name in ("curl", "uv", "git", "python", "venv-python"):
+        (rig.log / name).unlink(missing_ok=True)
+    again = _plan(rig)
+    assert again.returncode == 0, again.stderr
+    assert again.stdout == _PLAN_JSON
+    assert _logged(rig, "curl") == []  # the cached uv is used
+    assert [ln for ln in _logged(rig, "git") if ln.startswith("clone")] == []  # refreshed
+    assert not [ln for ln in _logged(rig, "venv-python") if "pip install" in ln]
+
+
+def test_plan_mode_asks_an_existing_install_for_its_plan(tmp_path):
+    rig = _rig(tmp_path)
+    clone = rig.home / "embeddington"
+    (clone / ".git").mkdir(parents=True)
+    _script(
+        clone / ".venv/bin/embeddington",
+        'printf "%s\\n" "$*" >> "$STUB_LOG/embeddington"\n'
+        "echo 'notes from the clone' >&2\n"
+        'printf \'{"schema": 1, "kind": "install-plan"}\\n\'\n',
+    )
+    proc = _plan(rig)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == _PLAN_JSON
+    assert _logged(rig, "embeddington") == ["install --plan --json"]
+    assert not (rig.home / ".cache").exists()  # nothing fetched: no git, curl or uv needed
+
+
+def test_plan_mode_asks_about_a_chosen_folder(tmp_path):
+    rig = _world(_rig(tmp_path))
+    proc = _plan(rig, env={"EMBEDDINGTON_INSTALL_DIR": "/srv/emb"})
+    assert proc.returncode == 0, proc.stderr
+    engine = [line for line in _logged(rig, "venv-python") if "installer.engine" in line]
+    assert engine[0].startswith(
+        "-P -m installer.engine plan --json --launcher --install-dir /srv/emb |"
+    )
+
+
+def _answers(rig, content):
+    path = rig.root / "answers.json"
+    if content is not None:
+        path.write_text(content)
+    return _launch(
+        rig,
+        f'PY={shlex.quote(sys.executable)}\nANSWERS="{path}"\nanswers_dir\n'
+        'printf "dir=%s\\n" "$ANSWERS_DIR"',
+    )
+
+
+def test_answers_file_names_the_install_dir(tmp_path):
+    rig = _rig(tmp_path)
+    given = _answers(rig, '{"install_dir": " ~/emb ", "runtime": "use"}')
+    assert given.returncode == 0, given.stderr
+    assert given.stdout.splitlines()[-1] == "dir=~/emb"
+    unnamed = _answers(rig, '{"runtime": "use"}')
+    assert unnamed.returncode == 0, unnamed.stderr
+    assert unnamed.stdout.splitlines()[-1] == "dir="
+
+
+@pytest.mark.parametrize(
+    "content, says",
+    [
+        (None, "Couldn't read the answers file"),
+        ("not json", "isn't valid JSON"),
+        ("[1, 2]", "isn't one JSON object of text answers"),
+        ('{"install_dir": 7}', "isn't one JSON object of text answers"),
+        ('{"install_dir": "  "}', "The answer to install_dir is empty"),
+    ],
+)
+def test_an_unusable_answers_file_stops_before_anything_is_cloned(tmp_path, content, says):
+    """Same code as the engine gives the same file (EMB-73), and it stops here: carrying
+    on would clone into the default folder before the engine could object."""
+    rig = _rig(tmp_path)
+    proc = _answers(rig, content)
+    assert proc.returncode == 1
+    assert "[EMB-73]" in proc.stderr
+    assert says in proc.stderr
+
+
+def test_answers_mode_hands_the_file_to_embeddington_install(tmp_path):
+    rig = _rig(tmp_path)
+    clone = tmp_path / "clone"
+    _script(
+        clone / ".venv/bin/embeddington",
+        'printf "%s | %s\\n" "$*" "${EMBEDDINGTON_BANNER_SHOWN:-}" >> "$STUB_LOG/embeddington"\n'
+        'printf \'{"schema": 1, "kind": "install-result"}\\n\'\n',
+    )
+    proc = _launch(rig, f'set -- --answers a.json\n{_preamble()}\ncd "{clone}"\nhand_off')
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == '{"schema": 1, "kind": "install-result"}\n'
+    assert "ties the room together" in proc.stderr
+    assert _logged(rig, "embeddington") == [f"install --answers {tmp_path}/a.json --json | 1"]
+
+
+def test_yes_hands_the_wizard_yes(tmp_path):
+    rig = _rig(tmp_path)
+    clone = tmp_path / "clone"
+    _script(
+        clone / ".venv/bin/embeddington-setup",
+        'printf "%s\\n" "$*" >> "$STUB_LOG/embeddington-setup"\n',
+    )
+    proc = _launch(rig, f'set -- --yes\n{_preamble()}\ncd "{clone}"\nhand_off')
+    assert proc.returncode == 0, proc.stderr
+    assert _logged(rig, "embeddington-setup") == ["--yes"]
+
+
+def _shellcheck():
+    """shellcheck on PATH, or beside this interpreter (shellcheck-py in a venv)."""
+    found = shutil.which("shellcheck")
+    if found:
+        return found
+    beside = Path(sys.executable).parent / "shellcheck"
+    return str(beside) if beside.exists() else None
+
+
+def test_shellcheck_clean():
+    """CI runs shellcheck on install.sh too; this is the same check, run locally."""
+    shellcheck = _shellcheck()
+    if not shellcheck:
+        pytest.skip("shellcheck isn't installed here; CI runs it")
+    proc = subprocess.run([shellcheck, str(_INSTALL_SH)], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_bash_can_parse_the_whole_script():
+    """`bash -n` reads every line and runs none of them."""
+    proc = subprocess.run([_BASH, "-n", str(_INSTALL_SH)], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr

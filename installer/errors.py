@@ -3,9 +3,11 @@
 The code is the stable, greppable contract between a failing install and the
 troubleshooting guide: every registered code has an `### EMB-nn` heading in
 docs/troubleshooting.md (pinned by tests/test_readme_pins.py, which also pins the
-anchor below to that file). install.sh hard-codes EMB-10..EMB-16 (the codes
-reachable before Python exists; EMB-15 is raised by the Python preflight); everything
-else is raised from this module's SetupError.
+anchor below to that file). install.sh hard-codes EMB-11..EMB-16 (the codes
+reachable before Python exists; EMB-15 is raised by the Python preflight) and EMB-73
+for an --answers file it can't use; everything else is raised from this module's
+SetupError. EMB-10 stays registered, but install.sh now answers a missing terminal with
+guidance and exit 2 rather than an error.
 """
 
 from dataclasses import dataclass
@@ -15,9 +17,9 @@ ANCHOR_BASE = "https://github.com/whiffernet/embeddington/blob/main/docs/trouble
 # code -> short internal description (the user-facing text lives at each raise site,
 # where it can name the actual port/path/command involved).
 CODES = {
-    "EMB-10": "no interactive terminal and EMBEDDINGTON_YES not set",
+    "EMB-10": "no terminal and no --yes, --plan or --answers (install.sh prints guidance)",
     "EMB-11": "git is not installed",
-    "EMB-12": "python 3.12+ not found",
+    "EMB-12": "python 3.12+ not found, and uv couldn't fetch one",
     "EMB-13": "cannot reach github.com",
     "EMB-14": "venv/pip bootstrap failed",
     "EMB-15": "less than 3 GB of free disk",

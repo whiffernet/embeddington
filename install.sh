@@ -5,15 +5,21 @@
 #
 # Deliberately boring: check prerequisites, clone, venv, pip install, then exec the
 # Rich TUI (embeddington-setup), which owns everything interesting. Errors print a
-# stable EMB-1x code; the README's troubleshooting table is keyed on them.
-# Unattended mode: EMBEDDINGTON_YES=1. Install dir: EMBEDDINGTON_INSTALL_DIR
-# (default ~/embeddington). Clone source override (CI): EMBEDDINGTON_CLONE_URL.
+# stable EMB-nn code; docs/troubleshooting.md is keyed on them.
+# Options go after `bash -s --` when piped (`--help` lists them): --yes (unattended, the
+# same as EMBEDDINGTON_YES=1), --plan --json (the plan as JSON; changes nothing) and
+# --answers FILE (install with those answers; the result as JSON). Install dir:
+# EMBEDDINGTON_INSTALL_DIR (default ~/embeddington). Clone source override (CI):
+# EMBEDDINGTON_CLONE_URL.
 set -euo pipefail
 
 CLONE_URL="${EMBEDDINGTON_CLONE_URL:-https://github.com/whiffernet/embeddington.git}"
-YES="${EMBEDDINGTON_YES:-}"
 # Must match installer/errors.py's ANCHOR_BASE (pinned by tests/test_readme_pins.py).
 ANCHOR="https://github.com/whiffernet/embeddington/blob/main/docs/troubleshooting.md#"
+# The uv release fetched to install Python 3.12 when the machine has no 3.12+ (and no uv).
+UV_VERSION="0.13.13"
+# Plan mode may download uv, a Python and the planning code here, and nowhere else.
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/embeddington"
 
 say()  { printf '%s\n' "$*"; }
 fail() { # fail EMB-nn "friendly" "fix"
@@ -21,6 +27,106 @@ fail() { # fail EMB-nn "friendly" "fix"
     "$2" "$3" "$1" "$ANCHOR" "${1#EMB-}" >&2
   exit 1
 }
+
+# --- Flags ----------------------------------------------------------------------
+# Read before anything prints: --help and a usage error show no logo, and with
+# --plan --json even the logo has to go to stderr.
+usage() {
+  cat <<'EMB_USAGE'
+Usage: curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/install.sh | bash -s -- [options]
+
+With no options it installs, asking a few questions in your terminal.
+
+  --yes            Install with the recommended answers, asking nothing
+                   (the same as EMBEDDINGTON_YES=1).
+  --plan --json    Print what it would do as one JSON document. Changes nothing
+                   (it may download uv and a Python into ~/.cache/embeddington).
+  --answers FILE   Install with your answers to the plan's questions (a JSON object
+                   in FILE), then print the result as one JSON document.
+  --help           Show this help.
+EMB_USAGE
+}
+
+usage_error() {
+  printf 'install.sh: %s\n\n' "$1" >&2
+  usage >&2
+  exit 2
+}
+
+# parse_flags [args...] — sets PLAN, JSON, YES and ANSWERS. Exits 0 after --help, 2 on a
+# usage error. --plan wins over --answers and --yes, as it does for `embeddington install`.
+parse_flags() {
+  PLAN=0
+  JSON=0
+  ANSWERS=""
+  YES="${EMBEDDINGTON_YES:-}"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --plan) PLAN=1 ;;
+      --json) JSON=1 ;;
+      --yes) YES=1 ;;
+      --answers)
+        if [ "$#" -lt 2 ]; then usage_error "--answers needs a file: --answers FILE"; fi
+        case "$2" in "" | -*) usage_error "--answers needs a file: --answers FILE" ;; esac
+        ANSWERS="$2"
+        shift
+        ;;
+      --answers=*)
+        ANSWERS="${1#--answers=}"
+        if [ -z "$ANSWERS" ]; then usage_error "--answers needs a file: --answers FILE"; fi
+        ;;
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      *) usage_error "unknown option: $1" ;;
+    esac
+    shift
+  done
+  if [ "$PLAN" = 1 ] && [ "$JSON" != 1 ]; then
+    usage_error "--plan prints JSON, so it needs --json too: --plan --json"
+  fi
+  if [ "$JSON" = 1 ] && [ "$PLAN" != 1 ] && [ -z "$ANSWERS" ]; then
+    usage_error "--json goes with --plan or --answers"
+  fi
+  # The launcher moves into the clone before it hands the file on: keep the name usable.
+  case "$ANSWERS" in "" | /*) ;; *) ANSWERS="$PWD/$ANSWERS" ;; esac
+}
+
+# JSON modes (--plan, --answers): the real stdout moves to fd 3, kept for the one document
+# at the end, and fd 1 becomes stderr, so the banner, the notes and every subprocess's
+# output land there. Only the final exec writes to fd 3.
+json_streams() {
+  exec 3>&1 1>&2
+}
+
+# --- TTY: prompts must come from the terminal, not the curl pipe -------------
+# Attempt a real open: permission bits ([ -r /dev/tty ]) pass in containers and
+# daemons that have no controlling terminal, where any actual open fails (ENXIO)
+# and a later `< /dev/tty` redirect would kill the script.
+has_terminal() {
+  { : < /dev/tty; } 2>/dev/null
+}
+
+# check_terminal — sets INTERACTIVE. With no terminal and nothing saying what to do, there
+# is nobody to answer the questions, so say how to run it instead and stop with exit 2,
+# like any usage error. (This used to be EMB-10, which stays registered for old links.)
+check_terminal() {
+  INTERACTIVE=0
+  if has_terminal; then
+    INTERACTIVE=1
+    return 0
+  fi
+  if [ -n "$YES" ] || [ "$PLAN" = 1 ] || [ -n "$ANSWERS" ]; then return 0; fi
+  cat >&2 <<'EMB_NO_TERMINAL'
+No terminal here, so I can't ask you anything. Pick one:
+  … | bash -s -- --plan --json     (see what I'd do; changes nothing)
+  … | bash -s -- --yes             (install with the recommended answers)
+EMB_NO_TERMINAL
+  exit 2
+}
+# NOTE: this script must stay bash-3.2 clean (stock macOS) — in particular, never
+# expand a possibly-empty array with "${ARR[@]}" under set -u (aborts before bash 4.4).
 
 # --- Banner ---------------------------------------------------------------------
 # Printed FIRST, before any check runs. With `curl | bash` the whole script is
@@ -58,43 +164,86 @@ EMB_BANNER
   printf '  %s"%s"%s\n\n' "$dim" "${QUOTES[$(( $$ % ${#QUOTES[@]} ))]}" "$off"
 }
 
+# --- The top level, part one: flags, streams, terminal, banner -------------------
+parse_flags ${1+"$@"}
+if [ "$PLAN" = 1 ] || [ -n "$ANSWERS" ]; then json_streams; fi
+check_terminal
 show_banner
 
-# --- TTY: prompts must come from the terminal, not the curl pipe -------------
-# Attempt a real open: permission bits ([ -r /dev/tty ]) pass in containers and
-# daemons that have no controlling terminal, where any actual open fails (ENXIO)
-# and a later `< /dev/tty` redirect would kill the script.
-INTERACTIVE=0
-if { : < /dev/tty; } 2>/dev/null; then INTERACTIVE=1; fi
-if [ "$INTERACTIVE" -eq 0 ] && [ -z "$YES" ]; then
-  fail EMB-10 "No interactive terminal, and EMBEDDINGTON_YES isn't set." \
-    "Run from a real terminal, or set EMBEDDINGTON_YES=1 for an unattended install."
-fi
-# NOTE: this script must stay bash-3.2 clean (stock macOS) — in particular, never
-# expand a possibly-empty array with "${ARR[@]}" under set -u (aborts before bash 4.4).
-
 # --- Prerequisites ------------------------------------------------------------
+# installed_uv — where uv's own installer puts uv when told nothing more (its order:
+# UV_INSTALL_DIR, XDG_BIN_HOME, XDG_DATA_HOME/../bin, ~/.local/bin). Prints the path, or
+# fails when none of them has one.
+installed_uv() {
+  for _uv_dir in "${UV_INSTALL_DIR:-}" "${XDG_BIN_HOME:-}" \
+    "${XDG_DATA_HOME:+$XDG_DATA_HOME/../bin}" "$HOME/.local/bin"; do
+    if [ -n "$_uv_dir" ] && [ -x "$_uv_dir/uv" ]; then
+      printf '%s' "$_uv_dir/uv"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# ensure_uv — sets UV to a uv binary, downloading the pinned release when there is none.
+# Installing, uv goes where its installer puts it (~/.local/bin), and UV_NO_MODIFY_PATH=1
+# keeps it out of every shell profile. Planning, it goes into $CACHE/uv instead, with the
+# rest of what plan mode downloads (UV_UNMANAGED_INSTALL also skips profiles and the
+# installer's receipt). Never fails the run itself: the caller turns failure into EMB-12.
+ensure_uv() {
+  if UV="$(command -v uv)"; then return 0; fi
+  if UV="$(installed_uv)"; then return 0; fi
+  if [ "$PLAN" = 1 ] && [ -x "$CACHE/uv/uv" ]; then
+    UV="$CACHE/uv/uv"
+    return 0
+  fi
+  say "  No Python 3.12+ here, so fetching uv $UV_VERSION from astral.sh to install one ..."
+  if [ "$PLAN" = 1 ]; then
+    mkdir -p "$CACHE" || return 1
+    curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" \
+      | env UV_UNMANAGED_INSTALL="$CACHE/uv" UV_NO_MODIFY_PATH=1 sh || return 1
+    UV="$CACHE/uv/uv"
+  else
+    curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" \
+      | env UV_NO_MODIFY_PATH=1 sh || return 1
+    UV="$(installed_uv)" || return 1
+  fi
+  [ -x "$UV" ]
+}
+
+# find_python — sets PY to a Python 3.12+: the machine's own when it has one, otherwise
+# 3.12 installed by uv. Installing, that lands in uv's usual folder, so the venv built on
+# it outlives any cache cleanup; planning, plan_env has pointed uv at $CACHE. With
+# UV_PYTHON_INSTALL_BIN=0 uv doesn't also put a python3.12 command in ~/.local/bin, which
+# nobody asked for (and which plan mode must not write).
+find_python() {
+  PY=""
+  for _candidate in python3.13 python3.12 python3; do
+    if command -v "$_candidate" >/dev/null 2>&1 \
+      && "$_candidate" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,12) else 1)'; then
+      PY="$_candidate"
+      return 0
+    fi
+  done
+  ensure_uv || return 1
+  UV_PYTHON_INSTALL_BIN=0 "$UV" python install 3.12 || return 1
+  PY="$("$UV" python find 3.12)" || return 1
+  [ -n "$PY" ]
+}
+
 # Announced, because `git ls-remote` below can sit silently for a second or two on a slow
 # link and dead air after a piped command reads as a hang.
-say "  Checking prerequisites ..."
-command -v git >/dev/null 2>&1 || fail EMB-11 "git is not installed." \
-  "Install git (xcode-select --install on macOS; apt/dnf install git on Linux), re-run."
-
-PY=""
-for candidate in python3.13 python3.12 python3; do
-  if command -v "$candidate" >/dev/null 2>&1; then
-    if "$candidate" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,12) else 1)'; then
-      PY="$candidate"; break
-    fi
+check_prerequisites() {
+  say "  Checking prerequisites ..."
+  command -v git >/dev/null 2>&1 || fail EMB-11 "git is not installed." \
+    "Install git (xcode-select --install on macOS; apt/dnf install git on Linux), re-run."
+  find_python || fail EMB-12 "Python 3.12+ not found." \
+    "Install Python 3.12+ (or let the installer fetch it through uv: check your network to astral.sh)"
+  if ! git ls-remote --heads "$CLONE_URL" >/dev/null 2>&1; then
+    fail EMB-13 "Can't reach the embeddington repository ($CLONE_URL)." \
+      "Check your connection / proxy, then re-run."
   fi
-done
-[ -n "$PY" ] || fail EMB-12 "Python 3.12+ not found." \
-  "Install Python 3.12 or newer (python.org, brew install python@3.12, or your distro), re-run."
-
-if ! git ls-remote --heads "$CLONE_URL" >/dev/null 2>&1; then
-  fail EMB-13 "Can't reach the embeddington repository ($CLONE_URL)." \
-    "Check your connection / proxy, then re-run."
-fi
+}
 
 # --- Where an existing install lives --------------------------------------------
 # Mirrors consumer/state_paths.resolve_state_dir. Two implementations of one ladder is
@@ -227,10 +376,14 @@ is_protected_macos_path() {
 }
 
 # --- Install location ----------------------------------------------------------
-DEFAULT_NOTE=""
-if [ -n "${EMBEDDINGTON_INSTALL_DIR:-}" ]; then
-  DEFAULT_DIR="$EMBEDDINGTON_INSTALL_DIR"
-else
+# default_install_dir — sets DEFAULT_DIR (EMBEDDINGTON_INSTALL_DIR, else the existing
+# install, else ~/embeddington) and DEFAULT_NOTE, which says when it's the existing one.
+default_install_dir() {
+  DEFAULT_NOTE=""
+  if [ -n "${EMBEDDINGTON_INSTALL_DIR:-}" ]; then
+    DEFAULT_DIR="$EMBEDDINGTON_INSTALL_DIR"
+    return 0
+  fi
   RECORDED="$(recorded_install_dir)"
   if [ -n "$RECORDED" ]; then
     DEFAULT_DIR="$RECORDED"
@@ -238,15 +391,150 @@ else
   else
     DEFAULT_DIR="$HOME/embeddington"
   fi
-fi
+}
 
+# A leading ~ that no shell expanded: a typed answer, or a quoted variable.
+expand_home() {
+  case "$1" in
+    "~"*) printf '%s' "$HOME${1#\~}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# --- Plan mode (--plan --json) ----------------------------------------------------
+# plan_env — plan mode may download, but only into $CACHE: uv's Pythons and cache, and
+# pip's cache, follow it there instead of their usual homes in ~/.local/share and ~/.cache.
+plan_env() {
+  export UV_PYTHON_INSTALL_DIR="$CACHE/uv-python"
+  export UV_CACHE_DIR="$CACHE/uv-cache"
+  export PIP_CACHE_DIR="$CACHE/pip-cache"
+  export PIP_DISABLE_PIP_VERSION_CHECK=1
+}
+
+# plan_mode — print the install plan on fd 3 (the real stdout) and change nothing at the
+# install location. An existing install answers for itself. Otherwise the planning code is
+# fetched into $CACHE/plan-src and run from a throwaway venv that holds only rich (all the
+# engine's plan needs). -P keeps the folder the user ran this from off sys.path, so only
+# the fetched code is imported. Never returns: it execs, or fails.
+plan_mode() {
+  default_install_dir
+  DIR="$(expand_home "$DEFAULT_DIR")"
+  if [ -d "$DIR/.git" ] && [ -x "$DIR/.venv/bin/embeddington" ]; then
+    say "  Found your install at $DIR, so asking it for the plan ..."
+    exec "$DIR/.venv/bin/embeddington" install --plan --json 1>&3 3>&-
+  fi
+  plan_env
+  check_prerequisites
+  say "  Fetching the planning code into $CACHE (nothing else is changed) ..."
+  mkdir -p "$CACHE"
+  _src="$CACHE/plan-src"
+  if ! { [ -d "$_src/.git" ] \
+    && git -C "$_src" fetch --quiet --depth 1 "$CLONE_URL" HEAD \
+    && git -C "$_src" reset --quiet --hard FETCH_HEAD; }; then
+    rm -rf "$_src"
+    git clone --quiet --depth 1 "$CLONE_URL" "$_src" \
+      || fail EMB-13 "Can't download embeddington from $CLONE_URL." \
+        "Check your connection / proxy, then re-run."
+  fi
+  _venv="$CACHE/plan-venv"
+  if ! "$_venv/bin/python" -c 'import rich' >/dev/null 2>&1; then
+    if ! { "$PY" -m venv --clear "$_venv" \
+      && "$_venv/bin/python" -m pip install --quiet "rich>=13"; }; then
+      fail EMB-14 "Couldn't set up the small Python environment the plan runs in ($_venv)." \
+        "Fix the error shown above (often the python3-venv package is missing, or pypi.org can't be reached), then re-run."
+    fi
+  fi
+  set -- -P -m installer.engine plan --json --launcher
+  if [ "$DIR" != "$HOME/embeddington" ]; then set -- "$@" --install-dir "$DIR"; fi
+  export PYTHONPATH="$_src"
+  exec "$_venv/bin/python" "$@" 1>&3 3>&-
+}
+
+# --- Answers mode (--answers FILE) ------------------------------------------------
+# read_answers FILE — prints "ok:<install_dir>" (empty when the file names none) or
+# "error:<what's wrong>". The same checks the engine makes (installer/engine/plan.py),
+# made here because the folder has to be known before there is a clone to run them in.
+read_answers() {
+  "$PY" -I - "$1" <<'EMB_ANSWERS'
+import json
+import sys
+
+path = sys.argv[1]
+try:
+    with open(path, encoding="utf-8") as handle:
+        doc = json.load(handle)
+except OSError as exc:
+    print(f"error:Couldn't read the answers file {path}: {exc.strerror or exc}.", end="")
+    sys.exit(0)
+except ValueError:
+    print(f"error:The answers file {path} isn't valid JSON.", end="")
+    sys.exit(0)
+if not isinstance(doc, dict) or not all(isinstance(v, str) for v in doc.values()):
+    print(f"error:The answers file {path} isn't one JSON object of text answers.", end="")
+    sys.exit(0)
+folder = {key.strip(): value.strip() for key, value in doc.items()}.get("install_dir")
+if folder == "":
+    print("error:The answer to install_dir is empty.", end="")
+else:
+    print(f"ok:{folder or ''}", end="")
+EMB_ANSWERS
+}
+
+# answers_dir — sets ANSWERS_DIR from the answers file (empty when it names no folder), or
+# stops with EMB-73, the code the engine gives the same file, before anything is cloned.
+answers_dir() {
+  _reply="$(read_answers "$ANSWERS" 2>/dev/null)" || _reply=""
+  case "$_reply" in
+    ok:*) ANSWERS_DIR="${_reply#ok:}" ;;
+    error:*)
+      fail EMB-73 "${_reply#error:}" \
+        'Write the file as one JSON object of text answers, like {"install_dir": "~/embeddington"}, then re-run.'
+      ;;
+    *)
+      fail EMB-73 "Couldn't read the answers file $ANSWERS." \
+        'Write the file as one JSON object of text answers, like {"install_dir": "~/embeddington"}, then re-run.'
+      ;;
+  esac
+}
+
+# --- Handoff --------------------------------------------------------------------
+# hand_off — exec what comes next, from the clone: with --answers, `embeddington install`
+# applies them and prints the result on fd 3 (the real stdout); otherwise the wizard.
+# ${YES:+--yes} expands to nothing when unset — bash-3.2-safe (an empty array
+# expansion under set -u would abort on stock macOS). Unattended mode never reads
+# a prompt, so it never gets the /dev/tty redirect — headless boxes have none.
+hand_off() {
+  # The wizard prints the same banner when run on its own; it must not repeat it here.
+  # Exported only into the exec'd process — a piped install leaves nothing behind in the
+  # user's interactive shell.
+  export EMBEDDINGTON_BANNER_SHOWN=1
+  if [ -n "$ANSWERS" ]; then
+    exec .venv/bin/embeddington install --answers "$ANSWERS" --json 1>&3 3>&-
+  fi
+  if [ -z "$YES" ] && [ "$INTERACTIVE" -eq 1 ]; then
+    exec .venv/bin/embeddington-setup < /dev/tty
+  else
+    exec .venv/bin/embeddington-setup ${YES:+--yes}
+  fi
+}
+
+# --- The top level, part two -------------------------------------------------------
+# Plan mode never comes back from here: it execs the plan, or fails.
+if [ "$PLAN" = 1 ]; then plan_mode; fi
+
+check_prerequisites
+
+default_install_dir
 DIR="$DEFAULT_DIR"
-if [ "$INTERACTIVE" -eq 1 ] && [ -z "$YES" ] && [ -z "${EMBEDDINGTON_INSTALL_DIR:-}" ]; then
+if [ -n "$ANSWERS" ]; then
+  answers_dir
+  if [ -n "$ANSWERS_DIR" ]; then DIR="$ANSWERS_DIR"; fi
+elif [ "$INTERACTIVE" -eq 1 ] && [ -z "$YES" ] && [ -z "${EMBEDDINGTON_INSTALL_DIR:-}" ]; then
   printf 'Where should embeddington live? [%s%s] ' "$DEFAULT_DIR" "$DEFAULT_NOTE" > /dev/tty
   read -r answer < /dev/tty || answer=""
   [ -n "$answer" ] && DIR="$answer"
 fi
-case "$DIR" in "~"*) DIR="$HOME${DIR#\~}";; esac
+DIR="$(expand_home "$DIR")"
 
 # --- macOS: warn before a clone lands somewhere background jobs can't reach -------
 if is_protected_macos_path "$DIR"; then
@@ -260,7 +548,7 @@ if is_protected_macos_path "$DIR"; then
     say "     the clone somewhere like \$HOME/embeddington, or grant Full Disk Access to"
     say "     the program that runs the update (System Settings -> Privacy & Security)."
     say ""
-  elif [ "$INTERACTIVE" -eq 1 ] && [ -z "$YES" ]; then
+  elif [ "$INTERACTIVE" -eq 1 ] && [ -z "$YES" ] && [ -z "$ANSWERS" ]; then
     say ""
     say "  !  macOS blocks background jobs from reading $DIR, so nightly auto-updates"
     say "     would silently never run from there."
@@ -281,7 +569,11 @@ fi
 # --- Clone or refresh ----------------------------------------------------------
 PULL_OUTCOME="cloned"
 if [ -d "$DIR/.git" ]; then
-  say "Existing install found at $DIR — refreshing (the wizard will offer update/repair/uninstall)."
+  if [ -n "$ANSWERS" ]; then
+    say "Existing install found at $DIR — refreshing."
+  else
+    say "Existing install found at $DIR — refreshing (the wizard will offer update/repair/uninstall)."
+  fi
   if git -C "$DIR" pull --ff-only; then
     PULL_OUTCOME="ok"
   else
@@ -345,21 +637,13 @@ if [ ! -x .venv/bin/embeddington-setup ]; then
   fail EMB-14 "The setup wizard wasn't installed — your clone is probably outdated (did the git pull above fail?)." \
     "cd $DIR && git stash && git pull --ff-only, then re-run the installer."
 fi
+if [ -n "$ANSWERS" ] && [ ! -x .venv/bin/embeddington ]; then
+  fail EMB-14 "The embeddington command wasn't installed — your clone is probably outdated (did the git pull above fail?)." \
+    "cd $DIR && git stash && git pull --ff-only, then re-run the installer."
+fi
 
-# --- Handoff to the wizard ------------------------------------------------------
-# ${YES:+--yes} expands to nothing when unset — bash-3.2-safe (an empty array
-# expansion under set -u would abort on stock macOS). Unattended mode never reads
-# a prompt, so it never gets the /dev/tty redirect — headless boxes have none.
-# The wizard prints the same banner when run on its own; it must not repeat it here.
-# Exported only into the exec'd process — a piped install leaves nothing behind in the
-# user's interactive shell.
-export EMBEDDINGTON_BANNER_SHOWN=1
 # exec REPLACES this process, so the EXIT trap never runs — clean up by hand or the
 # bootstrap temp file leaks on every successful install.
 rm -f "$BOOTSTRAP_LOG"
 trap - EXIT
-if [ -z "$YES" ] && [ "$INTERACTIVE" -eq 1 ]; then
-  exec .venv/bin/embeddington-setup < /dev/tty
-else
-  exec .venv/bin/embeddington-setup ${YES:+--yes}
-fi
+hand_off
