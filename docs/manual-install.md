@@ -19,7 +19,7 @@ directory. There are only **two** that matter, and each owns a different job:
 Two rules that follow from the table, and cover ~all of it:
 
 - **`docker compose` only works inside `consumer/`.** That's where the compose file is. Run
-  it from the root and Docker will tell you it can't find a configuration file.
+  it from the root and it will tell you it can't find a configuration file.
 - **`embeddington-consume` works from anywhere**, once installed. It's a real command on
   your `PATH`, and it keeps its bookkeeping in one per-user state directory
   (`~/.local/share/embeddington/`, or `$EMBEDDINGTON_HOME` if you set it) — not in whatever
@@ -65,7 +65,7 @@ time it starts — that one-time pull is what powers semantic search.
 > also compiles a CPU embedder, which pulls ~150 MB of PyTorch and takes **10–20 minutes**
 > — Qdrant and ArangoDB are quick pre-built pulls, but the embedder is built locally so it
 > runs on both Intel and Apple Silicon. **If the build times out** on a slow connection,
-> just re-run `docker compose up -d --build` — Docker doesn't cache a failed layer, so the
+> just re-run `docker compose up -d --build` — a failed layer isn't cached, so the
 > retry picks up cleanly. The Dude doesn't sweat a dropped download.
 
 **3. Install the consumer CLI.** This one needs the **repo root** (where `pyproject.toml`
@@ -97,9 +97,9 @@ set -a && . consumer/.env && set +a
 embeddington-consume update
 ```
 
-The first run restores the whole published graph and prints what it loaded; the README's
-[Roll it forward](../README.md#roll-it-forward-staying-current) shows that receipt and
-everything about later runs.
+The first run restores the whole published graph and prints what it loaded;
+[updates.md](updates.md#what-it-prints) shows that receipt and everything about later
+runs.
 
 **5. Give the MCP server its own environment.** The server runs from `.mcp-venv`, apart
 from the installer's `.venv`:
@@ -152,5 +152,5 @@ Claude Desktop's own install window first.)
 
 The installer also puts the `embeddington` command in `~/.local/bin`, offers the nightly
 update, and records where it installed, so re-running the one-liner finds it. These steps
-do none of that. The README's [Roll it forward](../README.md#roll-it-forward-staying-current)
-has the crontab line to write by hand.
+do none of that. [The daily job](updates.md#the-daily-job) has the crontab line to write
+by hand.

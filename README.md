@@ -14,9 +14,7 @@ Everything here is derived from one source of truth:
 ServiceNow's own platform documentation, published by ServiceNow under the Apache License
 2.0. embeddington doesn't replace those docs and doesn't know anything they don't say. It
 reads them, extracts the entities and relationships buried in the prose, and hands you the
-result as something you can query and traverse. Every triple in the graph carries the
-`source_document` it came from and the `source_quote` that produced it, so any claim walks
-back to a real sentence in a real ServiceNow page.
+result as something you can query and traverse.
 
 It comes in two parts that stay in sync:
 
@@ -26,9 +24,8 @@ It comes in two parts that stay in sync:
 
 You get the data, not a service. embeddington ships the graph as a **baseline** plus small
 daily **diffs** on GitHub Releases. Your copy restores the baseline once, then pulls only
-what changed — idempotent, and resumable at _diff_ granularity — an interrupted baseline
-download restarts that one asset from zero (it streams to disk, so it won't eat your RAM
-doing it). Real easy. Just takin' it easy for all us data sinners.
+what changed — idempotent, and resumable at _diff_ granularity
+([how](docs/updates.md#how-updating-works)). Real easy. Just takin' it easy for all us data sinners.
 
 A bundled MCP server (`mcp/`) lets Claude query the graph directly — vector search and
 graph traversal, reasoned over by Claude, with no dependency on any outside model or API.
@@ -107,21 +104,17 @@ of piling up beside them. One rug, not a stack of them.
 
 - **Python** — not on your list. If the machine has no Python 3.12, the launcher fetches one
   through [uv](https://docs.astral.sh/uv/), into uv's own folder and touching no shell profile.
-- **Docker** (with the Compose plugin) — runs the local Qdrant + ArangoDB + embedder. You
-  don't have to install it yourself first: if it's absent, the one-liner installer detects
-  that and offers to set it up for you (OrbStack/Colima on macOS, apt/dnf on Linux), all
-  consent-gated. So you can start from the one command either way.
-  **Already have one?** It's found first — before any install is offered — even when it
-  isn't on your `PATH`. OrbStack in particular puts its CLI in `~/.orbstack/bin` and gets
-  it onto `PATH` through a shell-init edit, which a non-login shell (a VS Code integrated
-  terminal, say) never reads. The wizard checks the usual homes, uses whatever it finds
-  for that run, and if yours lives somewhere unusual it asks rather than guessing —
-  `EMBEDDINGTON_DOCKER_BIN=/path/to/docker` skips the question entirely.
+- **A container runtime** with Compose (`docker compose`) — runs the local Qdrant + ArangoDB +
+  embedder. You don't have to install one yourself first: if there's none, the one-liner detects
+  that and offers to set one up for you (OrbStack/Colima on macOS, apt/dnf on Linux), all consent-gated.
 
 No account, no token, no access request — the download is a plain HTTPS GET.
 
 Cross-platform: Linux, macOS (Intel **and** Apple Silicon), and Windows via WSL2 — the
-stores and the embedder all run in Docker.
+stores and the embedder all run in containers.
+
+Room for it: about 8.5 GB of disk and 6–8 GB of RAM, itemized in
+[docs/configuration.md](docs/configuration.md#how-much-room-youll-need-storage).
 
 ---
 
@@ -136,11 +129,11 @@ curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/instal
 ```
 
 It asks a few yes-or-no questions on the way, and the suggested answer is the right one for
-most people. Here's a first install on a Mac that already has Docker, Claude Code and Claude
-Desktop:
+most people. Here's a first install on a Mac that already has a container runtime, Claude Code
+and Claude Desktop:
 
-**1. It checks your machine:** Python, free disk, the four ports the stack needs, and
-Docker. No Docker? It offers to set one up for you (OrbStack or Colima on a Mac), and asks first.
+**1. It checks your machine:** Python, free disk, the four ports the stack needs, and a container
+runtime. No runtime? It offers to set one up for you (OrbStack or Colima on a Mac), and asks first.
 
 ![The installer's checklist: Python, disk space, four free ports and Docker, each with a green tick](docs/images/install-1-check.svg)
 
@@ -166,18 +159,17 @@ graph is, and whether Claude can reach it.
 That's it: open Claude and ask ([how](#in-the-parlance-of-our-times-query-with-claude)).
 
 **Something wrong?** Run `embeddington check`. It names what's broken, and
-[docs/troubleshooting.md](docs/troubleshooting.md) has the long version of each one.
+[docs/troubleshooting.md](docs/troubleshooting.md) has the long version of each one;
+`embeddington bundle` writes one file, secrets masked, to paste into your Claude.
 
 - Re-running the one command later is safe, from anywhere: the installer remembers where it
   put things and offers **Update / Repair / Uninstall** on a machine that already has it.
 - **macOS:** if you point it at `~/Documents`, `~/Desktop`, `~/Downloads`, or iCloud Drive,
-  it says so and offers `~/embeddington` instead. Background jobs cannot read those folders
-  without a Full Disk Access grant, so a clone there never auto-updates.
+  it says so and offers `~/embeddington` instead ([why](docs/updates.md#auto-updates-on-your-platform)).
 - Unattended (CI, scripts, Claude): `EMBEDDINGTON_YES=1` or `--yes`, install dir via
-  `EMBEDDINGTON_INSTALL_DIR`. Unattended mode never installs Docker (it can't consent)
-  and never deletes data. To look first, add `bash -s -- --plan --json` to the one-liner: it
-  prints what it would do and changes nothing. `--answers FILE` installs with your answers
-  to that plan, and `--help` lists the flags ([the details](docs/commands.md#the-launcher-flags)).
+  `EMBEDDINGTON_INSTALL_DIR`. Unattended mode never installs a container runtime (it can't
+  consent) and never deletes data. To look first, add `bash -s -- --plan --json` to the
+  one-liner ([the flags](docs/commands.md#the-launcher-flags)).
 - Prefer to read before you pipe? [`install.sh`](install.sh) is about seven hundred boring lines
   of shell; the interesting parts run from the versioned clone after it.
 - Rather do every step by hand? [docs/manual-install.md](docs/manual-install.md) breaks it out.
@@ -186,217 +178,9 @@ That's it: open Claude and ask ([how](#in-the-parlance-of-our-times-query-with-c
 
 ## The embeddington command
 
-Once installed, `embeddington` works from any directory. On its own it opens the wizard in a
-terminal and prints `status` anywhere else.
-
-| Verb                                                      | What it does                                                   |
-| --------------------------------------------------------- | -------------------------------------------------------------- |
-| `embeddington status`                                     | What's running, how fresh the data is, whether Claude can reach it |
-| `embeddington check`                                      | The health check; changes nothing, exits 0 when healthy        |
-| `embeddington update` / `embeddington start`              | Get the latest code and data / bring the local stack up        |
-| `embeddington stop`                                       | Stop the containers; your data stays                           |
-| `embeddington install --plan`                             | Show what an install would do, then install with `--answers`   |
-| `embeddington settings`                                   | Show your settings, or change one                              |
-| `embeddington pending` / `approve` / `reject`             | The changes waiting for your OK                                |
-| `embeddington propose`                                    | Put a change in Pending (what Claude does)                     |
-| `embeddington errors` / `logs` / `bundle`                 | Recent errors, container logs, and the file to hand your Claude |
-| `embeddington uninstall`                                  | Remove it, asking before anything is deleted                   |
-
-Flags, exit codes and the `--json` documents are in [docs/commands.md](docs/commands.md).
-Without a terminal (as when Claude runs them), `update` and `start` run unattended, as with `--yes`.
-
-**Three levels of change.** Every change the installer makes has one:
-
-- **Just do it** runs at once and is logged. Claude may run these.
-- **Preview first** shows the exact before and after, and a person approves it.
-- **Type to confirm** needs a person to type a confirmation word. Never Claude, never plain `--yes`.
-
-Approval needs a terminal: it's a guardrail against accidents, not a security boundary.
-Claude can `embeddington propose` a change; it sits in `embeddington pending` until you run
-`embeddington approve <id>` yourself.
-
-**Give your Claude the bundle.** When something breaks, `embeddington bundle` writes one
-file (and copies its text) with versions, status, recent errors and logs. Passwords, tokens
-and keys are masked. Paste it into Claude and ask what went wrong.
-
-**No `embeddington` command yet?** Your install predates it. To update, re-run the one-liner
-and choose **Update**; that run puts the command in place too. `embeddington-setup` → Update
-also updates, but on an older version that run is still the old code, so the command
-arrives with the update after it.
-
-The command is a small script in `~/.local/bin`; how it gets on your `PATH` is in
-[docs/commands.md](docs/commands.md#the-embeddington-launcher).
-
-## Roll it forward (staying current)
-
-> _"New information has come to light, man."_
-
-Your graph already landed during install — the wizard restored the baseline and verified it,
-so there's nothing to import by hand. This section is about **keeping it current** afterward.
-
-Re-running the one-liner on a box that already has embeddington opens a short menu:
-
-- **Update** — the routine path. Pulls the latest, brings your local stack up to the
-  current config (re-syncing dependencies only if they changed), applies data diffs, and
-  keeps the keyword search index complete. Everything it does is safe to run as often as
-  you like; when nothing changed, it's a quick no-op. Your data stays live throughout.
-- **Repair** — the bigger hammer. Use it when search returns nothing or a container
-  won't start: it re-verifies every step and rebuilds whatever's broken. If the embedder
-  image needs rebuilding that can take 10–20 minutes; if everything's actually healthy
-  it finishes fast.
-
-Day to day, the shortcut is `embeddington update`, from any directory: the same **Update**,
-no menu. (No `embeddington` command yet? Re-run the one-liner and choose **Update**, or
-`embeddington-setup` → Update.)
-
-**Coming from an older version?** The simplest way to move to this one is to re-run the
-one-line installer and choose **Update**. The installer pulls the new code, reinstalls, and
-then runs the new wizard, so one run does everything: an install that already uses the MCP
-server gets its own `.mcp-venv` (and an existing `embeddington-local` registration is
-repointed at it), and the `embeddington` command is put in place. A plain
-`embeddington-setup` → Update, or the nightly job, also works, but that run is still the
-previous version's code: Claude keeps working, because the in-clone `.mcp.json` falls back to
-the old `.venv`, and the _next_ update finishes the move and adds the `embeddington` command.
-From then on, `embeddington update` does the same job from any directory.
-
-After a code update your data works immediately; to load new Claude search-tool code,
-reopen Claude Desktop (Claude Code picks it up on its next run).
-
-**The installer offers to schedule it.** During install (and on **Repair**) the wizard asks
-_"Set up daily auto-updates at 06:00?"_ — say yes and it writes the crontab entry
-idempotently (`embeddington-setup --uninstall` removes it). **The wizard's receipt prints the
-line for your own install**, with the right path already filled in from where it found
-docker; copy it from there. To write one by hand:
-
-```bash
-# crontab -e   — update daily at 06:00
-0 6 * * * PATH=/usr/local/bin:$PATH; cd $HOME/embeddington && set -a && . consumer/.env && set +a && .venv/bin/embeddington-setup --yes >> $HOME/embeddington-update.log 2>&1
-```
-
-It runs the same unattended **Update**, so a box that rebooted or had Docker die overnight
-self-heals at 06:00 rather than sitting there stale. The `cd` is what makes the relative
-`consumer/.env` resolve, which is where `ARANGO_ROOT_PASSWORD` comes from.
-
-**That `PATH=` is not optional.** cron runs with roughly `/usr/bin:/bin`, and on macOS every
-container runtime lives outside it — Docker Desktop in `/usr/local/bin`, OrbStack in
-`~/.orbstack/bin`, Colima via Homebrew in `/opt/homebrew/bin`. Without it the nightly job
-finds no `docker` and fails every night into a log nobody reads. `dirname "$(command -v
-docker)"` prints yours. Linux mostly gets away without it, since `/usr/bin/docker` is
-already on cron's path.
-
-**How to tell whether any of that is actually happening.** Every way a scheduled update can
-fail is silent — the cron daemon isn't running, macOS won't let a background job read the
-folder, the laptop was asleep at 06:00 (cron skips; it does not catch up), the WSL2 distro
-was shut down. So the install records each successful run, and tells you when they stop:
-
-```bash
-embeddington check
-```
-
-The `updates` row reads `last successful run 3d ago (v0.14.2)` on a healthy machine and says
-how far behind you are when it isn't, along with the version you're on. An install that has
-gone more than a month without updating also gets mentioned once through Claude — someone
-whose updates stopped is by definition not the person running the installer. Nothing is
-reported anywhere: the record is a local file, read locally, and removed by
-`embeddington-setup --uninstall`.
-
-If you'd rather run the data-only piece by hand for some reason — diffs and the keyword
-index, no container/config/venv changes — `embeddington-consume update` is still there; see
-**Configuration** below for its flags.
-
-<details><summary>Auto-updates on macOS and WSL2 (platform notes)</summary>
-
-The daily cron job is a plain crontab entry. On a normal Linux box with cron running it
-just works. Each platform has a wrinkle worth knowing:
-
-- **Linux:** if the wizard warned that no cron daemon was detected, start it —
-  `sudo service cron start` (or `sudo systemctl enable --now cron`), then the 06:00 job
-  fires.
-- **macOS:** cron starts itself the first time a crontab exists, so the "no cron daemon
-  detected" warning right after enabling is usually just a timing blip — the job will
-  still run. Two real caveats: (1) if `crontab` fails to write, grant your terminal app
-  **Full Disk Access** (System Settings → Privacy & Security) and re-run; (2) cron jobs
-  inherit macOS privacy limits, so if you installed embeddington **under `~/Documents`,
-  `~/Desktop`, `~/Downloads`, or iCloud Drive**, the nightly `cd` into it can be blocked
-  and the update silently does nothing — install somewhere like `~/embeddington` or
-  `~/code/embeddington` to avoid this. The installer now warns before cloning into one of
-  those folders, and warns again on every run if you are already installed in one; if that
-  is you, the fix is to move the clone (or grant Full Disk Access to the program that runs
-  the update) — until then, treat updates as something you run by hand.
-- **WSL2:** a crontab entry only fires while the distro is running, and WSL2 shuts the
-  distro down when idle and does not launch it at boot. For reliable 06:00 updates you
-  need `systemd=true` in `/etc/wsl.conf` **and** something keeping the distro alive (e.g.
-  a Windows Task Scheduler job that runs `wsl.exe`). Without that, prefer running
-  `embeddington update` by hand when you want fresh data (no `embeddington` command yet?
-  Re-run the one-liner and choose **Update**, or `embeddington-setup` → Update).
-
-**Arango memory:** the local database sizes its caches from a memory cap (default 4 GB,
-or half your RAM on smaller machines — the installer picks a safe value automatically and
-writes it to `consumer/.env` as `ARANGO_MEMORY_CAP`). On a very small host you can lower
-it by hand (e.g. `ARANGO_MEMORY_CAP=1G`) and re-run Update. If the database won't stay up
-after an update on a low-RAM box, that's the first knob to turn.
-
-</details>
-
-Most runs are tiny — just the newer diffs. The exception is a **re-baseline**: after the
-publisher compacts history, the next update does a full restore — it **drops and recreates**
-the local Qdrant collection from the baseline's manifest config, streams every point back in,
-then restores the Arango dump on top (several minutes; the same few-hundred-MB download as any
-other baseline). That's expected, not an error.
-
-> _"This aggression will not stand, man."_ — your old chunks, overruled. A baseline is a
-> complete statement of the corpus, not a suggestion.
-
-A baseline restore **replaces** your local collection rather than merging into it — anything
-already stored is cleared first. Merging would leave the previous generation sitting alongside
-the new one, two copies of every document, and nobody wants that in their rug.
-
-What it prints. **First run** (or the first run after a new baseline is cut) restores the
-whole graph:
-
-```
-Embeddington update complete.
-  Action:  restored full baseline (baseline-2026-12)
-  Loaded:  77,488 vectors · 393,448 entities · 700,408 edges
-  Version: 08d5adb69e2906e0d6c498db7e06a864fd422ffb
-  Diffs:   0 applied on top of the baseline
-```
-
-**Later runs** apply only what changed, and say so when there's nothing to do:
-
-```
-Embeddington update complete.
-  Action:  applied 3 incremental update(s)
-  Version: 9f2a1c7e0b4d8a6f3e5c1b9d7a2f4e6c8b0d3a5f
-```
-
-```
-Embeddington update complete.
-  Action:  no changes — already the latest
-  Version: 9f2a1c7e0b4d8a6f3e5c1b9d7a2f4e6c8b0d3a5f
-```
-
-A baseline restore reporting `Diffs: 0` is a **success**, not a no-op — it means the baseline
-it just loaded was already current. Nothing more to fetch, man.
-
----
-
-## Leaving town (uninstall)
-
-> _"Sometimes there's a man... sometimes, there's a man."_
-
-Same command, or `embeddington-setup --uninstall` from the clone. It shows everything
-embeddington owns (containers, volumes, state dir, cron line, the Claude MCP registration,
-the clone), asks about each item separately — every default is **No** — and looks _inside_ the stores first:
-if it finds collections or databases you created, it names them and refuses to offer
-volume deletion until you acknowledge. The knowledge-graph volumes require typing
-`delete`; a plain `y` won't do it. Shared infrastructure (Docker, OrbStack, Colima,
-Homebrew) is never removed — the receipt lists the manual commands if you want them
-gone too.
-
-On a Mac, uninstall doesn't change Claude Desktop's settings. When Claude Desktop still has
-embeddington, it prints the steps to remove it there (Settings > Extensions, and the
-`embeddington-local` entry in its config file if there is one).
+Once installed, `embeddington` works from any directory: `status`, `update`, `bundle` and the
+rest are in [docs/commands.md](docs/commands.md). A change Claude proposes waits in `pending`
+until you `approve` it in your own terminal ([the three levels of change](docs/commands.md#the-change-levels)).
 
 ---
 
@@ -414,113 +198,7 @@ connected it and started it once to prove it answers, rather than assuming it do
   **`embeddington`** too; approve it when Claude asks.
 - **Claude Desktop (macOS):** the installer adds embeddington to Claude Desktop for you:
   during install or Repair, and once on an interactive update while Desktop is installed but
-  not wired. It opens Desktop's own install window for a small extension; if that can't
-  work, it shows the exact change to `claude_desktop_config.json`, saves a backup, and adds
-  one `embeddington-local` entry (it asks first: "Add embeddington to Claude Desktop's
-  config? (backup first)"). If your organization blocks extensions (Install
-  is greyed out), press Enter in the installer and answer no: it uses the config file. Said no, or installed Desktop later? Run
-  `embeddington-setup --desktop`. `embeddington status` suggests it while Desktop isn't
-  wired. If your state dir isn't the default, the entry carries `EMBEDDINGTON_HOME`,
-  because Desktop started from the Dock doesn't see your shell's variables.
-
-It is an MCP server, not a plugin, and will never appear under `/plugin` — if that's where
-you went looking, nothing is broken. `embeddington status` shows Claude Code as
-registered, Claude Desktop as connected or not wired, and when a client last connected,
-and `embeddington-setup --uninstall` removes the registration along with
-everything else.
-
-The in-clone `.mcp.json` starts `mcp/run-server`, a small launcher that runs the server with
-the clone's `.mcp-venv` (or the older `.venv` while there's no `.mcp-venv`). The
-registration and Claude Desktop's entry name `.mcp-venv/bin/python` by absolute path. The
-password needs no wiring at all: the server reads `ARANGO_ROOT_PASSWORD` straight from
-`consumer/.env`, so the credential stays in the one 0600 file that already held it rather
-than being copied into a second one. Nothing depends on the environment you launch from —
-no exported password, no activated venv.
-
-Said no to Claude during install? Re-run the one-liner and choose **Repair** to be asked
-again. Rather wire it by hand? [docs/manual-install.md](docs/manual-install.md) has the
-exact commands, the same ones the installer runs.
-
-### Slash commands
-
-Launch Claude Code from the clone and nine commands come with it — thin wrappers over the
-MCP tools that carry the caveats you would otherwise have to remember:
-
-| Command | What it does |
-| --- | --- |
-| `/embeddington-ask <question>` | The main path. Answers from the graph and refuses to fill gaps from memory when the retrieval came back thin. |
-| `/embeddington-search <terms>` | Raw semantic hits with scores — the evidence, not a synthesis. |
-| `/embeddington-find <name>` | What something is actually called in here, with the ids the other commands need. |
-| `/embeddington-entity <name>` | Resolves a name to an entity and shows what it connects to. |
-| `/embeddington-neighbors <name>` | Deeper exploration, with depth and predicate filters chosen deliberately. |
-| `/embeddington-path <a> <b>` | How two things connect, with the hub caveat applied (see below). |
-| `/embeddington-schema` | The entity types and predicate vocabulary — what you can actually ask for. |
-| `/embeddington-doctor` | Runs the health check and translates the rows. |
-| `/embeddington-update` | Runs the unattended update and reads the receipt back. |
-
-Three of these encode things that are easy to get wrong. `/embeddington-ask` carries
-`enrich`'s do-not-fabricate contract: when the `grounding` signal says the retrieval was
-weak or empty, it tells you what was *not* found instead of answering from prior knowledge.
-`/embeddington-path` applies the measured hub caveat — most paths between arbitrary
-entities in this graph route through a handful of very popular nodes, and such a path means
-"both of these touch something popular", not "these two are related". And
-`/embeddington-neighbors` insists on `/embeddington-schema` before filtering by predicate,
-because predicates are a controlled vocabulary and a guessed one returns nothing while
-looking exactly like an empty neighbourhood.
-
-Unlike the MCP server, these are **project-scoped only**: they live in the clone's
-`.claude/commands/` and are available when the clone is your project directory. Copy them
-into `~/.claude/commands/` if you want them everywhere.
-
-### Pointing it somewhere else
-
-Pointing the server at a different store, a scoped read-only user, or a Qdrant that needs an
-API key is what `mcp/.env` is for: `cp mcp/.env.example mcp/.env` and set
-what you need. It takes precedence over `consumer/.env`, and an explicit environment
-variable takes precedence over both. Claude Desktop's entry gets the same resolution, which
-matters because a GUI app inherits none of your shell's exports.
-
-> _"This is a private residence, man."_ The server connects as `ARANGO_USER=root` unless you
-> set another user. That's
-> **your own** ArangoDB container — the one `consumer/docker-compose.yml` started, with the
-> password you chose in `consumer/.env`. No shared credential ships with this repo, and
-> nothing here reaches a database you don't own.
-
-**Pointing the server at your own remote Arango instead?** `root` is fine against the local
-consumer stack above — it's your container, on loopback. Point `ARANGO_URL` at a non-loopback
-host with `ARANGO_USER` still `root`, though, and the server refuses to start: use a
-read-only user for a remote store instead. That refusal exists to stop a remote Arango from
-booting under full-admin creds by accident; if you've deliberately decided to accept the
-risk, set `EMBEDDINGTON_ALLOW_REMOTE_ROOT=1`. See
-**`mcp/README.md`** for the full variable table and the exact `SystemExit` text.
-
-The server runs from its own environment, `.mcp-venv`, which the installer builds and
-re-syncs whenever an update changes `mcp/requirements.txt`. If the server won't start,
-`embeddington check` names the reason, and **EMB-52** in
-[docs/troubleshooting.md](docs/troubleshooting.md) walks through it.
-
-Both query styles work out of the box: graph traversal (`kg_find_entities`, `kg_neighbors`,
-`kg_path`, `kg_schema`, `kg_get_entity`) runs against your local ArangoDB, and
-`vector_search` / `enrich` use the local `embed` service — the same `bge-m3` model the
-collection was built with, so a query lands in the exact vector space of the data. No
-outside embedding API. The server's default `EMBED_URL` already points at it.
-
-Vector retrieval is hybrid: a dense (cosine) lane is fused with a lexical lane for
-identifier-style tokens (`cmdb_rel_ci`, `com.snc.discovery`), so table/field/plugin names
-hit their exact chunks instead of getting buried in prose matches. Weak dense matches are
-dropped rather than padded in, so `vector_search` and `enrich` can honestly return fewer
-results than you asked for when nothing clears the relevance floor — see `mcp/README.md`
-and `mcp/RESPONSE_SHAPES.md` for the details.
-
-`enrich` also tells you when it didn't actually find what you asked about: a `grounding`
-signal on the response distinguishes a solid answer from one that's thin or empty, so
-Claude can say what wasn't found instead of guessing — see `mcp/RESPONSE_SHAPES.md`.
-
----
-
-## Take 'er for a spin (example prompts)
-
-> _"This is a very complicated case. A lotta ins, a lotta outs, a lotta what-have-yous."_
+  not wired. [How, and what to do if extensions are blocked](docs/claude.md#claude-desktop-macos).
 
 With the embeddington MCP loaded, ask Claude the kind of deep, multi-hop ServiceNow
 architecture questions that need the graph **and** the docs together. Talk to it like you'd
@@ -530,23 +208,11 @@ what you want back — a recommendation, the trade-offs, a decision framework, w
 From inside the clone you can put **`/embeddington-ask`** in front of any of these and get the
 same answer with the grounding contract applied: if the graph doesn't actually hold what you
 asked about, it says so instead of filling the gap from memory. See
-[Slash commands](#slash-commands) for the other eight.
+[Slash commands](docs/claude.md#slash-commands) for the other eight.
 
-Two examples to steal from:
+One to steal from (there's [another in docs/claude.md](docs/claude.md#more-example-prompts)):
 
-**1. CI identification & deduplication strategy**
-
-> /embeddington-ask We're loading CMDB from three places — Discovery, a Service Graph
-> Connector, and a legacy import — and we're drowning in duplicate CIs. When should we trust
-> Discovery's identification rules versus the identifiers a connector hands us versus our own
-> IRE rules, and how is datasource precedence supposed to resolve it when two sources claim
-> the same attribute? Where does the line fall between dependent and independent CI
-> identification?
->
-> Reason it through rather than jumping to an answer, then land on a default
-> authoritative-source model and name the exceptions. Point at the docs behind the big calls.
-
-**2. Multi-instance platform & domain strategy at scale**
+**Multi-instance platform & domain strategy at scale**
 
 > I'm advising a global enterprise — 12 business units, 200k+ employees — and we have to
 > settle the platform topology first. Single instance with domain separation? Separate
@@ -554,241 +220,59 @@ Two examples to steal from:
 > stick to GA features. Lay out the trade-offs rather than handing me a verdict, then close
 > with the three architectural risks you'd lose sleep over.
 
-**Start with `enrich`** — it's the fullest, most robust tool in the box. One call runs
-vector search **and** graph traversal (entity match + neighbors) in parallel and hands Claude
-both, so it has the documents _and_ the connected structure to reason over. The other `kg_*`
-tools are there for when you want to drill into one specific entity or trace a single path.
+---
+
+## Roll it forward (staying current)
+
+> _"New information has come to light, man."_
+
+Day to day, the shortcut is `embeddington update`, from any directory: the same **Update**,
+no menu. (No `embeddington` command yet? Re-run the one-liner and choose **Update**, or
+`embeddington-setup` → Update.)
+
+The installer also offers to run that **Update** for you every day at 06:00.
+[docs/updates.md](docs/updates.md) has the rest: Update or Repair, the daily job and its
+`PATH`, how to tell it's running, the platform notes, re-baselines, and what each run prints.
 
 ---
 
-## How much room you'll need (storage)
+## Leaving town (uninstall)
 
-> _"You want a toe? I can get you a toe… with disk space. Believe me."_
+> _"Sometimes there's a man... sometimes, there's a man."_
 
-Plan for **~8.5 GB** once everything settles. Itemized:
-
-| Component                                        | Disk    |
-| ------------------------------------------------ | ------- |
-| `bge-m3` model (first boot, in a volume)         | ~2.2 GB |
-| `embed` service image (CPU-only torch)           | ~1.3 GB |
-| Qdrant + ArangoDB engine images                  | ~0.7 GB |
-| Restored graph (Qdrant ~2.4 GB + Arango ~0.9 GB) | ~3.3 GB |
-| Baseline download (transient — cleaned up for you) | ~1.0 GB |
-
-Figure a little extra headroom during the first download — the compressed baseline and the
-restored copy coexist while the restore runs, in `~/.local/share/embeddington/work/` (or
-`$EMBEDDINGTON_HOME/work/` if set). That scratch is deleted once the restore succeeds, and
-each nightly diff bundle is deleted once it applies, so the directory does not grow over
-time. A failed download, or a diff that could not be applied, is left in place deliberately —
-it is evidence, and re-running re-fetches it anyway. Plus **~6–8 GB RAM** — the embedder
-alone holds ~2.3 GB once bge-m3 loads, on top of Qdrant + ArangoDB serving the full graph.
-
-These figures track the current baseline and move with it.
+`embeddington uninstall`, the one-liner's **Uninstall**, or `embeddington-setup --uninstall`
+from the clone. It shows everything embeddington owns (containers, volumes, state dir, cron
+line, the Claude MCP registration, the clone), asks about each item separately — every
+default is **No** — and looks _inside_ the stores first:
+if it finds collections or databases you created, it names them and refuses to offer
+volume deletion until you acknowledge. The knowledge-graph volumes require typing
+`delete`; a plain `y` won't do it. Shared infrastructure (Docker, OrbStack, Colima,
+Homebrew) is never removed — the receipt lists the manual commands if you want them
+gone too.
 
 ---
 
-## What's in the box (how updating works)
+## Where's the rest of it, man (everything else)
 
-> _"The word you're looking for is 'Yes.'"_
+> _"Where's the money, Lebowski?"_ — in `docs/`, mostly.
 
-- A **manifest** on the `diffs` release lists the current baseline and an ordered,
-  SHA-chained list of diffs. The CLI tracks a local **cursor** (the last point it applied).
-- On each run it computes the shortest path to current: restore the latest baseline if it
-  has no usable cursor, otherwise apply the contiguous diffs after its cursor.
-- Every download is checksum-verified, every write is keyed (upsert/delete by id), and the
-  cursor only advances after a diff fully applies — so an interrupted diff-apply run resumes
-  cleanly at the next diff. An interrupted baseline download restarts that one asset from
-  zero (it streams to disk, so it won't eat your RAM doing it). This aggression toward data
-  loss will not stand.
-- A full baseline restore also warms the MCP server's lexical search index (`chunk_text`)
-  as part of the import, so hybrid retrieval is ready the moment the restore finishes rather
-  than on your first query. It prints its own status line (`chunk_text index: ready`); if
-  you ever restore a Qdrant snapshot by hand outside `embeddington-consume`, re-run it
-  standalone with `embeddington-consume ensure-index`.
-
-## Configuration
-
-`embeddington-setup` flags (`--check`, `--update`, `--repair`, `--uninstall` and the rest) are in
-[docs/commands.md](docs/commands.md#embeddington-setup-flags).
-
-`install.sh` environment variables (all optional):
-
-| Variable                   | Default                                          | Purpose                                                                        |
-| -------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------ |
-| `EMBEDDINGTON_YES`         | unset                                            | `1` for a fully unattended install (never installs Docker, never deletes data) |
-| `EMBEDDINGTON_INSTALL_DIR` | remembered install, else `~/embeddington`         | Where to clone and install. Overrides the remembered location; skips the prompt |
-| `EMBEDDINGTON_CLONE_URL`   | `https://github.com/whiffernet/embeddington.git` | Clone source override (CI, forks)                                              |
-| `EMBEDDINGTON_DOCKER_BIN`  | unset                                            | Full path to your `docker` CLI, for a runtime installed somewhere the wizard doesn't look                    |
-
-`embeddington-consume update` flags (all optional — `--repo` defaults to
-`whiffernet/embeddington`; override it only if you've forked):
-
-| Flag                | Default                   | Purpose                                                      |
-| ------------------- | ------------------------- | ------------------------------------------------------------ |
-| `--repo`            | `whiffernet/embeddington` | `owner/name` of this releases repo                           |
-| `--cursor`          | `<state dir>/.cursor`     | Local cursor file                                            |
-| `--work-dir`        | `<state dir>/work`        | Scratch dir for downloads                                    |
-| `--force-baseline`  | off                       | Ignore the cursor and re-restore the full baseline (~1 GB) |
-| `--qdrant-url`      | `http://localhost:6333`   | Local Qdrant                                                 |
-| `--collection`      | `technology`              | Qdrant collection name                                       |
-| `--arango-url`      | `http://localhost:8529`   | Local ArangoDB                                               |
-| `--arango-db`       | `technology_kg`           | Target database                                              |
-| `--arango-user`     | `root`                    | ArangoDB user                                                |
-| `--arango-password` | `$ARANGO_ROOT_PASSWORD`   | ArangoDB password                                            |
-
-The **state directory** holds the cursor — the record of which version of the graph you have.
-It resolves in this order: `$EMBEDDINGTON_HOME`, then `$XDG_DATA_HOME/embeddington`, then
-`~/.local/share/embeddington`. There is one local stack per machine, so there is one cursor
-per machine — which is why the working directory does not matter.
-
-> **Careful with `$EMBEDDINGTON_HOME` / `$XDG_DATA_HOME`.** If you export either one from
-> `.bashrc` (or a login profile), **cron does not inherit it** — cron starts a bare shell.
-> The cron run then looks for the cursor in `~/.local/share/embeddington/`, doesn't find the
-> one your interactive shell has been maintaining, and stops with the "already has N points"
-> refusal (exit 3). Either set the variable inside the crontab line itself, or don't set it
-> at all.
-
-**Exit codes**, for anyone wrapping this in a job runner:
-
-| Code | Meaning |
-| ---- | ------- |
-| `0`  | Success (restored, applied diffs, or already up to date) |
-| `1`  | Unhandled error |
-| `3`  | **Refused**: a baseline was needed, but the stores already hold data and no cursor was found. Nothing was downloaded. Pass `--force-baseline` if you want the ~1 GB re-restore. |
-
-> _"This is what happens when you float your version tags."_
->
-> The `docker-compose.yml` pins Qdrant to the exact version the baseline was built and
-> tested against — collection config (HNSW params, distance metric) and restore behavior
-> are still version-sensitive even for an export-format baseline. Don't float it to
-> `:latest`.
-
-## Run the tests
-
-> _"Mark it zero."_
-
-There are **two** suites, and they run from different directories. This isn't an oversight —
-the MCP server's tests need `mcp/` as pytest's rootdir, because the repo has a directory
-named `mcp/` that would otherwise shadow the official `mcp` SDK package it imports.
-
-The main suite, from the repo root:
-
-```bash
-# run from: repo root
-pip install -e ".[dev]"
-pytest
-```
-
-The MCP server's suite, from `mcp/`:
-
-```bash
-# run from: mcp/
-cd mcp
-pip install -r requirements-dev.txt
-pytest
-cd ..
-```
-
----
-
-## When the plan comes apart (troubleshooting)
-
-> _"This is a very complicated case."_
-
-**The run log is `~/.local/share/embeddington/run.log`** (or `$EMBEDDINGTON_HOME/run.log`).
-Every command the wizard runs, the error from any that fails, and the nightly update job all
-land there — including `install.sh`'s Python bootstrap, so a failed install and a failed run
-are in one file. It lives outside the clone deliberately, because re-cloning is the first
-thing people try. Nothing secret goes in it. **If you're reporting a problem, send
-this file, or the output of `embeddington bundle`.**
-
-**`embeddington check`** (or `embeddington-setup --check`) is the doctor: it reports health,
-changes nothing, and exits 0 or 1.
-
-Every installer failure prints an `[EMB-nn]` code with a fix line attached.
-**[docs/troubleshooting.md](docs/troubleshooting.md)** has the full entry for each one,
-plus the two failures that have no code: the schema-version gate, and embeddington not
-showing up in Claude.
-
-## Who's got the papers (license & data provenance)
-
-> _"Is this your homework, Larry?"_
-
-The **code** in this repository — the consumer CLI and the bundled MCP server — is licensed
-under the **Apache License 2.0**. See [`LICENSE`](LICENSE).
-
-The **data** is derived, not original. Both the vectors and the graph are extracted from
-**[ServiceNow/ServiceNowDocs](https://github.com/ServiceNow/ServiceNowDocs)** — ServiceNow's
-own platform documentation, © ServiceNow, published under the Apache License 2.0. The
-derived artifacts shipped here (Qdrant chunk embeddings, `entities_v3`, `relationships_v3`)
-are redistributed under those same terms.
-
-Nothing in this graph is authoritative on its own. Every relationship carries the
-`source_document` it came from and the `source_quote` that produced it, precisely so a claim
-can be checked against the sentence that produced it. When the graph and the docs disagree,
-**the docs are right** — extraction is lossy, and an edge is a compression of a sentence.
+- [docs/commands.md](docs/commands.md): every `embeddington` verb, flag, exit code and `--json`
+  document, the launcher's flags, `embeddington-setup`'s, and how the command reaches your `PATH`.
+- [docs/updates.md](docs/updates.md): staying current, the daily job, and how updating works.
+- [docs/claude.md](docs/claude.md): Claude Code and Claude Desktop in depth, the tools, the
+  slash commands, and more example prompts.
+- [docs/configuration.md](docs/configuration.md): flags, pointing it at other services, the
+  ArangoDB settings, and storage.
+- [docs/troubleshooting.md](docs/troubleshooting.md): the run log, and the full entry for
+  every `[EMB-nn]` code, plus the three failures that have no code: the schema-version gate,
+  a stack that isn't answering, and embeddington not showing up in Claude.
+- [docs/manual-install.md](docs/manual-install.md): every install step, by hand.
+- [docs/licenses.md](docs/licenses.md): the license, where the data comes from, and the
+  third-party components (ArangoDB's terms are worth a read).
+- [CONTRIBUTING.md](CONTRIBUTING.md): running the tests.
+- [CHANGELOG.md](CHANGELOG.md): what changed, release by release.
 
 This project is not affiliated with, endorsed by, or supported by ServiceNow.
-
----
-
-## Careful, man (third-party components)
-
-> _"Careful, man, there's a beverage here!"_
-
-The `LICENSE` at the root of this repo covers **embeddington's own code** — the consumer CLI
-and the bundled MCP server — under Apache 2.0. It does **not** cover the databases
-embeddington talks to, and one of them has terms you'll want to know about before you go
-building a business on it.
-
-Nothing here ships you a database. `consumer/docker-compose.yml` names two images; your
-Docker pulls them from their vendors, and you accept their terms directly from them. What
-embeddington distributes is **data** — a Qdrant export bundle (vectors + payloads + the
-collection config to rebuild it), an ArangoDB dump, and daily diffs. No engine source, no
-binaries, no images.
-
-| Component           | Pinned version     | License      | The short of it                                                            |
-| ------------------- | ------------------ | ------------ | -------------------------------------------------------------------------- |
-| **Qdrant**          | `v1.16.3`          | Apache 2.0   | No strings. Use it, ship it, sell it.                                      |
-| **ArangoDB**        | `3.12.4`           | **BUSL 1.1** | Not an open-source license. Read the next bit.                             |
-| **BAAI/bge-m3**     | —                  | MIT          | Weights download from Hugging Face on first run; nothing is redistributed. |
-| **ServiceNow docs** | branch `brazil`    | Apache 2.0   | The source of truth. See the provenance section above.                     |
-
-### The ArangoDB bit
-
-ArangoDB moved to the **Business Source License 1.1** in the 3.12 line. Its own text is
-refreshingly blunt:
-
-> The Business Source License … is not an Open Source license.
-
-What it grants you, verbatim:
-
-> you may make use of the Licensed Work internally in production, provided that you may not
-> use the Licensed Work in a commercial offering that allows one or more third parties
-> (other than your contractors) to access, create or manage databases including data that is
-> controlled by any such third parties.
-
-In the parlance of our times:
-
-- **Running embeddington on your own machine, or inside your own company?** That's the whole
-  point. Go nuts.
-- **Selling a hosted service where your customers' data lives in that ArangoDB?** That's the
-  thing it says no to. You'd need a commercial license from ArangoDB.
-- **Waiting it out?** BUSL converts to Apache 2.0 on its Change Date — the fourth
-  anniversary of the March 2024 release, so roughly **March 2028** for the 3.12 line. The
-  clock is per-version: upgrade the engine, restart the clock.
-
-This obligation runs between **you and ArangoDB**, not between you and this repo.
-embeddington hands you a compose file, not a database.
-
-### Not a lawyer, man
-
-> _"That's just, like, your opinion, man."_
-
-This section is a summary written in good faith, not legal advice. The licenses themselves
-are the authority: [Qdrant](https://github.com/qdrant/qdrant/blob/master/LICENSE),
-[ArangoDB](https://github.com/arangodb/arangodb/blob/devel/LICENSE). If real money is riding
-on that DBaaS clause, spend ten minutes with someone who does this for a living.
 
 ---
 

@@ -258,13 +258,22 @@ def test_cron_receipt_enabled():
     assert "--uninstall" in line
 
 
+# Where the per-platform cron notes live, as a message printed from any folder names it (#175).
+_PLATFORM_NOTES = (
+    "https://github.com/whiffernet/embeddington/blob/main/docs/"
+    "updates.md#auto-updates-on-your-platform"
+)
+
+
 def test_cron_receipt_cron_down_warns():
     line = cli._cron_receipt("installed-cron-down", "/opt/emb")
     assert "enabled" in line.lower()
     assert "cron" in line.lower() and ("won't" in line.lower() or "not running" in line.lower())
     # generic-correct: must NOT hardcode a platform-specific start command (macOS has no
-    # `service`), so it points at the README instead.
+    # `service`), so it points at the per-platform notes in docs/updates.md instead (#175),
+    # by URL: the receipt is read from wherever the person ran it, not from the clone.
     assert "service cron start" not in line
+    assert _PLATFORM_NOTES in line
 
 
 def test_cron_receipt_not_set_up_prints_manual_line():
@@ -778,6 +787,22 @@ def test_a_returning_user_is_told_updates_stopped():
     text = con.export_text()
     assert "47 days ago" in text
     assert "aren't set up" in text  # cron_present is False in the harness
+
+
+def test_a_stalled_nightly_job_points_at_the_platform_notes():
+    """#175: the per-platform notes left the README; the notice names the page they're on,
+    by URL, since it prints from any folder."""
+    from datetime import datetime, timedelta, timezone
+
+    old = (datetime.now(timezone.utc) - timedelta(days=47)).isoformat()
+    rec = Recorder(state=ALL_GOOD, update_record={"at": old, "version": "v0.1.0"})
+    deps = make_deps(rec)
+    deps["cron_present"] = lambda: True
+    con = Console(record=True, width=200)
+    cli.main([], console=con, deps=deps, input_fn=lambda: "q")
+    text = con.export_text()
+    assert "hasn't been running" in text
+    assert _PLATFORM_NOTES in text
 
 
 def test_a_healthy_install_says_nothing():

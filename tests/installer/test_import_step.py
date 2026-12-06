@@ -88,6 +88,12 @@ def test_updater_exceptions_map_to_emb_codes(raised, expected_code):
     with pytest.raises(errors.SetupError) as exc:
         run_with(update_fn)
     assert exc.value.code == expected_code
+    if expected_code == "EMB-45":
+        # By URL: the card prints from any folder, not the clone (#175).
+        assert (
+            "https://github.com/whiffernet/embeddington/blob/main/docs/troubleshooting.md#emb-45"
+            in exc.value.fix
+        )
 
 
 def test_run_import_schema_error_gets_upgrade_text():

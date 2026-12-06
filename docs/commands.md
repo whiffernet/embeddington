@@ -41,11 +41,13 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 
 ## The verbs
 
+`embeddington` on its own opens the wizard in a terminal and prints `status` anywhere else.
+
 - `embeddington status` (`--json`): what's running, how fresh the data is, who has connected.
 - `embeddington check` (`--json`): the health check. Changes nothing; exit 0 when healthy.
 - `embeddington update`, `embeddington start` (`--yes`, `--json`): get the latest code and
   data / bring the local stack up. With no terminal on stdin they run unattended, as with
-  `--yes`: no Docker runtime is installed, no shell profile is edited, Claude Desktop is not
+  `--yes`: no container runtime is installed, no shell profile is edited, Claude Desktop is not
   touched.
 - `embeddington stop` (`--json`): stop the containers. Your data stays.
 - `embeddington install` (`--yes`, `--plan`, `--answers FILE`, `--answer KEY=VALUE`,
@@ -71,10 +73,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 - `embeddington bundle` (`--no-copy`, `--json`): write one Markdown file with versions,
   settings, status, pending changes, recent errors and logs, and copy its text to the
   clipboard unless `--no-copy`. Passwords, tokens and keys are masked. It lands in
-  `bundles/` under your state directory: `$EMBEDDINGTON_HOME` when that is set, else
-  `$XDG_DATA_HOME/embeddington` when that is set, else `~/.local/share/embeddington`.
-  Paste it into your own Claude. If it can't be written, that's
-  [EMB-74](troubleshooting.md#emb-74).
+  `bundles/` under your [state directory](configuration.md#the-state-directory). Paste it
+  into your own Claude. If it can't be written, that's [EMB-74](troubleshooting.md#emb-74).
 - `embeddington uninstall` (`--yes`, `--really-delete-data`): remove embeddington, asking
   about each item. With `--yes` it removes these without asking: the daily-update crontab
   line, the Claude MCP registration, the `embeddington` command (not the PATH lines in
@@ -85,12 +85,16 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 
 ## The change levels
 
+Every change the installer makes has one:
+
 - **Just do it** runs at once and is logged. Claude may run these.
 - **Preview first** shows the exact before and after; a person approves it.
 - **Type to confirm** needs a person to type a confirmation word. It is never available
-  to Claude or to `--yes`.
+  to Claude or to a plain `--yes`.
 
 Approval needs a terminal. That is a guardrail against accidents, not a security boundary.
+Claude can `embeddington propose` a change; it sits in `embeddington pending` until you run
+`embeddington approve <id>` yourself.
 
 ## The launcher flags
 

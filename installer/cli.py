@@ -345,11 +345,11 @@ def _cron_receipt(outcome, repo_root):
         line = "  Auto-updates: enabled (daily 06:00). Remove with embeddington-setup --uninstall."
         if outcome == "installed-cron-down":
             # Generic-correct: do NOT hardcode a start command — macOS has no `service`,
-            # and WSL2 needs more than starting cron. Point at the per-platform README note.
+            # and WSL2 needs more than starting cron. Point at the per-platform notes.
             line += (
                 "\n    [yellow]note: no cron daemon detected — the job won't run until cron "
-                "is running. See the README's auto-updates note for your platform "
-                "(Linux/macOS/WSL2).[/yellow]"
+                "is running. See auto-updates on your platform (Linux/macOS/WSL2):[/yellow]\n"
+                f"    {errors.docs_url('updates.md', 'auto-updates-on-your-platform')}"
             )
         return line
     return (
@@ -859,14 +859,17 @@ def _notice_if_stale(console, deps):
     if tier in ("unknown", "fresh"):
         return
     if deps["cron_present"]():
+        # The URL ends the line, so no full stop gets read as part of it.
         cause = (
-            "a nightly job is scheduled but hasn't been running — see the README's "
-            "auto-updates notes for your platform"
+            "a nightly job is scheduled but hasn't been running — see auto-updates on your "
+            f"platform: {errors.docs_url('updates.md', 'auto-updates-on-your-platform')}"
         )
     else:
-        cause = "automatic updates aren't set up on this machine"
+        cause = "automatic updates aren't set up on this machine."
+    # soft_wrap: the terminal wraps the line, so the URL is never cut in two by a newline.
     console.print(
-        f"[yellow]This install last updated successfully {days} days ago — {cause}.[/yellow]"
+        f"[yellow]This install last updated successfully {days} days ago — {cause}[/yellow]",
+        soft_wrap=True,
     )
 
 

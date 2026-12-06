@@ -14,7 +14,8 @@ install.sh now answers a missing terminal with guidance and exit 2 rather than a
 
 from dataclasses import dataclass
 
-ANCHOR_BASE = "https://github.com/whiffernet/embeddington/blob/main/docs/troubleshooting.md#"
+DOCS_BASE = "https://github.com/whiffernet/embeddington/blob/main/docs/"
+ANCHOR_BASE = DOCS_BASE + "troubleshooting.md#"
 
 # code -> short internal description (the user-facing text lives at each raise site,
 # where it can name the actual port/path/command involved).
@@ -62,6 +63,22 @@ CODES = {
 def anchor(code):
     """Return the troubleshooting-guide anchor URL for an EMB code."""
     return ANCHOR_BASE + code.lower()
+
+
+def docs_url(page, section):
+    """Return the URL of one section of a page under docs/, on main like the EMB cards.
+
+    A message printed to someone who ran `embeddington` from their home folder can't name
+    a path relative to the clone, so it names the page on GitHub instead (#175).
+
+    Args:
+        page: The file under docs/, e.g. "updates.md".
+        section: The heading's anchor, without the "#".
+
+    Returns:
+        The full URL, e.g. ``…/docs/updates.md#auto-updates-on-your-platform``.
+    """
+    return f"{DOCS_BASE}{page}#{section}"
 
 
 @dataclass(frozen=True)

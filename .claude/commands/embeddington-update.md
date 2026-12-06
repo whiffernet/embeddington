@@ -28,6 +28,6 @@ them. In particular:
 - **Nothing changed** — say that plainly. A quiet update is the normal case and is not a
   failure.
 
-If the run ends on an `EMB-nn` code, quote the README's fix line for it. Do not re-run the
-command hoping for a different result unless the code's own guidance says a retry is the
-fix.
+If the run ends on an `EMB-nn` code, quote its fix line from `docs/troubleshooting.md`. Do
+not re-run the command hoping for a different result unless the code's own guidance says a
+retry is the fix.
