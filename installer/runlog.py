@@ -40,10 +40,16 @@ STREAM_MARKER = "[streamed]"
 # What a known secret value becomes in the journal (installer/stack.py writes the same).
 REDACTED = "***REDACTED***"
 
-# A URL: its scheme, then everything up to the next space or quote. The scheme may not
-# follow a scheme character, so each word is tried once and the scan stays linear. Where
-# the userinfo ends is decided in `_scrub_url`, not by the pattern.
-_URL = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]*")
+# A URL's scheme and userinfo, the same reading as install.sh's URL_USERINFO. The scheme
+# is a whole run of scheme characters, so one glued to a flag or a digit (pip's
+# -ihttps://...) still matches; it starts only where a run starts, so each run is tried
+# once and the scan stays linear. The userinfo ends at the last @ before the first / (or
+# space or quote) after the scheme. With no @ there, a password holding a slash still
+# counts (user:pa/ss@host): a : before the first / and an @ within 256 characters.
+_URL = re.compile(
+    r"(?<![A-Za-z0-9+.-])(?P<scheme>[A-Za-z0-9+.-]+://)"
+    r"(?:[^/\s'\"<>]*@|[^/@:\s'\"<>]*:[^@\s'\"<>]{0,256}@)"
+)
 
 
 class RunLog:
@@ -143,22 +149,17 @@ def _stamp():
 
 
 def _scrub_url(match):
-    """One URL with its userinfo replaced by ``***``; a URL without one is unchanged.
+    """A URL's scheme and userinfo with the userinfo replaced by ``***``.
 
-    The userinfo ends at the last ``@`` before the first space or quote. It counts when
-    that ``@`` comes before the first ``/`` (``user:password@host``, ``token@host``), or
-    when a ``:`` comes before that ``/`` (a password holding a slash). An ``@`` further on
-    with neither, like ``git+https://host/org/repo@v1``, is a ref and stays.
+    `_URL` matched only a URL that has userinfo, up to its ``@``; the rest of the URL is
+    not part of the match, so a later ``@`` (``repo.git@v1.0``, ``?x=y@z``) stays as it is
+    and a second URL glued on is matched on its own. A scheme with no letter in it is not
+    a scheme, and is left alone.
     """
-    url = match.group(0)
-    head, _, rest = url.partition("://")
-    at = rest.rfind("@")
-    if at < 0:
-        return url
-    slash, colon = rest.find("/"), rest.find(":")
-    if slash < 0 or slash > at or 0 <= colon < slash:
-        return f"{head}://***@{rest[at + 1 :]}"
-    return url
+    scheme = match.group("scheme")
+    if not any(ch.isalpha() for ch in scheme):
+        return match.group(0)
+    return f"{scheme}***@"
 
 
 def redact_urls(text):

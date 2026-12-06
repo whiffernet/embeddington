@@ -48,6 +48,95 @@ def _bash(functions, script, env=None, prelude=""):
     return proc.stdout.strip()
 
 
+# --- URL credentials, scrubbed twice ----------------------------------------
+#
+# run.log gets lines from two writers: the launcher's redact_secrets (sed, URL_USERINFO)
+# and the wizard's runlog.redact_urls (Python). One table, run through both: each must
+# hide the credential and keep the host. The userinfo ends at the last @ before the first
+# / after the scheme, so a later @ (a git ref, a query) neither hides nor exposes it.
+_URL_CREDENTIALS = [
+    # (line, the credential, what must stay readable)
+    (
+        "git+https://CANARYTOK@github.com/org/repo.git@v1.0",
+        "CANARYTOK",
+        "github.com/org/repo.git@v1.0",
+    ),
+    (
+        "https://CANARYTOK@host.example/org/repo@main/info/refs",
+        "CANARYTOK",
+        "host.example/org/repo@main/info/refs",
+    ),
+    ("https://CANARYTOK@host.example/a/b?x=y@z", "CANARYTOK", "host.example/a/b?x=y@z"),
+    (
+        "pip install -ihttps://u:CANARYPW@pypi.example/simple pkg",
+        "CANARYPW",
+        "pypi.example/simple pkg",
+    ),
+    ("https://ci:CANARYPW@host.example/x.git", "CANARYPW", "host.example/x.git"),
+    (
+        "https://ci:CANARYPW@host.example/org/repo.git@v2",
+        "CANARYPW",
+        "host.example/org/repo.git@v2",
+    ),
+    ("https://CANARYTOK@host.example/x.git", "CANARYTOK", "host.example/x.git"),
+    (
+        "fatal: unable to access 'https://CANARYTOK@git.example/x.git/': 403",
+        "CANARYTOK",
+        "git.example/x.git/': 403",
+    ),
+    ("--index-url=https://u:CANARYPW@pypi.example/simple", "CANARYPW", "pypi.example/simple"),
+    ("1https://u:CANARYPW@pypi.example/simple", "CANARYPW", "pypi.example/simple"),
+    ("see https://h.example/x,https://u:CANARYPW@pypi.example/s", "CANARYPW", "pypi.example/s"),
+    ("http://me@x.example:CANARYPW@h.example:8529/db", "CANARYPW", "h.example:8529/db"),
+    (
+        "git+ssh://git:CANARYPW@host.example:22/org/repo.git",
+        "CANARYPW",
+        "host.example:22/org/repo.git",
+    ),
+]
+# Lines with no credentials: both writers leave them exactly as they are.
+_NO_CREDENTIALS = [
+    "git+https://github.com/org/repo@v1.0",
+    "see https://pypi.org/simple/ and git@github.com:org/repo.git",
+    "no url at all: user@example.com",
+    "https://h.example/a@b/c?d=e@f",
+]
+
+
+def _python_scrub(line):
+    from installer import runlog
+
+    return runlog.redact_urls(line)
+
+
+def _launcher_scrub(line):
+    return _journal(
+        'printf "%s\\n" "$LINE" | redact_secrets', env={"PATH": "/usr/bin:/bin", "LINE": line}
+    )
+
+
+_SCRUBBERS = [
+    pytest.param(_python_scrub, id="runlog"),
+    pytest.param(_launcher_scrub, id="install.sh"),
+]
+
+
+@pytest.mark.parametrize("scrub", _SCRUBBERS)
+@pytest.mark.parametrize(
+    "line, secret, kept", _URL_CREDENTIALS, ids=[str(n) for n in range(len(_URL_CREDENTIALS))]
+)
+def test_both_redactors_hide_url_credentials_and_keep_the_host(scrub, line, secret, kept):
+    out = scrub(line)
+    assert secret not in out, out
+    assert kept in out, out
+
+
+@pytest.mark.parametrize("scrub", _SCRUBBERS)
+@pytest.mark.parametrize("line", _NO_CREDENTIALS)
+def test_both_redactors_leave_lines_without_credentials_alone(scrub, line):
+    assert scrub(line) == line
+
+
 # --- the state-dir ladder, implemented twice -------------------------------
 
 

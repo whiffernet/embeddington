@@ -225,6 +225,31 @@ def test_set_time_on_an_unreadable_crontab_carries_what_crontab_said(ctx_factory
     assert "updates.time" not in settings.load(ctx)
 
 
+class LongUnreadableCrontab(UnreadableCrontab):
+    # 21 + 35 + 173 = 229 characters: keeping the last 200 cuts just after "https://",
+    # which would leave a schemeless "ci:CANARYTOK@..." that no URL scrub can see.
+    SAID = (
+        "crontab: cannot open "
+        + "https://ci:CANARYTOK@spool.example/"
+        + ": Permission denied "
+        + "x" * 153
+    )
+
+
+def test_the_crontab_error_is_redacted_before_it_is_cut_short(ctx_factory):
+    """N-2: redact first, then keep the last 200 characters, in the card and its evidence."""
+    assert len(LongUnreadableCrontab.SAID) == 229
+    ctx = ctx_factory(run=LongUnreadableCrontab(""))
+    with pytest.raises(SetupError) as exc:
+        settings.set_value(ctx, "updates.time", "07:00")
+    err = exc.value
+    assert err.code == "EMB-62"
+    shown = err.friendly + err.fix + err.evidence.output_tail
+    assert "CANARYTOK" not in shown
+    assert err.evidence.output_tail.endswith("x" * 153)
+    assert len(err.evidence.output_tail) <= 200
+
+
 def test_the_crontab_outranks_a_saved_value(ctx_factory):
     ctx = ctx_factory(run=CrontabRun())
     settings.set_value(ctx, "updates.time", "08:00")

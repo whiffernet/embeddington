@@ -178,12 +178,15 @@ def _read_crontab(run):
         return None
     if re.search(r"no crontab for", res.err or "", re.IGNORECASE):
         return ""
-    tail = redact_urls(" ".join((res.err or "").split())[-200:]) or "no message"
+    # Redact first, then cut: a cut between a URL's scheme and its @ would leave a bare
+    # "user:token@host" that the URL scrub can no longer recognise.
+    said = redact_urls(res.err or "")
+    tail = " ".join(said.split())[-200:] or "no message"
     raise SetupError(
         "EMB-62",
         f"Couldn't read your crontab (`crontab -l` exited {res.rc}: {tail}), so it was left alone.",
         "Run `crontab -l` yourself to see why it fails, fix that, then try again.",
-        evidence=Evidence("crontab -l", res.rc, redact_urls((res.err or "").strip()[-200:])),
+        evidence=Evidence("crontab -l", res.rc, said.strip()[-200:]),
     )
 
 
