@@ -76,13 +76,12 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   Paste it into your own Claude. If it can't be written, that's
   [EMB-74](troubleshooting.md#emb-74).
 - `embeddington uninstall` (`--yes`, `--really-delete-data`): remove embeddington, asking
-  about each item. With `--yes` it asks nothing and removes everything that isn't your
-  data: the daily-update crontab line, the Claude MCP registration, the `embeddington`
-  command (not the PATH lines in your shell profile, which you delete by hand), the
-  containers, the embed_models volume and the state directory. Deleting your data needs a
-  typed word; unattended, only `--yes --really-delete-data` together deletes the data
-  volumes and the clone (a clone with local changes is kept, and so is data embeddington
-  didn't put there).
+  about each item. With `--yes` it removes these without asking: the daily-update crontab
+  line, the Claude MCP registration, the `embeddington` command (not the PATH lines in
+  your shell profile, which you delete by hand), the containers, the embed_models volume
+  and the state directory. Deleting your data needs a typed word; unattended, only
+  `--yes --really-delete-data` together deletes the data volumes and the clone (a clone
+  with local changes is kept, and so is data embeddington didn't put there).
 
 ## The change levels
 

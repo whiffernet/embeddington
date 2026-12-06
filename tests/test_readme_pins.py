@@ -513,6 +513,10 @@ def test_commands_md_says_what_uninstall_yes_removes():
     ):
         assert item in entry, item
     assert "`--yes --really-delete-data`" in entry
+    # N-3: --yes alone keeps the clone and never edits Claude Desktop, so the list is
+    # "these", not "everything that isn't your data".
+    assert "removes these without asking:" in entry
+    assert "everything that isn't your data" not in entry
 
 
 def test_commands_md_says_where_uv_and_the_cache_go():
