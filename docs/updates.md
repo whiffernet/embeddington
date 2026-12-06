@@ -38,16 +38,16 @@ reopen Claude Desktop (Claude Code picks it up on its next run).
 _"Set up daily auto-updates at 06:00?"_ — say yes and it writes the crontab entry
 idempotently (`embeddington-setup --uninstall` removes it). **The wizard's receipt prints the
 line for your own install**, with the right path already filled in from where it found
-docker; copy it from there. To write one by hand:
+`docker`; copy it from there. To write one by hand:
 
 ```bash
 # crontab -e   — update daily at 06:00
 0 6 * * * PATH=/usr/local/bin:$PATH; cd $HOME/embeddington && set -a && . consumer/.env && set +a && .venv/bin/embeddington-setup --yes >> $HOME/embeddington-update.log 2>&1
 ```
 
-It runs the same unattended **Update**, so a box that rebooted or had Docker die overnight
-self-heals at 06:00 rather than sitting there stale. The `cd` is what makes the relative
-`consumer/.env` resolve, which is where `ARANGO_ROOT_PASSWORD` comes from.
+It runs the same unattended **Update**, so a box that rebooted or had its container runtime
+die overnight self-heals at 06:00 rather than sitting there stale. The `cd` is what makes
+the relative `consumer/.env` resolve, which is where `ARANGO_ROOT_PASSWORD` comes from.
 
 **That `PATH=` is not optional.** cron runs with roughly `/usr/bin:/bin`, and on macOS every
 container runtime lives outside it — Docker Desktop in `/usr/local/bin`, OrbStack in

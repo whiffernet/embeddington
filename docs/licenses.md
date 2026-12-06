@@ -29,10 +29,10 @@ embeddington talks to, and one of them has terms you'll want to know about befor
 building a business on it.
 
 Nothing here ships you a database. `consumer/docker-compose.yml` names two images; your
-Docker pulls them from their vendors, and you accept their terms directly from them. What
-embeddington distributes is **data** — a Qdrant export bundle (vectors + payloads + the
-collection config to rebuild it), an ArangoDB dump, and daily diffs. No engine source, no
-binaries, no images.
+container runtime pulls them from their vendors, and you accept their terms directly from
+them. What embeddington distributes is **data** — a Qdrant export bundle (vectors +
+payloads + the collection config to rebuild it), an ArangoDB dump, and daily diffs. No
+engine source, no binaries, no images.
 
 | Component           | Pinned version  | License      | The short of it                                                            |
 | ------------------- | --------------- | ------------ | -------------------------------------------------------------------------- |

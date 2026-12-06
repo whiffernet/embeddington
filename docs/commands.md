@@ -47,7 +47,7 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 - `embeddington check` (`--json`): the health check. Changes nothing; exit 0 when healthy.
 - `embeddington update`, `embeddington start` (`--yes`, `--json`): get the latest code and
   data / bring the local stack up. With no terminal on stdin they run unattended, as with
-  `--yes`: no Docker runtime is installed, no shell profile is edited, Claude Desktop is not
+  `--yes`: no container runtime is installed, no shell profile is edited, Claude Desktop is not
   touched.
 - `embeddington stop` (`--json`): stop the containers. Your data stays.
 - `embeddington install` (`--yes`, `--plan`, `--answers FILE`, `--answer KEY=VALUE`,

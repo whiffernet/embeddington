@@ -71,12 +71,11 @@ Each major is a gate on a change an older client would get silently wrong:
 
 ### "Claude shows embeddington's tools but says the stack isn't answering"
 
-This is limited mode, and it means the wiring is fine. embeddington's search runs on a
-local stack (the vector store, the graph database and the embedding service, in Docker
-or OrbStack). If that stack is stopped when Claude starts the server, the server doesn't
-fail. It stays up, still lists its tools, and answers each call with a plain message naming
-the fix. It is on only for installs the installer wired itself (it sets
-`EMBEDDINGTON_LIMITED_MODE=1`).
+This is limited mode, and it means the wiring is fine. embeddington's search runs on a local
+stack (the vector store, the graph database and the embedding service, in containers). If
+that stack is stopped when Claude starts the server, the server doesn't fail. It stays up,
+still lists its tools, and answers each call with a plain message naming the fix. It is on
+only for installs the installer wired itself (it sets `EMBEDDINGTON_LIMITED_MODE=1`).
 
 **Fix:** start the stack, from any terminal:
 
@@ -84,7 +83,7 @@ the fix. It is on only for installs the installer wired itself (it sets
 embeddington start
 ```
 
-If Docker or OrbStack itself isn't running, start that first (or let `embeddington start`
+If the container runtime itself isn't running, start that first (or let `embeddington start`
 try). You do **not** need to restart Claude. The server re-checks at most once every 20
 seconds (`EMBEDDINGTON_LIMITED_REPROBE_SECONDS`, kept between 15 and 30), so a running
 Claude recovers on the first question asked about 20 to 30 seconds after the stack is up.
@@ -203,22 +202,22 @@ The install directory exists, has files in it, and isn't an embeddington git clo
 (`EMBEDDINGTON_INSTALL_DIR=...`), or move that directory aside.
 
 <a id="emb-20"></a>
-### EMB-20 — docker install declined
+### EMB-20 — container runtime install declined
 
-No container runtime was found and every offer to install one was turned down (or,
-in `--yes` mode, there was no one to ask — unattended mode never installs Docker
-because it can't consent on your behalf). Install OrbStack, Colima, Docker Desktop,
-or Docker Engine yourself, then re-run — or run interactively without
-`EMBEDDINGTON_YES` so the wizard can offer.
+No container runtime was found and every offer to install one was turned down (or, in
+`--yes` mode, there was no one to ask — unattended mode never installs a container runtime
+because it can't consent on your behalf). Install OrbStack, Colima, Docker Desktop, or
+Docker Engine yourself, then re-run — or run interactively without `EMBEDDINGTON_YES` so the
+wizard can offer.
 
 <a id="emb-21"></a>
-### EMB-21 — docker daemon not reachable
+### EMB-21 — container runtime not reachable
 
-The daemon didn't answer within the wait window, or it's up but your user can't
-reach its socket yet (fresh Linux installs aren't in the `docker` group by default —
-the wizard offers `usermod -aG docker`, but that only takes effect after you log out
-and back in, or run `newgrp docker`). Start the daemon manually (OrbStack/Docker
-Desktop, `colima start`, or `sudo systemctl start docker`) or re-login, then re-run.
+The runtime's daemon didn't answer within the wait window, or it's up but your user can't
+reach its socket yet (fresh Linux installs aren't in the `docker` group by default — the
+wizard offers `usermod -aG docker`, but that only takes effect after you log out and back
+in, or run `newgrp docker`). Start the daemon manually (OrbStack/Docker Desktop,
+`colima start`, or `sudo systemctl start docker`) or re-login, then re-run.
 
 The error now carries what the client was actually doing — the socket it dialed, the
 active docker context, and the other contexts you have configured:
@@ -246,14 +245,13 @@ Docker Desktop (a GUI download it can't script). Follow the printed steps or ins
 a runtime yourself, then re-run.
 
 <a id="emb-23"></a>
-### EMB-23 — automatic docker install failed or unsupported
+### EMB-23 — automatic container runtime install failed or unsupported
 
-Either the `docker compose` v2 plugin is missing after an otherwise-working Docker
-install, the Linux distro wasn't recognized so the wizard wouldn't guess a package
-manager, or the recognized distro's package install command failed. Install Docker
-Engine + the compose plugin per
-[docs.docker.com/engine/install](https://docs.docker.com/engine/install/), then
-re-run.
+Either the `docker compose` v2 plugin is missing after an otherwise-working container
+runtime install, the Linux distro wasn't recognized so the wizard wouldn't guess a package
+manager, or the recognized distro's package install command failed. Install Docker Engine +
+the compose plugin per
+[docs.docker.com/engine/install](https://docs.docker.com/engine/install/), then re-run.
 
 <a id="emb-24"></a>
 ### EMB-24 — port already taken
@@ -278,9 +276,9 @@ output above has it.)
 
 **Not the same as `unknown`.** If `embeddington-setup --check` reports the containers (or
 `embed`) as **`unknown — Docker isn't answering`**, that is not this error: the daemon never
-replied, so nothing could be asked about the containers at all. Start Docker — open
-OrbStack/Docker Desktop, `colima start`, or `sudo systemctl start docker` — and re-run the
-check. The containers may well be fine underneath.
+replied, so nothing could be asked about the containers at all. Start your container runtime
+— open OrbStack/Docker Desktop, `colima start`, or `sudo systemctl start docker` — and
+re-run the check. The containers may well be fine underneath.
 
 <a id="emb-32"></a>
 ### EMB-32 — embed service didn't come up

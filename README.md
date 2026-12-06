@@ -104,14 +104,14 @@ of piling up beside them. One rug, not a stack of them.
 
 - **Python** — not on your list. If the machine has no Python 3.12, the launcher fetches one
   through [uv](https://docs.astral.sh/uv/), into uv's own folder and touching no shell profile.
-- **Docker** (with the Compose plugin) — runs the local Qdrant + ArangoDB + embedder. You don't
-  have to install it yourself first: if it's absent, the one-liner installer detects that and
-  offers to set it up for you (OrbStack/Colima on macOS, apt/dnf on Linux), all consent-gated.
+- **A container runtime** with Compose (`docker compose`) — runs the local Qdrant + ArangoDB +
+  embedder. You don't have to install one yourself first: if there's none, the one-liner detects
+  that and offers to set one up for you (OrbStack/Colima on macOS, apt/dnf on Linux), all consent-gated.
 
 No account, no token, no access request — the download is a plain HTTPS GET.
 
 Cross-platform: Linux, macOS (Intel **and** Apple Silicon), and Windows via WSL2 — the
-stores and the embedder all run in Docker.
+stores and the embedder all run in containers.
 
 Room for it: about 8.5 GB of disk and 6–8 GB of RAM, itemized in
 [docs/configuration.md](docs/configuration.md#how-much-room-youll-need-storage).
@@ -129,11 +129,11 @@ curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/instal
 ```
 
 It asks a few yes-or-no questions on the way, and the suggested answer is the right one for
-most people. Here's a first install on a Mac that already has Docker, Claude Code and Claude
-Desktop:
+most people. Here's a first install on a Mac that already has a container runtime, Claude Code
+and Claude Desktop:
 
-**1. It checks your machine:** Python, free disk, the four ports the stack needs, and
-Docker. No Docker? It offers to set one up for you (OrbStack or Colima on a Mac), and asks first.
+**1. It checks your machine:** Python, free disk, the four ports the stack needs, and a container
+runtime. No runtime? It offers to set one up for you (OrbStack or Colima on a Mac), and asks first.
 
 ![The installer's checklist: Python, disk space, four free ports and Docker, each with a green tick](docs/images/install-1-check.svg)
 
@@ -167,9 +167,9 @@ That's it: open Claude and ask ([how](#in-the-parlance-of-our-times-query-with-c
 - **macOS:** if you point it at `~/Documents`, `~/Desktop`, `~/Downloads`, or iCloud Drive,
   it says so and offers `~/embeddington` instead ([why](docs/updates.md#auto-updates-on-your-platform)).
 - Unattended (CI, scripts, Claude): `EMBEDDINGTON_YES=1` or `--yes`, install dir via
-  `EMBEDDINGTON_INSTALL_DIR`. Unattended mode never installs Docker (it can't consent)
-  and never deletes data. To look first, add `bash -s -- --plan --json` to the one-liner
-  ([the flags](docs/commands.md#the-launcher-flags)).
+  `EMBEDDINGTON_INSTALL_DIR`. Unattended mode never installs a container runtime (it can't
+  consent) and never deletes data. To look first, add `bash -s -- --plan --json` to the
+  one-liner ([the flags](docs/commands.md#the-launcher-flags)).
 - Prefer to read before you pipe? [`install.sh`](install.sh) is about seven hundred boring lines
   of shell; the interesting parts run from the versioned clone after it.
 - Rather do every step by hand? [docs/manual-install.md](docs/manual-install.md) breaks it out.
