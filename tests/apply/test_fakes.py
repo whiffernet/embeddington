@@ -32,15 +32,48 @@ def test_fakes_implement_release_protocols(fake_qdrant, fake_arango):
 
     assert fake_arango.get_entity("E1") is None and fake_arango.get_edge("R1") is None
     fake_arango.put_entity("E1", {"name": "x", "_rev": "old"})
-    assert fake_arango.get_entity("E1") == {"name": "x"}
+    got = fake_arango.get_entity("E1")
+    assert {k: v for k, v in got.items() if k not in ("_id", "_rev")} == {"name": "x", "_key": "E1"}
+    assert got["_id"] == "entities_v3/E1" and got["_rev"]
+    assert "_id" not in fake_arango.entities["E1"] and "_rev" not in fake_arango.entities["E1"]
     eid = fake_arango.entity_id("E1")
     assert eid.endswith("/E1")
     assert fake_arango.entity_has_edges(eid) is False
     fake_arango.put_edge("R1", eid, fake_arango.entity_id("E2"), {"predicate": "USES", "_id": "z"})
-    assert fake_arango.get_edge("R1") == {"predicate": "USES"}
+    edge = fake_arango.get_edge("R1")
+    assert {k: v for k, v in edge.items() if k not in ("_id", "_rev")} == {
+        "predicate": "USES",
+        "_key": "R1",
+        "_from": eid,
+        "_to": fake_arango.entity_id("E2"),
+    }
+    assert edge["_id"] == "relationships_v3/R1"
+    assert "_rev" not in fake_arango.edges["R1"]["doc"]
     assert fake_arango.entity_has_edges(eid) is True
     assert fake_arango.entity_has_edges(fake_arango.entity_id("E2")) is True
     fake_arango.delete_edge("R1")
     assert fake_arango.entity_has_edges(eid) is False
     fake_arango.delete_entity("E1")
     assert fake_arango.get_entity("E1") is None
+
+
+def test_fake_arango_reads_do_not_alias_stored_state(fake_arango):
+    nested = {"provenance": [{"release": "R1"}]}
+    fake_arango.put_entity("E1", nested)
+    nested["provenance"].append({"release": "leak-in"})  # caller mutates after write
+    got = fake_arango.get_entity("E1")
+    got["provenance"].append({"release": "leak-out"})  # caller mutates a read
+    assert fake_arango.get_entity("E1")["provenance"] == [{"release": "R1"}]
+    fake_arango.put_edge("R1", "a/1", "a/2", {"provenance": [1]})
+    fake_arango.get_edge("R1")["provenance"].append(2)
+    assert fake_arango.get_edge("R1")["provenance"] == [1]
+
+
+def test_fake_arango_rev_is_deterministic_from_content(fake_arango):
+    other = type(fake_arango)()
+    for f in (fake_arango, other):
+        f.put_entity("E1", {"name": "x", "_rev": "stale"})
+    assert fake_arango.get_entity("E1")["_rev"] == other.get_entity("E1")["_rev"]
+    before = fake_arango.get_entity("E1")["_rev"]
+    fake_arango.put_entity("E1", {"name": "y"})
+    assert fake_arango.get_entity("E1")["_rev"] != before

@@ -1,5 +1,9 @@
 """Shared fixtures: in-memory fakes implementing the writer protocols."""
 
+import copy
+import hashlib
+import json
+
 import pytest
 
 
@@ -36,6 +40,7 @@ class FakeArango:
         self.entities = {}  # key -> doc
         self.edges = {}  # key -> {"_from", "_to", "doc"}
         self.entities_collection = "entities_v3"  # fixed name used by entity_id()
+        self.edges_collection = "relationships_v3"
 
     def upsert_entity(self, key, doc):
         self.entities[key] = doc
@@ -53,18 +58,35 @@ class FakeArango:
 
     def get_entity(self, key):
         doc = self.entities.get(key)
-        return None if doc is None else dict(doc)
+        if doc is None:
+            return None
+        return self._as_read(self.entities_collection, key, copy.deepcopy(doc))
 
     def get_edge(self, key):
         edge = self.edges.get(key)
-        return None if edge is None else dict(edge["doc"])
+        if edge is None:
+            return None
+        body = {**copy.deepcopy(edge["doc"]), "_from": edge["_from"], "_to": edge["_to"]}
+        return self._as_read(self.edges_collection, key, body)
 
     def put_entity(self, key, doc):
-        self.entities[key] = {k: v for k, v in doc.items() if k not in ("_id", "_rev")}
+        self.entities[key] = {**self._strip(doc), "_key": key}
 
     def put_edge(self, key, from_, to, doc):
-        stored = {k: v for k, v in doc.items() if k not in ("_id", "_rev")}
+        stored = {**self._strip(doc), "_key": key, "_from": from_, "_to": to}
         self.edges[key] = {"_from": from_, "_to": to, "doc": stored}
+
+    @staticmethod
+    def _strip(doc):
+        """Deep-copy a doc minus the store-managed _id/_rev, as the real writer does."""
+        return {k: copy.deepcopy(v) for k, v in doc.items() if k not in ("_id", "_rev")}
+
+    @staticmethod
+    def _as_read(collection, key, body):
+        """Add what a real read carries: _key, _id, and a content-derived _rev."""
+        body["_key"] = key
+        digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:12]
+        return {**body, "_id": f"{collection}/{key}", "_rev": f"_{digest}"}
 
     def entity_has_edges(self, entity_id):
         return any(entity_id in (e["_from"], e["_to"]) for e in self.edges.values())

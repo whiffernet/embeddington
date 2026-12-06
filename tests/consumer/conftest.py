@@ -1,5 +1,6 @@
 """Consumer-test fixtures: fake qdrant/arango clients matching the adapter call surface."""
 
+import copy
 import types
 
 import pytest
@@ -121,14 +122,14 @@ class _FakeCollection:
         return len(self._store)
 
     def insert(self, doc, overwrite=False):
-        self._store[doc["_key"]] = doc
+        self._store[doc["_key"]] = copy.deepcopy(doc)
 
     def delete(self, key, ignore_missing=False):
         self._store.pop(key, None)
 
     def get(self, key):
         """Return the stored document, or None when absent (as python-arango does for 1202)."""
-        return self._store.get(key)
+        return copy.deepcopy(self._store.get(key))
 
     def find(self, filters, limit=None):
         """Return an iterator over documents whose fields equal every filter value."""
