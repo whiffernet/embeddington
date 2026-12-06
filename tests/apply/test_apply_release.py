@@ -3,9 +3,9 @@
 import copy
 
 import pytest
-from embeddington.apply.apply_release import apply_release_diff
 
 from embeddington import errors
+from embeddington.apply.apply_release import apply_release_diff
 from embeddington.format import records
 from tests.conftest import FakeArango, FakeQdrant
 
@@ -276,3 +276,84 @@ def test_bundles_commute():
     # The comparison is not vacuous: both releases landed on the shared edge and entity.
     assert _releases_of(a1.edges["R1"]) == ["a", "b"]
     assert a1.entities["E1"]["releases"] == ["a", "b"]
+
+
+# --- Store-shape preflight: refusals that depend on what is already stored ---
+
+
+class _SpyArango(FakeArango):
+    """FakeArango that records the name of every protocol call made on it."""
+
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+
+    def __getattribute__(self, name):
+        attr = super().__getattribute__(name)
+        if name in (
+            "get_entity",
+            "get_edge",
+            "put_entity",
+            "put_edge",
+            "delete_entity",
+            "delete_edge",
+            "entity_has_edges",
+        ):
+            super().__getattribute__("calls").append(name)
+        return attr
+
+
+def _assert_store_refusal(seed, bundle):
+    """Seed a store, then check the bundle is refused with no write and only reads."""
+    qdrant, arango = FakeQdrant(), _SpyArango()
+    seed(qdrant, arango)
+    before = _snapshot(qdrant, arango)
+    arango.calls.clear()
+    with pytest.raises(errors.RecordError):
+        _apply(bundle, "a", qdrant, arango)
+    assert _snapshot(qdrant, arango) == before
+    assert set(arango.calls) <= {"get_entity", "get_edge"}
+
+
+def _seed_v4_edge(qdrant, arango):
+    arango.upsert_edge("R7", E1, E2, {"predicate": "USES"})  # no provenance list
+
+
+def _seed_bad_entity(qdrant, arango):
+    arango.entities["E5"] = {"name": "E5", "type": "Thing", "releases": "a"}
+
+
+def test_stored_v4_edge_refuses_bundle_before_any_write():
+    _assert_store_refusal(_seed_v4_edge, [*_bundle("a"), _edge("a", key="R7")])
+
+
+def test_stored_v4_edge_refuses_edge_delete_before_any_write():
+    bundle = [*_bundle("a"), records.edge_delete_in_release("a", "R7")]
+    _assert_store_refusal(_seed_v4_edge, bundle)
+
+
+def test_stored_entity_without_releases_list_refuses_bundle():
+    _assert_store_refusal(_seed_bad_entity, [*_bundle("a"), _entity("a", "E5")])
+
+
+def test_stored_entity_without_releases_list_refuses_entity_delete():
+    bundle = [*_bundle("a"), records.entity_delete_in_release("a", "E5")]
+    _assert_store_refusal(_seed_bad_entity, bundle)
+
+
+def test_endpoint_mismatch_with_store_refuses_bundle():
+    def seed(qdrant, arango):
+        _apply(_bundle("b"), "b", qdrant, arango)
+
+    bundle = [_hdr("a"), _point("a"), _entity("a", "E1"), _edge("a", from_=E2, to=E1)]
+    _assert_store_refusal(seed, bundle)
+
+
+def test_same_edge_key_with_different_endpoints_in_one_bundle_is_refused():
+    bundle = [
+        _hdr("a"),
+        _point("a"),
+        _edge("a", key="R5"),
+        _edge("a", key="R5", to="entities_v3/E3"),
+    ]
+    _assert_store_refusal(lambda q, a: None, bundle)

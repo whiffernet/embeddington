@@ -5,11 +5,16 @@ where both the filename and the release match; edges and entities are merged wit
 what the store already holds, so the data other releases put there survives (see
 ``embeddington.release_ops`` for the merge rules).
 
-The apply runs in two passes over the bundle. Pass 1 validates every record and
-writes nothing, so a truncated or malformed bundle (a bad line at the very end
-included) is refused whole. Pass 2 applies the records in file order. Every write
-is a keyed merge or a delete that tolerates an absent target, so re-applying a
-bundle leaves the store unchanged, and bundles for different releases commute.
+The apply runs in two passes over the bundle. Pass 1 writes nothing: it validates
+every record, then dry-runs the same merge rules pass 2 will use against the
+documents already stored (reads only), so a truncated or malformed bundle, or one
+that cannot merge with what is stored, is refused whole, a bad line at the very end
+included. That guarantee assumes ``open_records()`` yields the same records on both
+calls. Pass 2 applies the records in file order. Every write is a keyed merge or a
+delete that tolerates an absent target, so re-applying a bundle leaves the store
+unchanged. Upsert bundles for different releases commute. Deletes do not always
+commute with another release's upserts, because an entity's ``source_documents``
+carry no release tag and an entity delete leaves them in place.
 """
 
 from collections.abc import Callable, Iterable
@@ -55,21 +60,81 @@ def _check_header(rec, release):
     records.validate_release_record(rec, release)
 
 
-def _validate_bundle(record_iter, release):
+class _StorePreflight:
+    """Read-only dry run of pass 2's merge rules against the pre-bundle store.
+
+    Each record is checked with the same ``release_ops`` function pass 2 will
+    call, against the document stored before the bundle, and the result is
+    thrown away. Every key is read at most once. Only ``get_entity`` and
+    ``get_edge`` are called on the writer.
+    """
+
+    _ABSENT = object()
+
+    def __init__(self, arango, release):
+        self._arango = arango
+        self._release = release
+        self._edges = {}
+        self._entities = {}
+        self._endpoints = {}  # edge key -> (_from, _to) first seen in this bundle
+
+    def _stored(self, cache, read, key):
+        """Return the stored doc for ``key`` (None when absent), reading it once."""
+        doc = cache.get(key, self._ABSENT)
+        if doc is self._ABSENT:
+            doc = cache[key] = read(key)
+        return doc
+
+    def check(self, rec):
+        """Raise RecordError if pass 2 would fail to merge ``rec`` with the store."""
+        op, kind = rec["op"], rec["kind"]
+        if kind == "edge":
+            stored = self._stored(self._edges, self._arango.get_edge, rec["_key"])
+            if op == "upsert":
+                self._check_endpoints(rec)
+                incoming = {**rec["doc"], "_from": rec["_from"], "_to": rec["_to"]}
+                release_ops.merge_edge_provenance(stored, incoming, self._release)
+            elif stored is not None:
+                release_ops.trim_edge_provenance(stored, self._release)
+        elif kind == "entity":
+            stored = self._stored(self._entities, self._arango.get_entity, rec["_key"])
+            if op == "upsert":
+                release_ops.merge_entity(stored, rec["doc"], self._release)
+            elif stored is not None:
+                # has_edges=True never deletes, so this checks the shape only.
+                release_ops.drop_release_from_entity(stored, self._release, True)
+
+    def _check_endpoints(self, rec):
+        """Refuse an edge key whose records disagree on ``_from``/``_to``."""
+        ends = (rec["_from"], rec["_to"])
+        first = self._endpoints.setdefault(rec["_key"], ends)
+        if first != ends:
+            raise RecordError(
+                f"edge {rec['_key']!r} has endpoints {ends!r} here but {first!r} "
+                "earlier in the bundle"
+            )
+
+
+def _validate_bundle(record_iter, release, arango):
     """Pass 1: validate the whole bundle without writing anything.
 
     Args:
         record_iter: The bundle's records, in file order.
         release: The release the bundle must belong to.
+        arango: The writer to read stored docs from (reads only).
 
     Returns:
         The number of records seen, header included.
 
     Raises:
-        RecordError: On a missing, misplaced or repeated header, or any record
-            that is malformed or belongs to another release.
+        RecordError: On a missing, misplaced or repeated header, any record
+            that is malformed or belongs to another release, a stored doc
+            pass 2 could not merge with (for example an edge with no
+            provenance list), or an edge key whose records disagree on
+            endpoints.
         SchemaVersionError: If the header's schema major is not 5.
     """
+    preflight = _StorePreflight(arango, release)
     count = 0
     for rec in record_iter:
         if not isinstance(rec, dict):
@@ -81,6 +146,7 @@ def _validate_bundle(record_iter, release):
         else:
             records.validate_release_record(rec, release)
             _require(rec, *_REQUIRED_FIELDS[(rec["op"], rec["kind"])])
+            preflight.check(rec)
         count += 1
     if count == 0:
         raise RecordError("bundle is empty; a header record is required")
@@ -152,11 +218,12 @@ def apply_release_diff(
             the header is missing, misplaced or repeated; if ``open_records``
             hands back the same exhausted iterator twice; if the bundle changes
             between passes; or if a stored document cannot be merged (for
-            example a stored edge with no provenance list).
+            example a stored edge with no provenance list). All of these are
+            raised before any write.
         SchemaVersionError: If the header's schema major is not 5.
     """
     first = open_records()
-    expected = _validate_bundle(first, release)
+    expected = _validate_bundle(first, release, arango)
 
     second = open_records()
     if second is first and iter(second) is second:
