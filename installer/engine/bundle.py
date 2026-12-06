@@ -5,15 +5,20 @@ Claude wiring, the run journal and the container logs, and it never holds a secr
 Masking is defence in depth:
 
 1. every secret value found in ``consumer/.env``, ``mcp/.env`` and the environment is
-   replaced, longest first, by ``set (length N)``;
-2. secret-named keys are masked in ``KEY=value``, ``KEY: value`` and ``"KEY": "value"``
-   form, and so is the password in ``scheme://user:pass@host``, whatever the list holds;
-3. each section is masked, then the assembled bundle is masked once more.
+   masked wherever it appears, as ``set (length N)``;
+2. so are the values of secret-named keys (``KEY=value``, ``KEY: value``,
+   ``"KEY": "value"``), secret-named ``--flags`` and ``Bearer`` tokens, and the password
+   in ``scheme://user:pass@host``, whatever the list holds. Every layer marks spans on
+   the original text and the spans are merged, so no layer can split or hide another's;
+3. JSON is masked as data before it is serialised. Each section is masked, then the
+   assembled bundle is masked once more; a fenced JSON block is masked as data in those
+   passes too, so it always stays valid JSON.
 
 Some over-masking is accepted. Claude Desktop's config and ``~/.claude.json`` are never
 read: they can hold other MCP servers' passwords.
 """
 
+import bisect
 import json
 import platform as platform_module
 import re
@@ -42,25 +47,31 @@ CLIPBOARD_TIMEOUT = 5
 
 EXTRA_SECRET_KEY = re.compile(r"(API[-_]?KEY|_PASS$|AUTHORIZATION)", re.I)
 
-_MASKED = r"set \(length \d+\)"
-_MASKED_RE = re.compile(_MASKED)
+_MASKED_RE = re.compile(r"set \(length \d+\)")
 # A secret-named key, its separator and, for a quoted value, the opening quote. Only the
 # key is matched, never the value, so a non-secret key's text is scanned like any other.
 _KEY_AT = re.compile(
     r"""(?<![A-Za-z0-9_.-])(?P<key>[A-Za-z0-9_.-]+)(?P<close>(?:\\?["'])?)"""
     r"""(?P<sep>[ \t]*[=:][ \t]*)(?P<open>(?:\\?["'])?)"""
 )
-_FLAG = re.compile(
-    r"(?<![\w-])(?P<key>--[A-Za-z0-9_.-]+)(?P<gap>[ \t]+)(?!set \(length )(?P<val>\S+)"
-)
-_BEARER = re.compile(r"(?P<head>\bBearer\s+)(?P<val>[A-Za-z0-9._~+/=-]{4,})", re.I)
+# `--flag value`: the flag may not follow a word character or a dash.
+_FLAG_KEY = re.compile(r"--[A-Za-z0-9_.-]+")
+_FLAG_VALUE = re.compile(r"[ \t]+(?!set \(length )(\S+)")
+_WORD_OR_DASH = re.compile(r"[\w-]")
+_BEARER = re.compile(r"\bBearer\s+(?P<val>[A-Za-z0-9._~+/=-]{4,})", re.I)
 _ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=(.*)$")
 _NON_SPACE = re.compile(r"\S*")
+_JSON_BLOCK = re.compile(r"^```json\n(.*?)\n```$", re.S | re.M)
 # Under a secret-named key only these are not secrets: a literal, or the start/end of a
-# container. Numbers are masked. A literal followed by more text only counts in JSON
-# text (a quoted key), where `null,` ends the value.
+# container (trailing commas allowed). Numbers are masked. A literal followed by more
+# text only counts in JSON text (a quoted key), where `null,` ends the value.
 _PLAIN_LEAD = re.compile(r"(?:null|none|true|false)\s*[,}\]]", re.I)
-_PLAIN_VALUE = re.compile(r"(?:null|none|true|false|[{\[]\]?}?)", re.I)
+_PLAIN_VALUE = re.compile(r"(?:null|none|true|false|[{\[]\]?}?),*", re.I)
+# A known value of all digits shorter than this counts only as a whole number: not after
+# a word character or a dot, not before another digit or a decimal part.
+_WHOLE_NUMBER_BELOW = 6
+_NUMBER_BEFORE = re.compile(r"[\w.]")
+_NUMBER_AFTER = re.compile(r"\d|\.\d")
 
 
 def _label(length):
@@ -95,12 +106,15 @@ def _userinfo_span(run):
     return None
 
 
-def _url_secret_spans(text):
+def _url_secret_spans(text, labels=None):
     """Yield ``(start, end)`` of the userinfo secret after each ``://`` in ``text``.
 
     The scheme is not matched, so a URL glued to other characters is still found. Each
-    run of non-space text after ``://`` is looked at once, so the scan is linear.
+    run of non-space text after ``://`` is looked at once, so the scan is linear. A label
+    already in the text (``labels`` maps its start to its end) counts as part of the run,
+    so ``http://me@x.com:set (length 6)@h`` still reads as one URL on a second pass.
     """
+    labels = labels or {}
     i = 0
     while True:
         i = text.find("://", i)
@@ -108,6 +122,8 @@ def _url_secret_spans(text):
             return
         start = i + 3
         end = _NON_SPACE.match(text, start).end()
+        while end - 3 in labels:  # the run stopped at the space after a label's "set"
+            end = _NON_SPACE.match(text, labels[end - 3]).end()
         span = _userinfo_span(text[start:end])
         if span is not None and span[0] < span[1]:
             yield start + span[0], start + span[1]
@@ -181,26 +197,38 @@ def _spellings(secret):
 
 def _quoted_end(text, start, opener):
     """Index where the quoted value starting at ``start`` ends: its closing quote on this
-    line, else the end of the line."""
-    line_end = text.find("\n", start)
-    line_end = len(text) if line_end < 0 else line_end
+    line, else the end of the line.
+
+    Each closing-quote candidate bounds the newline search, so the text up to the result
+    is read once and one long line of quoted values stays linear.
+    """
     i = start
     while True:
-        i = text.find(opener, i, line_end)
-        if i < 0:
-            return line_end
-        if opener != '"' or text[i - 1] != "\\" or i == start:
-            return i
-        i += 1
+        close = text.find(opener, i)
+        newline = text.find("\n", i, len(text) if close < 0 else close)
+        if newline >= 0:
+            return newline
+        if close < 0:
+            return len(text)
+        if opener != '"' or close == start or text[close - 1] != "\\":
+            return close
+        i = close + 1
 
 
-def _mask_keyed(text):
-    """Mask the value of every secret-named key, wherever the key appears in the text."""
-    out, pos, scan = [], 0, 0
+def _keyed_spans(text):
+    """Spans of the value of every secret-named key, wherever the key sits.
+
+    A quoted value runs to its closing quote on the same line (else to the line end), a
+    ``=`` value to the next whitespace, and a ``:`` value to the end of the line unless
+    it is a literal or an empty container (`_PLAIN_VALUE`, or `_PLAIN_LEAD` after a quoted
+    key). A value that starts with a label is skipped, and its text is still scanned for
+    other keys. The line end is found once per line, so one long line stays linear.
+    """
+    spans, scan, line_end, value_end = [], 0, -1, -1
     while True:
         hit = _KEY_AT.search(text, scan)
         if hit is None:
-            break
+            return spans
         scan = hit.end()
         if not _is_secret_key(hit.group("key")):
             continue
@@ -209,72 +237,190 @@ def _mask_keyed(text):
             continue
         if opener:
             end = _quoted_end(text, start, opener)
-            value = text[start:end]
         elif "=" in hit.group("sep"):
             end = _NON_SPACE.match(text, start).end()
-            value = text[start:end]
         else:
-            line_end = text.find("\n", start)
-            end = len(text) if line_end < 0 else line_end
-            value = text[start:end].rstrip()
-            end = start + len(value)
-            if _PLAIN_VALUE.fullmatch(value.rstrip(",")):
+            if start > line_end:
+                line_end = text.find("\n", start)
+                line_end = len(text) if line_end < 0 else line_end
+                value_end = line_end
+                while value_end > start and text[value_end - 1].isspace():
+                    value_end -= 1
+            end = max(start, value_end)
+            if _PLAIN_VALUE.fullmatch(text, start, end) or (
+                hit.group("close") and _PLAIN_LEAD.match(text, start, end)
+            ):
                 continue
-            if hit.group("close") and _PLAIN_LEAD.match(value):
-                continue
-        if not value or re.fullmatch(_MASKED, value):
-            continue
-        out.append(text[pos:start] + _label(len(value)))
-        pos = scan = end
-    return "".join(out) + text[pos:]
+        if end > start:
+            spans.append((start, end))
+            scan = end
 
 
-def _mask_urls(text):
-    """Mask the userinfo secret after every ``://`` (the user part stays)."""
-    out, pos = [], 0
-    for start, end in _url_secret_spans(text):
-        if _MASKED_RE.fullmatch(text, start, end):
-            continue
-        out.append(text[pos:start] + _label(end - start))
-        pos = end
-    return "".join(out) + text[pos:]
+def _flag_spans(text, edges=frozenset()):
+    """Spans of the value after every secret-named ``--flag``.
 
-
-def _replace_known(text, secrets):
-    """Replace each known value, longest first, in each of its JSON spellings.
-
-    An all-digit value is matched only as a whole number (not inside a longer number or
-    word, not before a decimal part), so a secret ``12000`` leaves ``120001`` alone.
+    A flag with no value ends where its name ends, and so does every ``--`` inside that
+    name, so the scan skips the name and stays linear. A non-secret flag's value is
+    scanned too: in ``--quiet --server.password X`` the second flag is not its value. A
+    flag right after a label (``edges``) is glued to it, as it was to the masked value.
     """
-    forms = {form: len(secret) for secret in secrets if secret for form in _spellings(secret)}
-    for form in sorted(forms, key=len, reverse=True):
-        if not form:
+    spans, pos = [], 0
+    while True:
+        at = text.find("--", pos)
+        if at < 0:
+            return spans
+        if at and (at in edges or _WORD_OR_DASH.match(text, at - 1)):
+            pos = at + 1
             continue
-        if form.isdigit():
-            text = re.sub(rf"(?<![\w.]){form}(?!\d|\.\d)", _label(forms[form]), text)
+        key = _FLAG_KEY.match(text, at)
+        if key is None:
+            pos = at + 2
+            continue
+        value = _FLAG_VALUE.match(text, key.end())
+        if value is None:
+            pos = key.end()
+        elif _is_secret_key(key.group()):
+            spans.append(value.span(1))
+            pos = value.end()
         else:
-            text = text.replace(form, _label(forms[form]))
-    return text
+            pos = value.start(1)
+
+
+def _is_whole_number(text, start, end, edges):
+    """True when ``text[start:end]`` is not glued to a word, a dot, more digits or a label."""
+    if start in edges or end in edges:
+        return False
+    before = start and _NUMBER_BEFORE.match(text, start - 1)
+    return not before and not _NUMBER_AFTER.match(text, end)
+
+
+def _known_spans(text, secrets, edges=frozenset()):
+    """Spans of every occurrence of every known value, in each of its JSON spellings.
+
+    Each spelling is found with a `str.find` loop. Overlapping occurrences of one spelling
+    come back as one span. An all-digit value shorter than 6 characters counts only as a
+    whole number, so a secret ``12000`` leaves ``120001`` and ``12000.5`` alone; a label's
+    edge (``edges``) glues like a digit would.
+
+    Returns:
+        ``(spans, own_length)``. ``own_length`` maps the span of a lone occurrence of an
+        escaped spelling to the secret's own length, for its label.
+    """
+    forms = {}
+    for secret in secrets:
+        for form in _spellings(secret) if secret else ():
+            if form not in forms or len(form) == len(secret):  # as written wins
+                forms[form] = len(secret)
+    spans, own_length = [], {}
+    for form, length in forms.items():
+        size = len(form)
+        whole = form.isdigit() and size < _WHOLE_NUMBER_BELOW
+        runs: list[list[int]] = []  # [start, end, occurrences]
+        at = text.find(form)
+        while at >= 0:
+            if not whole or _is_whole_number(text, at, at + size, edges):
+                if runs and at <= runs[-1][1]:
+                    runs[-1][1] = at + size
+                    runs[-1][2] += 1
+                else:
+                    runs.append([at, at + size, 1])
+            at = text.find(form, at + 1)
+        for start, end, count in runs:
+            spans.append((start, end))
+            if count == 1 and length != size:
+                own_length[(start, end)] = length
+    return spans, own_length
+
+
+def _structural_spans(text, labels, edges):
+    """Spans the patterns find, whatever the list holds: keys, flags, URLs, Bearer."""
+    spans = _keyed_spans(text)
+    spans.extend(_flag_spans(text, edges))
+    spans.extend(_url_secret_spans(text, dict(labels)))
+    spans.extend(m.span("val") for m in _BEARER.finditer(text) if m.start() not in edges)
+    return spans
+
+
+def _merge(spans, labels):
+    """Merge the layers' spans, never touching a label already in the text.
+
+    A span that starts inside a label is dropped. The rest are merged where they overlap
+    or touch, then each merged span loses the parts that overlap a label.
+
+    Args:
+        spans: ``(start, end)`` pairs from every layer, in any order.
+        labels: ``(start, end)`` of each ``set (length N)`` in the text, in order.
+
+    Returns:
+        Disjoint ``(start, end)`` pairs, in order.
+    """
+    if labels:
+        starts = [start for start, _ in labels]
+
+        def outside_labels(span):
+            k = bisect.bisect_right(starts, span[0]) - 1
+            return k < 0 or span[0] >= labels[k][1]
+
+        spans = [span for span in spans if outside_labels(span)]
+    merged: list[list[int]] = []
+    for s, e in sorted(spans):
+        if merged and s <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], e)
+        else:
+            merged.append([s, e])
+    clipped, k = [], 0
+    for s, e in merged:
+        while k < len(labels) and labels[k][1] <= s:
+            k += 1
+        j = k
+        while j < len(labels) and labels[j][0] < e:
+            if labels[j][0] > s:
+                clipped.append((s, labels[j][0]))
+            s = max(s, labels[j][1])
+            j += 1
+        if s < e:
+            clipped.append((s, e))
+    return clipped
+
+
+def _render(text, spans, own_length):
+    """Build the masked text in one pass: each span becomes one label."""
+    out, pos = [], 0
+    for start, end in spans:
+        out.append(text[pos:start])
+        out.append(_label(own_length.get((start, end), end - start)))
+        pos = end
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def mask(text, secrets):
     """Replace secret values in ``text`` with ``set (length N)``.
 
-    The structure is masked first, regardless of the list, so a known value inside a longer
-    secret-named value can't hide the rest of it:
+    Every layer reports the spans it would mask in the original text, so no layer sees
+    another's output and none can split or shield another's value:
 
     - the value of any secret-named key (``SECRET_KEY`` plus ``EXTRA_SECRET_KEY``) in
       ``KEY=value`` (to the next whitespace), ``KEY: value`` (to the end of the line) and
-      quoted forms, wherever the key sits, inside a longer string included;
-    - ``--flag value`` for secret-named flags;
+      quoted form (to the closing quote on the same line, else to the line end), wherever
+      the key sits, inside a longer string included;
+    - the value of a secret-named ``--flag``;
     - the secret in ``scheme://user:pass@`` (the user stays) and ``scheme://TOKEN@``;
-    - ``Bearer`` tokens.
+    - ``Bearer`` tokens;
+    - every occurrence of each known value, as written and in its JSON spellings. An
+      all-digit value under 6 characters counts only as a whole number.
 
-    Then each known value goes, longest first and in each of its JSON spellings, so a
-    value that contains a shorter one leaves no tail.
+    A span that starts inside an existing ``set (length N)`` is dropped and the others
+    are clipped around it, so no label is rewritten. A label also reads as the value it
+    replaced: a URL runs through it, and a flag, ``Bearer`` or short number glued to it
+    stays glued. So masking masked text changes nothing, short of a URL whose userinfo
+    held a masked value with a space or an ``@`` in it, which a second pass masks more.
+    Spans that overlap or touch merge, and each merged span becomes one label. N is the
+    span's length in the text, except for a lone occurrence of a known value's
+    JSON-escaped spelling, which reports the secret's own length.
 
     Over-masking is accepted. ``null``, booleans and empty containers under a secret key
-    are left alone; numbers there are masked. Masking masked text changes nothing.
+    are left alone; numbers there are masked.
 
     Args:
         text: Any text.
@@ -283,27 +429,24 @@ def mask(text, secrets):
     Returns:
         The masked text.
     """
-    text = _mask_keyed(text)
-    text = _FLAG.sub(
-        lambda m: (
-            m.group("key") + m.group("gap") + _label(len(m.group("val")))
-            if _is_secret_key(m.group("key"))
-            else m.group(0)
-        ),
-        text,
-    )
-    text = _mask_urls(text)
-    text = _BEARER.sub(lambda m: m.group("head") + _label(len(m.group("val"))), text)
-    return _replace_known(text, secrets)
+    labels = [m.span() for m in _MASKED_RE.finditer(text)]
+    edges = {edge for span in labels for edge in span}
+    spans = _structural_spans(text, labels, edges)
+    known, own_length = _known_spans(text, secrets, edges)
+    spans.extend(known)
+    if not spans:
+        return text
+    return _render(text, _merge(spans, labels), own_length)
 
 
 def _mask_data(value, secrets, *, secret=False):
     """Mask a JSON-ready structure before it is serialised, so escaping can't re-spell it.
 
     Every string leaf goes through `mask`. A non-empty string under a secret-named key
-    becomes ``set (length N)``. ``None`` and booleans are never touched. A number becomes a
-    label string when it is under a secret key or equals a known value, so the text passes
-    find no JSON number to break.
+    becomes ``set (length N)``, unless it already is one, so masking a masked structure
+    changes nothing. ``None`` and booleans are never touched. A number (never a bool)
+    becomes a label string when it is under a secret key or when `mask` would change its
+    text, so no JSON number is left half masked.
     """
     if isinstance(value, dict):
         return {
@@ -313,7 +456,9 @@ def _mask_data(value, secrets, *, secret=False):
     if isinstance(value, (list, tuple)):
         return [_mask_data(v, secrets, secret=secret) for v in value]
     if isinstance(value, str):
-        return _label(len(value)) if secret and value else mask(value, secrets)
+        if secret and value and not _MASKED_RE.fullmatch(value):
+            return _label(len(value))
+        return mask(value, secrets)
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         shown = str(value)
         if secret or mask(shown, secrets) != shown:
@@ -458,14 +603,35 @@ def _json(value, secrets):
     return _fence(json.dumps(_mask_data(value, secrets), indent=2, default=str), "json")
 
 
+def _mask_markdown(text, secrets):
+    """Mask bundle text: each fenced JSON block as data, everything else with `mask`.
+
+    A JSON block is parsed, masked leaf by leaf and serialised again. Masking its text
+    instead would let the escaping (``\\n``, ``\\"``) and the closing ``",`` move where a
+    value starts or ends, and break the block.
+    """
+    out, pos = [], 0
+    for block in _JSON_BLOCK.finditer(text):
+        out.append(mask(text[pos : block.start()], secrets))
+        try:
+            data = json.loads(block.group(1))
+        except ValueError:
+            out.append(mask(block.group(0), secrets))
+        else:
+            out.append(_json(data, secrets))
+        pos = block.end()
+    out.append(mask(text[pos:], secrets))
+    return "".join(out)
+
+
 def _mask_section(body, secrets):
     """The per-section masking pass."""
-    return mask(body, secrets)
+    return _mask_markdown(body, secrets)
 
 
 def _mask_whole(text, secrets):
     """The final masking pass over the assembled bundle."""
-    return mask(text, secrets)
+    return _mask_markdown(text, secrets)
 
 
 def build_bundle(ctx, *, deps=None):

@@ -748,3 +748,212 @@ def test_known_values_are_masked_in_their_json_spellings():
     assert bundle.mask('{"x": "pa\\"ssCANARYS"}', [quote]) == '{"x": "set (length 12)"}'
     assert "CANARYS" not in bundle.mask('{"x": "p\\u00e4ssCANARYS"}', ["pässCANARYS"])
     assert "CANARYS" not in bundle.mask("p\\\\ssCANARYS", ["p\\ssCANARYS"])
+
+
+# --- round 4: spans on the original text, so no layer can split or shield another ------
+
+PASSPHRASE = "CANARYALPHA CANARYBETA CANARYGAMMA"
+PASSPHRASE_WORDS = ("CANARYALPHA", "CANARYBETA", "CANARYGAMMA")
+SHOWN = f"set (length {len(PASSPHRASE)})"
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (f"ARANGO_ROOT_PASSWORD={PASSPHRASE}", f"ARANGO_ROOT_PASSWORD={SHOWN}"),
+        (f"arangosh --server.password {PASSPHRASE} --x", f"arangosh --server.password {SHOWN} --x"),
+        (
+            f"+ export 'ARANGO_ROOT_PASSWORD={PASSPHRASE}'",
+            f"+ export 'ARANGO_ROOT_PASSWORD={SHOWN}'",
+        ),
+        (f"password: {PASSPHRASE}", f"password: {SHOWN}"),
+        (f"sent Bearer {PASSPHRASE} ok", f"sent Bearer {SHOWN} ok"),
+    ],
+    ids=["equals", "flag", "set-x-export", "colon", "bearer"],
+)
+def test_a_known_passphrase_is_masked_whole_after_any_key(text, expected):
+    out = bundle.mask(text, [PASSPHRASE])
+    assert out == expected
+    assert bundle.mask(out, [PASSPHRASE]) == out
+
+
+def test_the_brief_set_x_trace_leaks_no_word():
+    out = bundle.mask("+ export 'ARANGO_ROOT_PASSWORD=CANARYS1 CANARYS2'", ["CANARYS1 CANARYS2"])
+    assert out == "+ export 'ARANGO_ROOT_PASSWORD=set (length 17)'"
+
+
+def test_a_known_passphrase_in_a_json_leaf_is_masked_whole():
+    block = bundle._json({"output_tail": f"env: ARANGO_ROOT_PASSWORD={PASSPHRASE}"}, [PASSPHRASE])
+    doc = json.loads(block[len("```json\n") : -len("\n```")])
+    assert doc == {"output_tail": f"env: ARANGO_ROOT_PASSWORD={SHOWN}"}
+
+
+def test_a_known_passphrase_leaks_no_word_anywhere_in_the_bundle(ctx_factory):
+    from installer.engine import cards
+    from installer.errors import Evidence
+
+    log = f"env ARANGO_ROOT_PASSWORD={PASSPHRASE} then arangosh --server.password {PASSPHRASE} --x"
+    ctx = ctx_factory(run=Router(log))
+    (ctx.repo_root / "consumer").mkdir(parents=True)
+    (ctx.repo_root / "consumer" / ".env").write_text(f'ARANGO_ROOT_PASSWORD="{PASSPHRASE}"\n')
+    ctx.state_dir().mkdir(parents=True, exist_ok=True)
+    (ctx.state_dir() / "run.log").write_text(f"+ export 'ARANGO_ROOT_PASSWORD={PASSPHRASE}'\n")
+    tail = f"env: ARANGO_ROOT_PASSWORD={PASSPHRASE}\narangosh --server.password {PASSPHRASE}"
+    err = SetupError("EMB-31", "failed", "fix", evidence=Evidence("docker compose up", 1, tail))
+    cards.record(ctx.state_dir(), err, flow="start", at="2026-12-05T12:00:00+00:00")
+    assert PASSPHRASE in bundle.secret_values(ctx)
+    text = build(ctx)
+    logs = bundle.logs_text(ctx, service=None, lines=5)
+    for block in json_blocks(text):
+        json.loads(block)
+    for word in PASSPHRASE_WORDS:
+        assert word not in text and word not in logs
+    assert text.count(SHOWN) >= 9  # journal, 2 per service log, 2 in the card
+    assert logs.count(SHOWN) == 6
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("password: CANARYKNOWN CANARYUNLISTED", "password: set (length 26)"),
+        ("PASSWORD=CANARYKNOWN,CANARYUNL", "PASSWORD=set (length 21)"),
+        ("x PASSWORD=CANARYKNOWN,CANARYUNL y", "x PASSWORD=set (length 21) y"),
+    ],
+)
+def test_a_known_head_never_shields_an_unlisted_tail(text, expected):
+    out = bundle.mask(text, ["CANARYKNOWN"])
+    assert out == expected
+    assert bundle.mask(out, ["CANARYKNOWN"]) == out
+
+
+@pytest.mark.parametrize(
+    "known, before, after",
+    [
+        ("xCANARYHEAD:my_key=CANARYTAIL", "log: ", " ok"),
+        ("CANARYP1://u:CANARYP2@h", "x ", " y"),
+        ("CANARYT0://CANARYT1@h", "x ", " y"),
+        ("CANARYB0 Bearer CANARYB1", "x ", " y"),
+        ("CANARYF0 --token CANARYF1", "run ", " now"),
+    ],
+    ids=["key=", "url-user-pass", "url-token", "bearer", "flag"],
+)
+def test_a_known_value_holding_a_trigger_is_masked_whole(known, before, after):
+    out = bundle.mask(before + known + after, [known])
+    assert out == f"{before}set (length {len(known)}){after}"
+    assert "CANARY" not in out
+
+
+def test_a_known_value_holding_a_colon_key_runs_to_the_line_end():
+    out = bundle.mask("seen CANARYPRE token:CANARYPOST end\nnext", ["CANARYPRE token:CANARYPOST"])
+    assert out == "seen set (length 30)\nnext"
+
+
+def test_existing_labels_are_never_rewritten():
+    once = bundle.mask("PASSWORD=" + "x" * 1234, ["1234"])
+    assert once == "PASSWORD=set (length 1234)"
+    assert bundle.mask(once, ["1234"]) == once
+    once = bundle.mask("PASSWORD=CANARYX token=abcd", ["length"])
+    assert once == "PASSWORD=set (length 7) token=set (length 4)"
+    assert bundle.mask(once, ["length"]) == once
+
+
+def test_an_unclosed_quote_stops_at_the_end_of_its_line():
+    text = 'password: "CANARYLB1 tail\nembed-1 | GET "/healthz"'
+    assert bundle.mask(text, []) == 'password: "set (length 14)\nembed-1 | GET "/healthz"'
+
+
+@pytest.mark.parametrize(
+    "leaf, known",
+    [
+        ("password: null", []),
+        ("api_key: none", []),
+        ("x password: {}", []),
+        ("token: [] ", []),
+        ("ARANGO_ROOT_PASSWORD=", []),
+        ("Authorization: ", []),
+        ("run --token ", []),
+        ("Enter password:\nERROR: denied", []),
+        ("password:\tCANARYT\nnext", []),
+        ('Authorization: \\"CANARYQ\\"', []),
+        ("CANARYKNOWN--token /", ["CANARYKNOWN"]),
+        ("pin CANARYPIN4821 x", ["CANARYPIN", "4821"]),
+    ],
+)
+def test_the_text_passes_never_break_or_change_a_json_block(leaf, known):
+    block = bundle._json({"tail": leaf, "list": [leaf], "PASSWORD": leaf, "n": 4821}, known)
+    once = bundle._mask_section(block, known)
+    assert once == block
+    assert (
+        bundle._mask_whole(f"## Open errors\n\n{once}\n", known) == f"## Open errors\n\n{block}\n"
+    )
+    shown = bundle.mask(leaf, known)
+    doc = json.loads(once[len("```json\n") : -len("\n```")])
+    assert doc["tail"] == shown and doc["list"] == [shown]
+    assert "CANARY" not in once
+
+
+def test_a_flag_without_a_value_does_not_shield_the_next_flag():
+    out = bundle.mask("arangosh --quiet --server.password CANARYQF --x", [])
+    assert out == "arangosh --quiet --server.password set (length 8) --x"
+
+
+@pytest.mark.parametrize(
+    "text, known",
+    [
+        ("http://me@x.com:CANARY@h", []),
+        ("PASSWORD=CANARYONE http://u:CANARYTWO@h Bearer CANARYBEAR --token CANARYF", []),
+        ('{"api_key": null, "token": "CANARYQ", "pw": "pa\\"ssCANARYS"}', ['pa"ssCANARYS']),
+        ("took 4821ms, pin 4821, v4821, 4821.5", ["4821"]),
+        ("a CANARYAB CANARYABC CANARYABCD b", ["CANARYAB", "CANARYABC", "CANARYABCD"]),
+        ('password: "CANARYU\nnext "x"', []),
+    ],
+)
+def test_masking_masked_text_changes_nothing(text, known):
+    once = bundle.mask(text, known)
+    assert "CANARY" not in once
+    assert bundle.mask(once, known) == once
+
+
+@pytest.mark.parametrize(
+    "make_text",
+    [
+        lambda n: ("deadbeef" * 16 + "\n") * (n // 129),
+        lambda n: 'token="x" ' * (n // 10),
+        lambda n: '{"api_key":"x"},' * (n // 16),
+        lambda n: '{"api_key": null}, ' * (n // 19),
+        lambda n: 'password: "' + 'a\\"' * (n // 3),
+        lambda n: "--a." * (n // 4),
+    ],
+    ids=["hex-dump", "one-line-quoted-eq", "one-line-json", "one-line-null", "escaped", "flag-run"],
+)
+def test_mask_runs_in_linear_time_on_one_long_line(make_text):
+    import time
+
+    text = make_text(PERF_SIZE)
+    start = time.monotonic()
+    bundle.mask(text, [])
+    assert time.monotonic() - start < 2
+
+
+@pytest.mark.parametrize(
+    "make_case",
+    [
+        lambda n: (
+            "embed-1 | GET ok CANARYSECRET0042 took 12ms\n" * (n // 44),
+            [f"CANARYSECRET{i:04d}" for i in range(200)],
+        ),
+        lambda n: (
+            "took 12000 ms 4821 " * (n // 19),
+            ["12000", "4821"] + [str(100000 + i) for i in range(198)],
+        ),
+    ],
+    ids=["200-known-values", "200-numeric-known-values"],
+)
+def test_known_values_are_found_in_linear_time(make_case):
+    import time
+
+    text, secrets = make_case(PERF_SIZE)
+    start = time.monotonic()
+    out = bundle.mask(text, secrets)
+    assert time.monotonic() - start < 2
+    assert "CANARYSECRET" not in out and "12000" not in out and "4821" not in out
