@@ -57,3 +57,25 @@ def test_apply_deletes_edge_by_key(fake_qdrant, fake_arango):
     ]
     apply_diff.apply_diff(bundle, fake_qdrant, fake_arango)
     assert "R_old" not in fake_arango.edges
+
+
+@pytest.mark.parametrize("schema_version", ["5.0.0", "6.1"])
+def test_v4_apply_refuses_v5_header(fake_qdrant, fake_arango, schema_version):
+    bundle = [
+        records.header(schema_version, None, "h", points=1, entities=1, edges=0, release="a"),
+        records.point_upsert("p1", [0.1], {"filename": "a.md", "release": "a"}),
+        records.entity_upsert("E1", {"name": "CMDB"}),
+    ]
+    with pytest.raises(errors.SchemaVersionError):
+        apply_diff.apply_diff(bundle, fake_qdrant, fake_arango)
+    assert fake_qdrant.points == {}
+    assert fake_arango.entities == {}
+
+
+def test_v4_apply_still_accepts_v4_header(fake_qdrant, fake_arango):
+    bundle = [
+        records.header("4.2.0", "a1", "b2", points=1, entities=0, edges=0),
+        records.point_upsert("p1", [0.1], {"filename": "a.md"}),
+    ]
+    apply_diff.apply_diff(bundle, fake_qdrant, fake_arango)
+    assert set(fake_qdrant.points) == {"p1"}
