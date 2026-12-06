@@ -511,9 +511,12 @@ def _status_doc(ctx, deps):
     from installer import status
 
     if deps is None:
+        import argparse
+
         from installer import cli
 
-        deps = cli._production_deps(ctx.repo_root, None, ctx.run)
+        # Shaped like parsed args: the proposal queue reads args.yes. A bundle never says yes.
+        deps = cli._production_deps(ctx.repo_root, argparse.Namespace(yes=False), ctx.run)
     return status.collect_status(
         deps,
         run=ctx.run,

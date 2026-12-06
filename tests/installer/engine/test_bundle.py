@@ -982,3 +982,22 @@ def test_known_values_are_found_in_linear_time(make_case):
     out = bundle.mask(text, secrets)
     assert time.monotonic() - start < 2
     assert "CANARYSECRET" not in out and "12000" not in out and "4821" not in out
+
+
+def test_the_default_status_deps_get_real_args(ctx_factory, monkeypatch):
+    """M-5: the production deps are built with parsed-args-shaped args (yes=False), not
+    None: a step that reads ``args.yes`` (the proposal queue does) must not crash."""
+    from installer import cli, status
+
+    seen = []
+
+    def production_deps(repo_root, args, run=None, note=None, **_kw):
+        seen.append(args)
+        return make_deps(Recorder())
+
+    monkeypatch.setattr(cli, "_production_deps", production_deps)
+    monkeypatch.setattr(status, "collect_status", lambda deps, **_kw: {"claude": {}})
+    ctx = make_ctx(ctx_factory)
+    assert bundle._status_doc(ctx, None) == {"claude": {}}
+    [args] = seen
+    assert isinstance(args, argparse.Namespace) and args.yes is False

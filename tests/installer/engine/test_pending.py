@@ -288,6 +288,58 @@ def test_apply_that_does_not_take_is_failed_with_emb82(ctx_factory, monkeypatch)
     assert stored.status == "failed" and backup in stored.result
 
 
+def test_an_applier_that_crashes_marks_the_entry_failed_with_emb99(ctx_factory, fake, capsys):
+    """An applier bug (any exception, not only a SetupError) must not leave the entry
+    waiting as if nothing happened: it is marked failed and shown as EMB-99."""
+    ctx = ctx_factory()
+    p = pending.propose(ctx, "fake-thing", {"n": "1"}, why="")
+
+    def boom(_ctx, _params):
+        raise KeyError("CANARY-detail")
+
+    fake.apply = boom
+    person = ctx_factory(interactive=True, input_fn=answers("y"))
+    with pytest.raises(SetupError) as exc:
+        pending.approve(person, p.id)
+    assert exc.value.code == "EMB-99" and "KeyError" in exc.value.friendly
+    stored = pending.get(ctx, p.id)
+    assert (stored.status, stored.resolved_at) == ("failed", AT)
+    assert stored.result.startswith("EMB-99 ") and "CANARY-detail" not in stored.result
+    assert pending.list_proposals(ctx) == []
+    assert verbs.approve_verb(Namespace(id=p.id), person) == 1  # no longer waiting
+    capsys.readouterr()
+
+
+def test_the_approve_verb_shows_an_applier_crash_as_an_emb99_card(ctx_factory, fake, capsys):
+    ctx = ctx_factory()
+    p = pending.propose(ctx, "fake-thing", {}, why="")
+
+    def boom(_ctx, _params):
+        raise RuntimeError("bug")
+
+    fake.apply = boom
+    person = ctx_factory(interactive=True, input_fn=answers("y"))
+    assert verbs.approve_verb(Namespace(id=p.id), person) == 1
+    assert "EMB-99" in person.console.file.getvalue()
+    assert pending.get(ctx, p.id).status == "failed"
+    capsys.readouterr()
+
+
+def test_the_refusal_never_echoes_control_characters_from_the_id(ctx_factory, capsys):
+    """The id comes from the command line; the refusal on stderr must not replay an
+    escape sequence (or a line break) it carries."""
+    claude = ctx_factory(env={"CLAUDECODE": "1"}, input_fn=never)
+    pid = "path-entry-\x1b[31mabc\x1b]0;title\x07\nfake"
+    assert verbs.approve_verb(Namespace(id=pid), claude) == jsonout.EXIT_WAITING
+    err = capsys.readouterr().err
+    assert "\x1b" not in err and "\x07" not in err
+    assert err.count("\n") == 1  # the one refusal line, the id's break shown as ⏎
+    with pytest.raises(pending.NeedsPerson) as exc:
+        pending.approve(claude, pid)
+    assert exc.value.id == pid  # the raw id stays available to code
+    assert "\x1b" not in str(exc.value)
+
+
 def test_approve_of_a_fake_change_applies_its_params(ctx_factory, fake):
     p = pending.propose(ctx_factory(), "fake-thing", {"n": "1"}, why="")
     got = pending.approve(ctx_factory(interactive=True, input_fn=answers("yes")), p.id)

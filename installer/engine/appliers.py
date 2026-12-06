@@ -150,9 +150,11 @@ class PathEntry:
         return f"Added the PATH lines to {profile}{saved}. Open a new terminal to use them."
 
 
+# cron.strip_cron_lines drops every line naming embeddington, a hand-disabled (#) one too;
+# stage-1 uninstall shares it, so the behaviour stays and the preview says so (R63).
 _NO_BACKUP = (
-    "Only the embeddington line is added, replaced or removed. Every other line in your "
-    "crontab stays as it is, so there is no backup."
+    "Only embeddington lines change, and commented-out embeddington lines are removed too. "
+    "Every other line in your crontab stays as it is, so there is no backup."
 )
 
 
@@ -438,7 +440,9 @@ class DesktopConfig:
             f"{desktop.DESKTOP_KEY} runs: {entry['command']} {' '.join(entry['args'])}",
         ]
         before = [f"mcpServers in {path}: {listed}. Their settings stay as they are."]
-        if not plan.before.strip():
+        # Whether the file exists, not whether it is blank: an existing blank file is
+        # backed up by the apply (desktop.apply_config_merge), so the preview says so.
+        if not path.exists():
             return Preview(
                 title=title,
                 before=[f"{path} doesn't exist yet."],
@@ -495,7 +499,7 @@ class DesktopConfig:
         from installer import desktop
 
         path, plan = self._plan(ctx, params)
-        backup = desktop._backup_path(path, ctx.now()) if plan.before.strip() else None
+        backup = desktop._backup_path(path, ctx.now()) if path.exists() else None
         try:
             made = desktop.apply_config_merge(path, plan, now=ctx.now())
         except (OSError, ValueError) as exc:

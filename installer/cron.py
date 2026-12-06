@@ -12,7 +12,8 @@ import tempfile
 from pathlib import Path
 
 from installer import ui
-from installer.errors import SetupError
+from installer.errors import Evidence, SetupError
+from installer.runlog import redact_urls
 
 CRON_MARKER = "embeddington-consume"  # legacy name kept for back-compat imports
 CRON_MARKERS = ("embeddington-setup", "embeddington-consume")
@@ -166,8 +167,9 @@ def _read_crontab(run):
         ``crontab`` command at all (rc 127).
 
     Raises:
-        SetupError: EMB-62 when ``crontab -l`` failed for any other reason. Writing then
-            could drop lines we never saw, so callers must not write.
+        SetupError: EMB-62 when ``crontab -l`` failed for any other reason, with what it
+            said as evidence (URL credentials hidden). Writing then could drop lines we
+            never saw, so callers must not write.
     """
     res = run(["crontab", "-l"])
     if res.rc == 0:
@@ -176,11 +178,12 @@ def _read_crontab(run):
         return None
     if re.search(r"no crontab for", res.err or "", re.IGNORECASE):
         return ""
-    tail = " ".join((res.err or "").split())[-200:] or "no message"
+    tail = redact_urls(" ".join((res.err or "").split())[-200:]) or "no message"
     raise SetupError(
         "EMB-62",
         f"Couldn't read your crontab (`crontab -l` exited {res.rc}: {tail}), so it was left alone.",
         "Run `crontab -l` yourself to see why it fails, fix that, then try again.",
+        evidence=Evidence("crontab -l", res.rc, redact_urls((res.err or "").strip()[-200:])),
     )
 
 
@@ -378,11 +381,11 @@ def remove_cron_lines(run):
     return "removed"
 
 
-def refresh_cron_line(run, repo_root, *, time=None, which=None):
+def refresh_cron_line(run, repo_root, *, time=None, which=None, strict=False):
     """Silently rewrite an existing embeddington cron line to the current form.
 
     Prompt-free by contract (the wizard calls this only when a line already exists —
-    see cron_line_present). Never raises.
+    see cron_line_present). Never raises unless ``strict``.
 
     Args:
         run: runner.run-compatible callable.
@@ -390,13 +393,20 @@ def refresh_cron_line(run, repo_root, *, time=None, which=None):
         time: The new ``"HH:MM"``; None keeps the existing line's minute and hour (or
             06:00 when those aren't plain numbers).
         which: shutil.which-compatible; injected in tests.
+        strict: When True, a crontab that can't be read raises its EMB-62 (which
+            carries what ``crontab -l`` said) instead of returning "failed".
 
     Returns:
         "refreshed" | "unchanged" | "absent" | "failed".
+
+    Raises:
+        SetupError: EMB-62 with ``strict`` when the crontab can't be read.
     """
     try:
         existing = _read_crontab(run)
     except SetupError:
+        if strict:
+            raise
         return "failed"  # unreadable: never write over what we couldn't see
     if not existing or not _has_live_line(existing):
         return "absent"

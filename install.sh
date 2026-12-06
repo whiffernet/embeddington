@@ -52,7 +52,9 @@ With no options it installs, asking a few questions in your terminal.
   --yes            Install with the recommended answers, asking nothing
                    (the same as EMBEDDINGTON_YES=1).
   --plan --json    Print what it would do as one JSON document. Changes nothing
-                   (it may download uv and a Python into ~/.cache/embeddington).
+                   but its cache: it may download uv, a Python, the planning code
+                   and rich into ~/.cache/embeddington
+                   ($XDG_CACHE_HOME/embeddington when that is set).
   --answers FILE   Install with your answers to the plan's questions (a JSON object
                    in FILE), then print the result as one JSON document.
   --help           Show this help.
@@ -63,6 +65,15 @@ usage_error() {
   printf 'install.sh: %s\n\n' "$1" >&2
   usage >&2
   exit 2
+}
+
+# A leading ~ that no shell expanded: a typed answer, a quoted variable, or the file in
+# --answers=~/a.json. Defined here because parse_flags uses it, at the top level.
+expand_home() {
+  case "$1" in
+    "~"*) printf '%s' "$HOME${1#\~}" ;;
+    *) printf '%s' "$1" ;;
+  esac
 }
 
 # parse_flags [args...] — sets PLAN, JSON, YES and ANSWERS. Exits 0 after --help, 2 on a
@@ -106,6 +117,7 @@ parse_flags() {
     usage_error "--json goes with --plan or --answers"
   fi
   # The launcher moves into the clone before it hands the file on: keep the name usable.
+  ANSWERS="$(expand_home "$ANSWERS")"
   case "$ANSWERS" in "" | /*) ;; *) ANSWERS="$PWD/$ANSWERS" ;; esac
 }
 
@@ -471,14 +483,6 @@ default_install_dir() {
   fi
 }
 
-# A leading ~ that no shell expanded: a typed answer, or a quoted variable.
-expand_home() {
-  case "$1" in
-    "~"*) printf '%s' "$HOME${1#\~}" ;;
-    *) printf '%s' "$1" ;;
-  esac
-}
-
 # --- Plan mode (--plan --json) ----------------------------------------------------
 # plan_env — plan mode may download, but only into $CACHE: uv's Pythons and cache, and
 # pip's cache, follow it there instead of their usual homes in ~/.local/share and ~/.cache.
@@ -539,6 +543,8 @@ plan_mode() {
 # read_answers FILE — prints "ok:<install_dir>" (empty when the file names none) or
 # "error:<what's wrong>". The same checks the engine makes (installer/engine/plan.py),
 # made here because the folder has to be known before there is a clone to run them in.
+# install_dir must also start with / or ~/ (or be ~): the launcher clones before the
+# engine runs, and a relative folder would mean one place here and another in the clone.
 read_answers() {
   "$PY" -I - "$1" <<'EMB_ANSWERS'
 import json
@@ -560,6 +566,13 @@ if not isinstance(doc, dict) or not all(isinstance(v, str) for v in doc.values()
 folder = {key.strip(): value.strip() for key, value in doc.items()}.get("install_dir")
 if folder == "":
     print("error:The answer to install_dir is empty.", end="")
+elif folder is not None and not (folder == "~" or folder.startswith(("/", "~/"))):
+    # A relative folder would be cloned relative to here, then read relative to the clone.
+    print(
+        "error:The answer to install_dir must be a full folder path, starting with / or ~/"
+        f" (got {folder}).",
+        end="",
+    )
 else:
     print(f"ok:{folder or ''}", end="")
 EMB_ANSWERS
@@ -594,6 +607,12 @@ hand_off() {
   # user's interactive shell.
   export EMBEDDINGTON_BANNER_SHOWN=1
   if [ -n "$ANSWERS" ]; then
+    # Only a clone that has the engine takes --answers: an older one (its pull failed)
+    # rejects the flag with a usage error and prints no document. The plan-mode check.
+    if [ ! -f installer/engine/plan.py ]; then
+      fail EMB-14 "The code in $PWD is too old to take answers — your clone is probably outdated (did the git pull above fail?)." \
+        "cd $PWD && git stash && git pull --ff-only, then re-run the installer."
+    fi
     exec .venv/bin/embeddington install --answers "$ANSWERS" --json 1>&3 3>&-
   fi
   if [ -z "$YES" ] && [ "$INTERACTIVE" -eq 1 ]; then

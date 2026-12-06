@@ -246,11 +246,15 @@ def _apply_updates_time(ctx, value):
     """Rewrite the time on an existing crontab line, at once; with none, do nothing.
 
     Raises:
-        SetupError: EMB-62 when the crontab couldn't be rewritten.
+        SetupError: EMB-62 when the crontab couldn't be read (with what ``crontab -l``
+            said as evidence) or rewritten.
     """
     from installer import cron
 
-    if cron.refresh_cron_line(ctx.run, ctx.repo_root, time=value, which=ctx.which) == "failed":
+    outcome = cron.refresh_cron_line(
+        ctx.run, ctx.repo_root, time=value, which=ctx.which, strict=True
+    )
+    if outcome == "failed":
         raise SetupError(
             "EMB-62",
             "Couldn't write the crontab, so the update time wasn't changed.",

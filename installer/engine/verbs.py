@@ -15,13 +15,20 @@ def _say(ctx, text):
     display.say(ctx.console, text)
 
 
+# Document kinds that write nothing, a failure included: plan mode is read-only, so its
+# error card goes in the document (or on screen) and never into errors.jsonl.
+_UNRECORDED = frozenset({"install-plan"})
+
+
 def _fail(ctx, args, err, kind):
     """Record an error card, show it (as JSON under ``--json``), and return exit 1.
 
-    The panel renders Rich markup, and the error's text can quote a hand-edited pending
+    The card is not recorded for plan mode (``install-plan``), which writes nothing. The
+    panel renders Rich markup, and the error's text can quote a hand-edited pending
     file, so it is shown `display.escaped`. The card and the JSON keep the raw text.
     """
-    cards.record(ctx.state_dir(), err, flow=kind, at=ctx.now().isoformat(timespec="seconds"))
+    if kind not in _UNRECORDED:
+        cards.record(ctx.state_dir(), err, flow=kind, at=ctx.now().isoformat(timespec="seconds"))
     if getattr(args, "json", False):
         jsonout.emit({"schema": 1, "kind": kind, "error": cards.card(err)})
     else:
@@ -34,8 +41,9 @@ def unexpected_failure(args, ctx, exc, kind):
     """Report an exception nobody expected as one EMB-99 document (``--json`` runs only).
 
     A SetupError keeps its own code; anything else becomes EMB-99, whose text names only
-    the exception's type. Either way the card is recorded and printed as
-    ``{"schema": 1, "kind": kind, "error": card}``, and the exit code is 1.
+    the exception's type. Either way the card is recorded (except in plan mode, which
+    writes nothing) and printed as ``{"schema": 1, "kind": kind, "error": card}``, and
+    the exit code is 1.
 
     Args:
         args: Parsed arguments (``json`` is set).

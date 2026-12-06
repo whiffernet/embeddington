@@ -24,7 +24,7 @@ def _build_parser():
 
 
 def main(argv=None, *, ctx=None):
-    """Print the plan as one JSON document on stdout.
+    """Print the plan as one JSON document on stdout. Nothing is written, even on error.
 
     Args:
         argv: Arguments after the program name (default: sys.argv).
@@ -42,19 +42,15 @@ def main(argv=None, *, ctx=None):
         ctx = EngineContext.production(root, json_mode=True)
     # Passed as typed: the engine expands a leading ~ against its own home.
     install_dir = args.install_dir or None
+    # Plan mode writes nothing, a failure included: the card goes in the one document and
+    # is never recorded in errors.jsonl.
     try:
         doc = plan.build_install_plan(ctx, launcher=args.launcher, install_dir=install_dir)
     except SetupError as err:
-        cards.record(
-            ctx.state_dir(), err, flow="install-plan", at=ctx.now().isoformat(timespec="seconds")
-        )
         jsonout.emit({"schema": 1, "kind": "install-plan", "error": cards.card(err)})
         return jsonout.EXIT_FAILED
     except Exception as exc:  # noqa: BLE001 - the launcher is promised one document
         err = cards.unexpected_error(exc)
-        cards.record(
-            ctx.state_dir(), err, flow="install-plan", at=ctx.now().isoformat(timespec="seconds")
-        )
         jsonout.emit({"schema": 1, "kind": "install-plan", "error": cards.card(err)})
         return jsonout.EXIT_FAILED
     jsonout.emit(doc)

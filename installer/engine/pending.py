@@ -21,6 +21,7 @@ from pathlib import Path
 from installer import runlog, ui
 from installer.engine import (
     appliers,  # noqa: F401 - importing it registers the built-ins
+    cards,
     display,
 )
 from installer.engine.changes import KIND_PATTERN, REGISTRY, fingerprint
@@ -51,7 +52,9 @@ class NeedsPerson(Exception):
 
     def __init__(self, id):
         self.id = id
-        super().__init__(REFUSAL.format(id=id))
+        # The id comes from the command line: shown cleaned, so it can't replay a control
+        # sequence or break the one refusal line.
+        super().__init__(REFUSAL.format(id=display.clean(id)))
 
 
 @dataclass
@@ -376,7 +379,8 @@ def approve(ctx, id):
         NeedsPerson: When ``ctx.interactive`` is false.
         SetupError: EMB-81 when nothing with that id is waiting; EMB-72 when its kind is
             unknown or no longer fits; EMB-82 (or the applier's own error) when applying
-            failed, after the proposal is marked failed.
+            failed, after the proposal is marked failed. An applier that raises anything
+            else is a bug: the proposal is marked failed and EMB-99 is raised.
     """
     if not ctx.interactive:
         raise NeedsPerson(id)
@@ -415,6 +419,10 @@ def approve(ctx, id):
     except SetupError as err:
         _resolve(ctx, proposal, "failed", f"{err.code} {err.friendly}")
         raise
+    except Exception as exc:  # noqa: BLE001 - an applier bug must not leave it "pending"
+        err = cards.unexpected_error(exc)
+        _resolve(ctx, proposal, "failed", f"{err.code} {err.friendly}")
+        raise err from exc
     if not change.is_done(ctx, proposal.params):
         again = " ".join(
             ["embeddington propose", proposal.kind]

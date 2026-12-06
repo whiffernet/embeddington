@@ -321,8 +321,11 @@ def test_an_unexpected_exception_prints_one_emb99_document(case, machine, monkey
     assert "RuntimeError" in card["summary"] and CANARY not in json.dumps(doc)
     assert "embeddington bundle" in card["fix"]
     assert "Traceback" in err  # the traceback goes to stderr
-    journal = (Path(m.ctx.state_dir()) / cards.JOURNAL).read_text().splitlines()
-    assert json.loads(journal[-1])["card"]["code"] == "EMB-99"
+    journal = Path(m.ctx.state_dir()) / cards.JOURNAL
+    if kind == "install-plan":  # plan mode writes nothing, an error included (M-1)
+        assert not journal.exists()
+        return
+    assert json.loads(journal.read_text().splitlines()[-1])["card"]["code"] == "EMB-99"
 
 
 def test_the_launcher_plan_prints_one_emb99_document_for_an_unexpected_exception(
@@ -337,7 +340,8 @@ def test_the_launcher_plan_prints_one_emb99_document_for_an_unexpected_exception
     doc = json.loads(out)
     assert (doc["schema"], doc["kind"], doc["error"]["code"]) == (1, "install-plan", "EMB-99")
     assert CANARY not in out and "Traceback" in err
-    assert cards.recent_cards(ctx.state_dir())[0]["code"] == "EMB-99"
+    assert cards.recent_cards(ctx.state_dir()) == []  # plan mode records nothing (M-1)
+    assert not ctx.state_dir().exists()
 
 
 def test_a_keyboard_interrupt_is_not_turned_into_a_document(machine, monkeypatch):

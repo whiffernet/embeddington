@@ -797,6 +797,25 @@ def _plan(rig, *, env=None):
     return _launch(rig, f"set -- --plan --json\n{_preamble()}\nplan_mode", env=env)
 
 
+def test_expand_home_is_defined_before_the_flags_are_parsed():
+    """parse_flags calls expand_home, and the script runs top to bottom: the function has
+    to exist before the top-level `parse_flags` line. The rig defines every function
+    first, so only this text-order pin catches a definition that moved below it."""
+    text = _INSTALL_SH.read_text()
+    defined = re.search(r"^expand_home\(\) \{$", text, re.M)
+    called = re.search(r'^parse_flags \$\{1\+"\$@"\}$', text, re.M)
+    assert defined and called
+    assert defined.start() < called.start()
+
+
+def test_the_usage_names_everything_plan_mode_downloads(tmp_path):
+    """#33: plan mode "changes nothing" except its cache, and the help says what goes there."""
+    text = _flags(_rig(tmp_path), "--help").stdout
+    joined = " ".join(text.split())
+    assert "the planning code and rich" in joined
+    assert "~/.cache/embeddington" in joined
+
+
 def test_flags_parse_and_unknown_flag_is_usage_exit_2(tmp_path):
     rig = _rig(tmp_path)
     assert _flags(rig, "--plan", "--json").stdout == "1|1||\n"
@@ -806,6 +825,10 @@ def test_flags_parse_and_unknown_flag_is_usage_exit_2(tmp_path):
     assert _flags(rig, "--answers=/srv/a.json", "--json").stdout == "0|1||/srv/a.json\n"
     # A relative path still names the same file after the launcher moves into the clone.
     assert _flags(rig, "--answers", "a.json").stdout == f"0|0||{tmp_path}/a.json\n"
+    # No shell expands the ~ in --answers=~/a.json; the launcher does (#28).
+    home = rig.env["HOME"]
+    assert _flags(rig, "--answers=~/a.json").stdout == f"0|0||{home}/a.json\n"
+    assert _flags(rig, "--answers", "~/a.json").stdout == f"0|0||{home}/a.json\n"
 
     for bad in (["--bogus"], ["--yes", "extra"], ["--answers"], ["--answers", "--yes"]):
         proc = _flags(rig, *bad)
@@ -1083,6 +1106,10 @@ def test_answers_file_names_the_install_dir(tmp_path):
     given = _answers(rig, '{"install_dir": " ~/emb ", "runtime": "use"}')
     assert given.returncode == 0, given.stderr
     assert given.stdout.splitlines()[-1] == "dir=~/emb"
+    for folder in ("~", "/srv/emb"):
+        named = _answers(rig, json.dumps({"install_dir": folder}))
+        assert named.returncode == 0, named.stderr
+        assert named.stdout.splitlines()[-1] == f"dir={folder}"
     unnamed = _answers(rig, '{"runtime": "use"}')
     assert unnamed.returncode == 0, unnamed.stderr
     assert unnamed.stdout.splitlines()[-1] == "dir="
@@ -1096,6 +1123,9 @@ def test_answers_file_names_the_install_dir(tmp_path):
         ("[1, 2]", "isn't one JSON object of text answers"),
         ('{"install_dir": 7}', "isn't one JSON object of text answers"),
         ('{"install_dir": "  "}', "The answer to install_dir is empty"),
+        ('{"install_dir": "emb"}', "must be a full folder path"),
+        ('{"install_dir": "./emb"}', "must be a full folder path"),
+        ('{"install_dir": "~bob/emb"}', "must be a full folder path"),
     ],
 )
 def test_an_unusable_answers_file_stops_before_anything_is_cloned(tmp_path, content, says):
@@ -1108,9 +1138,17 @@ def test_an_unusable_answers_file_stops_before_anything_is_cloned(tmp_path, cont
     assert says in proc.stderr
 
 
+def _current_clone(clone):
+    """A clone new enough to take answers: it has the engine's plan module."""
+    plan_py = clone / "installer" / "engine" / "plan.py"
+    plan_py.parent.mkdir(parents=True, exist_ok=True)
+    plan_py.write_text("")
+
+
 def test_answers_mode_hands_the_file_to_embeddington_install(tmp_path):
     rig = _rig(tmp_path)
     clone = tmp_path / "clone"
+    _current_clone(clone)
     _script(
         clone / ".venv/bin/embeddington",
         'printf "%s | %s\\n" "$*" "${EMBEDDINGTON_BANNER_SHOWN:-}" >> "$STUB_LOG/embeddington"\n'
@@ -1121,6 +1159,26 @@ def test_answers_mode_hands_the_file_to_embeddington_install(tmp_path):
     assert proc.stdout == '{"schema": 1, "kind": "install-result"}\n'
     assert "ties the room together" in proc.stderr
     assert _logged(rig, "embeddington") == [f"install --answers {tmp_path}/a.json --json | 1"]
+
+
+def test_answers_mode_refuses_a_clone_too_old_to_take_answers(tmp_path):
+    """M-2 (R54-style): a clone whose pull failed can be older than the engine. Its
+    `embeddington` would reject --answers with a usage error and print no document, so the
+    launcher stops first with EMB-14, as the one document."""
+    rig = _rig(tmp_path)
+    clone = tmp_path / "clone"
+    _script(
+        clone / ".venv/bin/embeddington",
+        'printf "%s\\n" "$*" >> "$STUB_LOG/embeddington"\n'
+        'printf "usage: embeddington\\n" >&2\nexit 2\n',
+    )
+    proc = _launch(rig, f'set -- --answers a.json\n{_preamble()}\ncd "{clone}"\nhand_off')
+    assert proc.returncode == 1, proc.stderr
+    doc = _document(proc)
+    _assert_error_document(doc, "install-result", "EMB-14")
+    assert "too old" in doc["error"]["summary"] and str(clone) in doc["error"]["summary"]
+    assert "[EMB-14]" in proc.stderr
+    assert _logged(rig, "embeddington") == []  # never handed the file
 
 
 def test_yes_hands_the_wizard_yes(tmp_path):

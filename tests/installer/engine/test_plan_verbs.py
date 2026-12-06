@@ -8,6 +8,7 @@ from installer import cli, command
 from installer.engine import __main__ as engine_main
 from installer.engine import plan, verbs
 from installer.engine.context import EngineContext
+from installer.errors import SetupError
 
 
 @pytest.fixture
@@ -110,7 +111,7 @@ def test_engine_main_setup_error_is_one_json_error_document(
     out, _err = capsys.readouterr()
     doc = json.loads(out)
     assert doc["kind"] == "install-plan" and doc["error"]["code"] == "EMB-72"
-    assert (ctx.state_dir() / "errors.jsonl").exists()
+    assert not ctx.state_dir().exists()  # plan mode writes nothing, an error included (M-1)
 
 
 def test_engine_main_leaves_a_typed_tilde_to_the_engine(
@@ -125,3 +126,73 @@ def test_engine_main_leaves_a_typed_tilde_to_the_engine(
     question = next(x for x in doc["questions"] if x["id"] == "install_dir")
     assert question["options"][0]["value"] == "~/chosen"
     assert "not-the-engines-home" not in json.dumps(question)
+
+
+# --- plan mode writes nothing, failures included (M-1) ------------------------------------
+
+
+def _planning_fails(monkeypatch, exc):
+    def boom(*_a, **_k):
+        raise exc
+
+    monkeypatch.setattr(plan, "build_install_plan", boom)
+
+
+FAILURES = [
+    pytest.param(
+        lambda: SetupError("EMB-72", "Plan failed on purpose.", "Try again."),
+        "EMB-72",
+        id="setup-error",
+    ),
+    pytest.param(lambda: RuntimeError("kaboom"), "EMB-99", id="unexpected"),
+]
+
+
+@pytest.mark.parametrize("make_exc, code", FAILURES)
+def test_the_launcher_plan_records_no_error_journal(
+    ctx_factory, capfd, monkeypatch, make_exc, code
+):
+    _planning_fails(monkeypatch, make_exc())
+    ctx = ctx_factory()
+    assert engine_main.main(["plan", "--json", "--launcher"], ctx=ctx) == 1
+    doc = json.loads(capfd.readouterr().out)
+    assert (doc["kind"], doc["error"]["code"]) == ("install-plan", code)  # the card stays
+    assert not (ctx.state_dir() / "errors.jsonl").exists()
+    assert not ctx.state_dir().exists()
+
+
+@pytest.mark.parametrize("json_flag", [["--json"], []], ids=["json", "text"])
+def test_install_plan_with_a_setup_error_records_no_error_journal(
+    ctx_factory, capfd, monkeypatch, json_flag
+):
+    _planning_fails(monkeypatch, SetupError("EMB-72", "Plan failed on purpose.", "Try again."))
+    ctx = ctx_factory()
+    monkeypatch.setattr(EngineContext, "production", classmethod(lambda cls, *a, **k: ctx))
+    assert command.main(["install", "--plan", *json_flag]) == 1
+    out = capfd.readouterr().out
+    if json_flag:
+        assert json.loads(out)["error"]["code"] == "EMB-72"
+    else:
+        assert "EMB-72" in ctx.console.file.getvalue()
+    assert not ctx.state_dir().exists()
+
+
+def test_install_plan_json_with_an_unexpected_error_records_no_error_journal(
+    ctx_factory, capfd, monkeypatch
+):
+    _planning_fails(monkeypatch, RuntimeError("kaboom"))
+    ctx = ctx_factory()
+    monkeypatch.setattr(EngineContext, "production", classmethod(lambda cls, *a, **k: ctx))
+    assert command.main(["install", "--plan", "--json"]) == 1
+    assert json.loads(capfd.readouterr().out)["error"]["code"] == "EMB-99"
+    assert not ctx.state_dir().exists()
+
+
+def test_other_verbs_still_record_their_error_cards(ctx_factory, monkeypatch):
+    """Only plan mode is read-only: a failing verb that changes things keeps its card."""
+    from installer.engine import cards
+
+    ctx = ctx_factory()
+    err = SetupError("EMB-72", "nope", "fix")
+    assert verbs._fail(ctx, _args(json=False), err, "propose") == 1
+    assert cards.recent_cards(ctx.state_dir())[0]["code"] == "EMB-72"

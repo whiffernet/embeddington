@@ -84,6 +84,36 @@ def test_desktop_apply_backs_up_and_adds_only_our_key(ctx_factory, tmp_path):
     assert DesktopConfig().is_done(ctx, {}) is True
 
 
+@pytest.mark.parametrize("blank", ["", "  \n"])
+def test_an_existing_blank_config_is_previewed_as_backed_up(ctx_factory, blank):
+    """The file exists, so the apply backs it up: the preview must say so, and must not
+    claim the file doesn't exist or that deleting it undoes the change."""
+    ctx = ctx_factory(platform="darwin")
+    path = ctx.home / desktop.CONFIG_RELPATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(blank)
+    preview = DesktopConfig().preview(ctx, {})
+    backup = f"{path}.embeddington-backup-{STAMP}"
+    assert preview.backup == backup
+    assert preview.steps[0].startswith("Back up") and backup in preview.undo
+    assert not any("doesn't exist" in line for line in preview.before)
+    assert "Delete" not in preview.undo
+    result = DesktopConfig().apply(ctx, {})
+    assert backup in result
+    assert path.with_name(f"{path.name}.embeddington-backup-{STAMP}").read_text() == blank
+
+
+def test_a_missing_config_is_previewed_as_created(ctx_factory):
+    ctx = ctx_factory(platform="darwin")
+    path = ctx.home / desktop.CONFIG_RELPATH
+    path.parent.mkdir(parents=True)  # Desktop has run, but wrote no config yet
+    preview = DesktopConfig().preview(ctx, {})
+    assert preview.before == [f"{path} doesn't exist yet."] and preview.backup is None
+    assert preview.undo == f"Delete {path} (it didn't exist before)."
+    DesktopConfig().apply(ctx, {})
+    assert list(path.parent.glob("*.embeddington-backup-*")) == []
+
+
 def test_desktop_apply_never_restarts_desktop(ctx_factory):
     run = FakeRun()
     ctx = ctx_factory(platform="darwin", run=run)

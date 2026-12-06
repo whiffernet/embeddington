@@ -107,6 +107,24 @@ def test_schedule_remove_preview_apply_and_done(ctx_factory):
     assert exc.value.code == "EMB-72"
 
 
+@pytest.mark.parametrize("change", [ScheduleRemove(), ScheduleInstall()], ids=lambda c: c.kind)
+def test_the_preview_says_commented_out_embeddington_lines_go_too(ctx_factory, change):
+    """R63: the edit drops a hand-disabled (#-prefixed) embeddington line as well; the
+    preview a person approves must say so rather than promise every other line stays."""
+    ctx = ctx_factory()
+    disabled = "# " + line(ctx, "05:00")
+    run = CrontabRun("0 1 * * * backup\n" + disabled + "\n" + line(ctx, "07:30") + "\n")
+    ctx = ctx_factory(run=run)
+    params = {} if change.kind == "schedule-remove" else {"time": "08:00"}
+    preview = change.preview(ctx, params)
+    said = " ".join(preview.steps)
+    assert "commented-out embeddington lines are removed too" in said
+    assert "no backup" in said
+    change.apply(ctx, params)
+    assert disabled not in run.tab  # the behaviour the preview now names
+    assert run.tab.startswith("0 1 * * * backup\n")
+
+
 def test_set_enabled_off_unattended_is_queued_not_applied(ctx_factory):
     ctx = ctx_factory()
     run = CrontabRun(line(ctx, "07:30") + "\n")
@@ -173,6 +191,37 @@ def test_set_time_failure_is_emb62_and_saves_nothing(ctx_factory):
     with pytest.raises(SetupError) as exc:
         settings.set_value(ctx, "updates.time", "07:00")
     assert exc.value.code == "EMB-62"
+    assert "updates.time" not in settings.load(ctx)
+
+
+class UnreadableCrontab(CrontabRun):
+    """`crontab -l` fails for a reason other than "no crontab"; writes are recorded."""
+
+    SAID = "crontab: cannot open https://ci:CANARYTOK@spool.example/tabs: Permission denied"
+
+    def __call__(self, cmd, **kw):
+        if cmd == ["crontab", "-l"]:
+            self.calls.append(list(cmd))
+            return RunResult(1, "", self.SAID)
+        return super().__call__(cmd, **kw)
+
+
+def test_set_time_on_an_unreadable_crontab_carries_what_crontab_said(ctx_factory):
+    """#13: the EMB-62 card shows `crontab -l`'s own words as evidence, redacted, and
+    nothing is written or saved."""
+    run = UnreadableCrontab("")
+    ctx = ctx_factory(run=run)
+    with pytest.raises(SetupError) as exc:
+        settings.set_value(ctx, "updates.time", "07:00")
+    err = exc.value
+    assert err.code == "EMB-62"
+    assert err.evidence is not None
+    assert (err.evidence.command, err.evidence.exit_code) == ("crontab -l", 1)
+    assert "Permission denied" in err.evidence.output_tail
+    assert "spool.example/tabs" in err.evidence.output_tail
+    shown = err.friendly + err.fix + err.evidence.output_tail
+    assert "CANARYTOK" not in shown
+    assert run.writes == []
     assert "updates.time" not in settings.load(ctx)
 
 
