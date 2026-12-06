@@ -195,3 +195,36 @@ def test_already_at_baseline_head_with_no_diffs_is_up_to_date():
     plan = cursor.plan_update("b1", m)
     assert plan.mode == "up_to_date"
     assert plan.diffs == []
+
+
+def _release_manifest(schema_version, **extra):
+    m = _manifest(schema_version)
+    m.update(extra)
+    return m
+
+
+def test_legacy_planner_refuses_v5():
+    m = _release_manifest("5.0.0", release="brazil")
+    with pytest.raises(errors.SchemaVersionError):
+        cursor.plan_update(None, m)
+
+
+def test_release_planner_accepts_only_major_5():
+    v5 = _release_manifest("5.0.0", release="brazil")
+    assert cursor.plan_release_update(None, v5).mode == "baseline"
+    with pytest.raises(errors.SchemaVersionError):
+        cursor.plan_release_update(None, _release_manifest("4.0.0"))
+    with pytest.raises(errors.SchemaVersionError):
+        cursor.plan_release_update(None, _release_manifest("6.0.0", release="brazil"))
+
+
+def test_release_planner_walks_chain_like_legacy():
+    v5 = _release_manifest("5.0.0", release="brazil")
+    assert cursor.plan_release_update("c3d4", v5).mode == "diffs"
+    assert cursor.plan_release_update("a7b8", v5).mode == "up_to_date"
+    assert cursor.plan_release_update("zzzz", v5).mode == "baseline"
+
+
+def test_release_schema_major_is_5_and_legacy_stays_4():
+    assert cursor.RELEASE_SCHEMA_MAJOR == 5
+    assert cursor.SUPPORTED_SCHEMA_MAJOR == 4
