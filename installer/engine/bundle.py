@@ -444,13 +444,14 @@ def _mask_data(value, secrets, *, secret=False):
 
     Every string leaf goes through `mask`. A non-empty string under a secret-named key
     becomes ``set (length N)``, unless it already is one, so masking a masked structure
-    changes nothing. ``None`` and booleans are never touched. A number (never a bool)
-    becomes a label string when it is under a secret key or when `mask` would change its
-    text, so no JSON number is left half masked.
+    changes nothing. Being under a secret key is inherited all the way down, through dicts
+    and lists alike: ``{"password": {"value": X}}`` masks X. ``None`` and booleans are
+    never touched. A number (never a bool) becomes a label string when it is under a
+    secret key or when `mask` would change its text, so no JSON number is left half masked.
     """
     if isinstance(value, dict):
         return {
-            mask(str(k), secrets): _mask_data(v, secrets, secret=_is_secret_key(str(k)))
+            mask(str(k), secrets): _mask_data(v, secrets, secret=secret or _is_secret_key(str(k)))
             for k, v in value.items()
         }
     if isinstance(value, (list, tuple)):

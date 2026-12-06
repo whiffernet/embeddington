@@ -388,21 +388,19 @@ def stop_verb(args, ctx, *, get_deps):
     failure = None
     quiet = jsonout.stdout_to_stderr() if args.json else contextlib.nullcontext()
     log = runlog.open_log(ctx.state_dir())  # just-do-it work is logged; never raises
+    consumer = ctx.repo_root / "consumer"
+    redact = runlog.redactor(lambda: stack._known_passwords(consumer, env=ctx.env))
     try:
         with quiet:
             try:
-                stack.compose_stop(runlog.wrap(ctx.run, log), ctx.repo_root / "consumer")
+                stack.compose_stop(runlog.wrap(ctx.run, log, redact=redact), consumer)
                 runlog.note(log, "stop: the containers are stopped")
                 report = _status_document(ctx, get_deps) if args.json else None
             except SetupError as err:
                 runlog.note(log, f"{err.code} {err.friendly}")
                 failure = err
     finally:
-        try:
-            if log.handle is not None:
-                log.handle.close()
-        except OSError:
-            pass
+        log.close()
     if failure is not None:
         return _fail(ctx, args, failure, "stop-result")
     if args.json:

@@ -331,7 +331,7 @@ def _journal(script, env=None):
         ["state_dir", "redact_secrets", "journal_append"],
         script,
         env=env,
-        prelude=_constants("JOURNAL_MARKER", "JOURNAL_MAX_BYTES"),
+        prelude=_constants("URL_USERINFO", "JOURNAL_MARKER", "JOURNAL_MAX_BYTES"),
     )
 
 
@@ -384,6 +384,24 @@ def test_journal_append_redacts_credentials_embedded_in_urls(tmp_path):
     assert "svc-account" not in out
     assert "REDACTED" in out
     assert "pypi.internal.example" in out  # the host still has to be diagnosable
+
+
+def test_journal_append_redacts_a_token_only_userinfo(tmp_path):
+    """A token with no user (`https://TOKEN@host`) is a credential too, as is a user part
+    holding an @ of its own; neither may pass through into run.log."""
+    src = tmp_path / "boot.log"
+    src.write_text(
+        "fatal: unable to access 'https://CANARYTOK@git.example/x.git/'\n"
+        "Looking in indexes: https://me@corp.example:CANARYPW@pypi.example/simple\n"
+        "Collecting pkg from git+https://github.com/org/repo@v1.0\n"
+    )
+    out = _journal(
+        f'journal_append "{src}" "bootstrap"; cat "$(state_dir)/run.log"',
+        env=_env(tmp_path / "state"),
+    )
+    assert "CANARYTOK" not in out and "CANARYPW" not in out
+    assert "git.example/x.git" in out and "pypi.example/simple" in out
+    assert "git+https://github.com/org/repo@v1.0" in out  # a ref in the path isn't a user
 
 
 def test_journal_append_never_aborts_the_install(tmp_path):
@@ -531,7 +549,7 @@ def test_the_loud_warning_fires_only_on_the_failure_path():
 # writes the real HOME. None of them runs install.sh as a whole file.
 
 _BASH = shutil.which("bash")
-_TOOLS = ("cat", "chmod", "cp", "env", "grep", "head", "mkdir", "rm", "sh", "tr")
+_TOOLS = ("cat", "chmod", "cp", "env", "grep", "head", "mkdir", "rm", "sed", "sh", "tr")
 _PLAN_JSON = '{"schema": 1, "kind": "install-plan"}\n'
 # The documented one-liner: the README's, usage()'s and the no-terminal guidance's.
 _ONE_LINER = (
@@ -741,7 +759,15 @@ def _launch(rig, script, *, env=None, cwd=None):
         [
             _one_liner("say"),
             _extract("fail"),
-            _constants("ANCHOR", "CLONE_URL", "UV_VERSION", "CACHE", "ONE_LINER"),
+            _constants(
+                "ANCHOR",
+                "CLONE_URL",
+                "URL_USERINFO",
+                "CLONE_URL_SHOWN",
+                "UV_VERSION",
+                "CACHE",
+                "ONE_LINER",
+            ),
             _quotes_block(),
             *(_extract(name) for name in _LAUNCHER),
         ]
@@ -1208,6 +1234,43 @@ def test_a_failed_plan_still_prints_one_document(tmp_path, setup, code):
     assert proc.returncode == 1, proc.stderr
     _assert_error_document(_document(proc), "install-plan", code)
     assert f"[{code}]" in proc.stderr  # the person reading stderr still gets the card
+
+
+# A CI mirror's clone URL can carry credentials, as user:token@ or as token@.
+_CLONE_URLS = [
+    pytest.param("https://ci:CANARYTOKEN@127.0.0.1:9/x.git", "CANARYTOKEN", id="user-and-token"),
+    pytest.param("https://CANARYTOK@127.0.0.1:9/x.git", "CANARYTOK", id="token-only"),
+]
+
+
+@pytest.mark.parametrize("url, canary", _CLONE_URLS)
+@pytest.mark.parametrize("setup", [_no_repo, _no_clone], ids=["reachability", "plan-download"])
+def test_the_clone_urls_credentials_stay_out_of_the_plan_document(tmp_path, setup, url, canary):
+    """R57: both EMB-13 summaries name the clone URL, and they reach stderr and the one
+    document on stdout. The userinfo is shown as ***; the host stays readable."""
+    rig = _rig(tmp_path)
+    setup(rig)
+    proc = _plan(rig, env={"EMBEDDINGTON_CLONE_URL": url})
+    assert proc.returncode == 1, proc.stderr
+    doc = _document(proc)
+    _assert_error_document(doc, "install-plan", "EMB-13")
+    assert canary not in proc.stdout and canary not in proc.stderr
+    assert "https://***@127.0.0.1:9/x.git" in doc["error"]["summary"]
+
+
+@pytest.mark.parametrize("url, canary", _CLONE_URLS)
+def test_the_clone_urls_credentials_stay_out_of_the_answers_document(tmp_path, url, canary):
+    rig = _rig(tmp_path)
+    _no_repo(rig)
+    proc = _launch(
+        rig,
+        f"set -- --answers answers.json\n{_preamble()}\ncheck_prerequisites",
+        env={"EMBEDDINGTON_CLONE_URL": url},
+    )
+    assert proc.returncode == 1, proc.stderr
+    doc = _document(proc)
+    _assert_error_document(doc, "install-result", "EMB-13")
+    assert canary not in proc.stdout and canary not in proc.stderr
 
 
 @pytest.mark.parametrize(

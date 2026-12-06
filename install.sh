@@ -14,6 +14,14 @@
 set -euo pipefail
 
 CLONE_URL="${EMBEDDINGTON_CLONE_URL:-https://github.com/whiffernet/embeddington.git}"
+# A URL's scheme and userinfo (user:password@ or token@): everything up to the last @
+# before the first / or space. For `sed -E`, which reads it the same on BSD (macOS) and
+# GNU. redact_secrets and CLONE_URL_SHOWN both use it.
+URL_USERINFO='([A-Za-z][A-Za-z0-9+.-]*://)[^/[:space:]]*@'
+# The clone URL as it may be printed. A CI mirror's URL can carry credentials, and the
+# EMB-13 cards name the URL: on stderr and, with --plan --json or --answers, in the
+# document on stdout. The userinfo shows as ***.
+CLONE_URL_SHOWN="$(printf '%s' "$CLONE_URL" | sed -E "s#^$URL_USERINFO#\\1***@#")"
 # Must match installer/errors.py's ANCHOR_BASE (pinned by tests/test_readme_pins.py).
 ANCHOR="https://github.com/whiffernet/embeddington/blob/main/docs/troubleshooting.md#"
 # The uv release fetched to install Python 3.12 when the machine has no 3.12+ (and no uv).
@@ -310,7 +318,7 @@ check_prerequisites() {
   find_python || fail EMB-12 "Python 3.12+ not found." \
     "Install Python 3.12+ (or let the installer fetch it through uv: check your network to astral.sh)"
   if ! git ls-remote --heads "$CLONE_URL" >/dev/null 2>&1; then
-    fail EMB-13 "Can't reach the embeddington repository ($CLONE_URL)." \
+    fail EMB-13 "Can't reach the embeddington repository ($CLONE_URL_SHOWN)." \
       "Check your connection / proxy, then re-run."
   fi
 }
@@ -337,7 +345,7 @@ state_dir() {
 JOURNAL_MARKER="=== embeddington run"
 JOURNAL_MAX_BYTES=200000
 
-# Strip credentials embedded in URLs.
+# Strip credentials embedded in URLs: user:password@ and a bare token@ alike.
 #
 # [CRITIC] run.log is documented as safe to share and users are told to send it when
 # reporting a problem. pip echoes the index URL it was using when a resolve fails, and a
@@ -346,7 +354,7 @@ JOURNAL_MAX_BYTES=200000
 # wizard's Python does not exist yet at this point in the run. `sed -E` is the portable
 # spelling across BSD (macOS) and GNU.
 redact_secrets() {
-  sed -E 's#([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@[:space:]]+:[^/@[:space:]]+@#\1***REDACTED***@#g'
+  sed -E "s#$URL_USERINFO#\\1***REDACTED***@#g"
 }
 
 # All three helpers below never fail the run. This script is `set -euo pipefail`, so an
@@ -510,7 +518,7 @@ plan_mode() {
     && git -C "$_src" reset --quiet --hard FETCH_HEAD; }; then
     rm -rf "$_src"
     git clone --quiet --depth 1 "$CLONE_URL" "$_src" \
-      || fail EMB-13 "Can't download embeddington from $CLONE_URL." \
+      || fail EMB-13 "Can't download embeddington from $CLONE_URL_SHOWN." \
         "Check your connection / proxy, then re-run."
   fi
   _venv="$CACHE/plan-venv"

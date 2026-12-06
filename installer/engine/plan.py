@@ -776,10 +776,12 @@ def _wizard_steps(ctx, argv, deps):
     """
     if deps is not None:
         return dict(deps), ctx.run, None
-    from installer import cli, runlog
+    from installer import cli, runlog, stack
 
     log = runlog.open_log(ctx.state_dir())
-    run = runlog.wrap(ctx.run, log)
+    consumer = ctx.repo_root / "consumer"
+    redact = runlog.redactor(lambda: stack._known_passwords(consumer, env=ctx.env))
+    run = runlog.wrap(ctx.run, log, redact=redact)
     args = cli._build_parser().parse_args(argv)
     steps = cli._production_deps(
         ctx.repo_root,
@@ -792,11 +794,8 @@ def _wizard_steps(ctx, argv, deps):
 
 
 def _close(log):
-    try:
-        if log is not None and log.handle is not None:
-            log.handle.close()
-    except OSError:
-        pass
+    if log is not None:
+        log.close()
 
 
 def _for_this_run(ctx, answers, steps, run, job):

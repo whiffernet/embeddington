@@ -481,6 +481,31 @@ def test_data_under_a_secret_key_is_masked_before_serialising():
     assert out["nested"] == {"my_token": ["set (length 9)"], "ok": "fine"}
 
 
+NESTED = {"password": {"value": "CANARYNEST", "inner": [{"x": "CANARYDEEP"}]}}
+
+
+def test_a_dict_under_a_secret_key_is_masked_all_the_way_down():
+    """R38: a dict under a secret-named key inherits the flag, as a list already does."""
+    text = json.dumps(bundle._mask_data(NESTED, []))
+    assert "CANARYNEST" not in text and "CANARYDEEP" not in text
+    assert "set (length 10)" in text
+
+
+def test_a_nested_secret_in_a_client_record_never_reaches_the_bundle(ctx_factory):
+    """The same nesting, end to end: the client record is read into the Claude wiring
+    section, serialised by `_json`, and its fenced JSON is parsed and masked again."""
+    from installer import mcp_clients
+
+    ctx = make_ctx(ctx_factory)
+    record = {"claude-code": {"version": "1.0", "auth": NESTED}}
+    mcp_clients.clients_path(env=ctx.env, home=ctx.home).write_text(json.dumps(record))
+    text = build(ctx)
+    assert "CANARYNEST" not in text and "CANARYDEEP" not in text
+    assert "claude-code" in text  # the record did reach the bundle
+    for block in json_blocks(text):
+        json.loads(block)
+
+
 def test_env_comment_forms_both_land_on_the_secrets_list(ctx_factory):
     ctx = ctx_factory(run=Router("arango | echo CANARYC"))
     (ctx.repo_root / "consumer").mkdir(parents=True)

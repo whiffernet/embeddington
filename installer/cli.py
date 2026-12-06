@@ -1349,8 +1349,13 @@ def main(argv=None, *, console=None, deps=None, input_fn=input, on_error=None):
     log = None
     if deps is None:
         log = runlog.open_log(_state_dir())
+        # Every line is redacted: URL credentials, and this install's passwords.
+        redact = runlog.redactor(lambda: stack._known_passwords(repo_root / "consumer"))
         deps = _production_deps(
-            repo_root, args, runlog.wrap(runner.run, log), lambda text: runlog.note(log, text)
+            repo_root,
+            args,
+            runlog.wrap(runner.run, log, redact=redact),
+            lambda text: runlog.note(log, text),
         )
 
     if args.check and args.json:

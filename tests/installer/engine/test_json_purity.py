@@ -145,6 +145,19 @@ def test_a_failing_stop_is_in_the_run_journal(machine, capfd):
     assert "docker compose stop  rc=1" in text and "EMB-35" in text
 
 
+def test_a_failing_stop_journals_through_the_password_redactor(machine, capfd):
+    """stop_verb's wiring: compose's own words reach run.log with the password blanked."""
+    said = f"cannot reach daemon {CANARY} at https://ci:CANARYTOKEN@host/"
+    m = machine(run=FakeRun([RunResult(1, "", said)]), env={"ARANGO_ROOT_PASSWORD": ""})
+    (m.ctx.repo_root / "consumer").mkdir(parents=True)
+    (m.ctx.repo_root / "consumer" / ".env").write_text(f"ARANGO_ROOT_PASSWORD={CANARY}\n")
+    assert command.main(["stop"], deps=m.deps) == 1
+    capfd.readouterr()
+    text = _journal(m)
+    assert "docker compose stop  rc=1" in text and "cannot reach daemon" in text
+    assert CANARY not in text and "CANARYTOKEN" not in text
+
+
 def test_compose_stop_redacts_known_passwords_from_evidence(tmp_path):
     (tmp_path / ".env").write_text(f"ARANGO_ROOT_PASSWORD={CANARY}\n")
     bad = FakeRun([RunResult(1, f"stopping with {CANARY}", "")])

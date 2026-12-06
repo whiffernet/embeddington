@@ -10,10 +10,12 @@ Design constraints, in priority order:
   1. It must never break an install. Every write is guarded; an unwritable state dir, a
      full disk, or a handle that dies mid-run degrades to a silent no-op journal. The
      subprocess still runs and its result is returned untouched.
-  2. It must stay safe to share. argv is recorded verbatim, which is only acceptable
-     because no installer subprocess carries a secret in argv — the generated ArangoDB
-     root password is passed as a function argument and never reaches a command line.
-     tests/installer/test_runlog.py pins that property so it can't quietly regress.
+  2. It must stay safe to share: people are told to send it. Every line `wrap` writes,
+     the command line and a failure's output tail alike, goes through a redactor first:
+     by default the userinfo of every URL (``user:password@`` or ``token@``) is hidden,
+     and the callers add the install's known passwords (`redactor`). No installer
+     subprocess carries a secret in argv, so the command line is otherwise as typed. The
+     file is private to its owner (0600), like a Pending entry.
   3. It must not grow forever. The nightly job runs through the same entry point, so the
      file is trimmed to its trailing cap on open.
 
@@ -22,6 +24,8 @@ subprocess — so wrapping that one callable captures everything, and `cli.main(
 single wiring point.
 """
 
+import os
+import re
 import time
 from pathlib import Path
 
@@ -32,6 +36,14 @@ MAX_BYTES = 1_000_000
 # Streamed calls inherit the terminal and return empty out/err (see runner.run), so the
 # journal marks them rather than recording a blank that reads as "produced no output".
 STREAM_MARKER = "[streamed]"
+
+# What a known secret value becomes in the journal (installer/stack.py writes the same).
+REDACTED = "***REDACTED***"
+
+# A URL: its scheme, then everything up to the next space or quote. The scheme may not
+# follow a scheme character, so each word is tried once and the scan stays linear. Where
+# the userinfo ends is decided in `_scrub_url`, not by the pattern.
+_URL = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]*")
 
 
 class RunLog:
@@ -56,6 +68,16 @@ class RunLog:
             # The disk can fill, or the handle can be closed, at any point in a long
             # install. Losing the journal is acceptable; losing the install is not.
             self.handle = None
+
+    def close(self):
+        """Release the file when the run is over. Later writes are no-ops; never raises."""
+        handle, self.handle = self.handle, None
+        if handle is None:
+            return
+        try:
+            handle.close()
+        except OSError:
+            pass
 
 
 def log_path(state_dir):
@@ -94,7 +116,7 @@ def open_log(state_dir, *, cap_bytes=MAX_BYTES, now=None):
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         _trim(path, cap_bytes)
-        handle = path.open("a", encoding="utf-8")
+        handle = _open_private(path)
     except OSError:
         return RunLog(None)
     log = RunLog(handle)
@@ -102,8 +124,88 @@ def open_log(state_dir, *, cap_bytes=MAX_BYTES, now=None):
     return log
 
 
+def _open_private(path):
+    """Open ``path`` to append, owner-only (0600): created so, or tightened if it isn't."""
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        try:
+            os.fchmod(fd, 0o600)  # a journal an older run created world-readable
+        except OSError:
+            pass  # someone else's file: still usable, just not ours to tighten
+        return os.fdopen(fd, "a", encoding="utf-8")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def _stamp():
     return time.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+def _scrub_url(match):
+    """One URL with its userinfo replaced by ``***``; a URL without one is unchanged.
+
+    The userinfo ends at the last ``@`` before the first space or quote. It counts when
+    that ``@`` comes before the first ``/`` (``user:password@host``, ``token@host``), or
+    when a ``:`` comes before that ``/`` (a password holding a slash). An ``@`` further on
+    with neither, like ``git+https://host/org/repo@v1``, is a ref and stays.
+    """
+    url = match.group(0)
+    head, _, rest = url.partition("://")
+    at = rest.rfind("@")
+    if at < 0:
+        return url
+    slash, colon = rest.find("/"), rest.find(":")
+    if slash < 0 or slash > at or 0 <= colon < slash:
+        return f"{head}://***@{rest[at + 1 :]}"
+    return url
+
+
+def redact_urls(text):
+    """Hide the userinfo of every URL in ``text``: ``https://u:p@host`` -> ``https://***@host``.
+
+    The default redactor of `wrap`. Pure pattern matching: it knows no secret values, so
+    it covers credentials this program never saw, like a ``PIP_INDEX_URL`` with a password
+    or a clone URL with a token.
+
+    Args:
+        text: Any text.
+
+    Returns:
+        The text with each URL's ``user:password@`` or ``token@`` replaced by ``***@``.
+    """
+    return _URL.sub(_scrub_url, text)
+
+
+def redactor(find_secrets):
+    """Build a ``redact`` for `wrap`: URLs scrubbed, then each known secret value blanked.
+
+    Args:
+        find_secrets: A callable taking no arguments that returns the values to blank, such
+            as the install's passwords (``stack._known_passwords``). It is asked on first
+            use, and again on later uses until it finds a value; after that the values are
+            kept. So an install that has its passwords reads them once, and a fresh install
+            is covered from the moment it generates one. If it raises, nothing is found
+            that time; the URLs are still scrubbed.
+
+    Returns:
+        A callable taking text and returning it redacted.
+    """
+    found = []
+
+    def redact(text):
+        if not found:
+            try:
+                values = {value for value in find_secrets() if value}
+            except Exception:  # noqa: BLE001 - rule 1: the journal never stops an install
+                values = set()
+            found.extend(sorted(values, key=len, reverse=True))  # longest first: no tails
+        text = redact_urls(text)
+        for value in found:
+            text = text.replace(value, REDACTED)
+        return text
+
+    return redact
 
 
 def note(log, text):
@@ -112,12 +214,16 @@ def note(log, text):
         log.write(f"{_stamp()}  {text}")
 
 
-def wrap(run, log):
+def wrap(run, log, *, redact=None):
     """Return a runner.run-compatible callable that journals each call.
 
     Args:
         run: the callable to wrap (production: runner.run).
         log: a RunLog, or None to disable journaling entirely.
+        redact: callable(str) -> str that every line passes through before it is
+            written: the command line, and each line of a failure's output tail.
+            Default: `redact_urls`. Callers that know the install's passwords pass
+            `redactor` (which scrubs URLs too).
 
     Returns:
         A callable with runner.run's exact signature and return value. Failures record
@@ -126,17 +232,19 @@ def wrap(run, log):
     """
     if log is None:
         return run
+    scrub = redact or redact_urls
 
     def logged(cmd, **kwargs):
         result = run(cmd, **kwargs)
         marker = f" {STREAM_MARKER}" if kwargs.get("stream") else ""
-        log.write(f"{_stamp()}  {' '.join(str(part) for part in cmd)}  rc={result.rc}{marker}")
+        command = scrub(" ".join(str(part) for part in cmd))
+        log.write(f"{_stamp()}  {command}  rc={result.rc}{marker}")
         if result.rc != 0 and not kwargs.get("stream"):
             from installer.docker_probe import stderr_tail
 
             tail = stderr_tail(result.err) or stderr_tail(result.out)
             for line in tail.splitlines():
-                log.write(f"    {line}")
+                log.write(f"    {scrub(line)}")
         return result
 
     return logged

@@ -346,6 +346,25 @@ def test_production_steps_keep_the_docker_ladder_from_proposing(ctx_factory, mon
     assert pending.list_proposals(ctx, include_resolved=True) == []
 
 
+def test_the_production_steps_journal_through_the_password_redactor(ctx_factory, monkeypatch):
+    """plan._wizard_steps' wiring, on fake deps: its journaled runner redacts the URL
+    credentials and the install's password from the command line and the tail."""
+    monkeypatch.setattr(cli, "_production_deps", lambda *_a, **_k: make_deps(Recorder()))
+    said = "fatal: unable to access 'https://ci:CANARYTOKEN@github.com/x.git/'\nsaid CANARYPASS"
+    ctx = ctx_factory(run=FakeRun([RunResult(1, "", said)]), env={"ARANGO_ROOT_PASSWORD": ""})
+    (ctx.repo_root / "consumer").mkdir(parents=True)
+    (ctx.repo_root / "consumer" / ".env").write_text("ARANGO_ROOT_PASSWORD=CANARYPASS\n")
+    _steps, run, log = plan._wizard_steps(ctx, ["--yes"], None)
+    try:
+        run(["git", "pull", "https://ci:CANARYARGV@github.com/x.git"])
+    finally:
+        plan._close(log)
+    body = (ctx.state_dir() / "run.log").read_text()
+    assert "git pull https://***@github.com/x.git  rc=1" in body
+    for word in ("CANARYARGV", "CANARYTOKEN", "CANARYPASS"):
+        assert word not in body, word
+
+
 def test_a_failed_install_reports_this_runs_card_only(box):
     b = box()
     cards.record(b.ctx.state_dir(), SetupError("EMB-44", "old trouble", "old fix"), flow="install")
