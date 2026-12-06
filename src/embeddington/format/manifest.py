@@ -8,6 +8,24 @@ from embeddington.errors import ChecksumError, ManifestError
 _REQUIRED_KEYS = ("schema_version", "baselines", "diffs")
 
 
+def manifest_major(m):
+    """Return the integer schema major of a manifest.
+
+    Args:
+        m: A manifest dict containing ``schema_version`` (e.g. ``"5.0.0"``).
+
+    Returns:
+        The leading integer component of ``schema_version``.
+
+    Raises:
+        ManifestError: If ``schema_version`` is missing or has no integer major.
+    """
+    try:
+        return int(str(m["schema_version"]).split(".")[0])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ManifestError("manifest schema_version has no integer major") from exc
+
+
 def validate_manifest(m):
     """Raise ManifestError unless the manifest has the required structure.
 
@@ -15,7 +33,8 @@ def validate_manifest(m):
         m: A manifest dict.
 
     Raises:
-        ManifestError: On missing keys, no baselines, or malformed diff entries.
+        ManifestError: On missing keys, no baselines, malformed diff entries, or (for
+            schema major 5 and later) a missing or empty ``release`` name.
     """
     if not isinstance(m, dict):
         raise ManifestError("manifest must be an object")
@@ -42,6 +61,10 @@ def validate_manifest(m):
         for key in ("prev_sha", "head_sha", "asset", "sha256"):
             if key not in diff:
                 raise ManifestError(f"diff entry missing key: {key!r}")
+    if manifest_major(m) >= 5:
+        release = m.get("release")
+        if not isinstance(release, str) or not release:
+            raise ManifestError("v5 manifest must name its release (non-empty string)")
 
 
 def load_manifest(path):

@@ -92,3 +92,35 @@ def test_bundle_baseline_with_full_config_passes():
         "hnsw_ef_construct": 100,
     }
     manifest.validate_manifest(m)
+
+
+def _versioned(schema_version, **extra):
+    m = _good_manifest()
+    m["schema_version"] = schema_version
+    m.update(extra)
+    return m
+
+
+def test_v5_manifest_requires_release():
+    m = _versioned("5.0.0")
+    with pytest.raises(errors.ManifestError, match="release"):
+        manifest.validate_manifest(m)
+    m["release"] = ""
+    with pytest.raises(errors.ManifestError, match="release"):
+        manifest.validate_manifest(m)
+    m["release"] = 7
+    with pytest.raises(errors.ManifestError, match="release"):
+        manifest.validate_manifest(m)
+    m["release"] = "brazil"
+    manifest.validate_manifest(m)  # no raise
+
+
+def test_v4_manifest_ignores_release_and_unknown_keys():
+    m = _versioned("4.0.0", retires_on="2027-03-01")
+    manifest.validate_manifest(m)
+
+
+def test_manifest_major_parses_schema_version():
+    assert manifest.manifest_major({"schema_version": "5.0.0"}) == 5
+    assert manifest.manifest_major({"schema_version": "1.0"}) == 1
+    assert manifest.manifest_major({"schema_version": 4}) == 4

@@ -5,8 +5,10 @@ and deletes never error when the target is already absent. This is what makes th
 update path crash-safe and resumable (spec §3.3, §8).
 """
 
-from embeddington.errors import RecordError
+from embeddington.apply.cursor import RELEASE_SCHEMA_MAJOR
+from embeddington.errors import ManifestError, RecordError, SchemaVersionError
 from embeddington.format import records
+from embeddington.format.manifest import manifest_major
 
 
 def _require(rec, *keys):
@@ -33,6 +35,25 @@ def _require(rec, *keys):
         ) from exc
 
 
+def _refuse_release_header(hdr):
+    """Raise SchemaVersionError if a header is for a per-release (major >= 5) bundle.
+
+    A header whose ``schema_version`` has no integer major is left alone, as
+    this apply has never checked header versions before.
+
+    Raises:
+        SchemaVersionError: If the header's schema major is 5 or more.
+    """
+    try:
+        major = manifest_major(hdr)
+    except ManifestError:
+        return
+    if major >= RELEASE_SCHEMA_MAJOR:
+        raise SchemaVersionError(
+            f"bundle schema major {major} is a per-release bundle; apply it with apply_release_diff"
+        )
+
+
 def apply_diff(record_iter, qdrant, arango):
     """Apply all records from one bundle to the given writers.
 
@@ -53,12 +74,15 @@ def apply_diff(record_iter, qdrant, arango):
 
     Raises:
         RecordError: On an unknown op/kind or a record missing required fields.
+        SchemaVersionError: If the header's schema major is 5 or more. The header
+            comes first, so nothing has been written when this is raised.
     """
     header = None
     counts = {"points": 0, "entities": 0, "edges": 0, "deletes": 0}
 
     for rec in record_iter:
         if records.is_header(rec):
+            _refuse_release_header(rec["_hdr"])
             header = rec["_hdr"]
             continue
         records.validate(rec)
