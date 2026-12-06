@@ -436,3 +436,90 @@ def test_the_verb_check_goes_red_when_a_verb_is_missing():
     without = full.replace("`embeddington bundle`", "")
     assert _verbs_missing_from(without, verbs) == ["bundle"]
     assert _verbs_missing_from("embeddington statusx", ["status"]) == ["status"]
+
+
+# --- docs say what the code does (final review M-7, M-8, M-9, M-12, #36) ------------------
+
+
+def _commands_text():
+    return " ".join((_ROOT / "docs" / "commands.md").read_text(encoding="utf-8").split())
+
+
+def _section(text, code):
+    """One troubleshooting entry: from its anchor to the next anchor."""
+    start = text.index(f'<a id="{code.lower()}"></a>')
+    end = text.find('<a id="', start + 1)
+    return " ".join(text[start : end if end > 0 else None].split())
+
+
+def test_emb35_names_the_compose_command_stop_actually_runs():
+    """M-7: `embeddington stop` runs `docker compose stop`; the help must not say `down`,
+    which also removes the containers."""
+    import inspect
+
+    from installer import stack
+
+    assert '"compose", "stop"' in inspect.getsource(stack.compose_stop)
+    entry = _section(_troubleshooting_text(), "EMB-35")
+    assert "`docker compose stop`" in entry
+    assert "docker compose down" not in entry
+
+
+def test_emb74_gives_the_fix_the_card_gives():
+    """M-8: the bundle always goes in the state folder; there is no other location to pick."""
+    entry = _section(_troubleshooting_text(), "EMB-74")
+    assert "another location" not in entry
+    assert "free" in entry.lower() and "writable" in entry
+    assert "`embeddington bundle`" in entry
+
+
+def test_commands_md_says_status_and_check_have_no_kind():
+    """M-9: their documents keep their original shape; only the newer verbs carry `kind`."""
+    text = _commands_text()
+    lead = text[text.index("## The `--json` documents") : text.index("| Verb")]
+    assert "`status` and `check`" in lead and "no `kind`" in lead
+
+
+def test_commands_md_gives_the_state_folder_in_the_order_the_code_reads_it():
+    """M-9: EMBEDDINGTON_HOME, then $XDG_DATA_HOME/embeddington, then the default."""
+    from consumer import state_paths
+
+    home = Path("/h")
+    assert state_paths.resolve_state_dir(
+        {"EMBEDDINGTON_HOME": "/e", "XDG_DATA_HOME": "/x"}, home
+    ) == Path("/e")
+    assert state_paths.resolve_state_dir({"XDG_DATA_HOME": "/x"}, home) == Path("/x/embeddington")
+    text = _commands_text()
+    order = [
+        text.find("`$EMBEDDINGTON_HOME`"),
+        text.find("`$XDG_DATA_HOME/embeddington`"),
+        text.find("`~/.local/share/embeddington`"),
+    ]
+    assert -1 not in order and order == sorted(order), order
+
+
+def test_commands_md_says_what_uninstall_yes_removes():
+    """M-9: --yes alone removes the non-data items without asking; data needs both flags."""
+    text = _commands_text()
+    entry = text[text.index("`embeddington uninstall`") :]
+    entry = entry[: entry.index("## ")]
+    for item in (
+        "crontab line",
+        "MCP registration",
+        "command",
+        "containers",
+        "embed_models",
+        "state",
+    ):
+        assert item in entry, item
+    assert "`--yes --really-delete-data`" in entry
+
+
+def test_commands_md_says_where_uv_and_the_cache_go():
+    """M-12 and #36: installing puts uv in ~/.local/bin; planning uses the cache folder,
+    which follows $XDG_CACHE_HOME like the launcher's CACHE."""
+    launcher = (_ROOT / "install.sh").read_text(encoding="utf-8")
+    assert 'CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/embeddington"' in launcher
+    text = _commands_text()
+    assert "`~/.local/bin`" in text
+    assert "`~/.cache/embeddington`" in text and "`$XDG_CACHE_HOME/embeddington`" in text

@@ -308,7 +308,7 @@ install first; once it finishes, `embeddington update` and `embeddington start` 
 ### EMB-35 — couldn't stop the stack
 
 Docker didn't stop the embeddington containers when asked. Check that Docker is running
-(`docker ps`), then run `docker compose down` in `consumer/` and read what it says. Your
+(`docker ps`), then run `docker compose stop` in `consumer/` and read what it says. Your
 data stays in its volumes either way.
 
 <a id="emb-41"></a>
@@ -484,8 +484,9 @@ again with `embeddington install --plan` and answer only what it asks.
 <a id="emb-74"></a>
 ### EMB-74 — debug bundle couldn't be written
 
-The file with your diagnostics couldn't be saved, usually because the folder doesn't
-exist, isn't writable, or the disk is full. Choose another location and run it again.
+The file with your diagnostics couldn't be saved, usually because the disk is full or the
+`bundles/` folder in your state directory isn't writable. Free some space or make that
+folder writable, then run `embeddington bundle` again.
 
 <a id="emb-81"></a>
 ### EMB-81 — no waiting change with that id

@@ -18,7 +18,8 @@ Every verb that takes `--json` uses the same four exit codes.
 
 With `--json`, stdout carries exactly one JSON document and nothing else: no banner, no
 colour, no progress. Anything the command would say goes to stderr. Each document has a
-`schema` (a number) and a `kind`:
+`schema` (a number) and a `kind`, except those of `status` and `check`, which keep their
+original shape with no `kind`:
 
 | Verb                           | `kind`                                  |
 | ------------------------------ | --------------------------------------- |
@@ -70,12 +71,18 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 - `embeddington bundle` (`--no-copy`, `--json`): write one Markdown file with versions,
   settings, status, pending changes, recent errors and logs, and copy its text to the
   clipboard unless `--no-copy`. Passwords, tokens and keys are masked. It lands in
-  `bundles/` under your state directory (`~/.local/share/embeddington`, or
-  `$EMBEDDINGTON_HOME`). Paste it into your own Claude. If it can't be written, that's
+  `bundles/` under your state directory: `$EMBEDDINGTON_HOME` when that is set, else
+  `$XDG_DATA_HOME/embeddington` when that is set, else `~/.local/share/embeddington`.
+  Paste it into your own Claude. If it can't be written, that's
   [EMB-74](troubleshooting.md#emb-74).
 - `embeddington uninstall` (`--yes`, `--really-delete-data`): remove embeddington, asking
-  about each item. Deleting your data needs a typed word; unattended, only
-  `--yes --really-delete-data` together does it.
+  about each item. With `--yes` it asks nothing and removes everything that isn't your
+  data: the daily-update crontab line, the Claude MCP registration, the `embeddington`
+  command (not the PATH lines in your shell profile, which you delete by hand), the
+  containers, the embed_models volume and the state directory. Deleting your data needs a
+  typed word; unattended, only `--yes --really-delete-data` together deletes the data
+  volumes and the clone (a clone with local changes is kept, and so is data embeddington
+  didn't put there).
 
 ## The change levels
 
@@ -107,8 +114,10 @@ stops first, the document is an `error` card ([EMB-99](troubleshooting.md#emb-99
 has nothing of its own to say).
 
 If the machine has no Python 3.12 or newer, the launcher downloads [uv](https://docs.astral.sh/uv/)
-and has uv install Python 3.12 into uv's own folder. No shell profile is touched. Planning
-may download uv and Python into `~/.cache/embeddington`. If that fails, see
+into `~/.local/bin` (where uv's own installer puts it) and has uv install Python 3.12 into
+uv's own folder. No shell profile is touched. Planning keeps everything it downloads (uv,
+Python, the planning code and rich) in its cache instead: `~/.cache/embeddington`, or
+`$XDG_CACHE_HOME/embeddington` when that is set. If that fails, see
 [EMB-12](troubleshooting.md#emb-12).
 
 ## `embeddington-setup` flags
