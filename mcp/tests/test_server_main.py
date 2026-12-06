@@ -640,3 +640,54 @@ async def test_isolation_check_probes_every_collection_on_the_default_store(monk
 
     probed = sorted(c.args[0] for c in fake_qdrant.probe_collection.await_args_list)
     assert probed == ["technology", "technology_c"]
+
+
+# --- Neo4j store selected where its modules are absent (#74) -----------------
+
+
+def _without_neo4j_store_modules(monkeypatch):
+    """Select the Neo4j store and make its client modules unimportable.
+
+    A ``None`` entry in ``sys.modules`` makes ``import`` raise ModuleNotFoundError for
+    that exact name, so this behaves the same where the modules ship (embeddington)
+    and where they do not (claudeGraph).
+    """
+    import sys
+
+    monkeypatch.setattr(srv.config, "STORE", "neo4j")
+    monkeypatch.setattr(srv, "_qdrant_clients", {})
+    monkeypatch.setattr(srv, "_arango", None)
+    monkeypatch.setitem(sys.modules, "neo4j_vector_client", None)
+    monkeypatch.setitem(sys.modules, "neo4j_kg_client", None)
+
+
+_NO_NEO4J_STORE = (
+    r"EMBEDDINGTON_STORE=neo4j, but the Neo4j store modules \(neo4j_vector_client\.py\) are "
+    r"not included in this repo, so this server cannot serve that store\. Set "
+    r"EMBEDDINGTON_STORE=arango_qdrant \(the default\), or unset it\."
+)
+
+
+@pytest.mark.parametrize("limited", [False, True])
+@pytest.mark.asyncio
+async def test_neo4j_store_without_its_modules_refuses_to_start_plainly(monkeypatch, limited):
+    """A clear SystemExit, not a ModuleNotFoundError traceback, in either startup mode."""
+    _without_neo4j_store_modules(monkeypatch)
+    monkeypatch.setattr(srv.config, "LIMITED_MODE", limited)
+    with pytest.raises(SystemExit, match=_NO_NEO4J_STORE):
+        await srv._isolation_sanity_check()
+
+
+def test_neo4j_kg_client_missing_refuses_plainly_too(monkeypatch):
+    _without_neo4j_store_modules(monkeypatch)
+    with pytest.raises(SystemExit, match=r"Neo4j store modules \(neo4j_kg_client\.py\)"):
+        srv._get_arango()
+
+
+def test_a_missing_neo4j_driver_is_not_reported_as_a_missing_store_module():
+    """Only the store module itself being absent is refused: anything else missing (the
+    ``neo4j`` driver, say) surfaces unchanged, so this never fires where the modules ship."""
+    exc = ModuleNotFoundError("No module named 'neo4j'", name="neo4j")
+    with pytest.raises(ModuleNotFoundError) as raised:
+        srv._refuse_missing_neo4j_store(exc, "neo4j_vector_client")
+    assert raised.value is exc

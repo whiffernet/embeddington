@@ -14,6 +14,9 @@ from qdrant_client import models as qmodels
 _ERR_COLLECTION_NOT_FOUND = 1203
 _ERR_DATABASE_NOT_FOUND = 1228
 
+# Fields the store owns; a read-modify-write must not send them back.
+_STORE_MANAGED = ("_id", "_rev")
+
 
 def _is_absence(exc: ArangoServerError) -> bool:
     """Return whether an Arango server error means "it does not exist" (rather than "it broke").
@@ -195,6 +198,32 @@ class QdrantConsumerWriter:
             ),
         )
 
+    def delete_points_by_filename_in_release(self, filename: str, release: str) -> None:
+        """Delete the points of one document within one release only.
+
+        Both conditions must hold, so the same filename carried by another release is
+        left untouched.
+
+        Args:
+            filename: The filename value to match against payload.filename.
+            release: The release value to match against payload.release.
+        """
+        self._client.delete(
+            self._collection,
+            points_selector=qmodels.FilterSelector(
+                filter=qmodels.Filter(
+                    must=[
+                        qmodels.FieldCondition(
+                            key="filename", match=qmodels.MatchValue(value=filename)
+                        ),
+                        qmodels.FieldCondition(
+                            key="release", match=qmodels.MatchValue(value=release)
+                        ),
+                    ]
+                )
+            ),
+        )
+
 
 class ArangoConsumerWriter:
     """Implements embeddington.apply.protocols.ArangoWriter against a python-arango db.
@@ -341,3 +370,78 @@ class ArangoConsumerWriter:
             key: ArangoDB _key of the edge to delete.
         """
         self._edges.delete(key, ignore_missing=True)
+
+    def get_entity(self, key: str) -> dict | None:
+        """Read an entity document by _key.
+
+        python-arango's ``get`` already returns None for a missing document (error 1202);
+        every other failure (missing collection, 401, 500) raises and propagates.
+
+        Args:
+            key: ArangoDB _key of the entity.
+
+        Returns:
+            The stored document, or None when absent.
+        """
+        return self._entities.get(key)
+
+    def get_edge(self, key: str) -> dict | None:
+        """Read a relationship edge document by _key (None when absent).
+
+        Args:
+            key: ArangoDB _key of the edge.
+
+        Returns:
+            The stored document, or None when absent.
+        """
+        return self._edges.get(key)
+
+    def put_entity(self, key: str, doc: dict) -> None:
+        """Replace an entity document wholesale.
+
+        ``_id`` and ``_rev`` are store-managed: a document read back through
+        ``get_entity`` carries them, and sending a stale ``_rev`` would be wrong.
+
+        Args:
+            key: ArangoDB _key for the entity document.
+            doc: Full attribute dict for the entity vertex.
+        """
+        body = {k: v for k, v in doc.items() if k not in _STORE_MANAGED}
+        self._entities.insert({**body, "_key": key}, overwrite=True)
+
+    def put_edge(self, key: str, from_: str, to: str, doc: dict) -> None:
+        """Replace a relationship edge document wholesale.
+
+        Args:
+            key: ArangoDB _key for the edge document.
+            from_: Full ArangoDB document handle for the source vertex.
+            to: Full ArangoDB document handle for the target vertex.
+            doc: Full attribute dict for the edge; ``_id``/``_rev`` are dropped.
+        """
+        body = {k: v for k, v in doc.items() if k not in _STORE_MANAGED}
+        self._edges.insert({**body, "_key": key, "_from": from_, "_to": to}, overwrite=True)
+
+    def entity_has_edges(self, entity_id: str) -> bool:
+        """Return whether any edge touches the entity, as source or target.
+
+        Args:
+            entity_id: Full document handle ``<entities collection>/<key>``.
+
+        Returns:
+            True when at least one relationship has it as ``_from`` or ``_to``.
+        """
+        for field in ("_from", "_to"):
+            if next(iter(self._edges.find({field: entity_id}, limit=1)), None) is not None:
+                return True
+        return False
+
+    def entity_id(self, key: str) -> str:
+        """Return the full handle for an entity key, using the CURRENT collection name.
+
+        Args:
+            key: ArangoDB _key of the entity.
+
+        Returns:
+            ``<entities collection>/<key>``; follows ``retarget()``.
+        """
+        return f"{self._entities_name}/{key}"

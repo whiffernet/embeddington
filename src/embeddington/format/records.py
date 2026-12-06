@@ -8,7 +8,7 @@ _VALID_KINDS = {"point", "entity", "edge"}
 _VALID_OPS = {"upsert", "delete"}
 
 
-def header(schema_version, prev_sha, head_sha, points, entities, edges):
+def header(schema_version, prev_sha, head_sha, points, entities, edges, release=None):
     """Build a bundle header record.
 
     Args:
@@ -18,20 +18,23 @@ def header(schema_version, prev_sha, head_sha, points, entities, edges):
         points: Count of point upserts in the bundle.
         entities: Count of entity upserts.
         edges: Count of edge upserts.
+        release: Release name for a per-release (v5) bundle. Omitted from the
+            header when None, so v4 headers are unchanged.
 
     Returns:
         A header record dict shaped ``{"_hdr": {...}}``.
     """
-    return {
-        "_hdr": {
-            "schema_version": schema_version,
-            "prev_sha": prev_sha,
-            "head_sha": head_sha,
-            "points": points,
-            "entities": entities,
-            "edges": edges,
-        }
+    hdr = {
+        "schema_version": schema_version,
+        "prev_sha": prev_sha,
+        "head_sha": head_sha,
+        "points": points,
+        "entities": entities,
+        "edges": edges,
     }
+    if release is not None:
+        hdr["release"] = release
+    return {"_hdr": hdr}
 
 
 def point_upsert(point_id, vector, payload):
@@ -156,6 +159,112 @@ def validate(record):
         raise RecordError(f"unknown op: {op!r}")
     if kind not in _VALID_KINDS:
         raise RecordError(f"unknown kind: {kind!r}")
+
+
+def in_release(record, release):
+    """Return a copy of a record tagged with the release it belongs to.
+
+    Args:
+        record: A record dict from one of the builders.
+        release: The release name.
+
+    Returns:
+        A new dict equal to ``record`` plus ``"release": release``.
+    """
+    return {**record, "release": release}
+
+
+def point_delete_in_release(release, filename):
+    """Build a per-release tombstone for points matching a filename.
+
+    Args:
+        release: The release name.
+        filename: The payload.filename value to match.
+
+    Returns:
+        A point delete record tagged with ``release``.
+    """
+    return in_release(point_delete_by_filename(filename), release)
+
+
+def edge_delete_in_release(release, key):
+    """Build a per-release tombstone for one edge.
+
+    Args:
+        release: The release name.
+        key: ArangoDB _key of the edge.
+
+    Returns:
+        An edge delete record tagged with ``release``.
+    """
+    return in_release(edge_delete(key), release)
+
+
+def entity_delete_in_release(release, key):
+    """Build a per-release tombstone for one entity.
+
+    Args:
+        release: The release name.
+        key: ArangoDB _key of the entity.
+
+    Returns:
+        An entity delete record tagged with ``release``.
+    """
+    return in_release(entity_delete(key), release)
+
+
+def _nonempty_str(value):
+    """Return True when ``value`` is a non-empty string."""
+    return isinstance(value, str) and bool(value)
+
+
+def validate_release_record(record, release):
+    """Raise RecordError unless a record is well formed and belongs to ``release``.
+
+    Runs :func:`validate` first. A header must carry ``_hdr.release == release``.
+    Every other record must carry ``release == release`` plus per-kind rules:
+    point upserts need ``payload.release``; point deletes need ``filename``; edge
+    upserts need a non-empty ``doc.provenance`` list whose entries all name this
+    release; entity upserts need ``doc.releases == [release]``; edge and entity
+    deletes need ``_key``.
+
+    Args:
+        record: A decoded record dict.
+        release: The release the bundle is for.
+
+    Raises:
+        RecordError: On any violation; the message names the failing field.
+    """
+    validate(record)
+    if is_header(record):
+        if record["_hdr"].get("release") != release:
+            raise RecordError(f"header release {record['_hdr'].get('release')!r} != {release!r}")
+        return
+    if record.get("release") != release:
+        raise RecordError(f"record release {record.get('release')!r} != {release!r}")
+    op, kind = record["op"], record["kind"]
+    if op == "upsert":
+        if kind == "point":
+            payload = record.get("payload")
+            if not isinstance(payload, dict) or payload.get("release") != release:
+                raise RecordError(f"point payload.release must be {release!r}")
+        elif kind == "edge":
+            doc = record.get("doc")
+            prov = doc.get("provenance") if isinstance(doc, dict) else None
+            if not isinstance(prov, list) or not prov:
+                raise RecordError("edge doc.provenance must be a non-empty list")
+            for entry in prov:
+                if not isinstance(entry, dict) or entry.get("release") != release:
+                    raise RecordError(f"edge provenance entry is not from release {release!r}")
+        else:
+            doc = record.get("doc")
+            if not isinstance(doc, dict) or doc.get("releases") != [release]:
+                raise RecordError(f"entity doc.releases must be exactly [{release!r}]")
+    elif kind == "point":
+        if not _nonempty_str(record.get("filename")):
+            raise RecordError("point delete requires filename to be a non-empty string")
+    elif not _nonempty_str(record.get("_key")):
+        raise RecordError(f"{kind} delete requires _key to be a non-empty string")
 
 
 def encode(record):

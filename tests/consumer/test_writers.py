@@ -265,3 +265,112 @@ def test_entity_count_propagates_a_failure_raised_by_the_count_itself(fake_arang
     with pytest.raises(ArangoServerError) as exc:
         aw.entity_count()
     assert exc.value.http_code == 500
+
+
+# --- read-modify-write surface for per-release feeds ---
+
+
+def _point(w, pid, filename, release):
+    w.upsert_point(pid, [0.1], {"filename": filename, "release": release})
+
+
+def test_qdrant_delete_in_release_keeps_other_release(fake_qdrant_client):
+    w = writers.QdrantConsumerWriter(fake_qdrant_client, collection="technology")
+    _point(w, "pA", "a.md", "2026.01")
+    _point(w, "pB", "a.md", "2026.02")
+    _point(w, "pC", "b.md", "2026.01")
+    w.delete_points_by_filename_in_release("a.md", "2026.01")
+    assert set(fake_qdrant_client.points) == {"pB", "pC"}
+    (flt,) = fake_qdrant_client.filters
+    assert {c.key: c.match.value for c in flt.must} == {
+        "filename": "a.md",
+        "release": "2026.01",
+    }
+
+
+def test_arango_get_absent_returns_none(fake_arango_db):
+    w = writers.ArangoConsumerWriter(fake_arango_db)
+    assert w.get_entity("nope") is None
+    assert w.get_edge("nope") is None
+    w.put_entity("E1", {"name": "x"})
+    assert w.get_entity("E1")["name"] == "x"
+
+
+def test_arango_get_propagates_a_real_failure(fake_arango_db):
+    class Boom:
+        def get(self, key):
+            raise ArangoServerError.__new__(ArangoServerError)
+
+    w = writers.ArangoConsumerWriter(fake_arango_db)
+    w._entities = Boom()
+    with pytest.raises(ArangoServerError):
+        w.get_entity("E1")
+
+
+def test_arango_put_strips_store_managed_fields(fake_arango_db):
+    w = writers.ArangoConsumerWriter(fake_arango_db)
+    w.put_entity("E1", {"name": "x", "_id": "entities_v2/E1", "_rev": "_old"})
+    stored = fake_arango_db.collections["entities_v2"]["E1"]
+    assert "_id" not in stored and "_rev" not in stored and stored["_key"] == "E1"
+    w.put_edge(
+        "R1",
+        "entities_v2/E1",
+        "entities_v2/E2",
+        {"predicate": "USES", "_id": "x/R1", "_rev": "_old", "_from": "stale", "_to": "stale"},
+    )
+    edge = fake_arango_db.collections["relationships_v2"]["R1"]
+    assert "_id" not in edge and "_rev" not in edge
+    assert (edge["_key"], edge["_from"], edge["_to"]) == ("R1", "entities_v2/E1", "entities_v2/E2")
+
+
+def test_arango_entity_has_edges_from_and_to(fake_arango_db):
+    w = writers.ArangoConsumerWriter(fake_arango_db)
+    assert w.entity_has_edges("entities_v2/E1") is False
+    w.put_edge("R1", "entities_v2/E1", "entities_v2/E2", {"predicate": "USES"})
+    assert w.entity_has_edges("entities_v2/E1") is True  # as _from
+    assert w.entity_has_edges("entities_v2/E2") is True  # as _to
+    assert w.entity_has_edges("entities_v2/E3") is False
+
+
+def test_arango_entity_id_follows_retarget(fake_arango_db):
+    w = writers.ArangoConsumerWriter(fake_arango_db)
+    assert w.entity_id("E1") == "entities_v2/E1"
+    w.retarget(entities="entities_v3", relationships="relationships_v3")
+    assert w.entity_id("E1") == "entities_v3/E1"
+
+
+def test_apply_release_diff_through_real_writers(fake_qdrant_client, fake_arango_db):
+    """Two releases share a filename, entities and an edge; a delete in one leaves the other."""
+    from embeddington.apply.apply_release import apply_release_diff
+    from tests.apply.test_apply_release import _bundle, _hdr
+
+    qw = writers.QdrantConsumerWriter(fake_qdrant_client, collection="technology")
+    aw = writers.ArangoConsumerWriter(fake_arango_db)
+
+    def apply(bundle, release):
+        return apply_release_diff(lambda: iter(bundle), release, qw, aw)
+
+    apply(_bundle("a"), "a")
+    apply(_bundle("b"), "b")
+    apply(_bundle("a"), "a")  # re-applying a changes nothing
+    deletes = [
+        _hdr("a"),
+        records.point_delete_in_release("a", "shared.md"),
+        records.entity_delete_in_release("a", "E1"),
+        records.entity_delete_in_release("a", "E2"),
+    ]
+    apply(deletes, "a")
+
+    assert set(fake_qdrant_client.points) == {"b-p1"}
+    entities = fake_arango_db.collections["entities_v2"]
+    edges = fake_arango_db.collections["relationships_v2"]
+    # The shared edge still touches both entities, so they stay, minus release a.
+    assert entities["E1"]["releases"] == ["b"]
+    assert entities["E2"]["releases"] == ["b"]
+    assert edges["R1"]["_from"] == "entities_v3/E1"
+    assert [e["release"] for e in edges["R1"]["provenance"]] == ["a", "b"]
+
+    apply([_hdr("a"), records.edge_delete_in_release("a", "R1")], "a")
+    assert [e["release"] for e in edges["R1"]["provenance"]] == ["b"]
+    for stored in (*entities.values(), *edges.values()):
+        assert "_id" not in stored and "_rev" not in stored

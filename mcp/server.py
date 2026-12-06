@@ -21,7 +21,7 @@ import sys
 import time
 import types
 from pathlib import Path
-from typing import Annotated, Any, Optional, TypedDict
+from typing import Annotated, Any, NoReturn, Optional, TypedDict
 from urllib.parse import urlparse
 
 from dotenv import dotenv_values, load_dotenv
@@ -186,6 +186,34 @@ def _get_embed(index: str | None = None) -> EmbeddingClient:
     return _embed_clients[index]
 
 
+def _refuse_missing_neo4j_store(exc: ModuleNotFoundError, module: str) -> NoReturn:
+    """Refuse to start, plainly, when the Neo4j store's own module is absent.
+
+    The Neo4j clients (#149) ship only in embeddington's vendored copy of this
+    server; the standalone claudeGraph repo does not include them, yet config still
+    accepts ``EMBEDDINGTON_STORE=neo4j``. Any other missing module (the ``neo4j``
+    driver, say) is re-raised unchanged, so where the store modules exist this
+    never fires.
+
+    Args:
+        exc: The error from importing ``module``.
+        module: The store module that was imported, e.g. ``neo4j_vector_client``.
+
+    Raises:
+        SystemExit: ``module`` itself is missing.
+        ModuleNotFoundError: ``exc``, unchanged, when something else is missing.
+    """
+    if exc.name != module:
+        raise exc
+    msg = (
+        f"EMBEDDINGTON_STORE=neo4j, but the Neo4j store modules ({module}.py) are not "
+        "included in this repo, so this server cannot serve that store. Set "
+        "EMBEDDINGTON_STORE=arango_qdrant (the default), or unset it."
+    )
+    logger.error(msg)
+    raise SystemExit(msg) from exc
+
+
 def _get_qdrant(collection: str | None = None) -> QdrantSearchClient:
     """Return (or create) the cached QdrantSearchClient for a collection.
 
@@ -205,13 +233,17 @@ def _get_qdrant(collection: str | None = None) -> QdrantSearchClient:
     collection = collection or config.DEFAULT_QDRANT_COLLECTION
     if collection not in _qdrant_clients and config.STORE == "neo4j":
         # Evaluation store (#149): same interface, same result shape. Imported
-        # lazily so the default store never loads the Neo4j driver.
+        # lazily so the default store never loads the Neo4j driver. The Neo4j clients
+        # ship only in embeddington's vendored copy, so mypy cannot resolve them here.
         try:
-            from .neo4j_vector_client import Neo4jVectorClient
+            from .neo4j_vector_client import Neo4jVectorClient  # type: ignore[import-not-found]
         except ImportError:
-            from neo4j_vector_client import (  # type: ignore[no-redef,import-not-found]
-                Neo4jVectorClient,
-            )
+            try:
+                from neo4j_vector_client import (  # type: ignore[no-redef,import-not-found]
+                    Neo4jVectorClient,
+                )
+            except ModuleNotFoundError as exc:
+                _refuse_missing_neo4j_store(exc, "neo4j_vector_client")
 
         _qdrant_clients[collection] = Neo4jVectorClient(  # type: ignore[assignment]
             uri=config.NEO4J_URI,
@@ -243,11 +275,16 @@ def _get_arango() -> ArangoKGClient:
     global _arango
     if _arango is None and config.STORE == "neo4j":
         # Evaluation store (#149), imported lazily so the default store never
-        # loads the Neo4j driver.
+        # loads the Neo4j driver. Vendored-only, like the vector client above.
         try:
-            from .neo4j_kg_client import Neo4jKGClient
+            from .neo4j_kg_client import Neo4jKGClient  # type: ignore[import-not-found]
         except ImportError:
-            from neo4j_kg_client import Neo4jKGClient  # type: ignore[no-redef,import-not-found]
+            try:
+                from neo4j_kg_client import (  # type: ignore[no-redef,import-not-found]
+                    Neo4jKGClient,
+                )
+            except ModuleNotFoundError as exc:
+                _refuse_missing_neo4j_store(exc, "neo4j_kg_client")
 
         _arango = Neo4jKGClient(  # type: ignore[assignment]
             uri=config.NEO4J_URI,
@@ -782,7 +819,9 @@ class ClientRecorder(Middleware):
             params = context.message.params
             # MCP SDK v2 renamed clientInfo to client_info; accept either spelling.
             info = getattr(params, "client_info", None) or getattr(params, "clientInfo", None)
-            clients = _import_from_repo("installer.mcp_clients") if info is not None else None
+            if info is None:
+                return result
+            clients = _import_from_repo("installer.mcp_clients")
             if clients is not None:
                 clients.record_client(info.name, getattr(info, "version", None))
         except Exception as exc:  # noqa: BLE001 — recording must never break a handshake
