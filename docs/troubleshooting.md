@@ -135,14 +135,21 @@ prints this and stops with exit code 2:
 
 ```text
 No terminal here, so I can't ask you anything. Pick one:
-  … | bash -s -- --plan --json     (see what I'd do; changes nothing)
-  … | bash -s -- --yes             (install with the recommended answers)
+
+  See what I'd do (changes nothing):
+    curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/install.sh | bash -s -- --plan --json
+
+  Install with the recommended answers:
+    curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/install.sh | bash -s -- --yes
 ```
 
-The `…` stands for the `curl -fsSL …/install.sh` part of the command you ran. Run it
-again with one of those options, or from a real terminal. `EMBEDDINGTON_YES=1` works the
-same as `--yes`. After `--plan --json`, you can put your answers to its questions in a
-JSON file and install with them: `… | bash -s -- --answers FILE`.
+Run one of those commands, or run the installer from a real terminal. `EMBEDDINGTON_YES=1`
+works the same as `--yes`. After `--plan --json`, you can put your answers to its
+questions in a JSON file and install with them: put `--answers FILE` where
+`--plan --json` was. With `--plan --json` or `--answers`, the normal output is exactly
+one JSON document: the plan or the result. If the installer stops before it gets that
+far, the document is an `error` with the same code, message, fix and link that it prints
+on the error output.
 
 <a id="emb-11"></a>
 ### EMB-11 — git missing
@@ -500,5 +507,9 @@ private values. The full trace was printed to the error output, not the screen's
 output, so scripts reading `--json` still get one clean answer. Run `embeddington bundle`,
 then open an issue at https://github.com/whiffernet/embeddington/issues and attach the
 file it writes. Passwords, tokens and keys are masked in that file.
+
+From `install.sh --plan --json` or `--answers`, EMB-99 means the installer stopped before
+it finished, with no error of its own to name. The message gives its exit status, and
+the lines above it on the error output say what went wrong.
 
 ---

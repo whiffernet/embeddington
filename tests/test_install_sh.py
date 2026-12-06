@@ -21,6 +21,8 @@ from types import SimpleNamespace
 import pytest
 
 from consumer import state_paths
+from installer.engine import cards
+from installer.errors import CODES, SetupError
 
 _ROOT = Path(__file__).resolve().parents[1]
 _INSTALL_SH = _ROOT / "install.sh"
@@ -531,10 +533,18 @@ def test_the_loud_warning_fires_only_on_the_failure_path():
 _BASH = shutil.which("bash")
 _TOOLS = ("cat", "chmod", "cp", "env", "grep", "head", "mkdir", "rm", "sh", "tr")
 _PLAN_JSON = '{"schema": 1, "kind": "install-plan"}\n'
+# The documented one-liner: the README's, usage()'s and the no-terminal guidance's.
+_ONE_LINER = (
+    "curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/install.sh | bash"
+)
 _GUIDANCE = (
     "No terminal here, so I can't ask you anything. Pick one:\n"
-    "  … | bash -s -- --plan --json     (see what I'd do; changes nothing)\n"
-    "  … | bash -s -- --yes             (install with the recommended answers)\n"
+    "\n"
+    "  See what I'd do (changes nothing):\n"
+    f"    {_ONE_LINER} -s -- --plan --json\n"
+    "\n"
+    "  Install with the recommended answers:\n"
+    f"    {_ONE_LINER} -s -- --yes\n"
 )
 _EMB_12_FIX = (
     "Install Python 3.12+ (or let the installer fetch it through uv: check your network to "
@@ -561,6 +571,9 @@ _LAUNCHER = (
     "read_answers",
     "answers_dir",
     "hand_off",
+    "json_string",
+    "json_error",
+    "on_exit",
 )
 
 # Stand-ins for the outside world. Each logs how it was called to $STUB_LOG/<name>, and
@@ -728,7 +741,7 @@ def _launch(rig, script, *, env=None, cwd=None):
         [
             _one_liner("say"),
             _extract("fail"),
-            _constants("ANCHOR", "CLONE_URL", "UV_VERSION", "CACHE"),
+            _constants("ANCHOR", "CLONE_URL", "UV_VERSION", "CACHE", "ONE_LINER"),
             _quotes_block(),
             *(_extract(name) for name in _LAUNCHER),
         ]
@@ -801,6 +814,26 @@ def test_no_tty_no_flags_prints_the_two_commands_and_exits_2(tmp_path):
     assert proc.returncode == 2, proc.stderr
     assert proc.stdout == ""
     assert proc.stderr == _GUIDANCE  # exactly this, and no logo before it
+    # Each command is a whole line of its own, so copying the line copies the command.
+    commands = [ln.strip() for ln in proc.stderr.splitlines() if ln.strip().startswith("curl ")]
+    assert commands == [f"{_ONE_LINER} -s -- --plan --json", f"{_ONE_LINER} -s -- --yes"]
+
+
+def test_the_troubleshooting_guide_quotes_the_guidance_exactly(tmp_path):
+    guide = (_ROOT / "docs/troubleshooting.md").read_text(encoding="utf-8")
+    section = guide.split('<a id="emb-10"></a>', 1)[1].split("<a id=", 1)[0]
+    quoted = re.search(r"```text\n(.*?)```", section, re.S)
+    assert quoted, "the EMB-10 section no longer quotes the guidance"
+    proc = _launch(_rig(tmp_path), f"set --\n{_preamble()}")
+    assert proc.returncode == 2
+    assert quoted.group(1) == proc.stderr
+
+
+def test_the_one_liner_is_the_documented_one(tmp_path):
+    """The guidance, `--help` and the README all name the same command."""
+    helped = _flags(_rig(tmp_path), "--help")
+    assert helped.stdout.splitlines()[0] == f"Usage: {_ONE_LINER} -s -- [options]"
+    assert _ONE_LINER in (_ROOT / "README.md").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -947,6 +980,9 @@ def test_plan_mode_asks_an_existing_install_for_its_plan(tmp_path):
     rig = _rig(tmp_path)
     clone = rig.home / "embeddington"
     (clone / ".git").mkdir(parents=True)
+    (clone / "installer/engine").mkdir(parents=True)
+    (clone / "installer/engine/plan.py").write_text("")
+    _script(clone / ".venv/bin/python", "exit 0\n")
     _script(
         clone / ".venv/bin/embeddington",
         'printf "%s\\n" "$*" >> "$STUB_LOG/embeddington"\n'
@@ -958,6 +994,41 @@ def test_plan_mode_asks_an_existing_install_for_its_plan(tmp_path):
     assert proc.stdout == _PLAN_JSON
     assert _logged(rig, "embeddington") == ["install --plan --json"]
     assert not (rig.home / ".cache").exists()  # nothing fetched: no git, curl or uv needed
+
+
+@pytest.mark.parametrize("broken", ["older than the engine", "venv lost its python"])
+def test_plan_mode_skips_an_install_that_cant_plan(tmp_path, broken):
+    """An install made before the engine has an `embeddington` with no `install` verb:
+    asked for a plan, it fails with a usage error (exit 2) and prints nothing on stdout.
+    One whose venv lost its Python can't be started at all. Either way the launcher plans
+    from the cache instead, and the caller still gets one plan document."""
+    rig = _world(_rig(tmp_path))
+    clone = rig.home / "embeddington"
+    (clone / ".git").mkdir(parents=True)
+    command = clone / ".venv/bin/embeddington"
+    if broken == "older than the engine":
+        _script(clone / ".venv/bin/python", "exit 0\n")
+        _script(
+            command,
+            'printf "%s\\n" "$*" >> "$STUB_LOG/embeddington"\n'
+            "echo \"embeddington: error: invalid choice: 'install'\" >&2\n"
+            "exit 2\n",
+        )
+    else:
+        (clone / "installer/engine").mkdir(parents=True)
+        (clone / "installer/engine/plan.py").write_text("")
+        (clone / ".venv/bin").mkdir(parents=True)
+        (clone / ".venv/bin/python").symlink_to(tmp_path / "a-python-since-removed")
+        command.write_text(f"#!{clone}/.venv/bin/python\n")  # how pip writes the command
+        command.chmod(0o755)
+    proc = _plan(rig)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == _PLAN_JSON
+    assert _logged(rig, "embeddington") == []
+    engine = [line for line in _logged(rig, "venv-python") if "installer.engine" in line]
+    assert engine == [
+        f"-P -m installer.engine plan --json --launcher | PYTHONPATH={rig.cache}/plan-src"
+    ]
 
 
 def test_plan_mode_asks_about_a_chosen_folder(tmp_path):
@@ -1060,3 +1131,223 @@ def test_bash_can_parse_the_whole_script():
     """`bash -n` reads every line and runs none of them."""
     proc = subprocess.run([_BASH, "-n", str(_INSTALL_SH)], capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
+
+
+# --- the launcher's own failures, in the JSON modes ----------------------------
+#
+# With --plan --json or --answers the caller is promised one document on stdout. When the
+# launcher itself stops (no git, no Python, no network, an unusable answers file) that
+# document is an error: the card the person sees on stderr, with the engine's card fields.
+
+
+def _document(proc):
+    """The one JSON document on stdout. json.loads refuses anything printed beside it."""
+    assert proc.stdout.endswith("\n"), proc.stdout
+    return json.loads(proc.stdout)
+
+
+def _assert_error_document(doc, kind, code):
+    assert list(doc) == ["schema", "kind", "error"]
+    assert doc["schema"] == 1
+    assert doc["kind"] == kind
+    error = doc["error"]
+    assert list(error) == list(cards.card(SetupError(code, "summary", "fix")))
+    assert error["code"] == code
+    assert error["anchor"] == cards.anchor(code)
+    assert error["fix_command"] is None
+    assert error["evidence"] is None
+    assert error["summary"] and error["fix"]
+
+
+def _fake_python(rig):
+    """A python3.12 on PATH that is this interpreter: real enough to read a JSON file."""
+    _script(rig.bin / "python3.12", f'exec "{sys.executable}" "$@"\n')
+
+
+def _no_git(rig):
+    _fake_python(rig)
+
+
+def _no_python(rig):
+    _script(rig.bin / "git", _GIT)
+    _script(rig.bin / "curl", "exit 6\n")  # couldn't resolve astral.sh
+
+
+def _no_repo(rig):
+    _fake_python(rig)
+    _script(rig.bin / "git", "exit 128\n")
+
+
+def _no_clone(rig):
+    _fake_python(rig)
+    _script(rig.bin / "git", '[ "$1" = ls-remote ] || exit 128\n')
+
+
+def _no_pip(rig):
+    _world(rig)
+    _script(
+        rig.stubs / "venv-python",
+        'case "$*" in "-m pip install"*) echo "pip chatter on stdout" ;; esac\nexit 1\n',
+    )
+
+
+@pytest.mark.parametrize(
+    "setup, code",
+    [
+        (_no_git, "EMB-11"),
+        (_no_python, "EMB-12"),
+        (_no_repo, "EMB-13"),
+        (_no_clone, "EMB-13"),
+        (_no_pip, "EMB-14"),
+    ],
+)
+def test_a_failed_plan_still_prints_one_document(tmp_path, setup, code):
+    rig = _rig(tmp_path)
+    setup(rig)
+    proc = _plan(rig)
+    assert proc.returncode == 1, proc.stderr
+    _assert_error_document(_document(proc), "install-plan", code)
+    assert f"[{code}]" in proc.stderr  # the person reading stderr still gets the card
+
+
+@pytest.mark.parametrize(
+    "setup, answers, code",
+    [
+        (_no_git, '{"runtime": "use"}', "EMB-11"),
+        (_no_repo, '{"runtime": "use"}', "EMB-13"),
+        (_fake_python, "not json", "EMB-73"),
+        (_fake_python, '{"install_dir": ""}', "EMB-73"),
+    ],
+)
+def test_failed_answers_still_print_one_document(tmp_path, setup, answers, code):
+    rig = _rig(tmp_path)
+    setup(rig)
+    if code == "EMB-73":
+        _script(rig.bin / "git", _GIT)
+    (tmp_path / "answers.json").write_text(answers)
+    proc = _launch(
+        rig, f"set -- --answers answers.json\n{_preamble()}\ncheck_prerequisites\nanswers_dir"
+    )
+    assert proc.returncode == 1, proc.stderr
+    _assert_error_document(_document(proc), "install-result", code)
+    assert f"[{code}]" in proc.stderr
+
+
+def _launcher_codes():
+    return sorted(set(re.findall(r"\bfail (EMB-\d\d)\b", _INSTALL_SH.read_text())))
+
+
+@pytest.mark.parametrize(
+    "args, kind", [("--plan --json", "install-plan"), ("--answers a.json", "install-result")]
+)
+def test_every_launcher_card_is_the_engines_card(tmp_path, args, kind):
+    """Twin pin: for every code install.sh can raise, the document's fields are
+    cards.card()'s and its anchor is cards.anchor()'s, and the card on stderr links the
+    same place."""
+    codes = _launcher_codes()
+    assert {"EMB-11", "EMB-12", "EMB-13", "EMB-14", "EMB-16", "EMB-73", "EMB-99"} <= set(codes)
+    rig = _rig(tmp_path)
+    for code in codes:
+        assert code in CODES, code
+        proc = _launch(
+            rig, f'set -- {args}\n{_preamble()}\nfail {code} "Summary {code}." "Fix {code}."'
+        )
+        assert proc.returncode == 1, (code, proc.stderr)
+        doc = _document(proc)
+        _assert_error_document(doc, kind, code)
+        assert doc["error"]["summary"] == f"Summary {code}."
+        assert doc["error"]["fix"] == f"Fix {code}."
+        assert f"[{code}]  {cards.anchor(code)}" in proc.stderr
+
+
+@pytest.mark.parametrize("locale", [None, "C.UTF-8"])
+def test_error_documents_escape_what_json_needs(tmp_path, locale):
+    rig = _rig(tmp_path)
+    nasty = 'a "quoted" C:\\dir\\, a\ttab, a\nnewline, cr\r, \x01 and \x1f, & and — ✓'
+    proc = _launch(
+        rig,
+        f"set -- --plan --json\n{_preamble()}\nfail EMB-13 {shlex.quote(nasty)} 'Fix it.'",
+        env={"LC_ALL": locale} if locale else None,
+    )
+    assert proc.returncode == 1, proc.stderr
+    assert _document(proc)["error"]["summary"] == nasty
+
+
+def test_an_unexpected_stop_still_prints_one_document(tmp_path):
+    """set -e can stop the run where no card is raised (a clone that can't be written, a
+    cd that fails). In a JSON mode that still leaves one document, EMB-99's, and exit 1.
+    The stand-in is a failing command, not `( exit N )`: bash 3.2's set -e lets a failing
+    subshell pass."""
+    rig = _rig(tmp_path)
+    proc = _launch(
+        rig, f"set -- --answers a.json\n{_preamble()}\nsh -c 'exit 128'\necho NOT_REACHED"
+    )
+    assert proc.returncode == 1, proc.stderr
+    _assert_error_document(_document(proc), "install-result", "EMB-99")
+    assert "[EMB-99]" in proc.stderr
+    assert "NOT_REACHED" not in proc.stdout + proc.stderr
+
+
+def _bootstrap_trap():
+    """The trap install.sh sets right after making the bootstrap log, verbatim."""
+    found = re.search(r"^BOOTSTRAP_LOG=.*\n(trap .*)$", _INSTALL_SH.read_text(), re.M)
+    assert found, "install.sh no longer sets an EXIT trap right after making the log"
+    return found.group(1)
+
+
+def test_one_exit_handler_tidies_up_and_keeps_the_promise(tmp_path):
+    """The bootstrap log's cleanup shares the EXIT handler: a second `trap '...' EXIT`
+    would silently replace the JSON fallback for the rest of the run."""
+    traps = re.findall(r"^\s*trap (.+?) EXIT\b", _INSTALL_SH.read_text(), re.M)
+    assert len(traps) >= 3, traps  # json_streams, the bootstrap log, and the hand-off
+    assert set(traps) <= {"on_exit", "-"}, traps
+    rig = _rig(tmp_path)
+    log = tmp_path / "boot.log"
+    log.write_text("pip said things")
+    stopped = f'BOOTSTRAP_LOG="{log}"\n{_bootstrap_trap()}\nsh -c "exit 5"'
+    proc = _launch(rig, f"set -- --answers a.json\n{_preamble()}\n{stopped}")
+    assert proc.returncode == 1, proc.stderr
+    _assert_error_document(_document(proc), "install-result", "EMB-99")
+    assert not log.exists()
+
+
+def test_human_mode_failures_stay_text(tmp_path):
+    """No --plan or --answers: the card goes to stderr as always, no document is printed,
+    and a set -e stop keeps its own exit status while the bootstrap log is still removed."""
+    rig = _rig(tmp_path)
+    carded = _launch(rig, f'set -- --yes\n{_preamble()}\nfail EMB-11 "No git." "Install git."')
+    assert carded.returncode == 1
+    assert "[EMB-11]" in carded.stderr
+    assert '"schema"' not in carded.stdout + carded.stderr
+    log = tmp_path / "boot.log"
+    log.write_text("pip said things")
+    stopped = _launch(
+        rig,
+        f'set -- --yes\n{_preamble()}\nBOOTSTRAP_LOG="{log}"\n{_bootstrap_trap()}\nsh -c "exit 7"',
+    )
+    assert stopped.returncode == 7, stopped.stderr
+    assert '"schema"' not in stopped.stdout + stopped.stderr
+    assert "EMB-99" not in stopped.stderr
+    assert not log.exists()
+
+
+def test_the_exit_handler_trusts_only_this_run(tmp_path):
+    """JSON_KIND, JSON_SENT and BOOTSTRAP_LOG are the launcher's own: values inherited
+    from the caller's environment must not suppress the document, misroute a card, or
+    get a file deleted that this run never made."""
+    rig = _rig(tmp_path)
+    keep = tmp_path / "not-ours.txt"
+    keep.write_text("someone else's file")
+    inherited = {"JSON_SENT": "1", "BOOTSTRAP_LOG": str(keep)}
+    proc = _launch(rig, f'set -- --answers a.json\n{_preamble()}\nsh -c "exit 3"', env=inherited)
+    assert proc.returncode == 1, proc.stderr
+    _assert_error_document(_document(proc), "install-result", "EMB-99")
+    assert keep.exists()
+    human = _launch(
+        rig,
+        f'set -- --yes\n{_preamble()}\nfail EMB-11 "No git." "Install git."',
+        env={"JSON_KIND": "install-plan"},
+    )
+    assert human.returncode == 1
+    assert '"schema"' not in human.stdout + human.stderr
+    assert "Bad file descriptor" not in human.stderr

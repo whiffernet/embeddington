@@ -20,11 +20,15 @@ ANCHOR="https://github.com/whiffernet/embeddington/blob/main/docs/troubleshootin
 UV_VERSION="0.13.13"
 # Plan mode may download uv, a Python and the planning code here, and nowhere else.
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/embeddington"
+# The documented one-liner: the README, --help and the no-terminal guidance all show it.
+ONE_LINER="curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/install.sh | bash"
 
 say()  { printf '%s\n' "$*"; }
+# In the JSON modes the card also goes out as the run's one document (json_error).
 fail() { # fail EMB-nn "friendly" "fix"
   printf '\n  ✗  %s\n\n     Fix: %s\n\n     [%s]  %semb-%s\n' \
     "$2" "$3" "$1" "$ANCHOR" "${1#EMB-}" >&2
+  if [ -n "${JSON_KIND:-}" ]; then json_error "$1" "$2" "$3"; fi
   exit 1
 }
 
@@ -32,8 +36,8 @@ fail() { # fail EMB-nn "friendly" "fix"
 # Read before anything prints: --help and a usage error show no logo, and with
 # --plan --json even the logo has to go to stderr.
 usage() {
+  printf 'Usage: %s -s -- [options]\n' "$ONE_LINER"
   cat <<'EMB_USAGE'
-Usage: curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/install.sh | bash -s -- [options]
 
 With no options it installs, asking a few questions in your terminal.
 
@@ -60,6 +64,10 @@ parse_flags() {
   JSON=0
   ANSWERS=""
   YES="${EMBEDDINGTON_YES:-}"
+  # Read by fail and on_exit: this run's own, never whatever the environment held.
+  JSON_KIND=""
+  JSON_SENT=""
+  BOOTSTRAP_LOG=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --plan) PLAN=1 ;;
@@ -95,9 +103,68 @@ parse_flags() {
 
 # JSON modes (--plan, --answers): the real stdout moves to fd 3, kept for the one document
 # at the end, and fd 1 becomes stderr, so the banner, the notes and every subprocess's
-# output land there. Only the final exec writes to fd 3.
+# output land there. Only the final exec writes to fd 3, unless the launcher itself stops
+# first: then its card is the document (fail, json_error), and a stop with no card (a
+# set -e stop) is EMB-99's (on_exit).
 json_streams() {
   exec 3>&1 1>&2
+  if [ "$PLAN" = 1 ]; then JSON_KIND="install-plan"; else JSON_KIND="install-result"; fi
+  trap on_exit EXIT
+}
+
+# json_string TEXT — set JSON_STRING to TEXT as a JSON string, quotes included. Pure bash,
+# 3.2 too: backslash and double quote are escaped, and every control character becomes
+# \n, \r, \t or \u00XX. Each replacement is quoted, or bash 5.2 reads a backslash in it as
+# an escape (patsub_replacement); the assignments are unquoted, or bash 3.2 keeps those
+# quotes in the result.
+json_string() {
+  _js=$1
+  _jb=\\
+  _js=${_js//"$_jb"/"$_jb$_jb"}
+  _js=${_js//\"/"$_jb\""}
+  _js=${_js//$'\n'/"${_jb}n"}
+  _js=${_js//$'\r'/"${_jb}r"}
+  _js=${_js//$'\t'/"${_jb}t"}
+  _ji=1
+  while [ "$_ji" -lt 32 ]; do
+    case "$_ji" in
+      9 | 10 | 13) ;;
+      *)
+        _jc=$(printf '%b' "\\0$(printf '%03o' "$_ji")")
+        _jr=$(printf '%su%04x' "$_jb" "$_ji")
+        _js=${_js//"$_jc"/"$_jr"}
+        ;;
+    esac
+    _ji=$((_ji + 1))
+  done
+  JSON_STRING=\"$_js\"
+}
+
+# json_error EMB-nn "friendly" "fix" — the error document on fd 3 (the real stdout). Its
+# error is the engine's card (installer/engine/cards.py card()), field for field; the
+# launcher has no fix command or evidence to give.
+json_error() {
+  json_string "$2"
+  _summary=$JSON_STRING
+  json_string "$3"
+  JSON_SENT=1
+  printf '{"schema": 1, "kind": "%s", "error": {"code": "%s", "summary": %s, "fix": %s, ' \
+    "$JSON_KIND" "$1" "$_summary" "$JSON_STRING" >&3
+  printf '"fix_command": null, "evidence": null, "anchor": "%semb-%s"}}\n' \
+    "$ANCHOR" "${1#EMB-}" >&3
+}
+
+# on_exit — the EXIT trap. Removes this run's bootstrap log, if there is one. In the JSON
+# modes, a run that stopped without a card still leaves its one document: EMB-99's. (A
+# failed exec skips EXIT traps, so plan_mode checks what it execs first.) The exit status
+# is otherwise left as it was.
+on_exit() {
+  _status=$?
+  if [ -n "${BOOTSTRAP_LOG:-}" ]; then rm -f "$BOOTSTRAP_LOG"; fi
+  if [ "$_status" != 0 ] && [ -n "${JSON_KIND:-}" ] && [ -z "${JSON_SENT:-}" ]; then
+    fail EMB-99 "The installer stopped before it finished (exit status $_status)." \
+      "The lines above say what went wrong. Fix that, then re-run."
+  fi
 }
 
 # --- TTY: prompts must come from the terminal, not the curl pipe -------------
@@ -118,11 +185,14 @@ check_terminal() {
     return 0
   fi
   if [ -n "$YES" ] || [ "$PLAN" = 1 ] || [ -n "$ANSWERS" ]; then return 0; fi
-  cat >&2 <<'EMB_NO_TERMINAL'
-No terminal here, so I can't ask you anything. Pick one:
-  … | bash -s -- --plan --json     (see what I'd do; changes nothing)
-  … | bash -s -- --yes             (install with the recommended answers)
-EMB_NO_TERMINAL
+  printf '%s\n' \
+    "No terminal here, so I can't ask you anything. Pick one:" \
+    "" \
+    "  See what I'd do (changes nothing):" \
+    "    $ONE_LINER -s -- --plan --json" \
+    "" \
+    "  Install with the recommended answers:" \
+    "    $ONE_LINER -s -- --yes" >&2
   exit 2
 }
 # NOTE: this script must stay bash-3.2 clean (stock macOS) — in particular, never
@@ -419,9 +489,16 @@ plan_env() {
 plan_mode() {
   default_install_dir
   DIR="$(expand_home "$DEFAULT_DIR")"
-  if [ -d "$DIR/.git" ] && [ -x "$DIR/.venv/bin/embeddington" ]; then
+  # Only an install that has the engine knows `install --plan --json`: an older one fails
+  # with a usage error and prints nothing. And a venv whose Python is gone can't start
+  # the command at all. Either way, plan from a fresh copy instead.
+  if [ -d "$DIR/.git" ] && [ -f "$DIR/installer/engine/plan.py" ] \
+    && [ -x "$DIR/.venv/bin/python" ] && [ -x "$DIR/.venv/bin/embeddington" ]; then
     say "  Found your install at $DIR, so asking it for the plan ..."
     exec "$DIR/.venv/bin/embeddington" install --plan --json 1>&3 3>&-
+  fi
+  if [ -d "$DIR/.git" ]; then
+    say "  Your install at $DIR can't make a plan (it's older than the planner, or its Python is gone), so I'll use a fresh copy."
   fi
   plan_env
   check_prerequisites
@@ -615,7 +692,7 @@ say "Setting up the Python environment (a minute or two) ..."
 # python3-venv forever after. Scoping the probe to this run's output is the fix.
 # The template is required: bare `mktemp` is a usage error on BSD (macOS).
 BOOTSTRAP_LOG="$(mktemp "${TMPDIR:-/tmp}/embeddington-bootstrap.XXXXXX")"
-trap 'rm -f "$BOOTSTRAP_LOG"' EXIT
+trap on_exit EXIT  # removes it; the one handler, so the JSON modes keep their fallback
 if ! { "$PY" -m venv .venv \
        && .venv/bin/pip install --quiet --upgrade pip \
        && .venv/bin/pip install --quiet -e ".[setup]"; } > "$BOOTSTRAP_LOG" 2>&1; then
