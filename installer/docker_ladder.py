@@ -24,6 +24,7 @@ seconds to re-learn the same fact.
 
 import getpass
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -86,15 +87,30 @@ def _put_on_path(console, env, path):
     )
 
 
-def _adopt_sensed(console, exists, env, home):
+def _adopt_sensed(console, exists, env, home, run=None):
     """Look for a docker binary on disk and adopt it. Returns the Path, or None.
 
     Only locations that were actually stat'd are ever named — nothing is suggested on
     the strength of being a likely spot (see docker_probe).
+
+    With several binaries on disk and a `run`, each is asked `info` (5 s, at most
+    INFO_PROBE_BUDGET of them) and the first that answers is adopted: first on disk is not
+    first that answers (issue 134). When none answers, or there is only one binary and so
+    nothing to choose between, the first on disk is adopted as before.
     """
-    found = docker_probe.find_docker_binary(exists=exists, home=home, env=env)
-    if found is None:
+    candidates = docker_probe.find_docker_binaries(exists=exists, home=home, env=env)
+    if not candidates:
         return None
+    found = candidates[0]
+    if run is not None and len(candidates) > 1:
+        for path in candidates[: docker_probe.INFO_PROBE_BUDGET]:
+            try:
+                answered = run([str(path), "info"], timeout=docker_probe.INFO_PROBE_TIMEOUT).rc == 0
+            except subprocess.TimeoutExpired:
+                answered = False
+            if answered:
+                found = path
+                break
     _put_on_path(console, env, found)
     return found
 
@@ -271,6 +287,17 @@ def _manual_start_wait(console, run, assume_yes, input_fn, sleep, wait_seconds, 
     _wait_for_daemon(console, run, sleep, wait_seconds, diag)
 
 
+# The Colima guide, in Rich markup. `install --answers` shows the same words when Colima is
+# the answer, so both read from here.
+COLIMA_STEPS = (
+    "Colima needs three manual steps:\n"
+    "  [bold]brew install colima docker docker-compose[/bold]\n"
+    "  add Homebrew's cliPluginsExtraDirs caveat to [bold]~/.docker/config.json[/bold]\n"
+    "  [bold]colima start[/bold]"
+)
+COLIMA_FIX = "Run the three steps above, then re-run the installer."
+
+
 def _macos_ladder(console, run, *, assume_yes, which, input_fn, sleep, wait_seconds, exists, env):
     if which("brew") is None:
         raise SetupError(
@@ -326,17 +353,8 @@ def _macos_ladder(console, run, *, assume_yes, which, input_fn, sleep, wait_seco
         # Guide-only: Homebrew's docker-compose formula does NOT wire itself in as the
         # `docker compose` v2 plugin (it only prints a cliPluginsExtraDirs caveat), and
         # this installer doesn't edit ~/.docker/config.json on the user's behalf.
-        console.print(
-            "Colima needs three manual steps:\n"
-            "  [bold]brew install colima docker docker-compose[/bold]\n"
-            "  add Homebrew's cliPluginsExtraDirs caveat to [bold]~/.docker/config.json[/bold]\n"
-            "  [bold]colima start[/bold]"
-        )
-        raise SetupError(
-            "EMB-22",
-            "Colima selected — it's a short manual install.",
-            "Run the three steps above, then re-run the installer.",
-        )
+        console.print(COLIMA_STEPS)
+        raise SetupError("EMB-22", "Colima selected — it's a short manual install.", COLIMA_FIX)
     elif choice == "d":
         raise SetupError(
             "EMB-22",
@@ -433,6 +451,52 @@ def _linux_ladder(
     )
 
 
+def _installable_runtime(platform, which, os_release_text):
+    """The runtime an approved install would set up here, or None when there isn't one.
+
+    Args:
+        platform: "macos" | "wsl2" | "linux".
+        which: shutil.which-compatible.
+        os_release_text: /etc/os-release contents, or None to read the real file.
+
+    Returns:
+        ``"orbstack"`` on macOS with Homebrew, ``"docker-engine"`` on a Linux distro this
+        module knows how to install for, else None.
+    """
+    if platform == "macos":
+        return "orbstack" if which("brew") is not None else None
+    if os_release_text is None:
+        try:
+            os_release_text = Path("/etc/os-release").read_text()
+        except OSError:
+            os_release_text = ""
+    return "docker-engine" if _linux_install_cmd(os_release_text) is not None else None
+
+
+def _queue_runtime_install(propose, platform, which, os_release_text):
+    """Ask ``propose`` to queue the install of the first installable runtime.
+
+    Args:
+        propose: ``propose(kind, params, why) -> id | None``, or None for no queueing.
+        platform: "macos" | "wsl2" | "linux".
+        which: shutil.which-compatible.
+        os_release_text: /etc/os-release contents, or None to read the real file.
+
+    Returns:
+        The queued proposal's id, or None when there was nothing to queue or it could not
+        be queued (the caller then keeps the plain EMB-20 text).
+    """
+    if propose is None:
+        return None
+    runtime = _installable_runtime(platform, which, os_release_text)
+    if runtime is None:
+        return None
+    try:
+        return propose("runtime-install", {"runtime": runtime}, "No container runtime found.")
+    except SetupError:
+        return None
+
+
 def ensure_docker(
     console,
     run,
@@ -447,6 +511,7 @@ def ensure_docker(
     exists=None,
     env=None,
     home=None,
+    propose=None,
 ):
     """Return once `docker info` AND `docker compose version` succeed; else EMB-20/21/22/23.
 
@@ -465,6 +530,9 @@ def ensure_docker(
         env: the environment to read PATH/DOCKER_HOST from and to extend when an
             off-PATH docker is adopted (default: os.environ).
         home: home directory for the "~"-relative candidates; injected in tests.
+        propose: optional ``propose(kind, params, why) -> id | None``. Under ``assume_yes``
+            with no runtime, the install is queued for a person to approve and the EMB-20
+            fix names its id. None keeps the plain EMB-20.
     """
     import shutil
 
@@ -479,7 +547,7 @@ def ensure_docker(
     # Before offering to install anything: is one already here, just not on PATH?
     adopted = None
     if info.rc != 0 and which("docker") is None:
-        adopted = _adopt_sensed(console, exists, env, home)
+        adopted = _adopt_sensed(console, exists, env, home, run)
         if adopted is not None:
             info = docker_probe.docker_info(run)
 
@@ -515,6 +583,15 @@ def ensure_docker(
             else:
                 _manual_start_wait(console, run, assume_yes, input_fn, sleep, wait_seconds, diag)
         elif assume_yes:
+            queued = _queue_runtime_install(propose, platform, which, os_release_text)
+            if queued is not None:
+                raise SetupError(
+                    "EMB-20",
+                    "No container runtime found, and unattended mode can't consent to "
+                    "installing one. I've queued the install for you to approve.",
+                    f"Run `embeddington approve {queued}` in your own terminal, then re-run.",
+                    fix_command=f"embeddington approve {queued}",
+                )
             raise SetupError(
                 "EMB-20",
                 "No container runtime found, and unattended mode can't consent to installing one.",

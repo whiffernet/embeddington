@@ -294,3 +294,201 @@ def test_refresh_absent_when_no_crontab_binary():
     assert cron.refresh_cron_line(lambda cmd, **kw: RunResult(127, "", "no crontab"), "/x") == (
         "absent"
     )
+
+
+def test_installed_time_reads_minute_and_hour_zero_padded():
+    line = "30 7 * * * cd /x && .venv/bin/embeddington-setup --yes >> $HOME/embeddington-update.log"
+    assert cron.installed_time(lambda c: RunResult(0, "MAILTO=a\n" + line + "\n", "")) == "07:30"
+    assert cron.installed_time(lambda c: RunResult(0, cron.cron_line("/x") + "\n", "")) == "06:00"
+
+
+def test_installed_time_is_none_without_a_usable_line():
+    assert cron.installed_time(lambda c: RunResult(1, "", "no crontab")) is None
+    assert cron.installed_time(lambda c: RunResult(0, "0 1 * * * other\n", "")) is None
+    assert (
+        cron.installed_time(lambda c: RunResult(0, "*/5 * * * * embeddington-setup\n", "")) is None
+    )
+    assert (
+        cron.installed_time(lambda c: RunResult(0, "61 25 * * * embeddington-setup\n", "")) is None
+    )
+    assert (
+        cron.installed_time(lambda c: RunResult(0, "# 0 6 * * * embeddington-setup\n", "")) is None
+    )
+
+
+def test_installed_time_never_raises():
+    def boom(_cmd):
+        raise OSError("no crontab binary")
+
+    assert cron.installed_time(boom) is None
+
+
+# ---- Task 4: the time is a parameter --------------------------------------------------
+
+DEFAULT_LINE = (
+    "0 6 * * * cd /opt/emb && set -a && . consumer/.env && set +a && "
+    ".venv/bin/embeddington-setup --yes >> $HOME/embeddington-update.log 2>&1"
+)
+
+
+def test_cron_line_default_unchanged():
+    assert cron.cron_line("/opt/emb", **NO_DOCKER) == DEFAULT_LINE
+    assert cron.cron_line("/opt/emb", time="06:00", **NO_DOCKER) == DEFAULT_LINE
+
+
+def test_cron_line_honours_time():
+    line = cron.cron_line("/opt/emb", time="07:05", **NO_DOCKER)
+    assert line == DEFAULT_LINE.replace("0 6 * * *", "5 7 * * *")
+    assert cron.cron_line("/opt/emb", time="23:59", **NO_DOCKER).startswith("59 23 * * * ")
+
+
+def test_normalize_time_rejects_bad_times():
+    assert cron.normalize_time(" 6:30 ") == "06:30"
+    for bad in ("24:00", "6", "06:60", "noon", ""):
+        try:
+            cron.normalize_time(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"{bad!r} should be rejected")
+
+
+def test_refresh_keeps_the_existing_time_by_default(tmp_path):
+    stale = "30 7 * * * cd /x && .venv/bin/embeddington-setup --yes"
+    written = {}
+
+    def run(cmd, **kw):
+        if cmd == ["crontab", "-l"]:
+            return RunResult(0, stale + "\n", "")
+        written["tab"] = __import__("pathlib").Path(cmd[1]).read_text()
+        return RunResult(0, "", "")
+
+    assert cron.refresh_cron_line(run, "/x", **NO_DOCKER) == "refreshed"
+    assert written["tab"].startswith("30 7 * * * cd /x")
+
+
+def test_refresh_with_a_time_rewrites_only_the_time():
+    current = cron.cron_line("/x", **NO_DOCKER)
+    written = {}
+
+    def run(cmd, **kw):
+        if cmd == ["crontab", "-l"]:
+            return RunResult(0, "MAILTO=a\n" + current + "\n", "")
+        written["tab"] = __import__("pathlib").Path(cmd[1]).read_text()
+        return RunResult(0, "", "")
+
+    assert cron.refresh_cron_line(run, "/x", time="09:15", which=lambda n: None) == "refreshed"
+    assert written["tab"] == "MAILTO=a\n" + cron.cron_line("/x", time="09:15", **NO_DOCKER) + "\n"
+
+
+def test_install_cron_line_writes_and_reports_the_daemon(tmp_path):
+    seen = {}
+
+    def run(cmd, **kw):
+        if cmd == ["crontab", "-l"]:
+            return RunResult(1, "", "no crontab for me")
+        if cmd[0] == "crontab":
+            seen["tab"] = __import__("pathlib").Path(cmd[1]).read_text()
+        return RunResult(0, "", "")
+
+    assert cron.install_cron_line(run, "/x", time="08:00", which=lambda n: None) == "installed"
+    assert seen["tab"] == cron.cron_line("/x", time="08:00", **NO_DOCKER) + "\n"
+
+
+def test_install_cron_line_raises_emb62_when_the_write_fails():
+    def run(cmd, **kw):
+        return (
+            RunResult(1, "", "denied")
+            if cmd[0] == "crontab" and cmd[1] != "-l"
+            else (RunResult(1, "", ""))
+        )
+
+    try:
+        cron.install_cron_line(run, "/x")
+    except SetupError as err:
+        assert err.code == "EMB-62"
+    else:
+        raise AssertionError("expected EMB-62")
+
+
+def test_remove_cron_lines_keeps_everything_else():
+    written = {}
+    tab = "MAILTO=a\n" + cron.cron_line("/x", **NO_DOCKER) + "\n0 1 * * * backup\n"
+
+    def run(cmd, **kw):
+        if cmd == ["crontab", "-l"]:
+            return RunResult(0, tab, "")
+        written["tab"] = __import__("pathlib").Path(cmd[1]).read_text()
+        return RunResult(0, "", "")
+
+    assert cron.remove_cron_lines(run) == "removed"
+    assert written["tab"] == "MAILTO=a\n0 1 * * * backup\n"
+    assert (
+        cron.remove_cron_lines(lambda c, **kw: RunResult(0, "0 1 * * * backup\n", "")) == "absent"
+    )
+    assert cron.remove_cron_lines(lambda c, **kw: RunResult(1, "", "No crontab for e")) == "absent"
+
+
+# ---- never rewrite a crontab we could not read ------------------------------------------
+
+UNREADABLE = RunResult(1, "", "crontab: permission denied")
+
+
+class Tab:
+    """A runner whose `crontab -l` gives a fixed result; records every crontab write."""
+
+    def __init__(self, listing):
+        self.listing, self.writes = listing, []
+
+    def __call__(self, cmd, **kw):
+        if cmd == ["crontab", "-l"]:
+            return self.listing
+        if cmd[0] == "crontab":
+            self.writes.append(cmd)
+        return RunResult(0, "", "")
+
+
+def test_no_crontab_for_user_installs_fine():
+    run = Tab(RunResult(1, "", "no crontab for e"))
+    assert cron.install_cron_line(run, "/x", which=lambda n: None) == "installed"
+    assert len(run.writes) == 1
+
+
+def test_unreadable_crontab_is_never_written_over():
+    for call in (
+        lambda run: cron.install_cron_line(run, "/x"),
+        lambda run: cron.remove_cron_lines(run),
+    ):
+        run = Tab(UNREADABLE)
+        try:
+            call(run)
+        except SetupError as err:
+            assert err.code == "EMB-62"
+            assert "permission denied" in err.friendly and "exited 1" in err.friendly
+        else:
+            raise AssertionError("expected EMB-62")
+        assert run.writes == []
+    run = Tab(UNREADABLE)
+    assert cron.refresh_cron_line(run, "/x") == "failed"
+    assert run.writes == []
+
+
+def test_wizard_install_cron_shows_emb62_and_writes_nothing():
+    run = Tab(UNREADABLE)
+    out = io.StringIO()
+    result = cron.install_cron(
+        Console(file=out, width=120), run, "/x", assume_yes=False, input_fn=lambda _p="": "y"
+    )
+    assert result == "declined" and run.writes == []
+    assert "EMB-62" in out.getvalue()
+
+
+def test_a_commented_line_is_not_a_live_schedule():
+    commented = "# 0 6 * * * cd /x && .venv/bin/embeddington-setup --yes\n"
+    run = Tab(RunResult(0, commented, ""))
+    assert cron.cron_line_present(run) is False
+    assert cron.installed_time(run) is None
+    assert cron.refresh_cron_line(run, "/x") == "absent"
+    assert cron.remove_cron_lines(run) == "absent"
+    assert run.writes == []
+    # stripping still takes our commented lines out when we rewrite or uninstall
+    assert cron.strip_cron_lines(commented + "keep\n") == "keep\n"

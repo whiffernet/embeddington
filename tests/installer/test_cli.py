@@ -38,6 +38,7 @@ class Recorder:
         # Whether the clone's old .venv has them (an install from before .mcp-venv).
         self.legacy_mcp_deps = False
         self.shim_calls = []
+        self.proposed = []
         # The Claude Desktop offer: calls made, what it returns, a remembered decline.
         self.desktop_calls = []
         self.desktop_result = DesktopResult("extension", True)
@@ -63,6 +64,9 @@ def make_deps(rec):
     from installer.runner import RunResult
 
     return {
+        # Unattended runs queue changes for a person; here nothing is ever queued.
+        "propose": lambda kind, params, why: rec.proposed.append((kind, params, why)),
+        "waiting": lambda: [],
         "detect_state": rec.step("state", rec.state),
         "run_preflight": rec.step("preflight", []),
         "git_pull": rec.step("git_pull", RunResult(0, "", "")),
@@ -101,6 +105,7 @@ def make_deps(rec):
         "merge_env": rec.step("merge_env", []),
         "index_absent": lambda: rec._record("index_absent") or False,
         "cron_present": lambda: rec._record("cron_present") or False,
+        "cron_time": lambda: None,
         "record_install_path": lambda: rec._record("record_install") or True,
         "record_update": lambda mode, pull_ok=None: (
             rec.recorded_pull.append(pull_ok) or rec._record("record_update") or True
@@ -158,7 +163,8 @@ def test_step_failure_prints_the_code_and_exits_1():
 def test_doctor_mode_mutates_nothing_and_exit_reflects_state():
     healthy = Recorder(state=ALL_GOOD)
     assert run_main(["--check"], healthy) == 0
-    assert healthy.order == ["state", "preflight"]  # read-only steps only
+    # read-only steps only; the crontab is read to show the schedule
+    assert healthy.order == ["state", "preflight", "cron_present"]
 
     broken = Recorder(state=InstallState(True, False, True, True, True, True))
     assert run_main(["--check"], broken) == 1
@@ -701,7 +707,7 @@ def test_doctor_never_runs_the_ladder_even_with_the_daemon_down():
     """--check is a read-only probe; it must report, not repair."""
     rec = SequenceRecorder([DOWN_BUT_INSTALLED])
     assert cli.main(["--check"], console=console(), deps=_deps_with(rec)) == 1
-    assert rec.order == ["state", "preflight"]
+    assert rec.order == ["state", "preflight", "cron_present"]
 
 
 def test_uninstall_never_runs_the_ladder():
@@ -804,6 +810,12 @@ def test_the_doctor_row_reports_age_and_version():
 
     name, ok, detail = cli._staleness_row(None)
     assert ok is True and "no successful run recorded" in detail
+
+
+def test_the_doctor_row_shows_the_installed_time():
+    _name, _ok, detail = cli._staleness_row(None, schedule="cron 07:30")
+    assert detail.endswith("cron 07:30")
+    assert "cron" not in cli._staleness_row(None)[2]
 
 
 def test_being_behind_never_fails_the_doctor():
@@ -1354,3 +1366,51 @@ def test_the_command_line_only_claims_ready_when_it_is_on_path(outcome, expected
     )
     assert rc == 0
     assert _under_the_heading(text, "Command", "Receipt") == [expected]
+
+
+def test_repair_flag_runs_the_install_flow_without_the_menu():
+    # On a healthy install, --yes alone opens the menu and takes its default, Update.
+    rec = Recorder(state=ALL_GOOD)
+    assert run_main(["--repair", "--yes"], rec) == 0
+    assert "preflight" in rec.order and "import" in rec.order
+    assert "git_pull" not in rec.order and "uninstall" not in rec.order
+
+
+def test_on_error_sees_the_setup_error_that_ended_the_run():
+    rec = Recorder(fail_at="compose")
+    seen = []
+    code = cli.main(
+        ["--yes"], console=console(), deps=make_deps(rec), input_fn=lambda: "", on_error=seen.append
+    )
+    assert code == 1 and [e.code for e in seen] == ["EMB-31"]
+
+
+def test_production_deps_take_one_propose_for_every_step_the_ladder_included(monkeypatch, tmp_path):
+    import argparse
+
+    from installer import docker_ladder
+    from tests.installer.conftest import FakeRun
+
+    captured = {}
+    monkeypatch.setattr(docker_ladder, "ensure_docker", lambda *a, **kw: captured.update(kw))
+    queued = []
+    monkeypatch.setattr(
+        cli._ProposalQueue,
+        "propose",
+        lambda _self, kind, _params, _why: queued.append(kind) or "runtime-install-abc123",
+    )
+    args = argparse.Namespace(yes=True)
+    # By default the ladder proposes to the Pending queue, like every other step.
+    deps = cli._production_deps(tmp_path, args, FakeRun())
+    deps["ensure_docker"](console(), True, lambda: "")
+    assert captured["propose"]("runtime-install", {}, "why") == "runtime-install-abc123"
+    assert queued == ["runtime-install"]
+    # A caller's propose replaces the queue everywhere, the ladder's included.
+    mine = []
+    deps = cli._production_deps(
+        tmp_path, args, FakeRun(), propose=lambda kind, _p, _w: mine.append(kind)
+    )
+    deps["ensure_docker"](console(), True, lambda: "")
+    assert captured["propose"]("runtime-install", {}, "why") is None
+    deps["propose"]("path-entry", {}, "why")
+    assert mine == ["runtime-install", "path-entry"] and queued == ["runtime-install"]

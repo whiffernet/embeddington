@@ -1,0 +1,148 @@
+# Commands
+
+The reference for the `embeddington` command, the `install.sh` launcher flags and
+`embeddington-setup`. The README has the short version.
+
+## Exit codes
+
+Every verb that takes `--json` uses the same four exit codes.
+
+| Code | Means                                                       |
+| ---- | ----------------------------------------------------------- |
+| 0    | Done                                                        |
+| 1    | Failed, with an error card (code, what happened, the fix)   |
+| 2    | Usage: the command line itself was wrong                    |
+| 3    | Waiting for a person: a change is in Pending                |
+
+## The `--json` documents
+
+With `--json`, stdout carries exactly one JSON document and nothing else: no banner, no
+colour, no progress. Anything the command would say goes to stderr. Each document has a
+`schema` (a number) and a `kind`, except those of `status` and `check`, which keep their
+original shape with no `kind`:
+
+| Verb                           | `kind`                                  |
+| ------------------------------ | --------------------------------------- |
+| `embeddington install --plan`  | `install-plan`                          |
+| `embeddington install --answers` | `install-result`                      |
+| `embeddington update` / `start` / `stop` | `update-result`, `start-result`, `stop-result` |
+| `embeddington settings`        | `settings`; `settings set` gives `settings-set` |
+| `embeddington pending`         | `pending`                               |
+| `embeddington propose`         | `propose`                               |
+| `embeddington reject`          | `reject`                                |
+| `embeddington errors`          | `errors`                                |
+| `embeddington logs`            | `logs`                                  |
+| `embeddington bundle`          | `bundle`                                |
+
+When a verb fails under `--json`, you still get one document: the same `kind` with an
+`error` card in place of the result, and exit code 1. An unexpected problem becomes
+[EMB-99](troubleshooting.md#emb-99). `embeddington status --json` and `check --json` print
+one document too. `embeddington approve` has no `--json`: approving always needs a person.
+
+## The verbs
+
+- `embeddington status` (`--json`): what's running, how fresh the data is, who has connected.
+- `embeddington check` (`--json`): the health check. Changes nothing; exit 0 when healthy.
+- `embeddington update`, `embeddington start` (`--yes`, `--json`): get the latest code and
+  data / bring the local stack up. With no terminal on stdin they run unattended, as with
+  `--yes`: no Docker runtime is installed, no shell profile is edited, Claude Desktop is not
+  touched.
+- `embeddington stop` (`--json`): stop the containers. Your data stays.
+- `embeddington install` (`--yes`, `--plan`, `--answers FILE`, `--answer KEY=VALUE`,
+  `--json`): with no flags it opens the wizard. `--plan` prints what an install would do and
+  changes nothing; it wins over the other flags. `--answers FILE` (a JSON object) or
+  repeated `--answer KEY=VALUE` installs with your answers to the plan's questions: changes
+  that are Just do it run, the rest wait in Pending (exit 3). `--json` goes with `--plan` or
+  `--answers`. Answers that don't match the plan are [EMB-73](troubleshooting.md#emb-73).
+- `embeddington settings` (`--json`, `--yes`): show your settings and where each value
+  came from. `embeddington settings set KEY VALUE` changes one; a setting that needs a
+  preview waits in Pending (exit 3) when nobody can approve it.
+- `embeddington pending` (`--all`, `--json`): the changes waiting for your OK; `--all`
+  adds approved and rejected ones.
+- `embeddington propose KIND [key=value ...]` (`--why TEXT`, `--json`): put a change in
+  Pending. This is how Claude asks; it never applies the change.
+- `embeddington approve ID`: show the change as it stands now and apply it if you say yes.
+  It needs a terminal; without one it exits 3 and prints what to run. An id nobody
+  proposed is [EMB-81](troubleshooting.md#emb-81).
+- `embeddington reject ID` (`--json`): drop a waiting change without applying it.
+- `embeddington errors` (`--json`): the most recent error cards, newest first.
+- `embeddington logs` (`--service qdrant|arango|embed`, `--lines N`, `--json`): recent
+  container logs with secrets masked. `--lines` takes 1 to 1000 (default 100).
+- `embeddington bundle` (`--no-copy`, `--json`): write one Markdown file with versions,
+  settings, status, pending changes, recent errors and logs, and copy its text to the
+  clipboard unless `--no-copy`. Passwords, tokens and keys are masked. It lands in
+  `bundles/` under your state directory: `$EMBEDDINGTON_HOME` when that is set, else
+  `$XDG_DATA_HOME/embeddington` when that is set, else `~/.local/share/embeddington`.
+  Paste it into your own Claude. If it can't be written, that's
+  [EMB-74](troubleshooting.md#emb-74).
+- `embeddington uninstall` (`--yes`, `--really-delete-data`): remove embeddington, asking
+  about each item. With `--yes` it removes these without asking: the daily-update crontab
+  line, the Claude MCP registration, the `embeddington` command (not the PATH lines in
+  your shell profile, which you delete by hand), the containers, the embed_models volume
+  and the state directory. Deleting your data needs a typed word; unattended, only
+  `--yes --really-delete-data` together deletes the data volumes and the clone (a clone
+  with local changes is kept, and so is data embeddington didn't put there).
+
+## The change levels
+
+- **Just do it** runs at once and is logged. Claude may run these.
+- **Preview first** shows the exact before and after; a person approves it.
+- **Type to confirm** needs a person to type a confirmation word. It is never available
+  to Claude or to `--yes`.
+
+Approval needs a terminal. That is a guardrail against accidents, not a security boundary.
+
+## The launcher flags
+
+These go after `bash -s --` when you pipe the one-liner:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/install.sh | bash -s -- --plan --json
+```
+
+| Flag             | What it does                                                                    |
+| ---------------- | ------------------------------------------------------------------------------- |
+| `--yes`          | Install with the recommended answers, asking nothing (same as `EMBEDDINGTON_YES=1`) |
+| `--plan --json`  | Print what it would do as one JSON document; changes nothing                     |
+| `--answers FILE` | Install with your answers to the plan's questions, then print the result as one JSON document |
+| `--help`         | List the flags                                                                  |
+
+`--plan` needs `--json`, and `--json` needs `--plan` or `--answers`; anything else exits 2.
+With `--plan --json` or `--answers`, stdout carries only the one document; if the installer
+stops first, the document is an `error` card ([EMB-99](troubleshooting.md#emb-99) when it
+has nothing of its own to say).
+
+If the machine has no Python 3.12 or newer, the launcher downloads [uv](https://docs.astral.sh/uv/)
+into `~/.local/bin` (where uv's own installer puts it) and has uv install Python 3.12 into
+uv's own folder. No shell profile is touched. Planning keeps everything it downloads (uv,
+Python, the planning code and rich) in its cache instead: `~/.cache/embeddington`, or
+`$XDG_CACHE_HOME/embeddington` when that is set. If that fails, see
+[EMB-12](troubleshooting.md#emb-12).
+
+## `embeddington-setup` flags
+
+The installer and menu. All flags are optional.
+
+| Flag                   | Purpose                                                                    |
+| ---------------------- | -------------------------------------------------------------------------- |
+| `--check`              | Doctor mode: report health, change nothing, exit 0 (healthy) or 1          |
+| `--json`               | With `--check`: print one JSON document, nothing else                      |
+| `--update`             | Run the **Update** directly, no menu (what `embeddington update` runs)     |
+| `--repair`             | Run the **Repair** directly, no menu: re-check every part and fix what's broken |
+| `--start`              | Bring the local stack up (what `embeddington start` runs)                  |
+| `--desktop`            | Add embeddington to Claude Desktop (macOS), nothing else                   |
+| `--uninstall`          | Interactively remove embeddington, asking about each owned item separately |
+| `--yes`                | Unattended: defaults everywhere, no prompts                                |
+| `--really-delete-data` | With `--yes`: allow unattended deletion of data volumes/clone              |
+| `--force-baseline`     | Forwarded to the updater: re-restore the full baseline                     |
+
+## The `embeddington` launcher
+
+The command is a small script at `~/.local/bin/embeddington` that points into your clone
+(safe to delete). If `~/.local/bin` isn't on your PATH, the installer offers to add one line to
+your shell profile (`~/.zshrc`, `~/.zprofile`, `~/.bashrc` or `~/.bash_profile`) and saves
+a `.embeddington-bak-<timestamp>` copy first. It only ever asks; unattended runs (`--yes`,
+the nightly job) never touch a shell profile. `embeddington-setup --uninstall` removes the
+script and exactly that one block. If the clone's own `embeddington` command is missing (a
+clone pulled by hand), the installer re-installs the clone's package once; the receipt
+mentions the command only when it really exists.

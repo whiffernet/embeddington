@@ -1,0 +1,474 @@
+"""Handlers for the engine's ``embeddington`` verbs (argparse namespace -> exit code)."""
+
+import contextlib
+import sys
+from dataclasses import asdict
+from pathlib import Path
+
+from installer import ui
+from installer.engine import bundle, cards, display, jsonout, pending, plan, settings
+from installer.engine.levels import Route
+from installer.errors import Evidence, SetupError
+
+
+def _say(ctx, text):
+    display.say(ctx.console, text)
+
+
+# Document kinds that write nothing, a failure included: plan mode is read-only, so its
+# error card goes in the document (or on screen) and never into errors.jsonl.
+_UNRECORDED = frozenset({"install-plan"})
+
+
+def _fail(ctx, args, err, kind):
+    """Record an error card, show it (as JSON under ``--json``), and return exit 1.
+
+    The card is not recorded for plan mode (``install-plan``), which writes nothing. The
+    panel renders Rich markup, and the error's text can quote a hand-edited pending
+    file, so it is shown `display.escaped`. The card and the JSON keep the raw text.
+    """
+    if kind not in _UNRECORDED:
+        cards.record(ctx.state_dir(), err, flow=kind, at=ctx.now().isoformat(timespec="seconds"))
+    if getattr(args, "json", False):
+        jsonout.emit({"schema": 1, "kind": kind, "error": cards.card(err)})
+    else:
+        shown = SetupError(err.code, display.escaped(err.friendly), display.escaped(err.fix))
+        ui.show_error(ctx.console, shown)
+    return jsonout.EXIT_FAILED
+
+
+def unexpected_failure(args, ctx, exc, kind):
+    """Report an exception nobody expected as one EMB-99 document (``--json`` runs only).
+
+    A SetupError keeps its own code; anything else becomes EMB-99, whose text names only
+    the exception's type. Either way the card is recorded (except in plan mode, which
+    writes nothing) and printed as ``{"schema": 1, "kind": kind, "error": card}``, and
+    the exit code is 1.
+
+    Args:
+        args: Parsed arguments (``json`` is set).
+        ctx: The EngineContext, or None when even building it failed (nothing is recorded).
+        exc: The exception.
+        kind: The verb's document kind.
+
+    Returns:
+        1.
+    """
+    err = exc if isinstance(exc, SetupError) else cards.unexpected_error(exc)
+    if ctx is None:
+        jsonout.emit({"schema": 1, "kind": kind, "error": cards.card(err)})
+        return jsonout.EXIT_FAILED
+    return _fail(ctx, args, err, kind)
+
+
+def _parse_params(items):
+    """Turn ``["key=value", ...]`` into a dict; ValueError names the bad item."""
+    params = {}
+    for item in items:
+        key, sep, value = item.partition("=")
+        if not sep or not key:
+            raise ValueError(f"expected key=value, got {item!r}")
+        params[key] = value
+    return params
+
+
+def errors_verb(args, ctx):
+    """Show recent error cards from the errors journal, newest first.
+
+    Args:
+        args: Parsed arguments; ``json`` selects the JSON document.
+        ctx: The EngineContext.
+
+    Returns:
+        Exit code 0.
+    """
+    found = cards.recent_cards(ctx.state_dir())
+    if getattr(args, "json", False):
+        jsonout.emit({"schema": 1, "kind": "errors", "errors": found})
+        return jsonout.EXIT_OK
+    if not found:
+        _say(ctx, "No errors recorded.")
+        return jsonout.EXIT_OK
+    for c in found:
+        when = c["at"] or "unknown time"
+        _say(ctx, f"{c['code']}  {when}  {c['summary']}")
+    return jsonout.EXIT_OK
+
+
+def propose_verb(args, ctx):
+    """Record a preview-first change in Pending for a person to approve.
+
+    Args:
+        args: Parsed arguments: ``kind``, ``params`` (``key=value`` strings), ``why``,
+            ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        3 when the change is waiting for a person, 0 when it was already done, 1 on an
+        error card, 2 for a malformed ``key=value``.
+    """
+    try:
+        params = _parse_params(args.params)
+    except ValueError as exc:
+        print(f"embeddington propose: {exc}", file=sys.stderr)
+        return jsonout.EXIT_USAGE
+    try:
+        proposal = pending.propose(ctx, args.kind, params, why=args.why)
+    except SetupError as err:
+        return _fail(ctx, args, err, "propose")
+    waiting = proposal.status == "pending"
+    if args.json:
+        jsonout.emit({"schema": 1, "kind": "propose", "proposal": proposal.public()})
+    elif waiting:
+        _say(ctx, proposal.preview.get("title", proposal.kind))
+        _say(ctx, f"waiting for you: embeddington approve {proposal.id}")
+    else:
+        _say(ctx, f"Already done: nothing to change for {proposal.kind}.")
+    return jsonout.EXIT_WAITING if waiting else jsonout.EXIT_OK
+
+
+def pending_verb(args, ctx):
+    """List the changes waiting for a person, oldest first.
+
+    Args:
+        args: Parsed arguments: ``all`` (include resolved ones), ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        Exit code 0.
+    """
+    found = pending.list_proposals(ctx, include_resolved=args.all)
+    if args.json:
+        jsonout.emit({"schema": 1, "kind": "pending", "pending": [p.public() for p in found]})
+        return jsonout.EXIT_OK
+    if not found:
+        _say(ctx, "Nothing is waiting for you.")
+        return jsonout.EXIT_OK
+    for p in found:
+        line = f"{p.id}  {p.kind}  {p.proposed_by}  {p.proposed_at}  {p.preview.get('title', '')}"
+        _say(ctx, line if p.status == "pending" else f"{line}  ({p.status})")
+    return jsonout.EXIT_OK
+
+
+def approve_verb(args, ctx):
+    """Review a waiting change on this terminal and apply it on a yes.
+
+    There is no ``--json``: approving always needs a person. Without a terminal the
+    refusal sentence goes to stderr.
+
+    Args:
+        args: Parsed arguments: ``id``.
+        ctx: The EngineContext.
+
+    Returns:
+        0 when applied (or already done), 3 when it is still waiting (no terminal, or the
+        person said no), 1 on an error card.
+    """
+    try:
+        proposal = pending.approve(ctx, args.id)
+    except pending.NeedsPerson as exc:
+        print(exc, file=sys.stderr)
+        return jsonout.EXIT_WAITING
+    except SetupError as err:
+        return _fail(ctx, args, err, "approve")
+    return jsonout.EXIT_WAITING if proposal.status == "pending" else jsonout.EXIT_OK
+
+
+def reject_verb(args, ctx):
+    """Drop a waiting change without applying it.
+
+    Args:
+        args: Parsed arguments: ``id``, ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        0 when rejected, 1 on an error card.
+    """
+    try:
+        proposal = pending.reject(ctx, args.id)
+    except SetupError as err:
+        return _fail(ctx, args, err, "reject")
+    if args.json:
+        jsonout.emit({"schema": 1, "kind": "reject", "proposal": proposal.public()})
+    else:
+        _say(ctx, f"Rejected {proposal.id}. Nothing was changed.")
+    return jsonout.EXIT_OK
+
+
+def settings_verb(args, ctx):
+    """Show the settings, or change one with ``settings set KEY VALUE``.
+
+    Args:
+        args: Parsed arguments: ``settings_action`` (None to list, "set" to change),
+            ``key`` and ``value`` for "set", ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        0 when shown or done, 3 when a change is waiting for a person, 1 on an error card
+        (a settings file that can't be read, a value that isn't allowed).
+    """
+    try:
+        if args.settings_action == "set":
+            return _settings_set(args, ctx)
+        shown = settings.view(ctx)
+    except SetupError as err:
+        return _fail(
+            ctx, args, err, "settings-set" if args.settings_action == "set" else "settings"
+        )
+    if args.json:
+        doc = [{**asdict(v), "level": str(v.level)} for v in shown]
+        jsonout.emit({"schema": 1, "kind": "settings", "settings": doc})
+        return jsonout.EXIT_OK
+    for v in shown:
+        extra = f"  ({v.evidence})" if v.evidence else ""
+        edit = "" if v.changeable else "  [read-only]"
+        _say(ctx, f"{v.key}  {v.value}  [{v.source}]{extra}{edit}")
+        _say(ctx, f"    {v.label}: {v.help}")
+    return jsonout.EXIT_OK
+
+
+def _settings_set(args, ctx):
+    """Handle ``settings set``; SetupErrors propagate to `settings_verb`."""
+    out = settings.set_value(ctx, args.key, args.value)
+    waiting = out.route is Route.QUEUE
+    if args.json:
+        jsonout.emit(
+            {
+                "schema": 1,
+                "kind": "settings-set",
+                "key": out.key,
+                "value": out.value,
+                "route": str(out.route),
+                "proposal_id": out.proposal_id,
+            }
+        )
+    elif waiting:
+        _say(ctx, f"{out.key} will become {out.value} once you approve it.")
+        _say(ctx, f"waiting for you: embeddington approve {out.proposal_id}")
+    else:
+        _say(ctx, f"{out.key} is now {out.value}.")
+    return jsonout.EXIT_WAITING if waiting else jsonout.EXIT_OK
+
+
+def install_verb(args, ctx):
+    """Print the read-only install plan (``embeddington install --plan``).
+
+    Only plan mode lives here; ``install`` without ``--plan`` runs the wizard or the
+    unattended installer from `installer.command`. Nothing is written on success.
+
+    Args:
+        args: Parsed arguments: ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        0 when printed, 1 on an error card.
+    """
+    try:
+        doc = plan.build_install_plan(ctx, launcher=False)
+    except SetupError as err:
+        return _fail(ctx, args, err, "install-plan")
+    if args.json:
+        jsonout.emit(doc)
+    else:
+        plan.render_plan(ctx, doc)
+    return jsonout.EXIT_OK
+
+
+def install_answers_verb(args, ctx, *, deps=None):
+    """Apply install answers (``embeddington install --answers FILE | --answer KEY=VALUE``).
+
+    Just-do-it work runs at once; every preview-first change is proposed to Pending and
+    listed as waiting for you. The receipt goes to the console: stdout normally, stderr
+    under ``--json``. Under ``--json`` everything the run prints or streams, a child
+    process's output included, goes to stderr, and stdout carries only the one document.
+
+    Args:
+        args: Parsed arguments: ``answers`` (a JSON file or None), ``answer`` (a list of
+            ``key=value``), ``json``.
+        ctx: The EngineContext.
+        deps: The wizard's step functions (default: the production ones). Tests inject
+            stubs here.
+
+    Returns:
+        The result's exit code: 0 done, 3 waiting for a person, 1 failed or an error card
+        (EMB-73 for answers that don't fit the plan).
+    """
+    failure = None
+    quiet = jsonout.stdout_to_stderr() if args.json else contextlib.nullcontext()
+    with quiet:
+        try:
+            doc = plan.build_install_plan(ctx, launcher=False)
+            path = Path(args.answers) if args.answers else None
+            answers = plan.parse_answers(doc, args.answer, path)
+            result = plan.apply_install(ctx, doc, answers, deps=deps)
+        except SetupError as err:
+            failure = err
+        else:
+            for line in result["receipt"]:
+                _say(ctx, line)
+    if failure is not None:
+        return _fail(ctx, args, failure, "install-result")
+    if args.json:
+        jsonout.emit(result)
+    return result["exit_code"]
+
+
+def bundle_verb(args, ctx):
+    """Write the debug bundle, and copy it to the clipboard unless ``--no-copy``.
+
+    The file is always written (mode 0600, under the state directory). Passwords, tokens
+    and keys never reach it; they read ``set (length N)``.
+
+    Args:
+        args: Parsed arguments: ``no_copy``, ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        0 when written, 1 on an error card (EMB-74).
+    """
+    try:
+        text = bundle.build_bundle(ctx)
+        path = bundle.write_bundle(ctx, text)
+    except SetupError as err:
+        return _fail(ctx, args, err, "bundle")
+    copied = False if args.no_copy else bundle.copy_to_clipboard(ctx, text)
+    if args.json:
+        size = path.stat().st_size
+        jsonout.emit(
+            {"schema": 1, "kind": "bundle", "path": str(path), "bytes": size, "copied": copied}
+        )
+        return jsonout.EXIT_OK
+    if copied:
+        _say(ctx, "The bundle is also on your clipboard.")
+    _say(ctx, f"Give this file to your Claude: {path}")
+    return jsonout.EXIT_OK
+
+
+def logs_verb(args, ctx):
+    """Show recent container logs, with secrets masked.
+
+    Args:
+        args: Parsed arguments: ``service`` (None for all three), ``lines``, ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        0 when at least one requested service was read (the rest say why in their
+        section), 1 with an error card (EMB-21) when none could be.
+    """
+    text, readable = bundle.logs_report(ctx, service=args.service, lines=args.lines)
+    if not readable:
+        tail = "\n".join(text.splitlines()[-20:])
+        err = SetupError(
+            "EMB-21",
+            "Couldn't read any container logs.",
+            "Check that Docker is running and the stack is up: embeddington start",
+            evidence=Evidence("docker compose logs", None, tail),
+        )
+        return _fail(ctx, args, err, "logs")
+    if args.json:
+        jsonout.emit({"schema": 1, "kind": "logs", "text": text})
+    else:
+        for line in text.splitlines():
+            _say(ctx, line)
+    return jsonout.EXIT_OK
+
+
+def _status_document(ctx, get_deps):
+    """The ``status --json`` document for this machine, collected without changing anything."""
+    from installer import status
+
+    return status.collect_status(get_deps(), run=ctx.run, repo_root=ctx.repo_root)
+
+
+def stop_verb(args, ctx, *, get_deps):
+    """Stop the containers (``embeddington stop``). Just-do-it: the data stays in its volumes.
+
+    Args:
+        args: Parsed arguments: ``json``.
+        ctx: The EngineContext.
+        get_deps: Callable returning the step-function bundle, for the status document.
+
+    Returns:
+        0 when stopped, 1 with an error card (EMB-35) when docker couldn't.
+    """
+    from installer import runlog, stack
+
+    failure = None
+    quiet = jsonout.stdout_to_stderr() if args.json else contextlib.nullcontext()
+    log = runlog.open_log(ctx.state_dir())  # just-do-it work is logged; never raises
+    consumer = ctx.repo_root / "consumer"
+    redact = runlog.redactor(lambda: stack._known_passwords(consumer, env=ctx.env))
+    try:
+        with quiet:
+            try:
+                stack.compose_stop(runlog.wrap(ctx.run, log, redact=redact), consumer)
+                runlog.note(log, "stop: the containers are stopped")
+                report = _status_document(ctx, get_deps) if args.json else None
+            except SetupError as err:
+                runlog.note(log, f"{err.code} {err.friendly}")
+                failure = err
+    finally:
+        log.close()
+    if failure is not None:
+        return _fail(ctx, args, failure, "stop-result")
+    if args.json:
+        jsonout.emit({"schema": 1, "kind": "stop-result", "ok": True, "status": report})
+    else:
+        _say(ctx, "Stopped. Your data is untouched; embeddington start brings it back.")
+    return jsonout.EXIT_OK
+
+
+def flow_json_verb(args, ctx, *, kind, argv, deps, get_deps, input_fn):
+    """Run ``update`` or ``start`` and print one result document (``--json``).
+
+    The flow runs exactly as without ``--json`` (``--json`` is not forwarded), with its
+    words and everything its steps print or stream going to stderr. The document lists the
+    errors the run journaled (cards whose ``at`` is at or after the run's start, to the
+    second), what is waiting in Pending, and the status afterwards.
+
+    Args:
+        args: Parsed arguments.
+        ctx: The EngineContext, whose console writes to stderr.
+        kind: ``"update-result"`` or ``"start-result"``.
+        argv: The arguments for ``installer.cli.main``, without ``--json``.
+        deps: The step-function bundle for the flow, or None for the production one.
+        get_deps: Callable returning a step-function bundle, for the status document.
+        input_fn: Prompt reader for the flow.
+
+    Returns:
+        1 when the flow returned non-zero or recorded an error card during the run; else 3
+        when anything is waiting in Pending; else 0. (Without ``--json`` the flow's own
+        code is returned unchanged.)
+    """
+    from installer import cli
+
+    started = ctx.now().isoformat(timespec="seconds")
+    with jsonout.stdout_to_stderr():
+        code = cli.main(argv, console=ctx.console, deps=deps, input_fn=input_fn)
+        report = _status_document(ctx, get_deps)
+    raised = [
+        c
+        for c in cards.recent_cards(ctx.state_dir(), limit=cards.KEEP)
+        if (c["at"] or "") >= started
+    ]
+    waiting = [
+        {"id": p.id, "title": p.preview.get("title", p.kind)} for p in pending.list_proposals(ctx)
+    ]
+    if code != 0 or raised:
+        exit_code = jsonout.EXIT_FAILED
+    elif waiting:
+        exit_code = jsonout.EXIT_WAITING
+    else:
+        exit_code = jsonout.EXIT_OK
+    jsonout.emit(
+        {
+            "schema": 1,
+            "kind": kind,
+            "ok": exit_code != jsonout.EXIT_FAILED,
+            "exit_code": exit_code,
+            "errors": raised[::-1],
+            "pending": waiting,
+            "status": report,
+        }
+    )
+    return exit_code

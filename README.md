@@ -105,8 +105,8 @@ of piling up beside them. One rug, not a stack of them.
 
 > _"This is not Docs. This is embeddington. There are rules."_
 
-- **Python 3.12+** — the one hard prerequisite. The installer is written in Python and
-  bails early (with a clear message) if it's missing.
+- **Python** — not on your list. If the machine has no Python 3.12, the launcher fetches one
+  through [uv](https://docs.astral.sh/uv/), into uv's own folder and touching no shell profile.
 - **Docker** (with the Compose plugin) — runs the local Qdrant + ArangoDB + embedder. You
   don't have to install it yourself first: if it's absent, the one-liner installer detects
   that and offers to set it up for you (OrbStack/Colima on macOS, apt/dnf on Linux), all
@@ -173,45 +173,59 @@ That's it: open Claude and ask ([how](#in-the-parlance-of-our-times-query-with-c
 - **macOS:** if you point it at `~/Documents`, `~/Desktop`, `~/Downloads`, or iCloud Drive,
   it says so and offers `~/embeddington` instead. Background jobs cannot read those folders
   without a Full Disk Access grant, so a clone there never auto-updates.
-- Unattended (CI, scripts): `EMBEDDINGTON_YES=1`, install dir via
+- Unattended (CI, scripts, Claude): `EMBEDDINGTON_YES=1` or `--yes`, install dir via
   `EMBEDDINGTON_INSTALL_DIR`. Unattended mode never installs Docker (it can't consent)
-  and never deletes data.
-- Prefer to read before you pipe? [`install.sh`](install.sh) is a hundred-odd boring lines; the
-  interesting parts run from the versioned clone after it.
+  and never deletes data. To look first, add `bash -s -- --plan --json` to the one-liner: it
+  prints what it would do and changes nothing. `--answers FILE` installs with your answers
+  to that plan, and `--help` lists the flags ([the details](docs/commands.md#the-launcher-flags)).
+- Prefer to read before you pipe? [`install.sh`](install.sh) is about seven hundred boring lines
+  of shell; the interesting parts run from the versioned clone after it.
 - Rather do every step by hand? [docs/manual-install.md](docs/manual-install.md) breaks it out.
 
 ---
 
 ## The embeddington command
 
-Once installed, `embeddington` works from any directory:
+Once installed, `embeddington` works from any directory. On its own it opens the wizard in a
+terminal and prints `status` anywhere else.
 
-- `embeddington status` — what's running, how fresh the data is, whether Claude can reach it,
-  and what to do next if something's off. Add `--json` for one machine-readable document.
-- `embeddington check` — the health check (`--json` for scripts); exits 0 when healthy.
-- `embeddington update` — get the latest code and data and bring everything current.
-- `embeddington start` — bring the local stack up (it starts Docker if it can, and never
-  installs a Docker runtime when you pass `--yes`).
+| Verb                                                      | What it does                                                   |
+| --------------------------------------------------------- | -------------------------------------------------------------- |
+| `embeddington status`                                     | What's running, how fresh the data is, whether Claude can reach it |
+| `embeddington check`                                      | The health check; changes nothing, exits 0 when healthy        |
+| `embeddington update` / `embeddington start`              | Get the latest code and data / bring the local stack up        |
+| `embeddington stop`                                       | Stop the containers; your data stays                           |
+| `embeddington install --plan`                             | Show what an install would do, then install with `--answers`   |
+| `embeddington settings`                                   | Show your settings, or change one                              |
+| `embeddington pending` / `approve` / `reject`             | The changes waiting for your OK                                |
+| `embeddington propose`                                    | Put a change in Pending (what Claude does)                     |
+| `embeddington errors` / `logs` / `bundle`                 | Recent errors, container logs, and the file to hand your Claude |
+| `embeddington uninstall`                                  | Remove it, asking before anything is deleted                   |
 
-Run without a terminal (as Claude does when it suggests `embeddington start`), `update` and
-`start` run unattended, exactly as with `--yes`, and say so: no Docker runtime is installed,
-no shell profile is edited, and Claude Desktop is not touched.
+Flags, exit codes and the `--json` documents are in [docs/commands.md](docs/commands.md).
+Without a terminal (as when Claude runs them), `update` and `start` run unattended, as with `--yes`.
 
-On its own, `embeddington` opens the wizard in a terminal and prints `status` anywhere else.
+**Three levels of change.** Every change the installer makes has one:
+
+- **Just do it** runs at once and is logged. Claude may run these.
+- **Preview first** shows the exact before and after, and a person approves it.
+- **Type to confirm** needs a person to type a confirmation word. Never Claude, never plain `--yes`.
+
+Approval needs a terminal: it's a guardrail against accidents, not a security boundary.
+Claude can `embeddington propose` a change; it sits in `embeddington pending` until you run
+`embeddington approve <id>` yourself.
+
+**Give your Claude the bundle.** When something breaks, `embeddington bundle` writes one
+file (and copies its text) with versions, status, recent errors and logs. Passwords, tokens
+and keys are masked. Paste it into Claude and ask what went wrong.
 
 **No `embeddington` command yet?** Your install predates it. To update, re-run the one-liner
 and choose **Update**; that run puts the command in place too. `embeddington-setup` → Update
 also updates, but on an older version that run is still the old code, so the command
 arrives with the update after it.
 
-The command is a small script at `~/.local/bin/embeddington` that points into your clone
-(safe to delete). If `~/.local/bin` isn't on your PATH, the installer offers to add one line to
-your shell profile (`~/.zshrc`, `~/.zprofile`, `~/.bashrc` or `~/.bash_profile`) and saves
-a `.embeddington-bak-<timestamp>` copy first. It only ever asks; unattended runs (`--yes`,
-the nightly job) never touch a shell profile. `embeddington-setup --uninstall` removes the
-script and exactly that one block. If the clone's own `embeddington` command is missing (a
-clone pulled by hand), the installer re-installs the clone's package once; the receipt
-mentions the command only when it really exists.
+The command is a small script in `~/.local/bin`; how it gets on your `PATH` is in
+[docs/commands.md](docs/commands.md#the-embeddington-launcher).
 
 ## Roll it forward (staying current)
 
@@ -594,19 +608,8 @@ These figures track the current baseline and move with it.
 
 ## Configuration
 
-`embeddington-setup` flags (all optional):
-
-| Flag                   | Purpose                                                                    |
-| ---------------------- | -------------------------------------------------------------------------- |
-| `--check`              | Doctor mode: report health, change nothing, exit 0 (healthy) or 1          |
-| `--json`               | With `--check`: print one JSON document, nothing else                      |
-| `--update`             | Run the **Update** directly, no menu (what `embeddington update` runs)     |
-| `--start`              | Bring the local stack up (what `embeddington start` runs)                  |
-| `--desktop`            | Add embeddington to Claude Desktop (macOS), nothing else                   |
-| `--uninstall`          | Interactively remove embeddington, asking about each owned item separately |
-| `--yes`                | Unattended: defaults everywhere, no prompts                                |
-| `--really-delete-data` | With `--yes`: allow unattended deletion of data volumes/clone              |
-| `--force-baseline`     | Forwarded to the updater: re-restore the full baseline                     |
+`embeddington-setup` flags (`--check`, `--update`, `--repair`, `--uninstall` and the rest) are in
+[docs/commands.md](docs/commands.md#embeddington-setup-flags).
 
 `install.sh` environment variables (all optional):
 
@@ -696,8 +699,8 @@ cd ..
 Every command the wizard runs, the error from any that fails, and the nightly update job all
 land there — including `install.sh`'s Python bootstrap, so a failed install and a failed run
 are in one file. It lives outside the clone deliberately, because re-cloning is the first
-thing people try. Nothing secret goes in it. **If you're reporting a problem, this is the
-file to send.**
+thing people try. Nothing secret goes in it. **If you're reporting a problem, send
+this file, or the output of `embeddington bundle`.**
 
 **`embeddington check`** (or `embeddington-setup --check`) is the doctor: it reports health,
 changes nothing, and exits 0 or 1.

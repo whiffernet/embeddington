@@ -130,10 +130,14 @@ def test_running_stack_with_unreadable_stores_says_none(tmp_path):
 
 def test_updates_section_and_schedule(tmp_path):
     rec = Recorder(state=UP, update_record={"at": "2020-01-01T00:00:00Z", "version": "v1"})
-    got = collect(tmp_path, rec=rec, overrides={"cron_present": lambda: True})
+    got = collect(
+        tmp_path,
+        rec=rec,
+        overrides={"cron_present": lambda: True, "cron_time": lambda: "07:30"},
+    )
     assert got["updates"]["last"] == "2020-01-01T00:00:00Z"
     assert got["updates"]["tier"] == "very-stale"
-    assert got["updates"]["schedule"] == "cron 06:00"
+    assert got["updates"]["schedule"] == "cron 07:30"
     assert any("embeddington update" in line for line in got["fix"])
     assert collect(tmp_path)["updates"]["schedule"] is None
 
@@ -302,3 +306,15 @@ def test_human_status_says_when_in_friendly_words_but_json_keeps_the_iso(tmp_pat
     assert got["claude"]["last_connected"] == stamp
     assert got["updates"]["last"] == _ago(hours=3)
     assert got["schema"] == 1 and set(got) == KEYS
+
+
+def test_status_label_shows_installed_time(tmp_path):
+    assert status.SCHEDULE_LABEL == "cron {time}"
+    on = {"cron_present": lambda: True}
+    got = collect(tmp_path, overrides={**on, "cron_time": lambda: "21:05"})
+    assert got["updates"]["schedule"] == "cron 21:05"
+    # a line whose time we can't read still reads as scheduled, without inventing a time
+    assert (
+        collect(tmp_path, overrides={**on, "cron_time": lambda: None})["updates"]["schedule"]
+        == "cron (time unknown)"
+    )

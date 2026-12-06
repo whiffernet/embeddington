@@ -4,7 +4,9 @@
 
 Every installer *failure* prints an `[EMB-nn]` code with a fix line already attached.
 Find yours below for the full story. If you are reporting a problem, send the run log —
-the first section says where it is.
+the first section says where it is — or run `embeddington bundle` and hand your own Claude
+the file it writes (passwords, tokens and keys are masked; the other verbs are in
+[commands.md](commands.md)).
 
 Back to the [README](../README.md).
 
@@ -129,9 +131,27 @@ by hand with the command in step 6 of [the manual install](manual-install.md).
 <a id="emb-10"></a>
 ### EMB-10 — no interactive terminal
 
-`install.sh` was piped without a TTY and `EMBEDDINGTON_YES` isn't set — it can't prompt
-for anything. Run it from a real terminal, or set `EMBEDDINGTON_YES=1` for an
-unattended install.
+`install.sh` ran with no terminal to ask its questions in (piped from another program,
+or started by an agent), and nothing told it what to do instead. Rather than fail, it
+prints this and stops with exit code 2:
+
+```text
+No terminal here, so I can't ask you anything. Pick one:
+
+  See what I'd do (changes nothing):
+    curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/install.sh | bash -s -- --plan --json
+
+  Install with the recommended answers:
+    curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/install.sh | bash -s -- --yes
+```
+
+Run one of those commands, or run the installer from a real terminal. `EMBEDDINGTON_YES=1`
+works the same as `--yes`. After `--plan --json`, you can put your answers to its
+questions in a JSON file and install with them: put `--answers FILE` where
+`--plan --json` was. With `--plan --json` or `--answers`, the normal output is exactly
+one JSON document: the plan or the result. If the installer stops before it gets that
+far, the document is an `error` with the same code, message, fix and link that it prints
+on the error output.
 
 <a id="emb-11"></a>
 ### EMB-11 — git missing
@@ -142,9 +162,15 @@ install git` on Linux), then re-run.
 <a id="emb-12"></a>
 ### EMB-12 — python too old or missing
 
-No `python3.13`, `python3.12`, or `python3` on `PATH` resolves to 3.12+. Install
-Python 3.12 or newer (python.org, `brew install python@3.12`, or your distro), then
-re-run.
+No `python3.13`, `python3.12`, or `python3` on `PATH` resolves to 3.12+, and the
+installer couldn't fetch one either. On a machine without Python 3.12+, it downloads
+[uv](https://docs.astral.sh/uv/) from astral.sh and has uv install Python 3.12: uv goes
+in `~/.local/bin` and the Python in uv's own folder, and no shell profile is changed
+(with `--plan`, both go in `~/.cache/embeddington` instead). That needs your network to
+reach astral.sh, and github.com, where uv downloads Python from.
+
+Install Python 3.12+ yourself (python.org, `brew install python@3.12`, or your distro),
+or check your network to astral.sh, then re-run.
 
 <a id="emb-13"></a>
 ### EMB-13 — can't reach the repo
@@ -277,6 +303,13 @@ open the file and set `ARANGO_ROOT_PASSWORD` to any non-empty value yourself.
 You ran `embeddington update` or `embeddington start`, but this machine has no finished
 install (no `consumer/.env`, or the data cursor is missing). Run `embeddington-setup` to
 install first; once it finishes, `embeddington update` and `embeddington start` work.
+
+<a id="emb-35"></a>
+### EMB-35 — couldn't stop the stack
+
+Docker didn't stop the embeddington containers when asked. Check that Docker is running
+(`docker ps`), then run `docker compose stop` in `consumer/` and read what it says. Your
+data stays in its volumes either way.
 
 <a id="emb-41"></a>
 ### EMB-41 — download failed (network)
@@ -423,5 +456,63 @@ Uninstall couldn't rewrite your crontab to strip the embeddington line. Run
 Uninstall hands off to a tiny detached script to delete the clone (so the running
 Python process isn't deleting the directory it's executing from); the handoff
 `execv` itself failed. Remove the clone yourself: `rm -rf <clone path>`.
+
+<a id="emb-71"></a>
+### EMB-71 — settings file unreadable
+
+Your settings file couldn't be read, either because the file can't be opened or because
+it isn't valid TOML. The message names the file and the line. Fix that line, or move the
+file aside and embeddington uses its defaults. Everything else keeps working in the
+meantime, and the file is never rewritten for you.
+
+<a id="emb-72"></a>
+### EMB-72 — that setting or change isn't available here
+
+The name you gave isn't a setting or a change embeddington knows, it's one you can only
+read, or the value isn't allowed for it. The message lists what is available. Check the
+spelling and try again.
+
+<a id="emb-73"></a>
+### EMB-73 — answers don't match the plan
+
+The answers you supplied don't fit the install plan: one answers a question the plan
+doesn't ask, one isn't a choice the plan offers, one is the wrong kind of value, or the
+install folder named isn't the embeddington folder you ran it from. The message names the
+question. A question you leave out takes the plan's default answer. Look at the plan
+again with `embeddington install --plan` and answer only what it asks.
+
+<a id="emb-74"></a>
+### EMB-74 — debug bundle couldn't be written
+
+The file with your diagnostics couldn't be saved, usually because the disk is full or the
+`bundles/` folder in your state directory isn't writable. Free some space or make that
+folder writable, then run `embeddington bundle` again.
+
+<a id="emb-81"></a>
+### EMB-81 — no waiting change with that id
+
+There's no change waiting for approval with the id you gave. It may already have been
+approved or rejected, or the id has a typo. List what's waiting, then use an id from
+that list.
+
+<a id="emb-82"></a>
+### EMB-82 — an approved change failed
+
+You approved a change, but making it failed part way. The message says what went wrong.
+Fix that, then ask for the change again.
+
+<a id="emb-99"></a>
+### EMB-99 — something unexpected went wrong
+
+embeddington hit a problem it doesn't have a name for. The message gives the kind of
+problem (for example `RuntimeError`) and nothing else, because the details can include
+private values. The full trace was printed to the error output, not the screen's normal
+output, so scripts reading `--json` still get one clean answer. Run `embeddington bundle`,
+then open an issue at https://github.com/whiffernet/embeddington/issues and attach the
+file it writes. Passwords, tokens and keys are masked in that file.
+
+From `install.sh --plan --json` or `--answers`, EMB-99 means the installer stopped before
+it finished, with no error of its own to name. The message gives its exit status, and
+the lines above it on the error output say what went wrong.
 
 ---

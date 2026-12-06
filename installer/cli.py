@@ -33,6 +33,7 @@ from installer import (
     runner,
     stack,
     state,
+    status,
     ui,
     update_record,
 )
@@ -49,7 +50,101 @@ def _repo_root():
     return Path(__file__).resolve().parent.parent
 
 
-def _production_deps(repo_root, args, run=None, note=None):
+class _ProposalQueue:
+    """Unattended runs' way of leaving a preview-first change for a person.
+
+    ``propose`` queues the change as a Pending proposal and remembers it, so the receipt can
+    list what is waiting; ``waiting`` returns those. Nothing here approves or applies
+    anything: only a person at a terminal does that, with ``embeddington approve``.
+    """
+
+    def __init__(self, build_context):
+        """Create the queue.
+
+        Args:
+            build_context: Callable returning the EngineContext; called on first use, so a
+                run that proposes nothing never builds one.
+        """
+        self._build_context = build_context
+        self._ctx = None
+        self._waiting = []
+
+    def _context(self):
+        if self._ctx is None:
+            self._ctx = self._build_context()
+        return self._ctx
+
+    def propose(self, kind, params, why):
+        """Queue a change, once per kind and params; a person's earlier "no" stands.
+
+        Args:
+            kind: A change kind in the engine's registry.
+            params: The change's parameters. A ``schedule-install`` without a ``time`` gets
+                the installed, saved or default one.
+            why: The reason shown with the proposal.
+
+        Returns:
+            The id of the pending proposal (new, or the one already waiting), or None when
+            the change is already in place or was rejected.
+
+        Raises:
+            SetupError: EMB-72 when the change doesn't fit this machine.
+        """
+        from installer.engine import pending, settings
+
+        ctx = self._context()
+        if kind == "schedule-install" and "time" not in params:
+            params = {**params, **settings.schedule_install_params(ctx)}
+        proposal = pending.propose(ctx, kind, params, why=why, skip_if_rejected=True)
+        if proposal.status != "pending":
+            return None
+        entry = (str(proposal.preview.get("title", proposal.kind)), proposal.id)
+        if entry not in self._waiting:
+            self._waiting.append(entry)
+        return proposal.id
+
+    def waiting(self):
+        """Return ``[(title, id)]`` for each change this run left waiting for a person."""
+        return list(self._waiting)
+
+
+def _engine_context(repo_root, args, run):
+    """The production EngineContext, running commands through the journaled ``run``."""
+    import dataclasses
+
+    from installer.engine.context import EngineContext
+
+    ctx = EngineContext.production(repo_root, assume_yes=args.yes)
+    return dataclasses.replace(ctx, run=run) if run is not None else ctx
+
+
+def _waiting_section(console, deps):
+    """Print the "Waiting for you" section: one line per change an unattended run queued.
+
+    Prints nothing when nothing is waiting, so interactive receipts are unchanged.
+
+    Args:
+        console: rich Console.
+        deps: the step-function bundle (needs "waiting").
+    """
+    from installer.engine import display
+
+    items = deps["waiting"]()
+    if not items:
+        return
+    ui.rule(console, "Waiting for you")
+    display.say(console, "  Nothing below was changed. Approve each in your own terminal:")
+    for title, pid in items:
+        display.say(console, f"  {title} — embeddington approve {pid}")
+
+
+def _queue_schedule(deps, outcome):
+    """Queue the nightly schedule when an unattended run skipped installing it."""
+    if outcome == "skipped-unattended":
+        deps["propose"]("schedule-install", {}, "Keep embeddington up to date every night.")
+
+
+def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
     """The real step functions, partially applied with production wiring.
 
     Args:
@@ -62,6 +157,11 @@ def _production_deps(repo_root, args, run=None, note=None):
         note: callable(str) recording a free line in that same log (default: a no-op).
             Steps whose evidence arrives on stdout — compose's own failure diagnostics —
             have to hand it over explicitly; the run wrapper only keeps a stderr tail.
+        propose: callable(kind, params, why) every step proposes a preview-first change
+            through (default: the Pending queue). It is bound into the Docker ladder when
+            the steps are built, so replacing ``deps["propose"]`` afterwards, or in a copy,
+            doesn't reach the ladder: a caller that wants no proposals passes one here
+            (``install --answers`` does).
     """
     from consumer import writers
     from embeddington.apply import schema_names
@@ -127,7 +227,12 @@ def _production_deps(repo_root, args, run=None, note=None):
             input_fn=input_fn,
         )
 
+    queue = _ProposalQueue(lambda: _engine_context(repo_root, args, run))
+    propose = queue.propose if propose is None else propose
+
     return {
+        "propose": propose,
+        "waiting": queue.waiting,
         "detect_state": detect,
         "run_preflight": lambda _c: preflight.run_preflight(
             run, runner.http_get, disk_path=str(repo_root)
@@ -139,6 +244,7 @@ def _production_deps(repo_root, args, run=None, note=None):
             platform=docker_ladder.detect_platform(),
             assume_yes=assume_yes,
             input_fn=input_fn,
+            propose=propose,
         ),
         "ensure_env": lambda _c: stack.ensure_env_file(repo_root / "consumer"),
         "read_password": lambda _c: stack.read_password(repo_root / "consumer" / ".env"),
@@ -202,6 +308,7 @@ def _production_deps(repo_root, args, run=None, note=None):
             == "absent"
         ),
         "cron_present": lambda: cron.cron_line_present(run),
+        "cron_time": lambda: cron.installed_time(run),
         "record_install_path": lambda: install_record.record_install_path(repo_root),
         "record_update": lambda mode, pull_ok=None: update_record.record_update(
             repo_root, mode, run, pull_ok=pull_ok
@@ -361,6 +468,14 @@ def _command_step(console, deps, args, input_fn):
                 "embeddington command"
             )
     outcome = deps["offer_path_entry"](console, args.yes, input_fn)
+    if outcome == "pending-unattended":
+        try:
+            deps["propose"]("path-entry", {}, "Put the embeddington command on your PATH.")
+        except errors.SetupError as exc:
+            # Cron runs with SHELL=/bin/sh, and fish has no profile we edit: there is
+            # nothing to propose, so the one-line manual note below stands.
+            if exc.code != "EMB-72":
+                raise
     if outcome in ("on-path", "pending-unattended"):
         # Nothing was asked or printed; the heading above must not stand over nothing.
         console.print(_COMMAND_READY if outcome == "on-path" else _COMMAND_NOT_ON_PATH)
@@ -607,6 +722,7 @@ def _update_flow(console, deps, args, input_fn):
     else:
         ui.rule(console, "Auto-updates")
         cron_outcome = deps["install_cron"](console, args.yes, input_fn)
+        _queue_schedule(deps, cron_outcome)
 
     deps["record_install_path"]()  # keeps the breadcrumb fresh if the clone ever moves
 
@@ -628,6 +744,7 @@ def _update_flow(console, deps, args, input_fn):
         )
     )
     console.print(command_line)
+    _waiting_section(console, deps)
     return 0
 
 
@@ -700,16 +817,27 @@ def _desktop_flow(console, deps, args, input_fn):
 _UNKNOWN_CONTAINERS = "unknown — Docker isn't answering"
 
 
-def _staleness_row(record):
+def _staleness_row(record, schedule=None):
     """Render the doctor's `updates` row from a record. Advisory: a machine that is behind
-    is not a machine that is broken, so this never changes the exit code."""
+    is not a machine that is broken, so this never changes the exit code.
+
+    Args:
+        record: The last-update record, or None.
+        schedule: The nightly schedule label (for example ``"cron 06:00"``), or None.
+
+    Returns:
+        ``(name, ok, detail)``; the detail ends with the schedule when there is one.
+    """
     tier, days = update_record.staleness(record)
     version = (record or {}).get("version", "unknown")
     if tier == "unknown":
-        return ("updates", True, "no successful run recorded yet")
-    if tier == "fresh":
-        return ("updates", True, f"last successful run {days}d ago ({version})")
-    return ("updates", False, f"last successful run {days}d ago ({version}) — {tier}")
+        name, ok, detail = "updates", True, "no successful run recorded yet"
+    elif tier == "fresh":
+        name, ok, detail = "updates", True, f"last successful run {days}d ago ({version})"
+    else:
+        name, ok = "updates", False
+        detail = f"last successful run {days}d ago ({version}) — {tier}"
+    return (name, ok, f"{detail} · {schedule}" if schedule else detail)
 
 
 def _notice_if_stale(console, deps):
@@ -915,7 +1043,7 @@ def _doctor_rows(deps):
             if st.mcp_password_resolvable
             else "no password in mcp/.env or consumer/.env — Claude can't authenticate",
         ),
-        _staleness_row(deps["read_update_record"]()),
+        _staleness_row(deps["read_update_record"](), schedule=status.schedule_label(deps)),
         (
             "mcp reach",
             st.mcp_registered,
@@ -959,8 +1087,11 @@ def _doctor_json(deps):
     def rows_of(items):
         return [{"name": n, "ok": bool(ok), "detail": d} for n, ok, d in items]
 
+    from installer.engine import jsonout
+
     try:
-        results, rows, healthy = _doctor_rows(deps)
+        with jsonout.stdout_to_stderr():  # a step that prints must not reach the document
+            results, rows, healthy = _doctor_rows(deps)
     except errors.SetupError as err:
         print(
             json.dumps(
@@ -1073,6 +1204,7 @@ def _install_flow(console, deps, st, args, input_fn):
 
     ui.rule(console, "Auto-updates")
     cron_outcome = deps["install_cron"](console, args.yes, input_fn)
+    _queue_schedule(deps, cron_outcome)
 
     # Breadcrumb for the next bootstrap: without it, install.sh has no way to know this
     # clone exists and defaults its prompt to $HOME/embeddington.
@@ -1096,6 +1228,7 @@ def _install_flow(console, deps, st, args, input_fn):
         f"  Health:    embeddington-setup --check\n"
         f"  Leaving?   embeddington-setup --uninstall\n"
     )
+    _waiting_section(console, deps)
     return 0
 
 
@@ -1140,6 +1273,11 @@ def _build_parser():
     parser.add_argument(
         "--update", action="store_true", help="run the update flow directly (no menu)"
     )
+    parser.add_argument(
+        "--repair",
+        action="store_true",
+        help="run the repair flow directly (no menu): re-check every part, fix what's broken",
+    )
     parser.add_argument("--start", action="store_true", help="bring the local stack up")
     parser.add_argument(
         "--desktop",
@@ -1167,7 +1305,22 @@ def _build_parser():
     return parser
 
 
-def main(argv=None, *, console=None, deps=None, input_fn=input):
+def _flow_name(args):
+    """Name the flow a run was in, for the errors journal."""
+    for flag, name in (
+        ("check", "check"),
+        ("uninstall", "uninstall"),
+        ("update", "update"),
+        ("repair", "repair"),
+        ("start", "start"),
+        ("desktop", "desktop"),
+    ):
+        if getattr(args, flag, False):
+            return name
+    return "install"
+
+
+def main(argv=None, *, console=None, deps=None, input_fn=input, on_error=None):
     """Entry point: parse flags, build/accept deps, and dispatch to the right flow.
 
     Args:
@@ -1178,6 +1331,9 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
             real production wiring. This is the injection seam tests use to swap any
             step for a stub without touching the flow logic.
         input_fn: callable() -> str used for interactive prompts, defaults to `input`.
+        on_error: optional callable(SetupError), called with the error that ended the run
+            after its card is recorded, so a caller can report this run's error rather
+            than whatever the errors journal last held.
 
     Returns:
         Process exit code. 0 on success; 1 if a `SetupError` was raised anywhere in
@@ -1193,8 +1349,13 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
     log = None
     if deps is None:
         log = runlog.open_log(_state_dir())
+        # Every line is redacted: URL credentials, and this install's passwords.
+        redact = runlog.redactor(lambda: stack._known_passwords(repo_root / "consumer"))
         deps = _production_deps(
-            repo_root, args, runlog.wrap(runner.run, log), lambda text: runlog.note(log, text)
+            repo_root,
+            args,
+            runlog.wrap(runner.run, log, redact=redact),
+            lambda text: runlog.note(log, text),
         )
 
     if args.check and args.json:
@@ -1246,6 +1407,10 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
 
         if args.update:
             return _update_flow(console, deps, args, input_fn)
+        if args.repair:
+            # Repair is the install flow, where every step re-checks itself. Without this
+            # flag only the menu reaches it, and an unattended menu takes Update.
+            return _install_flow(console, deps, st, args, input_fn)
 
         installed = st.containers_running and st.stores_populated and st.cursor_present
         if installed:
@@ -1253,6 +1418,11 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
         return _install_flow(console, deps, st, args, input_fn)
     except errors.SetupError as err:
         runlog.note(log, f"{err.code} {err.friendly}")
+        from installer.engine import cards
+
+        cards.record(_state_dir(), err, flow=_flow_name(args))
+        if on_error is not None:
+            on_error(err)
         ui.show_error(console, err)
         # Only promise a log that exists: open_log degrades to a no-op journal when the
         # state dir is unwritable, and pointing a stuck user at a missing file is worse

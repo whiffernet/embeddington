@@ -1,19 +1,42 @@
-"""The ``embeddington`` command: status, check, update and start, from any directory.
+"""The ``embeddington`` command: the everyday verbs, from any directory.
 
 ``embeddington-setup`` stays the installer and menu. This is the everyday front door, and
-it is deliberately thin: each subcommand maps onto a flag of `installer.cli.main` (or, for
-``status``, onto `installer.status`). With no subcommand it opens the wizard on a terminal
-and prints the status report anywhere else. ``update`` and ``start`` with no terminal on
-stdin run unattended, exactly as with ``--yes``.
+it is deliberately thin: ``check``, ``update``, ``start`` and ``uninstall`` map onto flags of
+`installer.cli.main`, ``status`` onto `installer.status`, and the engine verbs
+(``stop``, ``errors``, ``propose``, ``pending``, ``approve``, ``reject``, ``settings``,
+``bundle``, ``logs``) onto
+`installer.engine.verbs`. ``install`` opens the wizard like bare ``embeddington`` (``--yes``
+runs it unattended, ``--plan`` prints the read-only plan, and ``--answers FILE`` or
+``--answer KEY=VALUE`` applies answers to that plan: just-do-it work runs, the rest waits
+in Pending; ``--plan`` wins over both). With no subcommand it opens the wizard on a
+terminal and prints the status report anywhere else.
+``update`` and ``start`` with no terminal on stdin run unattended, exactly as with ``--yes``.
 
 ``--json`` output is exactly one JSON document on stdout, with no banner and no markup.
+That holds when a step prints, streams or raises: a SetupError becomes the verb's error
+document, and anything else becomes an EMB-99 one (the traceback goes to stderr).
+``update --json`` and ``start --json`` run the same flow with its words on stderr and print
+the result as one document.
 """
 
 import argparse
+import contextlib
 import json
 import sys
 
 from installer import cli, runner, status, ui
+from installer.engine import bundle, jsonout
+
+
+def _log_lines(text):
+    """argparse type for ``logs --lines``: a whole number from 1 to the cap."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number") from None
+    if not 1 <= value <= bundle.MAX_LOG_LINES:
+        raise argparse.ArgumentTypeError(f"must be between 1 and {bundle.MAX_LOG_LINES}")
+    return value
 
 
 def _build_parser():
@@ -31,7 +54,102 @@ def _build_parser():
     ):
         p = sub.add_parser(name, help=text)
         p.add_argument("--yes", action="store_true", help="unattended: no prompts")
+        p.add_argument("--json", action="store_true", help="print one JSON result document")
+    p = sub.add_parser("stop", help="stop the containers (your data stays)")
+    p.add_argument("--json", action="store_true", help="print one JSON document")
+    p = sub.add_parser("uninstall", help="remove embeddington (asks before deleting anything)")
+    p.add_argument("--yes", action="store_true", help="unattended: skips the plain questions")
+    p.add_argument(
+        "--really-delete-data",
+        action="store_true",
+        help="with --yes, also delete your data (otherwise a person types a word to confirm)",
+    )
+    p = sub.add_parser("install", help="install embeddington (or show the plan first)")
+    p.add_argument("--yes", action="store_true", help="unattended: defaults everywhere, no prompts")
+    p.add_argument("--plan", action="store_true", help="show what would happen; change nothing")
+    p.add_argument(
+        "--answers", metavar="FILE", help="apply the answers in this JSON file to the plan"
+    )
+    p.add_argument(
+        "--answer",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="answer one question of the plan; repeat for more",
+    )
+    p.add_argument(
+        "--json", action="store_true", help="with --plan or --answers: print one JSON document"
+    )
+    p = sub.add_parser("errors", help="show the most recent errors, newest first")
+    p.add_argument("--json", action="store_true", help="print one JSON document")
+    p = sub.add_parser("propose", help="put a change in Pending for a person to approve")
+    p.add_argument("kind", help="the change, e.g. path-entry")
+    p.add_argument("params", nargs="*", metavar="key=value", help="the change's settings")
+    p.add_argument("--why", default="", help="why the change is wanted")
+    p.add_argument("--json", action="store_true", help="print one JSON document")
+    p = sub.add_parser("pending", help="list the changes waiting for your OK")
+    p.add_argument("--all", action="store_true", help="include approved and rejected ones")
+    p.add_argument("--json", action="store_true", help="print one JSON document")
+    p = sub.add_parser("approve", help="review a waiting change and apply it (needs a terminal)")
+    p.add_argument("id", help="the id from embeddington pending")
+    p = sub.add_parser("reject", help="drop a waiting change without applying it")
+    p.add_argument("id", help="the id from embeddington pending")
+    p.add_argument("--json", action="store_true", help="print one JSON document")
+    p = sub.add_parser("settings", help="show your settings, or change one")
+    p.add_argument("--json", action="store_true", help="print one JSON document")
+    p.add_argument("--yes", action="store_true", help="unattended: waiting changes stay waiting")
+    actions = p.add_subparsers(dest="settings_action")
+    q = actions.add_parser("set", help="change a setting: settings set KEY VALUE")
+    q.add_argument("key", help="the setting, e.g. ui.theme")
+    q.add_argument("value", help="the new value")
+    # SUPPRESS keeps a flag given before ``set`` from being reset by the subparser.
+    q.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print JSON")
+    q.add_argument("--yes", action="store_true", default=argparse.SUPPRESS, help="unattended")
+    p = sub.add_parser(
+        "bundle", help="write one file to hand your own Claude when something breaks"
+    )
+    p.add_argument(
+        "--no-copy", action="store_true", help="don't copy the file's text to the clipboard"
+    )
+    p.add_argument("--json", action="store_true", help="print one JSON document")
+    p = sub.add_parser("logs", help="show recent container logs, with secrets masked")
+    p.add_argument("--service", choices=bundle.SERVICES, help="one service (default: all three)")
+    p.add_argument(
+        "--lines",
+        type=_log_lines,
+        default=bundle.DEFAULT_LOG_LINES,
+        help=f"lines per service, 1 to {bundle.MAX_LOG_LINES} (default {bundle.DEFAULT_LOG_LINES})",
+    )
+    p.add_argument("--json", action="store_true", help="print one JSON document")
     return parser
+
+
+def _answering(args):
+    """True for ``install --answers FILE`` or ``install --answer KEY=VALUE``."""
+    return args.command == "install" and bool(args.answers or args.answer)
+
+
+def _parse(argv):
+    """Parse ``argv``; ``install --json`` without ``--plan`` or answers is a usage error (2)."""
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "install" and args.json and not (args.plan or _answering(args)):
+        parser.error("--json goes with --plan or --answers")
+    return args
+
+
+# Subcommands handled by installer.engine.verbs, and the handler for each.
+ENGINE_VERBS = {
+    "stop": "stop_verb",
+    "errors": "errors_verb",
+    "propose": "propose_verb",
+    "pending": "pending_verb",
+    "approve": "approve_verb",
+    "reject": "reject_verb",
+    "settings": "settings_verb",
+    "bundle": "bundle_verb",
+    "logs": "logs_verb",
+}
 
 
 def _interactive():
@@ -44,8 +162,22 @@ def _stdin_is_terminal():
     return sys.stdin is not None and sys.stdin.isatty()
 
 
+def _json_kind(args):
+    """The ``kind`` of the document ``args``' verb prints under ``--json``."""
+    if args.command == "install":
+        return "install-plan" if args.plan else "install-result"
+    if args.command == "settings":
+        return "settings-set" if args.settings_action == "set" else "settings"
+    if args.command in ("update", "start", "stop"):
+        return f"{args.command}-result"
+    return args.command
+
+
 def main(argv=None, *, console=None, deps=None, input_fn=input):
     """Entry point for the ``embeddington`` console script.
+
+    Under ``--json`` an exception that escapes a verb still prints one document, on
+    stdout: the verb's error document (EMB-99 unless it was a SetupError), exit code 1.
 
     Args:
         argv: arguments excluding the program name (default: sys.argv).
@@ -57,37 +189,117 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
     Returns:
         The process exit code.
     """
-    args = _build_parser().parse_args(argv)
+    args = _parse(argv)
     console = ui.make_console() if console is None else console
     repo_root = cli._repo_root()
+    try:
+        return _dispatch(args, console, repo_root, deps, input_fn)
+    except Exception as exc:  # noqa: BLE001 - --json promises one document, whatever happened
+        if not getattr(args, "json", False):
+            raise
+        from installer.engine import verbs
+        from installer.engine.context import EngineContext
 
-    def get_deps():
-        return cli._production_deps(repo_root, None, runner.run) if deps is None else deps
+        try:
+            ctx = EngineContext.production(repo_root, json_mode=True)
+        except Exception:  # noqa: BLE001 - report the first failure, not this one
+            ctx = None
+        return verbs.unexpected_failure(args, ctx, exc, _json_kind(args))
+
+
+def _dispatch(args, console, repo_root, deps, input_fn):
+    """Run the verb ``args`` names; `main` wraps this so ``--json`` always gets a document."""
+
+    def get_deps(unattended=False):
+        # _engine_context reads args.yes when a step proposes a change, so ``None`` won't do.
+        if deps is not None:
+            return deps
+        return cli._production_deps(repo_root, argparse.Namespace(yes=unattended), runner.run)
+
+    if args.command == "install" and args.plan:
+        from installer.engine import verbs
+        from installer.engine.context import EngineContext
+
+        ctx = EngineContext.production(repo_root, json_mode=args.json)
+        return verbs.install_verb(args, ctx)
+
+    if _answering(args):
+        from installer.engine import verbs
+        from installer.engine.context import EngineContext
+
+        ctx = EngineContext.production(repo_root, assume_yes=True, json_mode=args.json)
+        return verbs.install_answers_verb(args, ctx, deps=deps)
+
+    if args.command == "install":
+        return cli.main(
+            ["--yes"] if args.yes else [], console=console, deps=deps, input_fn=input_fn
+        )
+
+    if args.command in ENGINE_VERBS:
+        from installer.engine import verbs
+        from installer.engine.context import EngineContext
+
+        ctx = EngineContext.production(
+            repo_root,
+            assume_yes=getattr(args, "yes", False),
+            json_mode=getattr(args, "json", False),
+        )
+        handler = getattr(verbs, ENGINE_VERBS[args.command])
+        if args.command == "stop":
+            return handler(args, ctx, get_deps=get_deps)
+        return handler(args, ctx)
 
     if args.command in (None, "status"):
         if args.command is None and _interactive():
             return cli.main([], console=console, deps=deps, input_fn=input_fn)
-        report = status.collect_status(get_deps(), run=runner.run, repo_root=repo_root)
-        if getattr(args, "json", False):
+        as_json = getattr(args, "json", False)
+        # Steps may print or stream; under --json that must not reach stdout.
+        quiet = jsonout.stdout_to_stderr() if as_json else contextlib.nullcontext()
+        with quiet:
+            report = status.collect_status(get_deps(), run=runner.run, repo_root=repo_root)
+        if as_json:
             print(json.dumps(report, indent=2))
         else:
             status.render_status(console, report)
         return 0
 
-    forwarded = {"check": ["--check"], "update": ["--update"], "start": ["--start"]}[args.command]
-    if getattr(args, "json", False):
+    flags = {
+        "check": "--check",
+        "update": "--update",
+        "start": "--start",
+        "uninstall": "--uninstall",
+    }
+    forwarded = [flags[args.command]]
+    flow_json = args.command in ("update", "start") and args.json
+    if flow_json:
+        from installer.engine import verbs
+        from installer.engine.context import EngineContext
+
+        ctx = EngineContext.production(repo_root, assume_yes=args.yes, json_mode=True)
+    if args.command == "check" and args.json:
         forwarded.append("--json")
     unattended = getattr(args, "yes", False)
     if args.command in ("update", "start") and not unattended and not _stdin_is_terminal():
         # Nobody can answer a prompt (Claude runs `embeddington start` this way), and a
         # prompt would end in EOFError. Unattended mode's guarantees apply instead: no
         # runtime install, no shell-profile edit, nothing touched in Claude Desktop.
-        console.print(
-            "[dim]No terminal to answer questions, so this runs unattended (as --yes).[/dim]"
-        )
+        note = "[dim]No terminal to answer questions, so this runs unattended (as --yes).[/dim]"
+        (ctx.console if flow_json else console).print(note)
         unattended = True
     if unattended:
         forwarded.append("--yes")
+    if args.command == "uninstall" and args.really_delete_data:
+        forwarded.append("--really-delete-data")
+    if flow_json:
+        return verbs.flow_json_verb(
+            args,
+            ctx,
+            kind=f"{args.command}-result",
+            argv=forwarded,
+            deps=deps,
+            get_deps=lambda: get_deps(unattended),
+            input_fn=input_fn,
+        )
     return cli.main(forwarded, console=console, deps=deps, input_fn=input_fn)
 
 

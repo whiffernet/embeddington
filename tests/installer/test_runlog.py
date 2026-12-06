@@ -4,6 +4,11 @@ The bar these tests hold: a journal that breaks an install is worse than no jour
 the unwritable-destination cases matter as much as the happy path.
 """
 
+import io
+
+import pytest
+from rich.console import Console
+
 from installer import runlog
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
@@ -15,6 +20,38 @@ def open_at(tmp_path, **kwargs):
 
 def text(tmp_path):
     return runlog.log_path(tmp_path / "state").read_text()
+
+
+def consumer(tmp_path):
+    """``repo/consumer/.env`` holding the generated password, as an install leaves it."""
+    folder = tmp_path / "repo" / "consumer"
+    folder.mkdir(parents=True)
+    (folder / ".env").write_text("ARANGO_ROOT_PASSWORD=CANARYPASS\n")
+    return folder
+
+
+def passwords(folder):
+    """The redactor the callers build: URLs scrubbed and this install's passwords blanked."""
+    from installer import stack
+
+    return runlog.redactor(lambda: stack._known_passwords(folder, env={}))
+
+
+# What a failing git or pip says, with a credential in it: a URL's userinfo or a password.
+LEAKY = "fatal: unable to access 'https://ci:CANARYTOKEN@github.com/x.git/': 403\nsaid CANARYPASS"
+FAILURES = [
+    pytest.param(LEAKY, ("CANARYTOKEN", "CANARYPASS"), id="git-url-and-password"),
+    pytest.param(
+        "ERROR: No matching distribution (from https://u:CANARYPIP@pypi.corp/simple/)",
+        ("CANARYPIP",),
+        id="pip-index-url",
+    ),
+    pytest.param(
+        "fatal: repository 'https://CANARYTOK@host.example/x.git/' not found",
+        ("CANARYTOK",),
+        id="token-only-url",
+    ),
+]
 
 
 # --- wrapping the runner --------------------------------------------------------
@@ -64,6 +101,145 @@ def test_argv_is_recorded_verbatim(tmp_path):
     wrapped = runlog.wrap(FakeRun(), open_at(tmp_path))
     wrapped(["crontab", "/tmp/x"])
     assert "crontab /tmp/x" in text(tmp_path)
+
+
+# --- redaction: run.log is the file people are told to send (R48) ----------------
+
+
+@pytest.mark.parametrize("url", ["https://ci:CANARYTOK@github.com/x.git", "https://CANARYTOK@h/x"])
+def test_url_credentials_never_reach_the_journal_by_default(tmp_path, url):
+    """With no redactor given, every URL's userinfo is still scrubbed: from the command
+    line and from a failure's output tail alike."""
+    said = f"fatal: unable to access '{url}/': 403"
+    runlog.wrap(FakeRun([RunResult(128, "", said)]), open_at(tmp_path))(["git", "clone", url])
+    body = text(tmp_path)
+    assert "CANARYTOK" not in body
+    assert "rc=128" in body
+    assert "://***@" in body and "unable to access" in body  # the rest stays readable
+
+
+@pytest.mark.parametrize("said, hidden", FAILURES)
+def test_a_failing_commands_output_is_redacted_in_the_journal(tmp_path, said, hidden):
+    redact = passwords(consumer(tmp_path))
+    runlog.wrap(FakeRun([RunResult(1, "", said)]), open_at(tmp_path), redact=redact)(
+        ["git", "pull"]
+    )
+    body = text(tmp_path)
+    assert "git pull  rc=1" in body
+    assert not [word for word in hidden if word in body], body
+
+
+def test_a_known_password_on_the_command_line_is_redacted(tmp_path):
+    redact = passwords(consumer(tmp_path))
+    wrapped = runlog.wrap(FakeRun(), open_at(tmp_path), redact=redact)
+    wrapped(["sh", "-c", "echo CANARYPASS"])
+    body = text(tmp_path)
+    assert "CANARYPASS" not in body
+    assert f"sh -c echo {runlog.REDACTED}  rc=0" in body
+
+
+def test_a_password_made_after_the_wrap_is_still_redacted(tmp_path):
+    """A fresh install generates consumer/.env partway through the run."""
+    folder = tmp_path / "repo" / "consumer"
+    folder.mkdir(parents=True)
+    run = FakeRun([RunResult(0, "", ""), RunResult(1, "", "said CANARYPASS")])
+    wrapped = runlog.wrap(run, open_at(tmp_path), redact=passwords(folder))
+    wrapped(["docker", "info"])
+    (folder / ".env").write_text("ARANGO_ROOT_PASSWORD=CANARYPASS\n")
+    wrapped(["docker", "compose", "ps"])
+    assert "CANARYPASS" not in text(tmp_path)
+
+
+def test_the_redactor_reads_the_passwords_once_it_has_them(tmp_path):
+    calls = []
+
+    def find():
+        calls.append(1)
+        return ["CANARYPASS"]
+
+    redact = runlog.redactor(find)
+    assert redact("a CANARYPASS b") == f"a {runlog.REDACTED} b"
+    assert redact("CANARYPASS again") == f"{runlog.REDACTED} again"
+    assert calls == [1]
+
+
+def test_a_redactor_that_cannot_find_its_passwords_still_scrubs_urls():
+    def broken():
+        raise OSError("unreadable")
+
+    assert runlog.redactor(broken)("https://u:CANARYPW@h/x") == "https://***@h/x"
+
+
+@pytest.mark.parametrize(
+    "plain",
+    [
+        "git+https://github.com/org/repo@v1.0",  # an @ in the path is a ref, not a user
+        "see https://pypi.org/simple/ and git@github.com:org/repo.git",
+        "no url at all: user@example.com",
+    ],
+)
+def test_url_scrubbing_leaves_urls_without_credentials_alone(plain):
+    assert runlog.redact_urls(plain) == plain
+
+
+@pytest.mark.parametrize(
+    "text, shown",
+    [
+        ("https://ci:CANARY@github.com/x.git", "https://***@github.com/x.git"),
+        ("https://CANARY@host/x", "https://***@host/x"),
+        ("http://me@x.com:CANARY@h:8529/db", "http://***@h:8529/db"),
+        ("url=http://u:CAN/ARY@h/x", "url=http://***@h/x"),
+        ("'https://a:CANARY@h/' and https://b:CANARY@h2/", "'https://***@h/' and https://***@h2/"),
+    ],
+)
+def test_url_scrubbing_hides_the_whole_userinfo(text, shown):
+    assert runlog.redact_urls(text) == shown
+
+
+def test_the_journal_is_private(tmp_path):
+    """Pending entries are 0600, and so is the journal: created so, and tightened if an
+    older run left it readable by others."""
+    open_at(tmp_path)
+    path = runlog.log_path(tmp_path / "state")
+    assert path.stat().st_mode & 0o777 == 0o600
+    path.chmod(0o644)
+    open_at(tmp_path)
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_close_releases_the_file_and_later_writes_are_silent(tmp_path):
+    log = open_at(tmp_path)
+    handle = log.handle
+    log.close()
+    assert handle.closed and not log.enabled
+    log.write("after close")  # must not raise
+    log.close()  # twice is fine
+    assert "after close" not in text(tmp_path)
+
+
+def test_the_wizard_journals_through_the_password_redactor(tmp_path, monkeypatch, capsys):
+    """cli.main's own wiring, on fake deps: the wrapped runner it hands the steps redacts
+    the URL credentials and the install's password, in the command line and the tail."""
+    from installer import cli, runner
+    from tests.installer.test_cli import Recorder, make_deps
+
+    consumer(tmp_path)
+    monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv("ARANGO_ROOT_PASSWORD", raising=False)
+    monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path / "repo")
+    monkeypatch.setattr(runner, "run", lambda cmd, **kw: RunResult(1, "", LEAKY))
+
+    def fake_deps(repo_root, args, run, note=None, **_kw):
+        run(["git", "pull", "https://ci:CANARYARGV@github.com/x.git"])
+        return make_deps(Recorder())
+
+    monkeypatch.setattr(cli, "_production_deps", fake_deps)
+    cli.main(["--check", "--json"], console=Console(file=io.StringIO()))
+    capsys.readouterr()
+    body = text(tmp_path)
+    assert "git pull https://***@github.com/x.git  rc=1" in body
+    for word in ("CANARYARGV", "CANARYTOKEN", "CANARYPASS"):
+        assert word not in body, word
 
 
 def test_note_records_a_free_line(tmp_path):

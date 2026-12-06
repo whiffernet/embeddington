@@ -1,0 +1,229 @@
+"""Install-folder checks: is this a good place to put embeddington?
+
+Everything is read through injected callables, so the checks run against a fake
+filesystem in tests and never create, write or delete anything.
+"""
+
+import os
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+
+GB = 2**30
+REFUSE_FREE_GB = 3
+WARN_FREE_GB = 12
+MAX_PLAIN_PARTS = 8
+
+_MAC_PROTECTED = ("Documents", "Desktop", "Downloads", "Library/Mobile Documents")
+_CLOUD = ("Library/CloudStorage",)
+_CLOUD_NAMES = ("onedrive", "dropbox")
+
+
+@dataclass(frozen=True)
+class PathCheck:
+    """The result of one install-folder check.
+
+    Attributes:
+        name: Stable name of the check, such as ``disk`` or ``writable``.
+        level: ``ok``, ``warn`` or ``refuse``.
+        message: One plain sentence for a person.
+    """
+
+    name: str
+    level: str
+    message: str
+
+
+def is_embeddington_clone(path, *, exists=Path.exists):
+    """True when ``path`` looks like an embeddington clone.
+
+    A clone has ``install.sh``, ``installer/`` and ``consumer/``, plus a ``.git`` that is
+    either a directory or (in a worktree) a file.
+
+    Args:
+        path: The folder to look at.
+        exists: Existence check (injected in tests).
+
+    Returns:
+        Whether all four markers are present.
+    """
+    root = Path(path)
+    return all(exists(root / name) for name in ("install.sh", "installer", "consumer", ".git"))
+
+
+def _under(path, base, *, fold=False):
+    """True when ``path`` is ``base`` or inside it (parts compared casefolded when ``fold``)."""
+    mine, theirs = Path(path).parts, Path(base).parts
+    if fold:
+        mine, theirs = tuple(p.casefold() for p in mine), tuple(p.casefold() for p in theirs)
+    return mine[: len(theirs)] == theirs
+
+
+def _expand(text, home, cwd):
+    """Expand a leading ``~`` or ``~/`` only, anchor a relative path to ``cwd``, normalize.
+
+    ``..`` segments are folded away, so ``~/x/../Documents`` is checked as
+    ``~/Documents`` even when ``x`` doesn't exist.
+    """
+    if text == "~":
+        target = home
+    elif text.startswith("~/"):
+        target = home / text[2:]
+    else:
+        target = Path(text)
+    target = target if target.is_absolute() else Path(cwd()) / target
+    return Path(os.path.normpath(target))
+
+
+def same_folder(path, other, *, home, platform, realpath=os.path.realpath, cwd=Path.cwd):
+    """True when ``path``, as typed, names the folder ``other``. Changes nothing.
+
+    Args:
+        path: The folder as typed (a leading ``~`` is expanded against ``home``; a relative
+            path is anchored to ``cwd``; ``..`` segments are folded).
+        other: The folder to compare with.
+        home: The user's home directory.
+        platform: ``darwin``, ``linux`` or ``wsl2``; macOS compares without case.
+        realpath: ``os.path.realpath``-compatible, so a symlink and its target match.
+        cwd: Current-directory callable.
+
+    Returns:
+        Whether both resolve to the same folder.
+    """
+    mine = str(realpath(_expand(str(path), Path(home), cwd)))
+    theirs = str(realpath(Path(os.path.normpath(other))))
+    if platform == "darwin":
+        return mine.casefold() == theirs.casefold()
+    return mine == theirs
+
+
+def _nearest_existing(path, exists):
+    while not exists(path) and path != path.parent:
+        path = path.parent
+    return path
+
+
+def _emptiness(target, exists, is_dir, listdir):
+    """The ``empty`` check: a file, an unreadable folder or a non-clone with files refuses."""
+    if not exists(target):
+        return PathCheck("empty", "ok", "The folder doesn't exist yet.")
+    if not is_dir(target):
+        return PathCheck("empty", "refuse", f"{target} is a file, not a folder.")
+    try:
+        entries = listdir(target)
+    except OSError:
+        return PathCheck("empty", "refuse", f"I can't read the folder {target}.")
+    if not entries:
+        return PathCheck("empty", "ok", "The folder is empty.")
+    if is_embeddington_clone(target, exists=exists):
+        return PathCheck("empty", "ok", "This is already an embeddington folder.")
+    return PathCheck(
+        "empty",
+        "refuse",
+        f"{target} already has other files in it. Use {target / 'embeddington'} instead.",
+    )
+
+
+def check_install_dir(
+    path,
+    *,
+    home,
+    platform,
+    exists=Path.exists,
+    is_dir=Path.is_dir,
+    listdir=os.listdir,
+    access=os.access,
+    disk_usage=shutil.disk_usage,
+    realpath=os.path.realpath,
+    cwd=Path.cwd,
+):
+    """Check a folder as a place to install embeddington. Changes nothing.
+
+    Args:
+        path: The proposed folder (a leading ``~`` is expanded against ``home``; a
+            relative path is anchored to ``cwd``).
+        home: The user's home directory.
+        platform: ``darwin``, ``linux`` or ``wsl2``.
+        exists: Path existence check.
+        is_dir: Directory check.
+        listdir: Directory listing.
+        access: ``os.access``-compatible check; called as ``access(path, os.W_OK)``.
+        disk_usage: ``shutil.disk_usage``-compatible callable.
+        realpath: ``os.path.realpath``-compatible; the nearest existing ancestor is resolved
+            so a symlink into a protected or synced folder is seen.
+        cwd: Current-directory callable, used to anchor a relative path.
+
+    Returns:
+        A list of PathCheck: a warning or refusal for each problem, a ``depth`` note for a
+        very long path, and ``ok`` rows for the checks that passed.
+    """
+    home = Path(home)
+    target = _expand(str(path), home, cwd)
+    near = _nearest_existing(target, exists)
+    resolved = Path(realpath(near)) / target.relative_to(near)
+    homes = [home, Path(realpath(home))]
+    fold = platform == "darwin"
+    checks = []
+
+    def where(place):
+        return f"{target}" if place == target else f"{place} (where {target} points)"
+
+    def hit(bases, names=()):
+        """The first of target/resolved that lies in one of ``bases``, else None."""
+        for place in dict.fromkeys([target, resolved]):
+            # Sliced, not relative_to: on macOS "/users/pat/x" is under "/Users/pat".
+            rel = [place.parts[len(h.parts) :] for h in homes if _under(place, h, fold=fold)]
+            rel = rel or [place.parts]
+            if any(_under(place, b, fold=fold) for b in bases) or any(
+                part.casefold().startswith(names) for parts in rel for part in parts
+            ):
+                return place
+        return None
+
+    if fold:
+        place = hit([h / p for h in homes for p in _MAC_PROTECTED])
+        if place:
+            checks.append(
+                PathCheck(
+                    "protected-folder",
+                    "warn",
+                    f"{where(place)} is in a folder macOS keeps private (Documents, Desktop, "
+                    "Downloads, iCloud Drive), so background updates can't read it. "
+                    "A folder like ~/embeddington works better.",
+                )
+            )
+    place = hit([h / p for h in homes for p in _CLOUD], _CLOUD_NAMES)
+    if place:
+        checks.append(
+            PathCheck(
+                "cloud-synced",
+                "warn",
+                f"{where(place)} is synced to the cloud. Syncing can slow the data folders "
+                "down or conflict with them; a plain local folder is safer.",
+            )
+        )
+
+    anchor = _nearest_existing(target, exists)
+    if access(anchor, os.W_OK):
+        checks.append(PathCheck("writable", "ok", "You can write here."))
+    else:
+        checks.append(PathCheck("writable", "refuse", f"You can't write to {anchor}."))
+
+    checks.append(_emptiness(target, exists, is_dir, listdir))
+
+    free = disk_usage(anchor).free
+    shown = f"{free / GB:.0f} GB free"
+    if free < REFUSE_FREE_GB * GB:
+        checks.append(
+            PathCheck("disk", "refuse", f"Only {shown}; embeddington needs at least 3 GB.")
+        )
+    elif free < WARN_FREE_GB * GB:
+        checks.append(PathCheck("disk", "warn", f"Only {shown}; 12 GB or more is comfortable."))
+    else:
+        checks.append(PathCheck("disk", "ok", shown))
+
+    if len(target.parts) - (1 if target.anchor else 0) > MAX_PLAIN_PARTS:
+        checks.append(
+            PathCheck("depth", "ok", "This path is quite long; a shorter one is easier to type.")
+        )
+    return checks

@@ -6,15 +6,37 @@ other's module. cli.py and uninstall.py import these names.
 """
 
 import os
+import re
 import shlex
 import tempfile
 from pathlib import Path
 
 from installer import ui
-from installer.errors import SetupError
+from installer.errors import Evidence, SetupError
+from installer.runlog import redact_urls
 
 CRON_MARKER = "embeddington-consume"  # legacy name kept for back-compat imports
 CRON_MARKERS = ("embeddington-setup", "embeddington-consume")
+DEFAULT_TIME = "06:00"
+_TIME = re.compile(r"(\d{1,2}):(\d{2})")
+
+
+def normalize_time(raw):
+    """Check a 24-hour ``H:MM`` or ``HH:MM`` time and return it zero-padded.
+
+    Args:
+        raw: The time as typed.
+
+    Returns:
+        ``"HH:MM"``.
+
+    Raises:
+        ValueError: When it isn't a time between 00:00 and 23:59.
+    """
+    match = _TIME.fullmatch(raw.strip())
+    if not match or int(match.group(1)) > 23 or int(match.group(2)) > 59:
+        raise ValueError("must be a 24-hour time like 06:00")
+    return f"{int(match.group(1)):02d}:{match.group(2)}"
 
 
 def _cron_safe(path):
@@ -42,7 +64,7 @@ def _docker_dir(which):
     return str(Path(found).parent) if found else None
 
 
-def cron_line(repo_root, *, which=None):
+def cron_line(repo_root, *, which=None, time=DEFAULT_TIME):
     """The nightly full-update crontab line (self-upgrading — spec Component 4).
 
     [CRITIC] Built from the actual repo_root, never hardcoded to $HOME/embeddington —
@@ -63,17 +85,24 @@ def cron_line(repo_root, *, which=None):
     Args:
         repo_root: the clone root the cron job cd's into.
         which: shutil.which-compatible; injected in tests.
+        time: The daily run time as ``"HH:MM"`` (24-hour). The default gives the same
+            line as before this parameter existed.
 
     Returns:
         A single crontab line (no trailing newline).
+
+    Raises:
+        ValueError: When ``time`` isn't a 24-hour time.
     """
+    hour, minute = (int(part) for part in normalize_time(time).split(":"))
     prefix = ""
     docker_dir = _docker_dir(which)
     if docker_dir:
         # Prepend, never replace: cron's own PATH still supplies sh, git and the rest.
         prefix = f"PATH={_cron_safe(docker_dir)}:$PATH; "
     return (
-        f"0 6 * * * {prefix}cd {_cron_safe(repo_root)} && set -a && . consumer/.env && set +a && "
+        f"{minute} {hour} * * * {prefix}cd {_cron_safe(repo_root)} && "
+        f"set -a && . consumer/.env && set +a && "
         f".venv/bin/embeddington-setup --yes >> $HOME/embeddington-update.log 2>&1"
     )
 
@@ -118,6 +147,49 @@ def cron_daemon_running(run):
     return False
 
 
+def _is_live(line):
+    """True for a crontab line that is ours and not commented out."""
+    return not line.lstrip().startswith("#") and any(m in line for m in CRON_MARKERS)
+
+
+def _has_live_line(crontab_text):
+    return any(_is_live(line) for line in crontab_text.splitlines())
+
+
+def _read_crontab(run):
+    """Read the current crontab for a caller that is about to rewrite it.
+
+    Args:
+        run: runner.run-compatible callable.
+
+    Returns:
+        The crontab text ("" when the user has none yet), or None when there is no
+        ``crontab`` command at all (rc 127).
+
+    Raises:
+        SetupError: EMB-62 when ``crontab -l`` failed for any other reason, with what it
+            said as evidence (URL credentials hidden). Writing then could drop lines we
+            never saw, so callers must not write.
+    """
+    res = run(["crontab", "-l"])
+    if res.rc == 0:
+        return res.out
+    if res.rc == 127:
+        return None
+    if re.search(r"no crontab for", res.err or "", re.IGNORECASE):
+        return ""
+    # Redact first, then cut: a cut between a URL's scheme and its @ would leave a bare
+    # "user:token@host" that the URL scrub can no longer recognise.
+    said = redact_urls(res.err or "")
+    tail = " ".join(said.split())[-200:] or "no message"
+    raise SetupError(
+        "EMB-62",
+        f"Couldn't read your crontab (`crontab -l` exited {res.rc}: {tail}), so it was left alone.",
+        "Run `crontab -l` yourself to see why it fails, fix that, then try again.",
+        evidence=Evidence("crontab -l", res.rc, said.strip()[-200:]),
+    )
+
+
 def cron_line_present(run):
     """True iff the user's crontab already has an embeddington line (old or new form).
 
@@ -129,12 +201,51 @@ def cron_line_present(run):
         run: runner.run-compatible callable.
 
     Returns:
-        True only when a line containing any CRON_MARKERS entry is found.
+        True only when a line containing any CRON_MARKERS entry is found and is not
+        commented out.
     """
-    res = run(["crontab", "-l"])
-    if res.rc != 0:
+    try:
+        res = run(["crontab", "-l"])
+        return res.rc == 0 and _has_live_line(res.out)
+    except Exception:  # noqa: BLE001 - best-effort detection must never raise
         return False
-    return any(m in line for line in res.out.splitlines() for m in CRON_MARKERS)
+
+
+def _time_in(crontab_text):
+    """The ``"HH:MM"`` of the first live embeddington line in a crontab body, or None."""
+    for line in crontab_text.splitlines():
+        if not _is_live(line):
+            continue
+        fields = line.split()
+        if len(fields) < 6 or not (fields[0].isdigit() and fields[1].isdigit()):
+            return None
+        minute, hour = int(fields[0]), int(fields[1])
+        if minute > 59 or hour > 23:
+            return None
+        return f"{hour:02d}:{minute:02d}"
+    return None
+
+
+def installed_time(run):
+    """The time of day the installed embeddington cron line runs, as ``"HH:MM"``.
+
+    Reads ``crontab -l`` the way `cron_line_present` does and looks at the first
+    embeddington line (any CRON_MARKERS entry) that is not commented out. Only plain
+    integer minute and hour fields count: ``*/5``, ``*`` and lists give None, as do
+    out-of-range numbers. Never raises.
+
+    Args:
+        run: runner.run-compatible callable.
+
+    Returns:
+        Zero-padded 24-hour ``"HH:MM"`` (for example ``"06:00"``), or None when there is no
+        line or its time fields are not plain integers.
+    """
+    try:
+        res = run(["crontab", "-l"])
+        return _time_in(res.out) if res.rc == 0 else None
+    except Exception:  # noqa: BLE001 - best-effort detection must never raise
+        return None
 
 
 def _write_crontab(run, new_tab):
@@ -195,50 +306,116 @@ def install_cron(console, run, repo_root, *, assume_yes, input_fn=input):
     ):
         return "declined"
 
-    res = run(["crontab", "-l"])
-    if res.rc == 127:  # no crontab binary at all
-        return "no-crontab"
-    existing = res.out if res.rc == 0 else ""  # non-zero, non-127 = "no crontab yet"
-
-    body = strip_cron_lines(existing).rstrip("\n")
-    new_tab = (body + "\n" if body else "") + cron_line(repo_root) + "\n"
-
-    if not _write_crontab(run, new_tab):
-        ui.show_error(
-            console,
-            SetupError(
-                "EMB-62",
-                "Couldn't write the crontab, so auto-updates weren't enabled.",
-                "Add the line yourself with `crontab -e` — the receipt prints it. On "
-                "macOS a write failure usually means the Terminal app needs Full Disk "
-                "Access (System Settings → Privacy & Security).",
-            ),
-        )
+    try:
+        existing = _read_crontab(run)
+        if existing is None:  # no crontab binary at all
+            return "no-crontab"
+        return _install(run, repo_root, existing, DEFAULT_TIME, None)
+    except SetupError as err:
+        ui.show_error(console, err)
         return "declined"
 
+
+def _write_error():
+    return SetupError(
+        "EMB-62",
+        "Couldn't write the crontab, so auto-updates weren't enabled.",
+        "Add the line yourself with `crontab -e` — the receipt prints it. On "
+        "macOS a write failure usually means the Terminal app needs Full Disk "
+        "Access (System Settings → Privacy & Security).",
+    )
+
+
+def _install(run, repo_root, existing, time, which):
+    """Replace any embeddington line in ``existing`` with a fresh one and write it."""
+    body = strip_cron_lines(existing).rstrip("\n")
+    new_tab = (body + "\n" if body else "") + cron_line(repo_root, which=which, time=time) + "\n"
+    if not _write_crontab(run, new_tab):
+        raise _write_error()
     return "installed" if cron_daemon_running(run) else "installed-cron-down"
 
 
-def refresh_cron_line(run, repo_root):
-    """Silently rewrite an existing embeddington cron line to the current form.
+def install_cron_line(run, repo_root, *, time=DEFAULT_TIME, which=None):
+    """Write the daily-update line into the crontab without asking anything.
 
-    Prompt-free by contract (the wizard calls this only when a line already exists —
-    see cron_line_present). Never raises.
+    Any older embeddington line is replaced; every other line stays as it is.
 
     Args:
         run: runner.run-compatible callable.
         repo_root: the clone root the cron job cd's into.
+        time: The daily run time as ``"HH:MM"``.
+        which: shutil.which-compatible; injected in tests.
+
+    Returns:
+        "installed", or "installed-cron-down" when no cron daemon was detected.
+
+    Raises:
+        SetupError: EMB-62 when there is no crontab command, the current crontab can't be
+            read (nothing is written), or the write fails.
+    """
+    existing = _read_crontab(run)
+    if existing is None:
+        raise _write_error()
+    return _install(run, repo_root, existing, time, which)
+
+
+def remove_cron_lines(run):
+    """Take every embeddington line out of the crontab, leaving the other lines alone.
+
+    Args:
+        run: runner.run-compatible callable.
+
+    Returns:
+        "removed", or "absent" when there was nothing to remove.
+
+    Raises:
+        SetupError: EMB-62 when the crontab can't be read (nothing is written) or the
+            rewritten one couldn't be written.
+    """
+    existing = _read_crontab(run)
+    if not existing or not _has_live_line(existing):
+        return "absent"
+    if not _write_crontab(run, strip_cron_lines(existing)):
+        raise SetupError(
+            "EMB-62",
+            "Couldn't write the crontab, so auto-updates weren't turned off.",
+            "Remove the embeddington line yourself with `crontab -e`.",
+        )
+    return "removed"
+
+
+def refresh_cron_line(run, repo_root, *, time=None, which=None, strict=False):
+    """Silently rewrite an existing embeddington cron line to the current form.
+
+    Prompt-free by contract (the wizard calls this only when a line already exists —
+    see cron_line_present). Never raises unless ``strict``.
+
+    Args:
+        run: runner.run-compatible callable.
+        repo_root: the clone root the cron job cd's into.
+        time: The new ``"HH:MM"``; None keeps the existing line's minute and hour (or
+            06:00 when those aren't plain numbers).
+        which: shutil.which-compatible; injected in tests.
+        strict: When True, a crontab that can't be read raises its EMB-62 (which
+            carries what ``crontab -l`` said) instead of returning "failed".
 
     Returns:
         "refreshed" | "unchanged" | "absent" | "failed".
+
+    Raises:
+        SetupError: EMB-62 with ``strict`` when the crontab can't be read.
     """
-    res = run(["crontab", "-l"])
-    if res.rc != 0:
+    try:
+        existing = _read_crontab(run)
+    except SetupError:
+        if strict:
+            raise
+        return "failed"  # unreadable: never write over what we couldn't see
+    if not existing or not _has_live_line(existing):
         return "absent"
-    if not any(m in line for line in res.out.splitlines() for m in CRON_MARKERS):
-        return "absent"
-    body = strip_cron_lines(res.out).rstrip("\n")
-    new_tab = (body + "\n" if body else "") + cron_line(repo_root) + "\n"
-    if new_tab == (res.out if res.out.endswith("\n") else res.out + "\n"):
+    keep = time or _time_in(existing) or DEFAULT_TIME
+    body = strip_cron_lines(existing).rstrip("\n")
+    new_tab = (body + "\n" if body else "") + cron_line(repo_root, which=which, time=keep) + "\n"
+    if new_tab == (existing if existing.endswith("\n") else existing + "\n"):
         return "unchanged"
     return "refreshed" if _write_crontab(run, new_tab) else "failed"

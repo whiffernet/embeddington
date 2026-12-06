@@ -3,19 +3,25 @@
 The code is the stable, greppable contract between a failing install and the
 troubleshooting guide: every registered code has an `### EMB-nn` heading in
 docs/troubleshooting.md (pinned by tests/test_readme_pins.py, which also pins the
-anchor below to that file). install.sh hard-codes EMB-10..EMB-16 (the codes
-reachable before Python exists; EMB-15 is raised by the Python preflight); everything
-else is raised from this module's SetupError.
+anchor below to that file). install.sh hard-codes EMB-11..EMB-16 (the codes
+reachable before Python exists; EMB-15 is raised by the Python preflight), EMB-73
+for an --answers file it can't use, and EMB-99 when a --plan --json or --answers run
+stops without a card; everything else is raised from this module's SetupError. In those
+two JSON modes install.sh also prints each card as a document with the engine's card
+fields and anchor (pinned by tests/test_install_sh.py). EMB-10 stays registered, but
+install.sh now answers a missing terminal with guidance and exit 2 rather than an error.
 """
+
+from dataclasses import dataclass
 
 ANCHOR_BASE = "https://github.com/whiffernet/embeddington/blob/main/docs/troubleshooting.md#"
 
 # code -> short internal description (the user-facing text lives at each raise site,
 # where it can name the actual port/path/command involved).
 CODES = {
-    "EMB-10": "no interactive terminal and EMBEDDINGTON_YES not set",
+    "EMB-10": "no terminal and no --yes, --plan or --answers (install.sh prints guidance)",
     "EMB-11": "git is not installed",
-    "EMB-12": "python 3.12+ not found",
+    "EMB-12": "python 3.12+ not found, and uv couldn't fetch one",
     "EMB-13": "cannot reach github.com",
     "EMB-14": "venv/pip bootstrap failed",
     "EMB-15": "less than 3 GB of free disk",
@@ -29,6 +35,7 @@ CODES = {
     "EMB-32": "embed service did not come up",
     "EMB-33": "consumer/.env exists but has no usable ARANGO_ROOT_PASSWORD",
     "EMB-34": "update/start asked for, but nothing is installed here yet",
+    "EMB-35": "couldn't stop the stack",
     "EMB-41": "download failed (network)",
     "EMB-42": "asset checksum mismatch",
     "EMB-43": "populated store with no cursor — refusing to re-restore (guard)",
@@ -42,12 +49,34 @@ CODES = {
     "EMB-61": "could not inspect store contents before volume deletion",
     "EMB-62": "crontab rewrite failed",
     "EMB-63": "clone self-delete handoff failed",
+    "EMB-71": "settings file unreadable or not valid TOML",
+    "EMB-72": "setting unknown, read-only, or value invalid",
+    "EMB-73": "answers don't match the plan",
+    "EMB-74": "debug bundle couldn't be written",
+    "EMB-81": "no pending change with that id",
+    "EMB-82": "an approved change failed while applying",
+    "EMB-99": "something unexpected went wrong (not one of the errors above)",
 }
 
 
 def anchor(code):
     """Return the troubleshooting-guide anchor URL for an EMB code."""
     return ANCHOR_BASE + code.lower()
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """What a failing command said, kept with the error so a report can show it.
+
+    Attributes:
+        command: The command that failed, as a person would type it.
+        exit_code: Its exit status, or None when it never produced one.
+        output_tail: The last lines of its (already redacted) output.
+    """
+
+    command: str
+    exit_code: int | None
+    output_tail: str
 
 
 class SetupError(Exception):
@@ -58,12 +87,16 @@ class SetupError(Exception):
             error and raise ValueError immediately.
         friendly: One plain-English sentence saying what happened.
         fix: The concrete next action for the user (a command, a URL, a choice).
+        fix_command: A single command that carries out the fix, when there is one.
+        evidence: What the failing command said (must already be free of secrets).
     """
 
-    def __init__(self, code, friendly, fix):
+    def __init__(self, code, friendly, fix, *, fix_command=None, evidence=None):
         if code not in CODES:
             raise ValueError(f"unregistered error code: {code}")
         self.code = code
         self.friendly = friendly
         self.fix = fix
+        self.fix_command = fix_command
+        self.evidence = evidence
         super().__init__(f"[{code}] {friendly}")

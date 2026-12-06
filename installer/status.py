@@ -17,7 +17,24 @@ from pathlib import Path
 from installer import desktop, mcp_clients, mcp_env, update_record
 
 STATUS_SCHEMA = 1
-SCHEDULE_LABEL = "cron 06:00"
+SCHEDULE_LABEL = "cron {time}"
+_TIME_UNKNOWN = "cron (time unknown)"
+
+
+def schedule_label(deps):
+    """The nightly-update schedule as shown by status and doctor, or None when there is none.
+
+    Args:
+        deps: The step-function bundle (cron_present, cron_time).
+
+    Returns:
+        ``"cron HH:MM"`` with the time read from the crontab, ``"cron (time unknown)"`` when a
+        line exists but its time isn't a plain hour and minute, or None with no line.
+    """
+    if not deps["cron_present"]():
+        return None
+    time = deps["cron_time"]()
+    return SCHEDULE_LABEL.format(time=time) if time else _TIME_UNKNOWN
 
 
 def _newest_seen(clients):
@@ -142,7 +159,7 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
         "last": (record or {}).get("at"),
         "tier": tier,
         "days": days,
-        "schedule": SCHEDULE_LABEL if deps["cron_present"]() else None,
+        "schedule": schedule_label(deps),
     }
 
     claude = _claude(deps, repo_root, env, home, platform)

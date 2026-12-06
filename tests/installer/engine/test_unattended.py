@@ -1,0 +1,275 @@
+"""Unattended runs queue preview-first changes as Pending proposals instead of skipping them."""
+
+import dataclasses
+import io
+
+import pytest
+from rich.console import Console
+
+from installer import cli, docker_ladder, errors
+from installer.engine import pending, settings
+from installer.runner import RunResult
+from tests.installer.conftest import FakeRun
+from tests.installer.test_cli import Recorder, make_deps
+
+ABSENT = RunResult(127, "", "not found")
+
+
+def no_runtime(cmd, **_kw):
+    return ABSENT
+
+
+UNATTENDED = ["--yes"]
+
+
+def waiting_ids(ctx):
+    return sorted(p.id for p in pending.list_proposals(ctx))
+
+
+def run_unattended(ctx, argv, *, path="pending-unattended", rec=None, cron="skipped-unattended"):
+    """Run the wizard unattended on stubbed steps with the real queue; return (code, text)."""
+    rec = rec or Recorder()
+    queue = cli._ProposalQueue(lambda: ctx)
+    deps = make_deps(rec)
+    deps["propose"] = queue.propose
+    deps["waiting"] = queue.waiting
+    deps["offer_path_entry"] = lambda console, assume_yes, input_fn: path
+    deps["install_cron"] = lambda console, assume_yes, input_fn: cron
+    out = Console(file=io.StringIO(), force_terminal=False, width=200)
+    code = cli.main(argv, console=out, deps=deps, input_fn=lambda: "")
+    return code, out.file.getvalue()
+
+
+def only_reads(run):
+    return all(call["cmd"][:2] == ["crontab", "-l"] for call in run.calls)
+
+
+def test_yes_install_proposes_schedule_and_path(ctx_factory):
+    run = FakeRun()
+    ctx = ctx_factory(assume_yes=True, run=run)
+    code, text = run_unattended(ctx, UNATTENDED)
+    assert code == 0
+    proposals = {p.kind: p for p in pending.list_proposals(ctx)}
+    assert set(proposals) == {"schedule-install", "path-entry"}
+    assert proposals["schedule-install"].params == {"time": "06:00"}
+    assert "Waiting for you" in text
+    for p in proposals.values():
+        assert f"embeddington approve {p.id}" in text
+        assert p.preview["title"] in text
+    # Nothing was applied: the crontab was only read and no profile was written.
+    assert only_reads(run)
+    assert not (ctx.home / ".zshrc").exists()
+
+
+def test_two_unattended_updates_leave_one_pending_entry(ctx_factory):
+    run = FakeRun()
+    ctx = ctx_factory(assume_yes=True, run=run)
+    from installer.state import InstallState
+
+    state = InstallState(True, True, True, True, True, True)
+    for _ in range(2):
+        code, _text = run_unattended(ctx, ["--update", "--yes"], rec=Recorder(state=state))
+        assert code == 0
+        if _ == 0:
+            first = waiting_ids(ctx)
+    assert len(first) == 2
+    assert waiting_ids(ctx) == first
+    assert only_reads(run)
+
+
+def test_interactive_receipt_has_no_waiting_section(ctx_factory):
+    ctx = ctx_factory(run=FakeRun())
+    code, text = run_unattended(ctx, [], path="on-path", cron="installed")
+    assert code == 0
+    assert "Waiting for you" not in text
+    assert waiting_ids(ctx) == []
+
+
+def test_waiting_titles_cannot_inject_markup(ctx_factory):
+    ctx = ctx_factory(assume_yes=True, run=FakeRun())
+    queue = cli._ProposalQueue(lambda: ctx)
+    queue.propose("path-entry", {}, "why")
+    queue._waiting[0] = ("[bold red]evil[/] \x1b[31mtitle", queue._waiting[0][1])
+    out = Console(file=io.StringIO(), force_terminal=True, width=200)
+    cli._waiting_section(out, {"waiting": queue.waiting})
+    text = out.file.getvalue()
+    assert "[bold red]evil[/]" in text
+    assert "\x1b[31m" not in text
+
+
+def test_path_entry_for_an_unsupported_shell_keeps_the_manual_note(ctx_factory):
+    ctx = ctx_factory(assume_yes=True, run=FakeRun(), env={"SHELL": "/bin/sh"})
+    code, text = run_unattended(ctx, UNATTENDED)
+    assert code == 0
+    assert [p.kind for p in pending.list_proposals(ctx)] == ["schedule-install"]
+    assert "add ~/.local/bin to your PATH" in text
+    assert "path-entry" not in text
+
+
+def test_unattended_run_does_not_repropose_a_rejected_change(ctx_factory):
+    ctx = ctx_factory(assume_yes=True, run=FakeRun())
+    run_unattended(ctx, UNATTENDED)
+    path_entry = next(p for p in pending.list_proposals(ctx) if p.kind == "path-entry")
+    pending.reject(ctx, path_entry.id)
+    code, text = run_unattended(ctx, UNATTENDED)
+    assert code == 0
+    assert [p.kind for p in pending.list_proposals(ctx)] == ["schedule-install"]
+    assert path_entry.id not in text
+    assert path_entry.preview["title"] not in text
+    on_disk = list((ctx.state_dir() / "pending").glob("path-entry-*.json"))
+    assert len(on_disk) == 1
+
+
+def test_an_explicit_proposal_after_a_rejection_still_goes_through(ctx_factory):
+    ctx = ctx_factory(run=FakeRun())
+    first = pending.propose(ctx, "path-entry", {}, why="")
+    pending.reject(ctx, first.id)
+    again = pending.propose(ctx, "path-entry", {}, why="")
+    assert again.status == "pending" and again.id != first.id
+
+
+def test_skip_if_rejected_returns_the_rejected_entry_and_writes_nothing(ctx_factory):
+    ctx = ctx_factory(run=FakeRun())
+    first = pending.propose(ctx, "path-entry", {}, why="")
+    pending.reject(ctx, first.id)
+    files = sorted((ctx.state_dir() / "pending").iterdir())
+    got = pending.propose(ctx, "path-entry", {}, why="", skip_if_rejected=True)
+    assert (got.id, got.status) == (first.id, "rejected")
+    assert sorted((ctx.state_dir() / "pending").iterdir()) == files
+
+
+def test_an_unattended_update_with_a_corrupt_settings_file_completes_and_leaves_it(
+    ctx_factory,
+):
+    """M-11: the nightly update reads settings.toml only for the schedule time; a file it
+    can't parse means the default time, never a failed update or a rewritten file."""
+    from installer.state import InstallState
+
+    ctx = ctx_factory(assume_yes=True, run=FakeRun())
+    path = ctx.state_dir() / settings.SETTINGS_NAME
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"[updates]\ntime = \n")  # not valid TOML
+    before = path.read_bytes()
+    state = InstallState(True, True, True, True, True, True)
+    code, _text = run_unattended(ctx, ["--update", "--yes"], rec=Recorder(state=state))
+    assert code == 0
+    assert path.read_bytes() == before
+    schedule = [p for p in pending.list_proposals(ctx) if p.kind == "schedule-install"]
+    assert [p.params for p in schedule] == [{"time": "06:00"}]
+
+
+def _rejected_then_proposed_again(ctx, kind, params):
+    first = pending.propose(ctx, kind, params, why="")
+    assert first.status == "pending"
+    pending.reject(ctx, first.id)
+    files = sorted((ctx.state_dir() / "pending").iterdir())
+    got = pending.propose(ctx, kind, params, why="", skip_if_rejected=True)
+    assert (got.id, got.status) == (first.id, "rejected")
+    assert sorted((ctx.state_dir() / "pending").iterdir()) == files
+    assert pending.list_proposals(ctx) == []  # nothing queued
+
+
+def test_a_rejected_schedule_install_stays_rejected(ctx_factory):
+    """The nightly run proposes the schedule again every night: a person's no stands."""
+    _rejected_then_proposed_again(ctx_factory(run=FakeRun()), "schedule-install", {"time": "06:00"})
+
+
+def test_a_rejected_runtime_install_stays_rejected(ctx_factory, monkeypatch):
+    from installer.engine import appliers
+
+    monkeypatch.setattr(appliers, "_read_os_release", lambda: 'ID=ubuntu\nID_LIKE="debian"\n')
+    ctx = dataclasses.replace(
+        ctx_factory(platform="linux", run=no_runtime), exists=lambda _p: False
+    )
+    _rejected_then_proposed_again(ctx, "runtime-install", {"runtime": "docker-engine"})
+
+
+def proposed_time(ctx):
+    queue = cli._ProposalQueue(lambda: ctx)
+    assert queue.propose("schedule-install", {}, "why")
+    [proposal] = pending.list_proposals(ctx)
+    return proposal.params["time"]
+
+
+def test_schedule_time_defaults_to_six(ctx_factory):
+    assert proposed_time(ctx_factory(assume_yes=True, run=FakeRun())) == "06:00"
+
+
+def test_schedule_time_uses_the_saved_setting(ctx_factory):
+    ctx = ctx_factory(assume_yes=True, run=FakeRun())
+    settings.save(ctx, {"updates.time": "07:45"})
+    assert proposed_time(ctx) == "07:45"
+
+
+def test_schedule_time_prefers_the_time_already_in_the_crontab(ctx_factory):
+    from installer import cron
+
+    line = cron.cron_line(ctx_factory().repo_root, time="09:15") + "\n"
+    ctx = ctx_factory(assume_yes=True, run=FakeRun([RunResult(0, line, "")] * 3))
+    settings.save(ctx, {"updates.time": "07:45"})
+    assert settings.schedule_install_params(ctx) == {"time": "09:15"}
+
+
+def emb20(ctx, *, platform, os_release="", propose=None, brew=True):
+    out = Console(file=io.StringIO(), width=200)
+    with pytest.raises(errors.SetupError) as exc:
+        docker_ladder.ensure_docker(
+            out,
+            FakeRun([ABSENT]),
+            platform=platform,
+            assume_yes=True,
+            which=(lambda n: "/opt/homebrew/bin/brew" if brew and n == "brew" else None),
+            os_release_text=os_release,
+            input_fn=lambda: "",
+            sleep=lambda s: None,
+            exists=lambda p: False,
+            env={"PATH": "/usr/bin"},
+            home="/home/tester",
+            propose=propose,
+        )
+    return exc.value
+
+
+def test_emb20_under_yes_names_the_approve_id(ctx_factory):
+    ctx = ctx_factory(assume_yes=True, run=no_runtime, platform="darwin")
+    ctx = dataclasses.replace(ctx, which=lambda n: "/opt/homebrew/bin/brew")
+    queue = cli._ProposalQueue(lambda: ctx)
+    err = emb20(ctx, platform="macos", propose=queue.propose)
+    assert err.code == "EMB-20"
+    [proposal] = pending.list_proposals(ctx)
+    assert proposal.kind == "runtime-install" and proposal.params == {"runtime": "orbstack"}
+    assert f"embeddington approve {proposal.id}" in err.fix
+
+
+def test_emb20_on_linux_proposes_docker_engine(ctx_factory):
+    ctx = ctx_factory(assume_yes=True, run=no_runtime, platform="linux")
+    queue = cli._ProposalQueue(lambda: ctx)
+    err = emb20(
+        ctx, platform="linux", os_release="ID=ubuntu\nID_LIKE=debian\n", propose=queue.propose
+    )
+    [proposal] = pending.list_proposals(ctx)
+    assert proposal.params == {"runtime": "docker-engine"}
+    assert f"embeddington approve {proposal.id}" in err.fix
+
+
+def test_emb20_without_a_propose_callable_is_unchanged():
+    err = emb20(None, platform="macos", propose=None)
+    assert err.code == "EMB-20"
+    assert "embeddington approve" not in err.fix
+
+
+def test_emb20_when_proposing_fails_keeps_the_old_text():
+    def refuse(kind, params, why):
+        raise errors.SetupError("EMB-72", "no", "no")
+
+    err = emb20(None, platform="macos", propose=refuse)
+    assert err.code == "EMB-20"
+    assert "embeddington approve" not in err.fix
+
+
+def test_emb20_without_an_installable_runtime_proposes_nothing():
+    calls = []
+    err = emb20(
+        None, platform="macos", brew=False, propose=lambda *a: calls.append(a) or "x-000000"
+    )
+    assert err.code == "EMB-20" and calls == []
