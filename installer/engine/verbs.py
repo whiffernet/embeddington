@@ -420,7 +420,9 @@ def flow_json_verb(args, ctx, *, kind, argv, deps, get_deps, input_fn):
         input_fn: Prompt reader for the flow.
 
     Returns:
-        The flow's own exit code.
+        1 when the flow returned non-zero or recorded an error card during the run; else 3
+        when anything is waiting in Pending; else 0. (Without ``--json`` the flow's own
+        code is returned unchanged.)
     """
     from installer import cli
 
@@ -436,15 +438,21 @@ def flow_json_verb(args, ctx, *, kind, argv, deps, get_deps, input_fn):
     waiting = [
         {"id": p.id, "title": p.preview.get("title", p.kind)} for p in pending.list_proposals(ctx)
     ]
+    if code != 0 or raised:
+        exit_code = jsonout.EXIT_FAILED
+    elif waiting:
+        exit_code = jsonout.EXIT_WAITING
+    else:
+        exit_code = jsonout.EXIT_OK
     jsonout.emit(
         {
             "schema": 1,
             "kind": kind,
-            "ok": code == 0,
-            "exit_code": code,
+            "ok": exit_code != jsonout.EXIT_FAILED,
+            "exit_code": exit_code,
             "errors": raised[::-1],
             "pending": waiting,
             "status": report,
         }
     )
-    return code
+    return exit_code

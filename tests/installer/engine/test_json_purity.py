@@ -72,8 +72,8 @@ def machine(ctx_factory, tmp_path, monkeypatch):
         deps = make_deps(rec)
         queue = cli._ProposalQueue(lambda: ctx)
         deps["propose"], deps["waiting"] = queue.propose, queue.waiting
-        deps["install_cron"] = rec.step("install_cron", "skipped-unattended")
-        deps["offer_path_entry"] = lambda console, assume_yes, input_fn: "pending-unattended"
+        deps["install_cron"] = rec.step("install_cron", "installed")
+        deps["offer_path_entry"] = lambda console, assume_yes, input_fn: "on-path"
         return SimpleNamespace(ctx=ctx, rec=rec, deps=deps)
 
     return make
@@ -201,8 +201,8 @@ def _step(key):
 
 # (id, argv, kind, where it blows up, whether the steps print and stream)
 CASES = [
-    ("status", ["status", "--json"], "status", (status, "collect_status"), False),
-    ("check", ["check", "--json"], "check", (cli, "_doctor_rows"), False),
+    ("status", ["status", "--json"], "status", (status, "collect_status"), True),
+    ("check", ["check", "--json"], "check", (cli, "_doctor_rows"), True),
     ("settings", ["settings", "--json"], "settings", (settings, "view"), False),
     (
         "settings-set",
@@ -308,3 +308,54 @@ def test_a_keyboard_interrupt_is_not_turned_into_a_document(machine, monkeypatch
     m.deps["detect_state"] = _boom(KeyboardInterrupt())
     with pytest.raises(KeyboardInterrupt):
         command.main(["update", "--json", "--yes"], deps=m.deps)
+
+
+# --- update/start --json exit codes (R44) -------------------------------------------------
+
+
+def _exit_case(machine, capfd, *, card=False, waiting=False):
+    m = machine()
+    state = m.ctx.state_dir()
+    if waiting:
+        m.deps["propose"]("path-entry", {}, "because")
+
+    def step(_console):
+        if card:
+            err = SetupError("EMB-42", "recorded but the flow went on", "retry")
+            cards.record(state, err, flow="update", at=m.ctx.now().isoformat(timespec="seconds"))
+        return m.rec.state
+
+    m.deps["detect_state"] = step
+    return run_json(["update", "--json", "--yes"], m.deps, capfd)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "want"),
+    [
+        ({}, 0),
+        ({"waiting": True}, 3),
+        ({"card": True}, 1),
+        ({"card": True, "waiting": True}, 1),
+    ],
+    ids=["clean", "pending", "card-with-flow-ok", "card-beats-pending"],
+)
+def test_update_json_exit_code_rule(machine, capfd, kwargs, want):
+    code, doc, _ = _exit_case(machine, capfd, **kwargs)
+    assert code == doc["exit_code"] == want
+    assert doc["ok"] is (want != 1)
+    if kwargs.get("waiting"):
+        assert doc["pending"]
+
+
+def test_update_json_exit_code_is_1_when_the_flow_fails(machine, monkeypatch, capfd):
+    m = machine()
+    monkeypatch.setattr(cli, "main", lambda *a, **k: 1)
+    code, doc, _ = run_json(["start", "--json", "--yes"], m.deps, capfd)
+    assert code == doc["exit_code"] == 1 and doc["ok"] is False
+
+
+def test_update_without_json_keeps_the_flows_own_exit_code(machine, monkeypatch):
+    m = machine()
+    m.deps["propose"]("path-entry", {}, "because")  # waiting, yet the plain verb stays 0
+    monkeypatch.setattr(cli, "main", lambda *a, **k: 0)
+    assert command.main(["update", "--yes"], deps=m.deps) == 0

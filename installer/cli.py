@@ -1087,8 +1087,11 @@ def _doctor_json(deps):
     def rows_of(items):
         return [{"name": n, "ok": bool(ok), "detail": d} for n, ok, d in items]
 
+    from installer.engine import jsonout
+
     try:
-        results, rows, healthy = _doctor_rows(deps)
+        with jsonout.stdout_to_stderr():  # a step that prints must not reach the document
+            results, rows, healthy = _doctor_rows(deps)
     except errors.SetupError as err:
         print(
             json.dumps(

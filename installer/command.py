@@ -20,11 +20,12 @@ the result as one document.
 """
 
 import argparse
+import contextlib
 import json
 import sys
 
 from installer import cli, runner, status, ui
-from installer.engine import bundle
+from installer.engine import bundle, jsonout
 
 
 def _log_lines(text):
@@ -251,8 +252,12 @@ def _dispatch(args, console, repo_root, deps, input_fn):
     if args.command in (None, "status"):
         if args.command is None and _interactive():
             return cli.main([], console=console, deps=deps, input_fn=input_fn)
-        report = status.collect_status(get_deps(), run=runner.run, repo_root=repo_root)
-        if getattr(args, "json", False):
+        as_json = getattr(args, "json", False)
+        # Steps may print or stream; under --json that must not reach stdout.
+        quiet = jsonout.stdout_to_stderr() if as_json else contextlib.nullcontext()
+        with quiet:
+            report = status.collect_status(get_deps(), run=runner.run, repo_root=repo_root)
+        if as_json:
             print(json.dumps(report, indent=2))
         else:
             status.render_status(console, report)
