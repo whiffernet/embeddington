@@ -357,3 +357,79 @@ def test_same_edge_key_with_different_endpoints_in_one_bundle_is_refused():
         _edge("a", key="R5", to="entities_v3/E3"),
     ]
     _assert_store_refusal(lambda q, a: None, bundle)
+
+
+# --- Malformed values must surface as RecordError, never a bare TypeError/ValueError ---
+
+
+def _bad_confidence(value):
+    entry = {**_entry("a"), "confidence": value}
+    return _edge("a", key="R1", entries=[entry])
+
+
+def _bad_variants(value):
+    rec = _entity("a", "E1")
+    rec["doc"] = {**rec["doc"], "name_variants": value}
+    return rec
+
+
+@pytest.mark.parametrize(
+    "bad_record",
+    [
+        pytest.param(_bad_confidence("high"), id="confidence-string"),
+        pytest.param(_bad_confidence([1]), id="confidence-list"),
+        pytest.param(_bad_variants([{"x": 1}]), id="name-variants-unhashable"),
+        pytest.param(_bad_variants(["x", 1]), id="name-variants-mixed-types"),
+        pytest.param(
+            records.in_release(records.edge_delete("R1"), "a") | {"_key": {"x": 1}},
+            id="edge-delete-unhashable-key",
+        ),
+        pytest.param(
+            records.in_release(records.entity_delete("E1"), "a") | {"_key": {"x": 1}},
+            id="entity-delete-unhashable-key",
+        ),
+        pytest.param(
+            records.point_delete_in_release("a", "x.md") | {"filename": ["x"]},
+            id="point-delete-list-filename",
+        ),
+        pytest.param(
+            records.point_delete_in_release("a", "x.md") | {"filename": 5},
+            id="point-delete-int-filename",
+        ),
+    ],
+)
+def test_malformed_value_is_record_error_and_writes_nothing(bad_record):
+    # The bad record comes after valid ones, so a partial apply would leave a trace.
+    _assert_refused_without_writes([*_bundle("a"), bad_record], "a", errors.RecordError)
+
+
+def test_stored_updated_at_of_another_type_is_record_error():
+    def seed(qdrant, arango):
+        _apply(_bundle("b"), "b", qdrant, arango)
+        arango.edges["R1"]["doc"]["updated_at"] = 5
+
+    incoming = _edge("a")
+    incoming["doc"]["updated_at"] = "2026"
+    qdrant, arango = FakeQdrant(), FakeArango()
+    seed(qdrant, arango)
+    before = _snapshot(qdrant, arango)
+    with pytest.raises(errors.RecordError):
+        _apply([_hdr("a"), _point("a"), incoming], "a", qdrant, arango)
+    assert _snapshot(qdrant, arango) == before
+
+
+@pytest.mark.parametrize("filename", ["", None, ["x"], 5])
+def test_point_delete_filename_must_be_nonempty_string(filename):
+    rec = records.point_delete_in_release("a", "x.md") | {"filename": filename}
+    with pytest.raises(errors.RecordError):
+        records.validate_release_record(rec, "a")
+
+
+@pytest.mark.parametrize("key", ["", None, ["x"], {"x": 1}, 5])
+def test_entity_and_edge_delete_key_must_be_nonempty_string(key):
+    for rec in (
+        records.entity_delete_in_release("a", "E1"),
+        records.edge_delete_in_release("a", "R1"),
+    ):
+        with pytest.raises(errors.RecordError):
+            records.validate_release_record({**rec, "_key": key}, "a")

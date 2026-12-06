@@ -337,3 +337,40 @@ def test_arango_entity_id_follows_retarget(fake_arango_db):
     assert w.entity_id("E1") == "entities_v2/E1"
     w.retarget(entities="entities_v3", relationships="relationships_v3")
     assert w.entity_id("E1") == "entities_v3/E1"
+
+
+def test_apply_release_diff_through_real_writers(fake_qdrant_client, fake_arango_db):
+    """Two releases share a filename, entities and an edge; a delete in one leaves the other."""
+    from embeddington.apply.apply_release import apply_release_diff
+    from tests.apply.test_apply_release import _bundle, _hdr
+
+    qw = writers.QdrantConsumerWriter(fake_qdrant_client, collection="technology")
+    aw = writers.ArangoConsumerWriter(fake_arango_db)
+
+    def apply(bundle, release):
+        return apply_release_diff(lambda: iter(bundle), release, qw, aw)
+
+    apply(_bundle("a"), "a")
+    apply(_bundle("b"), "b")
+    apply(_bundle("a"), "a")  # re-applying a changes nothing
+    deletes = [
+        _hdr("a"),
+        records.point_delete_in_release("a", "shared.md"),
+        records.entity_delete_in_release("a", "E1"),
+        records.entity_delete_in_release("a", "E2"),
+    ]
+    apply(deletes, "a")
+
+    assert set(fake_qdrant_client.points) == {"b-p1"}
+    entities = fake_arango_db.collections["entities_v2"]
+    edges = fake_arango_db.collections["relationships_v2"]
+    # The shared edge still touches both entities, so they stay, minus release a.
+    assert entities["E1"]["releases"] == ["b"]
+    assert entities["E2"]["releases"] == ["b"]
+    assert edges["R1"]["_from"] == "entities_v3/E1"
+    assert [e["release"] for e in edges["R1"]["provenance"]] == ["a", "b"]
+
+    apply([_hdr("a"), records.edge_delete_in_release("a", "R1")], "a")
+    assert [e["release"] for e in edges["R1"]["provenance"]] == ["b"]
+    for stored in (*entities.values(), *edges.values()):
+        assert "_id" not in stored and "_rev" not in stored

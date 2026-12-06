@@ -194,6 +194,8 @@ def trim_edge_provenance(stored, release):
     Returns:
         None when no entries remain (the edge should be deleted); otherwise a
         new edge doc with canonical provenance and recomputed derived fields.
+        Entries with no ``release`` key (or an empty one) never match, so they
+        are always kept; an edge holding only such entries is never deleted.
 
     Raises:
         RecordError: If ``stored`` has no provenance list.

@@ -213,6 +213,11 @@ def entity_delete_in_release(release, key):
     return in_release(entity_delete(key), release)
 
 
+def _nonempty_str(value):
+    """Return True when ``value`` is a non-empty string."""
+    return isinstance(value, str) and bool(value)
+
+
 def validate_release_record(record, release):
     """Raise RecordError unless a record is well formed and belongs to ``release``.
 
@@ -256,10 +261,10 @@ def validate_release_record(record, release):
             if not isinstance(doc, dict) or doc.get("releases") != [release]:
                 raise RecordError(f"entity doc.releases must be exactly [{release!r}]")
     elif kind == "point":
-        if not record.get("filename"):
-            raise RecordError("point delete requires filename")
-    elif not record.get("_key"):
-        raise RecordError(f"{kind} delete requires _key")
+        if not _nonempty_str(record.get("filename")):
+            raise RecordError("point delete requires filename to be a non-empty string")
+    elif not _nonempty_str(record.get("_key")):
+        raise RecordError(f"{kind} delete requires _key to be a non-empty string")
 
 
 def encode(record):

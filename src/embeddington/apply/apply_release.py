@@ -12,7 +12,9 @@ that cannot merge with what is stored, is refused whole, a bad line at the very 
 included. That guarantee assumes ``open_records()`` yields the same records on both
 calls. Pass 2 applies the records in file order. Every write is a keyed merge or a
 delete that tolerates an absent target, so re-applying a bundle leaves the store
-unchanged. Upsert bundles for different releases commute. Deletes do not always
+unchanged. Upsert bundles for different releases commute when the releases' docs agree on
+the keys the merge does not combine (an edge's other keys are last-writer-wins; an
+entity keeps its name, type and other keys from the stored doc). Deletes do not always
 commute with another release's upserts, because an entity's ``source_documents``
 carry no release tag and an entity delete leaves them in place.
 """
@@ -86,7 +88,19 @@ class _StorePreflight:
         return doc
 
     def check(self, rec):
-        """Raise RecordError if pass 2 would fail to merge ``rec`` with the store."""
+        """Raise RecordError if pass 2 would fail to merge ``rec`` with the store.
+
+        A malformed value that makes a merge rule raise TypeError or ValueError
+        (for example a non-numeric confidence) is reported as a RecordError.
+        """
+        try:
+            self._check(rec)
+        except (TypeError, ValueError) as exc:
+            raise RecordError(
+                f"cannot merge {rec['op']} {rec['kind']} {rec.get('_key')!r}: {exc}"
+            ) from exc
+
+    def _check(self, rec):
         op, kind = rec["op"], rec["kind"]
         if kind == "edge":
             stored = self._stored(self._edges, self._arango.get_edge, rec["_key"])

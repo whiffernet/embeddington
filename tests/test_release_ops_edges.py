@@ -316,3 +316,18 @@ def test_merge_refuses_incoming_entry_from_another_release():
     untagged = edge([{k: v for k, v in entry("australia", "c.md").items() if k != "release"}])
     with pytest.raises(RecordError):
         merge_edge_provenance(stored, untagged, "australia")
+
+
+def test_trim_keeps_entries_without_a_release_tag():
+    """Pins current behaviour: untagged entries are never trimmed, so an edge holding
+    only untagged entries is rewritten rather than deleted."""
+    empty_tag = entry(release="", source_document="old.md")
+    no_tag = {k: v for k, v in entry(source_document="older.md").items() if k != "release"}
+
+    mixed = trim_edge_provenance(edge([empty_tag, no_tag, "brazil:a.md"]), "brazil")
+    assert mixed is not None
+    assert {e["source_document"] for e in mixed["provenance"]} == {"old.md", "older.md"}
+
+    only_untagged = trim_edge_provenance(edge([empty_tag, no_tag]), "brazil")
+    assert only_untagged is not None
+    assert len(only_untagged["provenance"]) == 2
