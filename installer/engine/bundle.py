@@ -47,16 +47,21 @@ _MASKED_RE = re.compile(_MASKED)
 # A secret-named key, its separator and, for a quoted value, the opening quote. Only the
 # key is matched, never the value, so a non-secret key's text is scanned like any other.
 _KEY_AT = re.compile(
-    r"""(?P<key>[A-Za-z0-9_.-]+)(?:\\?["'])?(?P<sep>[ \t]*[=:][ \t]*)(?P<open>(?:\\?["'])?)"""
+    r"""(?<![A-Za-z0-9_.-])(?P<key>[A-Za-z0-9_.-]+)(?P<close>(?:\\?["'])?)"""
+    r"""(?P<sep>[ \t]*[=:][ \t]*)(?P<open>(?:\\?["'])?)"""
 )
 _FLAG = re.compile(
     r"(?<![\w-])(?P<key>--[A-Za-z0-9_.-]+)(?P<gap>[ \t]+)(?!set \(length )(?P<val>\S+)"
 )
-_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://(?P<run>\S+)")
+_URL = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://(?P<run>\S+)")
 _BEARER = re.compile(r"(?P<head>\bBearer\s+)(?P<val>[A-Za-z0-9._~+/=-]{4,})", re.I)
-_ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(.*?)\s*$")
-_PLAIN_LEAD = re.compile(r"(?:null|none|true|false|-?\d+(?:\.\d+)?)\s*[,}\]]", re.I)
-_PLAIN_VALUE = re.compile(r"(?:null|none|true|false|[{\[]\]?}?|-?\d+(?:\.\d+)?)", re.I)
+_ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=(.*)$")
+_NON_SPACE = re.compile(r"\S*")
+# Under a secret-named key only these are not secrets: a literal, or the start/end of a
+# container. Numbers are masked. A literal followed by more text only counts in JSON
+# text (a quoted key), where `null,` ends the value.
+_PLAIN_LEAD = re.compile(r"(?:null|none|true|false)\s*[,}\]]", re.I)
+_PLAIN_VALUE = re.compile(r"(?:null|none|true|false|[{\[]\]?}?)", re.I)
 
 
 def _label(length):
@@ -123,7 +128,7 @@ def _pairs_from_env_file(path):
     for line in lines:
         hit = _ENV_LINE.match(line)
         if hit and not line.lstrip().startswith("#"):
-            for form in _env_values(hit.group(2)):
+            for form in _env_values(hit.group(2).strip()):
                 yield hit.group(1), form
 
 
@@ -150,7 +155,9 @@ def secret_values(ctx):
         if _is_secret_key(key):
             values.add(value)
         values.update(_userinfo_secrets(value))
-    kept = [v for v in values if len(v) >= MIN_SECRET_LENGTH]
+    # Short all-digit values are limits and ports, not secrets: listing them would break
+    # every JSON number of that value. Key-form masking still covers them.
+    kept = [v for v in values if len(v) >= MIN_SECRET_LENGTH and not (v.isdigit() and len(v) < 6)]
     return sorted(kept, key=lambda v: (-len(v), v))
 
 
@@ -188,7 +195,7 @@ def _mask_keyed(text):
             end = _quoted_end(text, start, opener)
             value = text[start:end]
         elif "=" in hit.group("sep"):
-            end = start + len(re.match(r"\S*", text[start:]).group(0))
+            end = _NON_SPACE.match(text, start).end()
             value = text[start:end]
             if _MASKED_RE.match(text, start):
                 continue
@@ -197,7 +204,9 @@ def _mask_keyed(text):
             end = len(text) if line_end < 0 else line_end
             value = text[start:end].rstrip()
             end = start + len(value)
-            if _PLAIN_VALUE.fullmatch(value.rstrip(",")) or _PLAIN_LEAD.match(value):
+            if _MASKED_RE.match(text, start) or _PLAIN_VALUE.fullmatch(value.rstrip(",")):
+                continue
+            if hit.group("close") and _PLAIN_LEAD.match(value):
                 continue
         if not value or re.fullmatch(_MASKED, value):
             continue
@@ -270,6 +279,8 @@ def _mask_data(value, secrets, *, secret=False):
         return [_mask_data(v, secrets, secret=secret) for v in value]
     if isinstance(value, str):
         return _label(len(value)) if secret and value else mask(value, secrets)
+    if secret and isinstance(value, (int, float)) and not isinstance(value, bool):
+        return _label(len(str(value)))
     return value
 
 

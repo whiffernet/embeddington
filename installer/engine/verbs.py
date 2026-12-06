@@ -8,7 +8,7 @@ from pathlib import Path
 from installer import ui
 from installer.engine import bundle, cards, display, jsonout, pending, plan, settings
 from installer.engine.levels import Route
-from installer.errors import SetupError
+from installer.errors import Evidence, SetupError
 
 
 def _say(ctx, text):
@@ -319,10 +319,19 @@ def logs_verb(args, ctx):
         ctx: The EngineContext.
 
     Returns:
-        0, or 1 when none of the requested services could be read; a service that
-        can't be read says why in its section.
+        0 when at least one requested service was read (the rest say why in their
+        section), 1 with an error card (EMB-21) when none could be.
     """
     text, readable = bundle.logs_report(ctx, service=args.service, lines=args.lines)
+    if not readable:
+        tail = "\n".join(text.splitlines()[-20:])
+        err = SetupError(
+            "EMB-21",
+            "Couldn't read any container logs.",
+            "Check that Docker is running and the stack is up: embeddington start",
+            evidence=Evidence("docker compose logs", None, tail),
+        )
+        return _fail(ctx, args, err, "logs")
     if args.json:
         jsonout.emit({"schema": 1, "kind": "logs", "text": text})
     else:

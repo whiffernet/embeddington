@@ -19,6 +19,8 @@ from installer.runner import RunResult
 from tests.installer.test_cli import Recorder, make_deps
 from tests.installer.test_status import UP
 
+PERF_SIZE = 1_000_000
+
 SECTIONS = [
     "Versions",
     "Machine",
@@ -535,8 +537,143 @@ def test_logs_human_output_is_one_line_per_log_line(ctx_factory):
     assert "⏎" not in "".join(shown)
 
 
-def test_logs_exit_1_only_when_every_service_is_unreadable(ctx_factory):
+def test_logs_with_every_service_unreadable_is_an_error_card(ctx_factory, capsys):
     down = make_ctx(ctx_factory, run=Router(compose_error=OSError("no docker")))
     args = argparse.Namespace(service=None, lines=5, json=False)
     assert verbs.logs_verb(args, down) == 1
-    assert "(couldn't read: no docker)" in down.console.file.getvalue()
+    assert "EMB-21" in down.console.file.getvalue()
+    from installer.engine import cards
+
+    assert cards.recent_cards(down.state_dir())[0]["code"] == "EMB-21"
+    as_json = argparse.Namespace(service="embed", lines=5, json=True)
+    assert verbs.logs_verb(as_json, down) == 1
+    doc = json.loads(capsys.readouterr().out)
+    assert (doc["schema"], doc["kind"], doc["error"]["code"]) == (1, "logs", "EMB-21")
+
+
+def test_logs_with_one_service_readable_still_exits_0(ctx_factory):
+    class OneUp(Router):
+        def __call__(self, cmd, **kw):
+            if cmd[-1] == "arango":
+                return super().__call__(cmd, **kw)
+            return RunResult(1, "", "service not running")
+
+    ctx = make_ctx(ctx_factory, run=OneUp("fine"))
+    assert verbs.logs_verb(argparse.Namespace(service=None, lines=5, json=False), ctx) == 0
+    shown = ctx.console.file.getvalue()
+    assert "arango: fine" in shown and "(couldn't read: service not running)" in shown
+
+
+# --- round 2: valid JSON, linear time, numbers, spellings ----------------------------
+
+
+def json_blocks(text):
+    import re
+
+    return re.findall(r"```json\n(.*?)\n```", text, re.S)
+
+
+def test_every_json_block_stays_valid_when_colon_secrets_are_masked(ctx_factory):
+    from installer.engine import cards
+    from installer.errors import Evidence
+
+    ctx = make_ctx(ctx_factory)
+    tails = [
+        "arango | password: CANARYC rest",
+        "GET / Authorization: Basic CANARYB",
+        "curl -H api-key: CANARYK",
+        "line one\nline two password: CANARYM\nline three",
+    ]
+    for i, tail in enumerate(tails):
+        err = SetupError("EMB-31", "failed", "fix", evidence=Evidence("docker compose up", 1, tail))
+        cards.record(ctx.state_dir(), err, flow="start", at=f"2026-12-05T12:00:0{i}+00:00")
+    deps = make_deps(Recorder(state=UP))
+
+    def boom(_console):
+        raise RuntimeError("connect failed, api-key: CANARYSC")
+
+    deps["detect_state"] = boom
+    text = bundle.build_bundle(ctx, deps=deps)
+    blocks = json_blocks(text)
+    assert len(blocks) >= 6
+    for block in blocks:
+        json.loads(block)
+    for word in ("CANARYC", "CANARYB", "CANARYK", "CANARYM", "CANARYSC"):
+        assert word not in text
+    assert "set (length 8)" in text  # CANARYSC
+
+
+def test_masked_colon_values_are_not_masked_again():
+    once = bundle.mask("x password: CANARYC rest", [])
+    assert once == "x password: set (length 12)"
+    assert bundle.mask(once, []) == once
+    wrapped = '{"a": "password: set (length 7)", "b": 1}'
+    assert bundle.mask(wrapped, []) == wrapped
+
+
+@pytest.mark.parametrize(
+    "make_text",
+    [
+        lambda n: "a" * n,
+        lambda n: "0123456789abcdef" * (n // 16),
+        lambda n: "password=X\n" * (n // 11),
+        lambda n: "http://" + "a" * n,
+        lambda n: "-- " * (n // 3),
+        lambda n: " " * n + "=",
+    ],
+    ids=["letters", "hex", "repeated-keys", "long-url", "dashes", "spaces"],
+)
+def test_mask_runs_in_linear_time(make_text):
+    import time
+
+    text = make_text(PERF_SIZE)
+    start = time.monotonic()
+    bundle.mask(text, [])
+    assert time.monotonic() - start < 2
+
+
+def test_env_parsing_is_linear_on_a_long_whitespace_line(tmp_path):
+    import time
+
+    path = tmp_path / ".env"
+    path.write_text("KEY=" + "a b " * (PERF_SIZE // 4) + "\n")
+    start = time.monotonic()
+    list(bundle._pairs_from_env_file(path))
+    assert time.monotonic() - start < 2
+
+
+def test_numbers_under_a_secret_key_are_masked():
+    out = bundle._json({"PASSWORD": 83920174, "limit": 5, "ok": True, "n": None}, [])
+    assert json.loads(out[len("```json\n") : -len("\n```")]) == {
+        "PASSWORD": "set (length 8)",
+        "limit": 5,
+        "ok": True,
+        "n": None,
+    }
+    assert bundle.mask("password: 83920174", []) == "password: set (length 8)"
+
+
+def test_a_literal_does_not_hide_the_rest_of_an_unquoted_value():
+    for text in ("password: true, CANARYPL", "api_token: 1234, user CANARYPL2"):
+        assert "CANARYPL" not in bundle.mask(text, [])
+    plain = '{"QDRANT_API_KEY": null, "has_token": false}'
+    assert bundle.mask(plain, []) == plain
+
+
+def test_short_numeric_known_values_stay_off_the_list(ctx_factory):
+    ctx = make_ctx(ctx_factory, env={"MAX_TOKENS": "12000", "DB_PASSWORD": "83920174"})
+    found = bundle.secret_values(ctx)
+    assert "12000" not in found and "83920174" in found
+    assert bundle.mask('{"limit": 12000, "pin": 83920174}', found) == (
+        '{"limit": 12000, "pin": set (length 8)}'
+    )
+    text = bundle.build_bundle(ctx, deps=make_deps(Recorder(state=UP)))
+    for block in json_blocks(text):
+        json.loads(block)
+
+
+def test_known_values_are_masked_in_their_json_spellings():
+    quote = 'pa"ssCANARYS'
+    assert bundle.mask('{"x": "pa\\"ssCANARYS"}', [quote]) == '{"x": "set (length 12)"}'
+    assert "CANARYS" not in bundle.mask('{"x": "p\\u00e4ssCANARYS"}', ["pässCANARYS"])
+    assert "CANARYS" not in bundle.mask("p\\\\ssCANARYS", ["p\\ssCANARYS"])
