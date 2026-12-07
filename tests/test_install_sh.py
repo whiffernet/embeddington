@@ -115,6 +115,9 @@ _URL_CREDENTIALS = [
     ("https://me@x.example:CANARY://CANARY@h.example/x", "CANARY", "h.example/x"),
     # The longest such password both hide: 256 characters, as the first reading did.
     ("https://u:CANARY://" + "x" * 241 + "CANARY@h.example/x", "CANARY", "h.example/x"),
+    # The reach is 256 bytes of UTF-8, as the launcher's sed counts under LC_ALL=C: here
+    # 136 characters and 256 bytes, each é being two.
+    ("https://u:CANARY://" + "é" * 120 + "xCANARY@h.example/x", "CANARY", "h.example/x"),
     # A password holding a raw / and then a raw @: hidden up to the last @ before the
     # next /, which a path@ref (repo.git@v1) can't reach, its / coming first.
     ("https://u:CANARY/A@CANARY@h.example/x", "CANARY", "h.example/x"),
@@ -154,8 +157,10 @@ _HIDDEN_ON_PURPOSE = [
 #   - a token, or a user, holding a raw / reads as a host and a path (host/repo.git@v1);
 #   - a password holding a raw @ and, after it, a raw / reads as a userinfo, a host and a
 #     path with an @ in it (user:pw@host/x@y), so only the part up to that first @ hides;
-#   - a password holding :// is hidden up to 256 characters long; past that, the first
-#     part shows (the rest reads as a URL of its own, and is hidden as one).
+#   - a password holding :// is hidden up to 256 bytes long (UTF-8: an é is two); past
+#     that it shows, all of it, or only the part up to the :// when the text before the
+#     :// reads as a scheme (the rest is then a URL of its own, and is hidden as one);
+#   - so does one over 256 bytes that starts with //, the user's : making the ://.
 # docs/troubleshooting.md says what a password must not hold, and to percent-encode it.
 _KNOWN_LIMITS = [
     # (line, what both writers print)
@@ -166,6 +171,18 @@ _KNOWN_LIMITS = [
     (  # 257 characters: one past the longest :// password that hides
         "https://u:CANARY://" + "x" * 242 + "CANARY@h.example/x",
         "https://u:CANARY://***@h.example/x",
+    ),
+    (  # 136 characters but 257 bytes: one byte past the reach
+        "https://u:CANARY://" + "é" * 121 + "CANARY@h.example/x",
+        "https://u:CANARY://***@h.example/x",
+    ),
+    (  # 146 characters, 276 bytes, and no scheme before its ://: all of it shows
+        "https://u:CANARY" + "é" * 130 + "://xCANARY@h.example/p",
+        "https://u:CANARY" + "é" * 130 + "://xCANARY@h.example/p",
+    ),
+    (  # over 256 bytes, starting with //
+        "https://://" + "z" * 260 + "CANARY@h.example/p",
+        "https://://" + "z" * 260 + "CANARY@h.example/p",
     ),
 ]
 # What the launcher writes where runlog writes ***@.
@@ -252,11 +269,24 @@ def test_both_redactors_print_the_same_line_for_every_row():
 
 def test_both_redactors_print_the_same_line_for_generated_lines():
     """The table holds the shapes someone thought of; these are the ones nobody did. The
-    seed is fixed, so a failure names a line that fails again."""
+    seed is fixed, so a failure names a line that fails again.
+
+    Short pieces glued at random make the lines of the first kind. The second kind are
+    passwords on either side of the 256 reach, built from runs of 2-, 3- and 4-byte
+    characters: sed counts bytes under LC_ALL=C, so a count of characters would part
+    from it there, and random gluing almost never builds such a line.
+    """
     rng = random.Random(184)
     pieces = ["https://", "://", "a", "B", "1", "12", ":", "/", "//", "@", " ", "\t", "-"]
     pieces += [".", "+", ",", "u:", "pw", "'", '"', "<", ">", "h.example", ":8080", "?", "é"]
+    pieces += ["€", "😀", "\u3000", "é" * 64, "x" * 100]
     lines = ["".join(rng.choices(pieces, k=rng.randint(1, 16))) for _ in range(5000)]
+    runs = ["é" * 40, "€" * 30, "😀" * 20, "x" * 50, "é", "x", "://", "/", ":", "@", " "]
+    for _ in range(2000):
+        password = "".join(rng.choices(runs, k=rng.randint(1, 10)))
+        before = rng.choice(["", "x,", "a://b,"])
+        user = rng.choice(["u", "", "me@x.example"])
+        lines.append(f"{before}https://{user}:{password}@h.example/p")
     for line, from_shell in zip(lines, _launcher_scrub_lines(lines), strict=True):
         assert from_shell.replace(_SHELL_MASK, "***@") == _python_scrub(line), line
 
