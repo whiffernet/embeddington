@@ -160,7 +160,8 @@ That's it: open Claude and ask ([how](#in-the-parlance-of-our-times-query-with-c
 
 **Something wrong?** Run `embeddington check`. It names what's broken, and
 [docs/troubleshooting.md](docs/troubleshooting.md) has the long version of each one;
-`embeddington bundle` writes one file, secrets masked, to paste into your Claude.
+`embeddington bundle` writes one file, secrets masked, to paste into your Claude
+([check it before you share it](docs/commands.md#the-verbs)).
 
 - Re-running the one command later is safe, from anywhere: the installer remembers where it
   put things and offers **Update / Repair / Uninstall** on a machine that already has it.

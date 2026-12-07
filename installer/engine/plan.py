@@ -787,7 +787,7 @@ def _wizard_steps(ctx, argv, deps):
         ctx.repo_root,
         args,
         run,
-        lambda text: runlog.note(log, text),
+        lambda text: runlog.note(log, text, redact=redact),
         propose=_no_proposal,
     )
     return steps, run, log

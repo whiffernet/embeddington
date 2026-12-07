@@ -10,12 +10,13 @@ Design constraints, in priority order:
   1. It must never break an install. Every write is guarded; an unwritable state dir, a
      full disk, or a handle that dies mid-run degrades to a silent no-op journal. The
      subprocess still runs and its result is returned untouched.
-  2. It must stay safe to share: people are told to send it. Every line `wrap` writes,
-     the command line and a failure's output tail alike, goes through a redactor first:
-     by default the userinfo of every URL (``user:password@`` or ``token@``) is hidden,
-     and the callers add the install's known passwords (`redactor`). No installer
-     subprocess carries a secret in argv, so the command line is otherwise as typed. The
-     file is private to its owner (0600), like a Pending entry.
+  2. It must stay safe to share: people are told to send it. Every line it writes,
+     `wrap`'s command lines and output tails and `note`'s lines alike, goes through a
+     redactor first: by default the userinfo of every URL (``user:password@`` or
+     ``token@``) is hidden, short of a few shapes it can't tell from a host and a path
+     (see `redact_urls`), and the callers add the install's known passwords
+     (`redactor`). No installer subprocess carries a secret in argv, so the command line
+     is otherwise as typed. The file is private to its owner (0600), like a Pending entry.
   3. It must not grow forever. The nightly job runs through the same entry point, so the
      file is trimmed to its trailing cap on open.
 
@@ -40,15 +41,40 @@ STREAM_MARKER = "[streamed]"
 # What a known secret value becomes in the journal (installer/stack.py writes the same).
 REDACTED = "***REDACTED***"
 
-# A URL's scheme and userinfo, the same reading as install.sh's URL_USERINFO. The scheme
-# is a whole run of scheme characters, so one glued to a flag or a digit (pip's
-# -ihttps://...) still matches; it starts only where a run starts, so each run is tried
-# once and the scan stays linear. The userinfo ends at the last @ before the first / (or
-# space or quote) after the scheme. With no @ there, a password holding a slash still
-# counts (user:pa/ss@host): a : before the first / and an @ within 256 characters.
-_URL = re.compile(
-    r"(?<![A-Za-z0-9+.-])(?P<scheme>[A-Za-z0-9+.-]+://)"
-    r"(?:[^/\s'\"<>]*@|[^/@:\s'\"<>]*:[^@\s'\"<>]{0,256}@)"
+# A URL's scheme and userinfo. install.sh's URL_USERINFO reads every line the same way,
+# with one exception below (a password's length is bytes there): tests/test_install_sh.py
+# runs one table and thousands of generated lines through both and compares what comes
+# out. (There, sed starts the scheme at its first letter; the line it prints is the same.)
+#
+# The scheme is a run of scheme characters with a letter in it, so one glued to a flag or
+# a digit (pip's -ihttps://...) still matches, and a run with no letter (12://) is not a
+# scheme. A match starts only where a run starts, so each run is tried once.
+_SCHEME = re.compile(r"(?<![A-Za-z0-9+.-])[0-9+.-]*[A-Za-z][A-Za-z0-9+.-]*://", re.ASCII)
+
+# The userinfo after the scheme is read one @ at a time: every piece up to an @ that
+# could be part of a userinfo is hidden, and the first that couldn't ends it. Only an
+# ASCII space ends a piece (a quote or a bracket does not). A piece is any of:
+#   - text with no / in it (a user, a token, user:password, or one of several @s);
+#   - text with a : before its first /, and no :// after it: a password holding a raw /
+#     (user:pa/ss@host), however long it is. It never runs into the next URL (a : and
+#     //), which keeps the scan linear;
+#   - text with a : before its first /, and up to 256 characters after it, :// included:
+#     a password holding ://. (sed spells 256 as {0,255} and one more: RE_DUP_MAX is 255
+#     on BSD.) This is the exception: sed runs under LC_ALL=C and counts bytes, an é
+#     being two, so the launcher's own lines show a password of many non-ASCII
+#     characters before a :// that this hides. Counting bytes here too would make the
+#     two agree by hiding less, so this keeps characters and hides at least as much.
+# So a path@ref (host/repo.git@v1) ends the userinfo, its / coming before any :, and a
+# port with a later @ in the path (host:8080/x@y) reads as a password with a raw /, so
+# is hidden too. This is sed's leftmost-longest match of URL_USERINFO, pieces being
+# separated by the @s. What it doesn't hide, and why, is _KNOWN_LIMITS in
+# tests/test_install_sh.py: a password holding a space, a token or user holding a raw /,
+# a password holding a raw @ and then a raw /, and a password longer than 256 characters
+# that holds :// or starts with // (the : before it making a ://).
+_PIECES = (
+    re.compile(r"[^/@\s]*@", re.ASCII),
+    re.compile(r"[^/:@\s]*:(?!//)(?:[^@:\s]|:(?!//))*@", re.ASCII),
+    re.compile(r"[^/:@\s]*:[^@\s]{0,256}@", re.ASCII),
 )
 
 
@@ -134,10 +160,12 @@ def _open_private(path):
     """Open ``path`` to append, owner-only (0600): created so, or tightened if it isn't."""
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
-        try:
-            os.fchmod(fd, 0o600)  # a journal an older run created world-readable
-        except OSError:
-            pass  # someone else's file: still usable, just not ours to tighten
+        fchmod = getattr(os, "fchmod", None)  # native Windows has none
+        if fchmod is not None:
+            try:
+                fchmod(fd, 0o600)  # a journal an older run created world-readable
+            except OSError:
+                pass  # someone else's file: still usable, just not ours to tighten
         return os.fdopen(fd, "a", encoding="utf-8")
     except BaseException:
         os.close(fd)
@@ -148,26 +176,35 @@ def _stamp():
     return time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
 
-def _scrub_url(match):
-    """A URL's scheme and userinfo with the userinfo replaced by ``***``.
+def _userinfo_end(text, start):
+    """Where the userinfo that starts at ``start`` ends (just past its last ``@``), or None.
 
-    `_URL` matched only a URL that has userinfo, up to its ``@``; the rest of the URL is
-    not part of the match, so a later ``@`` (``repo.git@v1.0``, ``?x=y@z``) stays as it is
-    and a second URL glued on is matched on its own. A scheme with no letter in it is not
-    a scheme, and is left alone.
+    Every piece of `_PIECES` ends at the next ``@``, so the pieces in a row from ``start``
+    are the longest match sed finds. That includes a URL with a port and a later ``@`` in
+    its path (``https://host:8080/x@y``), which reads the same as a password holding a
+    ``/``: it is hidden up to that ``@`` as well.
     """
-    scheme = match.group("scheme")
-    if not any(ch.isalpha() for ch in scheme):
-        return match.group(0)
-    return f"{scheme}***@"
+    end = None
+    while True:
+        for piece in _PIECES:
+            match = piece.match(text, start)
+            if match:
+                break
+        else:
+            return end
+        end = start = match.end()
 
 
 def redact_urls(text):
     """Hide the userinfo of every URL in ``text``: ``https://u:p@host`` -> ``https://***@host``.
 
-    The default redactor of `wrap`. Pure pattern matching: it knows no secret values, so
-    it covers credentials this program never saw, like a ``PIP_INDEX_URL`` with a password
-    or a clone URL with a token.
+    The default redactor of `wrap` and `note`. Pure pattern matching: it knows no secret
+    values, so it covers credentials this program never saw, like a ``PIP_INDEX_URL``
+    with a password or a clone URL with a token. The rest of a URL is left as it is, so
+    a later ``@`` (``repo.git@v1.0``, ``?x=y@z``) stays, and a second URL glued on is
+    read on its own, unless a password holding ``://`` has run into it: then it is
+    hidden with that password. A password holding a space, a token holding a raw ``/``,
+    and the other shapes in tests/test_install_sh.py's ``_KNOWN_LIMITS`` stay in view.
 
     Args:
         text: Any text.
@@ -175,7 +212,17 @@ def redact_urls(text):
     Returns:
         The text with each URL's ``user:password@`` or ``token@`` replaced by ``***@``.
     """
-    return _URL.sub(_scrub_url, text)
+    parts, done = [], 0
+    for scheme in _SCHEME.finditer(text):
+        if scheme.start() < done:
+            continue  # inside the userinfo just hidden
+        end = _userinfo_end(text, scheme.end())
+        if end is None:
+            continue
+        parts += [text[done : scheme.end()], "***@"]
+        done = end
+    parts.append(text[done:])
+    return "".join(parts)
 
 
 def redactor(find_secrets):
@@ -209,10 +256,18 @@ def redactor(find_secrets):
     return redact
 
 
-def note(log, text):
-    """Record a free-form line — an EMB code, a decision, a state transition."""
+def note(log, text, *, redact=None):
+    """Record a free-form line — an EMB code, a decision, a state transition.
+
+    Args:
+        log: a RunLog, or None to record nothing.
+        text: the line. It may hold line breaks.
+        redact: callable(str) -> str the line passes through before it is written, as
+            each of `wrap`'s does. Default: `redact_urls`. Callers that know the
+            install's passwords pass the `redactor` they gave `wrap`.
+    """
     if log is not None:
-        log.write(f"{_stamp()}  {text}")
+        log.write(f"{_stamp()}  {(redact or redact_urls)(text)}")
 
 
 def wrap(run, log, *, redact=None):

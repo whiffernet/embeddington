@@ -803,3 +803,70 @@ def test_commands_md_says_where_uv_and_the_cache_go():
     text = _commands_text()
     assert "`~/.local/bin`" in text
     assert "`~/.cache/embeddington`" in text and "`$XDG_CACHE_HOME/embeddington`" in text
+
+
+def test_emb_12_names_both_cache_folders():
+    """#184: --plan's downloads follow $XDG_CACHE_HOME, as docs/commands.md says."""
+    section = _section(_troubleshooting_text(), "EMB-12")
+    assert "`~/.cache/embeddington`" in section
+    assert "`$XDG_CACHE_HOME/embeddington`" in section
+
+
+def test_emb_73_says_the_launcher_refuses_another_users_home():
+    """#184: the launcher expands ~ only to your own home and stops on ~name/."""
+    launcher = (_ROOT / "install.sh").read_text(encoding="utf-8")
+    assert "another user's home" in launcher
+    section = _section(_troubleshooting_text(), "EMB-73")
+    assert "`~name/`" in section and "`~/`" in section
+
+
+def test_commands_md_says_what_to_check_in_a_bundle_before_sharing():
+    """#184: the bundle's masking is pattern matching, so the entry lists the shapes it
+    can't catch, plainly and without promising a fix."""
+    text = _commands_text()
+    entry = text[text.index("- `embeddington bundle`") :]
+    entry = entry[: entry.index("- `embeddington uninstall`")]
+    assert "Check it before you share it." in entry
+    for shape in (
+        "opens a `{` and the value sits on a later line",
+        "split across two lines",
+        "base64",
+        "a name that doesn't look secret",
+        "a password with a space in it",
+        "a token with a raw `/` in it",
+        "a URL that has another `@` further on",
+        "glued to the end of another",
+    ):
+        assert shape in entry, shape
+    for promise in ("will be", "future", "soon", "planned"):
+        assert promise not in entry.lower(), promise
+
+
+def test_troubleshooting_says_what_the_run_log_masking_can_catch():
+    """#184: run.log's masking is pattern matching, and some credentials read as part of
+    a URL. The page says which, and what to do, instead of "nothing secret goes in it",
+    and that the launcher's own lines count a password's length in bytes."""
+    text = " ".join(_troubleshooting_text().split())
+    assert "Nothing secret goes in it" not in text
+    for shape in (
+        "a password must not hold a space or an `@` with a `/` somewhere after it, a"
+        " password longer than 256 characters must not hold `://` or start with `//`, and"
+        " a user name or token must not hold a `/`",
+        "The lines `install.sh` writes itself, such as the environment bootstrap, count"
+        " those 256 in bytes, not characters",
+        "such a password can show while still under 256 characters",
+        "Percent-encode those characters",
+        "or look the file over before you send it",
+    ):
+        assert shape in text, shape
+
+
+def test_readme_points_at_the_bundle_check_list():
+    """#184: the landing page says the bundle is masked; it links the list of what the
+    masking can't catch, which lives under the verbs in docs/commands.md."""
+    readme = " ".join(_readme_text().split())
+    assert (
+        "secrets masked, to paste into your Claude"
+        " ([check it before you share it](docs/commands.md#the-verbs))" in readme
+    )
+    assert "Check it before you share it." in (_ROOT / "docs" / "commands.md").read_text()

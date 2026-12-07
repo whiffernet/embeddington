@@ -14,14 +14,37 @@
 set -euo pipefail
 
 CLONE_URL="${EMBEDDINGTON_CLONE_URL:-https://github.com/whiffernet/embeddington.git}"
-# A URL's scheme and userinfo (user:password@ or token@): everything up to the last @
-# before the first / or space. For `sed -E`, which reads it the same on BSD (macOS) and
-# GNU. redact_secrets and CLONE_URL_SHOWN both use it.
-URL_USERINFO='([A-Za-z][A-Za-z0-9+.-]*://)[^/[:space:]]*@'
+# A URL's scheme and userinfo (user:password@ or token@), for `sed -E`, which reads it the
+# same on BSD (macOS) and GNU: bracket classes only, no \s, no bound over 255 (BSD's
+# RE_DUP_MAX). redact_secrets and CLONE_URL_SHOWN both use it, and installer/runlog.py
+# is the same reading but for one count, below (one table and thousands of generated
+# lines in tests/test_install_sh.py go through both). The userinfo is pieces that each
+# end at an @, as many in a row as sed can match, and only a space ends a piece. A piece
+# is any of:
+#   - text with no / in it (a user, a token, user:password, or one of several @s);
+#   - text with a : before its first /, then URL_PASSWORD: a password holding a raw /
+#     (user:pa/ss@host) at any length, with no : followed by // (the start of the next
+#     URL), so it never runs on into it;
+#   - text with a : before its first /, then URL_SHORT_PASSWORD: up to 256 bytes, ://
+#     included (255 and one more, to stay within RE_DUP_MAX). Bytes, since sed runs
+#     under LC_ALL=C (an é is two), where runlog counts 256 characters. That is the one
+#     place the two part: a password of many non-ASCII characters holding :// can show
+#     here and be hidden there (tests/test_install_sh.py, _LAUNCHER_COUNTS_BYTES).
+# So a path@ref (host/repo.git@v1) ends the userinfo, its / coming before any :, and a
+# port with a later @ in the path (host:8080/x@y) reads as a password with a raw /, so
+# it is hidden too. Not hidden, on purpose (tests/test_install_sh.py, _KNOWN_LIMITS): a
+# password holding a space, a token or user holding a raw /, a password holding a raw @
+# and then a raw /, and a password over 256 bytes that holds :// or starts with // (the
+# : before it making a ://).
+URL_PASSWORD='((:|/:)*/?[^:/@[:space:]][^:@[:space:]]*:)*(:|/:)*/?([^:/@[:space:]][^:@[:space:]]*)?'
+URL_SHORT_PASSWORD='[^@[:space:]]{0,255}[^@[:space:]]?'
+URL_USERINFO="([A-Za-z][A-Za-z0-9+.-]*://)(([^/@[:space:]]*|[^/:@[:space:]]*:${URL_PASSWORD}|[^/:@[:space:]]*:${URL_SHORT_PASSWORD})@)+"
 # The clone URL as it may be printed. A CI mirror's URL can carry credentials, and the
 # EMB-13 cards name the URL: on stderr and, with --plan --json or --answers, in the
-# document on stdout. The userinfo shows as ***.
-CLONE_URL_SHOWN="$(printf '%s' "$CLONE_URL" | sed -E "s#^$URL_USERINFO#\\1***@#")"
+# document on stdout. The userinfo shows as ***. LC_ALL=C, as in redact_secrets: only an
+# ASCII space ends the URL, and a byte that isn't UTF-8 can't stop BSD sed (and with it,
+# under set -e, the script).
+CLONE_URL_SHOWN="$(printf '%s' "$CLONE_URL" | LC_ALL=C sed -E "s#^$URL_USERINFO#\\1***@#")"
 # Must match installer/errors.py's ANCHOR_BASE (pinned by tests/test_readme_pins.py).
 ANCHOR="https://github.com/whiffernet/embeddington/blob/main/docs/troubleshooting.md#"
 # The uv release fetched to install Python 3.12 when the machine has no 3.12+ (and no uv).
@@ -67,11 +90,15 @@ usage_error() {
   exit 2
 }
 
-# A leading ~ that no shell expanded: a typed answer, a quoted variable, or the file in
-# --answers=~/a.json. Defined here because parse_flags uses it, at the top level.
+# expand_home PATH — print PATH with a leading ~ that no shell expanded (a typed answer, a
+# quoted variable, or the file in --answers=~/a.json) made $HOME: ~ alone, or ~/... .
+# ~name/... (another user's home) is refused, printing nothing and returning 1: looking
+# that home up would take eval, so the callers stop and say so instead. Defined here
+# because parse_flags uses it, at the top level.
 expand_home() {
   case "$1" in
-    "~"*) printf '%s' "$HOME${1#\~}" ;;
+    "~" | "~"/*) printf '%s' "$HOME${1#\~}" ;;
+    "~"*) return 1 ;;
     *) printf '%s' "$1" ;;
   esac
 }
@@ -117,8 +144,9 @@ parse_flags() {
     usage_error "--json goes with --plan or --answers"
   fi
   # The launcher moves into the clone before it hands the file on: keep the name usable.
-  ANSWERS="$(expand_home "$ANSWERS")"
-  case "$ANSWERS" in "" | /*) ;; *) ANSWERS="$PWD/$ANSWERS" ;; esac
+  # A ~name/ file stays as typed, for answers_dir to refuse.
+  ANSWERS="$(expand_home "$ANSWERS" || printf '%s' "$ANSWERS")"
+  case "$ANSWERS" in "" | /* | "~"*) ;; *) ANSWERS="$PWD/$ANSWERS" ;; esac
 }
 
 # JSON modes (--plan, --answers): the real stdout moves to fd 3, kept for the one document
@@ -365,40 +393,55 @@ JOURNAL_MAX_BYTES=200000
 # content cannot be appended raw. It has to happen here rather than in runlog.py: the
 # wizard's Python does not exist yet at this point in the run. `sed -E` is the portable
 # spelling across BSD (macOS) and GNU.
+#
+# LC_ALL=C: bytes are read as bytes, so only an ASCII space ends a URL, as in runlog.py,
+# and a line that isn't valid UTF-8 can't stop BSD sed.
 redact_secrets() {
-  sed -E "s#$URL_USERINFO#\\1***REDACTED***@#g"
+  LC_ALL=C sed -E "s#$URL_USERINFO#\\1***REDACTED***@#g"
 }
 
-# All three helpers below never fail the run. This script is `set -euo pipefail`, so an
+# None of the helpers below fails the run. This script is `set -euo pipefail`, so an
 # unwritable state dir would otherwise abort an install over a log nobody had asked for;
 # losing the journal is acceptable, losing the install is not (installer/runlog.py holds
 # the same rule).
 
+# journal_path — print the journal's path, the file made owner-only (0600) before anything
+# is written to it, as runlog.py makes it: people are told to send it, and made under the
+# usual umask it would be readable by everyone on the machine. One an older run left
+# readable is tightened too. Returns 1, printing nothing, when the file can't be made.
+journal_path() {
+  _jdir="$(state_dir)"
+  mkdir -p "$_jdir" 2>/dev/null || return 1
+  (umask 077 && : >> "$_jdir/run.log") 2>/dev/null || return 1
+  chmod 600 "$_jdir/run.log" 2>/dev/null || : # someone else's file: usable, not ours
+  printf '%s' "$_jdir/run.log"
+}
+
 # journal_session — open this run's section. Once per run: the wizard writes its own
 # header when it starts, and a header per line would make the file unreadable.
 journal_session() {
-  _jdir="$(state_dir)"
-  mkdir -p "$_jdir" 2>/dev/null || return 0
+  _jlog="$(journal_path)" || return 0
   printf '\n%s %s ===\n' "$JOURNAL_MARKER" "$(date +%Y-%m-%dT%H:%M:%S%z)" \
-    >> "$_jdir/run.log" 2>/dev/null || return 0
+    >> "$_jlog" 2>/dev/null || return 0
 }
 
-# journal_note <text> — one line inside the current session. Same shape as runlog.note().
+# journal_note <text> — one line inside the current session. Same shape as runlog.note(),
+# which masks a URL's userinfo too.
 journal_note() {
-  _jdir="$(state_dir)"
-  mkdir -p "$_jdir" 2>/dev/null || return 0
-  printf '%s  %s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" "$1" \
-    >> "$_jdir/run.log" 2>/dev/null || return 0
+  _jlog="$(journal_path)" || return 0
+  printf '%s  %s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" "$1" | redact_secrets \
+    >> "$_jlog" 2>/dev/null || return 0
 }
 
-# journal_append <file> <label> — record a file's tail under a labelled heading.
+# journal_append <file> <label> — record a file's tail under a labelled heading. Redacted
+# first, then cut to size: a cut can land inside a URL, and what it keeps could start
+# past the scheme the redaction looks for.
 journal_append() {
-  _jdir="$(state_dir)"
-  mkdir -p "$_jdir" 2>/dev/null || return 0
+  _jlog="$(journal_path)" || return 0
   {
     printf '%s\n' "--- $2 ---"
-    tail -c "$JOURNAL_MAX_BYTES" "$1" | redact_secrets
-  } >> "$_jdir/run.log" 2>/dev/null || return 0
+    redact_secrets < "$1" | tail -c "$JOURNAL_MAX_BYTES"
+  } >> "$_jlog" 2>/dev/null || return 0
 }
 
 # clone_revision <dir> — the release this clone is on, a short SHA, or "unknown".
@@ -500,7 +543,7 @@ plan_env() {
 # the fetched code is imported. Never returns: it execs, or fails.
 plan_mode() {
   default_install_dir
-  DIR="$(expand_home "$DEFAULT_DIR")"
+  install_folder "$DEFAULT_DIR"
   # Only an install that has the engine knows `install --plan --json`: an older one fails
   # with a usage error and prints nothing. And a venv whose Python is gone can't start
   # the command at all. Either way, plan from a fresh copy instead.
@@ -580,7 +623,14 @@ EMB_ANSWERS
 
 # answers_dir — sets ANSWERS_DIR from the answers file (empty when it names no folder), or
 # stops with EMB-73, the code the engine gives the same file, before anything is cloned.
+# A file named ~name/... is refused here: parse_flags left it as typed (expand_home).
 answers_dir() {
+  case "$ANSWERS" in
+    "~"*)
+      fail EMB-73 "The answers file $ANSWERS is in another user's home (${ANSWERS%%/*}), which the installer doesn't look up." \
+        "Give the file's full path, or start it with ~/ for a file in your own home, then re-run."
+      ;;
+  esac
   _reply="$(read_answers "$ANSWERS" 2>/dev/null)" || _reply=""
   case "$_reply" in
     ok:*) ANSWERS_DIR="${_reply#ok:}" ;;
@@ -593,6 +643,15 @@ answers_dir() {
         'Write the file as one JSON object of text answers, like {"install_dir": "~/embeddington"}, then re-run.'
       ;;
   esac
+}
+
+# install_folder FOLDER — sets DIR to the install folder, a leading ~ made $HOME
+# (expand_home). A folder in another user's home (~name/...) stops with EMB-73, the code
+# an answers file gets for an install_dir it can't use.
+install_folder() {
+  DIR="$(expand_home "$1")" || fail EMB-73 \
+    "The install folder $1 is in another user's home (${1%%/*}), which the installer doesn't look up." \
+    "Name the folder in full, or start it with ~/ for a folder in your own home, then re-run."
 }
 
 # --- Handoff --------------------------------------------------------------------
@@ -638,7 +697,7 @@ elif [ "$INTERACTIVE" -eq 1 ] && [ -z "$YES" ] && [ -z "${EMBEDDINGTON_INSTALL_D
   read -r answer < /dev/tty || answer=""
   [ -n "$answer" ] && DIR="$answer"
 fi
-DIR="$(expand_home "$DIR")"
+install_folder "$DIR"
 
 # --- macOS: warn before a clone lands somewhere background jobs can't reach -------
 if is_protected_macos_path "$DIR"; then

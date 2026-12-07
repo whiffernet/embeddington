@@ -10,6 +10,7 @@ here can pass against a copy that has drifted from what users download.
 """
 
 import json
+import random
 import re
 import shlex
 import shutil
@@ -52,8 +53,11 @@ def _bash(functions, script, env=None, prelude=""):
 #
 # run.log gets lines from two writers: the launcher's redact_secrets (sed, URL_USERINFO)
 # and the wizard's runlog.redact_urls (Python). One table, run through both: each must
-# hide the credential and keep the host. The userinfo ends at the last @ before the first
-# / after the scheme, so a later @ (a git ref, a query) neither hides nor exposes it.
+# hide the credential and keep the host, and the two must print the same line. The
+# userinfo is read one @ at a time, and the first piece that couldn't be part of one
+# (a / with no : before it in the piece, as in a git ref or a query: repo.git@v1)
+# ends it, so a later @ neither hides nor exposes it. A password holding a raw / runs on
+# to its @. Only a space ends a URL. A scheme needs a letter in it.
 _URL_CREDENTIALS = [
     # (line, the credential, what must stay readable)
     (
@@ -93,6 +97,34 @@ _URL_CREDENTIALS = [
         "CANARYPW",
         "host.example:22/org/repo.git",
     ),
+    # A run with no letter in it isn't a scheme, and can't swallow the URL after it (#184).
+    ("12://x,https://u:CANARYPW@h.example/", "CANARYPW", "12://x,https://"),
+    ("-://x,https://u:CANARYPW@h.example/", "CANARYPW", "-://x,https://"),
+    ("1.2://h:9/x,https://u:CANARYPW@h.example/", "CANARYPW", "1.2://h:9/x,https://"),
+    # Credentials that aren't valid URL syntax (#184). The canary sits on both sides of
+    # the raw character, so hiding only half of the password still fails.
+    ("https://u:CANARY'CANARY@h.example/x", "CANARY", "h.example/x"),
+    ('https://u:CANARY"CANARY@h.example/x', "CANARY", "h.example/x"),
+    ("https://u:CANARY/CANARY@h.example/x", "CANARY", "h.example/x"),
+    ("https://me@x.example:CANARY/CANARY@h.example/db", "CANARY", "h.example/db"),
+    ("https://u:CANARY/" + "x" * 300 + "CANARY@h.example/x", "CANARY", "h.example/x"),
+    # A password holding ://, which the first version of #184 stopped hiding.
+    ("https://u:CANARY://CANARY@h.example/x", "CANARY", "h.example/x"),
+    ("https://://CANARY@h.example/p", "CANARY", "h.example/p"),
+    ("pip: https://u:CANARY://x@pypi.example/simple", "CANARY", "pypi.example/simple"),
+    ("https://me@x.example:CANARY://CANARY@h.example/x", "CANARY", "h.example/x"),
+    # The longest such password both hide: 256 characters, as the first reading did.
+    ("https://u:CANARY://" + "x" * 241 + "CANARY@h.example/x", "CANARY", "h.example/x"),
+    # The launcher's sed counts that reach in bytes (LC_ALL=C), runlog in characters:
+    # here 136 characters and 256 bytes, each é being two, so both hide it.
+    ("https://u:CANARY://" + "é" * 120 + "xCANARY@h.example/x", "CANARY", "h.example/x"),
+    # A password holding a raw / and then a raw @: hidden up to the last @ before the
+    # next /, which a path@ref (repo.git@v1) can't reach, its / coming first.
+    ("https://u:CANARY/A@CANARY@h.example/x", "CANARY", "h.example/x"),
+    ("https://u:CANARY://A/B@CANARY@h.example/x", "CANARY", "h.example/x"),
+    # Reading a password across :// can end at the @ of the next URL's user: the rest of
+    # that URL's userinfo is hidden with it, not left in view.
+    ("a://b,https://me@x.example:CANARY/x@h.example/p", "CANARY", "h.example/p"),
 ]
 # Lines with no credentials: both writers leave them exactly as they are.
 _NO_CREDENTIALS = [
@@ -100,7 +132,74 @@ _NO_CREDENTIALS = [
     "see https://pypi.org/simple/ and git@github.com:org/repo.git",
     "no url at all: user@example.com",
     "https://h.example/a@b/c?d=e@f",
+    "write to admin@example.com, or to ops@corp.example, for access",
+    "npm install pkg@1.2.3",
+    "docker pull ghcr.io/org/img@sha256:0123abcd",
+    "10:30://x@y",
 ]
+# Hidden on purpose, though there may be no credential: a port and a later @ in the path
+# is the same text as a password holding a raw / (host:8080/x@y, user:8080/x@host), so
+# both writers read it as the password and hide it up to that @ (#184).
+_HIDDEN_ON_PURPOSE = [
+    # (line, what is hidden, what stays readable)
+    ("https://h.example:8080/x@y", "h.example:8080/x", "https://***"),
+    ("git+https://git.example:8443/org/repo.git@v1.2", "git.example:8443", "@v1.2"),
+    # After a credential, too: the host goes with it, since the userinfo is read one @ at
+    # a time and host:8443/org/repo.git@ reads as one more user:password@ (#184).
+    ("https://ci:CANARYPW@git.example:8443/org/repo.git@v1.2", "CANARYPW", "@v1.2"),
+    ("https://ci:CANARYPW@git.example:8443/org/repo.git@v1.2", "git.example:8443", "@v1.2"),
+]
+# Known limits: credentials both writers leave in view, on purpose, pinned to the exact
+# line each prints so that a change to either is a decision. Each is text a URL without a
+# credential can also hold, so hiding it would hide hosts and paths on ordinary lines, or
+# would take a scan that runs on past the next URL:
+#   - a space ends a URL, in a password too;
+#   - a token, or a user, holding a raw / reads as a host and a path (host/repo.git@v1);
+#   - a password holding a raw @ and, after it, a raw / reads as a userinfo, a host and a
+#     path with an @ in it (user:pw@host/x@y), so only the part up to that first @ hides;
+#   - a password holding :// is hidden up to 256 characters long; past that it shows,
+#     all of it, or only the part up to the :// when the text before the :// reads as a
+#     scheme (the rest is then a URL of its own, and is hidden as one). The launcher
+#     counts bytes there: _LAUNCHER_COUNTS_BYTES;
+#   - so does one over 256 characters that starts with //, the user's : making the ://.
+# docs/troubleshooting.md says what a password must not hold, and to percent-encode it.
+_KNOWN_LIMITS = [
+    # (line, what both writers print)
+    ("https://u:CANARY CANARY@h.example/x", "https://u:CANARY CANARY@h.example/x"),
+    ("https://CANARY/CANARY@h.example/x", "https://CANARY/CANARY@h.example/x"),
+    ("https://CANARY/x:CANARY@h.example/x", "https://CANARY/x:CANARY@h.example/x"),
+    ("https://u:CANARY@A/CANARY@h.example/x", "https://***@A/CANARY@h.example/x"),
+    (  # 257 characters: one past the longest :// password that hides
+        "https://u:CANARY://" + "x" * 242 + "CANARY@h.example/x",
+        "https://u:CANARY://***@h.example/x",
+    ),
+    (  # over 256 characters, starting with //
+        "https://://" + "z" * 260 + "CANARY@h.example/p",
+        "https://://" + "z" * 260 + "CANARY@h.example/p",
+    ),
+]
+# The one place the two writers part, pinned to both lines: the 256 reach of a password
+# holding :// is characters in runlog but bytes in the launcher, whose sed runs under
+# LC_ALL=C (an é is two bytes, a € three, an emoji four). So a password of many
+# non-ASCII characters, over 256 bytes but not over 256 characters, is hidden in the
+# wizard's lines and shows in the launcher's own. runlog keeps counting characters, so
+# it hides at least as much: counting bytes too would agree only by hiding less.
+# docs/troubleshooting.md says so.
+_LAUNCHER_COUNTS_BYTES = [
+    # (line, what runlog prints, what the launcher prints)
+    (  # 136 characters, 257 bytes: one byte past the launcher's reach
+        "https://u:CANARY://" + "é" * 121 + "CANARY@h.example/x",
+        "https://***@h.example/x",
+        "https://u:CANARY://***@h.example/x",
+    ),
+    (  # 146 characters, 276 bytes, and no scheme before its ://
+        "https://u:CANARY" + "é" * 130 + "://xCANARY@h.example/p",
+        "https://***@h.example/p",
+        "https://u:CANARY" + "é" * 130 + "://xCANARY@h.example/p",
+    ),
+]
+# What the launcher writes where runlog writes ***@.
+_SHELL_MASK = "***REDACTED***@"
 
 
 def _python_scrub(line):
@@ -113,6 +212,24 @@ def _launcher_scrub(line):
     return _journal(
         'printf "%s\\n" "$LINE" | redact_secrets', env={"PATH": "/usr/bin:/bin", "LINE": line}
     )
+
+
+def _launcher_scrub_lines(lines, env=None):
+    """Every line through one redact_secrets run. Not stripped: a space is data here."""
+    proc = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"set -eu\n{_url_constants()}\n{_extract('redact_secrets')}\nredact_secrets",
+        ],
+        input="".join(f"{line}\n" for line in lines),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env or {"PATH": "/usr/bin:/bin"},
+    )
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.split("\n")[:-1]
 
 
 _SCRUBBERS = [
@@ -135,6 +252,109 @@ def test_both_redactors_hide_url_credentials_and_keep_the_host(scrub, line, secr
 @pytest.mark.parametrize("line", _NO_CREDENTIALS)
 def test_both_redactors_leave_lines_without_credentials_alone(scrub, line):
     assert scrub(line) == line
+
+
+@pytest.mark.parametrize("scrub", _SCRUBBERS)
+@pytest.mark.parametrize("line, hidden, kept", _HIDDEN_ON_PURPOSE)
+def test_both_redactors_hide_a_port_and_a_later_at_alike(scrub, line, hidden, kept):
+    out = scrub(line)
+    assert hidden not in out, out
+    assert kept in out, out
+
+
+@pytest.mark.parametrize("scrub", _SCRUBBERS)
+@pytest.mark.parametrize(
+    "line, printed", _KNOWN_LIMITS, ids=[str(n) for n in range(len(_KNOWN_LIMITS))]
+)
+def test_both_redactors_print_the_known_limits_as_pinned(scrub, line, printed):
+    assert scrub(line).replace(_SHELL_MASK, "***@") == printed
+
+
+@pytest.mark.parametrize(
+    "line, from_runlog, from_launcher",
+    _LAUNCHER_COUNTS_BYTES,
+    ids=[str(n) for n in range(len(_LAUNCHER_COUNTS_BYTES))],
+)
+def test_runlog_hides_what_the_launcher_shows_past_256_bytes(line, from_runlog, from_launcher):
+    assert _python_scrub(line) == from_runlog
+    assert _launcher_scrub(line).replace(_SHELL_MASK, "***@") == from_launcher
+
+
+def _hides_all_the_launcher_hides(line, from_shell):
+    """Whether runlog's line is the launcher's with more hidden: runlog over the launcher's
+    line prints runlog's own. Text the launcher hid can't come back, so a runlog line that
+    shows any of it fails."""
+    from_runlog = _python_scrub(line)
+    return _python_scrub(from_shell.replace(_SHELL_MASK, "***@")) == from_runlog
+
+
+# Every table row but _LAUNCHER_COUNTS_BYTES: the two lines must be the same.
+_ALL_ROWS = [row[0] for row in _URL_CREDENTIALS + _HIDDEN_ON_PURPOSE + _KNOWN_LIMITS]
+_ALL_ROWS += _NO_CREDENTIALS
+
+
+def test_both_redactors_print_the_same_line_for_every_row():
+    """One reading, two languages: past hiding the secret, the two lines are the same."""
+    for line, from_shell in zip(_ALL_ROWS, _launcher_scrub_lines(_ALL_ROWS), strict=True):
+        assert from_shell.replace(_SHELL_MASK, "***@") == _python_scrub(line), line
+
+
+def test_both_redactors_print_the_same_line_for_generated_lines():
+    """The table holds the shapes someone thought of; these are the ones nobody did. The
+    seed is fixed, so a failure names a line that fails again.
+
+    Short pieces glued at random make the lines of the first kind. The second kind are
+    passwords on either side of the 256 reach, built from runs of 2-, 3- and 4-byte
+    characters, which random gluing almost never builds. The launcher counts that reach
+    in bytes and runlog in characters (_LAUNCHER_COUNTS_BYTES), so there, and only on a
+    line holding a non-ASCII character, the two may part, runlog hiding all the launcher
+    hides and more. Every other line must come out the same. Some lines must part: if
+    none do, the generator no longer reaches that class, or runlog has started counting
+    bytes and hides less than it did.
+    """
+    rng = random.Random(184)
+    pieces = ["https://", "://", "a", "B", "1", "12", ":", "/", "//", "@", " ", "\t", "-"]
+    pieces += [".", "+", ",", "u:", "pw", "'", '"', "<", ">", "h.example", ":8080", "?", "é"]
+    pieces += ["€", "😀", "\u3000", "é" * 64, "x" * 100]
+    lines = ["".join(rng.choices(pieces, k=rng.randint(1, 16))) for _ in range(5000)]
+    runs = ["é" * 40, "€" * 30, "😀" * 20, "x" * 50, "é", "x", "://", "/", ":", "@", " "]
+    for _ in range(2000):
+        password = "".join(rng.choices(runs, k=rng.randint(1, 10)))
+        before = rng.choice(["", "x,", "a://b,"])
+        user = rng.choice(["u", "", "me@x.example"])
+        lines.append(f"{before}https://{user}:{password}@h.example/p")
+    parted = 0
+    for line, from_shell in zip(lines, _launcher_scrub_lines(lines), strict=True):
+        if from_shell.replace(_SHELL_MASK, "***@") == _python_scrub(line):
+            continue
+        parted += 1
+        assert not line.isascii(), line
+        assert _hides_all_the_launcher_hides(line, from_shell), line
+    assert parted, "no generated line reached the launcher's byte count"
+
+
+def test_the_shown_clone_url_is_masked_whatever_the_locale():
+    """CLONE_URL_SHOWN runs sed under LC_ALL=C too: only an ASCII space ends the URL, and
+    on BSD sed a byte that isn't UTF-8 can't fail the assignment under set -e (#184)."""
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "LC_ALL": "C.UTF-8",
+        "LANG": "C.UTF-8",
+        "EMBEDDINGTON_CLONE_URL": "https://ci:CANARY\u3000CANARY@git.example/x.git",
+    }
+    prelude = "\n".join([_constants("CLONE_URL"), _url_constants(), _constants("CLONE_URL_SHOWN")])
+    out = _bash([], 'printf "%s" "$CLONE_URL_SHOWN"', env=env, prelude=prelude)
+    assert out == "https://***@git.example/x.git", out
+
+
+def test_only_an_ascii_space_ends_a_url_whatever_the_locale():
+    """Under a UTF-8 locale sed counts other spaces too (and BSD sed stops at a byte that
+    isn't UTF-8), so redact_secrets runs sed under LC_ALL=C, and runlog reads ASCII."""
+    line = "https://u:CANARY　CANARY@h.example/x"
+    env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8", "LANG": "C.UTF-8"}
+    (from_shell,) = _launcher_scrub_lines([line], env=env)
+    assert "CANARY" not in from_shell, from_shell
+    assert from_shell.replace(_SHELL_MASK, "***@") == _python_scrub(line)
 
 
 # --- the state-dir ladder, implemented twice -------------------------------
@@ -414,13 +634,28 @@ def _constants(*names):
     return "\n".join(lines)
 
 
+def _url_constants():
+    """Every top-level URL_* assignment, verbatim and in order: URL_USERINFO is built
+    from the others."""
+    names = re.findall(r"^(URL_[A-Z_]+)=", _INSTALL_SH.read_text(), re.M)
+    assert "URL_USERINFO" in names, "install.sh no longer defines URL_USERINFO"
+    return _constants(*names)
+
+
+def _journal_functions():
+    """state_dir, redact_secrets and every journal_* function install.sh defines."""
+    names = re.findall(r"^(journal_\w+)\(\) \{$", _INSTALL_SH.read_text(), re.M)
+    assert "journal_append" in names, "install.sh no longer defines journal_append()"
+    return ["state_dir", "redact_secrets", *names]
+
+
 def _journal(script, env=None):
     """Run `script` with the journal functions from install.sh in scope."""
     return _bash(
-        ["state_dir", "redact_secrets", "journal_append"],
+        _journal_functions(),
         script,
         env=env,
-        prelude=_constants("URL_USERINFO", "JOURNAL_MARKER", "JOURNAL_MAX_BYTES"),
+        prelude="\n".join([_url_constants(), _constants("JOURNAL_MARKER", "JOURNAL_MAX_BYTES")]),
     )
 
 
@@ -514,6 +749,47 @@ def test_journal_append_bounds_what_it_writes(tmp_path):
     assert int(out) < 400_000, out
 
 
+def test_journal_append_redacts_before_it_trims(tmp_path):
+    """The tail is cut by size, and a cut can land inside a URL. Cut first, what was kept
+    could start at //u:password@host, with no scheme left for the redaction to find (#184).
+    Redacted first, the credential is gone before anything is cut."""
+    cap = int(re.search(r"^JOURNAL_MAX_BYTES=(\d+)$", _INSTALL_SH.read_text(), re.M).group(1))
+    kept = "//u:CANARYPW@pypi.example/simple\n"
+    kept += "noise\n" * ((cap - len(kept)) // len("noise\n"))
+    kept += "x" * (cap - len(kept))
+    assert len(kept) == cap  # a cut before redacting keeps exactly this: no scheme
+    src = tmp_path / "boot.log"
+    src.write_text("Looking in indexes: https:" + kept)
+    out = _journal(
+        f'journal_append "{src}" "bootstrap"; cat "$(state_dir)/run.log"',
+        env=_env(tmp_path / "state"),
+    )
+    assert "CANARYPW" not in out
+    assert "noise" in out
+
+
+@pytest.mark.parametrize(
+    "first", ["journal_session", 'journal_note "x"', 'journal_append /dev/null "x"']
+)
+def test_the_journal_is_created_owner_only(tmp_path, first):
+    """People are told to send run.log. Made under the usual umask it was readable by
+    everyone on the machine until the wizard tightened it; now it is 0600 before its first
+    line lands, whichever helper writes first (#184)."""
+    state = tmp_path / "state"
+    _journal(f"umask 022\n{first}", env=_env(state))
+    assert (state / "run.log").stat().st_mode & 0o777 == 0o600
+
+
+def test_a_journal_an_older_run_left_readable_is_tightened(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "run.log").write_text("an older run\n")
+    (state / "run.log").chmod(0o644)
+    _journal('journal_note "x"', env=_env(state))
+    assert (state / "run.log").stat().st_mode & 0o777 == 0o600
+    assert "an older run" in (state / "run.log").read_text()
+
+
 def test_the_clone_no_longer_collects_its_own_log_file():
     """The whole point of #128: one file to ask a user for, in a place that survives a
     re-clone. A stray `>> install.log` would quietly restore the second one.
@@ -541,10 +817,10 @@ def test_the_ensurepip_probe_reads_only_this_run(tmp_path):
 
 def _revision(script, env=None):
     return _bash(
-        ["state_dir", "clone_revision", "journal_session", "journal_note", "journal_clone_state"],
+        ["clone_revision", *_journal_functions()],
         script,
         env=env,
-        prelude=_constants("JOURNAL_MARKER"),
+        prelude="\n".join([_url_constants(), _constants("JOURNAL_MARKER", "JOURNAL_MAX_BYTES")]),
     )
 
 
@@ -602,6 +878,18 @@ def test_journal_note_adds_a_line_without_starting_a_new_session(tmp_path):
     )
     assert out.count("=== embeddington run") == 1, out
     assert "one" in out and "two" in out
+
+
+def test_journal_note_masks_url_credentials_as_runlog_note_does(tmp_path):
+    """journal_note writes the line runlog.note() would, so it masks a URL's userinfo
+    too: nothing calls it with one today, and nothing should have to check (#184)."""
+    out = _journal(
+        'journal_note "clone https://ci:CANARYNOTE@git.example/x.git failed"\n'
+        'cat "$(state_dir)/run.log"',
+        env=_env(tmp_path / "state"),
+    )
+    assert "CANARYNOTE" not in out, out
+    assert "clone https://***REDACTED***@git.example/x.git failed" in out
 
 
 def test_journal_helpers_never_abort_the_install(tmp_path):
@@ -677,6 +965,7 @@ _LAUNCHER = (
     "plan_mode",
     "read_answers",
     "answers_dir",
+    "install_folder",
     "hand_off",
     "json_string",
     "json_error",
@@ -848,15 +1137,9 @@ def _launch(rig, script, *, env=None, cwd=None):
         [
             _one_liner("say"),
             _extract("fail"),
-            _constants(
-                "ANCHOR",
-                "CLONE_URL",
-                "URL_USERINFO",
-                "CLONE_URL_SHOWN",
-                "UV_VERSION",
-                "CACHE",
-                "ONE_LINER",
-            ),
+            _constants("ANCHOR", "CLONE_URL"),
+            _url_constants(),
+            _constants("CLONE_URL_SHOWN", "UV_VERSION", "CACHE", "ONE_LINER"),
             _quotes_block(),
             *(_extract(name) for name in _LAUNCHER),
         ]
@@ -895,6 +1178,87 @@ def test_expand_home_is_defined_before_the_flags_are_parsed():
     called = re.search(r'^parse_flags \$\{1\+"\$@"\}$', text, re.M)
     assert defined and called
     assert defined.start() < called.start()
+
+
+def test_parse_flags_leaves_no_scratch_variable_behind(tmp_path):
+    """The script's globals are its state; expanding --answers adds none (#184)."""
+    rig = _rig(tmp_path)
+    for answers in ("~/a.json", "~bob/a.json"):
+        proc = _launch(
+            rig,
+            f"parse_flags --answers {shlex.quote(answers)}\n"
+            'printf "%s|%s" "$ANSWERS" "${_expanded-unset}"',
+        )
+        assert proc.returncode == 0, proc.stderr
+        expanded = answers.replace("~", rig.env["HOME"], 1) if answers[1] == "/" else answers
+        assert proc.stdout == f"{expanded}|unset", proc.stdout
+
+
+def test_expand_home_expands_only_your_own_home(tmp_path):
+    """~ and ~/x are $HOME; ~bob/x used to come out as $HOMEbob/x (#184). Finding bob's
+    home would take eval, so it is refused instead: nothing printed, status 1."""
+    rig = _rig(tmp_path)
+    home = rig.env["HOME"]
+    for given, want in [("~", home), ("~/x", f"{home}/x"), ("/srv/x", "/srv/x"), ("x/~y", "x/~y")]:
+        proc = _launch(rig, f"expand_home {shlex.quote(given)}")
+        assert (proc.returncode, proc.stdout) == (0, want), given
+    for given in ("~bob/x", "~bob"):
+        proc = _launch(rig, f"expand_home {shlex.quote(given)}")
+        assert (proc.returncode, proc.stdout) == (1, ""), given
+
+
+def test_an_answers_file_in_another_users_home_is_refused(tmp_path):
+    """The name is kept as typed, and the launcher stops with EMB-73, the code for an
+    answers file it can't use, as the one document, before anything is cloned (#184)."""
+    rig = _rig(tmp_path)
+    assert _flags(rig, "--answers=~bob/a.json").stdout == "0|0||~bob/a.json\n"
+    assert _flags(rig, "--answers", "~bob/a.json").stdout == "0|0||~bob/a.json\n"
+    proc = _launch(
+        rig,
+        f"set -- --answers '~bob/a.json'\n{_preamble()}\n"
+        f"PY={shlex.quote(sys.executable)}\nanswers_dir",
+    )
+    assert proc.returncode == 1, proc.stderr
+    doc = _document(proc)
+    _assert_error_document(doc, "install-result", "EMB-73")
+    assert "~bob/a.json" in doc["error"]["summary"]
+    assert "another user's home" in doc["error"]["summary"]
+    assert "[EMB-73]" in proc.stderr
+
+
+def test_install_folder_sets_dir_or_stops_with_emb_73(tmp_path):
+    rig = _rig(tmp_path)
+    home = rig.env["HOME"]
+    for given, want in [("~", home), ("~/emb", f"{home}/emb"), ("/srv/emb", "/srv/emb")]:
+        proc = _launch(rig, f'install_folder {shlex.quote(given)}\nprintf "%s" "$DIR"')
+        assert (proc.returncode, proc.stdout) == (0, want), given
+    proc = _launch(rig, "install_folder '~bob/emb'\necho NOT_REACHED")
+    assert proc.returncode == 1
+    assert "[EMB-73]" in proc.stderr and "~bob/emb" in proc.stderr
+    assert "NOT_REACHED" not in proc.stdout
+
+
+def test_every_install_folder_goes_through_install_folder():
+    """plan_mode and the top level (the prompt's answer, EMBEDDINGTON_INSTALL_DIR) both
+    take a folder that may start with ~. The top level can't run in the rig, so pin it."""
+    text = _INSTALL_SH.read_text()
+    assert not re.search(r"\$\(expand_home \"\$(DIR|DEFAULT_DIR)\"\)", text)
+    assert re.search(r'^  install_folder "\$DEFAULT_DIR"$', text, re.M)
+    assert re.search(r'^install_folder "\$DIR"$', text, re.M)
+
+
+@pytest.mark.parametrize("folder", ["~bob/emb", "~bob"])
+def test_an_install_folder_in_another_users_home_is_refused(tmp_path, folder):
+    """EMBEDDINGTON_INSTALL_DIR=~bob/emb (quoted, so no shell expanded it) stops with
+    EMB-73, the code an answers file gets for the same folder, before anything is fetched."""
+    rig = _world(_rig(tmp_path))
+    proc = _plan(rig, env={"EMBEDDINGTON_INSTALL_DIR": folder})
+    assert proc.returncode == 1, proc.stderr
+    doc = _document(proc)
+    _assert_error_document(doc, "install-plan", "EMB-73")
+    assert folder in doc["error"]["summary"]
+    assert "another user's home" in doc["error"]["summary"]
+    assert _logged(rig, "git") == [] and _logged(rig, "curl") == []
 
 
 def test_the_usage_names_everything_plan_mode_downloads(tmp_path):

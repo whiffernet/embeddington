@@ -1350,6 +1350,7 @@ def main(argv=None, *, console=None, deps=None, input_fn=input, on_error=None):
     # disk. Journaling is skipped entirely when deps are injected: a test supplying its
     # own steps has no runner to wrap, and should not write to the real state dir.
     log = None
+    redact = None
     if deps is None:
         log = runlog.open_log(_state_dir())
         # Every line is redacted: URL credentials, and this install's passwords.
@@ -1358,7 +1359,7 @@ def main(argv=None, *, console=None, deps=None, input_fn=input, on_error=None):
             repo_root,
             args,
             runlog.wrap(runner.run, log, redact=redact),
-            lambda text: runlog.note(log, text),
+            lambda text: runlog.note(log, text, redact=redact),
         )
 
     if args.check and args.json:
@@ -1420,7 +1421,7 @@ def main(argv=None, *, console=None, deps=None, input_fn=input, on_error=None):
             return _menu(console, deps, st, args, input_fn)
         return _install_flow(console, deps, st, args, input_fn)
     except errors.SetupError as err:
-        runlog.note(log, f"{err.code} {err.friendly}")
+        runlog.note(log, f"{err.code} {err.friendly}", redact=redact)
         from installer.engine import cards
 
         cards.record(_state_dir(), err, flow=_flow_name(args))

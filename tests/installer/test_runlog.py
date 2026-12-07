@@ -5,6 +5,8 @@ the unwritable-destination cases matter as much as the happy path.
 """
 
 import io
+import os
+import time
 
 import pytest
 from rich.console import Console
@@ -196,6 +198,23 @@ def test_url_scrubbing_hides_the_whole_userinfo(text, shown):
     assert runlog.redact_urls(text) == shown
 
 
+def test_url_scrubbing_stays_linear_on_glued_schemes():
+    """Each run of scheme characters is tried once, and a password holding a / never runs
+    past the next :// (one holding :// stops 256 characters on), so 200k characters of
+    glued schemes take a few milliseconds. A password reading that ran on to the line's
+    end would make this quadratic: seconds here. The bound is about a hundred times the
+    linear time, measured in this process's CPU time so a busy CI box can't fail it. The
+    URL after the last letterless scheme is scrubbed too (#184)."""
+    glued = "12://x," * 2_000 + "-://x," * 2_000 + "1.2://h:9/x," * 1_500
+    glued += "a://u:x/" * 20_000
+    line = f"{glued} 12://x,https://u:CANARYPW@h.example/"
+    assert len(line) > 200_000
+    start = time.process_time()
+    scrubbed = runlog.redact_urls(line)
+    assert time.process_time() - start < 1.0
+    assert scrubbed.endswith(" 12://x,https://***@h.example/")
+
+
 def test_the_journal_is_private(tmp_path):
     """Pending entries are 0600, and so is the journal: created so, and tightened if an
     older run left it readable by others."""
@@ -205,6 +224,16 @@ def test_the_journal_is_private(tmp_path):
     path.chmod(0o644)
     open_at(tmp_path)
     assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_platform_without_fchmod_still_gets_a_journal(tmp_path, monkeypatch):
+    """Native Windows has no os.fchmod. The journal opens there without tightening, rather
+    than raising AttributeError out of open_log (#184)."""
+    monkeypatch.delattr(os, "fchmod", raising=False)
+    log = open_at(tmp_path)
+    assert log.enabled
+    runlog.note(log, "EMB-21")
+    assert "EMB-21" in text(tmp_path)
 
 
 def test_close_releases_the_file_and_later_writes_are_silent(tmp_path):
@@ -219,7 +248,8 @@ def test_close_releases_the_file_and_later_writes_are_silent(tmp_path):
 
 def test_the_wizard_journals_through_the_password_redactor(tmp_path, monkeypatch, capsys):
     """cli.main's own wiring, on fake deps: the wrapped runner it hands the steps redacts
-    the URL credentials and the install's password, in the command line and the tail."""
+    the URL credentials and the install's password, in the command line and the tail, and
+    so does the note it hands them (#184)."""
     from installer import cli, runner
     from tests.installer.test_cli import Recorder, make_deps
 
@@ -231,6 +261,7 @@ def test_the_wizard_journals_through_the_password_redactor(tmp_path, monkeypatch
 
     def fake_deps(repo_root, args, run, note=None, **_kw):
         run(["git", "pull", "https://ci:CANARYARGV@github.com/x.git"])
+        note("a note: https://ci:CANARYNOTE@github.com/x.git said CANARYPASS")
         return make_deps(Recorder())
 
     monkeypatch.setattr(cli, "_production_deps", fake_deps)
@@ -238,7 +269,8 @@ def test_the_wizard_journals_through_the_password_redactor(tmp_path, monkeypatch
     capsys.readouterr()
     body = text(tmp_path)
     assert "git pull https://***@github.com/x.git  rc=1" in body
-    for word in ("CANARYARGV", "CANARYTOKEN", "CANARYPASS"):
+    assert f"a note: https://***@github.com/x.git said {runlog.REDACTED}" in body
+    for word in ("CANARYARGV", "CANARYTOKEN", "CANARYPASS", "CANARYNOTE"):
         assert word not in body, word
 
 
@@ -246,6 +278,23 @@ def test_note_records_a_free_line(tmp_path):
     log = open_at(tmp_path)
     runlog.note(log, "EMB-21 daemon not reachable")
     assert "EMB-21 daemon not reachable" in text(tmp_path)
+
+
+def test_note_scrubs_url_credentials_like_wrap(tmp_path):
+    """Today every caller hands note text that is already clean; a later one might not
+    (#184). With no redactor given, a note's URLs are scrubbed, as wrap's lines are."""
+    runlog.note(open_at(tmp_path), "clone https://ci:CANARYNOTE@github.com/x.git failed")
+    body = text(tmp_path)
+    assert "CANARYNOTE" not in body
+    assert "clone https://***@github.com/x.git failed" in body
+
+
+def test_note_takes_the_redactor_wrap_takes(tmp_path):
+    redact = passwords(consumer(tmp_path))
+    runlog.note(open_at(tmp_path), "EMB-31 diagnostics\narango said CANARYPASS", redact=redact)
+    body = text(tmp_path)
+    assert "CANARYPASS" not in body
+    assert f"arango said {runlog.REDACTED}" in body
 
 
 def test_session_header_separates_runs(tmp_path):

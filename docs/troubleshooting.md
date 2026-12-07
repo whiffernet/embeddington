@@ -34,10 +34,17 @@ each run, so it won't grow on you.
 It lives outside the clone deliberately: reinstalling is the first thing people try, and
 a log that a re-clone destroys is a log that is never there when you need it.
 
-Nothing secret goes in it: no installer command carries a password on its command line,
-the generated ArangoDB root password never leaves `consumer/.env`, and credentials
-embedded in a `PIP_INDEX_URL` are stripped before anything is recorded. **If you're
-reporting a problem, this is the file to send.**
+No installer command carries a password on its command line, and the generated ArangoDB
+root password never leaves `consumer/.env`. A password or token inside a URL, like one in
+a `PIP_INDEX_URL`, is masked before anything is recorded, as long as the masking can tell
+it from the rest of the URL: a password must not hold a space or an `@` with a `/`
+somewhere after it, a password longer than 256 characters must not hold `://` or start
+with `//`, and a user name or token must not hold a `/`. Percent-encode those characters
+(`%20`, `%40`, `%2F`, `%3A`), as URLs expect anyway, or look the file over before you send
+it. The lines `install.sh` writes itself, such as the environment bootstrap, count those
+256 in bytes, not characters: an accented letter is usually two bytes, and many other
+characters three or four, so there such a password can show while still under 256
+characters. **If you're reporting a problem, this is the file to send.**
 
 
 ### `SchemaVersionError: manifest schema major 4 exceeds supported 3; re-baseline`
@@ -165,8 +172,9 @@ No `python3.13`, `python3.12`, or `python3` on `PATH` resolves to 3.12+, and the
 installer couldn't fetch one either. On a machine without Python 3.12+, it downloads
 [uv](https://docs.astral.sh/uv/) from astral.sh and has uv install Python 3.12: uv goes
 in `~/.local/bin` and the Python in uv's own folder, and no shell profile is changed
-(with `--plan`, both go in `~/.cache/embeddington` instead). That needs your network to
-reach astral.sh, and github.com, where uv downloads Python from.
+(with `--plan`, both go in its cache instead: `~/.cache/embeddington`, or
+`$XDG_CACHE_HOME/embeddington` when that is set). That needs your network to reach
+astral.sh, and github.com, where uv downloads Python from.
 
 Install Python 3.12+ yourself (python.org, `brew install python@3.12`, or your distro),
 or check your network to astral.sh, then re-run.
@@ -478,6 +486,10 @@ doesn't ask, one isn't a choice the plan offers, one is the wrong kind of value,
 install folder named isn't the embeddington folder you ran it from. The message names the
 question. A question you leave out takes the plan's default answer. Look at the plan
 again with `embeddington install --plan` and answer only what it asks.
+
+The one-line installer also stops here when the answers file or the install folder starts
+with `~name/`, another user's home. It expands `~` only to your own home: write the full
+path, or start it with `~/`.
 
 <a id="emb-74"></a>
 ### EMB-74 — debug bundle couldn't be written
