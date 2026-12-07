@@ -15,18 +15,25 @@ set -euo pipefail
 
 CLONE_URL="${EMBEDDINGTON_CLONE_URL:-https://github.com/whiffernet/embeddington.git}"
 # A URL's scheme and userinfo (user:password@ or token@), for `sed -E`, which reads it the
-# same on BSD (macOS) and GNU: bracket classes only, no \s, no {m,n}. redact_secrets and
-# CLONE_URL_SHOWN both use it, and installer/runlog.py's _URL is the same reading (one
-# table and thousands of generated lines in tests/test_install_sh.py go through both).
-# The userinfo is the longer of two readings, and only a space ends either one:
-#   - everything up to the last @ before the first /;
-#   - a : before the first /, then everything up to the next @, past a / as well: a
-#     password holding a raw / (user:pa/ss@host; the user may hold an @ of its own). A
-#     port and a later @ in the path read the same way (host:8080/x@y), so are hidden too.
-# URL_PASSWORD is the part after that first :. It holds no @ and no space, and no :
-# followed by // (the start of the next URL), so it never runs on into the next URL.
+# same on BSD (macOS) and GNU: bracket classes only, no \s, no bound over 255 (BSD's
+# RE_DUP_MAX). redact_secrets and CLONE_URL_SHOWN both use it, and installer/runlog.py
+# is the same reading (one table and thousands of generated lines in
+# tests/test_install_sh.py go through both). The userinfo is pieces that each end at an
+# @, as many in a row as sed can match, and only a space ends a piece. A piece is any of:
+#   - text with no / in it (a user, a token, user:password, or one of several @s);
+#   - text with a : before its first /, then URL_PASSWORD: a password holding a raw /
+#     (user:pa/ss@host) at any length, with no : followed by // (the start of the next
+#     URL), so it never runs on into it;
+#   - text with a : before its first /, then URL_SHORT_PASSWORD: up to 256 characters,
+#     :// included (255 and one more, to stay within RE_DUP_MAX).
+# So a path@ref (host/repo.git@v1) ends the userinfo, its / coming before any :, and a
+# port with a later @ in the path (host:8080/x@y) reads as a password with a raw /, so
+# it is hidden too. Not hidden, on purpose (tests/test_install_sh.py, _KNOWN_LIMITS): a
+# password holding a space, a token or user holding a raw /, a password holding a raw @
+# and then a raw /, and a password holding :// that is over 256 characters long.
 URL_PASSWORD='((:|/:)*/?[^:/@[:space:]][^:@[:space:]]*:)*(:|/:)*/?([^:/@[:space:]][^:@[:space:]]*)?'
-URL_USERINFO="([A-Za-z][A-Za-z0-9+.-]*://)([^/:[:space:]]*:${URL_PASSWORD}@|[^/[:space:]]*@)"
+URL_SHORT_PASSWORD='[^@[:space:]]{0,255}[^@[:space:]]?'
+URL_USERINFO="([A-Za-z][A-Za-z0-9+.-]*://)(([^/@[:space:]]*|[^/:@[:space:]]*:${URL_PASSWORD}|[^/:@[:space:]]*:${URL_SHORT_PASSWORD})@)+"
 # The clone URL as it may be printed. A CI mirror's URL can carry credentials, and the
 # EMB-13 cards name the URL: on stderr and, with --plan --json or --answers, in the
 # document on stdout. The userinfo shows as ***.

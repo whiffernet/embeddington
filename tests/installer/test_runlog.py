@@ -200,17 +200,18 @@ def test_url_scrubbing_hides_the_whole_userinfo(text, shown):
 
 def test_url_scrubbing_stays_linear_on_glued_schemes():
     """Each run of scheme characters is tried once, and a password holding a / never runs
-    past the next ://, so 200k characters of glued schemes take a few milliseconds. A
-    password reading that ran on to the line's end would make this quadratic: seconds
-    here. The bound is about a hundred times the linear time, for a slow CI box. The URL
-    after the last letterless scheme is scrubbed too (#184)."""
+    past the next :// (one holding :// stops 256 characters on), so 200k characters of
+    glued schemes take a few milliseconds. A password reading that ran on to the line's
+    end would make this quadratic: seconds here. The bound is about a hundred times the
+    linear time, measured in this process's CPU time so a busy CI box can't fail it. The
+    URL after the last letterless scheme is scrubbed too (#184)."""
     glued = "12://x," * 2_000 + "-://x," * 2_000 + "1.2://h:9/x," * 1_500
     glued += "a://u:x/" * 20_000
     line = f"{glued} 12://x,https://u:CANARYPW@h.example/"
     assert len(line) > 200_000
-    start = time.perf_counter()
+    start = time.process_time()
     scrubbed = runlog.redact_urls(line)
-    assert time.perf_counter() - start < 1.0
+    assert time.process_time() - start < 1.0
     assert scrubbed.endswith(" 12://x,https://***@h.example/")
 
 

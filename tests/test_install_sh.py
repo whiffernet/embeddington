@@ -54,9 +54,10 @@ def _bash(functions, script, env=None, prelude=""):
 # run.log gets lines from two writers: the launcher's redact_secrets (sed, URL_USERINFO)
 # and the wizard's runlog.redact_urls (Python). One table, run through both: each must
 # hide the credential and keep the host, and the two must print the same line. The
-# userinfo ends at the last @ before the first / after the scheme, so a later @ (a git
-# ref, a query) neither hides nor exposes it; a password holding a raw / runs on to the
-# next @ instead. Only a space ends a URL. A scheme needs a letter in it.
+# userinfo is read one @ at a time, and the first piece that couldn't be part of one
+# (a / with no : before it in the piece, as in a git ref or a query: repo.git@v1)
+# ends it, so a later @ neither hides nor exposes it. A password holding a raw / runs on
+# to its @. Only a space ends a URL. A scheme needs a letter in it.
 _URL_CREDENTIALS = [
     # (line, the credential, what must stay readable)
     (
@@ -107,6 +108,20 @@ _URL_CREDENTIALS = [
     ("https://u:CANARY/CANARY@h.example/x", "CANARY", "h.example/x"),
     ("https://me@x.example:CANARY/CANARY@h.example/db", "CANARY", "h.example/db"),
     ("https://u:CANARY/" + "x" * 300 + "CANARY@h.example/x", "CANARY", "h.example/x"),
+    # A password holding ://, which the first version of #184 stopped hiding.
+    ("https://u:CANARY://CANARY@h.example/x", "CANARY", "h.example/x"),
+    ("https://://CANARY@h.example/p", "CANARY", "h.example/p"),
+    ("pip: https://u:CANARY://x@pypi.example/simple", "CANARY", "pypi.example/simple"),
+    ("https://me@x.example:CANARY://CANARY@h.example/x", "CANARY", "h.example/x"),
+    # The longest such password both hide: 256 characters, as the first reading did.
+    ("https://u:CANARY://" + "x" * 241 + "CANARY@h.example/x", "CANARY", "h.example/x"),
+    # A password holding a raw / and then a raw @: hidden up to the last @ before the
+    # next /, which a path@ref (repo.git@v1) can't reach, its / coming first.
+    ("https://u:CANARY/A@CANARY@h.example/x", "CANARY", "h.example/x"),
+    ("https://u:CANARY://A/B@CANARY@h.example/x", "CANARY", "h.example/x"),
+    # Reading a password across :// can end at the @ of the next URL's user: the rest of
+    # that URL's userinfo is hidden with it, not left in view.
+    ("a://b,https://me@x.example:CANARY/x@h.example/p", "CANARY", "h.example/p"),
 ]
 # Lines with no credentials: both writers leave them exactly as they are.
 _NO_CREDENTIALS = [
@@ -126,6 +141,28 @@ _HIDDEN_ON_PURPOSE = [
     # (line, what is hidden, what stays readable)
     ("https://h.example:8080/x@y", "h.example:8080/x", "https://***"),
     ("git+https://git.example:8443/org/repo.git@v1.2", "git.example:8443", "@v1.2"),
+]
+# Known limits: credentials both writers leave in view, on purpose, pinned to the exact
+# line each prints so that a change to either is a decision. Each is text a URL without a
+# credential can also hold, so hiding it would hide hosts and paths on ordinary lines, or
+# would take a scan that runs on past the next URL:
+#   - a space ends a URL, in a password too;
+#   - a token, or a user, holding a raw / reads as a host and a path (host/repo.git@v1);
+#   - a password holding a raw @ and, after it, a raw / reads as a userinfo, a host and a
+#     path with an @ in it (user:pw@host/x@y), so only the part up to that first @ hides;
+#   - a password holding :// is hidden up to 256 characters long; past that, the first
+#     part shows (the rest reads as a URL of its own, and is hidden as one).
+# docs/troubleshooting.md says what a password must not hold, and to percent-encode it.
+_KNOWN_LIMITS = [
+    # (line, what both writers print)
+    ("https://u:CANARY CANARY@h.example/x", "https://u:CANARY CANARY@h.example/x"),
+    ("https://CANARY/CANARY@h.example/x", "https://CANARY/CANARY@h.example/x"),
+    ("https://CANARY/x:CANARY@h.example/x", "https://CANARY/x:CANARY@h.example/x"),
+    ("https://u:CANARY@A/CANARY@h.example/x", "https://***@A/CANARY@h.example/x"),
+    (  # 257 characters: one past the longest :// password that hides
+        "https://u:CANARY://" + "x" * 242 + "CANARY@h.example/x",
+        "https://u:CANARY://***@h.example/x",
+    ),
 ]
 # What the launcher writes where runlog writes ***@.
 _SHELL_MASK = "***REDACTED***@"
@@ -191,7 +228,16 @@ def test_both_redactors_hide_a_port_and_a_later_at_alike(scrub, line, hidden, ke
     assert kept in out, out
 
 
-_ALL_ROWS = [row[0] for row in _URL_CREDENTIALS + _HIDDEN_ON_PURPOSE] + _NO_CREDENTIALS
+@pytest.mark.parametrize("scrub", _SCRUBBERS)
+@pytest.mark.parametrize(
+    "line, printed", _KNOWN_LIMITS, ids=[str(n) for n in range(len(_KNOWN_LIMITS))]
+)
+def test_both_redactors_print_the_known_limits_as_pinned(scrub, line, printed):
+    assert scrub(line).replace(_SHELL_MASK, "***@") == printed
+
+
+_ALL_ROWS = [row[0] for row in _URL_CREDENTIALS + _HIDDEN_ON_PURPOSE + _KNOWN_LIMITS]
+_ALL_ROWS += _NO_CREDENTIALS
 
 
 def test_both_redactors_print_the_same_line_for_every_row():
