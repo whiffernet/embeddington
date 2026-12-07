@@ -832,9 +832,36 @@ def test_commands_md_says_what_to_check_in_a_bundle_before_sharing():
         "split across two lines",
         "base64",
         "a name that doesn't look secret",
+        "a password with a space in it",
+        "a token with a raw `/` in it",
         "a URL that has another `@` further on",
         "glued to the end of another",
     ):
         assert shape in entry, shape
     for promise in ("will be", "future", "soon", "planned"):
         assert promise not in entry.lower(), promise
+
+
+def test_troubleshooting_says_what_the_run_log_masking_can_catch():
+    """#184: run.log's masking is pattern matching, and some credentials read as part of
+    a URL. The page says which, and what to do, instead of "nothing secret goes in it"."""
+    text = " ".join(_troubleshooting_text().split())
+    assert "Nothing secret goes in it" not in text
+    for shape in (
+        "a password must not hold a space, an `@` with a `/` somewhere after it, or (in one"
+        " over 256 characters) `://`, and a user name or token must not hold a `/`",
+        "Percent-encode those characters",
+        "or look the file over before you send it",
+    ):
+        assert shape in text, shape
+
+
+def test_readme_points_at_the_bundle_check_list():
+    """#184: the landing page says the bundle is masked; it links the list of what the
+    masking can't catch, which lives under the verbs in docs/commands.md."""
+    readme = " ".join(_readme_text().split())
+    assert (
+        "secrets masked, to paste into your Claude"
+        " ([check it before you share it](docs/commands.md#the-verbs))" in readme
+    )
+    assert "Check it before you share it." in (_ROOT / "docs" / "commands.md").read_text()

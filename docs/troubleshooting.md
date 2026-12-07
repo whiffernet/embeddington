@@ -34,10 +34,14 @@ each run, so it won't grow on you.
 It lives outside the clone deliberately: reinstalling is the first thing people try, and
 a log that a re-clone destroys is a log that is never there when you need it.
 
-Nothing secret goes in it: no installer command carries a password on its command line,
-the generated ArangoDB root password never leaves `consumer/.env`, and credentials
-embedded in a `PIP_INDEX_URL` are stripped before anything is recorded. **If you're
-reporting a problem, this is the file to send.**
+No installer command carries a password on its command line, and the generated ArangoDB
+root password never leaves `consumer/.env`. A password or token inside a URL, like one in
+a `PIP_INDEX_URL`, is masked before anything is recorded, as long as the masking can tell
+it from the rest of the URL: a password must not hold a space, an `@` with a `/` somewhere
+after it, or (in one over 256 characters) `://`, and a user name or token must not hold a
+`/`. Percent-encode those characters (`%20`, `%40`, `%2F`, `%3A`), as URLs expect anyway,
+or look the file over before you send it. **If you're reporting a problem, this is the
+file to send.**
 
 
 ### `SchemaVersionError: manifest schema major 4 exceeds supported 3; re-baseline`

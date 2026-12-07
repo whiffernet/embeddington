@@ -81,6 +81,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   - a secret split across two lines;
   - a base64-encoded secret;
   - a secret under a name that doesn't look secret, printed with nothing around it;
+  - a password with a space in it;
+  - a token with a raw `/` in it;
   - a token in a URL that has another `@` further on
     (`git+https://TOKEN@host/repo.git@v1.0`), or in a URL glued to the end of another
     with no space between.
