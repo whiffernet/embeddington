@@ -402,10 +402,10 @@ def stop_verb(args, ctx, *, get_deps):
         with quiet:
             try:
                 stack.compose_stop(runlog.wrap(ctx.run, log, redact=redact), consumer)
-                runlog.note(log, "stop: the containers are stopped")
+                runlog.note(log, "stop: the containers are stopped", redact=redact)
                 report = _status_document(ctx, get_deps) if args.json else None
             except SetupError as err:
-                runlog.note(log, f"{err.code} {err.friendly}")
+                runlog.note(log, f"{err.code} {err.friendly}", redact=redact)
                 failure = err
     finally:
         log.close()

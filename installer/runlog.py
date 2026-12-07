@@ -10,12 +10,12 @@ Design constraints, in priority order:
   1. It must never break an install. Every write is guarded; an unwritable state dir, a
      full disk, or a handle that dies mid-run degrades to a silent no-op journal. The
      subprocess still runs and its result is returned untouched.
-  2. It must stay safe to share: people are told to send it. Every line `wrap` writes,
-     the command line and a failure's output tail alike, goes through a redactor first:
-     by default the userinfo of every URL (``user:password@`` or ``token@``) is hidden,
-     and the callers add the install's known passwords (`redactor`). No installer
-     subprocess carries a secret in argv, so the command line is otherwise as typed. The
-     file is private to its owner (0600), like a Pending entry.
+  2. It must stay safe to share: people are told to send it. Every line it writes,
+     `wrap`'s command lines and output tails and `note`'s lines alike, goes through a
+     redactor first: by default the userinfo of every URL (``user:password@`` or
+     ``token@``) is hidden, and the callers add the install's known passwords
+     (`redactor`). No installer subprocess carries a secret in argv, so the command line
+     is otherwise as typed. The file is private to its owner (0600), like a Pending entry.
   3. It must not grow forever. The nightly job runs through the same entry point, so the
      file is trimmed to its trailing cap on open.
 
@@ -40,15 +40,30 @@ STREAM_MARKER = "[streamed]"
 # What a known secret value becomes in the journal (installer/stack.py writes the same).
 REDACTED = "***REDACTED***"
 
-# A URL's scheme and userinfo, the same reading as install.sh's URL_USERINFO. The scheme
-# is a whole run of scheme characters, so one glued to a flag or a digit (pip's
-# -ihttps://...) still matches; it starts only where a run starts, so each run is tried
-# once and the scan stays linear. The userinfo ends at the last @ before the first / (or
-# space or quote) after the scheme. With no @ there, a password holding a slash still
-# counts (user:pa/ss@host): a : before the first / and an @ within 256 characters.
+# A URL's scheme and userinfo. install.sh's URL_USERINFO reads every line the same way:
+# tests/test_install_sh.py runs one table and thousands of generated lines through both
+# and compares what comes out. (There, sed starts the scheme at its first letter; the
+# line it prints is the same.)
+#
+# The scheme is a run of scheme characters with a letter in it, so one glued to a flag or
+# a digit (pip's -ihttps://...) still matches, and a run with no letter (12://) is not a
+# scheme. A match starts only where a run starts, so each run is tried once.
+#
+# The userinfo is the longer of two readings, and only an ASCII space ends either one (a
+# quote or a bracket does not):
+#   - everything up to the last @ before the first /;
+#   - a : before the first /, then everything up to the next @, past a / as well: a
+#     password holding a raw / (user:pa/ss@host; the user may hold an @ of its own).
+#     It never runs into the next URL (a : followed by //), which keeps the scan linear
+#     however long the password is. A port and a later @ in the path read the same way
+#     (host:8080/x@y), so they are hidden too.
+# Python takes the first alternative that matches, so the second reading comes first
+# and only matches past a /; where it doesn't, the first reading is the longer one.
 _URL = re.compile(
-    r"(?<![A-Za-z0-9+.-])(?P<scheme>[A-Za-z0-9+.-]+://)"
-    r"(?:[^/\s'\"<>]*@|[^/@:\s'\"<>]*:[^@\s'\"<>]{0,256}@)"
+    r"(?<![A-Za-z0-9+.-])(?P<scheme>[0-9+.-]*[A-Za-z][A-Za-z0-9+.-]*://)"
+    r"(?:[^/:\s]*:(?!//)(?:[^/@:\s]|:(?!//))*/(?:[^@:\s]|:(?!//))*@"
+    r"|[^/\s]*@)",
+    re.ASCII,
 )
 
 
@@ -134,10 +149,12 @@ def _open_private(path):
     """Open ``path`` to append, owner-only (0600): created so, or tightened if it isn't."""
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
-        try:
-            os.fchmod(fd, 0o600)  # a journal an older run created world-readable
-        except OSError:
-            pass  # someone else's file: still usable, just not ours to tighten
+        fchmod = getattr(os, "fchmod", None)  # native Windows has none
+        if fchmod is not None:
+            try:
+                fchmod(fd, 0o600)  # a journal an older run created world-readable
+            except OSError:
+                pass  # someone else's file: still usable, just not ours to tighten
         return os.fdopen(fd, "a", encoding="utf-8")
     except BaseException:
         os.close(fd)
@@ -151,15 +168,13 @@ def _stamp():
 def _scrub_url(match):
     """A URL's scheme and userinfo with the userinfo replaced by ``***``.
 
-    `_URL` matched only a URL that has userinfo, up to its ``@``; the rest of the URL is
-    not part of the match, so a later ``@`` (``repo.git@v1.0``, ``?x=y@z``) stays as it is
-    and a second URL glued on is matched on its own. A scheme with no letter in it is not
-    a scheme, and is left alone.
+    `_URL` matched a URL that has userinfo, up to the ``@`` that ends it; the rest of the
+    URL is not part of the match, so a later ``@`` (``repo.git@v1.0``, ``?x=y@z``) stays
+    as it is and a second URL glued on is matched on its own. It also matches a URL with
+    a port and a later ``@`` in its path (``https://host:8080/x@y``), which reads the same
+    as a password holding a ``/``: that one is hidden up to the ``@`` as well.
     """
-    scheme = match.group("scheme")
-    if not any(ch.isalpha() for ch in scheme):
-        return match.group(0)
-    return f"{scheme}***@"
+    return f"{match.group('scheme')}***@"
 
 
 def redact_urls(text):
@@ -209,10 +224,18 @@ def redactor(find_secrets):
     return redact
 
 
-def note(log, text):
-    """Record a free-form line — an EMB code, a decision, a state transition."""
+def note(log, text, *, redact=None):
+    """Record a free-form line — an EMB code, a decision, a state transition.
+
+    Args:
+        log: a RunLog, or None to record nothing.
+        text: the line. It may hold line breaks.
+        redact: callable(str) -> str the line passes through before it is written, as
+            each of `wrap`'s does. Default: `redact_urls`. Callers that know the
+            install's passwords pass the `redactor` they gave `wrap`.
+    """
     if log is not None:
-        log.write(f"{_stamp()}  {text}")
+        log.write(f"{_stamp()}  {(redact or redact_urls)(text)}")
 
 
 def wrap(run, log, *, redact=None):
