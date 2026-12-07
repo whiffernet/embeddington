@@ -41,10 +41,10 @@ STREAM_MARKER = "[streamed]"
 # What a known secret value becomes in the journal (installer/stack.py writes the same).
 REDACTED = "***REDACTED***"
 
-# A URL's scheme and userinfo. install.sh's URL_USERINFO reads every line the same way:
-# tests/test_install_sh.py runs one table and thousands of generated lines through both
-# and compares what comes out. (There, sed starts the scheme at its first letter; the
-# line it prints is the same.)
+# A URL's scheme and userinfo. install.sh's URL_USERINFO reads every line the same way,
+# with one exception below (a password's length is bytes there): tests/test_install_sh.py
+# runs one table and thousands of generated lines through both and compares what comes
+# out. (There, sed starts the scheme at its first letter; the line it prints is the same.)
 #
 # The scheme is a run of scheme characters with a letter in it, so one glued to a flag or
 # a digit (pip's -ihttps://...) still matches, and a run with no letter (12://) is not a
@@ -58,25 +58,24 @@ _SCHEME = re.compile(r"(?<![A-Za-z0-9+.-])[0-9+.-]*[A-Za-z][A-Za-z0-9+.-]*://", 
 #   - text with a : before its first /, and no :// after it: a password holding a raw /
 #     (user:pa/ss@host), however long it is. It never runs into the next URL (a : and
 #     //), which keeps the scan linear;
-#   - text with a : before its first /, and up to 256 bytes of UTF-8 after it, :// included:
-#     a password holding ://. Bytes, not characters, because install.sh's sed runs under
-#     LC_ALL=C and counts bytes (an é is two), and the journal is written as UTF-8. (sed
-#     spells 256 as {0,255} and one more: RE_DUP_MAX is 255 on BSD.)
+#   - text with a : before its first /, and up to 256 characters after it, :// included:
+#     a password holding ://. (sed spells 256 as {0,255} and one more: RE_DUP_MAX is 255
+#     on BSD.) This is the exception: sed runs under LC_ALL=C and counts bytes, an é
+#     being two, so the launcher's own lines show a password of many non-ASCII
+#     characters before a :// that this hides. Counting bytes here too would make the
+#     two agree by hiding less, so this keeps characters and hides at least as much.
 # So a path@ref (host/repo.git@v1) ends the userinfo, its / coming before any :, and a
 # port with a later @ in the path (host:8080/x@y) reads as a password with a raw /, so
 # is hidden too. This is sed's leftmost-longest match of URL_USERINFO, pieces being
 # separated by the @s. What it doesn't hide, and why, is _KNOWN_LIMITS in
 # tests/test_install_sh.py: a password holding a space, a token or user holding a raw /,
-# a password holding a raw @ and then a raw /, and a password over 256 bytes that holds
-# :// or starts with // (the : before it making a ://).
+# a password holding a raw @ and then a raw /, and a password longer than 256 characters
+# that holds :// or starts with // (the : before it making a ://).
 _PIECES = (
     re.compile(r"[^/@\s]*@", re.ASCII),
     re.compile(r"[^/:@\s]*:(?!//)(?:[^@:\s]|:(?!//))*@", re.ASCII),
+    re.compile(r"[^/:@\s]*:[^@\s]{0,256}@", re.ASCII),
 )
-# The third piece. The regex bounds the scan at 256 characters; _piece_end then holds the
-# password (group 1) to 256 bytes.
-_SHORT_PIECE = re.compile(r"[^/:@\s]*:([^@\s]{0,256})@", re.ASCII)
-_SHORT_REACH = 256
 
 
 class RunLog:
@@ -177,36 +176,23 @@ def _stamp():
     return time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
 
-def _piece_end(text, start):
-    """Where the userinfo piece that starts at ``start`` ends (just past its ``@``), or None.
-
-    Each kind of piece ends at the next ``@``, so it only matters whether one matches.
-    The short piece's password is measured in UTF-8 bytes, as sed counts it under
-    ``LC_ALL=C``. ``surrogatepass`` lets a lone surrogate count (three bytes) rather than
-    raise: a redactor must not fail.
-    """
-    for piece in _PIECES:
-        match = piece.match(text, start)
-        if match:
-            return match.end()
-    match = _SHORT_PIECE.match(text, start)
-    if match and len(match.group(1).encode("utf-8", "surrogatepass")) <= _SHORT_REACH:
-        return match.end()
-    return None
-
-
 def _userinfo_end(text, start):
     """Where the userinfo that starts at ``start`` ends (just past its last ``@``), or None.
 
-    Every piece ends at the next ``@``, so the pieces in a row from ``start`` are the
-    longest match sed finds. That includes a URL with a port and a later ``@`` in its path
-    (``https://host:8080/x@y``), which reads the same as a password holding a ``/``: it is
-    hidden up to that ``@`` as well.
+    Every piece of `_PIECES` ends at the next ``@``, so the pieces in a row from ``start``
+    are the longest match sed finds. That includes a URL with a port and a later ``@`` in
+    its path (``https://host:8080/x@y``), which reads the same as a password holding a
+    ``/``: it is hidden up to that ``@`` as well.
     """
     end = None
-    while (piece_end := _piece_end(text, start)) is not None:
-        end = start = piece_end
-    return end
+    while True:
+        for piece in _PIECES:
+            match = piece.match(text, start)
+            if match:
+                break
+        else:
+            return end
+        end = start = match.end()
 
 
 def redact_urls(text):

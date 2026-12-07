@@ -115,8 +115,8 @@ _URL_CREDENTIALS = [
     ("https://me@x.example:CANARY://CANARY@h.example/x", "CANARY", "h.example/x"),
     # The longest such password both hide: 256 characters, as the first reading did.
     ("https://u:CANARY://" + "x" * 241 + "CANARY@h.example/x", "CANARY", "h.example/x"),
-    # The reach is 256 bytes of UTF-8, as the launcher's sed counts under LC_ALL=C: here
-    # 136 characters and 256 bytes, each é being two.
+    # The launcher's sed counts that reach in bytes (LC_ALL=C), runlog in characters:
+    # here 136 characters and 256 bytes, each é being two, so both hide it.
     ("https://u:CANARY://" + "é" * 120 + "xCANARY@h.example/x", "CANARY", "h.example/x"),
     # A password holding a raw / and then a raw @: hidden up to the last @ before the
     # next /, which a path@ref (repo.git@v1) can't reach, its / coming first.
@@ -157,10 +157,11 @@ _HIDDEN_ON_PURPOSE = [
 #   - a token, or a user, holding a raw / reads as a host and a path (host/repo.git@v1);
 #   - a password holding a raw @ and, after it, a raw / reads as a userinfo, a host and a
 #     path with an @ in it (user:pw@host/x@y), so only the part up to that first @ hides;
-#   - a password holding :// is hidden up to 256 bytes long (UTF-8: an é is two); past
-#     that it shows, all of it, or only the part up to the :// when the text before the
-#     :// reads as a scheme (the rest is then a URL of its own, and is hidden as one);
-#   - so does one over 256 bytes that starts with //, the user's : making the ://.
+#   - a password holding :// is hidden up to 256 characters long; past that it shows,
+#     all of it, or only the part up to the :// when the text before the :// reads as a
+#     scheme (the rest is then a URL of its own, and is hidden as one). The launcher
+#     counts bytes there: _LAUNCHER_COUNTS_BYTES;
+#   - so does one over 256 characters that starts with //, the user's : making the ://.
 # docs/troubleshooting.md says what a password must not hold, and to percent-encode it.
 _KNOWN_LIMITS = [
     # (line, what both writers print)
@@ -172,17 +173,29 @@ _KNOWN_LIMITS = [
         "https://u:CANARY://" + "x" * 242 + "CANARY@h.example/x",
         "https://u:CANARY://***@h.example/x",
     ),
-    (  # 136 characters but 257 bytes: one byte past the reach
+    (  # over 256 characters, starting with //
+        "https://://" + "z" * 260 + "CANARY@h.example/p",
+        "https://://" + "z" * 260 + "CANARY@h.example/p",
+    ),
+]
+# The one place the two writers part, pinned to both lines: the 256 reach of a password
+# holding :// is characters in runlog but bytes in the launcher, whose sed runs under
+# LC_ALL=C (an é is two bytes, a € three, an emoji four). So a password of many
+# non-ASCII characters, over 256 bytes but not over 256 characters, is hidden in the
+# wizard's lines and shows in the launcher's own. runlog keeps counting characters, so
+# it hides at least as much: counting bytes too would agree only by hiding less.
+# docs/troubleshooting.md says so.
+_LAUNCHER_COUNTS_BYTES = [
+    # (line, what runlog prints, what the launcher prints)
+    (  # 136 characters, 257 bytes: one byte past the launcher's reach
         "https://u:CANARY://" + "é" * 121 + "CANARY@h.example/x",
+        "https://***@h.example/x",
         "https://u:CANARY://***@h.example/x",
     ),
-    (  # 146 characters, 276 bytes, and no scheme before its ://: all of it shows
+    (  # 146 characters, 276 bytes, and no scheme before its ://
         "https://u:CANARY" + "é" * 130 + "://xCANARY@h.example/p",
+        "https://***@h.example/p",
         "https://u:CANARY" + "é" * 130 + "://xCANARY@h.example/p",
-    ),
-    (  # over 256 bytes, starting with //
-        "https://://" + "z" * 260 + "CANARY@h.example/p",
-        "https://://" + "z" * 260 + "CANARY@h.example/p",
     ),
 ]
 # What the launcher writes where runlog writes ***@.
@@ -257,6 +270,25 @@ def test_both_redactors_print_the_known_limits_as_pinned(scrub, line, printed):
     assert scrub(line).replace(_SHELL_MASK, "***@") == printed
 
 
+@pytest.mark.parametrize(
+    "line, from_runlog, from_launcher",
+    _LAUNCHER_COUNTS_BYTES,
+    ids=[str(n) for n in range(len(_LAUNCHER_COUNTS_BYTES))],
+)
+def test_runlog_hides_what_the_launcher_shows_past_256_bytes(line, from_runlog, from_launcher):
+    assert _python_scrub(line) == from_runlog
+    assert _launcher_scrub(line).replace(_SHELL_MASK, "***@") == from_launcher
+
+
+def _hides_all_the_launcher_hides(line, from_shell):
+    """Whether runlog's line is the launcher's with more hidden: runlog over the launcher's
+    line prints runlog's own. Text the launcher hid can't come back, so a runlog line that
+    shows any of it fails."""
+    from_runlog = _python_scrub(line)
+    return _python_scrub(from_shell.replace(_SHELL_MASK, "***@")) == from_runlog
+
+
+# Every table row but _LAUNCHER_COUNTS_BYTES: the two lines must be the same.
 _ALL_ROWS = [row[0] for row in _URL_CREDENTIALS + _HIDDEN_ON_PURPOSE + _KNOWN_LIMITS]
 _ALL_ROWS += _NO_CREDENTIALS
 
@@ -273,8 +305,12 @@ def test_both_redactors_print_the_same_line_for_generated_lines():
 
     Short pieces glued at random make the lines of the first kind. The second kind are
     passwords on either side of the 256 reach, built from runs of 2-, 3- and 4-byte
-    characters: sed counts bytes under LC_ALL=C, so a count of characters would part
-    from it there, and random gluing almost never builds such a line.
+    characters, which random gluing almost never builds. The launcher counts that reach
+    in bytes and runlog in characters (_LAUNCHER_COUNTS_BYTES), so there, and only on a
+    line holding a non-ASCII character, the two may part, runlog hiding all the launcher
+    hides and more. Every other line must come out the same. Some lines must part: if
+    none do, the generator no longer reaches that class, or runlog has started counting
+    bytes and hides less than it did.
     """
     rng = random.Random(184)
     pieces = ["https://", "://", "a", "B", "1", "12", ":", "/", "//", "@", " ", "\t", "-"]
@@ -287,8 +323,14 @@ def test_both_redactors_print_the_same_line_for_generated_lines():
         before = rng.choice(["", "x,", "a://b,"])
         user = rng.choice(["u", "", "me@x.example"])
         lines.append(f"{before}https://{user}:{password}@h.example/p")
+    parted = 0
     for line, from_shell in zip(lines, _launcher_scrub_lines(lines), strict=True):
-        assert from_shell.replace(_SHELL_MASK, "***@") == _python_scrub(line), line
+        if from_shell.replace(_SHELL_MASK, "***@") == _python_scrub(line):
+            continue
+        parted += 1
+        assert not line.isascii(), line
+        assert _hides_all_the_launcher_hides(line, from_shell), line
+    assert parted, "no generated line reached the launcher's byte count"
 
 
 def test_the_shown_clone_url_is_masked_whatever_the_locale():
