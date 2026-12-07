@@ -38,11 +38,13 @@ No installer command carries a password on its command line, and the generated A
 root password never leaves `consumer/.env`. A password or token inside a URL, like one in
 a `PIP_INDEX_URL`, is masked before anything is recorded, as long as the masking can tell
 it from the rest of the URL: a password must not hold a space or an `@` with a `/`
-somewhere after it, a password longer than 256 bytes (most accented letters take two) must
-not hold `://` or start with `//`, and a user name or token must not hold a `/`.
-Percent-encode those characters (`%20`, `%40`, `%2F`, `%3A`), as URLs expect anyway, or
-look the file over before you send it. **If you're reporting a problem, this is the
-file to send.**
+somewhere after it, a password longer than 256 characters must not hold `://` or start
+with `//`, and a user name or token must not hold a `/`. Percent-encode those characters
+(`%20`, `%40`, `%2F`, `%3A`), as URLs expect anyway, or look the file over before you send
+it. The lines `install.sh` writes itself, such as the environment bootstrap, count those
+256 in bytes, not characters: an accented letter is usually two bytes, and many other
+characters three or four, so there such a password can show while still under 256
+characters. **If you're reporting a problem, this is the file to send.**
 
 
 ### `SchemaVersionError: manifest schema major 4 exceeds supported 3; re-baseline`

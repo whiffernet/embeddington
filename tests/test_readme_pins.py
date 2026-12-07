@@ -844,13 +844,17 @@ def test_commands_md_says_what_to_check_in_a_bundle_before_sharing():
 
 def test_troubleshooting_says_what_the_run_log_masking_can_catch():
     """#184: run.log's masking is pattern matching, and some credentials read as part of
-    a URL. The page says which, and what to do, instead of "nothing secret goes in it"."""
+    a URL. The page says which, and what to do, instead of "nothing secret goes in it",
+    and that the launcher's own lines count a password's length in bytes."""
     text = " ".join(_troubleshooting_text().split())
     assert "Nothing secret goes in it" not in text
     for shape in (
         "a password must not hold a space or an `@` with a `/` somewhere after it, a"
-        " password longer than 256 bytes (most accented letters take two) must not hold"
-        " `://` or start with `//`, and a user name or token must not hold a `/`",
+        " password longer than 256 characters must not hold `://` or start with `//`, and"
+        " a user name or token must not hold a `/`",
+        "The lines `install.sh` writes itself, such as the environment bootstrap, count"
+        " those 256 in bytes, not characters",
+        "such a password can show while still under 256 characters",
         "Percent-encode those characters",
         "or look the file over before you send it",
     ):

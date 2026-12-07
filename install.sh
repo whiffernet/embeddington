@@ -17,16 +17,19 @@ CLONE_URL="${EMBEDDINGTON_CLONE_URL:-https://github.com/whiffernet/embeddington.
 # A URL's scheme and userinfo (user:password@ or token@), for `sed -E`, which reads it the
 # same on BSD (macOS) and GNU: bracket classes only, no \s, no bound over 255 (BSD's
 # RE_DUP_MAX). redact_secrets and CLONE_URL_SHOWN both use it, and installer/runlog.py
-# is the same reading (one table and thousands of generated lines in
-# tests/test_install_sh.py go through both). The userinfo is pieces that each end at an
-# @, as many in a row as sed can match, and only a space ends a piece. A piece is any of:
+# is the same reading but for one count, below (one table and thousands of generated
+# lines in tests/test_install_sh.py go through both). The userinfo is pieces that each
+# end at an @, as many in a row as sed can match, and only a space ends a piece. A piece
+# is any of:
 #   - text with no / in it (a user, a token, user:password, or one of several @s);
 #   - text with a : before its first /, then URL_PASSWORD: a password holding a raw /
 #     (user:pa/ss@host) at any length, with no : followed by // (the start of the next
 #     URL), so it never runs on into it;
 #   - text with a : before its first /, then URL_SHORT_PASSWORD: up to 256 bytes, ://
 #     included (255 and one more, to stay within RE_DUP_MAX). Bytes, since sed runs
-#     under LC_ALL=C (an é is two); runlog counts the same UTF-8 bytes.
+#     under LC_ALL=C (an é is two), where runlog counts 256 characters. That is the one
+#     place the two part: a password of many non-ASCII characters holding :// can show
+#     here and be hidden there (tests/test_install_sh.py, _LAUNCHER_COUNTS_BYTES).
 # So a path@ref (host/repo.git@v1) ends the userinfo, its / coming before any :, and a
 # port with a later @ in the path (host:8080/x@y) reads as a password with a raw /, so
 # it is hidden too. Not hidden, on purpose (tests/test_install_sh.py, _KNOWN_LIMITS): a
