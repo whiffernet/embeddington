@@ -141,6 +141,10 @@ _HIDDEN_ON_PURPOSE = [
     # (line, what is hidden, what stays readable)
     ("https://h.example:8080/x@y", "h.example:8080/x", "https://***"),
     ("git+https://git.example:8443/org/repo.git@v1.2", "git.example:8443", "@v1.2"),
+    # After a credential, too: the host goes with it, since the userinfo is read one @ at
+    # a time and host:8443/org/repo.git@ reads as one more user:password@ (#184).
+    ("https://ci:CANARYPW@git.example:8443/org/repo.git@v1.2", "CANARYPW", "@v1.2"),
+    ("https://ci:CANARYPW@git.example:8443/org/repo.git@v1.2", "git.example:8443", "@v1.2"),
 ]
 # Known limits: credentials both writers leave in view, on purpose, pinned to the exact
 # line each prints so that a change to either is a decision. Each is text a URL without a
