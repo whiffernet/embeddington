@@ -37,10 +37,11 @@ a log that a re-clone destroys is a log that is never there when you need it.
 No installer command carries a password on its command line, and the generated ArangoDB
 root password never leaves `consumer/.env`. A password or token inside a URL, like one in
 a `PIP_INDEX_URL`, is masked before anything is recorded, as long as the masking can tell
-it from the rest of the URL: a password must not hold a space, an `@` with a `/` somewhere
-after it, or (in one over 256 characters) `://`, and a user name or token must not hold a
-`/`. Percent-encode those characters (`%20`, `%40`, `%2F`, `%3A`), as URLs expect anyway,
-or look the file over before you send it. **If you're reporting a problem, this is the
+it from the rest of the URL: a password must not hold a space or an `@` with a `/`
+somewhere after it, a password longer than 256 bytes (most accented letters take two) must
+not hold `://` or start with `//`, and a user name or token must not hold a `/`.
+Percent-encode those characters (`%20`, `%40`, `%2F`, `%3A`), as URLs expect anyway, or
+look the file over before you send it. **If you're reporting a problem, this is the
 file to send.**
 
 

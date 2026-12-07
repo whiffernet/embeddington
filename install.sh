@@ -24,13 +24,15 @@ CLONE_URL="${EMBEDDINGTON_CLONE_URL:-https://github.com/whiffernet/embeddington.
 #   - text with a : before its first /, then URL_PASSWORD: a password holding a raw /
 #     (user:pa/ss@host) at any length, with no : followed by // (the start of the next
 #     URL), so it never runs on into it;
-#   - text with a : before its first /, then URL_SHORT_PASSWORD: up to 256 characters,
-#     :// included (255 and one more, to stay within RE_DUP_MAX).
+#   - text with a : before its first /, then URL_SHORT_PASSWORD: up to 256 bytes, ://
+#     included (255 and one more, to stay within RE_DUP_MAX). Bytes, since sed runs
+#     under LC_ALL=C (an é is two); runlog counts the same UTF-8 bytes.
 # So a path@ref (host/repo.git@v1) ends the userinfo, its / coming before any :, and a
 # port with a later @ in the path (host:8080/x@y) reads as a password with a raw /, so
 # it is hidden too. Not hidden, on purpose (tests/test_install_sh.py, _KNOWN_LIMITS): a
 # password holding a space, a token or user holding a raw /, a password holding a raw @
-# and then a raw /, and a password holding :// that is over 256 characters long.
+# and then a raw /, and a password over 256 bytes that holds :// or starts with // (the
+# : before it making a ://).
 URL_PASSWORD='((:|/:)*/?[^:/@[:space:]][^:@[:space:]]*:)*(:|/:)*/?([^:/@[:space:]][^:@[:space:]]*)?'
 URL_SHORT_PASSWORD='[^@[:space:]]{0,255}[^@[:space:]]?'
 URL_USERINFO="([A-Za-z][A-Za-z0-9+.-]*://)(([^/@[:space:]]*|[^/:@[:space:]]*:${URL_PASSWORD}|[^/:@[:space:]]*:${URL_SHORT_PASSWORD})@)+"

@@ -848,8 +848,9 @@ def test_troubleshooting_says_what_the_run_log_masking_can_catch():
     text = " ".join(_troubleshooting_text().split())
     assert "Nothing secret goes in it" not in text
     for shape in (
-        "a password must not hold a space, an `@` with a `/` somewhere after it, or (in one"
-        " over 256 characters) `://`, and a user name or token must not hold a `/`",
+        "a password must not hold a space or an `@` with a `/` somewhere after it, a"
+        " password longer than 256 bytes (most accented letters take two) must not hold"
+        " `://` or start with `//`, and a user name or token must not hold a `/`",
         "Percent-encode those characters",
         "or look the file over before you send it",
     ):
