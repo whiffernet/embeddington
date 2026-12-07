@@ -803,3 +803,38 @@ def test_commands_md_says_where_uv_and_the_cache_go():
     text = _commands_text()
     assert "`~/.local/bin`" in text
     assert "`~/.cache/embeddington`" in text and "`$XDG_CACHE_HOME/embeddington`" in text
+
+
+def test_emb_12_names_both_cache_folders():
+    """#184: --plan's downloads follow $XDG_CACHE_HOME, as docs/commands.md says."""
+    section = _section(_troubleshooting_text(), "EMB-12")
+    assert "`~/.cache/embeddington`" in section
+    assert "`$XDG_CACHE_HOME/embeddington`" in section
+
+
+def test_emb_73_says_the_launcher_refuses_another_users_home():
+    """#184: the launcher expands ~ only to your own home and stops on ~name/."""
+    launcher = (_ROOT / "install.sh").read_text(encoding="utf-8")
+    assert "another user's home" in launcher
+    section = _section(_troubleshooting_text(), "EMB-73")
+    assert "`~name/`" in section and "`~/`" in section
+
+
+def test_commands_md_says_what_to_check_in_a_bundle_before_sharing():
+    """#184: the bundle's masking is pattern matching, so the entry lists the shapes it
+    can't catch, plainly and without promising a fix."""
+    text = _commands_text()
+    entry = text[text.index("- `embeddington bundle`") :]
+    entry = entry[: entry.index("- `embeddington uninstall`")]
+    assert "Check it before you share it." in entry
+    for shape in (
+        "opens a `{` and the value sits on a later line",
+        "split across two lines",
+        "base64",
+        "a name that doesn't look secret",
+        "a URL that has another `@` further on",
+        "glued to the end of another",
+    ):
+        assert shape in entry, shape
+    for promise in ("will be", "future", "soon", "planned"):
+        assert promise not in entry.lower(), promise

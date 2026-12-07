@@ -75,6 +75,15 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   clipboard unless `--no-copy`. Passwords, tokens and keys are masked. It lands in
   `bundles/` under your [state directory](configuration.md#the-state-directory). Paste it
   into your own Claude. If it can't be written, that's [EMB-74](troubleshooting.md#emb-74).
+  Check it before you share it. The masking can't catch:
+  - JSON spread over several lines outside a `json` code block, where a secret-named key
+    opens a `{` and the value sits on a later line;
+  - a secret split across two lines;
+  - a base64-encoded secret;
+  - a secret under a name that doesn't look secret, printed with nothing around it;
+  - a token in a URL that has another `@` further on
+    (`git+https://TOKEN@host/repo.git@v1.0`), or in a URL glued to the end of another
+    with no space between.
 - `embeddington uninstall` (`--yes`, `--really-delete-data`): remove embeddington, asking
   about each item. With `--yes` it removes these without asking: the daily-update crontab
   line, the Claude MCP registration, the `embeddington` command (not the PATH lines in
