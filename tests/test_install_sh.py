@@ -257,6 +257,20 @@ def test_both_redactors_print_the_same_line_for_generated_lines():
         assert from_shell.replace(_SHELL_MASK, "***@") == _python_scrub(line), line
 
 
+def test_the_shown_clone_url_is_masked_whatever_the_locale():
+    """CLONE_URL_SHOWN runs sed under LC_ALL=C too: only an ASCII space ends the URL, and
+    on BSD sed a byte that isn't UTF-8 can't fail the assignment under set -e (#184)."""
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "LC_ALL": "C.UTF-8",
+        "LANG": "C.UTF-8",
+        "EMBEDDINGTON_CLONE_URL": "https://ci:CANARY\u3000CANARY@git.example/x.git",
+    }
+    prelude = "\n".join([_constants("CLONE_URL"), _url_constants(), _constants("CLONE_URL_SHOWN")])
+    out = _bash([], 'printf "%s" "$CLONE_URL_SHOWN"', env=env, prelude=prelude)
+    assert out == "https://***@git.example/x.git", out
+
+
 def test_only_an_ascii_space_ends_a_url_whatever_the_locale():
     """Under a UTF-8 locale sed counts other spaces too (and BSD sed stops at a byte that
     isn't UTF-8), so redact_secrets runs sed under LC_ALL=C, and runlog reads ASCII."""
@@ -790,6 +804,18 @@ def test_journal_note_adds_a_line_without_starting_a_new_session(tmp_path):
     assert "one" in out and "two" in out
 
 
+def test_journal_note_masks_url_credentials_as_runlog_note_does(tmp_path):
+    """journal_note writes the line runlog.note() would, so it masks a URL's userinfo
+    too: nothing calls it with one today, and nothing should have to check (#184)."""
+    out = _journal(
+        'journal_note "clone https://ci:CANARYNOTE@git.example/x.git failed"\n'
+        'cat "$(state_dir)/run.log"',
+        env=_env(tmp_path / "state"),
+    )
+    assert "CANARYNOTE" not in out, out
+    assert "clone https://***REDACTED***@git.example/x.git failed" in out
+
+
 def test_journal_helpers_never_abort_the_install(tmp_path):
     blocker = tmp_path / "state"
     blocker.write_text("a file, not a directory")
@@ -1076,6 +1102,20 @@ def test_expand_home_is_defined_before_the_flags_are_parsed():
     called = re.search(r'^parse_flags \$\{1\+"\$@"\}$', text, re.M)
     assert defined and called
     assert defined.start() < called.start()
+
+
+def test_parse_flags_leaves_no_scratch_variable_behind(tmp_path):
+    """The script's globals are its state; expanding --answers adds none (#184)."""
+    rig = _rig(tmp_path)
+    for answers in ("~/a.json", "~bob/a.json"):
+        proc = _launch(
+            rig,
+            f"parse_flags --answers {shlex.quote(answers)}\n"
+            'printf "%s|%s" "$ANSWERS" "${_expanded-unset}"',
+        )
+        assert proc.returncode == 0, proc.stderr
+        expanded = answers.replace("~", rig.env["HOME"], 1) if answers[1] == "/" else answers
+        assert proc.stdout == f"{expanded}|unset", proc.stdout
 
 
 def test_expand_home_expands_only_your_own_home(tmp_path):

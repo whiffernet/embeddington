@@ -36,8 +36,10 @@ URL_SHORT_PASSWORD='[^@[:space:]]{0,255}[^@[:space:]]?'
 URL_USERINFO="([A-Za-z][A-Za-z0-9+.-]*://)(([^/@[:space:]]*|[^/:@[:space:]]*:${URL_PASSWORD}|[^/:@[:space:]]*:${URL_SHORT_PASSWORD})@)+"
 # The clone URL as it may be printed. A CI mirror's URL can carry credentials, and the
 # EMB-13 cards name the URL: on stderr and, with --plan --json or --answers, in the
-# document on stdout. The userinfo shows as ***.
-CLONE_URL_SHOWN="$(printf '%s' "$CLONE_URL" | sed -E "s#^$URL_USERINFO#\\1***@#")"
+# document on stdout. The userinfo shows as ***. LC_ALL=C, as in redact_secrets: only an
+# ASCII space ends the URL, and a byte that isn't UTF-8 can't stop BSD sed (and with it,
+# under set -e, the script).
+CLONE_URL_SHOWN="$(printf '%s' "$CLONE_URL" | LC_ALL=C sed -E "s#^$URL_USERINFO#\\1***@#")"
 # Must match installer/errors.py's ANCHOR_BASE (pinned by tests/test_readme_pins.py).
 ANCHOR="https://github.com/whiffernet/embeddington/blob/main/docs/troubleshooting.md#"
 # The uv release fetched to install Python 3.12 when the machine has no 3.12+ (and no uv).
@@ -138,7 +140,7 @@ parse_flags() {
   fi
   # The launcher moves into the clone before it hands the file on: keep the name usable.
   # A ~name/ file stays as typed, for answers_dir to refuse.
-  if _expanded="$(expand_home "$ANSWERS")"; then ANSWERS="$_expanded"; fi
+  ANSWERS="$(expand_home "$ANSWERS" || printf '%s' "$ANSWERS")"
   case "$ANSWERS" in "" | /* | "~"*) ;; *) ANSWERS="$PWD/$ANSWERS" ;; esac
 }
 
@@ -418,10 +420,11 @@ journal_session() {
     >> "$_jlog" 2>/dev/null || return 0
 }
 
-# journal_note <text> — one line inside the current session. Same shape as runlog.note().
+# journal_note <text> — one line inside the current session. Same shape as runlog.note(),
+# which masks a URL's userinfo too.
 journal_note() {
   _jlog="$(journal_path)" || return 0
-  printf '%s  %s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" "$1" \
+  printf '%s  %s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" "$1" | redact_secrets \
     >> "$_jlog" 2>/dev/null || return 0
 }
 
