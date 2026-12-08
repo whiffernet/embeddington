@@ -73,6 +73,7 @@ class FakeArango:
         self.edges = {}  # key -> {"_from", "_to", "doc"}
         self.entities_collection = "entities_v3"  # fixed name used by entity_id()
         self.edges_collection = "relationships_v3"
+        self.extra_collections = set()  # other collections the database holds
 
     def upsert_entity(self, key, doc):
         self.entities[key] = doc
@@ -140,7 +141,7 @@ class FakeArango:
         return [self.get_edge(k) for k in list(self.edges)]
 
     def collection_names(self):
-        return {self.entities_collection, self.edges_collection}
+        return {self.entities_collection, self.edges_collection} | set(self.extra_collections)
 
     def iter_entities(self, batch=1000):
         return self._batches(self._all_entities(), batch)

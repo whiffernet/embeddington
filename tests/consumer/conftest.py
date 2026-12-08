@@ -177,13 +177,16 @@ class _FakeCollection:
             self._store[doc["_key"]] = copy.deepcopy(doc)
         return {"created": len(documents), "errors": 0}
 
-    def delete_many(self, documents, ignore_missing=False):
-        """Delete by key; a missing key is an error unless ``ignore_missing``."""
+    def delete_many(self, documents, return_old=False, check_rev=True, sync=None, silent=False):
+        """Delete by key. Like python-arango: a missing key is an error ENTRY, never a raise."""
+        out = []
         for key in documents:
-            if key not in self._store and not ignore_missing:
-                raise ValueError(f"missing key {key}")
-            self._store.pop(key, None)
-        return [{"_key": k} for k in documents]
+            if key in self._store:
+                del self._store[key]
+                out.append({"_key": key})
+            else:
+                out.append(KeyError(key))
+        return out
 
     def find(self, filters, limit=None):
         """Return an iterator over documents whose fields equal every filter value."""

@@ -167,6 +167,22 @@ def test_collection_names(pair):
     assert arango.collection_names() == {"entities_v3", "relationships_v3"}
 
 
+def test_collection_names_reports_every_collection_the_database_holds():
+    fake_q, fake_a = _fake_pair()
+    fake_a.extra_collections.add("scratch")
+    _, real = _real_pair()
+    real._db.collections["scratch"] = {}
+    assert (
+        fake_a.collection_names()
+        == real.collection_names()
+        == {
+            "entities_v3",
+            "relationships_v3",
+            "scratch",
+        }
+    )
+
+
 def test_collection_names_skips_system_collections():
     class _WithSystem(dict):
         def __call__(self):

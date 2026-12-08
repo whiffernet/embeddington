@@ -695,14 +695,18 @@ class ArangoConsumerWriter:
             self._entities.import_bulk(self._bulk_body(docs), on_duplicate="replace")
 
     def delete_edges(self, keys: list[str]) -> None:
-        """Delete several edges by ``_key``; missing keys are ignored."""
+        """Delete several edges by ``_key``; missing keys are ignored.
+
+        python-arango's ``delete_many`` has no ``ignore_missing``: a missing key comes back as
+        an error entry in its result list (no exception), which is exactly "ignored".
+        """
         if keys:
-            self._edges.delete_many(list(keys), ignore_missing=True)
+            self._edges.delete_many(list(keys), check_rev=False)
 
     def delete_entities(self, keys: list[str]) -> None:
-        """Delete several entities by ``_key``; missing keys are ignored."""
+        """Delete several entities by ``_key``; missing keys are ignored (see ``delete_edges``)."""
         if keys:
-            self._entities.delete_many(list(keys), ignore_missing=True)
+            self._entities.delete_many(list(keys), check_rev=False)
 
     def entity_ids_with_edges(self, ids: list[str]) -> set[str]:
         """Return which of the given entity ids any edge touches, as source or target.
