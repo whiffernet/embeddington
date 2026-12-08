@@ -7,6 +7,8 @@ targets the pre-cutover v2 collections by default; a caller resolves the v3 pair
 ``embeddington.apply.schema_names.resolve_schema_names`` for a v3 install.
 """
 
+from collections.abc import Iterator
+
 from arango.exceptions import ArangoServerError, CollectionListError, DocumentCountError
 from qdrant_client import models as qmodels
 
@@ -16,6 +18,32 @@ _ERR_DATABASE_NOT_FOUND = 1228
 
 # Fields the store owns; a read-modify-write must not send them back.
 _STORE_MANAGED = ("_id", "_rev")
+
+# Every AQL statement below takes its values as bind variables (``@name``, ``@@col`` for a
+# collection); no value is ever formatted into the text.
+_AQL_ALL = "FOR d IN @@col RETURN d"
+_AQL_BY_KEYS = "FOR d IN @@col FILTER d._key IN @keys RETURN d"
+_AQL_EDGES_WITH_RELEASE = (
+    "FOR d IN @@col FILTER IS_ARRAY(d.provenance) AND @release IN d.provenance[*].release RETURN d"
+)
+_AQL_COUNT_EDGES_WITH_RELEASE = (
+    "FOR d IN @@col FILTER IS_ARRAY(d.provenance) AND @release IN d.provenance[*].release "
+    "COLLECT WITH COUNT INTO n RETURN n"
+)
+_AQL_ENTITIES_TAGGED = (
+    "FOR d IN @@col FILTER IS_ARRAY(d.releases) AND @release IN d.releases RETURN d"
+)
+_AQL_COUNT_ENTITIES_TAGGED = (
+    "FOR d IN @@col FILTER IS_ARRAY(d.releases) AND @release IN d.releases "
+    "COLLECT WITH COUNT INTO n RETURN n"
+)
+_AQL_IDS_WITH_EDGES = (
+    "FOR d IN @@col FILTER d._from IN @ids OR d._to IN @ids "
+    "FOR x IN [d._from, d._to] FILTER x IN @ids RETURN DISTINCT x"
+)
+
+# How many entity ids one ``entity_ids_with_edges`` query carries.
+_ID_CHUNK = 1000
 
 
 def _is_absence(exc: ArangoServerError) -> bool:
@@ -154,6 +182,95 @@ class QdrantConsumerWriter:
                 buf = []
         if buf:
             self._client.upsert(self._collection, points=buf)
+
+    def ensure_collection(self, size, distance, hnsw_m, hnsw_ef_construct):
+        """Create the collection with this vector config only if it is absent.
+
+        Never drops or alters an existing collection, so a held release's points survive.
+
+        Args:
+            size: Vector dimensionality.
+            distance: Distance metric name ("Cosine"/"Dot"/"Euclid", case-insensitive).
+            hnsw_m: HNSW graph degree (m) parameter.
+            hnsw_ef_construct: HNSW ef_construct parameter.
+
+        Raises:
+            ValueError: If ``distance`` is not a recognized metric.
+        """
+        self.create_collection(size, distance, hnsw_m, hnsw_ef_construct)
+
+    def vector_size(self) -> int | None:
+        """Return the collection's vector dimensionality.
+
+        Returns:
+            The configured vector size, or None when the collection does not exist (or
+            holds several named vectors, which this consumer never creates).
+        """
+        if not self._client.collection_exists(self._collection):
+            return None
+        vectors = self._client.get_collection(self._collection).config.params.vectors
+        if isinstance(vectors, dict):
+            vectors = next(iter(vectors.values())) if len(vectors) == 1 else None
+        return getattr(vectors, "size", None)
+
+    def _release_filter(self, release: str) -> qmodels.Filter:
+        """Build the filter matching points whose payload ``release`` equals ``release``."""
+        return qmodels.Filter(
+            must=[qmodels.FieldCondition(key="release", match=qmodels.MatchValue(value=release))]
+        )
+
+    def count_points_in_release(self, release: str) -> int:
+        """Return how many points carry ``payload.release == release`` (exact count).
+
+        Args:
+            release: The release name to count.
+
+        Returns:
+            The exact count, or 0 when the collection does not exist.
+        """
+        if not self._client.collection_exists(self._collection):
+            return 0
+        return self._client.count(
+            self._collection, count_filter=self._release_filter(release), exact=True
+        ).count
+
+    def delete_points_in_release(self, release: str) -> None:
+        """Delete every point of one release, by the ``release`` payload field alone.
+
+        Points of every other release are untouched.
+
+        Args:
+            release: The release whose points are removed.
+        """
+        self._client.delete(
+            self._collection,
+            points_selector=qmodels.FilterSelector(filter=self._release_filter(release)),
+        )
+
+    def scroll_points_in_release(self, release: str, batch: int = 256) -> Iterator[list[dict]]:
+        """Yield one release's points, with vectors, in pages.
+
+        Args:
+            release: The release whose points are read.
+            batch: Points per page.
+
+        Yields:
+            Non-empty lists of ``{"id", "vector", "payload"}`` dicts.
+        """
+        offset = None
+        while True:
+            found, offset = self._client.scroll(
+                self._collection,
+                scroll_filter=self._release_filter(release),
+                limit=batch,
+                offset=offset,
+                with_payload=True,
+                with_vectors=True,
+            )
+            if found:
+                yield [{"id": p.id, "vector": p.vector, "payload": p.payload} for p in found]
+            if offset is None:
+                return
 
     def upsert_point(self, point_id: str, vector: list[float], payload: dict) -> None:
         """Upsert a single point into the collection.
@@ -445,3 +562,160 @@ class ArangoConsumerWriter:
             ``<entities collection>/<key>``; follows ``retarget()``.
         """
         return f"{self._entities_name}/{key}"
+
+    # --- release-aware reads, bulk writes and counts ---
+
+    def _aql(self, query: str, collection: str, **bind) -> Iterator[dict]:
+        """Run one bind-variable AQL statement against ``collection``."""
+        return iter(self._db.aql.execute(query, bind_vars={"@col": collection, **bind}))
+
+    @staticmethod
+    def _chunked(rows: Iterator, size: int) -> Iterator[list]:
+        """Group an iterator into lists of at most ``size`` (the last may be shorter)."""
+        buf: list = []
+        for row in rows:
+            buf.append(row)
+            if len(buf) >= size:
+                yield buf
+                buf = []
+        if buf:
+            yield buf
+
+    def collection_names(self) -> set[str]:
+        """Return the names of the database's non-system collections.
+
+        Returns:
+            A set of collection names.
+        """
+        return {c["name"] for c in self._db.collections() if not c.get("system")}
+
+    def iter_entities(self, batch: int = 1000) -> Iterator[list[dict]]:
+        """Yield every entity document in pages.
+
+        Args:
+            batch: Documents per page.
+
+        Yields:
+            Lists of stored entity documents (with ``_key``, ``_id``, ``_rev``).
+        """
+        return self._chunked(self._aql(_AQL_ALL, self._entities_name), batch)
+
+    def iter_edges(self, batch: int = 1000) -> Iterator[list[dict]]:
+        """Yield every relationship edge document in pages.
+
+        Args:
+            batch: Documents per page.
+
+        Yields:
+            Lists of stored edge documents.
+        """
+        return self._chunked(self._aql(_AQL_ALL, self._relationships_name), batch)
+
+    def iter_edges_with_release(self, release: str, batch: int = 1000) -> Iterator[list[dict]]:
+        """Yield edges with at least one provenance entry for ``release``.
+
+        Args:
+            release: The release name to look for.
+            batch: Documents per page.
+
+        Yields:
+            Lists of stored edge documents.
+        """
+        rows = self._aql(_AQL_EDGES_WITH_RELEASE, self._relationships_name, release=release)
+        return self._chunked(rows, batch)
+
+    def iter_entities_tagged(self, release: str, batch: int = 1000) -> Iterator[list[dict]]:
+        """Yield entities whose ``releases`` list contains ``release``.
+
+        Args:
+            release: The release name to look for.
+            batch: Documents per page.
+
+        Yields:
+            Lists of stored entity documents.
+        """
+        rows = self._aql(_AQL_ENTITIES_TAGGED, self._entities_name, release=release)
+        return self._chunked(rows, batch)
+
+    def count_edges_with_release(self, release: str) -> int:
+        """Return how many edges have a provenance entry for ``release``."""
+        rows = self._aql(_AQL_COUNT_EDGES_WITH_RELEASE, self._relationships_name, release=release)
+        return next(rows, 0)
+
+    def count_entities_tagged(self, release: str) -> int:
+        """Return how many entities list ``release`` in ``releases``."""
+        rows = self._aql(_AQL_COUNT_ENTITIES_TAGGED, self._entities_name, release=release)
+        return next(rows, 0)
+
+    def get_edges(self, keys: list[str]) -> dict[str, dict]:
+        """Read several edges by ``_key``; absent keys are omitted.
+
+        Args:
+            keys: Edge ``_key`` values.
+
+        Returns:
+            A mapping of ``_key`` to stored edge document.
+        """
+        rows = self._aql(_AQL_BY_KEYS, self._relationships_name, keys=list(keys))
+        return {d["_key"]: d for d in rows}
+
+    def get_entities(self, keys: list[str]) -> dict[str, dict]:
+        """Read several entities by ``_key``; absent keys are omitted.
+
+        Args:
+            keys: Entity ``_key`` values.
+
+        Returns:
+            A mapping of ``_key`` to stored entity document.
+        """
+        rows = self._aql(_AQL_BY_KEYS, self._entities_name, keys=list(keys))
+        return {d["_key"]: d for d in rows}
+
+    @staticmethod
+    def _bulk_body(docs: list[dict]) -> list[dict]:
+        """Copy docs without the store-managed ``_id``/``_rev``."""
+        return [{k: v for k, v in d.items() if k not in _STORE_MANAGED} for d in docs]
+
+    def put_edges(self, docs: list[dict]) -> None:
+        """Replace several edges wholesale, by ``_key``, in one bulk write.
+
+        Args:
+            docs: Full edge documents, each with ``_key``, ``_from`` and ``_to``.
+        """
+        if docs:
+            self._edges.import_bulk(self._bulk_body(docs), on_duplicate="replace")
+
+    def put_entities(self, docs: list[dict]) -> None:
+        """Replace several entities wholesale, by ``_key``, in one bulk write.
+
+        Args:
+            docs: Full entity documents, each with ``_key``.
+        """
+        if docs:
+            self._entities.import_bulk(self._bulk_body(docs), on_duplicate="replace")
+
+    def delete_edges(self, keys: list[str]) -> None:
+        """Delete several edges by ``_key``; missing keys are ignored."""
+        if keys:
+            self._edges.delete_many(list(keys), ignore_missing=True)
+
+    def delete_entities(self, keys: list[str]) -> None:
+        """Delete several entities by ``_key``; missing keys are ignored."""
+        if keys:
+            self._entities.delete_many(list(keys), ignore_missing=True)
+
+    def entity_ids_with_edges(self, ids: list[str]) -> set[str]:
+        """Return which of the given entity ids any edge touches, as source or target.
+
+        Args:
+            ids: Full entity handles ``<entities collection>/<key>``.
+
+        Returns:
+            The subset of ``ids`` that is the ``_from`` or ``_to`` of at least one edge.
+        """
+        found: set[str] = set()
+        ids = list(ids)
+        for i in range(0, len(ids), _ID_CHUNK):
+            chunk = ids[i : i + _ID_CHUNK]
+            found.update(self._aql(_AQL_IDS_WITH_EDGES, self._relationships_name, ids=chunk))
+        return found

@@ -190,7 +190,9 @@ def _run_without_leaking_secrets(cmd, *, secret_flags):
     )
 
 
-def restore_arango_dump(arango_url, db, username, password, dump_dir, image=ARANGO_IMAGE):
+def restore_arango_dump(
+    arango_url, db, username, password, dump_dir, image=ARANGO_IMAGE, import_data=True
+):
     """arangorestore a dump into the local Arango database (creating it if needed).
 
     Runs a one-shot ``arangorestore`` from the pinned Arango image on the host network,
@@ -202,8 +204,11 @@ def restore_arango_dump(arango_url, db, username, password, dump_dir, image=ARAN
         username/password: Arango credentials (the stack root user).
         dump_dir: Host path to the arangodump output directory.
         image: Arango image providing ``arangorestore`` (pinned to the stack version).
+        import_data: When False, restore structure only (collections, views, analyzers)
+            and no documents (``--import-data false``).
     """
     host = arango_url.replace("http://", "").replace("https://", "")
+    data_flags = [] if import_data else ["--import-data", "false"]
     _run_without_leaking_secrets(
         [
             "docker",
@@ -225,6 +230,7 @@ def restore_arango_dump(arango_url, db, username, password, dump_dir, image=ARAN
             db,
             "--create-database",
             "true",
+            *data_flags,
             "--input-directory",
             "/dump",
         ],
@@ -354,6 +360,28 @@ def drop_old_schema_collections(arango_url, db, username, password, names):
     database.delete_graph(names["graph"], ignore_missing=True, drop_collections=False)
     database.delete_collection(names["entities"], ignore_missing=True)
     database.delete_collection(names["relationships"], ignore_missing=True)
+
+
+def drop_database(arango_url, db, username, password):
+    """Drop one whole Arango database (idempotent; an absent database is a no-op).
+
+    A database is dropped through ``_system``, never through itself. Dropping ``_system`` is
+    refused outright.
+
+    Args:
+        arango_url: Base URL of the local Arango.
+        db: Name of the database to drop.
+        username/password: Arango credentials (must be allowed to drop databases).
+
+    Raises:
+        ValueError: ``db`` is empty or ``_system``.
+    """
+    if not db or db == "_system":
+        raise ValueError(f"refusing to drop database {db!r}")
+    from arango import ArangoClient
+
+    system = ArangoClient(hosts=arango_url).db("_system", username=username, password=password)
+    system.delete_database(db, ignore_missing=True)
 
 
 def _restore_arango_with_analyzers(arango_url, db, username, password, dump_dir):

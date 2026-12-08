@@ -12,6 +12,7 @@ class FakeQdrant:
 
     def __init__(self):
         self.points = {}  # id -> {"vector": [...], "payload": {...}}
+        self.vector_dim = None  # set by ensure_collection; None = no collection yet
 
     def upsert_point(self, point_id, vector, payload):
         self.points[point_id] = {"vector": vector, "payload": payload}
@@ -31,6 +32,37 @@ class FakeQdrant:
         ]
         for pid in doomed:
             del self.points[pid]
+
+    def upsert_points(self, points, batch=256):
+        for point_id, vector, payload in points:
+            self.upsert_point(point_id, vector, payload)
+
+    def ensure_collection(self, size, distance, hnsw_m, hnsw_ef_construct):
+        if self.vector_dim is None:
+            self.vector_dim = size
+
+    def vector_size(self):
+        return self.vector_dim
+
+    def count_points_in_release(self, release):
+        return sum(1 for v in self.points.values() if v["payload"].get("release") == release)
+
+    def delete_points_in_release(self, release):
+        for pid in [p for p, v in self.points.items() if v["payload"].get("release") == release]:
+            del self.points[pid]
+
+    def scroll_points_in_release(self, release, batch=256):
+        found = [
+            {
+                "id": pid,
+                "vector": copy.deepcopy(v["vector"]),
+                "payload": copy.deepcopy(v["payload"]),
+            }
+            for pid, v in self.points.items()
+            if v["payload"].get("release") == release
+        ]
+        for i in range(0, len(found), batch):
+            yield found[i : i + batch]
 
 
 class FakeArango:
@@ -93,6 +125,80 @@ class FakeArango:
 
     def entity_id(self, key):
         return f"{self.entities_collection}/{key}"
+
+    # --- store primitives (parity with ArangoConsumerWriter) ---
+
+    @staticmethod
+    def _batches(rows, batch):
+        for i in range(0, len(rows), batch):
+            yield rows[i : i + batch]
+
+    def _all_entities(self):
+        return [self.get_entity(k) for k in list(self.entities)]
+
+    def _all_edges(self):
+        return [self.get_edge(k) for k in list(self.edges)]
+
+    def collection_names(self):
+        return {self.entities_collection, self.edges_collection}
+
+    def iter_entities(self, batch=1000):
+        return self._batches(self._all_entities(), batch)
+
+    def iter_edges(self, batch=1000):
+        return self._batches(self._all_edges(), batch)
+
+    @staticmethod
+    def _edge_in_release(edge, release):
+        prov = edge.get("provenance")
+        return isinstance(prov, list) and release in [
+            p.get("release") for p in prov if isinstance(p, dict)
+        ]
+
+    @staticmethod
+    def _entity_in_release(entity, release):
+        rels = entity.get("releases")
+        return isinstance(rels, list) and release in rels
+
+    def iter_edges_with_release(self, release, batch=1000):
+        rows = [e for e in self._all_edges() if self._edge_in_release(e, release)]
+        return self._batches(rows, batch)
+
+    def iter_entities_tagged(self, release, batch=1000):
+        rows = [e for e in self._all_entities() if self._entity_in_release(e, release)]
+        return self._batches(rows, batch)
+
+    def count_edges_with_release(self, release):
+        return sum(1 for e in self._all_edges() if self._edge_in_release(e, release))
+
+    def count_entities_tagged(self, release):
+        return sum(1 for e in self._all_entities() if self._entity_in_release(e, release))
+
+    def get_edges(self, keys):
+        return {k: e for k in keys if (e := self.get_edge(k)) is not None}
+
+    def get_entities(self, keys):
+        return {k: e for k in keys if (e := self.get_entity(k)) is not None}
+
+    def put_edges(self, docs):
+        for doc in docs:
+            self.put_edge(doc["_key"], doc["_from"], doc["_to"], doc)
+
+    def put_entities(self, docs):
+        for doc in docs:
+            self.put_entity(doc["_key"], doc)
+
+    def delete_edges(self, keys):
+        for key in keys:
+            self.delete_edge(key)
+
+    def delete_entities(self, keys):
+        for key in keys:
+            self.delete_entity(key)
+
+    def entity_ids_with_edges(self, ids):
+        wanted = set(ids)
+        return {x for e in self.edges.values() for x in (e["_from"], e["_to"]) if x in wanted}
 
 
 @pytest.fixture

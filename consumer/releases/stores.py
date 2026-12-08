@@ -1,0 +1,158 @@
+"""Store-level primitives for one release: count it, and remove it from both stores.
+
+Everything here takes already-built writers (or ``StoreEndpoints`` for the one function
+that talks HTTP), so the engine never reads a default store address on its own. The merge
+and trim rules are not here: edge trimming and entity untagging come from
+``embeddington.release_ops`` and nowhere else.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from consumer import lexical_index
+from embeddington import release_ops
+
+
+@dataclass(frozen=True, repr=False)
+class StoreEndpoints:
+    """Where the two stores live and how to log in; a pure parameter bundle.
+
+    Attributes:
+        qdrant_url: Qdrant base URL.
+        collection: Qdrant collection name.
+        arango_url: Arango base URL.
+        database: Arango database name.
+        username: Arango user.
+        password: Arango password. Never shown by ``repr()`` or ``str()``.
+        kg_schema: KG schema tag ("v2" or "v3"); see ``apply.schema_names``.
+    """
+
+    qdrant_url: str
+    collection: str
+    arango_url: str
+    database: str
+    username: str
+    password: str
+    kg_schema: str
+
+    def __repr__(self) -> str:
+        """Render every field except the password, which is masked."""
+        return (
+            f"StoreEndpoints(qdrant_url={self.qdrant_url!r}, collection={self.collection!r}, "
+            f"arango_url={self.arango_url!r}, database={self.database!r}, "
+            f"username={self.username!r}, password='***', kg_schema={self.kg_schema!r})"
+        )
+
+
+@dataclass(frozen=True)
+class ReleaseCounts:
+    """How much of one release the stores hold."""
+
+    points: int
+    entities: int
+    edges: int
+
+
+@dataclass(frozen=True)
+class RemovalCounts:
+    """What ``remove_release_data`` did."""
+
+    points: int
+    edges_trimmed: int
+    edges_deleted: int
+    entities_untagged: int
+    entities_deleted: int
+
+
+def count_release(qdrant, arango, release: str) -> ReleaseCounts:
+    """Count one release's points, tagged entities and edges.
+
+    Args:
+        qdrant: A Qdrant writer with ``count_points_in_release``.
+        arango: An Arango writer with ``count_entities_tagged`` and ``count_edges_with_release``.
+        release: The release name.
+
+    Returns:
+        The three counts.
+    """
+    return ReleaseCounts(
+        points=qdrant.count_points_in_release(release),
+        entities=arango.count_entities_tagged(release),
+        edges=arango.count_edges_with_release(release),
+    )
+
+
+def ensure_payload_indexes(endpoints: StoreEndpoints) -> dict[str, str]:
+    """Make sure the ``release`` and ``filename`` payload indexes exist.
+
+    Qdrant answers "created" and "already there" the same way for our purposes, so each
+    outcome is ``"ensured"``.
+
+    Args:
+        endpoints: The stores to talk to (only the Qdrant half is used).
+
+    Returns:
+        ``{field_name: outcome}`` for ``release`` and ``filename``.
+
+    Raises:
+        LexicalIndexError: A create call failed.
+    """
+    lexical_index.ensure_release_index(endpoints.qdrant_url, endpoints.collection)
+    lexical_index.ensure_filename_index(endpoints.qdrant_url, endpoints.collection)
+    return {"release": "ensured", "filename": "ensured"}
+
+
+def remove_release_data(release: str, *, qdrant, arango) -> RemovalCounts:
+    """Remove one release's data from both stores, leaving every other release intact.
+
+    The order matters: points first, then edges, then entities. An entity is deleted only
+    if no edge touches it, and that is asked AFTER the edge pass, so an entity whose only
+    edges were this release's goes too. This touches no state and writes no journal; it
+    refuses nothing.
+
+    Args:
+        release: The release to remove.
+        qdrant: A Qdrant writer.
+        arango: An Arango writer.
+
+    Returns:
+        What was removed or rewritten.
+
+    Raises:
+        RecordError: A stored edge or entity is malformed (propagated, never swallowed).
+    """
+    points = qdrant.count_points_in_release(release)
+    qdrant.delete_points_in_release(release)
+
+    edges_trimmed = edges_deleted = 0
+    for batch in arango.iter_edges_with_release(release):
+        keep, doomed = [], []
+        for edge in batch:
+            trimmed = release_ops.trim_edge_provenance(edge, release)
+            if trimmed is None:
+                doomed.append(edge["_key"])
+            else:
+                keep.append(trimmed)
+        arango.put_edges(keep)
+        arango.delete_edges(doomed)
+        edges_trimmed += len(keep)
+        edges_deleted += len(doomed)
+
+    entities_untagged = entities_deleted = 0
+    for batch in arango.iter_entities_tagged(release):
+        touched = arango.entity_ids_with_edges([arango.entity_id(e["_key"]) for e in batch])
+        keep, doomed = [], []
+        for entity in batch:
+            has_edges = arango.entity_id(entity["_key"]) in touched
+            updated = release_ops.drop_release_from_entity(entity, release, has_edges)
+            if updated is None:
+                doomed.append(entity["_key"])
+            else:
+                keep.append(updated)
+        arango.put_entities(keep)
+        arango.delete_entities(doomed)
+        entities_untagged += len(keep)
+        entities_deleted += len(doomed)
+
+    return RemovalCounts(points, edges_trimmed, edges_deleted, entities_untagged, entities_deleted)

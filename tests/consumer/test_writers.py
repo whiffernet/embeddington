@@ -374,3 +374,38 @@ def test_apply_release_diff_through_real_writers(fake_qdrant_client, fake_arango
     assert [e["release"] for e in edges["R1"]["provenance"]] == ["b"]
     for stored in (*entities.values(), *edges.values()):
         assert "_id" not in stored and "_rev" not in stored
+
+
+def test_bulk_put_replaces_and_strips_store_managed_fields(fake_arango_db):
+    w = writers.ArangoConsumerWriter(
+        fake_arango_db, entities="entities_v3", relationships="relationships_v3"
+    )
+    calls = []
+    real = fake_arango_db.collection("entities_v3").import_bulk
+    coll = w._entities
+    coll.import_bulk = lambda docs, **kw: calls.append((docs, kw)) or real(docs, **kw)
+    w.put_entities([{"_key": "E1", "_id": "entities_v3/E1", "_rev": "r1", "name": "x"}])
+    ((docs, kw),) = calls
+    assert docs == [{"_key": "E1", "name": "x"}]
+    assert kw == {"on_duplicate": "replace"}
+
+
+def test_release_reads_bind_their_values(fake_arango_db):
+    seen = []
+    real = fake_arango_db.aql.execute
+
+    def spy(query, bind_vars=None, **kw):
+        seen.append((query, dict(bind_vars)))
+        return real(query, bind_vars=bind_vars, **kw)
+
+    fake_arango_db.aql.execute = spy
+    w = writers.ArangoConsumerWriter(
+        fake_arango_db, entities="entities_v3", relationships="relationships_v3"
+    )
+    list(w.iter_edges_with_release("2026-q1'; DROP"))
+    w.get_entities(["k"])
+    w.entity_ids_with_edges(["entities_v3/k"])
+    assert all("DROP" not in q and "2026" not in q and "'" not in q for q, _ in seen)
+    assert seen[0][1] == {"@col": "relationships_v3", "release": "2026-q1'; DROP"}
+    assert seen[1][1] == {"@col": "entities_v3", "keys": ["k"]}
+    assert seen[2][1] == {"@col": "relationships_v3", "ids": ["entities_v3/k"]}

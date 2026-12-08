@@ -77,3 +77,46 @@ def test_fake_arango_rev_is_deterministic_from_content(fake_arango):
     before = fake_arango.get_entity("E1")["_rev"]
     fake_arango.put_entity("E1", {"name": "y"})
     assert fake_arango.get_entity("E1")["_rev"] != before
+
+
+def test_fake_qdrant_release_primitives(fake_qdrant):
+    fake_qdrant.upsert_points([("a1", [0.1], {"release": "a"}), ("b1", [0.2], {"release": "b"})])
+    assert fake_qdrant.count_points_in_release("a") == 1
+    assert list(fake_qdrant.scroll_points_in_release("b")) == [
+        [{"id": "b1", "vector": [0.2], "payload": {"release": "b"}}]
+    ]
+    fake_qdrant.delete_points_in_release("a")
+    assert set(fake_qdrant.points) == {"b1"}
+    assert fake_qdrant.vector_size() is None
+    fake_qdrant.ensure_collection(8, "Cosine", 16, 100)
+    fake_qdrant.ensure_collection(4, "Cosine", 16, 100)  # never reconfigures
+    assert fake_qdrant.vector_size() == 8
+
+
+def test_fake_arango_release_primitives(fake_arango):
+    fake_arango.put_entities([{"_key": "E1", "releases": ["a"]}, {"_key": "E2", "releases": ["b"]}])
+    fake_arango.put_edges(
+        [
+            {
+                "_key": "R1",
+                "_from": "entities_v3/E1",
+                "_to": "entities_v3/E2",
+                "provenance": [{"release": "a"}],
+            }
+        ]
+    )
+    assert (
+        fake_arango.count_entities_tagged("a") == 1
+        and fake_arango.count_edges_with_release("a") == 1
+    )
+    assert {d["_key"] for page in fake_arango.iter_edges_with_release("b") for d in page} == set()
+    assert fake_arango.entity_ids_with_edges(["entities_v3/E1", "entities_v3/E9"]) == {
+        "entities_v3/E1"
+    }
+    assert fake_arango.collection_names() == {"entities_v3", "relationships_v3"}
+    fake_arango.delete_edges(["R1", "none"])
+    fake_arango.delete_entities(["E1", "none"])
+    assert (
+        set(fake_arango.get_entities(["E1", "E2"])) == {"E2"}
+        and fake_arango.get_edges(["R1"]) == {}
+    )

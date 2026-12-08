@@ -49,6 +49,7 @@ class FakeQdrantClient:
         self.upsert_batches = []  # each upsert() call's points list, in call order
         self.deleted = False  # True once delete_collection has been called
         self.filters = []  # each filter-based delete()'s Filter, in call order
+        self.vector_params = {"size": 4, "distance": qmodels.Distance.COSINE}
 
     def collection_exists(self, collection_name):
         return self.exists
@@ -61,6 +62,7 @@ class FakeQdrantClient:
 
     def create_collection(self, collection_name, vectors_config, hnsw_config):
         self.exists = True
+        self.vector_params = {"size": vectors_config.size, "distance": vectors_config.distance}
         self.created = {
             "size": vectors_config.size,
             "distance": str(vectors_config.distance),
@@ -68,12 +70,54 @@ class FakeQdrantClient:
             "ef_construct": hnsw_config.ef_construct,
         }
 
-    def count(self, collection_name, exact=True):
+    def count(self, collection_name, count_filter=None, exact=True):
         if not self.exists:
             # Mirrors the real qdrant_client, which raises (UnexpectedResponse / 404)
             # rather than returning zero when the collection doesn't exist.
             raise ValueError("collection not found")
-        return types.SimpleNamespace(count=len(self.points))
+        return types.SimpleNamespace(count=len(self._matching(count_filter)))
+
+    def _matching(self, flt):
+        """Ids of points whose payload equals every ``must`` condition (all of them if None)."""
+        if flt is None:
+            return list(self.points)
+        conds = {c.key: c.match.value for c in flt.must}
+        return [
+            pid
+            for pid, v in self.points.items()
+            if all(v["payload"].get(k) == want for k, want in conds.items())
+        ]
+
+    def get_collection(self, collection_name):
+        """Return the created vector config, shaped like qdrant_client's CollectionInfo."""
+        if not self.exists:
+            raise ValueError("collection not found")
+        params = types.SimpleNamespace(vectors=qmodels.VectorParams(**self.vector_params))
+        return types.SimpleNamespace(config=types.SimpleNamespace(params=params))
+
+    def scroll(
+        self,
+        collection_name,
+        scroll_filter=None,
+        limit=10,
+        offset=None,
+        with_payload=True,
+        with_vectors=False,
+    ):
+        """Page through matching points; ``offset`` is an opaque position, None at the end."""
+        ids = self._matching(scroll_filter)
+        start = offset or 0
+        page = ids[start : start + limit]
+        nxt = start + limit if start + limit < len(ids) else None
+        found = [
+            types.SimpleNamespace(
+                id=pid,
+                vector=self.points[pid]["vector"] if with_vectors else None,
+                payload=self.points[pid]["payload"] if with_payload else None,
+            )
+            for pid in page
+        ]
+        return found, nxt
 
     def upsert(self, collection_name, points):
         self.upsert_batches.append(list(points))
@@ -86,13 +130,7 @@ class FakeQdrantClient:
                 self.points.pop(pid, None)
         else:  # FilterSelector: every `must` condition is an exact payload-field match
             self.filters.append(points_selector.filter)
-            conds = {c.key: c.match.value for c in points_selector.filter.must}
-            doomed = [
-                pid
-                for pid, v in self.points.items()
-                if all(v["payload"].get(k) == want for k, want in conds.items())
-            ]
-            for pid in doomed:
+            for pid in self._matching(points_selector.filter):
                 del self.points[pid]
 
 
@@ -131,10 +169,77 @@ class _FakeCollection:
         """Return the stored document, or None when absent (as python-arango does for 1202)."""
         return copy.deepcopy(self._store.get(key))
 
+    def import_bulk(self, documents, on_duplicate=None, halt_on_error=True):
+        """Bulk insert; only ``on_duplicate="replace"`` may overwrite an existing key."""
+        for doc in documents:
+            if doc["_key"] in self._store and on_duplicate != "replace":
+                raise ValueError(f"duplicate key {doc['_key']}")
+            self._store[doc["_key"]] = copy.deepcopy(doc)
+        return {"created": len(documents), "errors": 0}
+
+    def delete_many(self, documents, ignore_missing=False):
+        """Delete by key; a missing key is an error unless ``ignore_missing``."""
+        for key in documents:
+            if key not in self._store and not ignore_missing:
+                raise ValueError(f"missing key {key}")
+            self._store.pop(key, None)
+        return [{"_key": k} for k in documents]
+
     def find(self, filters, limit=None):
         """Return an iterator over documents whose fields equal every filter value."""
         hits = [d for d in self._store.values() if all(d.get(k) == v for k, v in filters.items())]
         return iter(hits if limit is None else hits[:limit])
+
+
+class _FakeAql:
+    """Runs ONLY the writer's own AQL constants, matched by exact text.
+
+    A query formatted with values (rather than bind variables) would not equal any constant
+    and fails here, so the fake doubles as a check that the writer binds its values.
+    """
+
+    def __init__(self, db):
+        self._db = db
+
+    def execute(self, query, bind_vars=None, batch_size=None):
+        from consumer import writers as w
+
+        bind = dict(bind_vars or {})
+        name = bind.pop("@col")
+        docs = list(self._db.collections[name].values())
+        rel = bind.get("release")
+        handlers = {
+            w._AQL_ALL: lambda: docs,
+            w._AQL_BY_KEYS: lambda: [d for d in docs if d["_key"] in bind["keys"]],
+            w._AQL_EDGES_WITH_RELEASE: lambda: [d for d in docs if _prov_has(d, rel)],
+            w._AQL_COUNT_EDGES_WITH_RELEASE: lambda: [sum(1 for d in docs if _prov_has(d, rel))],
+            w._AQL_ENTITIES_TAGGED: lambda: [d for d in docs if _tagged(d, rel)],
+            w._AQL_COUNT_ENTITIES_TAGGED: lambda: [sum(1 for d in docs if _tagged(d, rel))],
+            w._AQL_IDS_WITH_EDGES: lambda: sorted(
+                {x for d in docs for x in (d["_from"], d["_to"]) if x in bind["ids"]}
+            ),
+        }
+        assert query in handlers, f"unexpected AQL (values must be bound): {query!r}"
+        return iter(copy.deepcopy(handlers[query]()))
+
+
+def _prov_has(doc, release):
+    prov = doc.get("provenance")
+    return isinstance(prov, list) and release in [
+        p.get("release") for p in prov if isinstance(p, dict)
+    ]
+
+
+def _tagged(doc, release):
+    rels = doc.get("releases")
+    return isinstance(rels, list) and release in rels
+
+
+class _CollectionTable(dict):
+    """name -> {key: doc}; calling it lists collections, like python-arango's db.collections()."""
+
+    def __call__(self):
+        return [{"name": n, "system": False} for n in self]
 
 
 class FakeArangoDb:
@@ -155,14 +260,17 @@ class FakeArangoDb:
     def __init__(self):
         # Both schema generations pre-seeded so a test can construct an
         # ArangoConsumerWriter against either without extra fixture wiring.
-        self.collections = {
-            "entities_v2": {},
-            "relationships_v2": {},
-            "entities_v3": {},
-            "relationships_v3": {},
-        }
+        self.collections = _CollectionTable(
+            {
+                "entities_v2": {},
+                "relationships_v2": {},
+                "entities_v3": {},
+                "relationships_v3": {},
+            }
+        )
         self.db_exists = True  # flip to False to simulate "database not found"
         self.server_error = None  # (error_code, message, status_code) to raise on any access
+        self.aql = _FakeAql(self)
 
     def has_collection(self, name):
         if self.server_error is not None:
