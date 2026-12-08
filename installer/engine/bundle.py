@@ -94,8 +94,8 @@ def _userinfo_span(run):
     """Locate the secret in the text after ``scheme://``: ``(start, end)`` or None.
 
     The userinfo ends at the last ``@``. With a colon before any slash, the secret is the
-    password after the first colon (the user stays); with no colon and no slash, the whole
-    userinfo is the secret (``https://TOKEN@host``).
+    password after the first colon; with no colon and no slash, the whole userinfo is the
+    secret (``https://TOKEN@host``). The mask hides the user too (`_url_spans`).
     """
     at = run.rfind("@")
     if at <= 0:
@@ -152,21 +152,22 @@ def _url_spans(text, labels=()):
 
     One reading is this module's own (`_url_secret_spans`): the first ``://``, its run of
     non-space text, and that run's last ``@``. The other is run.log's
-    (`runlog.userinfo_spans`), read on a copy whose labels have no spaces. Each hides
-    shapes the other misses: run.log's a token followed by a later ``@``
-    (``TOKEN@host/repo.git@v1``) or a URL glued after another, this one's a password
-    holding a raw ``@`` and then a raw ``/`` (``u:p@ss/word@host``). So both are masked,
-    and the bundle hides at least what run.log hides and at least what it hid before.
-    The user goes with the password, as in run.log: a token can sit where the user name
-    goes (``TOKEN:x-oauth-basic@``).
+    (`runlog.userinfo_spans`). Each hides shapes the other misses: run.log's a token
+    followed by a later ``@`` (``TOKEN@host/repo.git@v1``) or a URL glued after another,
+    this one's a password holding a raw ``@`` and then a raw ``/`` (``u:p@ss/word@host``).
+    So both are masked, and one `mask` call hides at least what run.log hides and at
+    least what it hid before. The user goes with the password, as in run.log: a token can
+    sit where the user name goes (``TOKEN:x-oauth-basic@``).
 
     The password alone is yielded too, as it always was: where a label follows the
     ``://``, the whole userinfo starts inside it and `_merge` drops that span, and the
-    password would show without its own. A span of run.log's that takes in a label is
-    left out, so a second pass masks no more than the first: run.log reads a password
-    holding ``://`` for 256 characters, and a label shorter than the text it hid could
-    bring a later ``@`` into that reach. Labels come only from masking, so text holding
-    none, as every source of the bundle does, loses nothing by it. The scans are linear.
+    password would show without its own. Text that holds a label is read run.log's way
+    twice. On the text itself a label's spaces end every userinfo, as they do in run.log.
+    On a copy whose labels have no spaces, a label reads as the value it hid; a span of
+    the copy's that takes in a label is left out, so a second pass masks no more than the
+    first: run.log reads a password holding ``://`` for 256 characters, and a label
+    shorter than the text it hid could bring a later ``@`` into that reach. With no label
+    the two are the same, and it is read once. The scans are linear.
 
     Args:
         text: Any text.
@@ -177,8 +178,10 @@ def _url_spans(text, labels=()):
         userinfo's last ``@``. Never an empty one.
     """
     labels = list(labels)
-    by_start = dict(labels)
-    yield from _url_secret_spans(text, by_start, also_whole=True)
+    yield from _url_secret_spans(text, dict(labels), also_whole=True)
+    yield from ((start, end) for start, end in runlog.userinfo_spans(text) if start < end)
+    if not labels:
+        return
     starts = [start for start, _ in labels]
     for start, end in runlog.userinfo_spans(_labels_unspaced(text, labels)):
         k = bisect.bisect_left(starts, end)  # the labels that start before this span ends
@@ -189,13 +192,18 @@ def _url_spans(text, labels=()):
 def _userinfo_secrets(value):
     """Return the URL userinfo secrets in ``value``, raw and percent-decoded.
 
-    Each URL gives its secret part alone (the password, or a token) and its whole
-    userinfo (`_url_spans` yields both), so a token sent as the user name
-    (``TOKEN:x-oauth-basic@``) is a known value too. A user name is never taken apart
-    from its password.
+    Each URL either reading finds (`_url_spans`) gives its whole userinfo and, when that
+    holds a ``:``, the part after the first one, the password alone. So a token sent as
+    the user name (``TOKEN:x-oauth-basic@``) is a known value, and so is a password
+    echoed on its own. A user name is never taken apart from its password.
     """
+    spans = list(_url_spans(value))
+    for start, end in runlog.userinfo_spans(value):
+        colon = value.find(":", start, end)
+        if 0 <= colon < end - 1:
+            spans.append((colon + 1, end))
     found = []
-    for start, end in _url_spans(value):
+    for start, end in spans:
         raw = value[start:end]
         found.extend([raw, urllib.parse.unquote(raw)])
     return found
@@ -470,7 +478,7 @@ def mask(text, secrets):
     - the value of a secret-named ``--flag``;
     - the whole userinfo of a URL, the user included (``scheme://user:pass@``,
       ``scheme://TOKEN@``), read two ways (`_url_spans`): this module's own reading and
-      run.log's (`runlog.userinfo_spans`). So the bundle hides every URL credential
+      run.log's (`runlog.userinfo_spans`). So each call hides every URL credential
       run.log hides, and all it hid before. A password holding an ASCII space, and a
       token or user name holding a raw ``/``, still show, as they do in run.log;
     - ``Bearer`` tokens;

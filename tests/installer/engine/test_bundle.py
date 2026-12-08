@@ -181,6 +181,26 @@ def test_secret_values_take_a_url_userinfo_whole_and_its_password_alone(
     assert not users & found
 
 
+@pytest.mark.parametrize(
+    "url, users",
+    [
+        ("git+https://ci:CANARYPW@github.com/org/repo.git@v1.0", set()),
+        ("git+https://builder:CANARYPW@github.com/org/repo.git@v1.0", {"builder"}),
+        ("https://h.example/x,https://u:CANARYPW@pypi.example/s", set()),
+    ],
+    ids=["later-at", "later-at-long-user", "glued"],
+)
+def test_secret_values_take_the_password_alone_where_only_run_log_reads_the_url(
+    ctx_factory, url, users
+):
+    """Only run.log's reading finds these URLs' passwords, and it finds the whole userinfo.
+    The part after its first ``:`` is taken too, so the password echoed on its own
+    elsewhere is masked. The user name is still never one on its own."""
+    found = set(bundle.secret_values(ctx_factory(env={"REMOTE_URL": url})))
+    assert "CANARYPW" in found
+    assert not users & found
+
+
 # --- the bundle ---------------------------------------------------------------------
 
 
@@ -804,9 +824,9 @@ def test_url_scan_is_linear(make_text):
 # --- URLs: every credential run.log hides, the bundle hides (#187) ---------------------
 #
 # The shared tables in tests/test_install_sh.py hold run.log's two redactors to one
-# reading. The bundle masks run.log's reading (runlog.userinfo_spans) and its own, so it
-# hides at least what each one hides. A URL's whole userinfo goes, user included: a token
-# can sit where the user name goes.
+# reading. The bundle masks run.log's reading (runlog.userinfo_spans) and its own, so one
+# mask call hides at least what each one hides. A URL's whole userinfo goes, user
+# included: a token can sit where the user name goes.
 
 _SHARED_ROWS = [
     row[0]
@@ -898,7 +918,7 @@ def test_the_shared_url_credentials_are_masked(line, secret, kept):
 
 # Lines of _NO_CREDENTIALS that the bundle masks anyway, with what it prints. The
 # bundle's own URL reading needs no scheme, so 10:30://x@y reads as a URL whose userinfo
-# is x. It always masked that, and the bundle never hides less than it did.
+# is x. It always masked that, and a mask call never hides less than it did.
 _MASKED_ANYWAY = {"10:30://x@y": "10:30://set (length 1)@y"}
 
 
@@ -909,8 +929,8 @@ def test_the_shared_lines_without_credentials_come_out_unchanged(line):
 
 @pytest.mark.parametrize("line", _SHARED_ROWS)
 def test_the_bundle_hides_all_run_log_hides_on_every_shared_row(line):
-    """Each position run.log hides (runlog.userinfo_spans), the bundle hides: so does every
-    CANARY in _HIDDEN_ON_PURPOSE and _KNOWN_LIMITS that run.log hides."""
+    """Each position run.log hides (runlog.userinfo_spans), one mask call hides: so does
+    every CANARY in _HIDDEN_ON_PURPOSE and _KNOWN_LIMITS that run.log hides."""
     assert _positions(runlog.userinfo_spans(line)) <= _hidden_by_bundle(line)
 
 
@@ -946,7 +966,7 @@ def test_the_known_limits_print_as_pinned_in_the_bundle(line, printed):
 
 def test_the_bundle_hides_all_run_log_hides_on_generated_lines():
     """The lines nobody thought of, seeded (tests/test_install_sh.py): every position
-    run.log hides, the bundle hides."""
+    run.log hides, one mask call hides."""
     for line in shared._generated_lines():
         assert _positions(runlog.userinfo_spans(line)) <= _hidden_by_bundle(line), line
 
@@ -991,6 +1011,28 @@ def test_a_password_after_a_label_is_still_masked():
     """Where a label follows the ://, the whole userinfo starts inside it, so that span is
     dropped. The password alone must still go, as it always did."""
     assert bundle.mask("x://set (length 5):CANARY@h", []) == "x://set (length 5):set (length 6)@h"
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "a://p/q,b://set (length 3):x,https://u:CANARY@h",
+            "a://p/q,b://set (length 3):x,https://set (length 8)@h",
+        ),
+        (
+            "a://p/q,b://set (length 3)@b:x,https://u:CANARY@h",
+            "a://p/q,b://set (length 3)@b:x,https://set (length 8)@h",
+        ),
+    ],
+    ids=["colon-after-label", "at-after-label"],
+)
+def test_a_url_after_a_label_is_masked_as_run_log_masks_it(text, expected):
+    """On text that already holds a label, run.log's reading of the copy runs through the
+    label and is left out, and the URLs it ran over go unread with it. Read on the raw
+    text as well, where a label's spaces end every userinfo, the later URL is masked."""
+    assert "CANARY" not in runlog.redact_urls(text)
+    assert bundle.mask(text, []) == expected
 
 
 def test_known_values_are_masked_in_their_json_spellings():
