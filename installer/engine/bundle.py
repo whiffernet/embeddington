@@ -108,15 +108,15 @@ def _userinfo_span(run):
     return None
 
 
-def _url_secret_spans(text, labels=None, *, whole=False):
+def _url_secret_spans(text, labels=None, *, also_whole=False):
     """Yield ``(start, end)`` of the userinfo secret after each ``://`` in ``text``.
 
     The scheme is not matched, so a URL glued to other characters is still found. Each
     run of non-space text after ``://`` is looked at once, so the scan is linear. A label
     already in the text (``labels`` maps its start to its end) counts as part of the run,
     so ``http://me@x.com:set (length 6)@h`` still reads as one URL on a second pass.
-    With ``whole``, each span starts just after the ``://`` instead, so it holds the
-    whole userinfo, the user before a password included.
+    With ``also_whole``, a URL whose secret is a password also yields its whole
+    userinfo, from just after the ``://``, the user before the password included.
     """
     labels = labels or {}
     i = 0
@@ -130,7 +130,9 @@ def _url_secret_spans(text, labels=None, *, whole=False):
             end = _NON_SPACE.match(text, labels[end - 3]).end()
         span = _userinfo_span(text[start:end])
         if span is not None and span[0] < span[1]:
-            yield start if whole else start + span[0], start + span[1]
+            yield start + span[0], start + span[1]
+            if also_whole and span[0]:
+                yield start, start + span[1]
         i = max(end, start)
 
 
@@ -176,8 +178,7 @@ def _url_spans(text, labels=()):
     """
     labels = list(labels)
     by_start = dict(labels)
-    yield from _url_secret_spans(text, by_start)
-    yield from _url_secret_spans(text, by_start, whole=True)
+    yield from _url_secret_spans(text, by_start, also_whole=True)
     starts = [start for start, _ in labels]
     for start, end in runlog.userinfo_spans(_labels_unspaced(text, labels)):
         k = bisect.bisect_left(starts, end)  # the labels that start before this span ends
