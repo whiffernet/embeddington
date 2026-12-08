@@ -823,9 +823,9 @@ def test_emb_73_says_the_launcher_refuses_another_users_home():
 def test_commands_md_says_what_to_check_in_a_bundle_before_sharing():
     """#184: the bundle's masking is pattern matching, so the entry lists the shapes it
     can't catch, plainly and without promising a fix. #187: the bundle now hides the URL
-    credentials run.log hides, so those shapes are off the list; the two URL shapes left
-    show in run.log too, and the entry links there."""
-    text = _commands_text()
+    credentials run.log hides, so those shapes are off the list; the URL shapes left show
+    in run.log too, and the entry links there."""
+    text = _commands_text()  # all whitespace folded, so a phrase that wraps still matches
     entry = text[text.index("- `embeddington bundle`") :]
     entry = entry[: entry.index("- `embeddington uninstall`")]
     assert "Check it before you share it." in entry
@@ -838,7 +838,7 @@ def test_commands_md_says_what_to_check_in_a_bundle_before_sharing():
         "a token with a raw `/` in it",
         "(troubleshooting.md#the-run-log)",
     ):
-        assert shape in " ".join(entry.split()), shape
+        assert shape in entry, shape
     for hidden_now in ("another `@` further on", "glued to the end of another"):
         assert hidden_now not in entry, hidden_now
     for promise in ("will be", "future", "soon", "planned"):
