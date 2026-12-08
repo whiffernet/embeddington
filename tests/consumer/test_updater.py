@@ -1090,3 +1090,31 @@ def test_update_saves_the_declared_current_release_beside_the_cursor(
     assert saved.read_text() == "brazil\n"
     run(None)  # producer stops declaring: the saved value must not outlive it
     assert not saved.exists()
+
+
+def test_legacy_update_refuses_while_another_change_holds_the_lock(
+    tmp_path, fake_qdrant_client, fake_arango_db
+):
+    from consumer.releases.errors import InstallBusy
+    from tests.releases import fixtures as fx
+
+    rc, _ = _setup(tmp_path)
+    qw = writers.QdrantConsumerWriter(fake_qdrant_client, "technology")
+    aw = writers.ArangoConsumerWriter(fake_arango_db)
+    cursor_path = tmp_path / "data" / ".cursor"
+    imported = []
+
+    with fx.lock_held_by_another_process(cursor_path.parent):
+        with pytest.raises(InstallBusy):
+            updater.update(
+                rc,
+                qw,
+                aw,
+                cursor_path,
+                work_dir=tmp_path / "work",
+                baseline_importer=lambda b: imported.append(b["tag"]),
+            )
+
+    assert imported == []
+    assert not cursor_path.exists()
+    assert fake_qdrant_client.points == {}

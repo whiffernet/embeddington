@@ -584,11 +584,19 @@ UNSAFE_NAMES = ["/etc/x", "../x", "a/b", "a\\b", "", ".", ".."]
 
 
 def _tree(root):
-    """Every file and directory under ``root``, with each file's bytes."""
-    return {
-        str(p.relative_to(root)): (p.read_bytes() if p.is_file() else None)
-        for p in sorted(root.rglob("*"))
-    }
+    """Every file and directory under ``root``, with each file's bytes.
+
+    The install lock file, and a state directory holding nothing else, are not counted: the
+    lock is taken (and its file made) before any check runs, and is not state.
+    """
+    out = {}
+    for p in sorted(root.rglob("*")):
+        if p.name == "install.lock":
+            continue
+        if p.is_dir() and [c.name for c in p.iterdir()] == ["install.lock"]:
+            continue
+        out[str(p.relative_to(root))] = p.read_bytes() if p.is_file() else None
+    return out
 
 
 def _rename_asset(feed, which, name):
@@ -1040,3 +1048,16 @@ def test_release_errors_name_the_release_and_are_embeddington_errors():
     unfinished = errors.UnfinishedAdd("b")
     assert isinstance(unfinished, EmbeddingtonError)
     assert unfinished.release == "b" and "add 'b' again" in str(unfinished)
+
+
+def test_add_refuses_while_another_change_holds_the_lock(tmp_path):
+    stack = fx.Stack(tmp_path)
+    before = stack.snapshot()
+
+    with fx.lock_held_by_another_process(stack.state_dir):
+        with pytest.raises(errors.InstallBusy):
+            stack.add("a")
+
+    assert stack.snapshot() == before  # stores, state file and markers untouched
+    assert stack.recorder.calls == []  # no op ran
+    assert stack.add("a").release == "a"  # and it runs once the holder is gone

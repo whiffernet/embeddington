@@ -38,6 +38,7 @@ from consumer.releases import stores
 from consumer.releases.chain import apply_chain
 from consumer.releases.errors import LegacyInstall, ReleaseCheckFailed, UnfinishedAdd
 from consumer.releases.index import ReleaseEntry, ReleaseIndex, asset_path, fetch_feed_manifest
+from consumer.releases.lock import install_lock
 from consumer.releases.stores import ReleaseCounts, StoreEndpoints
 from embeddington import release_ops
 from embeddington.apply.cursor import plan_release_update
@@ -160,6 +161,45 @@ class _Progress:
 
 
 def add_release(
+    entry: ReleaseEntry,
+    *,
+    client,
+    endpoints: StoreEndpoints,
+    qdrant,
+    arango,
+    state_dir: Path,
+    work_dir: Path,
+    mode: str,
+    now: Callable[[], str],
+    index: ReleaseIndex,
+    readd: bool = False,
+    ops: AddOps | None = None,
+) -> AddResult:
+    """Add (or re-add) one release while holding the install lock for the whole run.
+
+    The lock is taken before step 1 reads the state, and is re-entrant, so a caller that
+    already holds it (an update adding a newly offered release) is not refused. Arguments,
+    result and errors are those of ``_add_release_locked``, plus ``InstallBusy`` when another
+    change is running on this install; nothing has been read or written then.
+    """
+    with install_lock(state_dir):
+        return _add_release_locked(
+            entry,
+            client=client,
+            endpoints=endpoints,
+            qdrant=qdrant,
+            arango=arango,
+            state_dir=state_dir,
+            work_dir=work_dir,
+            mode=mode,
+            now=now,
+            index=index,
+            readd=readd,
+            ops=ops,
+        )
+
+
+def _add_release_locked(
     entry: ReleaseEntry,
     *,
     client,

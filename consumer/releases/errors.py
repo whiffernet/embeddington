@@ -74,3 +74,15 @@ class ReleaseNotHeld(EmbeddingtonError):
     def __init__(self, release: str):
         self.release = release
         super().__init__(f"release {release!r} is not held by this install")
+
+
+class InstallBusy(EmbeddingtonError):
+    """Another change is running on this install, so this one did not start.
+
+    The message carries no path, process id or user name.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "another embeddington change is running on this install; try again when it finishes"
+        )

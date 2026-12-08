@@ -26,6 +26,7 @@ from pathlib import Path
 
 from consumer.cursor_store import read_cursor, write_cursor
 from consumer.fetcher import discard
+from consumer.releases.lock import install_lock
 from embeddington import apply_diff, plan_update
 from embeddington.apply.cursor import SUPPORTED_SCHEMA_MAJOR
 from embeddington.errors import EmbeddingtonError
@@ -196,6 +197,46 @@ def _save_current_release(manifest, path):
 
 
 def update(
+    release_client,
+    qdrant,
+    arango,
+    cursor_path,
+    work_dir,
+    baseline_importer=None,
+    supported_major=SUPPORTED_SCHEMA_MAJOR,
+    diffs_tag="diffs",
+    *,
+    legacy_cursors=(),
+    force_baseline=False,
+    ensure_index=None,
+    current_release_path=None,
+):
+    """Bring the local stores current with the published manifest, holding the install lock.
+
+    The arguments, the result and the errors are those of ``_update_locked``. The lock is
+    ``install_lock`` on the cursor's parent directory, held for the whole run.
+
+    Raises:
+        InstallBusy: Another change is running on this install; nothing was read or written.
+    """
+    with install_lock(Path(cursor_path).parent):
+        return _update_locked(
+            release_client,
+            qdrant,
+            arango,
+            cursor_path,
+            work_dir,
+            baseline_importer,
+            supported_major,
+            diffs_tag,
+            legacy_cursors=legacy_cursors,
+            force_baseline=force_baseline,
+            ensure_index=ensure_index,
+            current_release_path=current_release_path,
+        )
+
+
+def _update_locked(
     release_client,
     qdrant,
     arango,

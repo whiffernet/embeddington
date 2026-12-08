@@ -7,8 +7,12 @@ releases share entities ``E1``/``E2`` and edge ``R1``; each also has an entity a
 its own. Nothing here reaches a network, a container runtime or a real store.
 """
 
+import contextlib
 import copy
 import json
+import os
+import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -471,7 +475,7 @@ class Stack:
             files = {
                 str(p.relative_to(self.state_dir)): p.read_bytes()
                 for p in sorted(self.state_dir.rglob("*"))
-                if p.is_file()
+                if p.is_file() and p.name != "install.lock"  # the lock file is not state
             }
         return copy.deepcopy(
             (
@@ -530,3 +534,42 @@ class GuardedWriter:
             return attr(*args, **kwargs)
 
         return write
+
+
+_LOCK_HOLDER = """
+import sys
+from pathlib import Path
+from consumer.releases.lock import install_lock
+with install_lock(Path(sys.argv[1])):
+    print("ready", flush=True)
+    sys.stdin.read()
+"""
+
+
+@contextlib.contextmanager
+def lock_held_by_another_process(state_dir: Path):
+    """Run a child process that holds the install lock until the block exits.
+
+    A child is needed because the lock is re-entrant within one process. The child is always
+    killed if it outlives the block.
+    """
+    root = Path(__file__).resolve().parents[2]
+    child = subprocess.Popen(
+        [sys.executable, "-c", _LOCK_HOLDER, str(state_dir)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env=dict(os.environ, PYTHONPATH=str(root)),
+        cwd=root,
+    )
+    try:
+        assert child.stdout.readline().strip() == "ready"
+        yield child
+    finally:
+        if child.poll() is None:
+            child.stdin.close()
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
