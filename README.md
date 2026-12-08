@@ -179,8 +179,8 @@ That's it: open Claude and ask ([how](#in-the-parlance-of-our-times-query-with-c
 
 ## The embeddington command
 
-Once installed, `embeddington` works from any directory: `status`, `update`, `bundle` and the
-rest are in [docs/commands.md](docs/commands.md). A change Claude proposes waits in `pending`
+Once installed, `embeddington` works from any directory: `status`, `update`, `releases`,
+`bundle` and the rest are in [docs/commands.md](docs/commands.md). A change Claude proposes waits in `pending`
 until you `approve` it in your own terminal ([the three levels of change](docs/commands.md#the-change-levels)).
 
 ---

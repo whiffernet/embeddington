@@ -27,6 +27,7 @@ original shape with no `kind`:
 | `embeddington install --answers` | `install-result`                      |
 | `embeddington update` / `start` / `stop` | `update-result`, `start-result`, `stop-result` |
 | `embeddington settings`        | `settings`; `settings set` gives `settings-set` |
+| `embeddington releases`        | `releases`; `add`, `drop`, `migrate`, `default` and `pin` give `release-change` |
 | `embeddington pending`         | `pending`                               |
 | `embeddington propose`         | `propose`                               |
 | `embeddington reject`          | `reject`                                |
@@ -59,6 +60,25 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 - `embeddington settings` (`--json`, `--yes`): show your settings and where each value
   came from. `embeddington settings set KEY VALUE` changes one; a setting that needs a
   preview waits in Pending (exit 3) when nobody can approve it.
+- `embeddington releases` (`--json`, `--yes`): the releases this install holds (each one's
+  mode, position, last update and size in your stores) and the ones the index offers (their
+  status, frozen date and sizes), plus any backup or drop journal kept on disk. `list` is
+  the same. The rest change your releases:
+  - `embeddington releases add NAME` and `embeddington releases drop NAME` (`--dry-run`)
+    show what they will download, remove, keep and need on disk, then ask. `--dry-run`
+    prints that and changes nothing. With no one to ask (no terminal, `--yes`, or inside
+    Claude Code) the change waits in Pending (exit 3) for `embeddington approve`. A long
+    add or drop prints each step as it goes. Dropping a release takes a journal first and
+    puts everything back from it if any check fails.
+  - `embeddington releases migrate` (`--releases all|NAME,NAME`, `--undo`, `--dry-run`)
+    moves an install made before per-release feeds onto them: it backs up your stores,
+    removes the single-release data and adds each release. `--undo` puts the
+    single-release install back from that backup while it is kept. Both ask first, as
+    `add` does.
+  - `embeddington releases default NAME|current` chooses the release searches use, and
+    `embeddington releases pin NAME` (`--off`) keeps a release on its own feed instead of
+    following the current one. Both change only your settings for releases, so they just
+    happen.
 - `embeddington pending` (`--all`, `--json`): the changes waiting for your OK; `--all`
   adds approved and rejected ones.
 - `embeddington propose KIND [key=value ...]` (`--why TEXT`, `--json`): put a change in

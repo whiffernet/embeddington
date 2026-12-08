@@ -354,6 +354,37 @@ The updater hit something other than a network, checksum, or guard failure (a ch
 gap, a schema version mismatch, ...). Re-run the installer; if it repeats, run
 `embeddington-consume update` directly for the full error.
 
+<a id="emb-46"></a>
+### EMB-46 — no such release
+
+The release index doesn't offer a release by that name, or this install doesn't hold it.
+The message says which. `embeddington releases list` shows what this install holds and
+what it can add; use a name from there.
+
+<a id="emb-47"></a>
+### EMB-47 — that's the only release this install holds
+
+Dropping it would leave nothing to search, so nothing was changed. Add another release
+first (`embeddington releases add <name>`), then drop this one.
+
+<a id="emb-48"></a>
+### EMB-48 — a release failed a check
+
+Adding, updating or dropping a release checks the data before and after every step. One
+of those checks failed, and the message names it. Nothing half-done was kept: a failed
+add removes what it staged, and a failed drop puts everything back from its journal (the
+message says whether that went through). Run the same command again; if it fails the same
+way, run `embeddington bundle` and open an issue with the file it writes.
+
+<a id="emb-49"></a>
+### EMB-49 — this install holds the single-release corpus
+
+An install made before per-release feeds holds one corpus with no release tags, so
+releases can't be added, dropped or chosen beside it. Move it to per-release feeds first:
+`embeddington releases migrate`. It shows what it will back up, remove and download before
+it changes anything, and `embeddington releases migrate --undo` puts the old install back
+while its backup is kept.
+
 <a id="emb-51"></a>
 ### EMB-51 — MCP dependency install failed
 
@@ -510,6 +541,61 @@ that list.
 
 You approved a change, but making it failed part way. The message says what went wrong.
 Fix that, then ask for the change again.
+
+<a id="emb-91"></a>
+### EMB-91 — not enough free disk for that release
+
+A release is downloaded, then staged and merged, and both need room at once. The message
+gives how much is needed and how much is free. Free at least the difference on the disk
+that holds your state folder (see [the state directory](configuration.md#the-state-directory)),
+then run the same command again. Nothing was changed.
+
+<a id="emb-92"></a>
+### EMB-92 — your release state file is damaged
+
+`releases/state.json` in your state folder records which releases your stores hold, and
+it can't be read. Nothing was changed. Leave the file as it is (it is the only record of
+what your stores hold), run `embeddington bundle`, and open an issue with the file it
+writes.
+
+<a id="emb-93"></a>
+### EMB-93 — the change finished, but the search defaults weren't updated
+
+The add, drop or other release change itself went through, but writing the small files
+that tell searches which release to use failed afterwards (a full disk, say). Until they
+are written again, searches can still use the old default release. The message names the
+command that writes them again (`embeddington releases default <your default>`); the next
+`embeddington update` writes them too.
+
+<a id="emb-94"></a>
+### EMB-94 — another change is running
+
+Only one change to your releases runs at a time: an update, an add, a drop or a migrate
+holds the install while it runs. Nothing was changed. Wait for the other one to finish,
+then run the same command again.
+
+<a id="emb-95"></a>
+### EMB-95 — the migrate or its undo can't run
+
+The message says why: the install already holds releases, it was never migrated, the
+migrate's backup is gone, or the backup the migrate took didn't match your stores (then
+the migrate stopped before removing anything). Nothing was changed.
+`embeddington releases list` shows what this install holds.
+
+<a id="emb-96"></a>
+### EMB-96 — an earlier change didn't finish
+
+An add, a migrate or the migrate's undo stopped part way, and until it is finished
+nothing else may change your releases. The message names the command that finishes it:
+`embeddington releases add <name>` for an add, `embeddington releases migrate` for a
+migrate (it picks up where it stopped), or `embeddington releases migrate --undo` for an
+undo. A migrate that stopped can also be undone instead of finished.
+
+<a id="emb-97"></a>
+### EMB-97 — this install holds per-release data
+
+The install was migrated to per-release feeds, so the single-release updater won't touch
+it. `embeddington update` updates each release the install holds.
 
 <a id="emb-99"></a>
 ### EMB-99 — something unexpected went wrong

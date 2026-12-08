@@ -1,0 +1,712 @@
+"""``embeddington releases``: list, add, drop, migrate, default and pin, through ``command.main``.
+
+The engine context is a fake (``ctx_factory``) and ``release_changes.connect`` returns the fake
+stores of a ``tests.releases.fixtures.Stack``, so no test reaches a network, a container runtime
+or a real store. ``--json`` runs check the one-document rule the way ``test_json_purity`` does.
+"""
+
+import dataclasses
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from consumer.releases import drop as drop_mod
+from consumer.releases import errors as rel_errors
+from consumer.releases import migrate as migrate_mod
+from consumer.releases import state as state_mod
+from consumer.releases.index import human_size
+from installer import command
+from installer.engine import cards, pending, release_changes
+from installer.engine.context import EngineContext
+from installer.errors import SetupError
+from tests.installer.engine.test_release_changes import (
+    A_DOWNLOAD,
+    B_DOWNLOAD,
+    sized_index,
+    sized_legacy,
+    sized_stack,
+    wiring,
+)
+from tests.releases import fixtures as fx
+
+ALL = ("a", "b")
+
+
+class Noisy:
+    """Wrap a writer so every call prints to stdout first, as a chatty library would."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def __getattr__(self, name):
+        attr = getattr(self._inner, name)
+        if not callable(attr):
+            return attr
+
+        def call(*args, **kwargs):
+            print(f"noise from {name}")
+            return attr(*args, **kwargs)
+
+        return call
+
+
+class Rig:
+    """Runs ``embeddington <argv>`` on a fake context and a fake stack."""
+
+    def __init__(self, ctx_factory, monkeypatch, capfd, tmp_path):
+        self._make_ctx = ctx_factory
+        self._mp = monkeypatch
+        self._capfd = capfd
+        self.root = tmp_path
+        self.stack = None
+        self.fakes = None
+        self.noisy = False
+        self.ctx = None
+        monkeypatch.setattr(release_changes, "connect", self._connect)
+
+    def _connect(self, ctx):
+        w = wiring(self.stack, self.fakes)
+        if self.noisy:
+            w = dataclasses.replace(w, qdrant=Noisy(w.qdrant), arango=Noisy(w.arango))
+        return w
+
+    def held(self, *names):
+        self.stack = sized_stack(self.root, *names)
+        return self.stack
+
+    def legacy(self):
+        self.stack, self.fakes = sized_legacy(self.root)
+        return self.stack
+
+    def run(self, *argv, interactive=False, answer="", env=None):
+        ctx = self._make_ctx(interactive=interactive, input_fn=lambda *_: answer, env=env)
+
+        def production(cls, repo_root, *, assume_yes=False, json_mode=False):
+            return dataclasses.replace(ctx, assume_yes=assume_yes)
+
+        self._mp.setattr(EngineContext, "production", classmethod(production))
+        self.ctx = ctx
+        code = command.main(list(argv), input_fn=lambda *_: answer)
+        out, err = self._capfd.readouterr()
+        doc = json.loads(out) if "--json" in argv else None
+        return SimpleNamespace(
+            code=code, out=out, err=err, doc=doc, said=ctx.console.file.getvalue()
+        )
+
+    def state(self):
+        return state_mod.load(self.stack.state_dir)
+
+    def points_of(self, release):
+        return sum(
+            1 for p in self.stack.qclient.points.values() if p["payload"].get("release") == release
+        )
+
+
+@pytest.fixture
+def rig(ctx_factory, monkeypatch, capfd, tmp_path):
+    return Rig(ctx_factory, monkeypatch, capfd, tmp_path)
+
+
+# --- list ---
+
+
+def test_list_shows_held_and_offered_releases(rig):
+    rig.held("a", "b")
+    res = rig.run("releases", "list")
+    assert res.code == 0 and res.out == ""
+    said = res.said
+    assert "follow-current" in said and "pinned" in said
+    assert f"{rig.points_of('b')} points" in said
+    assert human_size(A_DOWNLOAD) in said and human_size(B_DOWNLOAD) in said
+    assert "current" in said and "updated" in said
+
+
+def test_list_without_an_action_is_list(rig):
+    rig.held("a")
+    assert rig.run("releases").said == rig.run("releases", "list").said
+
+
+def test_list_json_is_one_releases_document(rig):
+    rig.held("a", "b")
+    res = rig.run("releases", "list", "--json")
+    assert res.code == 0
+    doc = res.doc
+    assert (doc["schema"], doc["kind"]) == (1, "releases")
+    held = {h["name"]: h for h in doc["held"]}
+    assert held["a"]["mode"] == "follow-current" and held["b"]["mode"] == "pinned"
+    assert held["b"]["counts"]["points"] == rig.points_of("b")
+    assert held["a"]["cursor"] and held["a"]["last_update"]["outcome"] == "added"
+    assert held["a"]["incomplete"] is False
+    offered = {o["name"]: o for o in doc["offered"]}
+    assert offered["b"]["download_bytes"] == B_DOWNLOAD
+    assert offered["b"]["download"] == human_size(B_DOWNLOAD)
+    assert offered["a"]["status"] == "current" and offered["a"]["held"] is True
+    assert doc["default"] == "current" and doc["searches"] == "a" and doc["newest"] == "a"
+
+
+def test_list_flags_an_incomplete_release(rig):
+    """R33: last_update.incomplete is shown as a badge."""
+    rig.held("a", "b")
+    current = rig.state()
+    current.held["b"].last_update = {
+        "at": fx.NOW,
+        "outcome": "needs-readd",
+        "applied": 0,
+        "incomplete": True,
+        "message": "the last add or re-add of b did not finish",
+    }
+    state_mod.save(rig.stack.state_dir, current)
+    assert "incomplete" in rig.run("releases", "list").said
+    doc = rig.run("releases", "list", "--json").doc
+    assert {h["name"]: h["incomplete"] for h in doc["held"]} == {"a": False, "b": True}
+
+
+def test_list_names_a_release_not_held_whose_add_left_partial_data(rig):
+    """M7/R67: an add's marker on a release not held is partial data; a drop's is not."""
+    rig.held("a")
+    state_mod.restoring_path(rig.stack.state_dir, "b").write_text("{}\n")
+    doc = rig.run("releases", "list", "--json").doc
+    assert doc["partial"] == ["b"]
+    assert "partial" in rig.run("releases", "list").said
+    state_mod.restoring_path(rig.stack.state_dir, "b").write_text('{"op": "drop"}\n')
+    assert rig.run("releases", "list", "--json").doc["partial"] == []
+
+
+def test_list_shows_every_kept_backup_and_journal_with_path_and_size(rig):
+    rig.held("a")
+    folder = drop_mod.backups_dir(rig.stack.state_dir)
+    backup = folder / "migrate-2026-12-01T00-00-00+00-00"
+    backup.mkdir(parents=True)
+    (backup / "backup.json").write_bytes(b"x" * 1_500_000)
+    journal = folder / "drop-b-2026-12-02T00-00-00+00-00-rolled-back.jsonl.zst"
+    journal.write_bytes(b"y" * 2_500_000)
+    kept = folder / "drop-c-2026-12-03T00-00-00+00-00.jsonl.zst"
+    kept.write_bytes(b"z" * 700_000)
+    doc = rig.run("releases", "list", "--json").doc
+    found = {k["path"]: k for k in doc["kept"]}
+    assert set(found) == {str(backup), str(journal), str(kept)}
+    assert found[str(backup)]["bytes"] == 1_500_000 and found[str(backup)]["size"] == "2 MB"
+    assert found[str(journal)]["bytes"] == 2_500_000
+    said = rig.run("releases", "list").said
+    for path in found:
+        assert path in said
+
+
+def test_list_maps_a_failed_update_to_its_card_code(rig):
+    rig.held("a", "b")
+    current = rig.state()
+    current.held["b"].last_update = {
+        "at": fx.NOW,
+        "outcome": "failed",
+        "applied": 0,
+        "error_code": "URLError",
+        "message": "name resolution failed",
+    }
+    state_mod.save(rig.stack.state_dir, current)
+    said = rig.run("releases", "list").said
+    assert "failed" in said and "EMB-41" in said
+    doc = rig.run("releases", "list", "--json").doc
+    held = {h["name"]: h for h in doc["held"]}
+    assert held["b"]["last_update_code"] == "EMB-41"
+
+
+def test_list_on_a_single_release_install_says_to_migrate(rig):
+    rig.legacy()
+    res = rig.run("releases", "list")
+    assert res.code == 0
+    assert "embeddington releases migrate" in res.said
+    doc = rig.run("releases", "list", "--json").doc
+    assert doc["install"] == "single-release" and doc["held"] == []
+
+
+def test_list_on_a_damaged_state_file_is_emb92(rig):
+    rig.held("a")
+    state_mod.state_path(rig.stack.state_dir).write_text("{not json")
+    res = rig.run("releases", "list", "--json")
+    assert res.code == 1
+    assert (res.doc["kind"], res.doc["error"]["code"]) == ("releases", "EMB-92")
+
+
+# --- add ---
+
+
+def test_add_dry_run_prints_the_preview_and_changes_nothing(rig):
+    rig.held("a")
+    before, calls = rig.stack.snapshot(), len(rig.stack.recorder.calls)
+    res = rig.run("releases", "add", "b", "--dry-run")
+    assert res.code == 0
+    assert human_size(B_DOWNLOAD) in res.said and "nothing was changed" in res.said.lower()
+    assert rig.stack.snapshot() == before
+    assert pending.list_proposals(rig.ctx) == []
+    assert rig.stack.recorder.calls[calls:] == []  # nothing downloaded, restored or merged
+
+
+def test_add_dry_run_json(rig):
+    rig.held("a")
+    before = rig.stack.snapshot()
+    res = rig.run("releases", "add", "b", "--dry-run", "--json")
+    assert res.code == 0
+    doc = res.doc
+    assert (doc["kind"], doc["action"], doc["change"]) == ("release-change", "add", "release-add")
+    assert (doc["route"], doc["status"]) == ("dry-run", "previewed")
+    assert doc["preview"]["undo"] == "embeddington releases drop b"
+    assert rig.stack.snapshot() == before
+
+
+def test_add_unattended_queues_a_pending_change_and_exits_3(rig):
+    rig.held("a")
+    res = rig.run("releases", "add", "b", "--json")
+    assert res.code == 3
+    [proposal] = pending.list_proposals(rig.ctx)
+    assert (proposal.kind, proposal.params) == ("release-add", {"release": "b"})
+    assert (res.doc["route"], res.doc["status"]) == ("queue", "pending")
+    assert res.doc["proposal_id"] == proposal.id
+    assert "b" not in rig.state().held
+
+
+def test_add_inside_claude_code_queues_even_at_a_terminal(rig):
+    rig.held("a")
+    res = rig.run("releases", "add", "b", interactive=True, answer="y", env={"CLAUDECODE": "1"})
+    assert res.code == 3
+    assert "b" not in rig.state().held
+    assert "embeddington approve" in res.said
+
+
+def test_add_with_yes_at_a_terminal_still_waits_for_a_person(rig):
+    """--yes never approves a preview-first change: it waits in Pending, as settings does."""
+    rig.held("a")
+    res = rig.run("releases", "add", "b", "--yes", interactive=True, answer="y")
+    assert res.code == 3
+    assert "b" not in rig.state().held
+
+
+def test_add_at_a_terminal_applies_on_yes_and_prints_progress(rig):
+    rig.held("a")
+    res = rig.run("releases", "add", "b", interactive=True, answer="y")
+    assert res.code == 0, res.said
+    held = rig.state().held
+    assert held["b"].mode == "pinned"
+    assert rig.points_of("b") > 0
+    said = res.said.lower()
+    assert "downloading" in said and "merging" in said
+    [proposal] = pending.list_proposals(rig.ctx, include_resolved=True)
+    assert proposal.status == "applied"
+
+
+def test_add_at_a_terminal_left_waiting_on_no(rig):
+    rig.held("a")
+    res = rig.run("releases", "add", "b", interactive=True, answer="n")
+    assert res.code == 3
+    assert "b" not in rig.state().held
+
+
+def test_add_json_at_a_terminal_reports_the_result(rig):
+    rig.held("a")
+    res = rig.run("releases", "add", "b", "--json", interactive=True, answer="y")
+    assert res.code == 0
+    doc = res.doc
+    assert (doc["route"], doc["status"]) == ("confirm", "applied")
+    assert "b" in doc["result"] and doc["warnings"] == []
+
+
+def test_an_index_warning_is_a_success_with_a_warning_not_a_card(rig):
+    """R68: an index step that fails after the save is a warning on a finished add."""
+    from consumer import lexical_index
+
+    stack = rig.held("a")
+
+    def failing():
+        raise lexical_index.LexicalIndexError("qdrant said no")
+
+    stack.recorder.ensure_lexical_index = failing
+    res = rig.run("releases", "add", "b", "--json", interactive=True, answer="y")
+    assert res.code == 0
+    assert res.doc["status"] == "applied" and "error" not in res.doc
+    assert len(res.doc["warnings"]) == 1 and "keyword search" in res.doc["warnings"][0]
+    assert "b" in rig.state().held
+    human = rig.run("releases", "list").said  # still a held, whole release
+    assert "incomplete" not in human
+    assert cards.recent_cards(rig.ctx.state_dir()) == []
+
+
+def test_add_of_a_release_already_held_is_already_done(rig):
+    rig.held("a", "b")
+    res = rig.run("releases", "add", "b", "--json")
+    assert res.code == 0
+    assert (res.doc["route"], res.doc["status"]) == ("already-done", "already done")
+    assert pending.list_proposals(rig.ctx) == []
+
+
+def test_add_of_a_held_release_whose_add_did_not_finish_is_a_readd(rig):
+    rig.held("a", "b")
+    state_mod.restoring_path(rig.stack.state_dir, "b").write_text("{}\n")
+    res = rig.run("releases", "add", "b", "--json")
+    assert res.code == 3
+    [proposal] = pending.list_proposals(rig.ctx)
+    assert (proposal.kind, proposal.params) == ("release-readd", {"release": "b"})
+
+
+def test_add_on_a_single_release_install_is_emb49(rig):
+    rig.legacy()
+    res = rig.run("releases", "add", "b", "--json")
+    assert res.code == 1
+    assert (res.doc["kind"], res.doc["error"]["code"]) == ("release-change", "EMB-49")
+    assert "embeddington releases migrate" in res.doc["error"]["fix"]
+    assert pending.list_proposals(rig.ctx) == []
+    human = rig.run("releases", "add", "b")
+    assert human.code == 1 and "EMB-49" in human.said
+
+
+def test_add_of_a_release_not_offered_is_emb46(rig):
+    rig.held("a")
+    res = rig.run("releases", "add", "zz", "--json")
+    assert res.code == 1 and res.doc["error"]["code"] == "EMB-46"
+    assert cards.recent_cards(rig.ctx.state_dir())[0]["code"] == "EMB-46"
+
+
+# --- drop ---
+
+
+def test_drop_dry_run_prints_the_preview_and_changes_nothing(rig):
+    rig.held("a", "b")
+    before = rig.stack.snapshot()
+    res = rig.run("releases", "drop", "b", "--dry-run")
+    assert res.code == 0
+    assert "journal" in res.said and "embeddington releases add b (a fresh download)" in res.said
+    assert rig.stack.snapshot() == before
+    json_run = rig.run("releases", "drop", "b", "--dry-run", "--json")
+    assert json_run.doc["preview"]["title"] and json_run.doc["route"] == "dry-run"
+    assert rig.stack.snapshot() == before
+    assert pending.list_proposals(rig.ctx) == []
+
+
+def test_an_unattended_drop_queues_a_pending_change_and_exits_3(rig):
+    rig.held("a", "b")
+    before = rig.stack.snapshot()
+    res = rig.run("releases", "drop", "b")
+    assert res.code == 3
+    [proposal] = pending.list_proposals(rig.ctx)
+    assert (proposal.kind, proposal.params) == ("release-drop", {"release": "b"})
+    assert f"embeddington approve {proposal.id}" in res.said
+    assert rig.stack.snapshot()[:5] == before[:5]  # the stores are untouched
+
+
+def test_approve_on_the_queued_drop_runs_it(rig):
+    rig.held("a", "b")
+    rig.run("releases", "drop", "b")
+    [proposal] = pending.list_proposals(rig.ctx)
+    res = rig.run("approve", proposal.id, interactive=True, answer="y")
+    assert res.code == 0, res.said
+    assert set(rig.state().held) == {"a"}
+    assert rig.points_of("b") == 0 and rig.points_of("a") > 0
+    assert pending.get(rig.ctx, proposal.id).status == "applied"
+    assert "removing its points" in res.said.lower()
+
+
+def test_drop_of_the_last_release_is_emb47(rig):
+    rig.held("a")
+    res = rig.run("releases", "drop", "a", "--json")
+    assert res.code == 1
+    assert (res.doc["kind"], res.doc["error"]["code"]) == ("release-change", "EMB-47")
+    assert pending.list_proposals(rig.ctx) == []
+
+
+def test_drop_of_a_release_not_held_is_emb46_not_already_done(rig):
+    rig.held("a", "b")
+    res = rig.run("releases", "drop", "zz", "--json")
+    assert res.code == 1 and res.doc["error"]["code"] == "EMB-46"
+
+
+def test_drop_on_a_single_release_install_is_emb49(rig):
+    rig.legacy()
+    res = rig.run("releases", "drop", "b", "--json")
+    assert res.code == 1 and res.doc["error"]["code"] == "EMB-49"
+
+
+def test_a_drop_that_finds_the_install_busy_is_emb94(rig, monkeypatch):
+    rig.held("a", "b")
+
+    def busy(*_a, **_k):
+        raise rel_errors.InstallBusy()
+
+    monkeypatch.setattr(drop_mod, "drop_release", busy)
+    res = rig.run("releases", "drop", "b", "--json", interactive=True, answer="y")
+    assert res.code == 1 and res.doc["error"]["code"] == "EMB-94"
+    assert pending.list_proposals(rig.ctx, include_resolved=True)[0].status == "failed"
+
+
+def test_a_drop_whose_publish_failed_is_emb93_and_its_command_republishes(rig, monkeypatch):
+    """R70: the drop finished; the card's command republishes the search defaults."""
+    rig.held("a", "b")
+    real = state_mod.publish_search_defaults
+
+    def full_disk(*_a, **_k):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(state_mod, "publish_search_defaults", full_disk)
+    res = rig.run("releases", "drop", "b", "--json", interactive=True, answer="y")
+    assert res.code == 1
+    card = res.doc["error"]
+    assert card["code"] == "EMB-93"
+    assert "finished" in card["summary"] and "search defaults" in card["summary"]
+    assert card["fix_command"] == "embeddington releases default current"
+    assert set(rig.state().held) == {"a"}  # the drop itself finished
+    assert state_mod.restoring_path(rig.stack.state_dir, "b").exists()  # stale drop marker
+    offered = rig.stack.state_dir / "releases" / "offered.json"
+    assert {o["name"]: o["held"] for o in json.loads(offered.read_text())}["b"] is True
+
+    monkeypatch.setattr(state_mod, "publish_search_defaults", real)
+    again = rig.run(*card["fix_command"].split()[1:], "--json")
+    assert again.code == 0, again.doc
+    assert {o["name"]: o["held"] for o in json.loads(offered.read_text())}["b"] is False
+    assert (rig.stack.state_dir / "current_release").read_text() == "a\n"
+
+
+def test_a_drop_of_a_release_no_longer_offered_names_every_kept_journal(rig):
+    """8b minor: DropPreview.journal names only this drop's journal; name them all."""
+    rig.held("a", "b")
+    folder = drop_mod.backups_dir(rig.stack.state_dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    older = folder / "drop-b-2026-11-01T00-00-00+00-00.jsonl.zst"
+    rig.stack.index = sized_index(drop=("b",))
+    drop_mod.write_journal(
+        "b", qdrant=rig.stack.qdrant, arango=rig.stack.arango, path=older, now=lambda: fx.NOW
+    )
+    res = rig.run("releases", "drop", "b", "--json", interactive=True, answer="y")
+    assert res.code == 0, res.doc
+    kept = sorted(p.name for p in folder.glob("drop-b-*.jsonl.zst"))
+    assert len(kept) == 2
+    for name in kept:
+        assert name in res.doc["result"]
+
+
+# --- default and pin ---
+
+
+def test_default_sets_the_default_and_publishes(rig):
+    rig.held("a", "b")
+    res = rig.run("releases", "default", "b", "--json")
+    assert res.code == 0
+    assert (res.doc["kind"], res.doc["action"], res.doc["route"]) == (
+        "release-change",
+        "default",
+        "apply",
+    )
+    assert rig.state().default_release == "b"
+    assert (rig.stack.state_dir / "current_release").read_text() == "b\n"
+    back = rig.run("releases", "default", "current")
+    assert back.code == 0 and "a" in back.said
+    assert rig.state().default_release == "current"
+    assert (rig.stack.state_dir / "current_release").read_text() == "a\n"
+
+
+def test_default_of_a_release_not_held_is_emb46(rig):
+    rig.held("a")
+    res = rig.run("releases", "default", "b", "--json")
+    assert res.code == 1 and res.doc["error"]["code"] == "EMB-46"
+
+
+def test_default_on_a_single_release_install_is_emb49(rig):
+    rig.legacy()
+    res = rig.run("releases", "default", "b", "--json")
+    assert res.code == 1 and res.doc["error"]["code"] == "EMB-49"
+
+
+def test_pin_and_unpin(rig):
+    rig.held("a", "b")
+    res = rig.run("releases", "pin", "a", "--json")
+    assert res.code == 0 and res.doc["action"] == "pin"
+    assert rig.state().held["a"].mode == "pinned"
+    assert (rig.stack.state_dir / "releases" / "offered.json").exists()
+    off = rig.run("releases", "pin", "a", "--off")
+    assert off.code == 0 and "follows the current release" in off.said
+    assert rig.state().held["a"].mode == "follow-current"
+
+
+def test_pin_during_an_unfinished_migrate_is_emb96(rig):
+    rig.held("a")
+    current = rig.state()
+    current.migrate_backup = "migrate-x"
+    state_mod.save(rig.stack.state_dir, current)
+    res = rig.run("releases", "pin", "a", "--json")
+    assert res.code == 1 and res.doc["error"]["code"] == "EMB-96"
+
+
+# --- migrate ---
+
+
+def test_migrate_dry_run_changes_nothing(rig):
+    rig.legacy()
+    before = rig.stack.snapshot()
+    res = rig.run("releases", "migrate", "--dry-run", "--json")
+    assert res.code == 0
+    assert res.doc["change"] == "release-migrate" and res.doc["route"] == "dry-run"
+    assert res.doc["params"] == {"releases": "all"}
+    assert "migrate-2026-12-05T12-00-00+00-00" in res.doc["preview"]["backup"]
+    assert rig.stack.snapshot() == before
+    assert rig.fakes.calls == []
+
+
+def test_migrate_unattended_queues(rig):
+    rig.legacy()
+    res = rig.run("releases", "migrate", "--releases", "b")
+    assert res.code == 3
+    [proposal] = pending.list_proposals(rig.ctx)
+    assert (proposal.kind, proposal.params) == ("release-migrate", {"releases": "b"})
+
+
+def test_migrate_at_a_terminal_moves_the_install_and_prints_progress(rig):
+    rig.legacy()
+    res = rig.run("releases", "migrate", "--json", interactive=True, answer="y")
+    assert res.code == 0, res.doc
+    current = rig.state()
+    assert set(current.held) == set(ALL) and current.migrated_at
+    assert current.held["a"].mode == "follow-current" and current.held["b"].mode == "pinned"
+    said = rig.ctx.console.file.getvalue().lower()
+    assert "backing up" in said and "adding a" in said and "adding b" in said
+    assert res.doc["warnings"] == []
+
+
+def test_migrate_undo_passes_the_index_and_puts_the_install_back(rig, monkeypatch):
+    rig.legacy()
+    rig.run("releases", "migrate", interactive=True, answer="y")
+    real, seen = migrate_mod.undo_migrate, []
+
+    def spy(**kwargs):
+        seen.append(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(migrate_mod, "undo_migrate", spy)
+    res = rig.run("releases", "migrate", "--undo", "--json", interactive=True, answer="y")
+    assert res.code == 0, res.doc
+    assert res.doc["change"] == "release-migrate-undo"
+    [call] = seen
+    assert call["index"] is not None and call["index"].names() == list(ALL)
+    assert rig.state() is None
+    assert (rig.stack.state_dir / ".cursor").exists()
+
+
+def test_migrate_undo_on_an_install_never_migrated_is_emb95(rig):
+    rig.legacy()
+    res = rig.run("releases", "migrate", "--undo", "--json")
+    assert res.code == 1 and res.doc["error"]["code"] == "EMB-95"
+
+
+def test_migrate_of_an_install_already_migrated_is_already_done(rig):
+    rig.legacy()
+    rig.run("releases", "migrate", interactive=True, answer="y")
+    res = rig.run("releases", "migrate", "--json")
+    assert res.code == 0 and res.doc["status"] == "already done"
+
+
+def test_migrate_with_a_release_not_offered_is_emb46(rig):
+    rig.legacy()
+    res = rig.run("releases", "migrate", "--releases", "a,zz", "--json")
+    assert res.code == 1 and res.doc["error"]["code"] == "EMB-46"
+
+
+# --- the one-document rule (the test_json_purity pattern) ---
+
+PURITY = [
+    ("list", "a,b", ["releases", "list", "--json"], "releases", 0),
+    ("bare", "a,b", ["releases", "--json"], "releases", 0),
+    ("add-dry", "a", ["releases", "add", "b", "--dry-run", "--json"], "release-change", 0),
+    ("add-queue", "a", ["releases", "add", "b", "--json"], "release-change", 3),
+    ("drop-dry", "a,b", ["releases", "drop", "b", "--dry-run", "--json"], "release-change", 0),
+    ("drop-queue", "a,b", ["releases", "drop", "b", "--json"], "release-change", 3),
+    ("default", "a,b", ["releases", "default", "b", "--json"], "release-change", 0),
+    ("pin", "a,b", ["releases", "pin", "a", "--json"], "release-change", 0),
+    ("pin-off", "a,b", ["releases", "pin", "b", "--off", "--json"], "release-change", 0),
+    ("migrate-dry", "legacy", ["releases", "migrate", "--dry-run", "--json"], "release-change", 0),
+    ("migrate-queue", "legacy", ["releases", "migrate", "--json"], "release-change", 3),
+    (
+        "undo-dry",
+        "migrated",
+        ["releases", "migrate", "--undo", "--dry-run", "--json"],
+        "release-change",
+        0,
+    ),
+    ("undo-queue", "migrated", ["releases", "migrate", "--undo", "--json"], "release-change", 3),
+]
+
+
+def _arrange(rig, monkeypatch, shape):
+    """Build the install ``shape`` names, then make every store call and state read chatter."""
+    if shape in ("legacy", "migrated"):
+        rig.legacy()
+        if shape == "migrated":
+            assert rig.run("releases", "migrate", interactive=True, answer="y").code == 0
+    else:
+        rig.held(*shape.split(","))
+    rig.noisy = True
+    real = state_mod.load
+
+    def load(state_dir):
+        print("noise from load")
+        return real(state_dir)
+
+    monkeypatch.setattr(state_mod, "load", load)
+
+
+@pytest.mark.parametrize("case", PURITY, ids=[c[0] for c in PURITY])
+def test_every_releases_json_run_prints_exactly_one_document(rig, monkeypatch, case):
+    _id, shape, argv, kind, code = case
+    _arrange(rig, monkeypatch, shape)
+    res = rig.run(*argv)
+    assert res.code == code
+    assert (res.doc["schema"], res.doc["kind"]) == (1, kind)
+    assert "noise from" in res.err  # the chatter went to stderr, not into the document
+
+
+def test_an_applied_change_under_json_is_one_document_too(rig, monkeypatch):
+    _arrange(rig, monkeypatch, "a")
+    res = rig.run("releases", "add", "b", "--json", interactive=True, answer="y")
+    assert res.code == 0 and res.doc["status"] == "applied"
+    assert "noise from" in res.err
+
+
+@pytest.mark.parametrize("case", PURITY, ids=[c[0] for c in PURITY])
+def test_a_card_from_the_wiring_is_still_one_document(rig, monkeypatch, case):
+    _id, shape, argv, kind, _code = case
+    _arrange(rig, monkeypatch, shape)
+
+    def no_password(_ctx):
+        raise SetupError("EMB-33", f"no password {fx.CANARY}", "re-run the installer")
+
+    monkeypatch.setattr(release_changes, "connect", no_password)
+    res = rig.run(*argv)
+    assert res.code == 1
+    assert (res.doc["schema"], res.doc["kind"], res.doc["error"]["code"]) == (1, kind, "EMB-33")
+
+
+@pytest.mark.parametrize("case", PURITY, ids=[c[0] for c in PURITY])
+def test_an_unexpected_exception_is_one_emb99_document(rig, monkeypatch, case):
+    _id, shape, argv, kind, _code = case
+    _arrange(rig, monkeypatch, shape)
+
+    def kaboom(_ctx):
+        raise RuntimeError(f"kaboom {fx.CANARY}")
+
+    monkeypatch.setattr(release_changes, "connect", kaboom)
+    res = rig.run(*argv)
+    assert res.code == 1
+    assert (res.doc["kind"], res.doc["error"]["code"]) == (kind, "EMB-99")
+    assert "RuntimeError" in res.doc["error"]["summary"]
+    assert fx.CANARY not in res.out
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["releases", "list"],
+        ["releases", "add", "b", "--dry-run"],
+        ["releases", "drop", "b"],
+        ["releases", "default", "b"],
+        ["releases", "pin", "a"],
+    ],
+)
+def test_human_runs_write_nothing_to_stdout_but_the_console(rig, argv):
+    rig.held("a", "b")
+    res = rig.run(*argv)
+    assert res.out == "" and res.said
