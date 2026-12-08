@@ -752,7 +752,8 @@ def readd_release(entry, **add_kwargs) -> add_mod.AddResult:
 
     It is ``add_release(entry, readd=True, ...)``: it always starts from the newest baseline
     and never from the release's old cursor, and takes the same keyword arguments (``index``
-    among them).
+    among them). A release the install still holds keeps its mode: ``mode`` must be the mode
+    it is held with, or ``ValueError`` is raised before anything is fetched.
 
     Args:
         entry: The release, from the release index.

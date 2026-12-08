@@ -18,6 +18,7 @@ from consumer.releases import add as add_mod
 from consumer.releases import chain, errors, index, state, stores
 from consumer.releases import update as update_mod
 from consumer.releases.index import feed_client
+from embeddington import release_ops
 from embeddington.errors import ChainGapError, ChecksumError, EmbeddingtonError, ManifestError
 from embeddington.format import records
 from tests.releases import fixtures as fx
@@ -255,6 +256,111 @@ def test_the_vector_size_is_not_checked_against_a_collection_that_is_not_there(t
     stack.add("a")
 
     assert stack.qclient.vector_params["size"] == fx.SIZE
+
+
+# --- final review: staged documents are checked by the merge rules, then written canonical (M2)
+
+
+def _feed_with(tmp_path, *, entity_changes=None, edge_changes=None):
+    """a's feed with one staged entity (E3) and one staged edge (RA) changed."""
+    ents, eds = fx.graph("a")
+    for doc in ents:
+        if doc["_key"] == "E3":
+            doc.update(entity_changes or {})
+    for doc in eds:
+        if doc["_key"] == "RA":
+            for entry in doc["provenance"]:
+                entry.update(edge_changes or {})
+    return fx.build_feed("a", tmp_path / "odd", entities=ents, edges=eds)
+
+
+@pytest.mark.parametrize(
+    ("entity_changes", "edge_changes", "what"),
+    [
+        ({"name_variants": "e3"}, None, "1 staged entity is malformed"),
+        ({"source_documents": [["a/e3.md"]]}, None, "1 staged entity is malformed"),
+        (None, {"confidence": "very"}, "1 staged edge is malformed"),
+    ],
+    ids=["variants-not-a-list", "unhashable-document", "confidence-not-a-number"],
+)
+def test_a_malformed_staged_document_is_refused_before_any_live_write(
+    tmp_path, entity_changes, edge_changes, what
+):
+    stack = fx.Stack(tmp_path)
+    stack.add("b")
+    stack.set_feed(_feed_with(tmp_path, entity_changes=entity_changes, edge_changes=edge_changes))
+    before = stack.snapshot()
+
+    with pytest.raises(errors.ReleaseCheckFailed) as caught:
+        stack.add("a")
+
+    assert caught.value.detail.startswith(what)
+    assert "very" not in caught.value.detail  # no document text in the error
+    assert stack.snapshot() == before  # no live write, no marker, no state change
+    assert not stack.server.exists(fx.staging_db("a"))
+
+
+def test_new_documents_are_written_in_their_canonical_form(tmp_path):
+    stack = fx.Stack(tmp_path)
+    stack.set_feed(
+        _feed_with(
+            tmp_path,
+            entity_changes={"name_variants": ["e3-z", "e3", "e3"], "source_documents": []},
+        )
+    )
+
+    stack.add("a")
+
+    _, ents, eds = stack.docs()
+    assert ents["E3"]["name_variants"] == ["e3", "e3-z"]  # sorted, de-duplicated
+    staged_ra = next(d for d in fx.graph("a")[1] if d["_key"] == "RA")
+    assert eds["RA"] == add_mod._bare(release_ops.merge_edge_provenance(None, staged_ra, "a"))
+
+
+def test_a_well_formed_add_writes_its_documents_as_staged(tmp_path):
+    stack = fx.Stack(tmp_path)
+
+    stack.add("a")
+
+    _, ents, eds = stack.docs()
+    staged_ents, staged_eds = fx.graph("a")
+    assert ents == {d["_key"]: add_mod._bare(d) for d in staged_ents}
+    assert eds == {d["_key"]: add_mod._bare(d) for d in staged_eds}
+
+
+# --- final review: a re-add keeps the release's mode (R55) ---
+
+
+def test_a_readd_keeps_the_mode_the_release_is_held_with(tmp_path):
+    stack = fx.Stack(tmp_path)
+    stack.add("a", mode="follow-current")
+    stack.add("b")
+
+    stack.add("a", mode="follow-current", readd=True)
+
+    assert state.load(stack.state_dir).held["a"].mode == "follow-current"
+
+
+def test_a_readd_with_another_mode_is_refused_before_anything_is_written(tmp_path):
+    stack = fx.Stack(tmp_path)
+    stack.add("a", mode="follow-current")
+    before = stack.snapshot()
+    fetcher = stack.fetcher()
+
+    with pytest.raises(ValueError, match="follow-current"):
+        stack.add("a", mode="pinned", readd=True, fetcher=fetcher)
+
+    assert stack.snapshot() == before and fetcher.requested == []
+    assert state.load(stack.state_dir).held["a"].mode == "follow-current"
+
+
+def test_a_readd_of_a_release_not_held_takes_the_mode_given(tmp_path):
+    stack = fx.Stack(tmp_path)
+    stack.add("b")
+
+    stack.add("a", mode="follow-current", readd=True)  # e.g. undoing a drop
+
+    assert state.load(stack.state_dir).held["a"].mode == "follow-current"
 
 
 # --- final review: a free-space check before any download (R51) ---

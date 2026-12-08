@@ -54,7 +54,7 @@ from consumer.releases.stores import ReleaseCounts, StoreEndpoints
 from embeddington import release_ops
 from embeddington.apply.cursor import plan_release_update
 from embeddington.apply.schema_names import resolve_schema_names
-from embeddington.errors import ManifestError
+from embeddington.errors import ManifestError, RecordError
 from embeddington.format import bundle, records
 
 ARANGO_BATCH = 1000  # staged entities or edges read, and live docs merged, per batch
@@ -282,7 +282,8 @@ def _add_release_locked(
         state_dir: The install's state directory.
         work_dir: Scratch space for downloads; this add's files are removed when it ends,
             whether it succeeds or fails.
-        mode: ``"follow-current"`` or ``"pinned"``.
+        mode: ``"follow-current"`` or ``"pinned"``. A re-add of a held release keeps the mode
+            it is held with, so ``mode`` must be that mode.
         now: Returns the current time as an ISO string.
         index: The release index, for publishing the search defaults.
         readd: Allow adding a release the state already holds; its data is replaced.
@@ -299,8 +300,9 @@ def _add_release_locked(
             part way and left its data in the stores. Adding that release again finishes it.
         LegacyInstall: The install has no release state, and the stores hold data that no
             unfinished add accounts for.
-        ValueError: The state already holds the release and ``readd`` is False; ``mode`` is
-            unknown; or the staging database name is the live database's.
+        ValueError: The state already holds the release and ``readd`` is False, or it is held
+            with another mode than ``mode``; ``mode`` is unknown; or the staging database name
+            is the live database's. Nothing has been fetched or written.
         NotEnoughDisk: The work folder's disk has too little free space. Nothing has been
             downloaded or written.
         ReleaseCheckFailed: The baseline is not a point bundle; the feed's vectors do not fit
@@ -336,6 +338,12 @@ def _add_release_locked(
     elif release in current.held and not readd:
         raise ValueError(
             f"this install already holds release {release!r}; re-add it to replace its data"
+        )
+    elif release in current.held and current.held[release].mode != mode:
+        held_mode = current.held[release].mode
+        raise ValueError(
+            f"release {release!r} is held as {held_mode!r}; a re-add keeps the release's mode, "
+            f"so pass mode={held_mode!r}"
         )
     held_before = release in current.held
     needed = entry.baseline_size_bytes + entry.disk_estimate_bytes
@@ -625,10 +633,16 @@ def _only_this_release(edge: dict, release: str) -> bool:
 def _check_staged_graph(staged, release: str, names: dict) -> None:
     """Step 4's checks on the staging database. Reads only.
 
+    Every staged document is also put through the merge rule step 7 writes it with
+    (``release_ops.merge_entity`` or ``merge_edge_provenance`` against no stored copy), so a
+    malformed document is refused here, before any live write, rather than part way through
+    the merge.
+
     Raises:
         ReleaseCheckFailed: Its collections are not the live schema's, it holds no entities,
-            an entity's ``releases`` is not exactly ``[release]``, or an edge's provenance is
-            empty or names another release.
+            an entity's ``releases`` is not exactly ``[release]``, an edge's provenance is
+            empty or names another release, or a document is malformed (the merge rules
+            refuse it). The detail counts the documents and names no field values.
     """
     expected = {names["entities"], names["relationships"]}
     found = staged.collection_names()
@@ -639,11 +653,14 @@ def _check_staged_graph(staged, release: str, names: dict) -> None:
             f"not {names['entities']} and {names['relationships']}",
         )
     total = foreign = 0
+    malformed = _Malformed()
     for batch in staged.iter_entities(ARANGO_BATCH):
         for doc in batch:
             total += 1
             if doc.get("releases") != [release]:
                 foreign += 1
+            else:
+                malformed.check(release_ops.merge_entity, doc, release)
     if not total:  # edges may be none; a release with no entities is not a release
         raise ReleaseCheckFailed(release, "the staged graph holds no entities")
     if foreign:
@@ -655,12 +672,23 @@ def _check_staged_graph(staged, release: str, names: dict) -> None:
                 "{n} staged entities belong to another release",
             ),
         )
-    bad = sum(
-        1
-        for batch in staged.iter_edges(ARANGO_BATCH)
-        for doc in batch
-        if not _only_this_release(doc, release)
-    )
+    if malformed.count:
+        raise ReleaseCheckFailed(
+            release,
+            _count(
+                malformed.count,
+                "{n} staged entity is malformed",
+                "{n} staged entities are malformed",
+            )
+            + f" ({malformed.first})",
+        )
+    bad = 0
+    for batch in staged.iter_edges(ARANGO_BATCH):
+        for doc in batch:
+            if not _only_this_release(doc, release):
+                bad += 1
+            else:
+                malformed.check(release_ops.merge_edge_provenance, doc, release)
     if bad:
         raise ReleaseCheckFailed(
             release,
@@ -670,6 +698,43 @@ def _check_staged_graph(staged, release: str, names: dict) -> None:
                 "{n} staged edges carry provenance from another release, or none",
             ),
         )
+    if malformed.count:
+        raise ReleaseCheckFailed(
+            release,
+            _count(
+                malformed.count,
+                "{n} staged edge is malformed",
+                "{n} staged edges are malformed",
+            )
+            + f" ({malformed.first})",
+        )
+
+
+class _Malformed:
+    """Counts staged documents the merge rules refuse, and says why the first one was refused.
+
+    The reason is a ``RecordError``'s own text, which names a field but no value; any other
+    failure (a confidence that is not a number, an unhashable list item) is named by its type
+    alone, since its text can quote the document.
+    """
+
+    def __init__(self):
+        self.count = 0
+        self.first = ""
+
+    def check(self, merge, doc: dict, release: str) -> None:
+        """Run ``merge(None, doc, release)`` and count the document if it is refused."""
+        try:
+            merge(None, doc, release)
+        except RecordError as exc:
+            self._note(str(exc))
+        except (TypeError, ValueError) as exc:
+            self._note(f"a field holds a value of the wrong kind ({type(exc).__name__})")
+
+    def _note(self, why: str) -> None:
+        if not self.count:
+            self.first = why
+        self.count += 1
 
 
 def _is_point_upsert(rec: dict) -> bool:
@@ -799,11 +864,8 @@ def _merge_entities(staged, arango, release: str) -> None:
         live = arango.get_entities([d["_key"] for d in batch])
         merged = []
         for doc in batch:
-            stored = live.get(doc["_key"])
-            if stored is None:
-                merged.append(_bare(doc))
-            else:
-                merged.append(_bare(release_ops.merge_entity(stored, doc, release)))
+            # A new document is written in the canonical form the merge rule gives it.
+            merged.append(_bare(release_ops.merge_entity(live.get(doc["_key"]), doc, release)))
         arango.put_entities(merged)
 
 
@@ -813,11 +875,8 @@ def _merge_edges(staged, arango, release: str) -> None:
         live = arango.get_edges([d["_key"] for d in batch])
         merged = []
         for doc in batch:
-            stored = live.get(doc["_key"])
-            if stored is None:
-                merged.append(_bare(doc))
-            else:
-                merged.append(_bare(release_ops.merge_edge_provenance(stored, doc, release)))
+            stored = live.get(doc["_key"])  # None: written in the merge rule's canonical form
+            merged.append(_bare(release_ops.merge_edge_provenance(stored, doc, release)))
         arango.put_edges(merged)
 
 
