@@ -1,0 +1,225 @@
+"""Per-install release state: which releases an install holds, and which one searches default to.
+
+The state lives in ``<state>/releases/state.json``. A missing file means a single-release
+(legacy) or not-yet-installed install. An unreadable file, bad JSON or an unknown schema fails
+closed with ``ManifestError``: the state is never guessed or silently reset.
+
+``publish_search_defaults`` writes the small files the MCP reads (``current_release``,
+``newest_release`` and ``releases/offered.json``).
+"""
+
+import json
+import os
+import re
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from consumer.releases.index import ReleaseIndex
+from embeddington.errors import ManifestError
+
+_SCHEMA = 1
+_MODES = frozenset({"follow-current", "pinned"})
+_NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+_CURRENT = "current"
+
+
+@dataclass
+class HeldRelease:
+    """One release this install holds.
+
+    Attributes:
+        name: Release name.
+        mode: ``"follow-current"`` or ``"pinned"``.
+        cursor: The release's feed cursor (head sha), or None before its first apply.
+        last_update: ``{at, outcome, applied, error_code?, message?}`` of the last update.
+    """
+
+    name: str
+    mode: str
+    cursor: str | None = None
+    last_update: dict | None = None
+
+
+@dataclass
+class ReleaseState:
+    """The per-install release state.
+
+    Attributes:
+        schema: State file schema; only 1 is understood.
+        default_release: ``"current"`` or the name of a held release.
+        held: Held releases keyed by name.
+        migrated_at: When the install was migrated to multi-release, if it was.
+        migrate_backup: Where the pre-migrate backup lives, if one was taken.
+    """
+
+    schema: int = _SCHEMA
+    default_release: str = _CURRENT
+    held: dict[str, HeldRelease] = field(default_factory=dict)
+    migrated_at: str | None = None
+    migrate_backup: str | None = None
+
+
+def state_path(state_dir: Path) -> Path:
+    """Return ``<state>/releases/state.json``."""
+    return Path(state_dir) / "releases" / "state.json"
+
+
+def restoring_path(state_dir: Path, name: str) -> Path:
+    """Return the marker path ``<state>/releases/<name>.restoring``.
+
+    Raises:
+        ManifestError: If ``name`` is not a valid release name (guards path traversal).
+    """
+    _check_name(name)
+    return Path(state_dir) / "releases" / f"{name}.restoring"
+
+
+def _check_name(name: object) -> None:
+    if not isinstance(name, str) or not _NAME_RE.match(name):
+        raise ManifestError(f"release name {name!r} is not a valid release name")
+
+
+def _validate(state: ReleaseState) -> None:
+    """Fail closed on a state that would misdirect searches or updates."""
+    if state.schema != _SCHEMA:
+        raise ManifestError(f"release state schema {state.schema!r} is not supported")
+    for key, held in state.held.items():
+        _check_name(key)
+        if held.name != key:
+            raise ManifestError(f"held release {key!r} is recorded under the name {held.name!r}")
+        if held.mode not in _MODES:
+            raise ManifestError(
+                f"held release {key!r}: mode {held.mode!r} is not one of {sorted(_MODES)}"
+            )
+    if state.default_release != _CURRENT and state.default_release not in state.held:
+        raise ManifestError(f"default release {state.default_release!r} is not a held release")
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` atomically (tmp file plus ``os.replace``), mode 0600."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def load(state_dir: Path) -> ReleaseState | None:
+    """Read the release state.
+
+    Args:
+        state_dir: The install's state directory.
+
+    Returns:
+        The state, or None when no state file exists (legacy or not-yet-installed install).
+
+    Raises:
+        ManifestError: If the file is unreadable, not valid JSON, has an unknown schema or
+            fails validation.
+    """
+    path = state_path(state_dir)
+    if not path.exists():
+        return None
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ManifestError(f"release state at {path} is unreadable: {exc}") from exc
+    if not isinstance(doc, dict):
+        raise ManifestError(f"release state at {path} must be a JSON object")
+    if doc.get("schema") != _SCHEMA or isinstance(doc.get("schema"), bool):
+        raise ManifestError(f"release state schema {doc.get('schema')!r} is not supported")
+    raw_held = doc.get("held", {})
+    if not isinstance(raw_held, dict):
+        raise ManifestError("release state: held must be an object")
+    held: dict[str, HeldRelease] = {}
+    for key, raw in raw_held.items():
+        if not isinstance(raw, dict):
+            raise ManifestError(f"release state: held release {key!r} must be an object")
+        try:
+            held[key] = HeldRelease(
+                name=raw["name"],
+                mode=raw["mode"],
+                cursor=raw.get("cursor"),
+                last_update=raw.get("last_update"),
+            )
+        except KeyError as exc:
+            raise ManifestError(f"release state: held release {key!r} lacks {exc}") from exc
+    state = ReleaseState(
+        schema=doc["schema"],
+        default_release=doc.get("default_release", _CURRENT),
+        held=held,
+        migrated_at=doc.get("migrated_at"),
+        migrate_backup=doc.get("migrate_backup"),
+    )
+    _validate(state)
+    return state
+
+
+def save(state_dir: Path, state: ReleaseState) -> None:
+    """Atomically write the release state (mode 0600, sorted keys).
+
+    Raises:
+        ManifestError: If the state is invalid, for example a named default that is not held.
+    """
+    _validate(state)
+    _atomic_write(state_path(state_dir), json.dumps(asdict(state), indent=2, sort_keys=True) + "\n")
+
+
+def resolve_default(state: ReleaseState, index: ReleaseIndex) -> tuple[str, str | None]:
+    """Work out which release searches default to.
+
+    Args:
+        state: The install's state.
+        index: The current release index.
+
+    Returns:
+        ``(release, note)``. ``note`` explains a fallback or an unlisted release, else None.
+
+    Raises:
+        ManifestError: If the install holds no release at all.
+    """
+    if not state.held:
+        raise ManifestError("this install holds no release")
+    default = state.default_release
+    if default != _CURRENT:
+        if index.get(default) is None:
+            return default, f"{default} is no longer offered; its data is kept"
+        return default, None
+    if index.current in state.held:
+        return index.current, None
+    for name in index.names():
+        if name in state.held:
+            return name, f"{index.current} is the newest release; this install does not hold it"
+    name = sorted(state.held)[0]
+    return name, f"no held release is offered any more; using {name}"
+
+
+def publish_search_defaults(state_dir: Path, state: ReleaseState, index: ReleaseIndex) -> None:
+    """Write the files the MCP and status read.
+
+    Writes ``<state>/current_release`` (the resolved default, one line, the format the MCP
+    already reads), ``<state>/newest_release`` (the index's current release, one line) and
+    ``<state>/releases/offered.json`` (every offered release in index order, with whether
+    this install holds it).
+
+    Raises:
+        ManifestError: If the state is invalid or holds no release.
+    """
+    _validate(state)
+    resolved, _ = resolve_default(state, index)
+    root = Path(state_dir)
+    offered = [
+        {
+            "name": e.name,
+            "label": e.label,
+            "status": e.status,
+            "frozen_on": e.frozen_on,
+            "held": e.name in state.held,
+        }
+        for e in index.releases
+    ]
+    _atomic_write(root / "current_release", resolved + "\n")
+    _atomic_write(root / "newest_release", index.current + "\n")
+    _atomic_write(root / "releases" / "offered.json", json.dumps(offered, indent=2) + "\n")

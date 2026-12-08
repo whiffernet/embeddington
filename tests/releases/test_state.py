@@ -1,0 +1,207 @@
+"""Tests for the per-install release state: what an install holds, and its search default."""
+
+import json
+import stat
+
+import pytest
+
+from consumer.releases import state as st
+from consumer.releases.index import ReleaseEntry, ReleaseIndex
+from embeddington.errors import ManifestError
+
+
+def _entry(name, status, frozen_on=None):
+    return ReleaseEntry(
+        name=name,
+        label=name.title(),
+        status=status,
+        feed_tag=f"feed-{name}",
+        baseline_size_bytes=1,
+        disk_estimate_bytes=2,
+        frozen_on=frozen_on,
+    )
+
+
+def _index(*names_status):
+    entries = tuple(_entry(n, s, "2026-01-01" if s == "frozen" else None) for n, s in names_status)
+    current = next(e.name for e in entries if e.status == "current")
+    return ReleaseIndex(schema_version="1.0", current=current, releases=entries)
+
+
+# Newest first, as published.
+INDEX = _index(("brazil", "current"), ("australia", "frozen"), ("zurich", "frozen"))
+
+
+def _held(*names):
+    return {n: st.HeldRelease(name=n, mode="follow-current", cursor=None) for n in names}
+
+
+def test_round_trip_and_mode(tmp_path):
+    state = st.ReleaseState(
+        default_release="australia",
+        held={
+            "australia": st.HeldRelease(
+                name="australia",
+                mode="pinned",
+                cursor="abc",
+                last_update={"at": "t", "outcome": "ok", "applied": 3},
+            ),
+            "brazil": st.HeldRelease(name="brazil", mode="follow-current", cursor=None),
+        },
+        migrated_at="2026-12-07T00:00:00Z",
+        migrate_backup="/x/backup",
+    )
+    st.save(tmp_path, state)
+    path = st.state_path(tmp_path)
+    assert path == tmp_path / "releases" / "state.json"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert st.load(tmp_path) == state
+    assert not list(path.parent.glob("*.tmp"))
+
+
+def test_save_sorts_keys(tmp_path):
+    st.save(tmp_path, st.ReleaseState(held=_held("zurich", "australia")))
+    text = st.state_path(tmp_path).read_text()
+    assert text.index('"australia"') < text.index('"zurich"')
+
+
+def test_load_absent_is_none(tmp_path):
+    assert st.load(tmp_path) is None
+
+
+def test_load_refuses_unknown_schema(tmp_path):
+    st.save(tmp_path, st.ReleaseState(held=_held("brazil")))
+    path = st.state_path(tmp_path)
+    doc = json.loads(path.read_text())
+    doc["schema"] = 2
+    path.write_text(json.dumps(doc))
+    with pytest.raises(ManifestError):
+        st.load(tmp_path)
+
+
+@pytest.mark.parametrize("text", ["{not json", "[]", ""])
+def test_load_refuses_unreadable(tmp_path, text):
+    path = st.state_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text(text)
+    with pytest.raises(ManifestError):
+        st.load(tmp_path)
+
+
+def test_load_refuses_bad_mode(tmp_path):
+    st.save(tmp_path, st.ReleaseState(held=_held("brazil")))
+    path = st.state_path(tmp_path)
+    doc = json.loads(path.read_text())
+    doc["held"]["brazil"]["mode"] = "sideways"
+    path.write_text(json.dumps(doc))
+    with pytest.raises(ManifestError):
+        st.load(tmp_path)
+
+
+def test_save_refuses_default_not_held(tmp_path):
+    state = st.ReleaseState(default_release="australia", held=_held("brazil"))
+    with pytest.raises(ManifestError):
+        st.save(tmp_path, state)
+    assert not st.state_path(tmp_path).exists()
+
+
+def test_load_refuses_default_not_held(tmp_path):
+    path = st.state_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps({"schema": 1, "default_release": "australia", "held": {}, "migrated_at": None})
+    )
+    with pytest.raises(ManifestError):
+        st.load(tmp_path)
+
+
+def test_resolve_held_current():
+    state = st.ReleaseState(held=_held("brazil", "australia"))
+    assert st.resolve_default(state, INDEX) == ("brazil", None)
+
+
+def test_resolve_missing_current_uses_newest_held_with_note():
+    state = st.ReleaseState(held=_held("zurich", "australia"))
+    name, note = st.resolve_default(state, INDEX)
+    assert name == "australia"
+    assert note is not None and "brazil" in note
+
+
+def test_resolve_named_default():
+    state = st.ReleaseState(default_release="zurich", held=_held("brazil", "zurich"))
+    assert st.resolve_default(state, INDEX) == ("zurich", None)
+
+
+def test_resolve_unlisted_held_release_still_resolves_with_note():
+    state = st.ReleaseState(default_release="legacy-x", held=_held("brazil", "legacy-x"))
+    name, note = st.resolve_default(state, INDEX)
+    assert name == "legacy-x"
+    assert note is not None and "legacy-x" in note
+
+
+def test_resolve_current_with_only_unlisted_held_falls_back_by_name():
+    state = st.ReleaseState(held=_held("old-b", "old-a"))
+    name, note = st.resolve_default(state, INDEX)
+    assert name == "old-a"
+    assert note is not None
+
+
+def test_resolve_nothing_held_raises():
+    with pytest.raises(ManifestError):
+        st.resolve_default(st.ReleaseState(), INDEX)
+
+
+def test_restoring_path(tmp_path):
+    assert st.restoring_path(tmp_path, "australia") == tmp_path / "releases" / "australia.restoring"
+
+
+@pytest.mark.parametrize("name", ["../x", "a/b", "", "Bad"])
+def test_restoring_path_refuses_bad_name(tmp_path, name):
+    with pytest.raises(ManifestError):
+        st.restoring_path(tmp_path, name)
+
+
+def test_publish_writes_files(tmp_path):
+    state = st.ReleaseState(held=_held("brazil", "australia"))
+    st.publish_search_defaults(tmp_path, state, INDEX)
+    assert (tmp_path / "current_release").read_text() == "brazil\n"
+    assert (tmp_path / "newest_release").read_text() == "brazil\n"
+    for p in (
+        tmp_path / "current_release",
+        tmp_path / "newest_release",
+        tmp_path / "releases" / "offered.json",
+    ):
+        assert stat.S_IMODE(p.stat().st_mode) == 0o600
+    offered = json.loads((tmp_path / "releases" / "offered.json").read_text())
+    assert offered == [
+        {"name": "brazil", "label": "Brazil", "status": "current", "frozen_on": None, "held": True},
+        {
+            "name": "australia",
+            "label": "Australia",
+            "status": "frozen",
+            "frozen_on": "2026-01-01",
+            "held": True,
+        },
+        {
+            "name": "zurich",
+            "label": "Zurich",
+            "status": "frozen",
+            "frozen_on": "2026-01-01",
+            "held": False,
+        },
+    ]
+
+
+def test_publish_named_default_not_reverted_by_second_call(tmp_path):
+    state = st.ReleaseState(held=_held("brazil", "australia"))
+    st.publish_search_defaults(tmp_path, state, INDEX)
+    state.default_release = "australia"
+    st.publish_search_defaults(tmp_path, state, INDEX)
+    st.publish_search_defaults(tmp_path, state, INDEX)
+    assert (tmp_path / "current_release").read_text() == "australia\n"
+    assert (tmp_path / "newest_release").read_text() == "brazil\n"
+
+
+def test_publish_leaves_no_tmp_files(tmp_path):
+    st.publish_search_defaults(tmp_path, st.ReleaseState(held=_held("brazil")), INDEX)
+    assert not list(tmp_path.rglob("*.tmp"))
