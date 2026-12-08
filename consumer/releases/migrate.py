@@ -28,11 +28,14 @@ Resume. Running ``migrate`` on an unfinished migrate takes no second backup. It 
 while no release is held yet (the stores then hold legacy or partial data only), adds only the
 chosen releases not yet held (and re-adds a held one whose add did not finish), then finishes.
 A failed add leaves what succeeded in the state and raises ``MigrateIncomplete``, which says to
-run the migrate again or to undo it.
+run the migrate again or to undo it. Until the migrate finishes, every other change to the
+install (an add, an update, a drop) refuses with ``MigrateUnfinished``, and the single-release
+updater refuses any install with a release state (``MigratedInstall``).
 
 Undo. ``undo_migrate`` works on a finished or an unfinished migrate until its backup is pruned.
-It checks the backup first, then drops whatever is live, restores the snapshot and the dump,
-recreates the named graph, and checks the restored counts against ``backup.json``. Only then
+It checks the backup first, then drops whatever is live (and the staging database a killed add
+left), restores the snapshot and the dump, recreates the named graph, and checks the restored
+counts against ``backup.json``. Only then
 does it put the legacy cursor and ``current_release`` back and delete the release state, last,
 so an undo that fails can be run again. The backup is kept.
 
@@ -59,7 +62,7 @@ from typing import Any
 
 from consumer import restore_ops, writers
 from consumer.releases import state as state_mod
-from consumer.releases.add import AddOps, AddResult, add_release
+from consumer.releases.add import AddOps, AddResult, add_release, staging_database
 from consumer.releases.drop import backups_dir
 from consumer.releases.errors import (
     BackupCheckFailed,
@@ -194,7 +197,9 @@ class MigratePreview:
         download_bytes: The sum of their baselines' sizes.
         disk_estimate_bytes: The sum of their disk estimates.
         legacy_counts: The single-release store's total counts: points in the collection,
-            entity documents and edge documents.
+            and entity and edge documents across both KG schema generations. An install whose
+            schema cutover left the old generation beside the new one counts both: the migrate
+            backs up and replaces both.
     """
 
     releases: list[str]
@@ -212,7 +217,8 @@ def preview_migrate(
         choices: Release names; a repeated name counts once.
         index: The release index.
         qdrant: The live Qdrant writer.
-        arango: The live Arango writer, bound to the install's KG schema.
+        arango: The live Arango writer. Whichever KG schema it targets, the documents of every
+            KG collection of either generation the database holds are counted.
 
     Returns:
         The preview.
@@ -222,14 +228,15 @@ def preview_migrate(
         ValueError: ``choices`` is empty.
     """
     entries = _entries(choices, index)
+    kg = arango.count_collections(_KG_COLLECTIONS)
     return MigratePreview(
         releases=[e.name for e in entries],
         download_bytes=sum(e.baseline_size_bytes for e in entries),
         disk_estimate_bytes=sum(e.disk_estimate_bytes for e in entries),
         legacy_counts=ReleaseCounts(
             points=qdrant.point_count(),
-            entities=arango.entity_count(),
-            edges=arango.edge_count(),
+            entities=_sum(kg, _ENTITY_COLLECTIONS),
+            edges=_sum(kg, _EDGE_COLLECTIONS),
         ),
     )
 
@@ -301,7 +308,7 @@ def migrate(
             )
             current = state_mod.ReleaseState(migrate_backup=name)
             state_mod.save(state_dir, current)
-        elif not _unfinished(current):
+        elif not state_mod.migrate_unfinished(current):
             raise MigrateRefused("it already holds releases; it is not a single-release install")
 
         if not current.held:  # nothing added yet: the stores hold legacy or partial data only
@@ -328,6 +335,7 @@ def migrate(
                         index=index,
                         readd=held,
                         ops=ops.add,
+                        _during_migrate=True,
                     )
                 )
             except Exception as exc:
@@ -343,7 +351,11 @@ def migrate(
 
 
 def undo_migrate(
-    *, state_dir: Path, endpoints: StoreEndpoints, ops: MigrateOps | None = None
+    *,
+    state_dir: Path,
+    endpoints: StoreEndpoints,
+    ops: MigrateOps | None = None,
+    index: ReleaseIndex | None = None,
 ) -> None:
     """Put the single-release install back from the backup a migrate took.
 
@@ -354,6 +366,9 @@ def undo_migrate(
         state_dir: The install's state directory.
         endpoints: The live stores; they must be the ones the backup was taken of.
         ops: The side-effecting ops; ``MigrateOps.real(endpoints)`` when None.
+        index: The release index. The staging database an add of each release it lists would
+            use is dropped (an absent one is fine). Those of the held releases and of every add
+            that left its restoring marker are dropped whether it is given or not.
 
     Raises:
         InstallBusy: Another change holds the install lock. Nothing was touched.
@@ -386,9 +401,13 @@ def undo_migrate(
                 f"the backup {name} is damaged ({'; '.join(damage)}); nothing was changed"
             )
 
+        staging = _staging_databases(Path(state_dir), current, index, endpoints.database)
+        add_ops = ops.add or AddOps.real(endpoints)
         qdrant = ops.live_qdrant()
         try:
             _wipe(qdrant, ops)
+            for db in staging:  # what a killed add of the migrate left
+                add_ops.drop_database(db)
             ops.restore_qdrant(folder / restore_ops.SNAPSHOT_FILE)
             ops.restore_arango(folder / _DUMP_DIR)
             for names in _GENERATIONS:  # arangodump carries no named graph
@@ -502,11 +521,6 @@ def _entries(choices: Iterable[str], index: ReleaseIndex) -> list[ReleaseEntry]:
     if not entries:
         raise ValueError("choose at least one release to migrate to")
     return entries
-
-
-def _unfinished(state: state_mod.ReleaseState) -> bool:
-    """Whether the state is that of a migrate that has not finished."""
-    return bool(state.migrate_backup) and state.migrated_at is None
 
 
 def _held_now(state_dir: Path) -> list[str]:
@@ -821,6 +835,21 @@ def _put_back(copy: Path, dest: Path, sha256: str | None) -> None:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def _staging_databases(
+    state_dir: Path, current: state_mod.ReleaseState, index: ReleaseIndex | None, live_db: str
+) -> list[str]:
+    """The staging database of every release an add of the migrate could have run for.
+
+    Each name is derived as ``add_release`` derives it, never matched by prefix. The live
+    database is never among them.
+    """
+    releases = set(current.held) | set(state_mod.restoring_releases(state_dir))
+    if index is not None:
+        releases.update(index.names())
+    names = (staging_database(release) for release in sorted(releases))
+    return [name for name in names if name != live_db]
 
 
 def _clear_release_files(state_dir: Path) -> None:

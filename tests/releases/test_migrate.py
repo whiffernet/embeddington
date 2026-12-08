@@ -26,10 +26,11 @@ from consumer import release_client, restore_ops, updater, writers
 from consumer.cursor_store import read_cursor
 from consumer.releases import errors, state
 from consumer.releases import migrate as migrate_mod
-from consumer.releases.drop import backups_dir
+from consumer.releases.drop import backups_dir, drop_release
 from consumer.releases.index import feed_client
 from consumer.releases.lock import install_lock_path
 from consumer.releases.stores import ReleaseCounts
+from consumer.releases.update import update_releases
 from embeddington.apply.schema_names import resolve_schema_names
 from embeddington.format import bundle as bundle_mod
 from embeddington.format import records
@@ -64,6 +65,24 @@ def legacy_stack(root: Path, *, schema: str = "v3") -> fx.Stack:
     collections they live in.
     """
     stack = fx.Stack(root)
+    _put_legacy_kg(stack, schema)
+    stack.qclient.exists = True
+    stack.qclient.vector_params = {"size": fx.SIZE, "distance": qmodels.Distance.COSINE}
+    stack.qclient.points = {
+        f"legacy-{n}": {
+            "vector": [0.1 * n, 0.2, 0.3, 0.4],
+            "payload": {"filename": f"doc{n}.md", "release": "pdf-legacy", "text": f"chunk {n}"},
+        }
+        for n in (1, 2, 3)
+    }
+    stack.state_dir.mkdir(parents=True, exist_ok=True)
+    (stack.state_dir / ".cursor").write_text(LEGACY_HEAD + "\n")
+    (stack.state_dir / "current_release").write_text("pdf-legacy\n")
+    return stack
+
+
+def _put_legacy_kg(stack: fx.Stack, schema: str) -> None:
+    """Three untagged entities and two edges in ``schema``'s two KG collections."""
     names = resolve_schema_names(schema)
     ents, rels = names["entities"], names["relationships"]
     stack.live.db_exists = True
@@ -82,19 +101,6 @@ def legacy_stack(root: Path, *, schema: str = "v3") -> fx.Stack:
         }
         for k, a, b in (("LR1", "L1", "L2"), ("LR2", "L2", "L3"))
     }
-    stack.qclient.exists = True
-    stack.qclient.vector_params = {"size": fx.SIZE, "distance": qmodels.Distance.COSINE}
-    stack.qclient.points = {
-        f"legacy-{n}": {
-            "vector": [0.1 * n, 0.2, 0.3, 0.4],
-            "payload": {"filename": f"doc{n}.md", "release": "pdf-legacy", "text": f"chunk {n}"},
-        }
-        for n in (1, 2, 3)
-    }
-    stack.state_dir.mkdir(parents=True, exist_ok=True)
-    (stack.state_dir / ".cursor").write_text(LEGACY_HEAD + "\n")
-    (stack.state_dir / "current_release").write_text("pdf-legacy\n")
-    return stack
 
 
 def _md5(name: str) -> str:
@@ -977,7 +983,8 @@ def test_undo_drops_whatever_is_live_before_it_restores(tmp_path):
 
     undo = fakes.calls[calls:]
     first_restore = _names(undo).index("restore_qdrant")
-    assert sorted(undo[:first_restore]) == sorted(WIPE)
+    staging = [("drop", fx.staging_db(name)) for name in ("a", "b")]
+    assert sorted(undo[:first_restore]) == sorted(WIPE + staging)
     assert _names(undo)[first_restore:] == ["restore_qdrant", "restore_arango", "ensure_graph"]
 
 
@@ -1061,6 +1068,30 @@ def test_edge_count_of_an_absent_database_is_zero():
     db = fx.FakeArangoServer().db("nothing-yet")
     arango = writers.ArangoConsumerWriter(db, entities=fx.ENTITIES, relationships=fx.RELATIONSHIPS)
     assert arango.edge_count() == 0
+
+
+@pytest.mark.parametrize("make", [_fake_pair, _real_pair], ids=["fake", "real"])
+def test_count_collections_counts_the_named_collections_present_and_fakes_match(make):
+    _, arango = make()
+    arango.put_entities([{"_key": k, "name": k} for k in ("x", "y")])
+    arango.put_edges([{"_key": "e1", "_from": "entities_v3/x", "_to": "entities_v3/y"}])
+    if make is _fake_pair:
+        arango.extra_collections.add("scratch")
+    else:
+        arango._db.collections["scratch"] = {}
+
+    counts = arango.count_collections(
+        ["relationships_v3", "entities_v2", "scratch", "entities_v3", "absent"]
+    )
+
+    assert counts == {"relationships_v3": 1, "scratch": 0, "entities_v3": 2}
+    assert list(counts) == ["relationships_v3", "scratch", "entities_v3"]  # in the order asked
+
+
+def test_count_collections_of_an_absent_database_is_empty():
+    db = fx.FakeArangoServer().db("nothing-yet")
+    arango = writers.ArangoConsumerWriter(db, entities=fx.ENTITIES, relationships=fx.RELATIONSHIPS)
+    assert arango.count_collections([fx.ENTITIES, fx.RELATIONSHIPS]) == {}
 
 
 # --- the lock ---
@@ -1386,3 +1417,271 @@ def test_migrate_ops_real_passes_the_endpoints_to_every_op(monkeypatch, tmp_path
         n for g in (V2, V3) for n in (g["entities"], g["relationships"])
     }
     assert isinstance(ops.add, migrate_mod.AddOps)
+
+
+# --- pre-review fixes: R38, R39, R40 and the staging databases an undo drops ---
+
+UNFINISHED = "an earlier migrate did not finish; run migrate again to finish it, or undo it"
+
+
+def _killed_before_the_wipe(tmp_path):
+    """A migrate killed after it saved its state and before the wipe: the legacy data is live."""
+    stack = legacy_stack(tmp_path)
+    fakes = MigrateFakes(stack)
+    _kill_once(fakes, "drop_kg")
+    with pytest.raises(Killed):
+        _migrate(stack, fakes)
+    assert state.load(stack.state_dir) == state.ReleaseState(
+        held={}, migrate_backup=BACKUP, migrated_at=None
+    )
+    return stack, fakes
+
+
+def _plain_add(stack, read):
+    return stack.add("a")
+
+
+def _plain_update(stack, read):
+    def index_loader():
+        read.append("index")
+        return stack.index
+
+    def add(*args, **kwargs):
+        read.append("add")
+        raise AssertionError("the update added a release")
+
+    return update_releases(
+        index_loader=index_loader,
+        client_for=lambda entry: feed_client(stack.fetcher(), fx.REPO, entry),
+        endpoints=fx.ENDPOINTS,
+        qdrant=stack.qdrant,
+        arango=stack.arango,
+        state_dir=stack.state_dir,
+        work_dir=stack.work_dir,
+        now=lambda: fx.NOW,
+        add=add,
+    )
+
+
+def _plain_drop(stack, read):
+    return drop_release(
+        "a",
+        state_dir=stack.state_dir,
+        qdrant=stack.qdrant,
+        arango=stack.arango,
+        now=lambda: fx.NOW,
+        index=stack.index,
+    )
+
+
+@pytest.mark.parametrize(
+    "change", [_plain_add, _plain_update, _plain_drop], ids=lambda f: f.__name__
+)
+def test_every_other_change_refuses_while_a_migrate_is_unfinished(tmp_path, change):
+    stack, fakes = _killed_before_the_wipe(tmp_path)
+    before = stack.snapshot()
+    calls, read = len(fakes.calls), []
+
+    with pytest.raises(errors.MigrateUnfinished) as err:
+        change(stack, read)
+
+    assert str(err.value) == UNFINISHED
+    assert stack.snapshot() == before  # the legacy data and every state file, byte for byte
+    assert fakes.calls[calls:] == [] and read == []  # nothing downloaded, no index read
+
+    _migrate(stack, fakes)  # the migrate itself still resumes and finishes
+    _assert_like_a_fresh_install(stack, tmp_path)
+
+
+def test_a_plain_add_refuses_mid_migrate_after_a_kill_mid_add(tmp_path):
+    stack = legacy_stack(tmp_path)
+    fakes = MigrateFakes(stack)
+
+    def kill_in_b(name):
+        if "a" in state.load(stack.state_dir).held:
+            stack.recorder.before_live_write = None
+            raise Killed(name)
+
+    stack.recorder.before_live_write = kill_in_b
+    with pytest.raises(Killed):
+        _migrate(stack, fakes)
+    before = stack.snapshot()
+
+    with pytest.raises(errors.MigrateUnfinished):
+        stack.add("b", readd=True)
+    with pytest.raises(errors.MigrateUnfinished):
+        stack.add("a", readd=True)
+
+    assert stack.snapshot() == before
+    _migrate(stack, fakes)
+    _assert_like_a_fresh_install(stack, tmp_path)
+
+
+# R39: the legacy updater refuses an install that holds per-release data.
+
+
+class _NoLegacyFeed:
+    """A legacy release client that fails the test if the legacy updater reads it."""
+
+    def fetch_manifest(self):
+        raise AssertionError("the legacy updater read its feed")
+
+
+def _legacy_update(stack):
+    return updater.update(
+        _NoLegacyFeed(), stack.qdrant, stack.arango, stack.state_dir / ".cursor", stack.work_dir
+    )
+
+
+@pytest.mark.parametrize("finished", [True, False], ids=["migrated", "migrate-unfinished"])
+def test_the_legacy_update_refuses_an_install_with_per_release_data(tmp_path, finished):
+    if finished:
+        stack = legacy_stack(tmp_path)
+        _migrate(stack, MigrateFakes(stack))
+    else:
+        stack, _ = _killed_before_the_wipe(tmp_path)
+    before = stack.snapshot()
+
+    with pytest.raises(errors.MigratedInstall) as err:
+        _legacy_update(stack)
+
+    assert str(err.value) == "this install holds per-release data; use the per-release update"
+    assert stack.snapshot() == before
+    assert (stack.state_dir / ".cursor").exists() is not finished  # no cursor written back
+
+
+def test_the_legacy_update_refuses_inside_the_install_lock(tmp_path):
+    stack = legacy_stack(tmp_path)
+    _migrate(stack, MigrateFakes(stack))
+    before = stack.snapshot()
+
+    fd = os.open(install_lock_path(stack.state_dir), os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(errors.InstallBusy):  # the lock first, then the refusal
+            _legacy_update(stack)
+    finally:
+        os.close(fd)
+
+    assert stack.snapshot() == before
+
+
+# R40: count the KG generation the stores actually hold.
+
+
+def test_preview_counts_a_v2_install_through_a_v3_writer(tmp_path):
+    stack = legacy_stack(tmp_path, schema="v2")  # stack.arango is bound to the v3 names
+
+    preview = migrate_mod.preview_migrate(
+        ["a"], stack.index, qdrant=stack.qdrant, arango=stack.arango
+    )
+
+    assert preview.legacy_counts == ReleaseCounts(points=3, entities=3, edges=2)
+
+
+def test_a_v2_dump_that_misses_a_document_changes_nothing(tmp_path):
+    stack = legacy_stack(tmp_path, schema="v2")
+    fakes = MigrateFakes(stack, views=(V2["search_view"],))
+    fakes.dump_short = V2["entities"]
+    stores_before, files_before = _stores(stack), _files(stack)
+
+    with pytest.raises(errors.BackupCheckFailed) as err:
+        _migrate(stack, fakes)
+
+    assert f"{V2['entities']} holds 3 documents but the dump has 2" in str(err.value)
+    _assert_nothing_changed(stack, fakes, stores_before, files_before)
+
+
+def _both_generations(root):
+    """A legacy install whose schema cutover left the old v2 KG beside the live v3 one."""
+    stack = legacy_stack(root)
+    _put_legacy_kg(stack, "v2")
+    return stack
+
+
+def test_preview_counts_both_generations_when_both_are_there(tmp_path):
+    stack = _both_generations(tmp_path)
+
+    preview = migrate_mod.preview_migrate(
+        ["a"], stack.index, qdrant=stack.qdrant, arango=stack.arango
+    )
+
+    # Everything the migrate backs up and wipes: the v3 KG and the leftover v2 one.
+    assert preview.legacy_counts == ReleaseCounts(points=3, entities=6, edges=4)
+
+
+@pytest.mark.parametrize("short", [V2["relationships"], V3["entities"]])
+def test_with_both_generations_a_dump_short_in_either_changes_nothing(tmp_path, short):
+    stack = _both_generations(tmp_path)
+    fakes = MigrateFakes(stack)
+    fakes.dump_short = short
+    stores_before, files_before = _stores(stack), _files(stack)
+
+    with pytest.raises(errors.BackupCheckFailed) as err:
+        _migrate(stack, fakes)
+
+    assert short in str(err.value)
+    _assert_nothing_changed(stack, fakes, stores_before, files_before)
+
+
+def test_with_both_generations_the_backup_counts_both_and_undo_puts_both_back(tmp_path):
+    stack = _both_generations(tmp_path)
+    fakes = MigrateFakes(stack)
+    stores_before, files_before = _stores(stack), _files(stack)
+
+    _migrate(stack, fakes)
+
+    meta = json.loads((backups_dir(stack.state_dir) / BACKUP / "backup.json").read_text())
+    assert meta["counts"] == {"points": 3, "entities": 6, "edges": 4}
+    assert meta["collections"] == {
+        V2["entities"]: 3,
+        V2["relationships"]: 2,
+        V3["entities"]: 3,
+        V3["relationships"]: 2,
+    }
+    assert not {V2["entities"], V2["relationships"]} & set(stack.live.collections)
+
+    _undo(stack, fakes)
+
+    assert _stores(stack) == stores_before and _files(stack) == files_before
+    assert ("ensure_graph", V2["graph"]) in fakes.calls
+    assert ("ensure_graph", V3["graph"]) in fakes.calls
+
+
+# Concern 5: an undo drops the staging databases a killed add left.
+
+
+@pytest.mark.parametrize("with_index", [True, False], ids=["index", "markers"])
+def test_undo_drops_the_staging_databases_a_killed_add_left(tmp_path, with_index):
+    stack = legacy_stack(tmp_path)
+    fakes = MigrateFakes(stack)
+
+    def kill_in_a(name):
+        stack.recorder.before_live_write = None
+        raise Killed(name)
+
+    stack.recorder.before_live_write = kill_in_a
+    with pytest.raises(Killed):
+        _migrate(stack, fakes)
+    # A SIGKILL skips the add's own staging drop: put back what it would have left.
+    for name in (fx.staging_db("a"), "embeddington_stage_zz", "embeddington_stage_"):
+        db = stack.server.db(name)
+        db.db_exists = True
+        db.collections[fx.ENTITIES] = {}
+    assert state.restoring_path(stack.state_dir, "a").exists()
+    calls = len(fakes.calls)
+
+    migrate_mod.undo_migrate(
+        state_dir=stack.state_dir,
+        endpoints=fx.ENDPOINTS,
+        ops=fakes.ops(),
+        index=stack.index if with_index else None,
+    )
+
+    dropped = {c[1] for c in fakes.calls[calls:] if c[0] == "drop"}
+    expected = {fx.staging_db("a"), fx.staging_db("b")} if with_index else {fx.staging_db("a")}
+    assert dropped == expected  # each derived name; never a prefix match
+    assert not stack.server.exists(fx.staging_db("a"))
+    assert stack.server.exists("embeddington_stage_zz")  # not a release this install knows
+    assert stack.server.exists("embeddington_stage_")
+    assert state.load(stack.state_dir) is None

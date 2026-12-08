@@ -171,3 +171,27 @@ class UndoIncomplete(EmbeddingtonError):
             f"the undo is incomplete ({detail}); the backup {backup} and the release state "
             "are kept, so the undo can be run again"
         )
+
+
+class MigrateUnfinished(EmbeddingtonError):
+    """A change was refused because an earlier migrate of this install did not finish.
+
+    Until it finishes, the stores may still hold the single-release data, so only the migrate
+    itself (resumed) or its undo may change them. Nothing was read or written.
+    """
+
+    def __init__(self):
+        super().__init__(
+            "an earlier migrate did not finish; run migrate again to finish it, or undo it"
+        )
+
+
+class MigratedInstall(EmbeddingtonError):
+    """The single-release updater was refused: this install holds per-release data.
+
+    Its stores are kept by the per-release engine now; a single-release update would restore
+    its own baseline over them. Nothing was read or written.
+    """
+
+    def __init__(self):
+        super().__init__("this install holds per-release data; use the per-release update")

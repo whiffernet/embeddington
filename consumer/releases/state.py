@@ -59,6 +59,23 @@ class ReleaseState:
     migrate_backup: str | None = None
 
 
+def migrate_unfinished(state: ReleaseState | None) -> bool:
+    """Whether ``state`` is that of a migrate that has not finished.
+
+    A migrate saves a state naming its backup (``migrate_backup``) before it wipes anything, and
+    sets ``migrated_at`` only once every chosen release is added. Until then the stores may
+    still hold the single-release data, so nothing but the migrate (resumed) or its undo may
+    change them.
+
+    Args:
+        state: The install's release state, or None when it has none.
+
+    Returns:
+        True when a backup is named and ``migrated_at`` is unset.
+    """
+    return state is not None and bool(state.migrate_backup) and state.migrated_at is None
+
+
 def state_path(state_dir: Path) -> Path:
     """Return ``<state>/releases/state.json``."""
     return Path(state_dir) / "releases" / "state.json"
@@ -72,6 +89,23 @@ def restoring_path(state_dir: Path, name: str) -> Path:
     """
     _check_name(name)
     return Path(state_dir) / "releases" / f"{name}.restoring"
+
+
+def restoring_releases(state_dir: Path) -> list[str]:
+    """The releases whose add left its restoring marker, by name: adds that did not finish.
+
+    Args:
+        state_dir: The install's state directory.
+
+    Returns:
+        The names, sorted; a marker whose name is not a valid release name is left out.
+    """
+    folder = Path(state_dir) / "releases"
+    if not folder.is_dir():
+        return []
+    suffix = ".restoring"  # as restoring_path names a marker
+    names = (p.name[: -len(suffix)] for p in folder.glob("*" + suffix) if p.is_file())
+    return sorted(n for n in names if _NAME_RE.match(n))
 
 
 def _check_name(name: object) -> None:

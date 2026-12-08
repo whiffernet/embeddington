@@ -7,7 +7,7 @@ targets the pre-cutover v2 collections by default; a caller resolves the v3 pair
 ``embeddington.apply.schema_names.resolve_schema_names`` for a v3 install.
 """
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 
 from arango.exceptions import ArangoServerError, CollectionListError, DocumentCountError
 from qdrant_client import models as qmodels
@@ -670,6 +670,35 @@ class ArangoConsumerWriter:
                 return set()
             raise
         return {c["name"] for c in listed if not c.get("system")}
+
+    def count_collections(self, names: Iterable[str]) -> dict[str, int]:
+        """Count the documents of each named collection the database holds.
+
+        Unlike ``entity_count``, this is not bound to the resolved collection names, so it can
+        count any KG schema generation the database holds, whichever this writer targets.
+
+        Args:
+            names: Collection names to look for.
+
+        Returns:
+            ``{name: document count}`` for every name the database holds, in the order of
+            ``names``; empty when the database itself does not exist.
+
+        Raises:
+            ArangoServerError: Any Arango failure that is not a genuine "not found".
+        """
+        present = self.collection_names()
+        counts = {}
+        for name in names:
+            if name not in present or name in counts:
+                continue
+            try:
+                counts[name] = self._db.collection(name).count()
+            except DocumentCountError as exc:
+                if not _is_absence(exc):
+                    raise
+                # Dropped since the listing: it is simply not there.
+        return counts
 
     def iter_entities(self, batch: int = 1000) -> Iterator[list[dict]]:
         """Yield every entity document in pages.

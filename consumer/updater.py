@@ -26,6 +26,8 @@ from pathlib import Path
 
 from consumer.cursor_store import read_cursor, write_cursor
 from consumer.fetcher import discard
+from consumer.releases import state as release_state
+from consumer.releases.errors import MigratedInstall
 from consumer.releases.lock import install_lock
 from embeddington import apply_diff, plan_update
 from embeddington.apply.cursor import SUPPORTED_SCHEMA_MAJOR
@@ -218,8 +220,13 @@ def update(
 
     Raises:
         InstallBusy: Another change is running on this install; nothing was read or written.
+        MigratedInstall: The install holds per-release data (it has a release state, as after
+            a migrate); nothing was read or written. The per-release update keeps it current.
     """
-    with install_lock(Path(cursor_path).parent):
+    state_dir = Path(cursor_path).parent
+    with install_lock(state_dir):
+        if release_state.state_path(state_dir).exists():
+            raise MigratedInstall()
         return _update_locked(
             release_client,
             qdrant,

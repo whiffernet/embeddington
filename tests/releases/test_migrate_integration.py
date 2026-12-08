@@ -15,6 +15,7 @@ state dir under tmp_path. The Arango half runs the one-shot ``arangodump`` and
   them back as they were.
 """
 
+import copy
 import hashlib
 import os
 import random
@@ -23,6 +24,7 @@ import uuid
 import pytest
 
 from consumer import restore_ops, writers
+from consumer.releases import add as add_mod
 from consumer.releases import errors
 from consumer.releases import migrate as migrate_mod
 from consumer.releases import state as state_mod
@@ -225,6 +227,7 @@ def test_a_dump_counts_as_the_live_collections_and_restores_to_the_same_document
         _db(db_name), entities=V3["entities"], relationships=V3["relationships"]
     )
     assert (arango.entity_count(), arango.edge_count()) == (ENTITIES, EDGES)
+    assert arango.count_collections([*live, "absent"]) == live
 
 
 def test_counts_of_an_absent_database_are_empty(names):
@@ -256,13 +259,20 @@ def test_a_migrate_whose_add_fails_is_undone_on_real_stores(names, tmp_path):
         _db(db_name), entities=V3["entities"], relationships=V3["relationships"]
     )
 
+    # A release named for this test alone, so its staging database is unique on the stack.
+    release = "it" + db_name.rsplit("_", 1)[-1]
+    doc = copy.deepcopy(fx.INDEX_DOC)
+    doc["current"] = doc["releases"][0]["name"] = release
+    index = parse_index(doc)
+    staging = add_mod.staging_database(release)
+
     def no_feed(entry):
         raise ConnectionError("no feed in this test")
 
     with pytest.raises(errors.MigrateIncomplete) as err:
         migrate_mod.migrate(
-            ["a"],
-            index=parse_index(fx.INDEX_DOC),
+            [release],
+            index=index,
             client_for=no_feed,
             endpoints=endpoints,
             qdrant=qdrant,
@@ -282,7 +292,12 @@ def test_a_migrate_whose_add_fails_is_undone_on_real_stores(names, tmp_path):
     assert state.migrated_at is None and (backup / "backup.json").is_file()
     assert not list(migrate_mod.backups_dir(state_dir).glob("*.part"))
 
-    migrate_mod.undo_migrate(state_dir=state_dir, endpoints=endpoints)
+    _system().create_database(staging)  # as a kill mid-add would leave it
+    try:
+        migrate_mod.undo_migrate(state_dir=state_dir, endpoints=endpoints, index=index)
+        assert not _system().has_database(staging)
+    finally:
+        _system().delete_database(staging, ignore_missing=True)
 
     assert _points(collection) == points
     assert _documents(db_name) == documents

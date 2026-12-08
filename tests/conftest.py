@@ -151,6 +151,18 @@ class FakeArango:
     def edge_count(self):
         return len(self.edges)
 
+    def count_collections(self, names):
+        """Per-collection counts, as the writer gives them; extra collections hold nothing."""
+        held = {n: 0 for n in self.extra_collections}
+        held.update(
+            {self.entities_collection: len(self.entities), self.edges_collection: len(self.edges)}
+        )
+        counts = {}
+        for name in names:
+            if name in held:
+                counts.setdefault(name, held[name])
+        return counts
+
     def iter_entities(self, batch=1000):
         return self._batches(self._all_entities(), batch)
 

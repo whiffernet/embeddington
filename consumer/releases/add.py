@@ -41,7 +41,12 @@ from consumer.fetcher import discard
 from consumer.releases import state as state_mod
 from consumer.releases import stores
 from consumer.releases.chain import apply_chain
-from consumer.releases.errors import LegacyInstall, ReleaseCheckFailed, UnfinishedAdd
+from consumer.releases.errors import (
+    LegacyInstall,
+    MigrateUnfinished,
+    ReleaseCheckFailed,
+    UnfinishedAdd,
+)
 from consumer.releases.index import ReleaseEntry, ReleaseIndex, asset_path, fetch_feed_manifest
 from consumer.releases.lock import install_lock
 from consumer.releases.stores import ReleaseCounts, StoreEndpoints
@@ -165,6 +170,18 @@ class _Progress:
     live_written = False
 
 
+def staging_database(release: str) -> str:
+    """The staging database an add of ``release`` restores its graph into.
+
+    Args:
+        release: The release's name.
+
+    Returns:
+        ``embeddington_stage_<release>``.
+    """
+    return f"{STAGING_PREFIX}{release}"
+
+
 def add_release(
     entry: ReleaseEntry,
     *,
@@ -179,6 +196,7 @@ def add_release(
     index: ReleaseIndex,
     readd: bool = False,
     ops: AddOps | None = None,
+    _during_migrate: bool = False,
 ) -> AddResult:
     """Add (or re-add) one release while holding the install lock for the whole run.
 
@@ -201,6 +219,7 @@ def add_release(
             index=index,
             readd=readd,
             ops=ops,
+            _during_migrate=_during_migrate,
         )
 
 
@@ -218,6 +237,7 @@ def _add_release_locked(
     index: ReleaseIndex,
     readd: bool = False,
     ops: AddOps | None = None,
+    _during_migrate: bool = False,
 ) -> AddResult:
     """Merge one release's newest baseline into the shared stores, then follow its chain.
 
@@ -256,6 +276,8 @@ def _add_release_locked(
         What was added.
 
     Raises:
+        MigrateUnfinished: An earlier migrate of this install did not finish. Nothing has been
+            read beyond the state, or written.
         UnfinishedAdd: The install has no release state, and another release's add stopped
             part way and left its data in the stores. Adding that release again finishes it.
         LegacyInstall: The install has no release state, and the stores hold data that no
@@ -274,7 +296,7 @@ def _add_release_locked(
     release = entry.name
     ops = ops or AddOps.real(endpoints)
     names = resolve_schema_names(endpoints.kg_schema)
-    staging = f"{STAGING_PREFIX}{release}"
+    staging = staging_database(release)
     if staging == endpoints.database:
         raise ValueError(f"the staging database {staging!r} would be the live database")
     if mode not in state_mod._MODES:
@@ -284,6 +306,8 @@ def _add_release_locked(
     marker = state_mod.restoring_path(state_dir, release)
     marker_before = marker.exists()
     current = state_mod.load(state_dir)
+    if state_mod.migrate_unfinished(current) and not _during_migrate:
+        raise MigrateUnfinished()  # only the migrate's own adds may run until it finishes
     if current is None:
         _refuse_foreign_data(qdrant, arango, release, state_dir)
         current = state_mod.ReleaseState()
