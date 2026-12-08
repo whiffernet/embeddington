@@ -377,6 +377,19 @@ def test_the_orphan_pass_fetches_its_candidates_in_batches(monkeypatch, make, ba
     )
 
 
+def test_count_release_on_stores_that_are_not_there_is_zero():
+    from tests.consumer.conftest import FakeArangoDb, FakeQdrantClient
+
+    qclient, db = FakeQdrantClient(), FakeArangoDb()
+    qclient.exists, db.db_exists = False, False
+    qdrant = writers.QdrantConsumerWriter(qclient, "technology")
+    arango = writers.ArangoConsumerWriter(
+        db, entities="entities_v3", relationships="relationships_v3"
+    )
+
+    assert stores.count_release(qdrant, arango, "a") == stores.ReleaseCounts(0, 0, 0)
+
+
 # --- fake/real parity on the same inputs ---
 
 

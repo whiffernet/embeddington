@@ -4,7 +4,12 @@ import copy
 import types
 
 import pytest
-from arango.exceptions import CollectionListError, DocumentCountError, DocumentDeleteError
+from arango.exceptions import (
+    AQLQueryExecuteError,
+    CollectionListError,
+    DocumentCountError,
+    DocumentDeleteError,
+)
 from arango.request import Request
 from arango.response import Response
 from qdrant_client import models as qmodels
@@ -107,6 +112,8 @@ class FakeQdrantClient:
         with_vectors=False,
     ):
         """Page through matching points; ``offset`` is an opaque position, None at the end."""
+        if not self.exists:
+            raise ValueError("collection not found")  # the real client raises a 404 too
         ids = self._matching(scroll_filter)
         start = offset or 0
         page = ids[start : start + limit]
@@ -127,6 +134,8 @@ class FakeQdrantClient:
             self.points[p.id] = {"vector": p.vector, "payload": p.payload}
 
     def delete(self, collection_name, points_selector):
+        if not self.exists:
+            raise ValueError("collection not found")  # the real client raises a 404 too
         if isinstance(points_selector, qmodels.PointIdsList):
             for pid in points_selector.points:
                 self.points.pop(pid, None)
@@ -210,11 +219,22 @@ class _FakeAql:
     def __init__(self, db):
         self._db = db
 
-    def execute(self, query, bind_vars=None, batch_size=None):
+    def execute(self, query, bind_vars=None, batch_size=None, **cursor_options):
+        """Run one writer AQL constant; ``cursor_options`` (``stream``, ``ttl``) are accepted.
+
+        Raises as python-arango does: the configured ``server_error``; a 404 with error 1228
+        for a database that does not exist; a 404 with error 1203 for an absent collection.
+        """
         from consumer import writers as w
 
         bind = dict(bind_vars or {})
         name = bind.pop("@col")
+        if self._db.server_error is not None:
+            raise _arango_server_error(AQLQueryExecuteError, *self._db.server_error)
+        if not self._db.db_exists:
+            raise _arango_server_error(AQLQueryExecuteError, 1228, "database not found")
+        if name not in self._db.collections:
+            raise _arango_server_error(AQLQueryExecuteError, 1203, "collection or view not found")
         docs = list(self._db.collections[name].values())
         rel = bind.get("release")
         handlers = {

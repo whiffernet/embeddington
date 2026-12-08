@@ -186,3 +186,34 @@ def test_a_bare_entity_with_a_surviving_edge_is_kept(both):
     stores.remove_release_data("a", qdrant=qdrant, arango=arango)
     stores.remove_release_data("b", qdrant=qdrant, arango=arango)
     assert arango.get_entities(["E6"])["E6"]["releases"] == []
+
+
+# --- final review: stores that are not there (F6, F7) ---
+
+
+def test_counting_deleting_and_scrolling_a_release_in_absent_stores_is_empty():
+    """The real 404s (Arango 1228 and 1203, Qdrant's missing collection) read as empty."""
+    from arango import ArangoClient
+    from qdrant_client import QdrantClient
+
+    tag = uuid.uuid4().hex[:10]
+    qdrant = writers.QdrantConsumerWriter(QdrantClient(url=QDRANT_URL), f"it_absent_{tag}")
+    no_db = ArangoClient(hosts=ARANGO_URL).db(f"it_absent_{tag}", username=USER, password=PASSWORD)
+    absent_db = writers.ArangoConsumerWriter(
+        no_db, entities="entities_v3", relationships="relationships_v3"
+    )
+    _system().create_database(f"it_empty_{tag}")
+    try:
+        empty = ArangoClient(hosts=ARANGO_URL).db(
+            f"it_empty_{tag}", username=USER, password=PASSWORD
+        )
+        no_collections = writers.ArangoConsumerWriter(
+            empty, entities="entities_v3", relationships="relationships_v3"
+        )
+
+        for arango in (absent_db, no_collections):
+            assert stores.count_release(qdrant, arango, "a") == stores.ReleaseCounts(0, 0, 0)
+        qdrant.delete_points_in_release("a")
+        assert list(qdrant.scroll_points_in_release("a")) == []
+    finally:
+        _system().delete_database(f"it_empty_{tag}", ignore_missing=True)

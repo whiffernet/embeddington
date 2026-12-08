@@ -18,6 +18,8 @@ from embeddington.errors import EmbeddingtonError
 _ERR_DOCUMENT_NOT_FOUND = 1202
 _ERR_COLLECTION_NOT_FOUND = 1203
 _ERR_DATABASE_NOT_FOUND = 1228
+QDRANT_TIMEOUT = 300  # seconds per Qdrant call: a large release's delete or scroll page is slow
+AQL_CURSOR_TTL = 3600  # seconds an AQL cursor lives between batches: a release walk is long
 
 # Fields the store owns; a read-modify-write must not send them back.
 _STORE_MANAGED = ("_id", "_rev")
@@ -122,6 +124,9 @@ class QdrantConsumerWriter:
     def connect(cls, url, collection):
         """Construct from a URL (the user's local Qdrant).
 
+        The client gets an explicit ``QDRANT_TIMEOUT``: the library's default is a few seconds,
+        and deleting or scrolling a release of tens of thousands of points takes longer.
+
         Args:
             url: Base URL of the Qdrant instance (e.g. "http://localhost:6333").
             collection: Name of the Qdrant collection to write to.
@@ -131,7 +136,7 @@ class QdrantConsumerWriter:
         """
         from qdrant_client import QdrantClient
 
-        return cls(QdrantClient(url=url), collection)
+        return cls(QdrantClient(url=url, timeout=QDRANT_TIMEOUT), collection)
 
     @property
     def collection(self):
@@ -288,11 +293,14 @@ class QdrantConsumerWriter:
     def delete_points_in_release(self, release: str) -> None:
         """Delete every point of one release, by the ``release`` payload field alone.
 
-        Points of every other release are untouched.
+        Points of every other release are untouched. A collection that does not exist holds
+        no point of any release, so there is nothing to delete and nothing is sent.
 
         Args:
             release: The release whose points are removed.
         """
+        if not self._client.collection_exists(self._collection):
+            return
         self._client.delete(
             self._collection,
             points_selector=qmodels.FilterSelector(filter=self._release_filter(release)),
@@ -306,8 +314,11 @@ class QdrantConsumerWriter:
             batch: Points per page.
 
         Yields:
-            Non-empty lists of ``{"id", "vector", "payload"}`` dicts.
+            Non-empty lists of ``{"id", "vector", "payload"}`` dicts; nothing when the
+            collection does not exist.
         """
+        if not self._client.collection_exists(self._collection):
+            return
         offset = None
         while True:
             found, offset = self._client.scroll(
@@ -636,8 +647,21 @@ class ArangoConsumerWriter:
     # --- release-aware reads, bulk writes and counts ---
 
     def _aql(self, query: str, collection: str, **bind) -> Iterator[dict]:
-        """Run one bind-variable AQL statement against ``collection``."""
-        return iter(self._db.aql.execute(query, bind_vars={"@col": collection, **bind}))
+        """Run one bind-variable AQL statement against ``collection``.
+
+        The cursor is asked for explicitly as non-streaming (``stream=False``: the server
+        computes the whole result before the first batch, so writes made while a caller walks
+        it cannot change what it yields) and with a ``ttl`` long enough for a release walk
+        whose batches are each followed by bulk writes.
+        """
+        return iter(
+            self._db.aql.execute(
+                query,
+                bind_vars={"@col": collection, **bind},
+                stream=False,
+                ttl=AQL_CURSOR_TTL,
+            )
+        )
 
     @staticmethod
     def _chunked(rows: Iterator, size: int) -> Iterator[list]:
@@ -749,13 +773,27 @@ class ArangoConsumerWriter:
         return self._chunked(rows, batch)
 
     def count_edges_with_release(self, release: str) -> int:
-        """Return how many edges have a provenance entry for ``release``."""
-        rows = self._aql(_AQL_COUNT_EDGES_WITH_RELEASE, self._relationships_name, release=release)
-        return next(rows, 0)
+        """Return how many edges have a provenance entry for ``release``.
+
+        An absent database or collection holds none (0). Any other server error propagates.
+        """
+        return self._count(_AQL_COUNT_EDGES_WITH_RELEASE, self._relationships_name, release)
 
     def count_entities_tagged(self, release: str) -> int:
-        """Return how many entities list ``release`` in ``releases``."""
-        rows = self._aql(_AQL_COUNT_ENTITIES_TAGGED, self._entities_name, release=release)
+        """Return how many entities list ``release`` in ``releases``.
+
+        An absent database or collection holds none (0). Any other server error propagates.
+        """
+        return self._count(_AQL_COUNT_ENTITIES_TAGGED, self._entities_name, release)
+
+    def _count(self, query: str, collection: str, release: str) -> int:
+        """Run a release count, reading a genuine absence (only that) as 0."""
+        try:
+            rows = self._aql(query, collection, release=release)
+        except ArangoServerError as exc:
+            if _is_absence(exc):
+                return 0
+            raise
         return next(rows, 0)
 
     def get_edges(self, keys: list[str]) -> dict[str, dict]:
