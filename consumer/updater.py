@@ -26,6 +26,9 @@ from pathlib import Path
 
 from consumer.cursor_store import read_cursor, write_cursor
 from consumer.fetcher import discard
+from consumer.releases import state as release_state
+from consumer.releases.errors import MigratedInstall
+from consumer.releases.lock import install_lock
 from embeddington import apply_diff, plan_update
 from embeddington.apply.cursor import SUPPORTED_SCHEMA_MAJOR
 from embeddington.errors import EmbeddingtonError
@@ -196,6 +199,51 @@ def _save_current_release(manifest, path):
 
 
 def update(
+    release_client,
+    qdrant,
+    arango,
+    cursor_path,
+    work_dir,
+    baseline_importer=None,
+    supported_major=SUPPORTED_SCHEMA_MAJOR,
+    diffs_tag="diffs",
+    *,
+    legacy_cursors=(),
+    force_baseline=False,
+    ensure_index=None,
+    current_release_path=None,
+):
+    """Bring the local stores current with the published manifest, holding the install lock.
+
+    The arguments, the result and the errors are those of ``_update_locked``. The lock is
+    ``install_lock`` on the cursor's parent directory, held for the whole run.
+
+    Raises:
+        InstallBusy: Another change is running on this install; nothing was read or written.
+        MigratedInstall: The install holds per-release data (it has a release state, as after
+            a migrate); nothing was read or written. The per-release update keeps it current.
+    """
+    state_dir = Path(cursor_path).parent
+    with install_lock(state_dir):
+        if release_state.state_path(state_dir).exists():
+            raise MigratedInstall()
+        return _update_locked(
+            release_client,
+            qdrant,
+            arango,
+            cursor_path,
+            work_dir,
+            baseline_importer,
+            supported_major,
+            diffs_tag,
+            legacy_cursors=legacy_cursors,
+            force_baseline=force_baseline,
+            ensure_index=ensure_index,
+            current_release_path=current_release_path,
+        )
+
+
+def _update_locked(
     release_client,
     qdrant,
     arango,

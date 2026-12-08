@@ -7,15 +7,88 @@ targets the pre-cutover v2 collections by default; a caller resolves the v3 pair
 ``embeddington.apply.schema_names.resolve_schema_names`` for a v3 install.
 """
 
+from collections.abc import Iterable, Iterator
+from typing import Any
+
 from arango.exceptions import ArangoServerError, CollectionListError, DocumentCountError
 from qdrant_client import models as qmodels
 
+from embeddington.errors import EmbeddingtonError
+
 # ArangoDB ERR codes that mean "the thing you asked about is not there".
+_ERR_DOCUMENT_NOT_FOUND = 1202
 _ERR_COLLECTION_NOT_FOUND = 1203
 _ERR_DATABASE_NOT_FOUND = 1228
+QDRANT_TIMEOUT = 300  # seconds per Qdrant call: a large release's delete or scroll page is slow
+AQL_CURSOR_TTL = 3600  # seconds an AQL cursor lives between batches: a release walk is long
 
 # Fields the store owns; a read-modify-write must not send them back.
 _STORE_MANAGED = ("_id", "_rev")
+
+# Every AQL statement below takes its values as bind variables (``@name``, ``@@col`` for a
+# collection); no value is ever formatted into the text.
+_AQL_ALL = "FOR d IN @@col RETURN d"
+_AQL_BY_KEYS = "FOR d IN @@col FILTER d._key IN @keys RETURN d"
+_AQL_EDGES_WITH_RELEASE = (
+    "FOR d IN @@col FILTER IS_ARRAY(d.provenance) AND @release IN d.provenance[*].release RETURN d"
+)
+_AQL_COUNT_EDGES_WITH_RELEASE = (
+    "FOR d IN @@col FILTER IS_ARRAY(d.provenance) AND @release IN d.provenance[*].release "
+    "COLLECT WITH COUNT INTO n RETURN n"
+)
+_AQL_ENTITIES_TAGGED = (
+    "FOR d IN @@col FILTER IS_ARRAY(d.releases) AND @release IN d.releases RETURN d"
+)
+_AQL_COUNT_ENTITIES_TAGGED = (
+    "FOR d IN @@col FILTER IS_ARRAY(d.releases) AND @release IN d.releases "
+    "COLLECT WITH COUNT INTO n RETURN n"
+)
+_AQL_IDS_WITH_EDGES = (
+    "FOR d IN @@col FILTER d._from IN @ids OR d._to IN @ids "
+    "FOR x IN [d._from, d._to] FILTER x IN @ids RETURN DISTINCT x"
+)
+_AQL_IDS_WITH_OTHER_EDGES = (
+    "FOR d IN @@col FILTER (d._from IN @ids OR d._to IN @ids) AND d._key NOT IN @skip "
+    "FOR x IN [d._from, d._to] FILTER x IN @ids RETURN DISTINCT x"
+)
+
+# How many entity ids one ``entity_ids_with_edges`` query carries.
+_ID_CHUNK = 1000
+
+
+class StoreWriteError(EmbeddingtonError):
+    """A bulk write or delete to the store failed for a document (not merely "not found")."""
+
+
+def _delete_keys(collection, name: str, keys: list[str]) -> int:
+    """Delete documents by key and report how many were really deleted.
+
+    python-arango's ``delete_many`` has no ``ignore_missing``: every per-document failure
+    comes back as an exception OBJECT in the result list rather than being raised. A key that
+    is already gone (error 1202) is skipped; any other failure (a write conflict, a read-only
+    database, a permission error) raises, so a delete that did not happen is never counted.
+
+    Args:
+        collection: The python-arango collection handle.
+        name: Its name, for the error message.
+        keys: Document ``_key`` values.
+
+    Returns:
+        The number of documents deleted.
+
+    Raises:
+        StoreWriteError: A document failed to delete for a reason other than "not found". The
+            message names the collection and the error code, never document contents.
+    """
+    deleted = 0
+    for outcome in collection.delete_many(list(keys), check_rev=False):
+        if isinstance(outcome, Exception):
+            code = getattr(outcome, "error_code", None)
+            if code == _ERR_DOCUMENT_NOT_FOUND:
+                continue
+            raise StoreWriteError(f"delete from {name} failed: Arango error code {code}")
+        deleted += 1
+    return deleted
 
 
 def _is_absence(exc: ArangoServerError) -> bool:
@@ -52,6 +125,9 @@ class QdrantConsumerWriter:
     def connect(cls, url, collection):
         """Construct from a URL (the user's local Qdrant).
 
+        The client gets an explicit ``QDRANT_TIMEOUT``: the library's default is a few seconds,
+        and deleting or scrolling a release of tens of thousands of points takes longer.
+
         Args:
             url: Base URL of the Qdrant instance (e.g. "http://localhost:6333").
             collection: Name of the Qdrant collection to write to.
@@ -61,7 +137,7 @@ class QdrantConsumerWriter:
         """
         from qdrant_client import QdrantClient
 
-        return cls(QdrantClient(url=url), collection)
+        return cls(QdrantClient(url=url, timeout=QDRANT_TIMEOUT), collection)
 
     @property
     def collection(self):
@@ -125,6 +201,15 @@ class QdrantConsumerWriter:
             self._client.delete_collection(self._collection)
         self._create(size, distance, hnsw_m, hnsw_ef_construct)
 
+    def delete_collection(self) -> None:
+        """Drop the collection and every point in it; an absent collection is a no-op.
+
+        Unlike ``recreate_collection``, nothing is created in its place: the next
+        ``ensure_collection`` makes it again from a manifest's vector config.
+        """
+        if self._client.collection_exists(self._collection):
+            self._client.delete_collection(self._collection)
+
     def _create(self, size, distance, hnsw_m, hnsw_ef_construct):
         """Create the collection unconditionally. Callers own existence."""
         dist = self._DISTANCES.get(str(distance).lower())
@@ -154,6 +239,101 @@ class QdrantConsumerWriter:
                 buf = []
         if buf:
             self._client.upsert(self._collection, points=buf)
+
+    def ensure_collection(self, size, distance, hnsw_m, hnsw_ef_construct):
+        """Create the collection with this vector config only if it is absent.
+
+        Never drops or alters an existing collection, so a held release's points survive.
+
+        Args:
+            size: Vector dimensionality.
+            distance: Distance metric name ("Cosine"/"Dot"/"Euclid", case-insensitive).
+            hnsw_m: HNSW graph degree (m) parameter.
+            hnsw_ef_construct: HNSW ef_construct parameter.
+
+        Raises:
+            ValueError: If ``distance`` is not a recognized metric.
+        """
+        self.create_collection(size, distance, hnsw_m, hnsw_ef_construct)
+
+    def vector_size(self) -> int | None:
+        """Return the collection's vector dimensionality.
+
+        Returns:
+            The configured vector size, or None when the collection does not exist (or
+            holds several named vectors, which this consumer never creates).
+        """
+        if not self._client.collection_exists(self._collection):
+            return None
+        vectors = self._client.get_collection(self._collection).config.params.vectors
+        if isinstance(vectors, dict):
+            vectors = next(iter(vectors.values())) if len(vectors) == 1 else None
+        return getattr(vectors, "size", None)
+
+    def _release_filter(self, release: str) -> qmodels.Filter:
+        """Build the filter matching points whose payload ``release`` equals ``release``."""
+        return qmodels.Filter(
+            must=[qmodels.FieldCondition(key="release", match=qmodels.MatchValue(value=release))]
+        )
+
+    def count_points_in_release(self, release: str) -> int:
+        """Return how many points carry ``payload.release == release`` (exact count).
+
+        Args:
+            release: The release name to count.
+
+        Returns:
+            The exact count, or 0 when the collection does not exist.
+        """
+        if not self._client.collection_exists(self._collection):
+            return 0
+        return self._client.count(
+            self._collection, count_filter=self._release_filter(release), exact=True
+        ).count
+
+    def delete_points_in_release(self, release: str) -> None:
+        """Delete every point of one release, by the ``release`` payload field alone.
+
+        Points of every other release are untouched. A collection that does not exist holds
+        no point of any release, so there is nothing to delete and nothing is sent.
+
+        Args:
+            release: The release whose points are removed.
+        """
+        if not self._client.collection_exists(self._collection):
+            return
+        self._client.delete(
+            self._collection,
+            points_selector=qmodels.FilterSelector(filter=self._release_filter(release)),
+        )
+
+    def scroll_points_in_release(self, release: str, batch: int = 256) -> Iterator[list[dict]]:
+        """Yield one release's points, with vectors, in pages.
+
+        Args:
+            release: The release whose points are read.
+            batch: Points per page.
+
+        Yields:
+            Non-empty lists of ``{"id", "vector", "payload"}`` dicts; nothing when the
+            collection does not exist.
+        """
+        if not self._client.collection_exists(self._collection):
+            return
+        offset = None
+        while True:
+            found, offset = self._client.scroll(
+                self._collection,
+                scroll_filter=self._release_filter(release),
+                limit=batch,
+                offset=offset,
+                with_payload=True,
+                with_vectors=True,
+            )
+            if found:
+                yield [{"id": p.id, "vector": p.vector, "payload": p.payload} for p in found]
+            if offset is None:
+                return
 
     def upsert_point(self, point_id: str, vector: list[float], payload: dict) -> None:
         """Upsert a single point into the collection.
@@ -332,6 +512,25 @@ class ArangoConsumerWriter:
                 return 0  # database or collection genuinely absent -> nothing stored
             raise
 
+    def edge_count(self) -> int:
+        """Return how many edges the graph holds, as ``entity_count`` does for entities.
+
+        Returns:
+            The number of documents in the resolved relationships collection, or 0 if the
+            collection (or the whole database) does not exist yet.
+
+        Raises:
+            ArangoServerError: Any Arango failure that is not a genuine "not found".
+        """
+        try:
+            if not self._db.has_collection(self._relationships_name):
+                return 0
+            return self._edges.count()
+        except (CollectionListError, DocumentCountError) as exc:
+            if _is_absence(exc):
+                return 0
+            raise
+
     def upsert_entity(self, key: str, doc: dict) -> None:
         """Upsert an entity vertex into the resolved entities collection.
 
@@ -445,3 +644,275 @@ class ArangoConsumerWriter:
             ``<entities collection>/<key>``; follows ``retarget()``.
         """
         return f"{self._entities_name}/{key}"
+
+    # --- release-aware reads, bulk writes and counts ---
+
+    def _aql(self, query: str, collection: str, **bind) -> Iterator[Any]:
+        """Run one bind-variable AQL statement against ``collection``.
+
+        Rows are documents for a document query, ids for an id query and one number for a
+        count, so they are typed ``Any``; each caller knows which it asked for.
+
+        The cursor is asked for explicitly as non-streaming (``stream=False``: the server
+        computes the whole result before the first batch, so writes made while a caller walks
+        it cannot change what it yields) and with a ``ttl`` long enough for a release walk
+        whose batches are each followed by bulk writes.
+        """
+        return iter(
+            self._db.aql.execute(
+                query,
+                bind_vars={"@col": collection, **bind},
+                stream=False,
+                ttl=AQL_CURSOR_TTL,
+            )
+        )
+
+    @staticmethod
+    def _chunked(rows: Iterator, size: int) -> Iterator[list]:
+        """Group an iterator into lists of at most ``size`` (the last may be shorter)."""
+        buf: list = []
+        for row in rows:
+            buf.append(row)
+            if len(buf) >= size:
+                yield buf
+                buf = []
+        if buf:
+            yield buf
+
+    def collection_names(self) -> set[str]:
+        """Return the names of the database's non-system collections.
+
+        A database that does not exist yet (a fresh install, before the first restore) has
+        none. Any other failure (a 401, a 500, a 503) propagates: it is not an empty database.
+
+        Returns:
+            A set of collection names; empty when the database is genuinely absent.
+
+        Raises:
+            CollectionListError: Any Arango failure that is not a genuine "not found".
+        """
+        try:
+            listed = self._db.collections()
+        except CollectionListError as exc:
+            if _is_absence(exc):
+                return set()
+            raise
+        return {c["name"] for c in listed if not c.get("system")}
+
+    def count_collections(self, names: Iterable[str]) -> dict[str, int]:
+        """Count the documents of each named collection the database holds.
+
+        Unlike ``entity_count``, this is not bound to the resolved collection names, so it can
+        count any KG schema generation the database holds, whichever this writer targets.
+
+        Args:
+            names: Collection names to look for.
+
+        Returns:
+            ``{name: document count}`` for every name the database holds, in the order of
+            ``names``; empty when the database itself does not exist.
+
+        Raises:
+            ArangoServerError: Any Arango failure that is not a genuine "not found".
+        """
+        present = self.collection_names()
+        counts = {}
+        for name in names:
+            if name not in present or name in counts:
+                continue
+            try:
+                counts[name] = self._db.collection(name).count()
+            except DocumentCountError as exc:
+                if not _is_absence(exc):
+                    raise
+                # Dropped since the listing: it is simply not there.
+        return counts
+
+    def iter_entities(self, batch: int = 1000) -> Iterator[list[dict]]:
+        """Yield every entity document in pages.
+
+        Args:
+            batch: Documents per page.
+
+        Yields:
+            Lists of stored entity documents (with ``_key``, ``_id``, ``_rev``).
+        """
+        return self._chunked(self._aql(_AQL_ALL, self._entities_name), batch)
+
+    def iter_edges(self, batch: int = 1000) -> Iterator[list[dict]]:
+        """Yield every relationship edge document in pages.
+
+        Args:
+            batch: Documents per page.
+
+        Yields:
+            Lists of stored edge documents.
+        """
+        return self._chunked(self._aql(_AQL_ALL, self._relationships_name), batch)
+
+    def iter_edges_with_release(self, release: str, batch: int = 1000) -> Iterator[list[dict]]:
+        """Yield edges with at least one provenance entry for ``release``.
+
+        Args:
+            release: The release name to look for.
+            batch: Documents per page.
+
+        Yields:
+            Lists of stored edge documents.
+        """
+        rows = self._aql(_AQL_EDGES_WITH_RELEASE, self._relationships_name, release=release)
+        return self._chunked(rows, batch)
+
+    def iter_entities_tagged(self, release: str, batch: int = 1000) -> Iterator[list[dict]]:
+        """Yield entities whose ``releases`` list contains ``release``.
+
+        Args:
+            release: The release name to look for.
+            batch: Documents per page.
+
+        Yields:
+            Lists of stored entity documents.
+        """
+        rows = self._aql(_AQL_ENTITIES_TAGGED, self._entities_name, release=release)
+        return self._chunked(rows, batch)
+
+    def count_edges_with_release(self, release: str) -> int:
+        """Return how many edges have a provenance entry for ``release``.
+
+        An absent database or collection holds none (0). Any other server error propagates.
+        """
+        return self._count(_AQL_COUNT_EDGES_WITH_RELEASE, self._relationships_name, release)
+
+    def count_entities_tagged(self, release: str) -> int:
+        """Return how many entities list ``release`` in ``releases``.
+
+        An absent database or collection holds none (0). Any other server error propagates.
+        """
+        return self._count(_AQL_COUNT_ENTITIES_TAGGED, self._entities_name, release)
+
+    def _count(self, query: str, collection: str, release: str) -> int:
+        """Run a release count, reading a genuine absence (only that) as 0."""
+        try:
+            rows = self._aql(query, collection, release=release)
+        except ArangoServerError as exc:
+            if _is_absence(exc):
+                return 0
+            raise
+        return next(rows, 0)
+
+    def get_edges(self, keys: list[str]) -> dict[str, dict]:
+        """Read several edges by ``_key``; absent keys are omitted.
+
+        Args:
+            keys: Edge ``_key`` values.
+
+        Returns:
+            A mapping of ``_key`` to stored edge document.
+        """
+        rows = self._aql(_AQL_BY_KEYS, self._relationships_name, keys=list(keys))
+        return {d["_key"]: d for d in rows}
+
+    def get_entities(self, keys: list[str]) -> dict[str, dict]:
+        """Read several entities by ``_key``; absent keys are omitted.
+
+        Args:
+            keys: Entity ``_key`` values.
+
+        Returns:
+            A mapping of ``_key`` to stored entity document.
+        """
+        rows = self._aql(_AQL_BY_KEYS, self._entities_name, keys=list(keys))
+        return {d["_key"]: d for d in rows}
+
+    @staticmethod
+    def _bulk_body(docs: list[dict]) -> list[dict]:
+        """Copy docs without the store-managed ``_id``/``_rev``."""
+        return [{k: v for k, v in d.items() if k not in _STORE_MANAGED} for d in docs]
+
+    def put_edges(self, docs: list[dict]) -> None:
+        """Replace several edges wholesale, by ``_key``, in one bulk write.
+
+        Args:
+            docs: Full edge documents, each with ``_key``, ``_from`` and ``_to``.
+        """
+        if docs:
+            self._edges.import_bulk(self._bulk_body(docs), on_duplicate="replace")
+
+    def put_entities(self, docs: list[dict]) -> None:
+        """Replace several entities wholesale, by ``_key``, in one bulk write.
+
+        Args:
+            docs: Full entity documents, each with ``_key``.
+        """
+        if docs:
+            self._entities.import_bulk(self._bulk_body(docs), on_duplicate="replace")
+
+    def delete_edges(self, keys: list[str]) -> int:
+        """Delete several edges by ``_key``; keys already gone are skipped.
+
+        Args:
+            keys: Edge ``_key`` values.
+
+        Returns:
+            How many edges were actually deleted.
+
+        Raises:
+            StoreWriteError: Any failure other than "not found".
+        """
+        return _delete_keys(self._edges, self._relationships_name, keys) if keys else 0
+
+    def delete_entities(self, keys: list[str]) -> int:
+        """Delete several entities by ``_key``; keys already gone are skipped.
+
+        Args:
+            keys: Entity ``_key`` values.
+
+        Returns:
+            How many entities were actually deleted.
+
+        Raises:
+            StoreWriteError: Any failure other than "not found".
+        """
+        return _delete_keys(self._entities, self._entities_name, keys) if keys else 0
+
+    def entity_ids_with_edges(self, ids: list[str]) -> set[str]:
+        """Return which of the given entity ids any edge touches, as source or target.
+
+        Args:
+            ids: Full entity handles ``<entities collection>/<key>``.
+
+        Returns:
+            The subset of ``ids`` that is the ``_from`` or ``_to`` of at least one edge.
+        """
+        found: set[str] = set()
+        ids = list(ids)
+        for i in range(0, len(ids), _ID_CHUNK):
+            chunk = ids[i : i + _ID_CHUNK]
+            found.update(self._aql(_AQL_IDS_WITH_EDGES, self._relationships_name, ids=chunk))
+        return found
+
+    def entity_ids_with_edges_excluding(self, ids: list[str], edge_keys: list[str]) -> set[str]:
+        """Return which of the given entity ids an edge touches, leaving some edges out.
+
+        This answers "would this entity still have an edge once these edges are gone?" without
+        deleting anything, so a preview can predict what a delete pass will find.
+
+        Args:
+            ids: Full entity handles ``<entities collection>/<key>``.
+            edge_keys: ``_key`` values of edges to leave out. Every query carries all of them,
+                so a caller passes only the edges that may touch ``ids``.
+
+        Returns:
+            The subset of ``ids`` that is the ``_from`` or ``_to`` of at least one edge whose
+            ``_key`` is not in ``edge_keys``.
+        """
+        found: set[str] = set()
+        ids = list(ids)
+        skip = sorted(set(edge_keys))
+        for i in range(0, len(ids), _ID_CHUNK):
+            chunk = ids[i : i + _ID_CHUNK]
+            rows = self._aql(
+                _AQL_IDS_WITH_OTHER_EDGES, self._relationships_name, ids=chunk, skip=skip
+            )
+            found.update(rows)
+        return found

@@ -374,3 +374,131 @@ def test_apply_release_diff_through_real_writers(fake_qdrant_client, fake_arango
     assert [e["release"] for e in edges["R1"]["provenance"]] == ["b"]
     for stored in (*entities.values(), *edges.values()):
         assert "_id" not in stored and "_rev" not in stored
+
+
+def test_bulk_put_replaces_and_strips_store_managed_fields(fake_arango_db):
+    w = writers.ArangoConsumerWriter(
+        fake_arango_db, entities="entities_v3", relationships="relationships_v3"
+    )
+    calls = []
+    real = fake_arango_db.collection("entities_v3").import_bulk
+    coll = w._entities
+    coll.import_bulk = lambda docs, **kw: calls.append((docs, kw)) or real(docs, **kw)
+    w.put_entities([{"_key": "E1", "_id": "entities_v3/E1", "_rev": "r1", "name": "x"}])
+    ((docs, kw),) = calls
+    assert docs == [{"_key": "E1", "name": "x"}]
+    assert kw == {"on_duplicate": "replace"}
+
+
+def test_release_reads_bind_their_values(fake_arango_db):
+    seen = []
+    real = fake_arango_db.aql.execute
+
+    def spy(query, bind_vars=None, **kw):
+        seen.append((query, dict(bind_vars)))
+        return real(query, bind_vars=bind_vars, **kw)
+
+    fake_arango_db.aql.execute = spy
+    w = writers.ArangoConsumerWriter(
+        fake_arango_db, entities="entities_v3", relationships="relationships_v3"
+    )
+    list(w.iter_edges_with_release("2026-q1'; DROP"))
+    w.get_entities(["k"])
+    w.entity_ids_with_edges(["entities_v3/k"])
+    assert all("DROP" not in q and "2026" not in q and "'" not in q for q, _ in seen)
+    assert seen[0][1] == {"@col": "relationships_v3", "release": "2026-q1'; DROP"}
+    assert seen[1][1] == {"@col": "entities_v3", "keys": ["k"]}
+    assert seen[2][1] == {"@col": "relationships_v3", "ids": ["entities_v3/k"]}
+
+
+# --- final review: store timeouts, absent stores, materialised cursors (R44, M3) ---
+
+
+def test_connect_gives_the_qdrant_client_a_300_second_timeout(monkeypatch):
+    import qdrant_client
+
+    built = []
+
+    class Spy:
+        def __init__(self, **kwargs):
+            built.append(kwargs)
+
+    monkeypatch.setattr(qdrant_client, "QdrantClient", Spy)
+
+    w = writers.QdrantConsumerWriter.connect("http://127.0.0.1:9", "technology")
+
+    assert built == [{"url": "http://127.0.0.1:9", "timeout": 300}]
+    assert w.collection == "technology"
+
+
+def test_a_release_delete_and_scroll_tolerate_an_absent_collection(fake_qdrant_client):
+    fake_qdrant_client.exists = False
+    w = writers.QdrantConsumerWriter(fake_qdrant_client, "technology")
+
+    w.delete_points_in_release("a")  # nothing to delete, and no 404
+    assert list(w.scroll_points_in_release("a")) == []
+    assert w.count_points_in_release("a") == 0
+
+
+def test_the_fake_qdrant_refuses_a_delete_or_scroll_of_an_absent_collection(fake_qdrant_client):
+    """The real client raises for both (a 404); the writer must check first, not rely on it."""
+    fake_qdrant_client.exists = False
+
+    with pytest.raises(ValueError, match="not found"):
+        fake_qdrant_client.scroll("technology")
+    with pytest.raises(ValueError, match="not found"):
+        fake_qdrant_client.delete("technology", points_selector=None)
+
+
+def test_release_aql_asks_for_a_materialised_cursor_that_outlives_a_long_walk(fake_arango_db):
+    seen = []
+    real = fake_arango_db.aql.execute
+
+    def spy(query, bind_vars=None, **kw):
+        seen.append(kw)
+        return real(query, bind_vars=bind_vars, **kw)
+
+    fake_arango_db.aql.execute = spy
+    w = writers.ArangoConsumerWriter(
+        fake_arango_db, entities="entities_v3", relationships="relationships_v3"
+    )
+    list(w.iter_edges_with_release("a"))
+    w.count_entities_tagged("a")
+
+    assert seen and all(kw == {"stream": False, "ttl": 3600} for kw in seen)
+
+
+# --- final review: counting a release in stores that are not there (F7) ---
+
+
+def _v3(fake_arango_db):
+    return writers.ArangoConsumerWriter(
+        fake_arango_db, entities="entities_v3", relationships="relationships_v3"
+    )
+
+
+def test_release_counts_of_an_absent_database_are_zero(fake_arango_db):
+    fake_arango_db.db_exists = False
+    w = _v3(fake_arango_db)
+
+    assert (w.count_entities_tagged("a"), w.count_edges_with_release("a")) == (0, 0)
+
+
+def test_release_counts_of_an_absent_collection_are_zero(fake_arango_db):
+    del fake_arango_db.collections["entities_v3"]
+    del fake_arango_db.collections["relationships_v3"]
+    w = _v3(fake_arango_db)
+
+    assert (w.count_entities_tagged("a"), w.count_edges_with_release("a")) == (0, 0)
+
+
+@pytest.mark.parametrize("status_code", [401, 500, 503])
+def test_release_counts_propagate_a_real_arango_failure(fake_arango_db, status_code):
+    fake_arango_db.server_error = (11, "not authorized", status_code)
+    w = _v3(fake_arango_db)
+
+    with pytest.raises(ArangoServerError) as exc:
+        w.count_entities_tagged("a")
+    assert exc.value.http_code == status_code
+    with pytest.raises(ArangoServerError):
+        w.count_edges_with_release("a")
