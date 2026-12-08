@@ -343,7 +343,7 @@ def test_a_new_baseline_on_a_held_release_proposes_readd_and_applies_nothing(tmp
     assert _held(stack)["a"].cursor == "a-base"
     assert _held(stack)["a"].last_update == {"at": LATER, "outcome": "needs-readd", "applied": 0}
     assert [u.rsplit("/", 1)[1] for u in _requested(stack, "a")] == ["manifest.json"]
-    assert stack.recorder.calls == [*calls, ("indexes",)]  # no re-add was started
+    assert stack.recorder.calls == [*calls, ("indexes",), ("lexical",)]  # no re-add started
 
 
 def test_a_held_release_with_a_restoring_marker_proposes_readd_and_applies_nothing(tmp_path):
@@ -466,7 +466,7 @@ def test_a_state_holding_no_release_proposes_every_offered_one_and_publishes_not
     assert stack.recorder.calls == []  # and no index to ensure
 
 
-# --- final review: the indexes heal on every update, the lexical lane after a change (R50, R54)
+# --- final review: the indexes heal on every update, and so does the lexical lane (R50, R54, R61)
 
 
 def _text_diff(release, prev, head, n):
@@ -480,13 +480,13 @@ def _text_diff(release, prev, head, n):
     return fx.diff_records(release, prev, head, [records.in_release(point, release)])
 
 
-def test_an_update_ensures_the_payload_indexes_and_fills_chunk_text_only_after_a_change(tmp_path):
+def test_an_update_ensures_the_payload_indexes_and_fills_chunk_text_on_every_run(tmp_path):
     stack = _stack(tmp_path, a="pinned", b="pinned")
 
     start = len(stack.recorder.calls)
     outcomes, _ = _update(stack, _index("a", "a", "b"))
     assert _summary(outcomes) == [("a", "up-to-date", 0, None), ("b", "up-to-date", 0, None)]
-    assert stack.recorder.calls[start:] == [("indexes",)]  # nothing changed: no lexical pass
+    assert stack.recorder.calls[start:] == [("indexes",), ("lexical",)]  # nothing to fill (R61)
 
     _with_diffs(stack, tmp_path, "a", _text_diff("a", "a-base", "a-d1", 3))
     start = len(stack.recorder.calls)
@@ -792,7 +792,7 @@ def test_an_update_reports_a_new_current_it_has_no_disk_for(tmp_path):
     assert "c" not in _held(stack)  # nothing of c was written: no marker, no state
     assert not state.restoring_path(stack.state_dir, "c").exists()
     assert stack.docs() == before
-    assert stack.recorder.calls[start:] == [("indexes",)]  # nothing downloaded
+    assert stack.recorder.calls[start:] == [("indexes",), ("lexical",)]  # nothing downloaded
     assert [p.kind for p in proposals if p.release == "a"] == []  # c is not whole: no drop
 
 
@@ -808,21 +808,6 @@ def test_a_state_file_that_vanishes_during_an_update_is_a_state_error(tmp_path, 
 
     with pytest.raises(errors.ReleaseStateError, match="disappeared"):
         _update(stack, _index("a", "a"))
-
-
-def test_a_payload_index_failure_propagates_before_any_release_is_touched(tmp_path):
-    stack = _stack(tmp_path, a="pinned", b="pinned")
-    _with_diffs(stack, tmp_path, "a", _deletes_in_a())
-    before = stack.snapshot()
-
-    def broken():
-        raise lexical_index.LexicalIndexError("release index create failed: 503")
-
-    stack.recorder.ensure_payload_indexes = broken
-    with pytest.raises(lexical_index.LexicalIndexError):
-        _update(stack, _index("a", "a", "b"))
-
-    assert stack.snapshot() == before  # no diff, no last_update, no published default
 
 
 def test_the_real_update_wires_the_index_ops_to_its_endpoints(tmp_path, monkeypatch):
@@ -863,3 +848,106 @@ def test_update_refuses_while_another_change_holds_the_lock(tmp_path):
     assert stack.snapshot() == before
     outcomes, _ = _update(stack, _index("a", "a", "b"))  # and it runs once the holder is gone
     assert _summary(outcomes)[0] == ("a", "updated", 1, None)
+
+
+# --- PR 190's final review, carried over: the lexical lane every run (R61), index failures are
+# warnings (R62), and partial data of a release not held (R63) ---
+
+WARNINGS = {
+    "ensure_payload_indexes": (
+        "Ensuring the release and filename search indexes failed (LexicalIndexError); searches "
+        "still work, perhaps more slowly, and the next update tries again."
+    ),
+    "ensure_lexical_index": (
+        "Filling the keyword search lane failed (LexicalIndexError); keyword search may miss "
+        "some text until the next update finishes the fill."
+    ),
+}
+
+
+def _broken_index_op():
+    raise lexical_index.LexicalIndexError("release index create failed: 503")
+
+
+def test_an_update_that_changes_nothing_finishes_a_fill_an_earlier_run_left_unfinished(tmp_path):
+    stack = fx.Stack(tmp_path)
+    stack.recorder.ensure_lexical_index = _broken_index_op
+    with pytest.raises(lexical_index.LexicalIndexError):
+        stack.add("a")  # a is held and whole; its fill failed
+    del stack.recorder.ensure_lexical_index  # Qdrant answers again
+    assert not any("chunk_text" in p["payload"] for p in stack.qclient.points.values())
+
+    start = len(stack.recorder.calls)
+    outcomes, _ = _update(stack, _index("a", "a"))
+
+    assert _summary(outcomes) == [("a", "up-to-date", 0, None)]
+    assert stack.recorder.calls[start:] == [("indexes",), ("lexical",)]
+    assert _chunk_texts(stack) == {"a-p1": "a chunk 1", "a-p2": "a chunk 2"}
+    assert "chunk_text" in stack.qclient.payload_schema
+
+
+def _chunk_texts(stack):
+    return {pid: p["payload"].get("chunk_text") for pid, p in stack.qclient.points.items()}
+
+
+@pytest.mark.parametrize("op", list(WARNINGS))
+def test_an_index_op_that_fails_is_a_warning_and_every_diff_and_proposal_still_lands(tmp_path, op):
+    stack = _stack(tmp_path, a="pinned", b="pinned")
+    _with_diffs(stack, tmp_path, "a", _deletes_in_a())
+    _with_diffs(stack, tmp_path, "b", _b_diff())
+    setattr(stack.recorder, op, _broken_index_op)
+
+    run = _update(stack, _index("a", "a", "b", "c"))
+
+    outcomes, proposals = run
+    assert _summary(outcomes) == [("a", "updated", 1, None), ("b", "updated", 1, None)]
+    assert {name: held.cursor for name, held in _held(stack).items()} == {"a": "a-d1", "b": "b-d1"}
+    assert proposals == [update_mod.Proposal("release-add", "c", _add_why("c"))]
+    assert run.outcomes == outcomes and run.proposals == proposals
+    assert run.warnings == [WARNINGS[op]]
+    assert all(h.last_update["outcome"] == "updated" for h in _held(stack).values())
+    assert (stack.state_dir / "current_release").read_text() == "a\n"
+
+
+@pytest.mark.parametrize("op", list(WARNINGS))
+def test_an_index_op_that_fails_with_something_other_than_an_index_error_still_raises(tmp_path, op):
+    """Only an index failure (LexicalIndexError, which wraps every store error) is a warning;
+    anything else is a fault in the step itself and must not pass as a slow search."""
+    stack = _stack(tmp_path, a="pinned")
+
+    def faulty():
+        raise TypeError("a fault in the step")
+
+    setattr(stack.recorder, op, faulty)
+    with pytest.raises(TypeError, match="a fault in the step"):
+        _update(stack, _index("a", "a"))
+
+
+def test_an_update_whose_index_ops_succeed_has_no_warnings(tmp_path):
+    stack = _stack(tmp_path, a="pinned")
+
+    run = _update(stack, _index("a", "a"))
+
+    assert run.warnings == []
+    assert run == ([update_mod.ReleaseOutcome("a", "up-to-date")], [])
+
+
+def test_a_release_not_held_whose_change_did_not_finish_is_proposed_with_a_note(
+    tmp_path, monkeypatch
+):
+    stack = _stack(tmp_path, a="pinned")
+    _leave_unfinished(stack, "b", monkeypatch)  # an add of b was killed: part of b is stored
+    assert "b" not in _held(stack) and state.restoring_path(stack.state_dir, "b").exists()
+
+    _, proposals = _update(stack, _index("a", "a", "b", "c"))
+
+    assert proposals == [
+        update_mod.Proposal(
+            "release-add",
+            "b",
+            "Beta (updated) is available and this install doesn't hold it, but a change to it "
+            "that did not finish may have left some of its data in the stores; adding it clears "
+            "that first: about 609 MB to download.",
+        ),
+        update_mod.Proposal("release-add", "c", _add_why("c")),  # no marker: the usual words
+    ]

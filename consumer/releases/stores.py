@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from consumer import lexical_index
 from embeddington import release_ops
 
-ARANGO_BATCH = 1000  # entity keys fetched, checked and deleted per call in the orphan pass
+ARANGO_BATCH = 1000  # entities fetched, checked and deleted per call in the orphan pass and sweep
 
 
 @dataclass(frozen=True, repr=False)
@@ -169,13 +169,44 @@ def _delete_bare_orphans(arango, release: str, endpoints: set[str]) -> int:
     return deleted
 
 
+def _sweep_bare_entities(arango, release: str) -> int:
+    """Delete every entity whose ``releases`` list is empty and that no edge touches.
+
+    A drop killed after its edge pass and before its orphan pass reached them leaves such
+    entities: they hold no release and nothing points at them, and the ends of the edges a
+    later run deletes do not include them. An entity that holds a release, or that any edge
+    touches, is never deleted. They are read ``ARANGO_BATCH`` at a time, and the walk's result
+    is fixed when it starts, so the deletes made between pages cannot change it.
+
+    Args:
+        arango: An Arango writer.
+        release: The release being removed (passed through to the untag rule).
+
+    Returns:
+        How many entities were deleted.
+    """
+    deleted = 0
+    for bare in arango.iter_bare_entities(ARANGO_BATCH):
+        handles = [arango.entity_id(e["_key"]) for e in bare]
+        touched = arango.entity_ids_with_edges(handles)
+        doomed = [
+            e["_key"]
+            for e, handle in zip(bare, handles, strict=True)
+            if release_ops.drop_release_from_entity(e, release, handle in touched) is None
+        ]
+        if doomed:
+            deleted += arango.delete_entities(doomed)
+    return deleted
+
+
 def remove_release_data(release: str, *, qdrant, arango) -> RemovalCounts:
     """Remove one release's data from both stores, leaving every other release intact.
 
     The order matters: points first, then edges, then entities. An entity is deleted only
     if no edge touches it, and that is asked AFTER the edge pass, so an entity whose only
-    edges were this release's goes too. This touches no state and writes no journal; it
-    refuses nothing.
+    edges were this release's goes too. Last, every entity left with no release and no edge
+    is swept, whichever run left it. This touches no state and writes no journal; it refuses
+    nothing.
 
     Args:
         release: The release to remove.
@@ -226,5 +257,8 @@ def remove_release_data(release: str, *, qdrant, arango) -> RemovalCounts:
     # this release, so the pass above cannot see it when that edge goes. Re-check the ends of
     # every edge deleted above.
     entities_deleted += _delete_bare_orphans(arango, release, orphan_candidates)
+    # An earlier removal killed before its orphan pass can have left bare entities with no
+    # edge, which no edge deleted here leads to. Sweep them (R59).
+    entities_deleted += _sweep_bare_entities(arango, release)
 
     return RemovalCounts(points, edges_trimmed, edges_deleted, entities_untagged, entities_deleted)

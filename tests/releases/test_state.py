@@ -457,3 +457,20 @@ def test_the_state_edits_refuse_an_unfinished_migrate_or_undo(tmp_path, edit, un
             st.set_mode(tmp_path, "australia", "pinned")
 
     assert _files(tmp_path) == before
+
+
+# --- PR 190's final review, carried over: markers of releases not held (R63) ---
+
+
+def test_partial_releases_not_held_names_every_marked_release_the_state_does_not_hold(tmp_path):
+    for name in ("c", "a", "b"):
+        marker = st.restoring_path(tmp_path, name)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text('{"op": "drop"}\n' if name == "c" else "{}\n")
+    (tmp_path / "releases" / "Not_A_Release.restoring").write_text("{}\n")
+    (tmp_path / "releases" / "d.restoring").mkdir()  # not a marker file
+    held = st.ReleaseState(held={"a": st.HeldRelease("a", "pinned")})
+
+    assert st.partial_releases_not_held(tmp_path, held) == ["b", "c"]  # an add's, a drop's
+    assert st.partial_releases_not_held(tmp_path, None) == ["a", "b", "c"]
+    assert st.partial_releases_not_held(tmp_path / "elsewhere", held) == []

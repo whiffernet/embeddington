@@ -158,8 +158,27 @@ def restoring_op(state_dir: Path, name: str) -> str | None:
     return "drop" if isinstance(doc, dict) and doc.get("op") == "drop" else "add"
 
 
+def partial_releases_not_held(state_dir: Path, state: ReleaseState | None) -> list[str]:
+    """The releases with a restoring marker that ``state`` does not hold.
+
+    Such a release can have partial data in the stores: an add of it stopped part way, or a
+    drop of it saved the state and then failed before deleting its marker. Adding it again
+    removes whatever of it is stored first. A held release's marker is not listed here: the
+    update reports that release itself (``needs-readd``, incomplete).
+
+    Args:
+        state_dir: The install's state directory.
+        state: The install's release state, or None when it has none (nothing is held).
+
+    Returns:
+        The names, sorted; a marker whose name is not a valid release name is left out.
+    """
+    held = state.held if state is not None else {}
+    return [name for name in restoring_releases(state_dir) if name not in held]
+
+
 def restoring_releases(state_dir: Path) -> list[str]:
-    """The releases whose add left its restoring marker, by name: adds that did not finish.
+    """The releases with a restoring marker, by name: adds or drops that did not finish.
 
     Args:
         state_dir: The install's state directory.

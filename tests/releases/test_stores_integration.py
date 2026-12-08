@@ -14,7 +14,7 @@ from consumer import restore_ops, writers
 from consumer.releases import stores
 from embeddington.apply.apply_release import apply_release_diff
 from tests.apply.test_apply_release import _bundle
-from tests.releases.test_stores import _edge_doc, _eid, _put_extras, _state
+from tests.releases.test_stores import _edge_doc, _eid, _put_bare_shapes, _put_extras, _state
 
 QDRANT_URL = os.environ.get("EMBEDDINGTON_IT_QDRANT_URL")
 ARANGO_URL = os.environ.get("EMBEDDINGTON_IT_ARANGO_URL")
@@ -217,3 +217,47 @@ def test_counting_deleting_and_scrolling_a_release_in_absent_stores_is_empty():
         assert list(qdrant.scroll_points_in_release("a")) == []
     finally:
         _system().delete_database(f"it_empty_{tag}", ignore_missing=True)
+
+
+# --- PR 190's final review, carried over: the sweep (R59) and closed cursors (R64) ---
+
+
+def test_the_removal_sweeps_a_bare_entity_no_edge_touches_and_nothing_else(both):
+    qdrant, arango = both
+    _put_bare_shapes(arango)
+    assert _keys(arango.iter_bare_entities()) == {"BARE", "HELD"}
+    assert [len(p) for p in arango.iter_bare_entities(batch=1)] == [1, 1]
+    before = _state(qdrant, arango)
+
+    counts = stores.remove_release_data("a", qdrant=qdrant, arango=arango)
+
+    entities = _state(qdrant, arango)[1]
+    assert "BARE" not in entities
+    for key in ("HELD", "LONE", "PLAIN"):
+        assert entities[key] == before[1][key]
+    assert counts.entities_deleted == 2  # E3 and BARE
+
+
+def test_a_walk_stopped_early_closes_its_cursor_on_the_server(live, monkeypatch):
+    """More rows than one server batch, so the server keeps a cursor between batches."""
+    from arango.cursor import Cursor
+
+    _, arango = live
+    arango.put_entities([{"_key": f"K{n:04d}", "releases": ["a"]} for n in range(1500)])
+    closed = []
+    real_close = Cursor.close
+
+    def spy(self, ignore_missing=False):
+        result = real_close(self, ignore_missing=ignore_missing)
+        closed.append(result)
+        return result
+
+    monkeypatch.setattr(Cursor, "close", spy)
+
+    walk = arango.iter_entities_tagged("a", batch=10)
+    assert len(next(walk)) == 10
+    walk.close()
+    assert closed == [True]  # the server still held the rest of the result, and freed it
+
+    assert sum(len(page) for page in arango.iter_entities_tagged("a")) == 1500
+    assert len(closed) == 2 and closed[1] in (False, None)  # already gone: no error

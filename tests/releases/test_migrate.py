@@ -28,7 +28,7 @@ from consumer.cursor_store import read_cursor
 from consumer.releases import errors, state
 from consumer.releases import migrate as migrate_mod
 from consumer.releases.drop import backups_dir, drop_release
-from consumer.releases.index import feed_client
+from consumer.releases.index import feed_client, parse_index
 from consumer.releases.lock import install_lock_path
 from consumer.releases.stores import ReleaseCounts
 from consumer.releases.update import update_releases
@@ -1920,3 +1920,42 @@ def test_undo_works_for_a_migrate_taken_with_no_legacy_cursor(tmp_path):
 
     assert _stores(stack) == stores_before and _files(stack) == files_before
     assert not (stack.state_dir / ".cursor").exists()
+
+
+# --- PR 190's final review, carried over: a resume keeps a held release's mode (R60) ---
+
+
+def test_a_resume_after_the_current_release_moved_re_adds_with_the_held_mode(tmp_path, monkeypatch):
+    """a is current when the migrate starts and is held as follow-current; the migrate is killed
+    before a's marker goes. By the resume, b is the index's current release. The resume re-adds
+    a with the mode a is held with, never the mode the moved index would give it.
+    """
+    stack = legacy_stack(tmp_path)
+    fakes = MigrateFakes(stack)
+    real_save = state.save
+
+    def killed_after_a_is_recorded(state_dir, value):
+        real_save(state_dir, value)
+        if "a" in value.held and state.restoring_path(state_dir, "a").exists():
+            raise Killed("after the save that records a, before its marker is deleted")
+
+    with monkeypatch.context() as m:
+        m.setattr(state, "save", killed_after_a_is_recorded)
+        with pytest.raises(Killed):
+            _migrate(stack, fakes)
+    assert state.load(stack.state_dir).held["a"].mode == "follow-current"
+    doc = copy.deepcopy(fx.INDEX_DOC)
+    doc["current"] = "b"
+    doc["releases"][0]["status"], doc["releases"][1]["status"] = "updated", "current"
+    stack.index = parse_index(doc)
+
+    results = _migrate(stack, fakes)
+
+    assert [(r.release, r.readd) for r in results] == [("a", True), ("b", False)]
+    done = state.load(stack.state_dir)
+    assert done.migrated_at == fx.NOW
+    assert {name: held.mode for name, held in done.held.items()} == {
+        "a": "follow-current",  # as it was held
+        "b": "follow-current",  # the index's current release now
+    }
+    assert not state.restoring_path(stack.state_dir, "a").exists()

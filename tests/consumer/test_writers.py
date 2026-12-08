@@ -468,6 +468,30 @@ def test_release_aql_asks_for_a_materialised_cursor_that_outlives_a_long_walk(fa
     assert seen and all(kw == {"stream": False, "ttl": 3600} for kw in seen)
 
 
+def test_release_aql_closes_its_cursor_when_a_walk_ends_and_when_it_stops_early(fake_arango_db):
+    """A stopped walk must not leave its server-side result alive until the TTL runs out."""
+    w = _v3(fake_arango_db)
+    w.put_entities([{"_key": f"E{n}", "releases": ["a"]} for n in range(3)])
+    aql = fake_arango_db.aql
+
+    list(w.iter_entities_tagged("a", batch=1))  # walked to the end
+    assert (aql.opened, aql.closed) == (1, 1)
+
+    walk = w.iter_entities_tagged("a", batch=1)
+    next(walk)  # stopped after its first page
+    walk.close()
+    assert (aql.opened, aql.closed) == (2, 2)
+
+    with pytest.raises(RuntimeError):
+        for _page in w.iter_entities_tagged("a", batch=1):
+            raise RuntimeError("the caller fails part way through the walk")
+    assert (aql.opened, aql.closed) == (3, 3)
+
+    w.count_entities_tagged("a")  # reads its one row
+    w.get_entities(["E1"])
+    assert (aql.opened, aql.closed) == (5, 5)
+
+
 # --- final review: counting a release in stores that are not there (F7) ---
 
 

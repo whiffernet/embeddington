@@ -26,7 +26,8 @@ fixed order while it holds the install lock:
 
 Resume. Running ``migrate`` on an unfinished migrate takes no second backup. It wipes again only
 while no release is held yet (the stores then hold legacy or partial data only), adds only the
-chosen releases not yet held (and re-adds a held one whose add did not finish), then finishes.
+chosen releases not yet held (and re-adds a held one whose add did not finish, with the mode it
+is held with: the index's current release may have moved since), then finishes.
 A failed add leaves what succeeded in the state and raises ``MigrateIncomplete``, which says to
 run the migrate again or to undo it. Until the migrate finishes, every other change to the
 install (an add, an update, a drop) refuses with ``MigrateUnfinished``, and the single-release
@@ -341,7 +342,12 @@ def migrate(
             held = entry.name in current.held
             if held and not state_mod.restoring_path(state_dir, entry.name).exists():
                 continue
-            mode = FOLLOW_CURRENT if entry.name == index.current else PINNED
+            # A held release is re-added with the mode it is held with: a re-add keeps it
+            # (R55), and the index's current release may have moved since the migrate began.
+            if held:
+                mode = current.held[entry.name].mode
+            else:
+                mode = FOLLOW_CURRENT if entry.name == index.current else PINNED
             try:
                 results.append(
                     add_release(

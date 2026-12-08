@@ -7,10 +7,16 @@ targets the pre-cutover v2 collections by default; a caller resolves the v3 pair
 ``embeddington.apply.schema_names.resolve_schema_names`` for a v3 install.
 """
 
-from collections.abc import Iterable, Iterator
+import contextlib
+from collections.abc import Generator, Iterable, Iterator
 from typing import Any
 
-from arango.exceptions import ArangoServerError, CollectionListError, DocumentCountError
+from arango.exceptions import (
+    ArangoError,
+    ArangoServerError,
+    CollectionListError,
+    DocumentCountError,
+)
 from qdrant_client import models as qmodels
 
 from embeddington.errors import EmbeddingtonError
@@ -42,6 +48,9 @@ _AQL_ENTITIES_TAGGED = (
 _AQL_COUNT_ENTITIES_TAGGED = (
     "FOR d IN @@col FILTER IS_ARRAY(d.releases) AND @release IN d.releases "
     "COLLECT WITH COUNT INTO n RETURN n"
+)
+_AQL_BARE_ENTITIES = (
+    "FOR d IN @@col FILTER IS_ARRAY(d.releases) AND LENGTH(d.releases) == 0 RETURN d"
 )
 _AQL_IDS_WITH_EDGES = (
     "FOR d IN @@col FILTER d._from IN @ids OR d._to IN @ids "
@@ -647,37 +656,58 @@ class ArangoConsumerWriter:
 
     # --- release-aware reads, bulk writes and counts ---
 
-    def _aql(self, query: str, collection: str, **bind) -> Iterator[Any]:
-        """Run one bind-variable AQL statement against ``collection``.
+    def _aql(self, query: str, collection: str, **bind) -> Generator[Any, None, None]:
+        """Run one bind-variable AQL statement against ``collection``, yielding its rows.
 
         Rows are documents for a document query, ids for an id query and one number for a
         count, so they are typed ``Any``; each caller knows which it asked for.
 
-        The cursor is asked for explicitly as non-streaming (``stream=False``: the server
-        computes the whole result before the first batch, so writes made while a caller walks
-        it cannot change what it yields) and with a ``ttl`` long enough for a release walk
-        whose batches are each followed by bulk writes.
+        The statement runs when the first row is asked for, so a walk that is never started
+        opens nothing on the server. The cursor is asked for explicitly as non-streaming
+        (``stream=False``: the server computes the whole result before the first batch, so
+        writes made while a caller walks it cannot change what it yields) and with a ``ttl``
+        long enough for a release walk whose batches are each followed by bulk writes.
+
+        The cursor is closed in a ``finally``: when the walk ends, and when it stops early
+        (the caller breaks off, raises, or drops the generator). A long ``ttl`` would
+        otherwise keep a stopped walk's computed result on the server for up to an hour.
         """
-        return iter(
-            self._db.aql.execute(
-                query,
-                bind_vars={"@col": collection, **bind},
-                stream=False,
-                ttl=AQL_CURSOR_TTL,
-            )
+        cursor = self._db.aql.execute(
+            query,
+            bind_vars={"@col": collection, **bind},
+            stream=False,
+            ttl=AQL_CURSOR_TTL,
         )
+        try:
+            # Not ``yield from``: on an early stop that would call ``cursor.close()`` itself,
+            # without ``ignore_missing``, before the ``finally`` closes it again.
+            for row in cursor:
+                yield row
+        finally:
+            # A close that fails must not replace the walk's own result or error: the TTL
+            # still ends the cursor. A cursor the server already freed (read to its end) is
+            # "missing", which ``ignore_missing`` accepts.
+            with contextlib.suppress(ArangoError, OSError):
+                cursor.close(ignore_missing=True)
 
     @staticmethod
-    def _chunked(rows: Iterator, size: int) -> Iterator[list]:
-        """Group an iterator into lists of at most ``size`` (the last may be shorter)."""
+    def _chunked(rows: Generator[Any, None, None], size: int) -> Iterator[list]:
+        """Group rows into lists of at most ``size`` (the last may be shorter).
+
+        ``rows`` is closed when the pages end or stop early, so its cursor is closed then too:
+        a finished generator keeps what it holds until it is itself freed.
+        """
         buf: list = []
-        for row in rows:
-            buf.append(row)
-            if len(buf) >= size:
+        try:
+            for row in rows:
+                buf.append(row)
+                if len(buf) >= size:
+                    yield buf
+                    buf = []
+            if buf:
                 yield buf
-                buf = []
-        if buf:
-            yield buf
+        finally:
+            rows.close()
 
     def collection_names(self) -> set[str]:
         """Return the names of the database's non-system collections.
@@ -776,6 +806,20 @@ class ArangoConsumerWriter:
         rows = self._aql(_AQL_ENTITIES_TAGGED, self._entities_name, release=release)
         return self._chunked(rows, batch)
 
+    def iter_bare_entities(self, batch: int = 1000) -> Iterator[list[dict]]:
+        """Yield entities whose ``releases`` list is empty, in pages.
+
+        These hold no release's tag; an edge may still keep one. An entity with no
+        ``releases`` field at all (a single-release document) is never yielded.
+
+        Args:
+            batch: Documents per page.
+
+        Yields:
+            Lists of stored entity documents.
+        """
+        return self._chunked(self._aql(_AQL_BARE_ENTITIES, self._entities_name), batch)
+
     def count_edges_with_release(self, release: str) -> int:
         """Return how many edges have a provenance entry for ``release``.
 
@@ -792,13 +836,15 @@ class ArangoConsumerWriter:
 
     def _count(self, query: str, collection: str, release: str) -> int:
         """Run a release count, reading a genuine absence (only that) as 0."""
+        rows = self._aql(query, collection, release=release)
         try:
-            rows = self._aql(query, collection, release=release)
+            return next(rows, 0)  # the statement runs here, so an absence is raised here
         except ArangoServerError as exc:
             if _is_absence(exc):
                 return 0
             raise
-        return next(rows, 0)
+        finally:
+            rows.close()
 
     def get_edges(self, keys: list[str]) -> dict[str, dict]:
         """Read several edges by ``_key``; absent keys are omitted.

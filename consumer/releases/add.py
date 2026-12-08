@@ -6,7 +6,8 @@ and to hold at least one entity and one point, before anything live is touched. 
 the live stores written: the graph structure if the install has none yet, the named graph
 (ensured on every add), then each staged entity and edge merged with what is already there
 (the merge rules are ``embeddington.release_ops``'s, never a copy), then the points. Last, the
-release is recorded in the state, its diffs are replayed, and the search defaults published.
+release is recorded in the state and the search defaults are published, then the indexes are
+ensured and its diffs replayed.
 
 ``<state>/releases/<R>.restoring`` marks an add in flight. It is written before the first live
 write and removed once the baseline is merged, recorded in the state at its head and the payload
@@ -264,15 +265,15 @@ def _add_release_locked(
     being re-added, or of an add that did not finish).
     (7) Merge entities, then edges, then upsert the points, then check every other held release
     still holds what it held. (8) Drop the staging database,
-    record the release at its baseline head and remove the marker; then ensure the payload
-    indexes and fill the ``chunk_text`` lexical lane, replay its diffs (filling the lexical lane
-    again if any were applied), save and publish the search defaults. Steps 4 and 5 finish before
+    record the release at its baseline head, remove the marker and publish the search defaults;
+    then ensure the payload indexes and fill the ``chunk_text`` lexical lane, replay its diffs
+    (filling the lexical lane again if any were applied) and save. Steps 4 and 5 finish before
     anything live is written, so a failed check leaves the live stores and the state file as
     they were. Leftovers are removed in step 6, not step 1, for the same reason. A diff that
-    fails in step 8 leaves the release held and whole at the last diff applied, with no marker,
-    so the next update resumes its chain; an index step that fails there leaves it held and whole
-    too, and the next update ensures the payload indexes again. A failure at any step removes
-    this add's downloads.
+    fails in step 8 leaves the release held and whole at the last diff applied, with no marker
+    and the search defaults published, so the next update resumes its chain; an index step that
+    fails there leaves it held, whole and published too, and the next update runs both index
+    steps again. A failure at any step removes this add's downloads.
 
     Args:
         entry: The release to add, from the release index.
@@ -388,7 +389,7 @@ def _add_release_locked(
         discard(scratch)
         raise
 
-    # 8. Finish: record the release at its baseline, then replay its diffs, then publish.
+    # 8. Finish: record the release at its baseline and publish, then replay its diffs.
     try:
         current.held[release] = state_mod.HeldRelease(
             release,
@@ -400,7 +401,9 @@ def _add_release_locked(
         # The baseline is merged and recorded at its head: the release is whole. From here a
         # failure is a diff or an index failure, which the next update resumes or heals.
         marker.unlink(missing_ok=True)
-        # The indexes only affect performance, so they run after the marker is gone (R54).
+        # Searches can use it now, so the defaults are published before the steps that may
+        # fail: the indexes and the lexical fill only affect performance (R54, R61).
+        state_mod.publish_search_defaults(state_dir, current, index)
         ops.ensure_payload_indexes()
         ops.ensure_lexical_index()  # chunk_text for the baseline's points (R50)
         applied = apply_chain(
@@ -419,8 +422,7 @@ def _add_release_locked(
             raise ReleaseStateError("the release state disappeared during the add")
         held = final.held[release]
         held.last_update = {"at": now(), "outcome": "added", "applied": applied}
-        state_mod.save(state_dir, final)
-        state_mod.publish_search_defaults(state_dir, final, index)
+        state_mod.save(state_dir, final)  # the diffs moved only its cursor: nothing to republish
     finally:
         discard(scratch)
     return AddResult(

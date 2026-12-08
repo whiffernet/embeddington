@@ -395,7 +395,7 @@ def test_a_verified_drop_of_a_release_no_longer_offered_keeps_its_journal(tmp_pa
     assert preview.offered is False and result.offered is False
     own = f"drop-a-{_stamp(LATER)}.jsonl.zst"
     assert result.journal == folder / own and result.journal.exists()  # the only copy left
-    assert _backups(stack) == [own]  # the older one goes, as before
+    assert _backups(stack) == [older, own]  # and an older one may be the only full copy (R58)
 
 
 def test_the_preview_says_whether_the_release_is_still_offered(tmp_path):
@@ -1027,24 +1027,25 @@ class Killed(BaseException):
     """Stands in for the process being killed: nothing in the engine handles it."""
 
 
-def _killed_in_the_removal(monkeypatch, stack, *, at="put_entities"):
-    """Kill a drop of ``a`` part way through its removal, as SIGKILL or the OOM killer would.
+def _killed_in_the_removal(monkeypatch, stack, *, at="put_entities", name="a", index=None):
+    """Kill a drop of ``name`` part way through its removal, as SIGKILL or the OOM killer would.
 
-    The removal deletes a's points and walks its edges, then dies at the first ``at`` write.
-    A real kill also skips the rollback, so ``_roll_back`` dies too: nothing after the kill runs.
+    The removal deletes the release's points and walks its edges, then dies at the first ``at``
+    write. A real kill also skips the rollback, so ``_roll_back`` dies too: nothing after the
+    kill runs.
     """
 
     def dead(*args, **kwargs):
         raise Killed("the process is gone")
 
-    def hook(name):
-        if name == at:
-            raise Killed(f"killed in {name}")
+    def hook(write):
+        if write == at:
+            raise Killed(f"killed in {write}")
 
     with monkeypatch.context() as m:
         m.setattr(drop_mod, "_roll_back", dead)
         with pytest.raises(Killed):
-            _drop(stack, "a", arango=fx.GuardedWriter(stack.arango, hook))
+            _drop(stack, name, index=index, arango=fx.GuardedWriter(stack.arango, hook))
 
 
 def _update_all(stack):
@@ -1259,3 +1260,86 @@ def test_part_files_are_cleaned_up_even_when_the_drop_is_then_refused(tmp_path):
         _drop(stack, "a")
 
     assert _backups(stack) == []
+
+
+# --- PR 190's final review, carried over: a killed drop run again (R58, R59) ---
+
+
+def test_running_a_killed_drop_of_a_retired_release_again_keeps_the_killed_runs_journal(
+    tmp_path, monkeypatch
+):
+    """The killed run's journal is whole (it is written before the removal starts); the re-run
+    journals only what the killed run left. Nothing can download a retired release again, so
+    the killed run's journal is the only full copy and must survive the re-run.
+    """
+    stack = _stack(tmp_path, "a", "b")
+    retired = _retired(stack, "a")
+    folder = stack.state_dir.joinpath(*BACKUPS)
+    _killed_in_the_removal(monkeypatch, stack, index=retired)
+    first = folder / f"drop-a-{_stamp(fx.NOW)}.jsonl.zst"
+    whole = _journal(first)
+    assert len(_by_kind(whole, "point")) == 2 and len(_by_kind(whole, "edge")) == 2
+
+    result = _drop(stack, "a", now=LATER, index=retired)
+
+    own = folder / f"drop-a-{_stamp(LATER)}.jsonl.zst"
+    assert result.journal == own and own.exists()
+    assert first.exists() and _journal(first) == whole  # the only full copy of a, kept
+    assert _backups(stack) == [first.name, own.name]
+
+
+def _edgeless(stack, key):
+    """Whether no edge in the live graph touches entity ``key``."""
+    handle = fx.eid(key)
+    edges = stack.live.collections[fx.RELATIONSHIPS].values()
+    return all(handle not in (d["_from"], d["_to"]) for d in edges)
+
+
+@pytest.mark.parametrize("at", ["put_entities", "delete_entities"])
+def test_running_a_killed_drop_again_sweeps_the_bare_entity_it_left_with_no_edge(
+    tmp_path, monkeypatch, at
+):
+    """Dropping b deletes RX, the last edge of the bare X. Killed after the edge pass and before
+    the orphan pass reached X, the drop leaves X bare with no edge; the re-run deletes it.
+    """
+    clean = _bare_x(tmp_path / "clean")
+    _drop(clean, "b", now=LATER)
+    stack = _bare_x(tmp_path / "killed")
+    _killed_in_the_removal(monkeypatch, stack, at=at, name="b")
+    ents = stack.live.collections[fx.ENTITIES]
+    assert ents["X"]["releases"] == [] and _edgeless(stack, "X")  # what nothing swept before
+    preview = _preview(stack, "b")
+
+    result = _drop(stack, "b", now=LATEST)
+
+    assert "X" not in ents
+    assert ents["Y"]["releases"] == [] and not _edgeless(stack, "Y")  # c's RY still holds Y
+    assert _promised(result) == _promised(preview)  # the preview counted X too
+    assert stack.docs() == clean.docs()
+    assert not state.restoring_path(stack.state_dir, "b").exists()
+
+
+def test_the_journal_holds_a_bare_entity_with_no_edge_and_a_rollback_puts_it_back(
+    tmp_path, monkeypatch
+):
+    stack = _bare_x(tmp_path)
+    _killed_in_the_removal(monkeypatch, stack, at="put_entities", name="b")
+    x_before = copy.deepcopy(stack.live.collections[fx.ENTITIES]["X"])
+
+    path = drop_mod.write_journal(
+        "b", qdrant=stack.qdrant, arango=stack.arango, path=tmp_path / "j.jsonl.zst"
+    )
+    assert _by_kind(_journal(path), "entity")["X"] == x_before  # the sweep can delete it
+
+    before = stack.snapshot()
+
+    def miscounted(qdrant, arango, removed):  # the real removal ran, the sweep included
+        assert "X" not in stack.live.collections[fx.ENTITIES]
+        return dataclasses.replace(removed, points=removed.points + 1)
+
+    _remove_then(monkeypatch, miscounted)  # so the re-run fails its checks and rolls back
+    with pytest.raises(errors.ReleaseCheckFailed, match="rolled back to how they were"):
+        _drop(stack, "b", now=LATEST)
+
+    assert stack.live.collections[fx.ENTITIES]["X"] == x_before
+    assert _without_backups(stack.snapshot()) == _without_backups(before)

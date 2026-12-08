@@ -189,6 +189,10 @@ class FakeArango:
         rows = [e for e in self._all_entities() if self._entity_in_release(e, release)]
         return self._batches(rows, batch)
 
+    def iter_bare_entities(self, batch=1000):
+        rows = [e for e in self._all_entities() if e.get("releases") == []]
+        return self._batches(rows, batch)
+
     def count_edges_with_release(self, release):
         return sum(1 for e in self._all_edges() if self._edge_in_release(e, release))
 

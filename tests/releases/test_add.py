@@ -1394,7 +1394,7 @@ def test_an_index_failure_leaves_the_release_whole_and_the_next_update_heals_it(
     )
 
     assert [(o.release, o.outcome) for o in outcomes] == [("a", "up-to-date")]
-    assert stack.recorder.calls[start:] == [("indexes",)]  # healed, with no re-download
+    assert stack.recorder.calls[start:] == [("indexes",), ("lexical",)]  # no re-download
     assert not any(url.endswith(".zst") for url in fetcher.requested)
 
 
@@ -1490,3 +1490,24 @@ def test_add_refuses_while_another_change_holds_the_lock(tmp_path):
     assert stack.snapshot() == before  # stores, state file and markers untouched
     assert stack.recorder.calls == []  # no op ran
     assert stack.add("a").release == "a"  # and it runs once the holder is gone
+
+
+# --- PR 190's final review, carried over: the defaults are published before the fill (R61) ---
+
+
+@pytest.mark.parametrize("op", ["ensure_payload_indexes", "ensure_lexical_index"])
+def test_an_index_step_that_fails_still_leaves_the_search_defaults_published(tmp_path, op):
+    stack = fx.Stack(tmp_path)
+
+    def broken():
+        raise lexical_index.LexicalIndexError("scroll failed: 503")
+
+    setattr(stack.recorder, op, broken)
+    with pytest.raises(lexical_index.LexicalIndexError):
+        stack.add("a")
+
+    assert "a" in state.load(stack.state_dir).held  # whole and recorded before the indexes
+    assert (stack.state_dir / "current_release").read_text() == "a\n"
+    assert (stack.state_dir / "newest_release").read_text() == "a\n"
+    offered = json.loads((stack.state_dir / "releases" / "offered.json").read_text())
+    assert [(o["name"], o["held"]) for o in offered] == [("a", True), ("b", False)]
