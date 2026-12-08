@@ -622,10 +622,22 @@ class ArangoConsumerWriter:
     def collection_names(self) -> set[str]:
         """Return the names of the database's non-system collections.
 
+        A database that does not exist yet (a fresh install, before the first restore) has
+        none. Any other failure (a 401, a 500, a 503) propagates: it is not an empty database.
+
         Returns:
-            A set of collection names.
+            A set of collection names; empty when the database is genuinely absent.
+
+        Raises:
+            CollectionListError: Any Arango failure that is not a genuine "not found".
         """
-        return {c["name"] for c in self._db.collections() if not c.get("system")}
+        try:
+            listed = self._db.collections()
+        except CollectionListError as exc:
+            if _is_absence(exc):
+                return set()
+            raise
+        return {c["name"] for c in listed if not c.get("system")}
 
     def iter_entities(self, batch: int = 1000) -> Iterator[list[dict]]:
         """Yield every entity document in pages.

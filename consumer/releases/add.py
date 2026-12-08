@@ -1,0 +1,583 @@
+"""Add a release to an install that may already hold others, or re-add one it holds.
+
+A release's baseline is a Qdrant point bundle plus a graph dump. The dump is restored into a
+scratch database (``embeddington_stage_<R>``), and both halves are checked to belong to R alone
+before anything live is touched. Only then are the live stores written: the graph structure if
+the install has none yet, then each staged entity and edge merged with what is already there
+(the merge rules are ``embeddington.release_ops``'s, never a copy), then the points. Last, the
+release is recorded in the state, its diffs are replayed, and the search defaults published.
+
+``<state>/releases/<R>.restoring`` marks an add in flight. It is written before the first live
+write and removed only at the very end, so a run that dies in between leaves it behind. The
+next add of R then removes R's partial data before merging, and ends equal to a clean add.
+
+Every side effect outside the two live writers (downloads, the dump restores, dropping a
+database, the named graph, the payload indexes) goes through ``AddOps``, so a test runs none of
+them for real. Reads stream: the staged graph is read in pages and the point bundle is read
+from disk twice (once to check, once to write), never held in memory whole.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from consumer import restore_ops, writers
+from consumer.fetcher import discard
+from consumer.releases import state as state_mod
+from consumer.releases import stores
+from consumer.releases.chain import apply_chain
+from consumer.releases.errors import LegacyInstall, ReleaseCheckFailed
+from consumer.releases.index import ReleaseEntry, ReleaseIndex, fetch_feed_manifest
+from consumer.releases.stores import ReleaseCounts, StoreEndpoints
+from embeddington import release_ops
+from embeddington.apply.cursor import plan_release_update
+from embeddington.apply.schema_names import resolve_schema_names
+from embeddington.format import bundle, records
+
+ARANGO_BATCH = 1000  # staged entities or edges read, and live docs merged, per batch
+QDRANT_BATCH = 256  # points per Qdrant upsert
+STAGING_PREFIX = "embeddington_stage_"
+_STORE_MANAGED = ("_id", "_rev")
+
+
+@dataclass(frozen=True)
+class AddOps:
+    """Every side effect of an add outside the two live writers.
+
+    Attributes:
+        download: ``(client, tag, asset, dest, sha256) -> path``. Downloads one asset and
+            verifies its sha256.
+        decompress: ``(archive) -> str``. Extracts the graph dump; returns its directory.
+        restore_arango_dump: ``(db, dump_dir, *, import_data=True) -> None``. Restores the dump
+            into ``db``, creating it, with the search view's analyzers made first.
+            ``import_data=False`` restores the structure only.
+        drop_database: ``(db) -> None``. Drops one whole database; an absent one is a no-op.
+        ensure_named_graph: ``() -> None``. Creates the live named graph if it is absent.
+        ensure_payload_indexes: ``() -> dict``. Makes sure the ``release`` and ``filename``
+            payload indexes exist.
+        staging_writer: ``(db) -> writer``. An Arango writer bound to ``db``, using the live
+            schema's collection names.
+    """
+
+    download: Callable[[Any, str, str, Path, str], Any]
+    decompress: Callable[[Any], str]
+    restore_arango_dump: Callable[..., None]
+    drop_database: Callable[[str], None]
+    ensure_named_graph: Callable[[], None]
+    ensure_payload_indexes: Callable[[], Any]
+    staging_writer: Callable[[str], Any]
+
+    @classmethod
+    def real(cls, endpoints: StoreEndpoints) -> AddOps:
+        """Wire the real restore functions to ``endpoints``.
+
+        Both dump restores (into the staging database and, structure only, into the live one)
+        go through the analyzer-safe path the baseline importer uses: the custom analyzers a
+        search view names are created before ``arangorestore`` builds the view.
+
+        Args:
+            endpoints: The live stores and the schema whose names every op uses.
+
+        Returns:
+            The ops.
+        """
+        names = resolve_schema_names(endpoints.kg_schema)
+        url, user, password = endpoints.arango_url, endpoints.username, endpoints.password
+
+        def restore(db, dump_dir, *, import_data=True):
+            restore_ops.ensure_view_analyzers(url, db, user, password, dump_dir)
+            restore_ops.restore_arango_dump(
+                url, db, user, password, dump_dir, import_data=import_data
+            )
+
+        def download(client, tag, asset, dest, sha256):
+            return client.download_asset(tag, asset, dest, sha256)
+
+        return cls(
+            download=download,
+            decompress=lambda archive: restore_ops.decompress(archive),
+            restore_arango_dump=restore,
+            drop_database=lambda db: restore_ops.drop_database(url, db, user, password),
+            ensure_named_graph=lambda: restore_ops.ensure_named_graph(
+                url,
+                endpoints.database,
+                user,
+                password,
+                graph_name=names["graph"],
+                entities=names["entities"],
+                relationships=names["relationships"],
+            ),
+            ensure_payload_indexes=lambda: stores.ensure_payload_indexes(endpoints),
+            staging_writer=lambda db: writers.ArangoConsumerWriter.connect(
+                url,
+                db,
+                user,
+                password,
+                entities=names["entities"],
+                relationships=names["relationships"],
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class AddResult:
+    """What an add did.
+
+    Attributes:
+        release: The release added.
+        baseline_tag: The tag of the baseline it was added from.
+        head_sha: The release's cursor after the add: the baseline's head, or the last diff's.
+        counts: The release's points, entities and edges in the stores afterwards.
+        diffs_applied: How many diffs were replayed after the baseline.
+        readd: Whether the install held this release already, or the stores held leftovers of
+            an add of it that did not finish; either way its old data was removed first.
+    """
+
+    release: str
+    baseline_tag: str
+    head_sha: str
+    counts: ReleaseCounts
+    diffs_applied: int
+    readd: bool
+
+
+class _Progress:
+    """Whether a live store has been written yet (decides what a failure cleans up)."""
+
+    live_written = False
+
+
+def add_release(
+    entry: ReleaseEntry,
+    *,
+    client,
+    endpoints: StoreEndpoints,
+    qdrant,
+    arango,
+    state_dir: Path,
+    work_dir: Path,
+    mode: str,
+    now: Callable[[], str],
+    index: ReleaseIndex,
+    readd: bool = False,
+    ops: AddOps | None = None,
+) -> AddResult:
+    """Merge one release's newest baseline into the shared stores, then follow its chain.
+
+    The steps run in a fixed order. (1) Check the install. (2) Fetch the feed, plan from its
+    newest baseline, write the restoring marker. (3) Download both baseline assets. (4) Restore
+    the dump into the staging database and check it. (5) Check every point in the bundle.
+    (6) Create the live structure if there is none, and remove this release's leftovers.
+    (7) Merge entities, then edges, then upsert the points. (8) Drop the staging database,
+    record the release, replay its diffs, ensure the payload indexes, remove the marker, save
+    and publish the search defaults. Steps 4 and 5 finish before anything live is written, so
+    a failed check leaves the live stores and the state file as they were.
+
+    Args:
+        entry: The release to add, from the release index.
+        client: The release's ``ReleaseClient`` (from ``feed_client``).
+        endpoints: The live stores and the KG schema.
+        qdrant: The live Qdrant writer.
+        arango: The live Arango writer.
+        state_dir: The install's state directory.
+        work_dir: Scratch space for downloads; this add's files are removed once it succeeds.
+        mode: ``"follow-current"`` or ``"pinned"``.
+        now: Returns the current time as an ISO string.
+        index: The release index, for publishing the search defaults.
+        readd: Allow adding a release the state already holds; its data is replaced.
+        ops: The side-effecting ops; ``AddOps.real(endpoints)`` when None.
+
+    Returns:
+        What was added.
+
+    Raises:
+        LegacyInstall: The stores hold data but the install has no release state.
+        ValueError: The state already holds the release and ``readd`` is False; ``mode`` is
+            unknown; or the staging database name is the live database's.
+        ReleaseCheckFailed: The baseline is not a point bundle; the staged graph or the points
+            belong to another release or do not fit the stores; or the live graph holds only
+            one of its two collections. Nothing live has been written.
+        ChecksumError: A download does not match the manifest.
+        SchemaVersionError, ManifestError: The feed is not a v5 feed for this release.
+    """
+    release = entry.name
+    ops = ops or AddOps.real(endpoints)
+    names = resolve_schema_names(endpoints.kg_schema)
+    staging = f"{STAGING_PREFIX}{release}"
+    if staging == endpoints.database:
+        raise ValueError(f"the staging database {staging!r} would be the live database")
+    if mode not in state_mod._MODES:
+        raise ValueError(f"mode {mode!r} is not one of {sorted(state_mod._MODES)}")
+
+    # 1. Check the install. Reads only.
+    marker = state_mod.restoring_path(state_dir, release)
+    marker_before = marker.exists()
+    current = state_mod.load(state_dir)
+    if current is None:
+        _refuse_legacy_data(qdrant, arango, release, our_marker=marker_before)
+        current = state_mod.ReleaseState()
+    elif release in current.held and not readd:
+        raise ValueError(
+            f"this install already holds release {release!r}; re-add it to replace its data"
+        )
+    held_before = release in current.held
+
+    # 2. Fetch, plan from the newest baseline, mark the add as in flight.
+    manifest = fetch_feed_manifest(client, entry)
+    plan = plan_release_update(None, manifest)  # no cursor: the newest baseline, then its diffs
+    baseline = plan.baseline
+    fmt = baseline.get("format", "snapshot")
+    if fmt != "bundle":
+        raise ReleaseCheckFailed(release, f"its baseline is a {fmt}, not a point bundle")
+    _write_marker(marker, release, now)
+
+    scratch = Path(work_dir) / f"add-{release}"
+    progress = _Progress()
+    try:
+        removed = _baseline_into_live(
+            release,
+            baseline,
+            client=client,
+            qdrant=qdrant,
+            arango=arango,
+            names=names,
+            staging=staging,
+            live_db=endpoints.database,
+            scratch=scratch,
+            ops=ops,
+            progress=progress,
+        )
+    except BaseException:
+        if not progress.live_written and not marker_before:
+            marker.unlink(missing_ok=True)  # nothing live was touched: leave no trace
+        raise
+
+    # 8. Finish: record the release, replay its diffs, then publish.
+    current.held[release] = state_mod.HeldRelease(
+        release,
+        mode,
+        cursor=baseline["head_sha"],
+        last_update={"at": now(), "outcome": "added", "applied": 0},
+    )
+    state_mod.save(state_dir, current)  # apply_chain reads and advances this cursor
+    applied = apply_chain(
+        release,
+        plan.diffs,
+        client=client,
+        qdrant=qdrant,
+        arango=arango,
+        state_dir=state_dir,
+        work_dir=scratch,
+    )
+    final = state_mod.load(state_dir)  # apply_chain moved the cursor on
+    held = final.held[release]
+    held.last_update = {"at": now(), "outcome": "added", "applied": applied}
+    ops.ensure_payload_indexes()
+    marker.unlink(missing_ok=True)
+    state_mod.save(state_dir, final)
+    state_mod.publish_search_defaults(state_dir, final, index)
+    discard(scratch)
+    return AddResult(
+        release=release,
+        baseline_tag=baseline["tag"],
+        head_sha=held.cursor or baseline["head_sha"],
+        counts=stores.count_release(qdrant, arango, release),
+        diffs_applied=applied,
+        readd=held_before or removed,
+    )
+
+
+def _baseline_into_live(
+    release, baseline, *, client, qdrant, arango, names, staging, live_db, scratch, ops, progress
+) -> bool:
+    """Steps 3 to 7: download, stage and check, then write the live stores.
+
+    Returns:
+        Whether leftovers of this release were removed before the merge.
+    """
+    # 3. Download both baseline assets (each sha256 verified by the client).
+    scratch.mkdir(parents=True, exist_ok=True)
+    tag, assets, sums = baseline["tag"], baseline["assets"], baseline["sha256"]
+    q_path = Path(
+        ops.download(client, tag, assets["qdrant"], scratch / assets["qdrant"], sums["qdrant"])
+    )
+    a_path = ops.download(client, tag, assets["arango"], scratch / assets["arango"], sums["arango"])
+    dump_dir = ops.decompress(a_path)
+
+    # 4. Stage the graph. A staging database left by a killed run is dropped first.
+    ops.drop_database(staging)
+    try:
+        ops.restore_arango_dump(staging, dump_dir, import_data=True)
+        staged = ops.staging_writer(staging)
+        _check_staged_graph(staged, release, names)
+
+        # 5. Qdrant pass 1: read the bundle from disk and check every point.
+        cfg = baseline["qdrant_collection"]
+        _check_points(q_path, release, cfg["size"], qdrant.vector_size())
+
+        # 6. Live structure, then this release's leftovers. The first live writes.
+        restore_structure = _live_structure_missing(arango, release, names)
+        progress.live_written = True
+        if restore_structure:
+            ops.restore_arango_dump(live_db, dump_dir, import_data=False)
+            ops.ensure_named_graph()
+        if qdrant.vector_size() is None:
+            qdrant.ensure_collection(
+                cfg["size"], cfg["distance"], cfg["hnsw_m"], cfg["hnsw_ef_construct"]
+            )
+        removed = _remove_leftovers(qdrant, arango, release)
+
+        # 7. Merge entities, then edges; then Qdrant pass 2 reads the bundle again.
+        _merge_entities(staged, arango, release)
+        _merge_edges(staged, arango, release)
+        qdrant.upsert_points(_point_tuples(q_path), batch=QDRANT_BATCH)
+    except BaseException as exc:
+        _drop_after_failure(ops, staging, exc)
+        raise
+    ops.drop_database(staging)
+    return removed
+
+
+def _refuse_legacy_data(qdrant, arango, release, *, our_marker) -> None:
+    """With no release state, allow only empty stores, or this release's own leftovers.
+
+    Leftovers count as ours only when the restoring marker says an add of this release was in
+    flight AND every point and entity stored is tagged with this release. Anything else is a
+    single-release install, which must be migrated first; its records are never merged with.
+
+    Raises:
+        LegacyInstall: The stores hold data that is not this release's leftovers.
+    """
+    points, entities = qdrant.point_count(), arango.entity_count()
+    if not points and not entities:
+        return
+    if (
+        our_marker
+        and points == qdrant.count_points_in_release(release)
+        and (not entities or entities == arango.count_entities_tagged(release))
+    ):
+        return
+    raise LegacyInstall()
+
+
+def _write_marker(marker: Path, release: str, now: Callable[[], str]) -> None:
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(
+        json.dumps({"release": release, "started_at": now()}) + "\n", encoding="utf-8"
+    )
+
+
+def _count(n: int, one: str, many: str) -> str:
+    return (one if n == 1 else many).format(n=n)
+
+
+def _only_this_release(edge: dict, release: str) -> bool:
+    prov = edge.get("provenance")
+    return (
+        isinstance(prov, list)
+        and bool(prov)
+        and all(isinstance(e, dict) and e.get("release") == release for e in prov)
+    )
+
+
+def _check_staged_graph(staged, release: str, names: dict) -> None:
+    """Step 4's checks on the staging database. Reads only.
+
+    Raises:
+        ReleaseCheckFailed: Its collections are not the live schema's, an entity's
+            ``releases`` is not exactly ``[release]``, or an edge's provenance is empty or
+            names another release.
+    """
+    expected = {names["entities"], names["relationships"]}
+    found = staged.collection_names()
+    if found != expected:
+        raise ReleaseCheckFailed(
+            release,
+            f"the staged graph holds the collections {', '.join(sorted(found)) or 'none'}, "
+            f"not {names['entities']} and {names['relationships']}",
+        )
+    foreign = sum(
+        1
+        for batch in staged.iter_entities(ARANGO_BATCH)
+        for doc in batch
+        if doc.get("releases") != [release]
+    )
+    if foreign:
+        raise ReleaseCheckFailed(
+            release,
+            _count(
+                foreign,
+                "{n} staged entity belongs to another release",
+                "{n} staged entities belong to another release",
+            ),
+        )
+    bad = sum(
+        1
+        for batch in staged.iter_edges(ARANGO_BATCH)
+        for doc in batch
+        if not _only_this_release(doc, release)
+    )
+    if bad:
+        raise ReleaseCheckFailed(
+            release,
+            _count(
+                bad,
+                "{n} staged edge carries provenance from another release, or none",
+                "{n} staged edges carry provenance from another release, or none",
+            ),
+        )
+
+
+def _is_point_upsert(rec: dict) -> bool:
+    return (
+        rec.get("kind") == "point"
+        and rec.get("op") == "upsert"
+        and all(k in rec for k in ("id", "vector", "payload"))
+    )
+
+
+def _check_points(path: Path, release: str, size: int, live_size: int | None) -> None:
+    """Qdrant pass 1: every record is a point of this release with a vector that fits.
+
+    Raises:
+        ReleaseCheckFailed: The live collection's vectors are another size; a record is not a
+            point upsert; a point's ``payload.release`` is not ``release``; or a vector is not
+            ``size`` long.
+    """
+    if live_size is not None and live_size != size:
+        raise ReleaseCheckFailed(
+            release, f"the feed's vectors are {size} long but the collection's are {live_size}"
+        )
+    other = foreign = wrong_size = 0
+    for rec in bundle.read_bundle(path):
+        if records.is_header(rec):
+            continue
+        if not _is_point_upsert(rec):
+            other += 1
+            continue
+        payload = rec["payload"]
+        if not isinstance(payload, dict) or payload.get("release") != release:
+            foreign += 1
+        vector = rec["vector"]
+        if not isinstance(vector, list) or len(vector) != size:
+            wrong_size += 1
+    if other:
+        raise ReleaseCheckFailed(
+            release,
+            _count(
+                other,
+                "{n} record in the point bundle is not a point upsert",
+                "{n} records in the point bundle are not point upserts",
+            ),
+        )
+    if foreign:
+        raise ReleaseCheckFailed(
+            release,
+            _count(
+                foreign,
+                "{n} point in the bundle belongs to another release",
+                "{n} points in the bundle belong to another release",
+            ),
+        )
+    if wrong_size:
+        raise ReleaseCheckFailed(
+            release,
+            _count(
+                wrong_size,
+                "{n} point has a vector that is not " + str(size) + " long",
+                "{n} points have vectors that are not " + str(size) + " long",
+            ),
+        )
+
+
+def _point_tuples(path: Path) -> Iterator[tuple[Any, Any, Any]]:
+    """Qdrant pass 2: stream ``(id, vector, payload)`` for every point in the bundle."""
+    for rec in bundle.read_bundle(path):
+        if not records.is_header(rec) and _is_point_upsert(rec):
+            yield rec["id"], rec["vector"], rec["payload"]
+
+
+def _live_structure_missing(arango, release: str, names: dict) -> bool:
+    """Whether the live graph needs its structure restored. Reads only.
+
+    Returns:
+        True when neither KG collection exists, False when both do.
+
+    Raises:
+        ReleaseCheckFailed: Exactly one exists. A structure restore would recreate it empty,
+            losing what it holds.
+    """
+    wanted = (names["entities"], names["relationships"])
+    have = arango.collection_names()
+    present = [n for n in wanted if n in have]
+    if len(present) == len(wanted):
+        return False
+    if not present:
+        return True
+    missing = next(n for n in wanted if n not in have)
+    raise ReleaseCheckFailed(
+        release,
+        f"the live graph has {present[0]} but not {missing}; it needs repair before a "
+        "release can be added",
+    )
+
+
+def _remove_leftovers(qdrant, arango, release: str) -> bool:
+    """Remove this release's data if any is stored (an unfinished add, or a re-add).
+
+    Returns:
+        Whether anything was there to remove.
+    """
+    found = stores.count_release(qdrant, arango, release)
+    if not (found.points or found.entities or found.edges):
+        return False
+    stores.remove_release_data(release, qdrant=qdrant, arango=arango)
+    return True
+
+
+def _bare(doc: dict) -> dict:
+    """A copy of ``doc`` without the store-managed ``_id`` and ``_rev``."""
+    return {k: v for k, v in doc.items() if k not in _STORE_MANAGED}
+
+
+def _merge_entities(staged, arango, release: str) -> None:
+    """Merge every staged entity into the live graph, one batch of keys at a time."""
+    for batch in staged.iter_entities(ARANGO_BATCH):
+        live = arango.get_entities([d["_key"] for d in batch])
+        merged = []
+        for doc in batch:
+            stored = live.get(doc["_key"])
+            if stored is None:
+                merged.append(_bare(doc))
+            else:
+                merged.append(_bare(release_ops.merge_entity(stored, doc, release)))
+        arango.put_entities(merged)
+
+
+def _merge_edges(staged, arango, release: str) -> None:
+    """Merge every staged edge into the live graph, one batch of keys at a time."""
+    for batch in staged.iter_edges(ARANGO_BATCH):
+        live = arango.get_edges([d["_key"] for d in batch])
+        merged = []
+        for doc in batch:
+            stored = live.get(doc["_key"])
+            if stored is None:
+                merged.append(_bare(doc))
+            else:
+                merged.append(_bare(release_ops.merge_edge_provenance(stored, doc, release)))
+        arango.put_edges(merged)
+
+
+def _drop_after_failure(ops: AddOps, staging: str, exc: BaseException) -> None:
+    """Drop the staging database after a failure without hiding the failure itself."""
+    try:
+        ops.drop_database(staging)
+    except Exception as drop_exc:
+        exc.add_note(
+            f"the staging database {staging} was not dropped ({type(drop_exc).__name__}); "
+            "the next add of this release drops it first"
+        )

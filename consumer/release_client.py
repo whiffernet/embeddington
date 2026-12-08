@@ -20,6 +20,11 @@ class ReleaseClient:
         self._diffs_tag = diffs_tag
         self._manifest_name = manifest_name
 
+    @property
+    def diffs_tag(self):
+        """The release tag holding the manifest and the diff assets."""
+        return self._diffs_tag
+
     def _asset_url(self, tag, asset):
         return f"https://github.com/{self._repo}/releases/download/{tag}/{asset}"
 

@@ -243,9 +243,21 @@ def _tagged(doc, release):
 
 
 class _CollectionTable(dict):
-    """name -> {key: doc}; calling it lists collections, like python-arango's db.collections()."""
+    """name -> {key: doc}; calling it lists collections, like python-arango's db.collections().
+
+    Listing honours the owning database's ``db_exists`` and ``server_error`` knobs the way the
+    driver does: it raises CollectionListError (404, error 1228) for a database that does not
+    exist, and the configured error for a server that says no.
+    """
+
+    owner = None  # the FakeArangoDb this table belongs to, when there is one
 
     def __call__(self):
+        if self.owner is not None:
+            if self.owner.server_error is not None:
+                raise _arango_server_error(CollectionListError, *self.owner.server_error)
+            if not self.owner.db_exists:
+                raise _arango_server_error(CollectionListError, 1228, "database not found")
         return [{"name": n, "system": False} for n in self]
 
 
@@ -275,6 +287,7 @@ class FakeArangoDb:
                 "relationships_v3": {},
             }
         )
+        self.collections.owner = self
         self.db_exists = True  # flip to False to simulate "database not found"
         self.server_error = None  # (error_code, message, status_code) to raise on any access
         self.aql = _FakeAql(self)

@@ -183,6 +183,27 @@ def test_collection_names_reports_every_collection_the_database_holds():
     )
 
 
+def test_collection_names_of_an_absent_database_is_empty():
+    """A fresh install has no live database yet; that reads as "no collections"."""
+    db = FakeArangoDb()
+    db.db_exists = False
+    arango = writers.ArangoConsumerWriter(
+        db, entities="entities_v3", relationships="relationships_v3"
+    )
+    assert arango.collection_names() == set()
+
+
+def test_collection_names_propagates_a_real_failure():
+    """A 401 or a 503 is not an empty database and must not read as one."""
+    db = FakeArangoDb()
+    db.server_error = (11, "not authorized", 401)
+    arango = writers.ArangoConsumerWriter(
+        db, entities="entities_v3", relationships="relationships_v3"
+    )
+    with pytest.raises(Exception, match="not authorized"):
+        arango.collection_names()
+
+
 def test_collection_names_skips_system_collections():
     class _WithSystem(dict):
         def __call__(self):
