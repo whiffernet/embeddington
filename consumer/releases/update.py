@@ -7,10 +7,12 @@ it has opted into. The whole run holds the install lock.
 Each held release is handled on its own, in index order and then the ones the index no longer
 lists, and a failure stops only that release:
 
-- the index no longer lists it: ``not-offered``; its data is kept and nothing is proposed;
-- its restoring marker is there (an add or re-add of it was killed part way): ``needs-readd``
-  and a ``release-readd`` proposal; nothing is fetched or applied, so no diff is walked onto
-  half-merged data;
+- the index no longer lists it: ``not-offered``; its data is kept and nothing is proposed.
+  This is checked first: with no index entry there is nothing to fetch or re-add. If its
+  restoring marker is there too, the outcome and ``last_update`` say its data is incomplete;
+- its restoring marker is there (an add or re-add of it was killed before its baseline was
+  recorded): ``needs-readd``, marked incomplete, and a ``release-readd`` proposal; nothing is
+  fetched or applied, so no diff is walked onto half-merged data;
 - its feed's plan is ``up_to_date``: ``up-to-date``; ``diffs``: they are applied with
   ``apply_chain``, which saves the release's cursor after each (``updated``);
 - the plan is ``baseline`` (a refreshed baseline, or a cursor the retained chain no longer
@@ -18,11 +20,13 @@ lists, and a failure stops only that release:
 - the fetch, the plan or a diff fails: ``failed``, with the error.
 
 Then follow-current: when the index's current release is not held and the install holds a
-``follow-current`` release, the current release is added as ``follow-current``. Once the
-current release is held, and its add (if this run made one) did not fail, every other
-``follow-current`` release the index still offers is proposed for drop; a ``pinned`` release
-never is. Every offered release the install neither holds nor tried to add this run is proposed
-for add, so a new release is never silent.
+``follow-current`` release, the current release is added as ``follow-current``. Only once the
+current release is complete (held, no restoring marker, and ``added``, ``updated`` or
+``up-to-date`` in this run) is every other ``follow-current`` release the index still offers
+proposed for drop. A ``pinned`` release and the named default never are. A release with both a
+drop and a re-add proposal gets the drop first: they are its two choices. Every offered release
+the install neither holds nor tried to add this run is proposed for add, so a new release is
+never silent.
 
 Each held release's ``last_update`` is recorded as soon as it is handled, and the search
 defaults are published once at the end. A named default is never touched. Proposals are
@@ -48,6 +52,8 @@ from embeddington.apply.cursor import UpdatePlan, plan_release_update
 from embeddington.errors import ManifestError
 
 FOLLOW_CURRENT = "follow-current"
+_COMPLETE = frozenset({"added", "updated", "up-to-date"})  # a current release that is whole
+_ALSO_DROP = " It is no longer the current release, so dropping it is the other choice."
 
 
 @dataclass(frozen=True)
@@ -63,12 +69,16 @@ class ReleaseOutcome:
         error: What failed, for ``"failed"``; None otherwise. Usually an ``EmbeddingtonError``;
             a download that is not there is the fetcher's ``FileNotFoundError``, and a network
             or store failure keeps its own type, so the caller can tell them apart.
+        incomplete: The release's restoring marker is there: an add or re-add of it stopped
+            before its baseline was recorded, so its data is incomplete. Set with
+            ``"needs-readd"``, and with ``"not-offered"``, where no re-add can be proposed.
     """
 
     release: str
     outcome: str
     applied: int = 0
     error: Exception | None = None
+    incomplete: bool = False
 
 
 @dataclass(frozen=True)
@@ -116,8 +126,8 @@ def update_releases(
     Returns:
         ``(outcomes, proposals)``. Outcomes are in the order the releases were handled: the
         held ones in index order, then the held ones the index no longer lists (by name), then
-        the current release if this run added it. Proposals are the ``release-readd`` ones as
-        their releases were handled, then the ``release-drop`` ones in index order, then the
+        the current release if this run added it. Proposals follow the same order of releases:
+        for each, its ``release-drop`` and then its ``release-readd``; then the
         ``release-add`` ones in index order. With no release state and empty stores, both are
         empty and nothing is written.
 
@@ -157,8 +167,9 @@ def _update_locked(
     index = index_loader()  # without the index there are no feeds: a failure here propagates
 
     outcomes: list[ReleaseOutcome] = []
-    proposals: list[Proposal] = []
-    for name in _held_order(start, index):
+    readds: dict[str, Proposal] = {}
+    handled = _held_order(start, index)
+    for name in handled:
         outcome, proposal = _update_one(
             name,
             index.get(name),
@@ -172,7 +183,7 @@ def _update_locked(
         _record(state_dir, outcome, now)
         outcomes.append(outcome)
         if proposal is not None:
-            proposals.append(proposal)
+            readds[name] = proposal
 
     tried = None
     current = index.get(index.current)  # parse_index guarantees it is listed
@@ -199,18 +210,29 @@ def _update_locked(
     final = state_mod.load(state_dir)
     if final is None:  # the state was there at the start and only this run writes it
         raise ManifestError("the release state disappeared during the update")
-    current_held = index.current in final.held and (tried is None or tried.outcome != "failed")
-    if current_held:
+    drops: dict[str, Proposal] = {}
+    if _current_is_complete(index.current, outcomes, final, state_dir):
+        named_default = None if final.default_release == "current" else final.default_release
         for entry in index.releases:
             held = final.held.get(entry.name)
-            if held and held.mode == FOLLOW_CURRENT and entry.name != index.current:
-                proposals.append(
-                    Proposal(
-                        "release-drop",
-                        entry.name,
-                        f"{entry.label} is no longer the current release",
-                    )
+            if (
+                held
+                and held.mode == FOLLOW_CURRENT
+                and entry.name != index.current
+                and entry.name != named_default
+            ):
+                drops[entry.name] = Proposal(
+                    "release-drop", entry.name, f"{entry.label} is no longer the current release"
                 )
+    proposals: list[Proposal] = []
+    for name in handled:  # drops are only for offered, held releases, so all are here
+        if name in drops:
+            proposals.append(drops[name])
+        if name in readds:
+            readd = readds[name]
+            if name in drops:  # keeping it and dropping it are its two choices
+                readd = Proposal(readd.kind, readd.release, readd.why + _ALSO_DROP)
+            proposals.append(readd)
     for entry in index.releases:
         if entry.name not in final.held and (tried is None or entry.name != tried.release):
             proposals.append(
@@ -225,6 +247,22 @@ def _update_locked(
     if final.held:
         state_mod.publish_search_defaults(state_dir, final, index)
     return outcomes, proposals
+
+
+def _current_is_complete(
+    current: str, outcomes: list[ReleaseOutcome], final: state_mod.ReleaseState, state_dir: Path
+) -> bool:
+    """Whether the current release is whole tonight, so an older one may be offered for drop.
+
+    It must be held, have no restoring marker, and have been added, updated or found up to date
+    in this run: a failed diff or a needed re-add waits for a later run.
+    """
+    outcome = next((o.outcome for o in outcomes if o.release == current), None)
+    return (
+        current in final.held
+        and not state_mod.restoring_path(state_dir, current).exists()
+        and outcome in _COMPLETE
+    )
 
 
 def _held_order(state: state_mod.ReleaseState, index: ReleaseIndex) -> list[str]:
@@ -244,11 +282,16 @@ def _update_one(
     state_dir: Path,
     work_dir: Path,
 ) -> tuple[ReleaseOutcome, Proposal | None]:
-    """Handle one held release. Never raises: a failure is the release's ``failed`` outcome."""
+    """Handle one held release. Never raises: a failure is the release's ``failed`` outcome.
+
+    Not-offered is checked before the marker: with no index entry there is no label, no feed and
+    no re-add to propose, only data to keep and report.
+    """
+    unfinished = state_mod.restoring_path(state_dir, name).exists()
     if entry is None:
-        return ReleaseOutcome(name, "not-offered"), None
-    if state_mod.restoring_path(state_dir, name).exists():
-        return ReleaseOutcome(name, "needs-readd"), _readd(
+        return ReleaseOutcome(name, "not-offered", incomplete=unfinished), None
+    if unfinished:
+        return ReleaseOutcome(name, "needs-readd", incomplete=True), _readd(
             entry, f"{entry.label}'s last add did not finish"
         )
     scratch = Path(work_dir) / f"update-{name}"
@@ -334,7 +377,8 @@ def _record(state_dir: Path, outcome: ReleaseOutcome, now: Callable[[], str]) ->
     """Save ``outcome`` as its release's ``last_update``, if the state holds the release.
 
     A failure adds ``error_code`` (the exception's class name) and ``message`` (its text; the
-    engine's error texts carry no password, credentialed URL or document text).
+    engine's error texts carry no password, credentialed URL or document text). Incomplete data
+    adds ``incomplete: true`` and a ``message`` saying so.
     """
     latest = state_mod.load(state_dir)
     if latest is None or outcome.release not in latest.held:
@@ -343,5 +387,14 @@ def _record(state_dir: Path, outcome: ReleaseOutcome, now: Callable[[], str]) ->
     if outcome.error is not None:
         record["error_code"] = type(outcome.error).__name__
         record["message"] = str(outcome.error)
+    if outcome.incomplete:
+        record["incomplete"] = True
+        record["message"] = (
+            f"the last add or re-add of {outcome.release} did not finish and this release is "
+            "no longer offered; its data is incomplete"
+            if outcome.outcome == "not-offered"
+            else f"the last add or re-add of {outcome.release} did not finish; its data is "
+            "incomplete until it is added again"
+        )
     latest.held[outcome.release].last_update = record
     state_mod.save(state_dir, latest)

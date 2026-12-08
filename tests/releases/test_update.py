@@ -12,6 +12,7 @@ import json
 import pytest
 
 from consumer.releases import add as add_mod
+from consumer.releases import chain as chain_mod
 from consumer.releases import errors, state, stores
 from consumer.releases import update as update_mod
 from consumer.releases.index import feed_client, parse_index
@@ -363,7 +364,15 @@ def test_a_held_release_with_a_restoring_marker_proposes_readd_and_applies_nothi
     ]
     assert _picture_of(stack, "a") == a_before  # the diff was not walked onto it
     assert _held(stack)["a"].cursor == "a-base"
-    assert _held(stack)["a"].last_update == {"at": LATER, "outcome": "needs-readd", "applied": 0}
+    assert _held(stack)["a"].last_update == {
+        "at": LATER,
+        "outcome": "needs-readd",
+        "applied": 0,
+        "incomplete": True,
+        "message": "the last add or re-add of a did not finish; its data is incomplete until "
+        "it is added again",
+    }
+    assert outcomes[0].incomplete is True and outcomes[1].incomplete is False
     assert _requested(stack, "a") == []  # nothing fetched for it, no surprise download
     assert state.restoring_path(stack.state_dir, "a").exists()  # left for the re-add
 
@@ -434,6 +443,7 @@ def test_a_failed_add_of_the_new_current_proposes_no_drop(tmp_path, missing):
     assert proposals == []  # no drop of a while c is missing, and c is not proposed twice
     held = _held(stack)
     assert held["a"].mode == "follow-current"
+    assert not [p for p in stack.work_dir.rglob("*") if p.is_file()]  # no download left behind
     if missing == "diff":  # c is recorded, so its failure is recorded too
         assert held["c"].last_update["outcome"] == "failed"
         assert held["c"].last_update["error_code"] == "FileNotFoundError"
@@ -451,6 +461,189 @@ def test_a_state_holding_no_release_proposes_every_offered_one_and_publishes_not
     assert outcomes == []
     assert _kinds(proposals) == [("release-add", "a"), ("release-add", "b")]
     assert stack.snapshot() == before  # no default to publish while nothing is held
+
+
+# --- review fixes: complete before a drop, both choices, the named default, incomplete data ---
+
+
+class Killed(RuntimeError):
+    """Stands in for the process dying part way through a diff."""
+
+
+def _c_with_a_diff(tmp_path):
+    c_diff = fx.diff_records("c", "c-base", "c-d1", [records.edge_delete_in_release("c", "RC")])
+    return _c_feed(tmp_path, diffs=[c_diff])
+
+
+def test_a_diff_failure_in_the_new_currents_add_resumes_next_run_and_only_then_drops(tmp_path):
+    stack = _stack(tmp_path, a="follow-current")
+    stack.set_feed(_c_with_a_diff(tmp_path))
+    diff = stack.feeds["c"].assets.pop("c-d1.jsonl.zst")  # not uploaded yet tonight
+
+    outcomes, proposals = _update(stack, _index("c", "c", "a"))
+
+    assert _summary(outcomes) == [
+        ("a", "up-to-date", 0, None),
+        ("c", "failed", 0, "FileNotFoundError"),
+    ]
+    assert proposals == []  # c is not complete, so a is not offered for drop yet
+    held = _held(stack)
+    assert held["c"].cursor == "c-base"  # c is whole at its baseline ...
+    assert not state.restoring_path(stack.state_dir, "c").exists()  # ... and not an unfinished add
+
+    stack.feeds["c"].assets["c-d1.jsonl.zst"] = diff  # the next night the diff is there
+    outcomes, proposals = _update(stack, _index("c", "c", "a"))
+
+    assert _summary(outcomes) == [("c", "updated", 1, None), ("a", "up-to-date", 0, None)]
+    assert _held(stack)["c"].cursor == "c-d1"
+    assert "RC" not in stack.live.collections[fx.RELATIONSHIPS]
+    # The chain resumed from the cursor: only the manifest and the one diff were fetched.
+    assert [u.rsplit("/", 1)[1] for u in _requested(stack, "c")] == [
+        "manifest.json",
+        "c-d1.jsonl.zst",
+    ]
+    assert proposals == [
+        update_mod.Proposal("release-drop", "a", "Alpha is no longer the current release")
+    ]
+
+
+def test_an_add_killed_during_its_chain_leaves_the_release_held_and_the_next_update_resumes(
+    tmp_path, monkeypatch
+):
+    stack = fx.Stack(tmp_path)
+    second = fx.diff_records("a", "a-d1", "a-d2", [records.edge_delete_in_release("a", "RA")])
+    stack.set_feed(fx.build_feed("a", tmp_path / "d", diffs=[_deletes_in_a(), second]))
+    real = chain_mod.apply_release_diff
+    calls = []
+
+    def dies_on_the_second(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise Killed("killed in a diff")
+        return real(*args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(chain_mod, "apply_release_diff", dies_on_the_second)
+        with pytest.raises(Killed):
+            stack.add("a", mode="follow-current")
+
+    held = _held(stack)
+    assert held["a"].cursor == "a-d1"  # the baseline and the first diff are in
+    assert "RA" in stack.live.collections[fx.RELATIONSHIPS]  # the second diff is not
+    assert not state.restoring_path(stack.state_dir, "a").exists()
+    assert not (stack.work_dir / "add-a").exists()  # its downloads went with it
+
+    outcomes, proposals = _update(stack, _index("a", "a"))
+
+    assert _summary(outcomes) == [("a", "updated", 1, None)]
+    assert proposals == []
+    assert _held(stack)["a"].cursor == "a-d2"
+    assert "RA" not in stack.live.collections[fx.RELATIONSHIPS]
+
+
+@pytest.mark.parametrize("left", ["marker", "not-held"])
+def test_no_drop_unless_the_current_is_held_without_a_marker_whatever_the_add_reports(
+    tmp_path, left
+):
+    """The update checks the current release itself, not only what the add says it did."""
+    stack = _stack(tmp_path, a="follow-current")
+
+    def add(entry, **kwargs):
+        if left == "marker":  # recorded, but its add's marker is still there
+            st = state.load(stack.state_dir)
+            st.held["c"] = state.HeldRelease("c", "follow-current", cursor="c-base")
+            state.save(stack.state_dir, st)
+            _mark(stack, "c")
+        return add_mod.AddResult("c", "feed-c", "c-base", stores.ReleaseCounts(2, 3, 2), 0, False)
+
+    outcomes, proposals = update_mod.update_releases(
+        index_loader=lambda: _index("c", "c", "a"),
+        client_for=lambda entry: None,
+        endpoints=fx.ENDPOINTS,
+        qdrant=stack.qdrant,
+        arango=stack.arango,
+        state_dir=stack.state_dir,
+        work_dir=stack.work_dir,
+        now=lambda: LATER,
+        add=add,
+    )
+
+    assert _summary(outcomes)[-1] == ("c", "added", 0, None)
+    assert [p for p in proposals if p.kind == "release-drop"] == []
+
+
+def test_a_follow_current_release_with_a_new_baseline_gets_the_drop_then_the_readd(tmp_path):
+    stack = _stack(tmp_path, a="follow-current", b="pinned")
+    stack.set_feed(_c_feed(tmp_path))
+    _update(stack, _index("c", "c", "a", "b"))  # c is added and complete
+    _with_diffs(stack, tmp_path, "a", _deletes_in_a())
+    manifest = stack.feeds["a"].manifest
+    manifest["baselines"][-1]["head_sha"] = "a-rebased"
+    manifest["diffs"][0]["prev_sha"] = "a-rebased"
+
+    outcomes, proposals = _update(stack, _index("c", "c", "a", "b"))
+
+    assert ("a", "needs-readd", 0, None) in _summary(outcomes)
+    assert proposals == [  # the two choices for a, the drop first
+        update_mod.Proposal("release-drop", "a", "Alpha is no longer the current release"),
+        update_mod.Proposal(
+            "release-readd",
+            "a",
+            "Alpha has a new baseline that this install's updates cannot reach: adding it "
+            "again replaces its data, about 628 MB to download. It is no longer the current "
+            "release, so dropping it is the other choice.",
+        ),
+    ]
+
+
+def test_a_named_default_is_never_proposed_for_drop(tmp_path):
+    stack = _stack(tmp_path, a="follow-current", b="follow-current")
+    st = state.load(stack.state_dir)
+    st.default_release = "a"
+    state.save(stack.state_dir, st)
+    stack.set_feed(_c_feed(tmp_path))
+
+    outcomes, proposals = _update(stack, _index("c", "c", "a", "b"))
+
+    assert ("c", "added", 0, None) in _summary(outcomes)
+    assert proposals == [
+        update_mod.Proposal("release-drop", "b", "Beta is no longer the current release")
+    ]
+    assert (stack.state_dir / "current_release").read_text() == "a\n"
+
+
+def test_a_retired_release_whose_add_did_not_finish_is_reported_incomplete_and_never_raises(
+    tmp_path,
+):
+    stack = _stack(tmp_path, a="pinned", b="pinned")
+    _mark(stack, "b")  # a re-add of b was killed part way, and then b was retired upstream
+    b_before = _picture_of(stack, "b")
+    incomplete = {
+        "at": LATER,
+        "outcome": "not-offered",
+        "applied": 0,
+        "incomplete": True,
+        "message": "the last add or re-add of b did not finish and this release is no longer "
+        "offered; its data is incomplete",
+    }
+
+    outcomes, proposals = _update(stack, _index("a", "a"))
+
+    assert _summary(outcomes) == [("a", "up-to-date", 0, None), ("b", "not-offered", 0, None)]
+    assert outcomes[1].incomplete is True and outcomes[0].incomplete is False
+    assert proposals == []  # the index cannot serve a re-add, and nothing is dropped
+    assert _held(stack)["b"].last_update == incomplete
+    assert state.restoring_path(stack.state_dir, "b").exists()
+    assert _picture_of(stack, "b") == b_before
+
+    _with_diffs(stack, tmp_path, "a", _deletes_in_a())  # a later run is not held up by b
+    outcomes, proposals = _update(stack, _index("a", "a"))
+    assert _summary(outcomes) == [("a", "updated", 1, None), ("b", "not-offered", 0, None)]
+    assert _held(stack)["b"].last_update == incomplete
+
+    outcomes, proposals = _update(stack, _index("a", "a", "b"))  # offered again: re-add it
+    assert _summary(outcomes)[1] == ("b", "needs-readd", 0, None)
+    assert _kinds(proposals) == [("release-readd", "b")]
 
 
 # --- what the update refuses, and what it never writes ---

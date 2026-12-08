@@ -9,13 +9,18 @@ the live stores written: the graph structure if the install has none yet, the na
 release is recorded in the state, its diffs are replayed, and the search defaults published.
 
 ``<state>/releases/<R>.restoring`` marks an add in flight. It is written before the first live
-write and removed only at the very end, so a run that dies in between leaves it behind. The
-next add of R then removes R's partial data before merging, and ends with the same counts,
-points and release tags as a clean add. That removal is a live write, so it runs at the start
-of step 6, after both checks and after the marker, and not when the install is first looked at
-in step 1: a re-add whose check fails then leaves R's data as it was. With no release state
-yet, another release's marker beside its data in the stores refuses the add (``UnfinishedAdd``)
-until that release is added again.
+write and removed once the baseline is merged, recorded in the state at its head and the payload
+indexes are ensured, before R's diffs are replayed. A run that dies before that leaves it
+behind. The next add of R then removes R's partial data before merging, and ends with the same
+counts, points and release tags as a clean add. That removal is a live write, so it runs at the
+start of step 6, after both checks and after the marker, and not when the install is first
+looked at in step 1: a re-add whose check fails then leaves R's data as it was. With no release
+state yet, another release's marker beside its data in the stores refuses the add
+(``UnfinishedAdd``) until that release is added again.
+
+A diff that fails once the marker is gone leaves R whole at its cursor, exactly as a failed
+nightly diff does, and the next update resumes R's chain from there instead of downloading R
+again. An add that fails, at any step, removes its downloads.
 
 Every side effect outside the two live writers (downloads, the dump restores, dropping a
 database, the named graph, the payload indexes) goes through ``AddOps``, so a test runs none of
@@ -225,10 +230,12 @@ def _add_release_locked(
     killed between the two heals), then remove this release's leftovers (of a held release
     being re-added, or of an add that did not finish).
     (7) Merge entities, then edges, then upsert the points. (8) Drop the staging database,
-    record the release, replay its diffs, ensure the payload indexes, remove the marker, save
-    and publish the search defaults. Steps 4 and 5 finish before anything live is written, so
-    a failed check leaves the live stores and the state file as they were. Leftovers are
-    removed in step 6, not step 1, for the same reason.
+    record the release at its baseline head, ensure the payload indexes and remove the marker;
+    then replay its diffs, save and publish the search defaults. Steps 4 and 5 finish before
+    anything live is written, so a failed check leaves the live stores and the state file as
+    they were. Leftovers are removed in step 6, not step 1, for the same reason. A diff that
+    fails in step 8 leaves the release held and whole at the last diff applied, with no marker,
+    so the next update resumes its chain. A failure at any step removes this add's downloads.
 
     Args:
         entry: The release to add, from the release index.
@@ -237,7 +244,8 @@ def _add_release_locked(
         qdrant: The live Qdrant writer.
         arango: The live Arango writer.
         state_dir: The install's state directory.
-        work_dir: Scratch space for downloads; this add's files are removed once it succeeds.
+        work_dir: Scratch space for downloads; this add's files are removed when it ends,
+            whether it succeeds or fails.
         mode: ``"follow-current"`` or ``"pinned"``.
         now: Returns the current time as an ISO string.
         index: The release index, for publishing the search defaults.
@@ -315,33 +323,38 @@ def _add_release_locked(
     except BaseException:
         if not progress.live_written and not marker_before:
             marker.unlink(missing_ok=True)  # nothing live was touched: leave no trace
+        discard(scratch)
         raise
 
-    # 8. Finish: record the release, replay its diffs, then publish.
-    current.held[release] = state_mod.HeldRelease(
-        release,
-        mode,
-        cursor=baseline["head_sha"],
-        last_update={"at": now(), "outcome": "added", "applied": 0},
-    )
-    state_mod.save(state_dir, current)  # apply_chain reads and advances this cursor
-    applied = apply_chain(
-        release,
-        plan.diffs,
-        client=client,
-        qdrant=qdrant,
-        arango=arango,
-        state_dir=state_dir,
-        work_dir=scratch,
-    )
-    final = state_mod.load(state_dir)  # apply_chain moved the cursor on
-    held = final.held[release]
-    held.last_update = {"at": now(), "outcome": "added", "applied": applied}
-    ops.ensure_payload_indexes()
-    marker.unlink(missing_ok=True)
-    state_mod.save(state_dir, final)
-    state_mod.publish_search_defaults(state_dir, final, index)
-    discard(scratch)
+    # 8. Finish: record the release at its baseline, then replay its diffs, then publish.
+    try:
+        current.held[release] = state_mod.HeldRelease(
+            release,
+            mode,
+            cursor=baseline["head_sha"],
+            last_update={"at": now(), "outcome": "added", "applied": 0},
+        )
+        state_mod.save(state_dir, current)  # apply_chain reads and advances this cursor
+        ops.ensure_payload_indexes()
+        # The baseline is merged and recorded at its head: the release is whole. From here a
+        # failure is a diff failure, which the next update resumes from the cursor.
+        marker.unlink(missing_ok=True)
+        applied = apply_chain(
+            release,
+            plan.diffs,
+            client=client,
+            qdrant=qdrant,
+            arango=arango,
+            state_dir=state_dir,
+            work_dir=scratch,
+        )
+        final = state_mod.load(state_dir)  # apply_chain moved the cursor on
+        held = final.held[release]
+        held.last_update = {"at": now(), "outcome": "added", "applied": applied}
+        state_mod.save(state_dir, final)
+        state_mod.publish_search_defaults(state_dir, final, index)
+    finally:
+        discard(scratch)
     return AddResult(
         release=release,
         baseline_tag=baseline["tag"],

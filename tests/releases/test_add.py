@@ -918,7 +918,7 @@ def _state_bytes(stack):
 
 
 @pytest.mark.parametrize("scenario", list(MARKER_SCENARIOS))
-def test_the_restoring_marker_is_written_before_any_live_write_and_removed_at_the_end(
+def test_the_restoring_marker_is_written_before_any_live_write_and_removed_once_recorded(
     tmp_path, monkeypatch, scenario
 ):
     release, expected = MARKER_SCENARIOS[scenario]
@@ -955,6 +955,70 @@ def test_the_restoring_marker_is_written_before_any_live_write_and_removed_at_th
     assert expected <= set(writes), expected - set(writes)
     assert not marker.exists()
     assert release in state.load(stack.state_dir).held
+
+
+def test_the_restoring_marker_goes_once_the_baseline_is_recorded_and_before_the_diffs(
+    tmp_path, monkeypatch
+):
+    """The marker stays through the baseline merge, the state save that records the release at
+    its baseline, and the payload indexes; it is gone before the first diff is written. A diff
+    that fails after that leaves a release that is whole at its cursor, as a nightly diff does.
+    """
+    stack = fx.Stack(tmp_path)
+    stack.set_feed(fx.build_feed("a", tmp_path / "d", diffs=[_a_diff()]))
+    marker = state.restoring_path(stack.state_dir, "a")
+    events = []
+    real_save = state.save
+
+    def recorded():
+        st = state.load(stack.state_dir)
+        return st.held["a"].cursor if st is not None and "a" in st.held else None
+
+    def save(state_dir, st):
+        real_save(state_dir, st)
+        events.append(("save", marker.exists(), recorded()))
+
+    def store_write(name):
+        events.append(("store", marker.exists(), recorded()))
+
+    def op(name):
+        events.append((name, marker.exists(), recorded()))
+
+    monkeypatch.setattr(state, "save", save)
+    stack.recorder.before_live_write = op
+    stack.add(
+        "a",
+        qdrant=fx.GuardedWriter(stack.qdrant, store_write),
+        arango=fx.GuardedWriter(stack.arango, store_write),
+    )
+
+    first_save = next(e for e in events if e[0] == "save")
+    assert first_save == ("save", True, "a-base")  # recorded at its baseline, marker still there
+    indexes = next(e for e in events if e[0] == "indexes")
+    assert indexes == ("indexes", True, "a-base")
+    baseline = [e for e in events if e[0] == "store" and e[2] is None]
+    diff = [e for e in events if e[0] == "store" and e[2] is not None]
+    assert baseline and all(e[1] for e in baseline)  # the baseline merge ran under the marker
+    assert diff and all(e == ("store", False, "a-base") for e in diff)  # the diff ran after it
+    assert events.index(indexes) < events.index(diff[0])
+    assert not marker.exists() and recorded() == "a-d1"
+
+
+@pytest.mark.parametrize("fails", ["baseline-asset", "check", "diff"])
+def test_a_failed_add_leaves_no_download_behind(tmp_path, fails):
+    stack = fx.Stack(tmp_path)
+    if fails == "check":  # downloaded and extracted, then refused
+        pts = [fx.point("a", 1), fx.point("a", 2, payload_release="b")]
+        stack.set_feed(fx.build_feed("a", tmp_path / "bad", pts=pts))
+    else:
+        stack.set_feed(fx.build_feed("a", tmp_path / "d", diffs=[_a_diff()]))
+        gone = "a-d1.jsonl.zst" if fails == "diff" else "feed-a.arango.json.zst"
+        del stack.feeds["a"].assets[gone]  # the Qdrant bundle downloads first, then this fails
+
+    with pytest.raises((FileNotFoundError, errors.ReleaseCheckFailed)):
+        stack.add("a")
+
+    assert not (stack.work_dir / "add-a").exists()
 
 
 def test_a_staging_name_equal_to_the_live_database_is_refused(tmp_path, monkeypatch):
