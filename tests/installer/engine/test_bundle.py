@@ -7,15 +7,17 @@ everything lives under ``tmp_path``.
 
 import argparse
 import json
+import re
 import subprocess
 from dataclasses import replace
 
 import pytest
 
-from installer import command
+from installer import command, runlog
 from installer.engine import bundle, jsonout, verbs
 from installer.errors import SetupError
 from installer.runner import RunResult
+from tests import test_install_sh as shared
 from tests.installer.test_cli import Recorder, make_deps
 from tests.installer.test_status import UP
 
@@ -120,10 +122,10 @@ def test_mask_handles_key_value_colon_and_json_forms_without_a_list():
     assert "NAME=kept" in out and '"name": "kept"' in out
 
 
-def test_mask_url_password_with_odd_characters_keeps_the_user():
+def test_mask_url_password_with_odd_characters_hides_the_user_too():
     out = bundle.mask("see http://me:CANARY%40ONE@host:6333/x and x", [])
     assert "CANARY" not in out
-    assert "http://me:set (length 12)@host:6333/x" in out
+    assert "http://set (length 15)@host:6333/x" in out
 
 
 def test_mask_longest_value_first_leaves_no_tail():
@@ -152,6 +154,33 @@ def test_secret_values_skips_short_values_and_unreadable_files(ctx_factory):
     assert bundle.secret_values(ctx) == []
 
 
+@pytest.mark.parametrize(
+    "url, taken, users",
+    [
+        (
+            "https://CANARYTOK:x-oauth-basic@github.com",
+            {"CANARYTOK:x-oauth-basic", "x-oauth-basic"},
+            {"CANARYTOK"},
+        ),
+        (
+            "http://me%40corp:CANARY%2FPW@h:6333",
+            {"me%40corp:CANARY%2FPW", "me@corp:CANARY/PW", "CANARY%2FPW", "CANARY/PW"},
+            {"me%40corp", "me@corp"},
+        ),
+    ],
+    ids=["token-as-user", "percent-encoded"],
+)
+def test_secret_values_take_a_url_userinfo_whole_and_its_password_alone(
+    ctx_factory, url, taken, users
+):
+    """A token can sit where the user name goes (``TOKEN:x-oauth-basic@``), so the whole
+    userinfo is a known value, as written and percent-decoded, besides the password alone.
+    The user name is never one on its own (#187)."""
+    found = set(bundle.secret_values(ctx_factory(env={"REMOTE_URL": url})))
+    assert taken <= found
+    assert not users & found
+
+
 # --- the bundle ---------------------------------------------------------------------
 
 
@@ -163,7 +192,7 @@ def test_bundle_masks_secrets_wherever_they_appear(ctx_factory):
     assert "set (length 9)" in text  # CANARYONE / CANARYTWO
     assert "echo set (length 9) set (length 11) at" in text  # CANARYTHREE came from ctx.env
     assert "password=set (length 9)" in text  # the run.log line
-    assert "http://u:set (length 9)@h:6333" in text  # the URL's user part stays
+    assert "http://set (length 11)@h:6333" in text  # the whole userinfo, user included
     # the compose log line that echoed the password still reads, with the value gone
     assert "echo set (length 9)" in text
 
@@ -759,13 +788,209 @@ def test_urls_glued_to_other_characters_are_masked(text, word):
     assert word not in bundle.mask(text, [])
 
 
-@pytest.mark.parametrize("make_text", [lambda n: "a1" * (n // 2), lambda n: "a://" * (n // 4)])
+@pytest.mark.parametrize(
+    "make_text",
+    [lambda n: "a1" * (n // 2), lambda n: "a://" * (n // 4), lambda n: "https://h/x," * (n // 12)],
+    ids=["scheme-run", "glued-schemes", "glued-urls"],
+)
 def test_url_scan_is_linear(make_text):
     import time
 
     start = time.monotonic()
     bundle.mask(make_text(PERF_SIZE), [])
     assert time.monotonic() - start < 2
+
+
+# --- URLs: every credential run.log hides, the bundle hides (#187) ---------------------
+#
+# The shared tables in tests/test_install_sh.py hold run.log's two redactors to one
+# reading. The bundle masks run.log's reading (runlog.userinfo_spans) and its own, so it
+# hides at least what each one hides. A URL's whole userinfo goes, user included: a token
+# can sit where the user name goes.
+
+_SHARED_ROWS = [
+    row[0]
+    for table in (
+        shared._URL_CREDENTIALS,
+        shared._HIDDEN_ON_PURPOSE,
+        shared._KNOWN_LIMITS,
+        shared._LAUNCHER_COUNTS_BYTES,
+    )
+    for row in table
+] + shared._NO_CREDENTIALS
+_LABEL = re.compile(r"set \(length (\d+)\)")
+
+
+def _hidden_by_bundle(line):
+    """The positions of ``line`` that ``bundle.mask(line, [])`` hides.
+
+    The line holds no label and no known value is given, so the output is the line with
+    each hidden span replaced by ``set (length N)``, N being the span's length: walking
+    the two together gives each span back.
+    """
+    assert "set (length" not in line
+    out, hidden, pos, done = bundle.mask(line, []), set(), 0, 0
+    for label in _LABEL.finditer(out):
+        kept = out[done : label.start()]
+        assert line.startswith(kept, pos), (line, out)
+        pos += len(kept)
+        size = int(label.group(1))
+        hidden.update(range(pos, pos + size))
+        pos, done = pos + size, label.end()
+    assert line[pos:] == out[done:], (line, out)
+    return hidden
+
+
+def _positions(spans):
+    return {i for start, end in spans for i in range(start, end)}
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        # A token-only userinfo, then a later @: a git ref, a query.
+        (
+            "git+https://CANARYTOK@github.com/org/repo.git@v1.0",
+            "git+https://set (length 9)@github.com/org/repo.git@v1.0",
+        ),
+        ("https://CANARYTOK@host.example/a?x=y@z", "https://set (length 9)@host.example/a?x=y@z"),
+        # A credentialed URL glued straight after one without.
+        (
+            "https://h.example/x,https://u:CANARYPW@pypi.example/s",
+            "https://h.example/x,https://set (length 10)@pypi.example/s",
+        ),
+        # A token sent as the user name: GitHub's token-as-user form.
+        ("https://CANARYTOK:x-oauth-basic@github.com", "https://set (length 23)@github.com"),
+        # A password holding a no-break space: only an ASCII space ends a URL in run.log.
+        ("https://u:CANARY\u00a0CANARY@h.example/x", "https://set (length 15)@h.example/x"),
+    ],
+    ids=["later-at-ref", "later-at-query", "glued", "token-as-user", "nbsp"],
+)
+def test_the_url_shapes_run_log_hides_are_masked(text, expected):
+    out = bundle.mask(text, [])
+    assert "CANARY" not in out
+    assert out == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://u:CANARY CANARY@h.example/x",
+        "https://u:CANARY\tCANARY@h.example/x",
+        "https://CANARY/CANARY@h.example/x",
+    ],
+    ids=["space", "tab", "token-slash"],
+)
+def test_a_password_with_a_space_or_a_token_with_a_slash_still_shows(text):
+    """Documented limits, in run.log too (docs/commands.md): an ASCII space ends a URL, and
+    a token holding a raw / reads as a host and a path. Pinned, so a change is a decision."""
+    assert bundle.mask(text, []) == text
+
+
+@pytest.mark.parametrize(
+    "line, secret, kept",
+    shared._URL_CREDENTIALS,
+    ids=[str(n) for n in range(len(shared._URL_CREDENTIALS))],
+)
+def test_the_shared_url_credentials_are_masked(line, secret, kept):
+    assert secret not in bundle.mask(line, [])
+
+
+# Lines of _NO_CREDENTIALS that the bundle masks anyway, with what it prints. The
+# bundle's own URL reading needs no scheme, so 10:30://x@y reads as a URL whose userinfo
+# is x. It always masked that, and the bundle never hides less than it did.
+_MASKED_ANYWAY = {"10:30://x@y": "10:30://set (length 1)@y"}
+
+
+@pytest.mark.parametrize("line", shared._NO_CREDENTIALS)
+def test_the_shared_lines_without_credentials_come_out_unchanged(line):
+    assert bundle.mask(line, []) == _MASKED_ANYWAY.get(line, line)
+
+
+@pytest.mark.parametrize("line", _SHARED_ROWS)
+def test_the_bundle_hides_all_run_log_hides_on_every_shared_row(line):
+    """Each position run.log hides (runlog.userinfo_spans), the bundle hides: so does every
+    CANARY in _HIDDEN_ON_PURPOSE and _KNOWN_LIMITS that run.log hides."""
+    assert _positions(runlog.userinfo_spans(line)) <= _hidden_by_bundle(line)
+
+
+@pytest.mark.parametrize("line, hidden, kept", shared._HIDDEN_ON_PURPOSE)
+def test_a_port_and_a_later_at_are_hidden_as_in_run_log(line, hidden, kept):
+    assert hidden not in bundle.mask(line, [])
+
+
+# What the bundle prints for each _KNOWN_LIMITS row, in the same order. Its own reading
+# hides more than run.log there: past a raw @ in a password, and a :// password of any
+# length. The rest are limits here too.
+_KNOWN_LIMITS_IN_THE_BUNDLE = [
+    "https://u:CANARY CANARY@h.example/x",
+    "https://CANARY/CANARY@h.example/x",
+    "https://CANARY/x:CANARY@h.example/x",
+    "https://set (length 17)@h.example/x",
+    "https://set (length 259)@h.example/x",
+    "https://set (length 269)@h.example/p",
+]
+
+
+@pytest.mark.parametrize(
+    "line, printed",
+    [
+        (row[0], printed)
+        for row, printed in zip(shared._KNOWN_LIMITS, _KNOWN_LIMITS_IN_THE_BUNDLE, strict=True)
+    ],
+    ids=[str(n) for n in range(len(shared._KNOWN_LIMITS))],
+)
+def test_the_known_limits_print_as_pinned_in_the_bundle(line, printed):
+    assert bundle.mask(line, []) == printed
+
+
+def test_the_bundle_hides_all_run_log_hides_on_generated_lines():
+    """The lines nobody thought of, seeded (tests/test_install_sh.py): every position
+    run.log hides, the bundle hides."""
+    for line in shared._generated_lines():
+        assert _positions(runlog.userinfo_spans(line)) <= _hidden_by_bundle(line), line
+
+
+def test_the_bundle_still_hides_every_url_secret_it_hid_before():
+    """The bundle's URL spans hold every span of the reading it had before
+    (`_url_secret_spans`), so dropping that reading, which hides more than run.log's in
+    places, fails here."""
+    for line in _SHARED_ROWS + shared._generated_lines():
+        before = _positions(bundle._url_secret_spans(line))
+        assert before <= _positions(bundle._url_spans(line)), line
+        assert before <= _hidden_by_bundle(line), line
+
+
+def test_masking_a_masked_url_changes_nothing():
+    """Short of `mask`'s one exception: a URL whose userinfo held a masked value with a
+    space in it. run.log's reading ends a URL only at an ASCII space, so it masks a
+    userinfo holding a no-break space, and a second pass may read past the label and mask
+    more. Those lines are left out; every other line must come out the same."""
+    left_out = 0
+    for line in _SHARED_ROWS + shared._generated_lines():
+        once = bundle.mask(line, [])
+        if any(line[i].isspace() for i in _hidden_by_bundle(line)):
+            left_out += 1
+            continue
+        assert bundle.mask(once, []) == once, line
+    assert left_out < 50  # a handful: the rule holds for the rest
+
+
+def test_a_label_never_brings_a_long_password_into_run_logs_reach():
+    """run.log reads a password holding :// for 256 characters, and this one is longer, so
+    neither reading masks it, though the key layer masks the value inside it. That label
+    is shorter than the 250 characters it hides: a second pass reading through it would
+    find the password in reach and mask more."""
+    line = "https://'<--://password=" + "x" * 250 + "\u00a0@h.example/x"
+    once = bundle.mask(line, [])
+    assert once == "https://'<--://password=set (length 250)\u00a0@h.example/x"
+    assert bundle.mask(once, []) == once
+
+
+def test_a_password_after_a_label_is_still_masked():
+    """Where a label follows the ://, the whole userinfo starts inside it, so that span is
+    dropped. The password alone must still go, as it always did."""
+    assert bundle.mask("x://set (length 5):CANARY@h", []) == "x://set (length 5):set (length 6)@h"
 
 
 def test_known_values_are_masked_in_their_json_spellings():
