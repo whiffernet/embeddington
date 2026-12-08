@@ -81,11 +81,10 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   - a secret split across two lines;
   - a base64-encoded secret;
   - a secret under a name that doesn't look secret, printed with nothing around it;
-  - a password with a space in it;
-  - a token with a raw `/` in it;
-  - a token in a URL that has another `@` further on
-    (`git+https://TOKEN@host/repo.git@v1.0`), or in a URL glued to the end of another
-    with no space between.
+  - a password with a space in it, a token with a raw `/` in it, or a user name with
+    one, which shows the password too. Each shows in
+    [the run log](troubleshooting.md#the-run-log) too; percent-encoded (`%20`, `%2F`), as
+    URLs expect, each is hidden in both.
 - `embeddington uninstall` (`--yes`, `--really-delete-data`): remove embeddington, asking
   about each item. With `--yes` it removes these without asking: the daily-update crontab
   line, the Claude MCP registration, the `embeddington` command (not the PATH lines in

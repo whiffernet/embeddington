@@ -299,18 +299,14 @@ def test_both_redactors_print_the_same_line_for_every_row():
         assert from_shell.replace(_SHELL_MASK, "***@") == _python_scrub(line), line
 
 
-def test_both_redactors_print_the_same_line_for_generated_lines():
-    """The table holds the shapes someone thought of; these are the ones nobody did. The
-    seed is fixed, so a failure names a line that fails again.
+def _generated_lines():
+    """The lines nobody thought of, the same on every call: the seed is fixed, so a failure
+    names a line that fails again.
 
     Short pieces glued at random make the lines of the first kind. The second kind are
     passwords on either side of the 256 reach, built from runs of 2-, 3- and 4-byte
-    characters, which random gluing almost never builds. The launcher counts that reach
-    in bytes and runlog in characters (_LAUNCHER_COUNTS_BYTES), so there, and only on a
-    line holding a non-ASCII character, the two may part, runlog hiding all the launcher
-    hides and more. Every other line must come out the same. Some lines must part: if
-    none do, the generator no longer reaches that class, or runlog has started counting
-    bytes and hides less than it did.
+    characters, which random gluing almost never builds. The debug bundle's masker is
+    held to these lines too (tests/installer/engine/test_bundle.py).
     """
     rng = random.Random(184)
     pieces = ["https://", "://", "a", "B", "1", "12", ":", "/", "//", "@", " ", "\t", "-"]
@@ -323,6 +319,20 @@ def test_both_redactors_print_the_same_line_for_generated_lines():
         before = rng.choice(["", "x,", "a://b,"])
         user = rng.choice(["u", "", "me@x.example"])
         lines.append(f"{before}https://{user}:{password}@h.example/p")
+    return lines
+
+
+def test_both_redactors_print_the_same_line_for_generated_lines():
+    """The table holds the shapes someone thought of; these (_generated_lines) are the ones
+    nobody did.
+
+    The launcher counts the 256 reach in bytes and runlog in characters
+    (_LAUNCHER_COUNTS_BYTES), so there, and only on a line holding a non-ASCII character,
+    the two may part, runlog hiding all the launcher hides and more. Every other line must
+    come out the same. Some lines must part: if none do, the generator no longer reaches
+    that class, or runlog has started counting bytes and hides less than it did.
+    """
+    lines = _generated_lines()
     parted = 0
     for line, from_shell in zip(lines, _launcher_scrub_lines(lines), strict=True):
         if from_shell.replace(_SHELL_MASK, "***@") == _python_scrub(line):
