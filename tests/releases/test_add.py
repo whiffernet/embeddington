@@ -756,7 +756,7 @@ def test_markers_for_two_releases_and_no_state(tmp_path, monkeypatch, data_of):
         _leave_unfinished(stack, "b", monkeypatch)
     if data_of == "both":
         with monkeypatch.context() as m:  # two adds at once: b passed step 1 before a wrote
-            m.setattr(add_mod, "_refuse_foreign_data", lambda *a, **k: None)
+            m.setattr(add_mod, "refuse_foreign_data", lambda *a, **k: None)
             _leave_unfinished(stack, "b", monkeypatch)
 
     if data_of in ("b", "both"):
@@ -989,6 +989,31 @@ def test_apply_chain_advances_the_cursor_after_each_diff_and_stops_at_a_bad_one(
 
     assert state.load(stack.state_dir).held["a"].cursor == "a-d1"
     assert "R1" in stack.live.collections[fx.RELATIONSHIPS]  # the bad diff changed nothing
+
+
+def test_a_state_file_that_vanishes_during_the_chain_is_a_state_error(tmp_path, monkeypatch):
+    stack = fx.Stack(tmp_path)
+    stack.set_feed(fx.build_feed("a", tmp_path / "d", diffs=[_a_diff()]))
+    real_chain = add_mod.apply_chain
+
+    def chain_then_vanish(*args, **kwargs):
+        applied = real_chain(*args, **kwargs)
+        state.state_path(stack.state_dir).unlink()
+        return applied
+
+    monkeypatch.setattr(add_mod, "apply_chain", chain_then_vanish)
+
+    with pytest.raises(errors.ReleaseStateError, match="disappeared"):
+        stack.add("a")
+
+
+def test_refuse_foreign_data_is_the_public_step_one_check(tmp_path):
+    stack = fx.Stack(tmp_path)
+    stack.qclient.exists = True  # a single-release install's collection, with one point
+    stack.qdrant.upsert_points([("x", [0.1, 0.2, 0.3, 0.4], {"filename": "x.md"})])
+
+    with pytest.raises(errors.LegacyInstall):
+        add_mod.refuse_foreign_data(stack.qdrant, stack.arango, None, stack.state_dir)
 
 
 def test_apply_chain_holds_the_install_lock(tmp_path):

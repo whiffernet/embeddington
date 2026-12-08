@@ -341,7 +341,7 @@ def _journal_docs(sink, release: str, qdrant, arango) -> None:
             _line(sink, {"kind": "point", "doc": point})
     bare_seen: set[str] = set()
     for batch in arango.iter_edges_with_release(release):
-        ends = set()
+        ends: set[str] = set()
         for edge in batch:
             _line(sink, {"kind": "edge", "doc": edge})
             ends.update(handle.split("/", 1)[1] for handle in (edge["_from"], edge["_to"]))

@@ -46,6 +46,7 @@ from consumer.releases.errors import (
     LegacyInstall,
     NotEnoughDisk,
     ReleaseCheckFailed,
+    ReleaseStateError,
     UnfinishedAdd,
 )
 from consumer.releases.index import ReleaseEntry, ReleaseIndex, asset_path, fetch_feed_manifest
@@ -333,7 +334,7 @@ def _add_release_locked(
     # Only the migrate's own adds may run until it finishes; nothing while an undo is unfinished.
     state_mod.refuse_unfinished(current, during_migrate=_during_migrate)
     if current is None:
-        _refuse_foreign_data(qdrant, arango, release, state_dir)
+        refuse_foreign_data(qdrant, arango, release, state_dir)
         current = state_mod.ReleaseState()
     elif release in current.held and not readd:
         raise ValueError(
@@ -414,6 +415,8 @@ def _add_release_locked(
         if applied:
             ops.ensure_lexical_index()  # and for the points the diffs added
         final = state_mod.load(state_dir)  # apply_chain moved the cursor on
+        if final is None:  # this add saved it, and only it writes the state under the lock
+            raise ReleaseStateError("the release state disappeared during the add")
         held = final.held[release]
         held.last_update = {"at": now(), "outcome": "added", "applied": applied}
         state_mod.save(state_dir, final)
@@ -551,8 +554,11 @@ def _free_space(folder: Path) -> int:
     return shutil.disk_usage(path).free
 
 
-def _refuse_foreign_data(qdrant, arango, release: str | None, state_dir) -> None:
+def refuse_foreign_data(qdrant, arango, release: str | None, state_dir) -> None:
     """With no release state, allow only empty stores, or this release's own leftovers. Reads only.
+
+    This is an add's step-1 check for an install with no release state; ``update_releases``
+    runs it too, with ``release`` None, before it does anything on such an install.
 
     ``release`` is None when nothing is being added (an update of an install with no release
     state): then only empty stores pass, and rules 3 and 4 decide what is refused.

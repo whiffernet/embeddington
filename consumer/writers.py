@@ -8,6 +8,7 @@ targets the pre-cutover v2 collections by default; a caller resolves the v3 pair
 """
 
 from collections.abc import Iterable, Iterator
+from typing import Any
 
 from arango.exceptions import ArangoServerError, CollectionListError, DocumentCountError
 from qdrant_client import models as qmodels
@@ -646,8 +647,11 @@ class ArangoConsumerWriter:
 
     # --- release-aware reads, bulk writes and counts ---
 
-    def _aql(self, query: str, collection: str, **bind) -> Iterator[dict]:
+    def _aql(self, query: str, collection: str, **bind) -> Iterator[Any]:
         """Run one bind-variable AQL statement against ``collection``.
+
+        Rows are documents for a document query, ids for an id query and one number for a
+        count, so they are typed ``Any``; each caller knows which it asked for.
 
         The cursor is asked for explicitly as non-streaming (``stream=False``: the server
         computes the whole result before the first batch, so writes made while a caller walks

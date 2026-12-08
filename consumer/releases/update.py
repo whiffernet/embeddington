@@ -181,7 +181,7 @@ def _update_locked(
     state_mod.refuse_unfinished(start)
     if start is None:
         # The add's own step-1 check, with no release being added: only empty stores pass.
-        add_mod._refuse_foreign_data(qdrant, arango, None, state_dir)
+        add_mod.refuse_foreign_data(qdrant, arango, None, state_dir)
         return [], []
     index = index_loader()  # without the index there are no feeds: a failure here propagates
     if start.held:
