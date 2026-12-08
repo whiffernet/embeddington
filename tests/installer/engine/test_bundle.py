@@ -701,9 +701,9 @@ def test_mask_runs_in_linear_time(make_text):
     import time
 
     text = make_text(PERF_SIZE)
-    start = time.monotonic()
+    start = time.process_time()
     bundle.mask(text, [])
-    assert time.monotonic() - start < 2
+    assert time.process_time() - start < 2
 
 
 def test_env_parsing_is_linear_on_a_long_whitespace_line(tmp_path):
@@ -711,9 +711,9 @@ def test_env_parsing_is_linear_on_a_long_whitespace_line(tmp_path):
 
     path = tmp_path / ".env"
     path.write_text("KEY=" + "a b " * (PERF_SIZE // 4) + "\n")
-    start = time.monotonic()
+    start = time.process_time()
     list(bundle._pairs_from_env_file(path))
-    assert time.monotonic() - start < 2
+    assert time.process_time() - start < 2
 
 
 def test_numbers_under_a_secret_key_are_masked():
@@ -816,9 +816,9 @@ def test_urls_glued_to_other_characters_are_masked(text, word):
 def test_url_scan_is_linear(make_text):
     import time
 
-    start = time.monotonic()
+    start = time.process_time()
     bundle.mask(make_text(PERF_SIZE), [])
-    assert time.monotonic() - start < 2
+    assert time.process_time() - start < 2
 
 
 # --- URLs: every credential run.log hides, the bundle hides (#187) ---------------------
@@ -1222,9 +1222,9 @@ def test_mask_runs_in_linear_time_on_one_long_line(make_text):
     import time
 
     text = make_text(PERF_SIZE)
-    start = time.monotonic()
+    start = time.process_time()
     bundle.mask(text, [])
-    assert time.monotonic() - start < 2
+    assert time.process_time() - start < 2
 
 
 @pytest.mark.parametrize(
@@ -1245,9 +1245,9 @@ def test_known_values_are_found_in_linear_time(make_case):
     import time
 
     text, secrets = make_case(PERF_SIZE)
-    start = time.monotonic()
+    start = time.process_time()
     out = bundle.mask(text, secrets)
-    assert time.monotonic() - start < 2
+    assert time.process_time() - start < 2
     assert "CANARYSECRET" not in out and "12000" not in out and "4821" not in out
 
 
