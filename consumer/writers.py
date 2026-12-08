@@ -195,6 +195,15 @@ class QdrantConsumerWriter:
             self._client.delete_collection(self._collection)
         self._create(size, distance, hnsw_m, hnsw_ef_construct)
 
+    def delete_collection(self) -> None:
+        """Drop the collection and every point in it; an absent collection is a no-op.
+
+        Unlike ``recreate_collection``, nothing is created in its place: the next
+        ``ensure_collection`` makes it again from a manifest's vector config.
+        """
+        if self._client.collection_exists(self._collection):
+            self._client.delete_collection(self._collection)
+
     def _create(self, size, distance, hnsw_m, hnsw_ef_construct):
         """Create the collection unconditionally. Callers own existence."""
         dist = self._DISTANCES.get(str(distance).lower())
@@ -489,6 +498,25 @@ class ArangoConsumerWriter:
         except (CollectionListError, DocumentCountError) as exc:
             if _is_absence(exc):
                 return 0  # database or collection genuinely absent -> nothing stored
+            raise
+
+    def edge_count(self) -> int:
+        """Return how many edges the graph holds, as ``entity_count`` does for entities.
+
+        Returns:
+            The number of documents in the resolved relationships collection, or 0 if the
+            collection (or the whole database) does not exist yet.
+
+        Raises:
+            ArangoServerError: Any Arango failure that is not a genuine "not found".
+        """
+        try:
+            if not self._db.has_collection(self._relationships_name):
+                return 0
+            return self._edges.count()
+        except (CollectionListError, DocumentCountError) as exc:
+            if _is_absence(exc):
+                return 0
             raise
 
     def upsert_entity(self, key: str, doc: dict) -> None:

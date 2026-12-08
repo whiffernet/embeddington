@@ -16,24 +16,36 @@ These turn a downloaded baseline into a live local stack:
   * ``drop_old_schema_collections`` — after a successful restore onto a NEW schema
     generation, removes the previous generation's now-orphaned collections/graph so
     an install never carries two full copies of the KG side by side.
+  * ``snapshot_qdrant_collection`` / ``dump_arango_database`` — the backup half, the twins
+    of the two restores: a Qdrant snapshot downloaded and checked against the checksum
+    Qdrant reports, and a one-shot ``arangodump`` run as the calling user.
+  * ``drop_search_view`` and ``collection_counts`` — drop one ArangoSearch view, and count
+    the documents of the named collections a database holds.
   * ``make_baseline_importer`` — composes the above (plus ``lexical_index``'s warm-up)
     into the ``baseline_importer`` callable that ``consumer.updater.update`` invokes
     on a fresh install, resolving every name from the baseline entry's ``kg_schema``
     field via ``embeddington.apply.schema_names``.
 
 System dependencies (a consumer already has these to run the stack): ``docker`` for
-``arangorestore`` and ``curl`` for the streamed (large) Qdrant snapshot upload.
+``arangorestore`` and ``arangodump``, and ``curl`` for the streamed (large) Qdrant snapshot
+upload.
 """
 
+import hashlib
+import os
+import re
 import subprocess
 import tarfile
 from pathlib import Path
+from urllib.parse import quote
 
+import httpx
 import zstandard
 
 from consumer import lexical_index, writers
 from consumer.baseline_import import GRAPH_NAME, import_baseline
 from embeddington.apply import schema_names
+from embeddington.errors import EmbeddingtonError
 from embeddington.format import bundle
 
 # Arango image used for the one-shot arangorestore — pin to the consumer stack's version.
@@ -238,6 +250,66 @@ def restore_arango_dump(
     )
 
 
+def dump_arango_database(arango_url, db, username, password, dest_dir, image=ARANGO_IMAGE):
+    """arangodump one database into ``dest_dir``: the twin of ``restore_arango_dump``.
+
+    Runs a one-shot ``arangodump`` from the pinned Arango image on the host network. The
+    container runs as the calling user, so the dump's files are that user's to read and later
+    delete (the image's default user is root). ``dest_dir`` is made here before the container
+    starts, for the same reason. arangodump 3.12 gzips each collection's data file.
+
+    The password goes to the tool on its command line, as for ``restore_arango_dump``, and
+    never into an error: a failure is raised with the command redacted and the tool's output
+    scrubbed of it.
+
+    Args:
+        arango_url: Base URL of the local Arango (e.g. http://localhost:8529).
+        db: The database to dump.
+        username/password: Arango credentials (the stack root user).
+        dest_dir: Host directory the dump is written into; created if missing, and
+            overwritten if it already holds a dump.
+        image: Arango image providing ``arangodump`` (pinned to the stack version).
+
+    Returns:
+        ``dest_dir``, as a Path.
+
+    Raises:
+        RuntimeError: arangodump exited non-zero; the message carries no password.
+    """
+    dest = Path(dest_dir)
+    dest.mkdir(parents=True, exist_ok=True)
+    host = arango_url.replace("http://", "").replace("https://", "")
+    _run_without_leaking_secrets(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            "host",
+            "--user",
+            f"{os.getuid()}:{os.getgid()}",
+            "-v",
+            f"{dest.resolve()}:/dump",
+            image,
+            "arangodump",
+            "--server.endpoint",
+            f"tcp://{host}",
+            "--server.username",
+            username,
+            "--server.password",
+            password,
+            "--server.database",
+            db,
+            "--output-directory",
+            "/dump",
+            "--overwrite",
+            "true",
+        ],
+        secret_flags=("--server.password",),
+    )
+    return dest
+
+
 def ensure_view_analyzers(arango_url, db, username, password, dump_dir):
     """Create the custom ArangoSearch analyzers the dump's views need (issue #162).
 
@@ -360,6 +432,54 @@ def drop_old_schema_collections(arango_url, db, username, password, names):
     database.delete_graph(names["graph"], ignore_missing=True, drop_collections=False)
     database.delete_collection(names["entities"], ignore_missing=True)
     database.delete_collection(names["relationships"], ignore_missing=True)
+
+
+def drop_search_view(arango_url, db, username, password, view):
+    """Drop one ArangoSearch view (idempotent; an absent view is a no-op).
+
+    ``drop_old_schema_collections`` leaves a generation's search view in place. A view whose
+    collections are gone indexes nothing, and a later structure restore of a dump that
+    carries the same view must find its name free.
+
+    Args:
+        arango_url: Base URL of the local Arango.
+        db: Database holding the view.
+        username/password: Arango credentials.
+        view: The view's name (``schema_names.resolve_schema_names(...)["search_view"]``).
+    """
+    from arango import ArangoClient
+
+    database = ArangoClient(hosts=arango_url).db(db, username=username, password=password)
+    database.delete_view(view, ignore_missing=True)
+
+
+def collection_counts(arango_url, db, username, password, names):
+    """Count the documents of each named collection the database holds.
+
+    Args:
+        arango_url: Base URL of the local Arango.
+        db: The database.
+        username/password: Arango credentials.
+        names: Collection names to look for; the ones the database lacks are left out.
+
+    Returns:
+        ``{name: document count}`` for every name in ``names`` the database holds, in the
+        order of ``names``; empty when the database itself does not exist.
+
+    Raises:
+        ArangoServerError: Any failure that is not a genuine "not found".
+    """
+    from arango import ArangoClient
+    from arango.exceptions import CollectionListError
+
+    database = ArangoClient(hosts=arango_url).db(db, username=username, password=password)
+    try:
+        present = {c["name"] for c in database.collections()}
+    except CollectionListError as exc:
+        if writers._is_absence(exc):
+            return {}
+        raise
+    return {name: database.collection(name).count() for name in names if name in present}
 
 
 def drop_database(arango_url, db, username, password):
@@ -528,3 +648,141 @@ def make_baseline_importer(
         return result
 
     return _import
+
+
+# --- the Qdrant snapshot taken before a migrate ---
+
+SNAPSHOT_FILE = "qdrant.snapshot"  # the file name a snapshot is downloaded to
+_SNAPSHOT_TIMEOUT = httpx.Timeout(3600.0, connect=30.0)  # a large collection snapshots slowly
+_DOWNLOAD_CHUNK = 1 << 20
+_SHA256 = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+class SnapshotError(EmbeddingtonError):
+    """A Qdrant snapshot could not be taken, downloaded or removed from the server.
+
+    The message names the collection and the HTTP status, never the URL.
+    """
+
+
+class SnapshotChecksumError(SnapshotError):
+    """A downloaded snapshot is not the file Qdrant says it wrote, or Qdrant gave no checksum."""
+
+
+def _http_client(timeout):
+    """Build the httpx client every snapshot request goes through.
+
+    The sole seam: tests swap it for one over an ``httpx.MockTransport``.
+
+    Args:
+        timeout: The client's timeout.
+
+    Returns:
+        A fresh ``httpx.Client``.
+    """
+    return httpx.Client(timeout=timeout)
+
+
+def snapshot_qdrant_collection(qdrant_url, collection, dest_dir):
+    """Snapshot a Qdrant collection, download it, check it, and delete it on the server.
+
+    ``POST /collections/{collection}/snapshots?wait=true`` answers with the snapshot's
+    ``{name, size, checksum, ...}``, where ``checksum`` is the sha256 of the snapshot file.
+    The file is streamed to ``dest_dir/qdrant.snapshot`` (mode 0600, synced to disk) while
+    its sha256 is worked out, and that must equal ``checksum``. The server's copy is deleted
+    whether the download worked or not. The twin of ``restore_qdrant_snapshot``.
+
+    Args:
+        qdrant_url: Base URL of the local Qdrant (e.g. http://localhost:6333).
+        collection: The collection to snapshot.
+        dest_dir: Directory the snapshot is written into; created if missing.
+
+    Returns:
+        The path of the downloaded snapshot, ``dest_dir / SNAPSHOT_FILE``.
+
+    Raises:
+        SnapshotChecksumError: Qdrant reported no sha256, or the download does not match it.
+            No file is left behind.
+        SnapshotError: Qdrant refused the snapshot, the download, or the delete of its copy.
+            No file is left behind.
+    """
+    dest = Path(dest_dir)
+    dest.mkdir(parents=True, exist_ok=True)
+    out = dest / SNAPSHOT_FILE
+    base = f"{str(qdrant_url).rstrip('/')}/collections/{quote(collection, safe='')}/snapshots"
+    with _http_client(_SNAPSHOT_TIMEOUT) as http:
+        resp = http.post(base, params={"wait": "true"})
+        if resp.status_code != 200:
+            raise SnapshotError(
+                f"Qdrant could not snapshot the collection {collection!r} (HTTP {resp.status_code})"
+            )
+        description = _snapshot_description(resp, collection)
+        url = f"{base}/{quote(description['name'], safe='')}"
+        try:
+            _download_checked(http, url, out, description.get("checksum"), collection)
+        except BaseException as exc:
+            problem = _delete_server_snapshot(http, url, collection)
+            if problem:
+                exc.add_note(problem)
+            raise
+        problem = _delete_server_snapshot(http, url, collection)
+        if problem:
+            out.unlink(missing_ok=True)
+            raise SnapshotError(problem)
+    return out
+
+
+def _snapshot_description(resp, collection) -> dict:
+    """The ``result`` of a snapshot POST, which must name the snapshot."""
+    try:
+        description = resp.json()["result"]
+        name = description["name"]
+    except (ValueError, KeyError, TypeError):
+        name = None
+    if not isinstance(name, str) or not name:
+        raise SnapshotError(f"Qdrant's answer to the snapshot of {collection!r} names no snapshot")
+    return description
+
+
+def _download_checked(http, url, out: Path, checksum, collection) -> None:
+    """Stream the snapshot to ``out`` and check its sha256; remove ``out`` on any failure."""
+    if not isinstance(checksum, str) or not _SHA256.match(checksum):
+        raise SnapshotChecksumError(
+            f"Qdrant reported no sha256 checksum for the snapshot of {collection!r}, so the "
+            "download cannot be checked"
+        )
+    digest = hashlib.sha256()
+    try:
+        with http.stream("GET", url) as resp:
+            if resp.status_code != 200:
+                raise SnapshotError(
+                    f"downloading the snapshot of {collection!r} failed (HTTP {resp.status_code})"
+                )
+            fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                os.fchmod(fh.fileno(), 0o600)
+                for chunk in resp.iter_bytes(_DOWNLOAD_CHUNK):
+                    fh.write(chunk)
+                    digest.update(chunk)
+                fh.flush()
+                os.fsync(fh.fileno())
+        if digest.hexdigest() != checksum.lower():
+            raise SnapshotChecksumError(
+                f"the snapshot of {collection!r} does not match the checksum Qdrant reported"
+            )
+    except BaseException:
+        out.unlink(missing_ok=True)
+        raise
+
+
+def _delete_server_snapshot(http, url, collection) -> str | None:
+    """Delete the snapshot on the server; return what went wrong, or None."""
+    try:
+        resp = http.delete(url)
+    except httpx.HTTPError as exc:
+        return f"the snapshot of {collection!r} was not removed from Qdrant ({type(exc).__name__})"
+    if resp.status_code != 200:
+        return (
+            f"the snapshot of {collection!r} was not removed from Qdrant (HTTP {resp.status_code})"
+        )
+    return None

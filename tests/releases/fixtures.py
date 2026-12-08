@@ -513,6 +513,7 @@ class GuardedWriter:
             "ensure_collection",
             "create_collection",
             "recreate_collection",
+            "delete_collection",
             "delete_points_in_release",
             "delete_point",
             "delete_points_by_filename",

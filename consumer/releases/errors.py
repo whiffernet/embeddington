@@ -86,3 +86,88 @@ class InstallBusy(EmbeddingtonError):
         super().__init__(
             "another embeddington change is running on this install; try again when it finishes"
         )
+
+
+class MigrateRefused(EmbeddingtonError):
+    """A migrate did not start, and nothing was read beyond the state and the store counts.
+
+    Attributes:
+        detail: Why, for example "this install already holds releases".
+    """
+
+    def __init__(self, detail: str):
+        self.detail = detail
+        super().__init__(f"cannot migrate this install: {detail}")
+
+
+class BackupCheckFailed(EmbeddingtonError):
+    """The backup taken before a migrate did not check out, so the migrate stopped.
+
+    Nothing was changed: the stores, the legacy cursor and the state are as they were, and the
+    unfinished backup was removed.
+
+    Attributes:
+        detail: The check that failed, for example "entities_v3 holds 3 documents but the
+            dump has 2".
+    """
+
+    def __init__(self, detail: str):
+        self.detail = detail
+        super().__init__(
+            f"the backup taken before the migrate did not check out ({detail}); nothing was changed"
+        )
+
+
+class MigrateIncomplete(EmbeddingtonError):
+    """A migrate wiped the single-release data, then adding one of its releases failed.
+
+    The release state keeps every release added so far. Running the migrate again resumes it
+    (only the releases not yet held are added); undoing it puts the single-release install
+    back from its backup. The failure itself is the exception's ``__cause__``.
+
+    Attributes:
+        release: The release whose add failed.
+        held: The releases the install holds now, by name.
+    """
+
+    def __init__(self, release: str, held: list[str]):
+        self.release = release
+        self.held = list(held)
+        done = ", ".join(repr(name) for name in self.held) or "none"
+        super().__init__(
+            f"the migrate stopped while adding release {release!r} (releases added so far: "
+            f"{done}); run the migrate again to finish it, or undo it to go back to the "
+            "single-release install"
+        )
+
+
+class UndoRefused(EmbeddingtonError):
+    """An undo of a migrate did not start; nothing was changed.
+
+    Attributes:
+        detail: Why, for example "its backup migrate-... is gone".
+    """
+
+    def __init__(self, detail: str):
+        self.detail = detail
+        super().__init__(f"cannot undo the migrate: {detail}")
+
+
+class UndoIncomplete(EmbeddingtonError):
+    """An undo of a migrate restored the backup, but the stores do not match it, or it stopped.
+
+    The backup and the release state are kept, so the undo can be run again. When the undo
+    stopped on an error, that error is the exception's ``__cause__``.
+
+    Attributes:
+        backup: The backup's folder name.
+        detail: What did not match, or what stopped it.
+    """
+
+    def __init__(self, backup: str, detail: str):
+        self.backup = backup
+        self.detail = detail
+        super().__init__(
+            f"the undo is incomplete ({detail}); the backup {backup} and the release state "
+            "are kept, so the undo can be run again"
+        )

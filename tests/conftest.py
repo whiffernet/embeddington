@@ -44,6 +44,11 @@ class FakeQdrant:
     def vector_size(self):
         return self.vector_dim
 
+    def delete_collection(self):
+        """Drop the collection and its points; an absent one is a no-op (parity with the writer)."""
+        self.points = {}
+        self.vector_dim = None
+
     def count_points_in_release(self, release):
         return sum(1 for v in self.points.values() if v["payload"].get("release") == release)
 
@@ -142,6 +147,9 @@ class FakeArango:
 
     def collection_names(self):
         return {self.entities_collection, self.edges_collection} | set(self.extra_collections)
+
+    def edge_count(self):
+        return len(self.edges)
 
     def iter_entities(self, batch=1000):
         return self._batches(self._all_entities(), batch)
