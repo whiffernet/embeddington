@@ -94,21 +94,34 @@ def _bare_x(tmp_path):
     return stack
 
 
-def _drop(stack, name, *, now=fx.NOW, qdrant=None, arango=None):
+def _drop(stack, name, *, now=fx.NOW, qdrant=None, arango=None, index=None):
     return drop_mod.drop_release(
         name,
         state_dir=stack.state_dir,
         qdrant=qdrant or stack.qdrant,
         arango=arango or stack.arango,
         now=lambda: now,
-        index=stack.index,
+        index=index or stack.index,
     )
 
 
-def _preview(stack, name):
+def _preview(stack, name, *, index=None):
     return drop_mod.preview_drop(
-        name, state=state.load(stack.state_dir), qdrant=stack.qdrant, arango=stack.arango
+        name,
+        state=state.load(stack.state_dir),
+        qdrant=stack.qdrant,
+        arango=stack.arango,
+        index=index or stack.index,
     )
+
+
+def _retired(stack, name):
+    """``stack``'s index without ``name``: the release is no longer offered (R43)."""
+    doc = copy.deepcopy(fx.INDEX_DOC)
+    doc["releases"] = [r for r in doc["releases"] if r["name"] != name]
+    doc["current"] = doc["releases"][0]["name"]
+    doc["releases"][0]["status"] = "current"
+    return parse_index(doc)
 
 
 def _readd(stack, name, *, index=None):
@@ -268,6 +281,7 @@ _EXPECTED = {
             entities_untagged=2,
             entities_deleted=1,
             others={"b": stores.ReleaseCounts(2, 3, 2)},
+            offered=True,
             default_reset=False,
         ),
     ),
@@ -281,6 +295,7 @@ _EXPECTED = {
             entities_untagged=2,  # E1 and E2 keep c
             entities_deleted=2,  # E4, and X: bare since a went, and RX was its last edge
             others={"c": stores.ReleaseCounts(2, 2, 2)},
+            offered=True,
             default_reset=False,
         ),
     ),
@@ -348,23 +363,47 @@ def test_drop_then_readd_returns_every_count(tmp_path):
     assert sorted(state.load(stack.state_dir).held) == ["a", "b"]
 
 
-def test_drop_journal_keeps_only_the_newest_per_release(tmp_path):
+def test_a_verified_drop_of_an_offered_release_deletes_its_journals(tmp_path):
     stack = _stack(tmp_path, "a", "b")
     folder = stack.state_dir.joinpath(*BACKUPS)
     folder.mkdir(parents=True)
     # Another release whose name starts with "a-": its journal is not a's.
     lookalike = f"drop-a-x-{_stamp(fx.NOW)}.jsonl.zst"
     drop_mod.write_journal("a-x", qdrant=stack.qdrant, arango=stack.arango, path=folder / lookalike)
+    older = f"drop-a-{_stamp(fx.NOW)}.jsonl.zst"  # an a journal kept from before R43
+    drop_mod.write_journal("a", qdrant=stack.qdrant, arango=stack.arango, path=folder / older)
 
-    _drop(stack, "b", now=fx.NOW)
+    first = _drop(stack, "b", now=fx.NOW)
     stack.add("b")
-    _drop(stack, "a", now=LATER)
-    stack.add("a")
-    _drop(stack, "a", now=LATEST)
+    second = _drop(stack, "a", now=LATER)
 
-    assert _backups(stack) == sorted(
-        [lookalike, f"drop-b-{_stamp(fx.NOW)}.jsonl.zst", f"drop-a-{_stamp(LATEST)}.jsonl.zst"]
-    )
+    assert first.journal is None and second.journal is None  # its job is done (R43)
+    assert _backups(stack) == [lookalike]
+
+
+def test_a_verified_drop_of_a_release_no_longer_offered_keeps_its_journal(tmp_path):
+    stack = _stack(tmp_path, "a", "b")
+    folder = stack.state_dir.joinpath(*BACKUPS)
+    folder.mkdir(parents=True)
+    older = f"drop-a-{_stamp(fx.NOW)}.jsonl.zst"
+    drop_mod.write_journal("a", qdrant=stack.qdrant, arango=stack.arango, path=folder / older)
+    retired = _retired(stack, "a")
+
+    preview = _preview(stack, "a", index=retired)
+    result = _drop(stack, "a", now=LATER, index=retired)
+
+    assert preview.offered is False and result.offered is False
+    own = f"drop-a-{_stamp(LATER)}.jsonl.zst"
+    assert result.journal == folder / own and result.journal.exists()  # the only copy left
+    assert _backups(stack) == [own]  # the older one goes, as before
+
+
+def test_the_preview_says_whether_the_release_is_still_offered(tmp_path):
+    stack = _stack(tmp_path, "a", "b")
+
+    assert _preview(stack, "a").offered is True
+    assert _preview(stack, "a", index=_retired(stack, "a")).offered is False
+    assert _preview(stack, "b", index=_retired(stack, "a")).offered is True
 
 
 # --- orphans (R11): predicted, journaled, put back ---
@@ -413,7 +452,7 @@ def test_a_failed_drop_puts_back_the_bare_entities_it_deleted(tmp_path, monkeypa
     assert _without_backups(stack.snapshot()) == _without_backups(before)
     ents = stack.live.collections[fx.ENTITIES]
     assert ents["X"]["releases"] == [] and ents["Y"]["releases"] == []
-    assert _backups(stack) == sorted([f"drop-a-{_stamp(fx.NOW)}.jsonl.zst", _kept("b", LATER)])
+    assert _backups(stack) == [_kept("b", LATER)]  # a's verified drop deleted its own
 
 
 # --- the journal ---
@@ -423,7 +462,7 @@ def test_the_journal_is_a_private_zstd_jsonl_with_a_header_and_every_before_imag
     stack = _stack(tmp_path, "a", "b")
     points, ents, eds = stack.docs()
 
-    result = _drop(stack, "a")
+    result = _drop(stack, "a", index=_retired(stack, "a"))  # a retired release keeps it
 
     path = result.journal
     assert path == stack.state_dir.joinpath(*BACKUPS, f"drop-a-{_stamp(fx.NOW)}.jsonl.zst")
@@ -487,12 +526,12 @@ def test_a_journal_that_cannot_be_written_stops_the_drop_before_any_change(tmp_p
 
 def test_a_rolled_back_drop_keeps_every_journal(tmp_path, monkeypatch):
     stack = _stack(tmp_path, "a", "b")
-    _drop(stack, "a", now=fx.NOW)
+    _drop(stack, "a", now=fx.NOW, index=_retired(stack, "a"))  # its journal is kept
     stack.add("a")
     with monkeypatch.context() as m:
         _strip_also(m, "b")
         with pytest.raises(errors.ReleaseCheckFailed):
-            _drop(stack, "a", now=LATER)
+            _drop(stack, "a", now=LATER)  # offered: only a verified drop deletes journals
 
     assert _backups(stack) == sorted([f"drop-a-{_stamp(fx.NOW)}.jsonl.zst", _kept("a", LATER)])
 
@@ -584,6 +623,7 @@ def test_the_preview_writes_nothing(tmp_path):
         state=state.load(stack.state_dir),
         qdrant=fx.GuardedWriter(stack.qdrant, refuse),
         arango=fx.GuardedWriter(stack.arango, refuse),
+        index=stack.index,
     )
 
     assert preview.points == 2
@@ -847,7 +887,7 @@ def test_a_retry_with_the_same_stamp_never_overwrites_a_kept_journal(tmp_path, m
 
 def test_a_journal_never_overwrites_an_earlier_one_with_the_same_stamp(tmp_path, monkeypatch):
     stack = _stack(tmp_path, "a", "b")
-    _drop(stack, "a")
+    _drop(stack, "a", index=_retired(stack, "a"))  # a retired release's journal is kept
     first = stack.state_dir.joinpath(*BACKUPS, f"drop-a-{_stamp(fx.NOW)}.jsonl.zst")
     kept = first.read_bytes()
     stack.add("a")
@@ -872,7 +912,7 @@ def test_a_later_verified_drop_never_prunes_a_kept_journal(tmp_path, monkeypatch
 
     _drop(stack, "a", now=LATER)
 
-    assert _backups(stack) == sorted([_kept("a", fx.NOW), f"drop-a-{_stamp(LATER)}.jsonl.zst"])
+    assert _backups(stack) == [_kept("a", fx.NOW)]  # its own journal went, the kept one stays
 
 
 def test_write_journal_never_replaces_a_file(tmp_path):

@@ -9,7 +9,6 @@ rollback is checked to give back the exact vectors Qdrant stored.
 import copy
 import os
 import random
-import stat
 import uuid
 
 import pytest
@@ -99,7 +98,9 @@ def _drop(qdrant, arango, state_dir, name, now=fx.NOW):
 
 
 def _preview(qdrant, arango, state_dir, name):
-    return drop_mod.preview_drop(name, state=state.load(state_dir), qdrant=qdrant, arango=arango)
+    return drop_mod.preview_drop(
+        name, state=state.load(state_dir), qdrant=qdrant, arango=arango, index=INDEX
+    )
 
 
 def _strip(doc):
@@ -169,12 +170,14 @@ def test_a_verified_drop_on_real_stores(both, tmp_path):
         entities_untagged=3,
         entities_deleted=1,
         others={"b": stores.ReleaseCounts(1, 3, 2)},
+        offered=True,
     )
     assert _promised(result) == _promised(preview)
     assert stores.count_release(qdrant, arango, "b") == b_before
     assert stores.count_release(qdrant, arango, "a") == stores.ReleaseCounts(0, 0, 0)
     assert sorted(state.load(tmp_path).held) == ["b"]
-    assert stat.S_IMODE(result.journal.stat().st_mode) == 0o600
+    assert result.journal is None  # a verified drop of an offered release deletes it (R43)
+    assert list(drop_mod.backups_dir(tmp_path).iterdir()) == []
     _, entities, _ = _picture(qdrant, arango)
     assert entities["E6"]["releases"] == [] and "E3" not in entities
 

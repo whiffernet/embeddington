@@ -17,13 +17,16 @@ A drop runs in a fixed order while it holds the install lock:
    releases' entries it held, every journaled entity exactly the other releases' tags, and no
    journaled entity the preview kept is gone.
 5. When every check passes, the release leaves the state (and the default, if it was the
-   default), the search defaults are published, the marker is deleted, and older journals for
-   the release are deleted. Otherwise, or if step 3 or 4 fails, the state file is left as it
-   was and the stores are put back from the journal, which is then checked the same way (every
-   other release's counts and the release's own, and every journaled document as the journal
-   has it). The journal is renamed ``...-rolled-back.jsonl.zst``, which no later drop deletes,
-   and the error says whether the rollback is complete, naming the journal file. The marker
-   this drop wrote is deleted only when the rollback checks out complete.
+   default), the search defaults are published, the marker is deleted, and the release's
+   journals are deleted, this drop's own included: the feed can download the release again.
+   A release the index no longer offers cannot be downloaded again, so this drop's own journal
+   is then kept as the only copy (older ones still go). Otherwise, or if step 3 or 4 fails,
+   the state file is left as it was and the stores are put back from the journal, which is
+   then checked the same way (every other release's counts and the release's own, and every
+   journaled document as the journal has it). The journal is renamed
+   ``...-rolled-back.jsonl.zst``, which no later drop deletes, and the error says whether the
+   rollback is complete, naming the journal file. The marker this drop wrote is deleted only
+   when the rollback checks out complete.
 
 A drop killed outright (SIGKILL, the OOM killer, a power cut) runs no rollback. Its marker then
 stays: the next update reports the release ``needs-readd`` and incomplete and applies nothing
@@ -86,9 +89,13 @@ class DropPreview:
             and no edge, plus entities already untagged by an earlier drop whose last edge
             this drop deletes.
         others: Every other held release's counts, which the drop must leave as they are.
+        offered: The release index still offers the release, so a re-add can download it
+            again. When it does not, the drop cannot be undone, and its journal is kept.
         default_reset: The release is the install's named default, so the default goes back
             to "current".
-        journal: Where the drop wrote its before-images; None in a preview.
+        journal: Where the drop's before-images are kept: set only after a verified drop of a
+            release the index no longer offers (the journal is then the only copy). None in a
+            preview, and after a verified drop of an offered release, whose journal is deleted.
     """
 
     release: str
@@ -98,6 +105,7 @@ class DropPreview:
     entities_untagged: int
     entities_deleted: int
     others: dict[str, ReleaseCounts]
+    offered: bool
     default_reset: bool = False
     journal: Path | None = None
 
@@ -107,7 +115,7 @@ def backups_dir(state_dir: Path) -> Path:
     return Path(state_dir) / "releases" / "backups"
 
 
-def preview_drop(name: str, *, state, qdrant, arango) -> DropPreview:
+def preview_drop(name: str, *, state, qdrant, arango, index: ReleaseIndex) -> DropPreview:
     """Count what dropping ``name`` would do, reading only.
 
     Args:
@@ -115,20 +123,21 @@ def preview_drop(name: str, *, state, qdrant, arango) -> DropPreview:
         state: The install's ``ReleaseState``, or None when it has none.
         qdrant: A Qdrant writer.
         arango: An Arango writer.
+        index: The release index, to say whether the release is still offered.
 
     Returns:
-        The counts ``drop_release`` then reports, every other held release's counts, and
-        whether the default would be reset.
+        The counts ``drop_release`` then reports, every other held release's counts, whether
+        the release is still offered, and whether the default would be reset.
 
     Raises:
         ReleaseNotHeld: The install does not hold ``name`` (or has no release state).
         LastReleaseRefused: ``name`` is the only release the install holds.
         RecordError: A stored edge or entity is malformed; the drop would refuse it too.
     """
-    return _preview(name, state=state, qdrant=qdrant, arango=arango)[0]
+    return _preview(name, state=state, qdrant=qdrant, arango=arango, index=index)[0]
 
 
-def _preview(name: str, *, state, qdrant, arango) -> tuple[DropPreview, _Plan]:
+def _preview(name: str, *, state, qdrant, arango, index) -> tuple[DropPreview, _Plan]:
     """``preview_drop``, with the plan behind it (which entities it expects to delete)."""
     if state is None or name not in state.held:
         raise ReleaseNotHeld(name)
@@ -147,6 +156,7 @@ def _preview(name: str, *, state, qdrant, arango) -> tuple[DropPreview, _Plan]:
             for other in sorted(state.held)
             if other != name
         },
+        offered=index.get(name) is not None,
         default_reset=state.default_release == name,
     )
     return preview, plan
@@ -469,12 +479,12 @@ def _write_drop_marker(marker: Path, release: str, started: str) -> None:
     marker.write_text(json.dumps(doc) + "\n", encoding="utf-8")
 
 
-def _delete_older_journals(folder: Path, release: str, keep: Path) -> None:
+def _delete_older_journals(folder: Path, release: str, keep: Path | None) -> None:
     """Delete every journal of ``release`` in ``folder`` except ``keep`` and the kept ones.
 
     A rolled-back drop's journal (``...-rolled-back.jsonl.zst``) is never deleted. A release's
     name can be another's prefix (``a`` and ``a-x``), so a file counts as this release's only
-    when its header names it.
+    when its header names it. With ``keep`` None, the drop's own journal goes too.
     """
     for path in folder.glob(f"drop-{release}-*{_SUFFIX}"):
         if path == keep or path.name.endswith(_KEPT):
@@ -635,7 +645,8 @@ def drop_release(
         index: The release index, for publishing the search defaults.
 
     Returns:
-        What the drop did, with where its journal is. Its counts equal ``preview_drop``'s.
+        What the drop did. Its counts equal ``preview_drop``'s. ``journal`` is set only when the
+        journal is kept: the release is no longer offered.
 
     Raises:
         InstallBusy: Another change holds the install lock; nothing was read or written.
@@ -659,7 +670,7 @@ def drop_release(
         _delete_part_journals(folder)
         if current is None:
             raise ReleaseNotHeld(name)
-        preview, plan = _preview(name, state=current, qdrant=qdrant, arango=arango)
+        preview, plan = _preview(name, state=current, qdrant=qdrant, arango=arango, index=index)
         before = {**preview.others, name: stores.count_release(qdrant, arango, name)}
         created = now()
         journal = _journal_path(folder, name, created)
@@ -696,7 +707,10 @@ def drop_release(
 
         state_mod.publish_search_defaults(state_dir, current, index)
         marker.unlink(missing_ok=True)
-        _delete_older_journals(folder, name, keep=journal)
+        # A verified drop's journal has done its job: the feed can download the release again.
+        # A release the index no longer offers cannot be downloaded, so its journal is kept.
+        kept = None if preview.offered else journal
+        _delete_older_journals(folder, name, keep=kept)
         return DropPreview(
             release=name,
             points=removed.points,
@@ -705,8 +719,9 @@ def drop_release(
             entities_untagged=removed.entities_untagged,
             entities_deleted=removed.entities_deleted,
             others=after,
+            offered=preview.offered,
             default_reset=preview.default_reset,
-            journal=journal,
+            journal=kept,
         )
 
 
