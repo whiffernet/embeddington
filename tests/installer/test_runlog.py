@@ -198,6 +198,46 @@ def test_url_scrubbing_hides_the_whole_userinfo(text, shown):
     assert runlog.redact_urls(text) == shown
 
 
+@pytest.mark.parametrize(
+    "text, hidden",
+    [
+        ("https://ci:CANARY@github.com/x.git", ["ci:CANARY"]),
+        ("http://me@x.com:CANARY@h:8529/db", ["me@x.com:CANARY"]),
+        ("'https://a:CANARY@h/' and https://b:CANARY@h2/", ["a:CANARY", "b:CANARY"]),
+        ("see https://h.example/x,https://u:CANARY@h/s", ["u:CANARY"]),
+        ("https://@h/x", [""]),
+        ("git+https://github.com/org/repo@v1.0", []),
+    ],
+)
+def test_userinfo_spans_run_from_the_scheme_to_the_final_at(text, hidden):
+    """Each span starts just after a ``://`` and ends just before the userinfo's last ``@``.
+    An empty userinfo is a span too: run.log still writes ``***`` for it."""
+    spans = list(runlog.userinfo_spans(text))
+    assert [text[start:end] for start, end in spans] == hidden
+    assert all(text[start - 3 : start] == "://" and text[end] == "@" for start, end in spans)
+
+
+def _hide(text, spans):
+    """``text`` with each span replaced by ``***``, as run.log writes a hidden userinfo."""
+    parts, done = [], 0
+    for start, end in spans:
+        parts += [text[done:start], "***"]
+        done = end
+    return "".join(parts) + text[done:]
+
+
+def test_userinfo_spans_name_exactly_what_redact_urls_hides():
+    """One reading, shared: the debug bundle masks the spans `userinfo_spans` yields, so they
+    must be exactly what run.log hides, on every shared table row and generated line."""
+    from tests import test_install_sh as shared
+
+    lines = [row[0] for row in shared._URL_CREDENTIALS + shared._HIDDEN_ON_PURPOSE]
+    lines += [row[0] for row in shared._KNOWN_LIMITS + shared._LAUNCHER_COUNTS_BYTES]
+    lines += shared._NO_CREDENTIALS + shared._generated_lines()
+    for line in lines:
+        assert _hide(line, runlog.userinfo_spans(line)) == runlog.redact_urls(line), line
+
+
 def test_url_scrubbing_stays_linear_on_glued_schemes():
     """Each run of scheme characters is tried once, and a password holding a / never runs
     past the next :// (one holding :// stops 256 characters on), so 200k characters of

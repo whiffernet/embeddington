@@ -195,16 +195,44 @@ def _userinfo_end(text, start):
         end = start = match.end()
 
 
+def userinfo_spans(text):
+    """Yield where each URL's userinfo in ``text`` is, as `redact_urls` reads it.
+
+    A URL starts at a scheme (`_SCHEME`) and its userinfo is read one ``@`` at a time
+    (`_userinfo_end`). A scheme inside a userinfo already found is part of it, not a URL
+    of its own. The debug bundle masks these spans too (installer/engine/bundle.py), so
+    the run log and the bundle hide the same URL credentials.
+
+    Args:
+        text: Any text.
+
+    Yields:
+        ``(start, end)`` for each userinfo, in order: ``start`` is just after the ``://``
+        and ``end`` is just before the userinfo's last ``@``. The span is empty for an
+        empty userinfo (``https://@host``), which is still hidden.
+    """
+    done = 0
+    for scheme in _SCHEME.finditer(text):
+        if scheme.start() < done:
+            continue  # inside the userinfo just found
+        end = _userinfo_end(text, scheme.end())
+        if end is None:
+            continue
+        yield scheme.end(), end - 1
+        done = end
+
+
 def redact_urls(text):
     """Hide the userinfo of every URL in ``text``: ``https://u:p@host`` -> ``https://***@host``.
 
     The default redactor of `wrap` and `note`. Pure pattern matching: it knows no secret
     values, so it covers credentials this program never saw, like a ``PIP_INDEX_URL``
-    with a password or a clone URL with a token. The rest of a URL is left as it is, so
-    a later ``@`` (``repo.git@v1.0``, ``?x=y@z``) stays, and a second URL glued on is
-    read on its own, unless a password holding ``://`` has run into it: then it is
-    hidden with that password. A password holding a space, a token holding a raw ``/``,
-    and the other shapes in tests/test_install_sh.py's ``_KNOWN_LIMITS`` stay in view.
+    with a password or a clone URL with a token. What it hides is `userinfo_spans`. The
+    rest of a URL is left as it is, so a later ``@`` (``repo.git@v1.0``, ``?x=y@z``)
+    stays, and a second URL glued on is read on its own, unless a password holding
+    ``://`` has run into it: then it is hidden with that password. A password holding a
+    space, a token holding a raw ``/``, and the other shapes in tests/test_install_sh.py's
+    ``_KNOWN_LIMITS`` stay in view.
 
     Args:
         text: Any text.
@@ -213,13 +241,8 @@ def redact_urls(text):
         The text with each URL's ``user:password@`` or ``token@`` replaced by ``***@``.
     """
     parts, done = [], 0
-    for scheme in _SCHEME.finditer(text):
-        if scheme.start() < done:
-            continue  # inside the userinfo just hidden
-        end = _userinfo_end(text, scheme.end())
-        if end is None:
-            continue
-        parts += [text[done : scheme.end()], "***@"]
+    for start, end in userinfo_spans(text):
+        parts += [text[done:start], "***"]
         done = end
     parts.append(text[done:])
     return "".join(parts)
