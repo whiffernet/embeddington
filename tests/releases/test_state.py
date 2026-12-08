@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from consumer.releases import errors
 from consumer.releases import state as st
 from consumer.releases.index import ReleaseEntry, ReleaseIndex
 from embeddington.errors import ManifestError
@@ -303,3 +304,156 @@ def test_save_syncs_the_file_before_the_rename_and_the_folder_after(tmp_path, mo
             ("replace", "state.json.tmp", "state.json"),
             ("fsync", "folder", path.parent.stat().st_ino),
         ]
+
+
+# --- final review: a damaged state file has its own error (R53) ---
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{not json",
+        "[]",
+        "",
+        '{"schema": 2}',
+        '{"schema": 1, "held": []}',
+        '{"schema": 1, "held": {"brazil": {"name": "brazil"}}}',
+        '{"schema": 1, "held": {"brazil": {"name": "brazil", "mode": "sideways"}}}',
+        '{"schema": 1, "default_release": "australia", "held": {}}',
+    ],
+    ids=[
+        "bad-json",
+        "not-an-object",
+        "empty",
+        "unknown-schema",
+        "held-not-an-object",
+        "held-without-mode",
+        "bad-mode",
+        "default-not-held",
+    ],
+)
+def test_a_damaged_state_file_raises_its_own_error(tmp_path, text):
+    path = st.state_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text(text)
+
+    with pytest.raises(errors.ReleaseStateError) as caught:
+        st.load(tmp_path)
+
+    assert isinstance(caught.value, ManifestError)  # existing callers still catch it
+
+
+def test_saving_an_invalid_state_is_not_a_damaged_file(tmp_path):
+    state = st.ReleaseState(default_release="australia", held=_held("brazil"))
+
+    with pytest.raises(ManifestError) as caught:
+        st.save(tmp_path, state)
+
+    assert not isinstance(caught.value, errors.ReleaseStateError)
+
+
+# --- final review: locked edits of the default and of a release's mode (R56) ---
+
+
+def _saved(tmp_path, *names, **kw):
+    st.save(tmp_path, st.ReleaseState(held=_held(*names), **kw))
+    return tmp_path
+
+
+def _files(tmp_path):
+    return {
+        str(p.relative_to(tmp_path)): p.read_bytes()
+        for p in sorted(tmp_path.rglob("*"))
+        if p.is_file() and p.name != "install.lock"
+    }
+
+
+def test_set_default_names_a_held_release_and_publishes_it(tmp_path):
+    _saved(tmp_path, "brazil", "australia")
+
+    st.set_default(tmp_path, "australia", index=INDEX)
+
+    assert st.load(tmp_path).default_release == "australia"
+    assert (tmp_path / "current_release").read_text() == "australia\n"
+    st.set_default(tmp_path, "current", index=INDEX)
+    assert st.load(tmp_path).default_release == "current"
+    assert (tmp_path / "current_release").read_text() == "brazil\n"
+
+
+@pytest.mark.parametrize("name", ["zurich", "Bad"])
+def test_set_default_refuses_a_release_not_held_and_writes_nothing(tmp_path, name):
+    _saved(tmp_path, "brazil")
+    before = _files(tmp_path)
+
+    with pytest.raises((errors.ReleaseNotHeld, ManifestError)):
+        st.set_default(tmp_path, name, index=INDEX)
+
+    assert _files(tmp_path) == before
+
+
+def test_set_default_on_an_install_with_no_release_state_is_refused(tmp_path):
+    with pytest.raises(errors.ReleaseNotHeld):
+        st.set_default(tmp_path, "brazil", index=INDEX)
+
+    assert _files(tmp_path) == {}
+
+
+def test_set_mode_changes_one_release_and_publishes_nothing(tmp_path):
+    _saved(tmp_path, "brazil", "australia")
+    before = _files(tmp_path)
+
+    st.set_mode(tmp_path, "australia", "pinned")
+
+    loaded = st.load(tmp_path)
+    assert (loaded.held["australia"].mode, loaded.held["brazil"].mode) == (
+        "pinned",
+        "follow-current",
+    )
+    assert set(_files(tmp_path)) == set(before)  # the state file only; no search default
+
+
+def test_set_mode_refuses_a_bad_mode_or_a_release_not_held(tmp_path):
+    _saved(tmp_path, "brazil")
+    before = _files(tmp_path)
+
+    with pytest.raises(ValueError, match="sideways"):
+        st.set_mode(tmp_path, "brazil", "sideways")
+    with pytest.raises(errors.ReleaseNotHeld):
+        st.set_mode(tmp_path, "zurich", "pinned")
+
+    assert _files(tmp_path) == before
+
+
+@pytest.mark.parametrize("edit", ["default", "mode"])
+def test_the_state_edits_wait_for_no_one_and_refuse_while_another_change_runs(tmp_path, edit):
+    from tests.releases import fixtures as fx
+
+    _saved(tmp_path, "brazil", "australia")
+    before = _files(tmp_path)
+
+    with fx.lock_held_by_another_process(tmp_path):
+        with pytest.raises(errors.InstallBusy):
+            if edit == "default":
+                st.set_default(tmp_path, "australia", index=INDEX)
+            else:
+                st.set_mode(tmp_path, "australia", "pinned")
+
+    assert _files(tmp_path) == before
+
+
+@pytest.mark.parametrize("unfinished", ["migrate", "undo"])
+@pytest.mark.parametrize("edit", ["default", "mode"])
+def test_the_state_edits_refuse_an_unfinished_migrate_or_undo(tmp_path, edit, unfinished):
+    extra = {"migrate_backup": "backup-1"}
+    if unfinished == "undo":
+        extra = {"migrate_backup": "backup-1", "migrated_at": "then", "undo_started": "now"}
+    _saved(tmp_path, "brazil", "australia", **extra)
+    before = _files(tmp_path)
+
+    with pytest.raises(errors.MigrateUnfinished):
+        if edit == "default":
+            st.set_default(tmp_path, "australia", index=INDEX)
+        else:
+            st.set_mode(tmp_path, "australia", "pinned")
+
+    assert _files(tmp_path) == before

@@ -11,6 +11,7 @@ from consumer.fetcher import discard
 from consumer.releases import state as state_mod
 from consumer.releases.errors import ReleaseNotHeld
 from consumer.releases.index import asset_path
+from consumer.releases.lock import install_lock
 from embeddington.apply.apply_release import apply_release_diff
 from embeddington.errors import ChainGapError
 from embeddington.format import bundle
@@ -33,7 +34,11 @@ def apply_chain(release, diffs, *, client, qdrant, arango, state_dir, work_dir) 
     Returns:
         How many diffs were applied.
 
+    Holds the install lock for the whole chain; an add or an update that already holds it
+    takes it again re-entrantly.
+
     Raises:
+        InstallBusy: Another change holds the install lock; nothing was read or written.
         ReleaseNotHeld: The state does not hold ``release``.
         ManifestError: A diff's asset name is not a plain file name (nothing is downloaded).
         ChainGapError: A diff's ``prev_sha`` is not the release's current cursor.
@@ -41,6 +46,20 @@ def apply_chain(release, diffs, *, client, qdrant, arango, state_dir, work_dir) 
         RecordError: A bundle is malformed or belongs to another release (nothing of it is
             written).
     """
+    with install_lock(state_dir):
+        return _apply_chain_locked(
+            release,
+            diffs,
+            client=client,
+            qdrant=qdrant,
+            arango=arango,
+            state_dir=state_dir,
+            work_dir=work_dir,
+        )
+
+
+def _apply_chain_locked(release, diffs, *, client, qdrant, arango, state_dir, work_dir) -> int:
+    """``apply_chain``, with the install lock held."""
     current = state_mod.load(state_dir)
     if current is None or release not in current.held:
         raise ReleaseNotHeld(release)

@@ -1,8 +1,13 @@
 """Per-install release state: which releases an install holds, and which one searches default to.
 
 The state lives in ``<state>/releases/state.json``. A missing file means a single-release
-(legacy) or not-yet-installed install. An unreadable file, bad JSON or an unknown schema fails
-closed with ``ManifestError``: the state is never guessed or silently reset.
+(legacy) or not-yet-installed install. An unreadable file, bad JSON, an unknown schema or a
+state that fails validation fails closed with ``ReleaseStateError`` (a ``ManifestError``): the
+state is never guessed or silently reset.
+
+``set_default`` and ``set_mode`` are the only edits made outside an add, a drop, an update or a
+migrate; like those, each holds the install lock and refuses while a migrate or its undo is
+unfinished.
 
 ``publish_search_defaults`` writes the small files the MCP reads (``current_release``,
 ``newest_release`` and ``releases/offered.json``).
@@ -15,8 +20,14 @@ import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from consumer.releases.errors import MigrateUnfinished, UndoUnfinished
+from consumer.releases.errors import (
+    MigrateUnfinished,
+    ReleaseNotHeld,
+    ReleaseStateError,
+    UndoUnfinished,
+)
 from consumer.releases.index import ReleaseIndex
+from consumer.releases.lock import install_lock
 from embeddington.errors import ManifestError
 
 _SCHEMA = 1
@@ -233,8 +244,8 @@ def load(state_dir: Path) -> ReleaseState | None:
         The state, or None when no state file exists (legacy or not-yet-installed install).
 
     Raises:
-        ManifestError: If the file is unreadable, not valid JSON, has an unknown schema or
-            fails validation.
+        ReleaseStateError: If the file is unreadable, not valid JSON, has an unknown schema or
+            fails validation. It is a ``ManifestError``.
     """
     path = state_path(state_dir)
     if not path.exists():
@@ -242,18 +253,18 @@ def load(state_dir: Path) -> ReleaseState | None:
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise ManifestError(f"release state at {path} is unreadable: {exc}") from exc
+        raise ReleaseStateError(f"release state at {path} is unreadable: {exc}") from exc
     if not isinstance(doc, dict):
-        raise ManifestError(f"release state at {path} must be a JSON object")
+        raise ReleaseStateError(f"release state at {path} must be a JSON object")
     if doc.get("schema") != _SCHEMA or isinstance(doc.get("schema"), bool):
-        raise ManifestError(f"release state schema {doc.get('schema')!r} is not supported")
+        raise ReleaseStateError(f"release state schema {doc.get('schema')!r} is not supported")
     raw_held = doc.get("held", {})
     if not isinstance(raw_held, dict):
-        raise ManifestError("release state: held must be an object")
+        raise ReleaseStateError("release state: held must be an object")
     held: dict[str, HeldRelease] = {}
     for key, raw in raw_held.items():
         if not isinstance(raw, dict):
-            raise ManifestError(f"release state: held release {key!r} must be an object")
+            raise ReleaseStateError(f"release state: held release {key!r} must be an object")
         try:
             held[key] = HeldRelease(
                 name=raw["name"],
@@ -262,7 +273,7 @@ def load(state_dir: Path) -> ReleaseState | None:
                 last_update=raw.get("last_update"),
             )
         except KeyError as exc:
-            raise ManifestError(f"release state: held release {key!r} lacks {exc}") from exc
+            raise ReleaseStateError(f"release state: held release {key!r} lacks {exc}") from exc
     state = ReleaseState(
         schema=doc["schema"],
         default_release=doc.get("default_release", _CURRENT),
@@ -271,7 +282,10 @@ def load(state_dir: Path) -> ReleaseState | None:
         migrate_backup=doc.get("migrate_backup"),
         undo_started=doc.get("undo_started"),
     )
-    _validate(state)
+    try:
+        _validate(state)
+    except ManifestError as exc:
+        raise ReleaseStateError(str(exc)) from exc
     return state
 
 
@@ -283,6 +297,73 @@ def save(state_dir: Path, state: ReleaseState) -> None:
     """
     _validate(state)
     _atomic_write(state_path(state_dir), json.dumps(asdict(state), indent=2, sort_keys=True) + "\n")
+
+
+def set_default(state_dir: Path, name: str, *, index: ReleaseIndex) -> ReleaseState:
+    """Make ``name`` the release searches default to, or ``"current"`` to follow the index.
+
+    Holds the install lock, refuses while a migrate or its undo is unfinished, saves the state
+    and publishes the search defaults.
+
+    Args:
+        state_dir: The install's state directory.
+        name: A held release, or ``"current"``.
+        index: The release index, for publishing the search defaults.
+
+    Returns:
+        The saved state.
+
+    Raises:
+        InstallBusy: Another change holds the install lock; nothing was read or written.
+        MigrateUnfinished: A migrate (or, as ``UndoUnfinished``, its undo) is unfinished.
+        ReleaseNotHeld: The install holds no such release, or has no release state.
+        ManifestError: ``name`` is not a valid release name; ``ReleaseStateError`` when the
+            state file is damaged.
+    """
+    with install_lock(state_dir):
+        state = load(state_dir)
+        refuse_unfinished(state)
+        if name != _CURRENT:
+            _check_name(name)
+        if state is None or (name != _CURRENT and name not in state.held):
+            raise ReleaseNotHeld(name)
+        state.default_release = name
+        save(state_dir, state)
+        publish_search_defaults(state_dir, state, index)
+        return state
+
+
+def set_mode(state_dir: Path, name: str, mode: str) -> ReleaseState:
+    """Set whether held release ``name`` follows the current release or stays pinned.
+
+    Holds the install lock, refuses while a migrate or its undo is unfinished, and saves the
+    state. The search defaults do not depend on a mode, so nothing is published.
+
+    Args:
+        state_dir: The install's state directory.
+        name: A held release.
+        mode: ``"follow-current"`` or ``"pinned"``.
+
+    Returns:
+        The saved state.
+
+    Raises:
+        InstallBusy: Another change holds the install lock; nothing was read or written.
+        MigrateUnfinished: A migrate (or, as ``UndoUnfinished``, its undo) is unfinished.
+        ValueError: ``mode`` is not a mode.
+        ReleaseNotHeld: The install does not hold ``name``, or has no release state.
+        ReleaseStateError: The state file is damaged.
+    """
+    with install_lock(state_dir):
+        state = load(state_dir)
+        refuse_unfinished(state)
+        if mode not in _MODES:
+            raise ValueError(f"mode {mode!r} is not one of {sorted(_MODES)}")
+        if state is None or name not in state.held:
+            raise ReleaseNotHeld(name)
+        state.held[name].mode = mode
+        save(state_dir, state)
+        return state
 
 
 def resolve_default(state: ReleaseState, index: ReleaseIndex) -> tuple[str, str | None]:

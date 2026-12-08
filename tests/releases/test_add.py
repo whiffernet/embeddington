@@ -991,6 +991,18 @@ def test_apply_chain_advances_the_cursor_after_each_diff_and_stops_at_a_bad_one(
     assert "R1" in stack.live.collections[fx.RELATIONSHIPS]  # the bad diff changed nothing
 
 
+def test_apply_chain_holds_the_install_lock(tmp_path):
+    stack, client = _chain_setup(tmp_path, [_a_diff()])
+    before = stack.snapshot()
+
+    with fx.lock_held_by_another_process(stack.state_dir):
+        with pytest.raises(errors.InstallBusy):
+            _chain(stack, client, stack.feeds["a"].manifest["diffs"])
+
+    assert stack.snapshot() == before
+    assert _chain(stack, client, stack.feeds["a"].manifest["diffs"]) == 1  # re-entrant here
+
+
 def test_apply_chain_applies_every_diff_and_returns_the_count(tmp_path):
     second = fx.diff_records("a", "a-d1", "a-d2", [records.edge_delete_in_release("a", "R1")])
     stack, client = _chain_setup(tmp_path, [_a_diff(), second])

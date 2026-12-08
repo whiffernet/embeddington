@@ -52,11 +52,11 @@ from consumer.releases import add as add_mod
 from consumer.releases import state as state_mod
 from consumer.releases.add import AddOps, AddResult, add_release
 from consumer.releases.chain import apply_chain
+from consumer.releases.errors import ReleaseStateError
 from consumer.releases.index import ReleaseEntry, ReleaseIndex, fetch_feed_manifest, human_size
 from consumer.releases.lock import install_lock
 from consumer.releases.stores import StoreEndpoints
 from embeddington.apply.cursor import UpdatePlan, plan_release_update
-from embeddington.errors import ManifestError
 
 FOLLOW_CURRENT = "follow-current"
 _COMPLETE = frozenset({"added", "updated", "up-to-date"})  # a current release that is whole
@@ -151,7 +151,7 @@ def update_releases(
             single-release feed. Nothing was written.
         UnfinishedAdd: There is no release state and the stores hold the data of an add that
             did not finish. Nothing was written.
-        ManifestError: The release state is unreadable or invalid.
+        ReleaseStateError: The release state is unreadable or invalid (a ``ManifestError``).
         LexicalIndexError: Ensuring the payload indexes failed (nothing was written), or
             filling the lexical lane at the end failed (every release's ``last_update`` and
             the search defaults were already written).
@@ -230,7 +230,7 @@ def _update_locked(
 
     final = state_mod.load(state_dir)
     if final is None:  # the state was there at the start and only this run writes it
-        raise ManifestError("the release state disappeared during the update")
+        raise ReleaseStateError("the release state disappeared during the update")
     drops: dict[str, Proposal] = {}
     if _current_is_complete(index.current, outcomes, final, state_dir):
         named_default = None if final.default_release == "current" else final.default_release

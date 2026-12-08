@@ -5,7 +5,7 @@ a failed check names the check and a count, nothing more.
 """
 
 from consumer.releases.index import human_size
-from embeddington.errors import EmbeddingtonError
+from embeddington.errors import EmbeddingtonError, ManifestError
 
 
 class ReleaseNotOffered(EmbeddingtonError):
@@ -39,6 +39,14 @@ class ReleaseCheckFailed(EmbeddingtonError):
         self.release = release
         self.detail = detail
         super().__init__(f"release {release!r} failed a check: {detail}")
+
+
+class ReleaseStateError(ManifestError):
+    """The install's release state file is damaged: unreadable, not JSON, or not valid.
+
+    A ``ManifestError``, so every caller that already handles one still does; its own class
+    lets a caller say "your state file is damaged" rather than "the feed is bad".
+    """
 
 
 class NotEnoughDisk(EmbeddingtonError):
