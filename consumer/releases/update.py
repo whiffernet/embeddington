@@ -32,6 +32,12 @@ never silent.
 Each held release's ``last_update`` is recorded as soon as it is handled, and the search
 defaults are published once at the end. A named default is never touched. Proposals are
 returned, not queued: the caller queues them.
+
+The indexes: when the install holds a release, the ``release`` and ``filename`` payload
+indexes are ensured once, before any release is handled (they only affect performance, so an
+add whose index step failed is healed by the next update). The ``chunk_text`` lexical lane is
+filled once at the end when the run changed what is held: a release added, or a cursor moved
+(diffs applied, a failed diff's earlier ones included). A run that changed nothing skips it.
 """
 
 from __future__ import annotations
@@ -44,7 +50,7 @@ from typing import Any
 from consumer.fetcher import discard
 from consumer.releases import add as add_mod
 from consumer.releases import state as state_mod
-from consumer.releases.add import AddResult, add_release
+from consumer.releases.add import AddOps, AddResult, add_release
 from consumer.releases.chain import apply_chain
 from consumer.releases.index import ReleaseEntry, ReleaseIndex, fetch_feed_manifest, human_size
 from consumer.releases.lock import install_lock
@@ -109,6 +115,7 @@ def update_releases(
     work_dir: Path,
     now: Callable[[], str],
     add: Callable[..., AddResult] = add_release,
+    ops: AddOps | None = None,
 ) -> tuple[list[ReleaseOutcome], list[Proposal]]:
     """Update every held release, follow the current one where asked, and propose the rest.
 
@@ -124,6 +131,8 @@ def update_releases(
         work_dir: Scratch space for downloads; each release's are removed once it is handled.
         now: Returns the current time as an ISO string.
         add: Adds a release (``add_release``'s signature); replaced in tests.
+        ops: The index ops (``ensure_payload_indexes``, ``ensure_lexical_index``); None wires
+            the real ones to ``endpoints``. The nested add gets its own from ``add``.
 
     Returns:
         ``(outcomes, proposals)``. Outcomes are in the order the releases were handled: the
@@ -143,6 +152,9 @@ def update_releases(
         UnfinishedAdd: There is no release state and the stores hold the data of an add that
             did not finish. Nothing was written.
         ManifestError: The release state is unreadable or invalid.
+        LexicalIndexError: Ensuring the payload indexes failed (nothing was written), or
+            filling the lexical lane at the end failed (every release's ``last_update`` and
+            the search defaults were already written).
         Exception: Whatever ``index_loader`` raises; nothing was written. A failure inside one
             release is never raised: it is that release's ``failed`` outcome.
     """
@@ -157,11 +169,12 @@ def update_releases(
             work_dir=work_dir,
             now=now,
             add=add,
+            ops=ops if ops is not None else AddOps.real(endpoints),
         )
 
 
 def _update_locked(
-    *, index_loader, client_for, endpoints, qdrant, arango, state_dir, work_dir, now, add
+    *, index_loader, client_for, endpoints, qdrant, arango, state_dir, work_dir, now, add, ops
 ) -> tuple[list[ReleaseOutcome], list[Proposal]]:
     """``update_releases``' run, with the install lock held."""
     start = state_mod.load(state_dir)
@@ -171,6 +184,8 @@ def _update_locked(
         add_mod._refuse_foreign_data(qdrant, arango, None, state_dir)
         return [], []
     index = index_loader()  # without the index there are no feeds: a failure here propagates
+    if start.held:
+        ops.ensure_payload_indexes()  # heals an add whose index step failed (R54)
 
     outcomes: list[ReleaseOutcome] = []
     readds: dict[str, Proposal] = {}
@@ -252,7 +267,14 @@ def _update_locked(
 
     if final.held:
         state_mod.publish_search_defaults(state_dir, final, index)
+    if _cursors(final) != _cursors(start):  # a release added, or diffs applied (R50)
+        ops.ensure_lexical_index()
     return outcomes, proposals
+
+
+def _cursors(state: state_mod.ReleaseState) -> dict[str, str | None]:
+    """Every held release's cursor, by name: what changes when data is added or applied."""
+    return {name: held.cursor for name, held in state.held.items()}
 
 
 def _current_is_complete(

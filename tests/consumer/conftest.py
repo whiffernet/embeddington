@@ -50,6 +50,7 @@ class FakeQdrantClient:
         self.deleted = False  # True once delete_collection has been called
         self.filters = []  # each filter-based delete()'s Filter, in call order
         self.vector_params = {"size": 4, "distance": qmodels.Distance.COSINE}
+        self.payload_schema = {}  # field -> index info, as GET /collections/<c> reports it
 
     def collection_exists(self, collection_name):
         return self.exists
@@ -57,6 +58,7 @@ class FakeQdrantClient:
     def delete_collection(self, collection_name):
         """Drop the collection and everything in it, as Qdrant does."""
         self.points = {}
+        self.payload_schema = {}
         self.exists = False
         self.deleted = True
 

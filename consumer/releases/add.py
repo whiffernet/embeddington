@@ -79,6 +79,9 @@ class AddOps:
             payload indexes exist.
         staging_writer: ``(db) -> writer``. An Arango writer bound to ``db``, using the live
             schema's collection names.
+        ensure_lexical_index: ``() -> str``. Fills ``chunk_text`` on every point that lacks
+            it and makes sure its full-text index exists (incremental: points that already
+            carry it are not touched). Returns the index status.
     """
 
     download: Callable[[Any, str, str, Path, str], Any]
@@ -88,6 +91,7 @@ class AddOps:
     ensure_named_graph: Callable[[], None]
     ensure_payload_indexes: Callable[[], Any]
     staging_writer: Callable[[str], Any]
+    ensure_lexical_index: Callable[[], Any]
 
     @classmethod
     def real(cls, endpoints: StoreEndpoints) -> AddOps:
@@ -130,6 +134,7 @@ class AddOps:
                 relationships=names["relationships"],
             ),
             ensure_payload_indexes=lambda: stores.ensure_payload_indexes(endpoints),
+            ensure_lexical_index=lambda: stores.ensure_lexical_index(endpoints),
             staging_writer=lambda db: writers.ArangoConsumerWriter.connect(
                 url,
                 db,
@@ -249,12 +254,15 @@ def _add_release_locked(
     killed between the two heals), then remove this release's leftovers (of a held release
     being re-added, or of an add that did not finish).
     (7) Merge entities, then edges, then upsert the points. (8) Drop the staging database,
-    record the release at its baseline head, ensure the payload indexes and remove the marker;
-    then replay its diffs, save and publish the search defaults. Steps 4 and 5 finish before
+    record the release at its baseline head and remove the marker; then ensure the payload
+    indexes and fill the ``chunk_text`` lexical lane, replay its diffs (filling the lexical lane
+    again if any were applied), save and publish the search defaults. Steps 4 and 5 finish before
     anything live is written, so a failed check leaves the live stores and the state file as
     they were. Leftovers are removed in step 6, not step 1, for the same reason. A diff that
     fails in step 8 leaves the release held and whole at the last diff applied, with no marker,
-    so the next update resumes its chain. A failure at any step removes this add's downloads.
+    so the next update resumes its chain; an index step that fails there leaves it held and whole
+    too, and the next update ensures the payload indexes again. A failure at any step removes
+    this add's downloads.
 
     Args:
         entry: The release to add, from the release index.
@@ -359,10 +367,12 @@ def _add_release_locked(
             last_update={"at": now(), "outcome": "added", "applied": 0},
         )
         state_mod.save(state_dir, current)  # apply_chain reads and advances this cursor
-        ops.ensure_payload_indexes()
         # The baseline is merged and recorded at its head: the release is whole. From here a
-        # failure is a diff failure, which the next update resumes from the cursor.
+        # failure is a diff or an index failure, which the next update resumes or heals.
         marker.unlink(missing_ok=True)
+        # The indexes only affect performance, so they run after the marker is gone (R54).
+        ops.ensure_payload_indexes()
+        ops.ensure_lexical_index()  # chunk_text for the baseline's points (R50)
         applied = apply_chain(
             release,
             plan.diffs,
@@ -372,6 +382,8 @@ def _add_release_locked(
             state_dir=state_dir,
             work_dir=scratch,
         )
+        if applied:
+            ops.ensure_lexical_index()  # and for the points the diffs added
         final = state_mod.load(state_dir)  # apply_chain moved the cursor on
         held = final.held[release]
         held.last_update = {"at": now(), "outcome": "added", "applied": applied}

@@ -11,6 +11,7 @@ import json
 
 import pytest
 
+from consumer import lexical_index
 from consumer.releases import add as add_mod
 from consumer.releases import chain as chain_mod
 from consumer.releases import errors, state, stores
@@ -74,6 +75,7 @@ def _update(stack, index, *, fetcher=None, loader=None):
         work_dir=stack.work_dir,
         now=lambda: LATER,
         add=functools.partial(add_mod.add_release, ops=stack.recorder.ops()),
+        ops=stack.recorder.ops(),
     )
 
 
@@ -341,7 +343,7 @@ def test_a_new_baseline_on_a_held_release_proposes_readd_and_applies_nothing(tmp
     assert _held(stack)["a"].cursor == "a-base"
     assert _held(stack)["a"].last_update == {"at": LATER, "outcome": "needs-readd", "applied": 0}
     assert [u.rsplit("/", 1)[1] for u in _requested(stack, "a")] == ["manifest.json"]
-    assert stack.recorder.calls == calls  # no re-add was started
+    assert stack.recorder.calls == [*calls, ("indexes",)]  # no re-add was started
 
 
 def test_a_held_release_with_a_restoring_marker_proposes_readd_and_applies_nothing(tmp_path):
@@ -461,6 +463,64 @@ def test_a_state_holding_no_release_proposes_every_offered_one_and_publishes_not
     assert outcomes == []
     assert _kinds(proposals) == [("release-add", "a"), ("release-add", "b")]
     assert stack.snapshot() == before  # no default to publish while nothing is held
+    assert stack.recorder.calls == []  # and no index to ensure
+
+
+# --- final review: the indexes heal on every update, the lexical lane after a change (R50, R54)
+
+
+def _text_diff(release, prev, head, n):
+    """A diff for ``release``: one new point whose text is only in ``_node_content``."""
+    payload = {
+        "filename": f"{release}-{n}.md",
+        "release": release,
+        "_node_content": json.dumps({"text": f"{release} chunk {n}"}),
+    }
+    point = records.point_upsert(f"{release}-p{n}", [0.1 * n, 0.2, 0.3, 0.4], payload)
+    return fx.diff_records(release, prev, head, [records.in_release(point, release)])
+
+
+def test_an_update_ensures_the_payload_indexes_and_fills_chunk_text_only_after_a_change(tmp_path):
+    stack = _stack(tmp_path, a="pinned", b="pinned")
+
+    start = len(stack.recorder.calls)
+    outcomes, _ = _update(stack, _index("a", "a", "b"))
+    assert _summary(outcomes) == [("a", "up-to-date", 0, None), ("b", "up-to-date", 0, None)]
+    assert stack.recorder.calls[start:] == [("indexes",)]  # nothing changed: no lexical pass
+
+    _with_diffs(stack, tmp_path, "a", _text_diff("a", "a-base", "a-d1", 3))
+    start = len(stack.recorder.calls)
+    outcomes, _ = _update(stack, _index("a", "a", "b"))
+
+    assert _summary(outcomes)[0] == ("a", "updated", 1, None)
+    assert stack.recorder.calls[start:] == [("indexes",), ("lexical",)]  # once, at the end
+    assert stack.qclient.points["a-p3"]["payload"]["chunk_text"] == "a chunk 3"
+    assert "chunk_text" in stack.qclient.payload_schema
+
+
+def test_an_update_that_adds_the_new_current_fills_chunk_text_for_it(tmp_path):
+    stack = _stack(tmp_path, a="follow-current")
+    stack.set_feed(_c_feed(tmp_path))
+
+    _update(stack, _index("c", "c", "a"))
+
+    c_points = _release_points(stack, "c")
+    assert c_points and all(p["payload"].get("chunk_text") for p in c_points.values())
+
+
+def test_a_diff_that_fails_part_way_still_fills_chunk_text_for_what_it_applied(tmp_path):
+    stack = _stack(tmp_path, a="pinned")
+    first = _text_diff("a", "a-base", "a-d1", 3)
+    second = _text_diff("a", "a-d1", "a-d2", 4)
+    _with_diffs(stack, tmp_path, "a", first, second)
+    del stack.feeds["a"].assets["a-d2.jsonl.zst"]
+
+    start = len(stack.recorder.calls)
+    outcomes, _ = _update(stack, _index("a", "a"))
+
+    assert _summary(outcomes) == [("a", "failed", 1, "FileNotFoundError")]
+    assert stack.recorder.calls[start:] == [("indexes",), ("lexical",)]
+    assert stack.qclient.points["a-p3"]["payload"]["chunk_text"] == "a chunk 3"
 
 
 # --- review fixes: complete before a drop, both choices, the named default, incomplete data ---
@@ -566,6 +626,7 @@ def test_no_drop_unless_the_current_is_held_without_a_marker_whatever_the_add_re
         work_dir=stack.work_dir,
         now=lambda: LATER,
         add=add,
+        ops=stack.recorder.ops(),
     )
 
     assert _summary(outcomes)[-1] == ("c", "added", 0, None)
@@ -716,6 +777,47 @@ def test_an_index_failure_propagates_and_writes_nothing(tmp_path):
         _update(stack, stack.index, loader=broken)
 
     assert stack.snapshot() == before  # no last_update, no published default
+
+
+def test_a_payload_index_failure_propagates_before_any_release_is_touched(tmp_path):
+    stack = _stack(tmp_path, a="pinned", b="pinned")
+    _with_diffs(stack, tmp_path, "a", _deletes_in_a())
+    before = stack.snapshot()
+
+    def broken():
+        raise lexical_index.LexicalIndexError("release index create failed: 503")
+
+    stack.recorder.ensure_payload_indexes = broken
+    with pytest.raises(lexical_index.LexicalIndexError):
+        _update(stack, _index("a", "a", "b"))
+
+    assert stack.snapshot() == before  # no diff, no last_update, no published default
+
+
+def test_the_real_update_wires_the_index_ops_to_its_endpoints(tmp_path, monkeypatch):
+    stack = _stack(tmp_path, a="pinned")
+    seen = []
+    monkeypatch.setattr(
+        stores, "ensure_payload_indexes", lambda endpoints: seen.append(("indexes", endpoints))
+    )
+    monkeypatch.setattr(
+        stores, "ensure_lexical_index", lambda endpoints: seen.append(("lexical", endpoints))
+    )
+    _with_diffs(stack, tmp_path, "a", _text_diff("a", "a-base", "a-d1", 3))
+    fetcher = stack.fetcher()
+
+    update_mod.update_releases(
+        index_loader=lambda: _index("a", "a"),
+        client_for=lambda entry: feed_client(fetcher, fx.REPO, entry),
+        endpoints=fx.ENDPOINTS,
+        qdrant=stack.qdrant,
+        arango=stack.arango,
+        state_dir=stack.state_dir,
+        work_dir=stack.work_dir,
+        now=lambda: LATER,
+    )
+
+    assert seen == [("indexes", fx.ENDPOINTS), ("lexical", fx.ENDPOINTS)]
 
 
 def test_update_refuses_while_another_change_holds_the_lock(tmp_path):

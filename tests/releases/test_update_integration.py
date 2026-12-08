@@ -7,14 +7,17 @@ beyond the two store URLs.
 """
 
 import copy
+import dataclasses
 import json
 import os
 import random
 import uuid
+from pathlib import Path
 
 import pytest
 
 from consumer import writers
+from consumer.releases import add as add_mod
 from consumer.releases import state, stores
 from consumer.releases import update as update_mod
 from consumer.releases.index import feed_client, parse_index
@@ -100,10 +103,19 @@ def _strip(doc):
 
 
 def _picture_of(qdrant, arango, release):
-    """What ``release`` holds: its points, the entities it tags, its edge entries, its counts."""
+    """What ``release`` holds: its points, the entities it tags, its edge entries, its counts.
+
+    A point's ``chunk_text`` is left out: it is the lexical lane's copy of the point's own text,
+    which an update that changed anything fills on every point that lacks it.
+    """
     points = {}
     for page in qdrant.scroll_points_in_release(release):
-        points.update({p["id"]: (p["vector"], p["payload"]) for p in page})
+        points.update(
+            {
+                p["id"]: (p["vector"], {k: v for k, v in p["payload"].items() if k != "chunk_text"})
+                for p in page
+            }
+        )
     entities = [_strip(d) for page in arango.iter_entities() for d in page]
     tagged = {d["_key"] for d in entities if release in d.get("releases", [])}
     entries = {}
@@ -159,7 +171,7 @@ def test_a_diff_applied_to_a_leaves_b_intact_on_real_stores(both, tmp_path):
     outcomes, proposals = update_mod.update_releases(
         index_loader=lambda: index,
         client_for=lambda entry: feed_client(fetcher, fx.REPO, entry),
-        endpoints=fx.ENDPOINTS,  # only an add would use it, and this update adds nothing
+        endpoints=_endpoints(qdrant.collection, "unused"),  # the indexes use the Qdrant half
         qdrant=qdrant,
         arango=arango,
         state_dir=state_dir,
@@ -183,3 +195,149 @@ def test_a_diff_applied_to_a_leaves_b_intact_on_real_stores(both, tmp_path):
     assert {k: d for k, d in _only_tagged(arango, "b").items() if k in b_only} == b_only
     assert state.load(state_dir).held["a"].cursor == "a-d1"
     assert (state_dir / "current_release").read_text() == "a\n"
+    assert {"release", "filename", "chunk_text"} <= set(_payload_schema(qdrant.collection))
+    b_points = [p["payload"] for page in qdrant.scroll_points_in_release("b") for p in page]
+    assert b_points and all(p["chunk_text"] == p["text"] for p in b_points)
+
+
+# --- final review: an add fills the lexical lane on real stores (R50, R54) ---
+
+
+def _endpoints(collection, database):
+    return stores.StoreEndpoints(
+        qdrant_url=QDRANT_URL,
+        collection=collection,
+        arango_url=ARANGO_URL,
+        database=database,
+        username=USER,
+        password=PASSWORD,
+        kg_schema="v3",
+    )
+
+
+def _payload_schema(collection):
+    from qdrant_client import QdrantClient
+
+    return QdrantClient(url=QDRANT_URL, timeout=300).get_collection(collection).payload_schema
+
+
+def _uuid_point(release, n, text_field):
+    """A point with a UUID id (Qdrant takes no other strings) and its prose in ``text_field``."""
+    text = f"{release} chunk {n} about routers"
+    payload = {"filename": f"{release}-{n}.md", "release": release}
+    if text_field == "text":
+        payload["text"] = text
+    else:
+        payload["_node_content"] = json.dumps({"text": text})
+    pid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{release}-p{n}"))
+    return records.point_upsert(pid, [0.1 * n, 0.2, 0.3, 0.4], payload)
+
+
+def _restore_into_real_arango(db, dump_dir, *, import_data=True):
+    """The add's restore op over the test dump: create ``db`` and its collections, then import.
+
+    The real op runs arangorestore over an arangodump directory; the test feed's dump is a
+    JSON file of documents, so it is imported directly. The rest of the add runs for real.
+    """
+    from arango import ArangoClient
+
+    system = _system()
+    if not system.has_database(db):
+        system.create_database(db)
+    handle = ArangoClient(hosts=ARANGO_URL).db(db, username=USER, password=PASSWORD)
+    dump = json.loads((Path(dump_dir) / "dump.json").read_text())
+    for name, docs in dump["collections"].items():
+        if not handle.has_collection(name):
+            handle.create_collection(name, edge=name == fx.RELATIONSHIPS)
+        if import_data and docs:
+            handle.collection(name).import_bulk(docs)
+
+
+@pytest.fixture
+def empty_stores():
+    """(qdrant, arango, endpoints) over a fresh, empty collection and database."""
+    from arango import ArangoClient
+    from qdrant_client import QdrantClient
+
+    tag = uuid.uuid4().hex[:10]
+    collection, db_name = f"it_add_{tag}", f"it_add_{tag}"
+    _system().create_database(db_name)
+    db = ArangoClient(hosts=ARANGO_URL).db(db_name, username=USER, password=PASSWORD)
+    db.create_collection(fx.ENTITIES)
+    db.create_collection(fx.RELATIONSHIPS, edge=True)
+    client = QdrantClient(url=QDRANT_URL, timeout=300)
+    qdrant = writers.QdrantConsumerWriter(client, collection)
+    arango = writers.ArangoConsumerWriter(db, entities=fx.ENTITIES, relationships=fx.RELATIONSHIPS)
+    try:
+        yield qdrant, arango, _endpoints(collection, db_name)
+    finally:
+        if client.collection_exists(collection):
+            client.delete_collection(collection)
+        _system().delete_database(db_name, ignore_missing=True)
+        _system().delete_database(add_mod.STAGING_PREFIX + "a", ignore_missing=True)
+
+
+def test_an_add_and_an_update_fill_chunk_text_on_real_stores(empty_stores, tmp_path):
+    qdrant, arango, endpoints = empty_stores
+    pts = [_uuid_point("a", 1, "text"), _uuid_point("a", 2, "_node_content")]
+    first = fx.diff_records(
+        "a", "a-base", "a-d1", [records.in_release(_uuid_point("a", 3, "text"), "a")]
+    )
+    feed = fx.build_feed("a", tmp_path / "feeds", pts=pts, diffs=[first])
+    recorder = fx.RecordingOps(fx.FakeArangoServer())
+    ops = dataclasses.replace(
+        add_mod.AddOps.real(endpoints),
+        decompress=recorder.decompress,
+        restore_arango_dump=_restore_into_real_arango,
+    )
+    index = parse_index(copy.deepcopy(fx.INDEX_DOC))
+    state_dir = tmp_path / "state"
+
+    result = add_mod.add_release(
+        index.get("a"),
+        client=feed_client(_fetcher(feed), fx.REPO, index.get("a")),
+        endpoints=endpoints,
+        qdrant=qdrant,
+        arango=arango,
+        state_dir=state_dir,
+        work_dir=tmp_path / "work",
+        mode="pinned",
+        now=lambda: fx.NOW,
+        index=index,
+        ops=ops,
+    )
+
+    assert result.diffs_applied == 1 and result.counts.points == 3
+    assert {"release", "filename", "chunk_text"} <= set(_payload_schema(endpoints.collection))
+    texts = {
+        p["payload"]["filename"]: p["payload"].get("chunk_text")
+        for page in qdrant.scroll_points_in_release("a")
+        for p in page
+    }
+    assert texts == {f"a-{n}.md": f"a chunk {n} about routers" for n in (1, 2, 3)}
+    assert not state.restoring_path(state_dir, "a").exists()
+
+    # The next diff's point gets chunk_text from the update's own lexical pass.
+    second = fx.diff_records(
+        "a", "a-d1", "a-d2", [records.in_release(_uuid_point("a", 4, "_node_content"), "a")]
+    )
+    feed = fx.build_feed("a", tmp_path / "feeds2", pts=pts, diffs=[first, second])
+    fetcher = _fetcher(feed)
+    outcomes, _ = update_mod.update_releases(
+        index_loader=lambda: index,
+        client_for=lambda entry: feed_client(fetcher, fx.REPO, entry),
+        endpoints=endpoints,
+        qdrant=qdrant,
+        arango=arango,
+        state_dir=state_dir,
+        work_dir=tmp_path / "work",
+        now=lambda: LATER,
+    )
+
+    assert [(o.release, o.outcome, o.applied) for o in outcomes] == [("a", "updated", 1)]
+    texts = {
+        p["payload"]["filename"]: p["payload"].get("chunk_text")
+        for page in qdrant.scroll_points_in_release("a")
+        for p in page
+    }
+    assert texts["a-4.md"] == "a chunk 4 about routers"

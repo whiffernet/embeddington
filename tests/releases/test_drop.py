@@ -1020,6 +1020,7 @@ def _update_all(stack):
         work_dir=stack.work_dir,
         now=lambda: LATER,
         add=functools.partial(add_mod.add_release, ops=stack.recorder.ops()),
+        ops=stack.recorder.ops(),
     )
 
 

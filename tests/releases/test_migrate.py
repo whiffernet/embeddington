@@ -811,20 +811,20 @@ def test_a_migrate_killed_mid_add_resumes_and_ends_like_a_fresh_install(tmp_path
     _assert_like_a_fresh_install(stack, tmp_path)
 
 
-def test_a_resume_re_adds_a_held_release_whose_add_did_not_finish(tmp_path):
+def test_a_resume_re_adds_a_held_release_whose_add_did_not_finish(tmp_path, monkeypatch):
     stack = legacy_stack(tmp_path)
     fakes = MigrateFakes(stack)
-    real_indexes = stack.recorder.ensure_payload_indexes
+    real_save = state.save
 
-    def killed_indexes():
-        if "b" in state.load(stack.state_dir).held:
-            stack.recorder.ensure_payload_indexes = real_indexes
-            raise Killed("indexes")
-        return real_indexes()
+    def killed_after_b_is_recorded(state_dir, value):
+        real_save(state_dir, value)
+        if "b" in value.held and state.restoring_path(state_dir, "b").exists():
+            raise Killed("after the save that records b, before its marker is deleted")
 
-    stack.recorder.ensure_payload_indexes = killed_indexes
-    with pytest.raises(Killed):
-        _migrate(stack, fakes)  # b is in the state, its marker still there
+    with monkeypatch.context() as m:
+        m.setattr(state, "save", killed_after_b_is_recorded)
+        with pytest.raises(Killed):
+            _migrate(stack, fakes)  # b is in the state, its marker still there
     assert "b" in state.load(stack.state_dir).held
     assert state.restoring_path(stack.state_dir, "b").exists()
 

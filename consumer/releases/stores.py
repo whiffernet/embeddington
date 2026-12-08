@@ -105,6 +105,30 @@ def ensure_payload_indexes(endpoints: StoreEndpoints) -> dict[str, str]:
     return {"release": "ensured", "filename": "ensured"}
 
 
+LEXICAL_TIMEOUT = 300.0  # seconds per Qdrant call; a large release's pages are big (R44)
+
+
+def ensure_lexical_index(endpoints: StoreEndpoints) -> str:
+    """Fill ``chunk_text`` where it is missing and make sure its full-text index exists.
+
+    The lexical search lane reads ``chunk_text``. A baseline's points and a diff's new points
+    arrive without it, so after every change the engine runs this: it touches only points that
+    still lack the field (one empty scroll page when none do), then (re-)ensures the index.
+
+    Args:
+        endpoints: The stores to talk to (only the Qdrant half is used).
+
+    Returns:
+        The index status after the pass (``"ready"``, ``"building"``, ...).
+
+    Raises:
+        LexicalIndexError: A scroll, payload write or index create failed.
+    """
+    return lexical_index.incremental_chunk_text_index(
+        endpoints.qdrant_url, endpoints.collection, timeout=LEXICAL_TIMEOUT
+    )
+
+
 def _delete_bare_orphans(arango, release: str, endpoints: set[str]) -> int:
     """Delete untagged entities among ``endpoints`` that no edge touches any more.
 

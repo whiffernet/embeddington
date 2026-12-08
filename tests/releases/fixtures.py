@@ -18,7 +18,7 @@ from pathlib import Path
 
 import zstandard
 
-from consumer import writers
+from consumer import lexical_index, writers
 from consumer.releases import add as add_mod
 from consumer.releases.index import feed_client, parse_index
 from consumer.releases.stores import StoreEndpoints, count_release
@@ -324,12 +324,35 @@ class FakeArangoServer:
             db.db_exists = False
 
 
-class RecordingOps:
-    """AddOps doubles that log every call and act on a FakeArangoServer."""
+def fill_chunk_text(qclient) -> int:
+    """Do what the real lexical op does, on a fake Qdrant client.
 
-    def __init__(self, server: FakeArangoServer, live_db: str = LIVE_DB):
+    Every point missing ``chunk_text`` gets it from its text (the same extraction the real op
+    uses), and the payload schema then lists ``chunk_text``. Points that already carry it are
+    left alone, as the real op's ``is_empty`` filter leaves them.
+
+    Returns:
+        How many points were filled.
+    """
+    filled = 0
+    for stored in qclient.points.values():
+        payload = stored["payload"]
+        if "chunk_text" not in payload:
+            text = lexical_index._extract_payload_text(payload)
+            if text:
+                payload["chunk_text"] = text
+                filled += 1
+    qclient.payload_schema["chunk_text"] = {"data_type": "text"}
+    return filled
+
+
+class RecordingOps:
+    """AddOps doubles that log every call and act on a FakeArangoServer and a fake Qdrant."""
+
+    def __init__(self, server: FakeArangoServer, live_db: str = LIVE_DB, qclient=None):
         self.server = server
         self.live_db = live_db
+        self.qclient = qclient  # the lexical op fills this client's points
         self.calls: list[tuple] = []
         self.before_live_write = None  # optional hook(op_name) run before a live-writing op
 
@@ -369,6 +392,13 @@ class RecordingOps:
         self._live("indexes")
         return {"release": "ensured", "filename": "ensured"}
 
+    def ensure_lexical_index(self):
+        self.calls.append(("lexical",))
+        self._live("lexical")
+        if self.qclient is not None:
+            fill_chunk_text(self.qclient)
+        return "ready"
+
     def staging_writer(self, db):
         self.calls.append(("staging_writer", db))
         return writers.ArangoConsumerWriter(
@@ -384,6 +414,7 @@ class RecordingOps:
             ensure_named_graph=self.ensure_named_graph,
             ensure_payload_indexes=self.ensure_payload_indexes,
             staging_writer=self.staging_writer,
+            ensure_lexical_index=self.ensure_lexical_index,
         )
 
 
@@ -406,7 +437,7 @@ class Stack:
         self.feeds: dict[str, Feed] = {}
         for release in ("a", "b"):
             self.set_feed(build_feed(release, root / "sums"))
-        self.recorder = RecordingOps(self.server)
+        self.recorder = RecordingOps(self.server, qclient=self.qclient)
 
     def set_feed(self, feed: Feed):
         self.feeds[feed.release] = feed

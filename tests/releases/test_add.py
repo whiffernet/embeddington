@@ -7,13 +7,15 @@ the network. The feeds are built in ``tests/releases/fixtures.py``.
 
 import copy
 import dataclasses
+import json
 import subprocess
 
 import pytest
 
-from consumer import restore_ops, writers
+from consumer import lexical_index, restore_ops, writers
 from consumer.releases import add as add_mod
 from consumer.releases import chain, errors, index, state, stores
+from consumer.releases import update as update_mod
 from consumer.releases.index import feed_client
 from embeddington.errors import ChainGapError, ChecksumError, EmbeddingtonError, ManifestError
 from embeddington.format import records
@@ -858,6 +860,7 @@ def test_add_never_runs_a_subprocess(tmp_path, monkeypatch):
         "graph",
         "drop",
         "indexes",
+        "lexical",
     ]
     assert first[3] == ("drop", fx.staging_db("a"))
     assert first[4] == ("restore", fx.staging_db("a"), True)
@@ -901,8 +904,10 @@ def test_an_existing_staging_database_is_dropped_before_the_restore(tmp_path):
     assert fx.staging_db("a") not in stack.server.databases
 
 
-# The live writes each scenario must run, every one after the marker is written.
-_MERGE = {"put_entities", "put_edges", "upsert_points", "indexes"}
+# The live writes each scenario must run, every one after the marker is written. The payload
+# and lexical indexes run after the marker is deleted (R54): they only affect performance.
+_MERGE = {"put_entities", "put_edges", "upsert_points"}
+_INDEXES = {"indexes", "lexical"}
 _REMOVE = {"delete_points_in_release", "delete_edges", "delete_entities"}
 MARKER_SCENARIOS = {
     "empty-install": ("a", _MERGE | {"restore", "graph", "ensure_collection"}),
@@ -933,9 +938,14 @@ def test_the_restoring_marker_is_written_before_any_live_write_and_removed_once_
         _leave_unfinished(stack, "a", monkeypatch)
     marker = state.restoring_path(stack.state_dir, release)
     state_file = _state_bytes(stack)
-    writes = []
+    writes, indexes = [], []
 
     def hook(name):
+        if name in _INDEXES:  # the release is recorded and whole: the marker is gone
+            assert not marker.exists(), f"{name} ran before the restoring marker was deleted"
+            assert release in state.load(stack.state_dir).held
+            indexes.append(name)
+            return
         assert marker.exists(), f"{name} ran before the restoring marker was written"
         writes.append(name)
 
@@ -953,6 +963,7 @@ def test_the_restoring_marker_is_written_before_any_live_write_and_removed_once_
     )
 
     assert expected <= set(writes), expected - set(writes)
+    assert set(indexes) == _INDEXES
     assert not marker.exists()
     assert release in state.load(stack.state_dir).held
 
@@ -960,9 +971,10 @@ def test_the_restoring_marker_is_written_before_any_live_write_and_removed_once_
 def test_the_restoring_marker_goes_once_the_baseline_is_recorded_and_before_the_diffs(
     tmp_path, monkeypatch
 ):
-    """The marker stays through the baseline merge, the state save that records the release at
-    its baseline, and the payload indexes; it is gone before the first diff is written. A diff
-    that fails after that leaves a release that is whole at its cursor, as a nightly diff does.
+    """The marker stays through the baseline merge and the state save that records the release
+    at its baseline; it is gone before the payload and lexical indexes (R54) and before the
+    first diff is written. A diff that fails after that leaves a release that is whole at its
+    cursor, as a nightly diff does.
     """
     stack = fx.Stack(tmp_path)
     stack.set_feed(fx.build_feed("a", tmp_path / "d", diffs=[_a_diff()]))
@@ -995,12 +1007,16 @@ def test_the_restoring_marker_goes_once_the_baseline_is_recorded_and_before_the_
     first_save = next(e for e in events if e[0] == "save")
     assert first_save == ("save", True, "a-base")  # recorded at its baseline, marker still there
     indexes = next(e for e in events if e[0] == "indexes")
-    assert indexes == ("indexes", True, "a-base")
+    assert indexes == ("indexes", False, "a-base")  # after the marker is deleted
+    assert events.index(first_save) < events.index(indexes)
+    lexical = [e for e in events if e[0] == "lexical"]
+    assert lexical == [("lexical", False, "a-base"), ("lexical", False, "a-d1")]
     baseline = [e for e in events if e[0] == "store" and e[2] is None]
     diff = [e for e in events if e[0] == "store" and e[2] is not None]
     assert baseline and all(e[1] for e in baseline)  # the baseline merge ran under the marker
     assert diff and all(e == ("store", False, "a-base") for e in diff)  # the diff ran after it
-    assert events.index(indexes) < events.index(diff[0])
+    assert events.index(indexes) < events.index(lexical[0]) < events.index(diff[0])
+    assert events.index(diff[-1]) < events.index(lexical[1])
     assert not marker.exists() and recorded() == "a-d1"
 
 
@@ -1031,6 +1047,99 @@ def test_a_staging_name_equal_to_the_live_database_is_refused(tmp_path, monkeypa
         stack.add("a")
 
     assert stack.recorder.calls == []
+
+
+# --- final review: the engine owns the chunk_text lexical lane (R50) ---
+
+
+def _a_text_diff():
+    """A diff for a: one new point whose text is only in ``_node_content``, as in real bundles."""
+    payload = {
+        "filename": "new.md",
+        "release": "a",
+        "_node_content": json.dumps({"text": "a chunk 3"}),
+    }
+    point = records.in_release(records.point_upsert("a-p3", [0.3, 0.2, 0.3, 0.4], payload), "a")
+    return fx.diff_records("a", "a-base", "a-d1", [point])
+
+
+def _chunk_text(stack):
+    return {pid: p["payload"].get("chunk_text") for pid, p in stack.qclient.points.items()}
+
+
+def test_an_add_fills_chunk_text_for_its_baseline_and_its_diffs(tmp_path):
+    stack = fx.Stack(tmp_path)
+    stack.set_feed(fx.build_feed("a", tmp_path / "d", diffs=[_a_text_diff()]))
+
+    stack.add("a")
+
+    assert "chunk_text" in stack.qclient.payload_schema
+    assert _chunk_text(stack) == {"a-p1": "a chunk 1", "a-p2": "a chunk 2", "a-p3": "a chunk 3"}
+    ops = [c[0] for c in stack.recorder.calls if c[0] in ("upsert", "indexes", "lexical")]
+    assert ops == ["indexes", "lexical", "lexical"]  # after the upsert, and after the chain
+
+
+def test_an_add_with_no_diffs_runs_the_lexical_op_once(tmp_path):
+    stack = fx.Stack(tmp_path)
+
+    stack.add("a")
+    stack.add("b")
+
+    assert stack.recorder.calls.count(("lexical",)) == 2  # once per add
+    assert set(_chunk_text(stack)) == {"a-p1", "a-p2", "b-p1", "b-p2"}
+    assert None not in _chunk_text(stack).values()
+
+
+def test_the_real_lexical_op_fills_chunk_text_incrementally_on_the_endpoints(monkeypatch):
+    seen = []
+
+    def incremental(url, collection, **kwargs):
+        seen.append((url, collection))
+        return "ready"
+
+    monkeypatch.setattr(lexical_index, "incremental_chunk_text_index", incremental)
+    ops = add_mod.AddOps.real(fx.ENDPOINTS)
+
+    assert ops.ensure_lexical_index() == "ready"
+    assert seen == [(fx.ENDPOINTS.qdrant_url, fx.ENDPOINTS.collection)]
+
+
+# --- final review: the indexes run after the marker is deleted (R54) ---
+
+
+def test_an_index_failure_leaves_the_release_whole_and_the_next_update_heals_it(tmp_path):
+    stack = fx.Stack(tmp_path)
+    real = stack.recorder.ensure_payload_indexes
+
+    def fails_once():
+        stack.recorder.ensure_payload_indexes = real
+        raise lexical_index.LexicalIndexError("release index create failed: 503")
+
+    stack.recorder.ensure_payload_indexes = fails_once
+    with pytest.raises(lexical_index.LexicalIndexError):
+        stack.add("a", mode="follow-current")
+
+    assert state.load(stack.state_dir).held["a"].cursor == "a-base"  # recorded and whole
+    assert not state.restoring_path(stack.state_dir, "a").exists()
+    assert stores.count_release(stack.qdrant, stack.arango, "a") == stores.ReleaseCounts(2, 3, 2)
+
+    start = len(stack.recorder.calls)
+    fetcher = stack.fetcher()
+    outcomes, proposals = update_mod.update_releases(
+        index_loader=lambda: stack.index,
+        client_for=lambda entry: feed_client(fetcher, fx.REPO, entry),
+        endpoints=fx.ENDPOINTS,
+        qdrant=stack.qdrant,
+        arango=stack.arango,
+        state_dir=stack.state_dir,
+        work_dir=stack.work_dir,
+        now=lambda: fx.NOW,
+        ops=stack.recorder.ops(),
+    )
+
+    assert [(o.release, o.outcome) for o in outcomes] == [("a", "up-to-date")]
+    assert stack.recorder.calls[start:] == [("indexes",)]  # healed, with no re-download
+    assert not any(url.endswith(".zst") for url in fetcher.requested)
 
 
 # --- the real ops wiring ---
