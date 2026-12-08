@@ -8,6 +8,7 @@ the network. The feeds are built in ``tests/releases/fixtures.py``.
 import copy
 import dataclasses
 import json
+import shutil
 import subprocess
 
 import pytest
@@ -236,12 +237,124 @@ def test_add_refuses_a_feed_whose_vectors_do_not_fit_the_collection(tmp_path):
     stack.add("a")
     stack.qclient.vector_params["size"] = 8  # the live collection was built for 8 dimensions
     before = stack.snapshot()
+    start = len(stack.recorder.calls)
 
     with pytest.raises(errors.ReleaseCheckFailed) as caught:
         stack.add("b")
 
     assert "8" in caught.value.detail and str(fx.SIZE) in caught.value.detail
     assert stack.snapshot() == before
+    # Checked from the manifest, before any download (M4).
+    assert stack.recorder.calls[start:] == []
+    assert [u.rsplit("/", 1)[1] for u in stack.last_fetcher.requested] == ["manifest.json"]
+
+
+def test_the_vector_size_is_not_checked_against_a_collection_that_is_not_there(tmp_path):
+    stack = fx.Stack(tmp_path)  # no collection yet: the add creates it at the feed's size
+
+    stack.add("a")
+
+    assert stack.qclient.vector_params["size"] == fx.SIZE
+
+
+# --- final review: a free-space check before any download (R51) ---
+
+
+def _needed():
+    """What an add of a needs free: its baseline download plus its disk estimate."""
+    a = index.parse_index(copy.deepcopy(fx.INDEX_DOC)).get("a")
+    return a.baseline_size_bytes + a.disk_estimate_bytes
+
+
+def test_an_add_without_the_disk_it_needs_is_refused_before_anything_is_written(tmp_path):
+    stack = fx.Stack(tmp_path)
+    stack.recorder.free = _needed() - 1
+    before = stack.snapshot()
+    fetcher = stack.fetcher()
+
+    with pytest.raises(errors.NotEnoughDisk) as caught:
+        stack.add("a", fetcher=fetcher)
+
+    assert (caught.value.needed, caught.value.free) == (_needed(), _needed() - 1)
+    assert isinstance(caught.value, EmbeddingtonError)
+    assert stack.snapshot() == before  # no marker, no state, no store write
+    assert fetcher.requested == [] and stack.recorder.calls == []  # nothing downloaded
+    assert stack.recorder.free_asked == [stack.work_dir]
+
+
+def test_not_enough_disk_says_both_sizes_as_the_wizard_does():
+    err = errors.NotEnoughDisk(3_160_000_000, 1_740_000_000)
+
+    assert str(err) == (
+        "not enough free disk space to add this release: it needs about 3.2 GB and 1.7 GB is free"
+    )
+
+
+def test_an_add_with_exactly_the_disk_it_needs_goes_ahead(tmp_path):
+    stack = fx.Stack(tmp_path)
+    stack.recorder.free = _needed()
+
+    result = stack.add("a")
+
+    assert result.counts == stores.ReleaseCounts(points=2, entities=3, edges=2)
+
+
+def test_the_real_free_space_reads_the_nearest_folder_that_exists(tmp_path):
+    ops = add_mod.AddOps.real(fx.ENDPOINTS)
+    missing = tmp_path / "work" / "not" / "yet"
+
+    assert ops.free_space(missing) == shutil.disk_usage(tmp_path).free
+
+
+# --- final review: an add checks it left every other release as it was (M5) ---
+
+
+def test_an_add_that_changes_another_release_fails_and_says_nothing_was_rolled_back(
+    tmp_path, monkeypatch
+):
+    stack = fx.Stack(tmp_path)
+    stack.add("b")
+    real_merge = add_mod._merge_entities
+
+    def merge_and_harm_b(staged, live, release):
+        real_merge(staged, live, release)
+        stack.qclient.points.pop("b-p2")  # a bug that deletes another release's point
+
+    monkeypatch.setattr(add_mod, "_merge_entities", merge_and_harm_b)
+    state_before = _state_bytes(stack)
+
+    with pytest.raises(errors.ReleaseCheckFailed) as caught:
+        stack.add("a")
+
+    assert caught.value.release == "a"
+    assert caught.value.detail == (
+        "the add changed what release 'b' holds (points 2 -> 1); nothing was rolled back, "
+        "because an add keeps no journal: 'a' stays marked incomplete, and 'b' should be "
+        "added again"
+    )
+    assert state.restoring_path(stack.state_dir, "a").exists()  # reads incomplete
+    assert _state_bytes(stack) == state_before  # a was never recorded
+    assert not stack.server.exists(fx.staging_db("a"))
+
+
+def test_a_readd_that_changes_another_release_fails_too(tmp_path, monkeypatch):
+    stack = fx.Stack(tmp_path)
+    stack.add("a")
+    stack.add("b")
+    real_merge = add_mod._merge_edges
+
+    def merge_and_untag_b(staged, live, release):
+        real_merge(staged, live, release)
+        doc = stack.live.collections[fx.ENTITIES]["E4"]
+        doc["releases"] = [r for r in doc["releases"] if r != "b"]
+
+    monkeypatch.setattr(add_mod, "_merge_edges", merge_and_untag_b)
+
+    with pytest.raises(errors.ReleaseCheckFailed) as caught:
+        stack.add("a", readd=True)
+
+    assert "release 'b' holds (entities 3 -> 2)" in caught.value.detail
+    assert state.restoring_path(stack.state_dir, "a").exists()
 
 
 def test_add_refuses_a_baseline_that_is_not_a_point_bundle(tmp_path):

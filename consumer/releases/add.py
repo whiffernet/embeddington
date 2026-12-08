@@ -31,6 +31,7 @@ from disk twice (once to check, once to write), never held in memory whole.
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,6 +44,7 @@ from consumer.releases import stores
 from consumer.releases.chain import apply_chain
 from consumer.releases.errors import (
     LegacyInstall,
+    NotEnoughDisk,
     ReleaseCheckFailed,
     UnfinishedAdd,
 )
@@ -82,6 +84,8 @@ class AddOps:
         ensure_lexical_index: ``() -> str``. Fills ``chunk_text`` on every point that lacks
             it and makes sure its full-text index exists (incremental: points that already
             carry it are not touched). Returns the index status.
+        free_space: ``(folder) -> int``. The bytes free on the disk ``folder`` is on (or would
+            be on: a folder that does not exist yet is read through its nearest parent).
     """
 
     download: Callable[[Any, str, str, Path, str], Any]
@@ -92,6 +96,7 @@ class AddOps:
     ensure_payload_indexes: Callable[[], Any]
     staging_writer: Callable[[str], Any]
     ensure_lexical_index: Callable[[], Any]
+    free_space: Callable[[Path], int]
 
     @classmethod
     def real(cls, endpoints: StoreEndpoints) -> AddOps:
@@ -135,6 +140,7 @@ class AddOps:
             ),
             ensure_payload_indexes=lambda: stores.ensure_payload_indexes(endpoints),
             ensure_lexical_index=lambda: stores.ensure_lexical_index(endpoints),
+            free_space=_free_space,
             staging_writer=lambda db: writers.ArangoConsumerWriter.connect(
                 url,
                 db,
@@ -246,14 +252,17 @@ def _add_release_locked(
     """Merge one release's newest baseline into the shared stores, then follow its chain.
 
     The steps run in a fixed order. (1) Check the install, reading only: with no release state,
-    refuse data that is not this release's own leftovers. (2) Fetch the feed, plan from its
-    newest baseline, check every asset name it will download is a plain file name, write the
-    restoring marker. (3) Download both baseline assets. (4) Restore the dump into the staging
-    database and check it. (5) Check every point in the bundle. (6) The first live writes:
-    create the live structure if there is none, ensure the named graph (every add, so a run
-    killed between the two heals), then remove this release's leftovers (of a held release
+    refuse data that is not this release's own leftovers; refuse when the work folder's disk
+    has less free space than the release's baseline download plus its disk estimate. (2) Fetch
+    the feed, plan from its newest baseline, check its vectors fit the live collection and every
+    asset name it will download is a plain file name, write the restoring marker. (3) Download
+    both baseline assets. (4) Restore the dump into the staging database and check it. (5)
+    Check every point in the bundle. (6) Count every other held release, then the first live
+    writes: create the live structure if there is none, ensure the named graph (every add, so a
+    run killed between the two heals), then remove this release's leftovers (of a held release
     being re-added, or of an add that did not finish).
-    (7) Merge entities, then edges, then upsert the points. (8) Drop the staging database,
+    (7) Merge entities, then edges, then upsert the points, then check every other held release
+    still holds what it held. (8) Drop the staging database,
     record the release at its baseline head and remove the marker; then ensure the payload
     indexes and fill the ``chunk_text`` lexical lane, replay its diffs (filling the lexical lane
     again if any were applied), save and publish the search defaults. Steps 4 and 5 finish before
@@ -292,10 +301,15 @@ def _add_release_locked(
             unfinished add accounts for.
         ValueError: The state already holds the release and ``readd`` is False; ``mode`` is
             unknown; or the staging database name is the live database's.
-        ReleaseCheckFailed: The baseline is not a point bundle; the staged graph or the points
+        NotEnoughDisk: The work folder's disk has too little free space. Nothing has been
+            downloaded or written.
+        ReleaseCheckFailed: The baseline is not a point bundle; the feed's vectors do not fit
+            the live collection (found before any download); the staged graph or the points
             belong to another release or do not fit the stores; the staged graph holds no
             entities or the bundle no points (or not as many as its header counts); or the live
-            graph holds only one of its two collections. Nothing live has been written.
+            graph holds only one of its two collections. Nothing live has been written. Also
+            raised after the merge when another held release's counts changed: then nothing is
+            rolled back (an add keeps no journal) and the marker stays.
         ManifestError: An asset name in the feed is not a plain file name. Nothing has been
             downloaded or written.
         ChecksumError: A download does not match the manifest.
@@ -324,6 +338,11 @@ def _add_release_locked(
             f"this install already holds release {release!r}; re-add it to replace its data"
         )
     held_before = release in current.held
+    needed = entry.baseline_size_bytes + entry.disk_estimate_bytes
+    free = ops.free_space(Path(work_dir))
+    if free < needed:  # before any download, and before the marker (R51)
+        raise NotEnoughDisk(needed, free)
+    others = sorted(name for name in current.held if name != release)
 
     # 2. Fetch, plan from the newest baseline, mark the add as in flight.
     manifest = fetch_feed_manifest(client, entry)
@@ -332,6 +351,7 @@ def _add_release_locked(
     fmt = baseline.get("format", "snapshot")
     if fmt != "bundle":
         raise ReleaseCheckFailed(release, f"its baseline is a {fmt}, not a point bundle")
+    _check_vector_size(release, baseline["qdrant_collection"]["size"], qdrant.vector_size())
     scratch = Path(work_dir) / f"add-{release}"
     for name in (*baseline["assets"].values(), *(d["asset"] for d in plan.diffs)):
         asset_path(scratch, name)  # every download stays in scratch, checked before any
@@ -351,6 +371,7 @@ def _add_release_locked(
             scratch=scratch,
             ops=ops,
             progress=progress,
+            others=others,
         )
     except BaseException:
         if not progress.live_written and not marker_before:
@@ -402,12 +423,31 @@ def _add_release_locked(
 
 
 def _baseline_into_live(
-    release, baseline, *, client, qdrant, arango, names, staging, live_db, scratch, ops, progress
+    release,
+    baseline,
+    *,
+    client,
+    qdrant,
+    arango,
+    names,
+    staging,
+    live_db,
+    scratch,
+    ops,
+    progress,
+    others,
 ) -> bool:
     """Steps 3 to 7: download, stage and check, then write the live stores.
 
+    ``others`` are the other held releases: their counts are taken before step 6 and checked
+    after step 7, so an add that changed another release's data fails instead of passing.
+
     Returns:
         Whether leftovers of this release were removed before the merge.
+
+    Raises:
+        ReleaseCheckFailed: A check failed; or the merge changed another release's counts,
+            which nothing rolls back (an add keeps no journal).
     """
     # 3. Download both baseline assets (each sha256 verified by the client).
     scratch.mkdir(parents=True, exist_ok=True)
@@ -429,6 +469,7 @@ def _baseline_into_live(
         _check_points(q_path, release, cfg["size"], qdrant.vector_size())
 
         # 6. Live structure, then this release's leftovers. The first live writes.
+        before = {other: stores.count_release(qdrant, arango, other) for other in others}
         restore_structure = _live_structure_missing(arango, release, names)
         progress.live_written = True
         if restore_structure:
@@ -444,11 +485,62 @@ def _baseline_into_live(
         _merge_entities(staged, arango, release)
         _merge_edges(staged, arango, release)
         qdrant.upsert_points(_point_tuples(q_path), batch=QDRANT_BATCH)
+        _check_others_unchanged(release, before, qdrant, arango)
     except BaseException as exc:
         _drop_after_failure(ops, staging, exc)
         raise
     ops.drop_database(staging)
     return removed
+
+
+def _check_vector_size(release: str, size: int, have: int | None) -> None:
+    """Refuse a feed whose vectors do not fit the live collection, before any download (M4).
+
+    Args:
+        release: The release being added.
+        size: The vector size the feed's manifest gives for its collection.
+        have: The live collection's vector size, or None when there is no collection yet.
+
+    Raises:
+        ReleaseCheckFailed: The collection exists and its vectors are another size.
+    """
+    if have is not None and size != have:
+        raise ReleaseCheckFailed(
+            release,
+            f"its vectors have {size} dimensions and the live collection's have {have}",
+        )
+
+
+def _check_others_unchanged(release: str, before: dict[str, ReleaseCounts], qdrant, arango) -> None:
+    """Check every other held release still holds what it held before this add wrote (M5).
+
+    Raises:
+        ReleaseCheckFailed: Another release's counts changed, naming the first such release.
+            Nothing is rolled back: an add keeps no journal. The add's marker stays, so the
+            release being added reads incomplete.
+    """
+    for other, then in before.items():
+        now = stores.count_release(qdrant, arango, other)
+        if now != then:
+            changed = ", ".join(
+                f"{f} {getattr(then, f)} -> {getattr(now, f)}"
+                for f in ("points", "entities", "edges")
+                if getattr(then, f) != getattr(now, f)
+            )
+            raise ReleaseCheckFailed(
+                release,
+                f"the add changed what release {other!r} holds ({changed}); nothing was rolled "
+                f"back, because an add keeps no journal: {release!r} stays marked incomplete, "
+                f"and {other!r} should be added again",
+            )
+
+
+def _free_space(folder: Path) -> int:
+    """Bytes free on the disk ``folder`` is on, read through its nearest existing parent."""
+    path = Path(folder).absolute()
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return shutil.disk_usage(path).free
 
 
 def _refuse_foreign_data(qdrant, arango, release: str | None, state_dir) -> None:

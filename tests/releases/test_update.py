@@ -779,6 +779,23 @@ def test_an_index_failure_propagates_and_writes_nothing(tmp_path):
     assert stack.snapshot() == before  # no last_update, no published default
 
 
+def test_an_update_reports_a_new_current_it_has_no_disk_for(tmp_path):
+    stack = _stack(tmp_path, a="follow-current")
+    stack.set_feed(_c_feed(tmp_path))
+    stack.recorder.free = 1
+    before, start = stack.docs(), len(stack.recorder.calls)
+
+    outcomes, proposals = _update(stack, _index("c", "c", "a"))
+
+    assert _summary(outcomes)[-1] == ("c", "failed", 0, "NotEnoughDisk")
+    assert "it needs about" in str(outcomes[-1].error)
+    assert "c" not in _held(stack)  # nothing of c was written: no marker, no state
+    assert not state.restoring_path(stack.state_dir, "c").exists()
+    assert stack.docs() == before
+    assert stack.recorder.calls[start:] == [("indexes",)]  # nothing downloaded
+    assert [p.kind for p in proposals if p.release == "a"] == []  # c is not whole: no drop
+
+
 def test_a_payload_index_failure_propagates_before_any_release_is_touched(tmp_path):
     stack = _stack(tmp_path, a="pinned", b="pinned")
     _with_diffs(stack, tmp_path, "a", _deletes_in_a())

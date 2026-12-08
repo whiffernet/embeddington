@@ -4,6 +4,7 @@ Each names the release it is about. Messages carry no password, no URL and no do
 a failed check names the check and a count, nothing more.
 """
 
+from consumer.releases.index import human_size
 from embeddington.errors import EmbeddingtonError
 
 
@@ -38,6 +39,23 @@ class ReleaseCheckFailed(EmbeddingtonError):
         self.release = release
         self.detail = detail
         super().__init__(f"release {release!r} failed a check: {detail}")
+
+
+class NotEnoughDisk(EmbeddingtonError):
+    """The disk an add downloads and stages on has less free space than the add needs.
+
+    Attributes:
+        needed: Bytes the add needs: the release's baseline download plus its disk estimate.
+        free: Bytes free when the add checked.
+    """
+
+    def __init__(self, needed: int, free: int):
+        self.needed = needed
+        self.free = free
+        super().__init__(
+            f"not enough free disk space to add this release: it needs about "
+            f"{human_size(needed)} and {human_size(free)} is free"
+        )
 
 
 class LegacyInstall(EmbeddingtonError):

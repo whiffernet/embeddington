@@ -355,6 +355,8 @@ class RecordingOps:
         self.qclient = qclient  # the lexical op fills this client's points
         self.calls: list[tuple] = []
         self.before_live_write = None  # optional hook(op_name) run before a live-writing op
+        self.free = 10**15  # bytes free_space reports: plenty, unless a test lowers it
+        self.free_asked: list[Path] = []  # free_space reads only, so it is not in calls
 
     def _live(self, name):
         if self.before_live_write is not None:
@@ -399,6 +401,10 @@ class RecordingOps:
             fill_chunk_text(self.qclient)
         return "ready"
 
+    def free_space(self, path):
+        self.free_asked.append(Path(path))
+        return self.free
+
     def staging_writer(self, db):
         self.calls.append(("staging_writer", db))
         return writers.ArangoConsumerWriter(
@@ -415,6 +421,7 @@ class RecordingOps:
             ensure_payload_indexes=self.ensure_payload_indexes,
             staging_writer=self.staging_writer,
             ensure_lexical_index=self.ensure_lexical_index,
+            free_space=self.free_space,
         )
 
 
