@@ -80,7 +80,9 @@ def test_parse_index_refuses_duplicate_names():
         index.parse_index(doc)
 
 
-@pytest.mark.parametrize("bad", ["Brazil", "bra zil", "-x", "x-", "a--b", "", "a_b", "../x"])
+@pytest.mark.parametrize(
+    "bad", ["Brazil", "bra zil", "-x", "x-", "a--b", "", "a_b", "../x", "brazil\n"]
+)
 def test_parse_index_refuses_bad_names(bad):
     doc = _doc()
     doc["releases"][2]["name"] = bad
@@ -123,7 +125,9 @@ def test_parse_index_refuses_frozen_without_date():
         index.parse_index(doc)
 
 
-@pytest.mark.parametrize("bad", ["yesterday", "2026-13-40", "20261205", 20261205, None])
+@pytest.mark.parametrize(
+    "bad", ["yesterday", "2026-13-40", "20261205", "2026-12-05\n", 20261205, None]
+)
 def test_parse_index_refuses_frozen_with_bad_date(bad):
     doc = _doc()
     doc["releases"][1]["frozen_on"] = bad

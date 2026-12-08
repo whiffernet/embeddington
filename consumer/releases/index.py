@@ -71,7 +71,7 @@ def _parse_entry(raw) -> ReleaseEntry:
     if not isinstance(raw, dict):
         raise ManifestError("release entry must be an object")
     name = raw.get("name")
-    if not isinstance(name, str) or not _NAME_RE.match(name):
+    if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
         raise ManifestError(f"release name {name!r} must match {_NAME_RE.pattern}")
     status = raw.get("status")
     if status not in _STATUSES:
@@ -80,7 +80,7 @@ def _parse_entry(raw) -> ReleaseEntry:
     if status == "frozen":
         frozen_on = raw.get("frozen_on")
         try:
-            if not isinstance(frozen_on, str) or not _DATE_RE.match(frozen_on):
+            if not isinstance(frozen_on, str) or not _DATE_RE.fullmatch(frozen_on):
                 raise ValueError
             date.fromisoformat(frozen_on)
         except ValueError:
