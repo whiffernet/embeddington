@@ -542,15 +542,18 @@ import sys
 import threading
 from pathlib import Path
 from consumer.releases.lock import install_lock
-# Watchdog: if the parent is stuck waiting on this lock (a regression to a blocking acquire),
-# exit anyway, so the parent's wait ends and its assertions fail instead of hanging.
-threading.Timer(float(sys.argv[2]), lambda: os._exit(0)).start()
 with install_lock(Path(sys.argv[1])):
     print("ready", flush=True)
+    # Watchdog, started only once the lock is held and "ready" is out: if the parent is stuck
+    # waiting on this lock (a regression to a blocking acquire), exit anyway, so the parent's
+    # wait ends and its assertions fail instead of hanging.
+    watchdog = threading.Timer(float(sys.argv[2]), lambda: os._exit(0))
+    watchdog.daemon = True  # must not keep a normally finished child alive
+    watchdog.start()
     sys.stdin.read()
 """
 
-LOCK_HOLDER_DEADLINE = 3.0  # seconds the child holds the lock at most
+LOCK_HOLDER_DEADLINE = 30.0  # seconds the child holds the lock at most, once it has it
 
 
 @contextlib.contextmanager
