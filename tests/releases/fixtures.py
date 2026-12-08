@@ -192,6 +192,7 @@ def build_feed(
     diffs=(),
     fmt="bundle",
     extra_point_records=(),
+    header_points=None,
 ):
     """Build ``release``'s feed.
 
@@ -203,6 +204,7 @@ def build_feed(
         diffs: Diff bundles, each a list of records; chained from the baseline in order.
         fmt: The baseline's ``format`` field.
         extra_point_records: Records appended to the point bundle after the points.
+        header_points: The point count the bundle header claims; the true count when None.
 
     Returns:
         A Feed.
@@ -215,7 +217,9 @@ def build_feed(
     dump = collections if collections is not None else {ENTITIES: ents, RELATIONSHIPS: eds}
     head = f"{release}-base"
     q_asset, a_asset = f"feed-{release}.qdrant.jsonl.zst", f"feed-{release}.arango.json.zst"
-    q_hdr = records.header("5.0.0", None, head, len(pts), 0, 0)
+    q_hdr = records.header(
+        "5.0.0", None, head, len(pts) if header_points is None else header_points, 0, 0
+    )
     q_bytes = bundle_bytes([q_hdr, *pts, *extra_point_records])
     a_bytes = dump_bytes(dump)
     assets = {q_asset: q_bytes, a_asset: a_bytes}

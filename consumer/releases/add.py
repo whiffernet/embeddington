@@ -1,9 +1,10 @@
 """Add a release to an install that may already hold others, or re-add one it holds.
 
 A release's baseline is a Qdrant point bundle plus a graph dump. The dump is restored into a
-scratch database (``embeddington_stage_<R>``), and both halves are checked to belong to R alone
-before anything live is touched. Only then are the live stores written: the graph structure if
-the install has none yet, then each staged entity and edge merged with what is already there
+scratch database (``embeddington_stage_<R>``), and both halves are checked to belong to R alone,
+and to hold at least one entity and one point, before anything live is touched. Only then are
+the live stores written: the graph structure if the install has none yet, the named graph
+(ensured on every add), then each staged entity and edge merged with what is already there
 (the merge rules are ``embeddington.release_ops``'s, never a copy), then the points. Last, the
 release is recorded in the state, its diffs are replayed, and the search defaults published.
 
@@ -36,7 +37,7 @@ from consumer.releases import state as state_mod
 from consumer.releases import stores
 from consumer.releases.chain import apply_chain
 from consumer.releases.errors import LegacyInstall, ReleaseCheckFailed, UnfinishedAdd
-from consumer.releases.index import ReleaseEntry, ReleaseIndex, fetch_feed_manifest
+from consumer.releases.index import ReleaseEntry, ReleaseIndex, asset_path, fetch_feed_manifest
 from consumer.releases.stores import ReleaseCounts, StoreEndpoints
 from embeddington import release_ops
 from embeddington.apply.cursor import plan_release_update
@@ -177,10 +178,12 @@ def add_release(
 
     The steps run in a fixed order. (1) Check the install, reading only: with no release state,
     refuse data that is not this release's own leftovers. (2) Fetch the feed, plan from its
-    newest baseline, write the restoring marker. (3) Download both baseline assets. (4) Restore
-    the dump into the staging database and check it. (5) Check every point in the bundle.
-    (6) The first live writes: create the live structure if there is none, then remove this
-    release's leftovers (of a held release being re-added, or of an add that did not finish).
+    newest baseline, check every asset name it will download is a plain file name, write the
+    restoring marker. (3) Download both baseline assets. (4) Restore the dump into the staging
+    database and check it. (5) Check every point in the bundle. (6) The first live writes:
+    create the live structure if there is none, ensure the named graph (every add, so a run
+    killed between the two heals), then remove this release's leftovers (of a held release
+    being re-added, or of an add that did not finish).
     (7) Merge entities, then edges, then upsert the points. (8) Drop the staging database,
     record the release, replay its diffs, ensure the payload indexes, remove the marker, save
     and publish the search defaults. Steps 4 and 5 finish before anything live is written, so
@@ -212,8 +215,11 @@ def add_release(
         ValueError: The state already holds the release and ``readd`` is False; ``mode`` is
             unknown; or the staging database name is the live database's.
         ReleaseCheckFailed: The baseline is not a point bundle; the staged graph or the points
-            belong to another release or do not fit the stores; or the live graph holds only
-            one of its two collections. Nothing live has been written.
+            belong to another release or do not fit the stores; the staged graph holds no
+            entities or the bundle no points (or not as many as its header counts); or the live
+            graph holds only one of its two collections. Nothing live has been written.
+        ManifestError: An asset name in the feed is not a plain file name. Nothing has been
+            downloaded or written.
         ChecksumError: A download does not match the manifest.
         SchemaVersionError, ManifestError: The feed is not a v5 feed for this release.
     """
@@ -246,9 +252,11 @@ def add_release(
     fmt = baseline.get("format", "snapshot")
     if fmt != "bundle":
         raise ReleaseCheckFailed(release, f"its baseline is a {fmt}, not a point bundle")
+    scratch = Path(work_dir) / f"add-{release}"
+    for name in (*baseline["assets"].values(), *(d["asset"] for d in plan.diffs)):
+        asset_path(scratch, name)  # every download stays in scratch, checked before any
     _write_marker(marker, release, now)
 
-    scratch = Path(work_dir) / f"add-{release}"
     progress = _Progress()
     try:
         removed = _baseline_into_live(
@@ -315,10 +323,9 @@ def _baseline_into_live(
     # 3. Download both baseline assets (each sha256 verified by the client).
     scratch.mkdir(parents=True, exist_ok=True)
     tag, assets, sums = baseline["tag"], baseline["assets"], baseline["sha256"]
-    q_path = Path(
-        ops.download(client, tag, assets["qdrant"], scratch / assets["qdrant"], sums["qdrant"])
-    )
-    a_path = ops.download(client, tag, assets["arango"], scratch / assets["arango"], sums["arango"])
+    q_dest, a_dest = asset_path(scratch, assets["qdrant"]), asset_path(scratch, assets["arango"])
+    q_path = Path(ops.download(client, tag, assets["qdrant"], q_dest, sums["qdrant"]))
+    a_path = ops.download(client, tag, assets["arango"], a_dest, sums["arango"])
     dump_dir = ops.decompress(a_path)
 
     # 4. Stage the graph. A staging database left by a killed run is dropped first.
@@ -337,7 +344,7 @@ def _baseline_into_live(
         progress.live_written = True
         if restore_structure:
             ops.restore_arango_dump(live_db, dump_dir, import_data=False)
-            ops.ensure_named_graph()
+        ops.ensure_named_graph()  # every add (idempotent): heals a run killed before it
         if qdrant.vector_size() is None:
             qdrant.ensure_collection(
                 cfg["size"], cfg["distance"], cfg["hnsw_m"], cfg["hnsw_ef_construct"]
@@ -435,9 +442,9 @@ def _check_staged_graph(staged, release: str, names: dict) -> None:
     """Step 4's checks on the staging database. Reads only.
 
     Raises:
-        ReleaseCheckFailed: Its collections are not the live schema's, an entity's
-            ``releases`` is not exactly ``[release]``, or an edge's provenance is empty or
-            names another release.
+        ReleaseCheckFailed: Its collections are not the live schema's, it holds no entities,
+            an entity's ``releases`` is not exactly ``[release]``, or an edge's provenance is
+            empty or names another release.
     """
     expected = {names["entities"], names["relationships"]}
     found = staged.collection_names()
@@ -447,12 +454,14 @@ def _check_staged_graph(staged, release: str, names: dict) -> None:
             f"the staged graph holds the collections {', '.join(sorted(found)) or 'none'}, "
             f"not {names['entities']} and {names['relationships']}",
         )
-    foreign = sum(
-        1
-        for batch in staged.iter_entities(ARANGO_BATCH)
-        for doc in batch
-        if doc.get("releases") != [release]
-    )
+    total = foreign = 0
+    for batch in staged.iter_entities(ARANGO_BATCH):
+        for doc in batch:
+            total += 1
+            if doc.get("releases") != [release]:
+                foreign += 1
+    if not total:  # edges may be none; a release with no entities is not a release
+        raise ReleaseCheckFailed(release, "the staged graph holds no entities")
     if foreign:
         raise ReleaseCheckFailed(
             release,
@@ -492,20 +501,23 @@ def _check_points(path: Path, release: str, size: int, live_size: int | None) ->
 
     Raises:
         ReleaseCheckFailed: The live collection's vectors are another size; a record is not a
-            point upsert; a point's ``payload.release`` is not ``release``; or a vector is not
-            ``size`` long.
+            point upsert; a point's ``payload.release`` is not ``release``; a vector is not
+            ``size`` long; the bundle holds no points; or its header counts another number.
     """
     if live_size is not None and live_size != size:
         raise ReleaseCheckFailed(
             release, f"the feed's vectors are {size} long but the collection's are {live_size}"
         )
-    other = foreign = wrong_size = 0
+    other = foreign = wrong_size = total = 0
+    claimed = None
     for rec in bundle.read_bundle(path):
         if records.is_header(rec):
+            claimed = rec["_hdr"].get("points") if isinstance(rec["_hdr"], dict) else None
             continue
         if not _is_point_upsert(rec):
             other += 1
             continue
+        total += 1
         payload = rec["payload"]
         if not isinstance(payload, dict) or payload.get("release") != release:
             foreign += 1
@@ -538,6 +550,12 @@ def _check_points(path: Path, release: str, size: int, live_size: int | None) ->
                 "{n} point has a vector that is not " + str(size) + " long",
                 "{n} points have vectors that are not " + str(size) + " long",
             ),
+        )
+    if not total:
+        raise ReleaseCheckFailed(release, "the point bundle holds no points")
+    if isinstance(claimed, int) and not isinstance(claimed, bool) and claimed != total:
+        raise ReleaseCheckFailed(
+            release, f"the point bundle's header counts {claimed} points but it holds {total}"
         )
 
 

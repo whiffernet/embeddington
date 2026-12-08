@@ -1,13 +1,15 @@
 """Read the published release index and each release's own v5 feed.
 
 The index is ``releases.json`` on the GitHub Release tag ``releases``. Each entry names a
-release and the tag (``feed-<name>``) holding that release's v5 manifest and assets.
+release and the tag (``feed-<name>``) holding that release's v5 manifest and assets. A
+manifest's asset names become local file names only through ``asset_path``.
 """
 
 import json
 import re
 from dataclasses import dataclass
 from datetime import date
+from pathlib import Path, PureWindowsPath
 
 from consumer.release_client import ReleaseClient
 from embeddington.errors import ManifestError, SchemaVersionError
@@ -200,3 +202,32 @@ def fetch_feed_manifest(client: ReleaseClient, entry: ReleaseEntry) -> dict:
             f"{entry.name!r}"
         )
     return manifest
+
+
+def asset_path(scratch: Path, name) -> Path:
+    """Return where to download the manifest asset ``name``: ``scratch / name``.
+
+    A manifest is published data, so its asset names are checked before they touch a path.
+    Only a plain file name is accepted, so a download can never land outside ``scratch``,
+    and nothing outside it is removed afterwards.
+
+    Args:
+        scratch: The directory downloads go to.
+        name: An asset name from a manifest.
+
+    Returns:
+        The path inside ``scratch``.
+
+    Raises:
+        ManifestError: ``name`` is not a string, is empty, ``.`` or ``..``, holds a ``/``, a
+            ``\\`` or a NUL, or is absolute or carries a drive.
+    """
+    if (
+        not isinstance(name, str)
+        or name in ("", ".", "..")
+        or any(c in name for c in ("/", "\\", "\x00"))
+        or Path(name).is_absolute()
+        or PureWindowsPath(name).drive
+    ):
+        raise ManifestError(f"manifest asset name {str(name)[:80]!r} is not a plain file name")
+    return Path(scratch) / name

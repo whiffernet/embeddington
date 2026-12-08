@@ -1,16 +1,16 @@
 """Apply one held release's diffs in order, advancing that release's cursor after each.
 
-A release's diffs live on its own feed tag, the one its ``ReleaseClient`` reads. Each diff is
+A release's diffs live on its own feed tag, the one its ``ReleaseClient`` reads. Every diff's
+asset name is checked to be a plain file name before anything is downloaded. Each diff is then
 downloaded (sha256 verified), applied in merge mode with ``apply_release_diff`` (which refuses
 a bad bundle whole, before writing), and only then is the release's cursor in the state moved
 on. A failure stops the chain with the cursor at the last diff that fully applied.
 """
 
-from pathlib import Path
-
 from consumer.fetcher import discard
 from consumer.releases import state as state_mod
 from consumer.releases.errors import ReleaseNotHeld
+from consumer.releases.index import asset_path
 from embeddington.apply.apply_release import apply_release_diff
 from embeddington.errors import ChainGapError
 from embeddington.format import bundle
@@ -35,6 +35,7 @@ def apply_chain(release, diffs, *, client, qdrant, arango, state_dir, work_dir) 
 
     Raises:
         ReleaseNotHeld: The state does not hold ``release``.
+        ManifestError: A diff's asset name is not a plain file name (nothing is downloaded).
         ChainGapError: A diff's ``prev_sha`` is not the release's current cursor.
         ChecksumError: A download does not match its sha256.
         RecordError: A bundle is malformed or belongs to another release (nothing of it is
@@ -44,6 +45,8 @@ def apply_chain(release, diffs, *, client, qdrant, arango, state_dir, work_dir) 
     if current is None or release not in current.held:
         raise ReleaseNotHeld(release)
     cursor = current.held[release].cursor
+    for diff in diffs:  # every name, before the first download
+        asset_path(work_dir, diff["asset"])
     applied = 0
     for diff in diffs:
         if diff["prev_sha"] != cursor:
@@ -51,7 +54,7 @@ def apply_chain(release, diffs, *, client, qdrant, arango, state_dir, work_dir) 
                 f"release {release!r}: diff {diff['head_sha']} follows {diff['prev_sha']}, "
                 f"but the cursor is {cursor}"
             )
-        dest = Path(work_dir) / diff["asset"]
+        dest = asset_path(work_dir, diff["asset"])
         dest.parent.mkdir(parents=True, exist_ok=True)
         client.download_asset(client.diffs_tag, diff["asset"], dest, diff["sha256"])
         apply_release_diff(lambda d=dest: bundle.read_bundle(d), release, qdrant, arango)

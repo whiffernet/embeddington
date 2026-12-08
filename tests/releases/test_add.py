@@ -13,9 +13,9 @@ import pytest
 
 from consumer import restore_ops, writers
 from consumer.releases import add as add_mod
-from consumer.releases import chain, errors, state, stores
+from consumer.releases import chain, errors, index, state, stores
 from consumer.releases.index import feed_client
-from embeddington.errors import ChainGapError, ChecksumError, EmbeddingtonError
+from embeddington.errors import ChainGapError, ChecksumError, EmbeddingtonError, ManifestError
 from embeddington.format import records
 from tests.releases import fixtures as fx
 
@@ -113,6 +113,10 @@ def _bad_feeds(scratch):
     short_vector = [fx.point("b", 1), fx.point("b", 2, vector=[0.1, 0.2])]
     delete_rec = records.point_delete_by_filename("shared.md")
     return [
+        ("empty-feed", fx.build_feed("b", scratch, entities=[], edges=[], pts=[]), "no entities"),
+        ("no-entities", fx.build_feed("b", scratch, entities=[], edges=[]), "no entities"),
+        ("no-points", fx.build_feed("b", scratch, pts=[]), "no points"),
+        ("header-count", fx.build_feed("b", scratch, header_points=3), "counts 3 points"),
         ("foreign-entity", fx.build_feed("b", scratch, entities=foreign_entity), "1 staged entity"),
         ("mixed-entity", fx.build_feed("b", scratch, entities=mixed_entity), "1 staged entity"),
         ("foreign-edge", fx.build_feed("b", scratch, edges=foreign_edge), "1 staged edge"),
@@ -130,6 +134,10 @@ def _bad_feeds(scratch):
 
 
 CHECK_CASES = [
+    "empty-feed",
+    "no-entities",
+    "no-points",
+    "header-count",
     "foreign-entity",
     "mixed-entity",
     "foreign-edge",
@@ -202,10 +210,14 @@ def test_add_refuses_a_point_from_another_release_and_writes_nothing(tmp_path):
     assert fx.staging_db("b") not in stack.server.databases
 
 
-def test_a_failed_check_on_an_empty_install_leaves_it_empty(tmp_path):
+@pytest.mark.parametrize("bad", ["foreign-point", "empty-feed"])
+def test_a_failed_check_on_an_empty_install_leaves_it_empty(tmp_path, bad):
     stack = fx.Stack(tmp_path)
-    pts = [fx.point("a", 1, payload_release="b")]
-    stack.set_feed(fx.build_feed("a", tmp_path / "bad", pts=pts))
+    if bad == "empty-feed":
+        feed = fx.build_feed("a", tmp_path / "bad", entities=[], edges=[], pts=[])
+    else:
+        feed = fx.build_feed("a", tmp_path / "bad", pts=[fx.point("a", 1, payload_release="b")])
+    stack.set_feed(feed)
     before = stack.snapshot()
 
     with pytest.raises(errors.ReleaseCheckFailed):
@@ -407,6 +419,30 @@ def test_add_killed_mid_merge_then_added_again_equals_a_clean_add(
     assert not marker.exists()
 
 
+# --- a re-add whose check fails: the release's data stays (leftovers go only in step 6) ---
+
+
+@pytest.mark.parametrize("bad", ["foreign-entity", "foreign-point"])
+@pytest.mark.parametrize("before", ["held", "unfinished"])
+def test_a_readd_whose_check_fails_keeps_the_release_data(tmp_path, monkeypatch, bad, before):
+    stack = fx.Stack(tmp_path)
+    stack.add("a")
+    if before == "held":
+        stack.add("b")
+    else:
+        _leave_unfinished(stack, "b", monkeypatch)  # b's partial data and marker; a is held
+    counts = stores.count_release(stack.qdrant, stack.arango, "b")
+    assert counts != stores.ReleaseCounts(0, 0, 0)
+    stack.set_feed({c[0]: c[1] for c in _bad_feeds(tmp_path / "bad")}[bad])
+    snapshot = stack.snapshot()
+
+    with pytest.raises(errors.ReleaseCheckFailed):
+        stack.add("b", readd=before == "held")
+
+    assert stack.snapshot() == snapshot  # stores, state file and b's marker (if any)
+    assert stores.count_release(stack.qdrant, stack.arango, "b") == counts
+
+
 # --- no release state: another release's unfinished add ---
 
 
@@ -514,6 +550,128 @@ def test_markers_for_two_releases_and_no_state(tmp_path, monkeypatch, data_of):
     assert "a" in state.load(stack.state_dir).held
     assert not state.restoring_path(stack.state_dir, "a").exists()
     assert state.restoring_path(stack.state_dir, "b").exists()  # not a's to remove
+
+
+# --- the named graph is ensured on every add ---
+
+
+def test_a_run_killed_before_the_named_graph_gets_it_on_the_next_add(tmp_path):
+    stack = fx.Stack(tmp_path)
+
+    def kill_at_graph(name):
+        if name == "graph":
+            raise Killed("killed between the structure restore and the named graph")
+
+    stack.recorder.before_live_write = kill_at_graph
+    with pytest.raises(Killed):
+        stack.add("a")
+    assert ("restore", fx.LIVE_DB, False) in stack.recorder.calls  # the structure is there
+    stack.recorder.before_live_write = None
+
+    start = len(stack.recorder.calls)
+    stack.add("a")
+    assert ("graph",) in stack.recorder.calls[start:]
+    assert ("restore", fx.LIVE_DB, False) not in stack.recorder.calls[start:]
+
+    start = len(stack.recorder.calls)
+    stack.add("b")  # and on an add into a graph that is already whole
+    assert ("graph",) in stack.recorder.calls[start:]
+
+
+# --- manifest asset names are plain file names ---
+
+UNSAFE_NAMES = ["/etc/x", "../x", "a/b", "a\\b", "", ".", ".."]
+
+
+def _tree(root):
+    """Every file and directory under ``root``, with each file's bytes."""
+    return {
+        str(p.relative_to(root)): (p.read_bytes() if p.is_file() else None)
+        for p in sorted(root.rglob("*"))
+    }
+
+
+def _rename_asset(feed, which, name):
+    """Point ``which`` asset ("qdrant", "arango" or "diff") of ``feed`` at ``name``.
+
+    The bytes are served under the new name too, except for an absolute name: a run that
+    failed to refuse it then finds nothing to download, so no run of this test can write
+    outside its temp dir.
+    """
+    if which == "diff":
+        entry = feed.manifest["diffs"][0]
+        old, entry["asset"] = entry["asset"], name
+    else:
+        assets = feed.manifest["baselines"][0]["assets"]
+        old, assets[which] = assets[which], name
+    if not name.startswith("/"):
+        feed.assets[name] = feed.assets[old]
+
+
+@pytest.mark.parametrize("name", UNSAFE_NAMES)
+@pytest.mark.parametrize("which", ["qdrant", "arango", "diff"])
+def test_add_refuses_an_unsafe_asset_name_before_anything(tmp_path, which, name):
+    stack = fx.Stack(tmp_path / "install")
+    feed = fx.build_feed("a", tmp_path / "feed", diffs=[_a_diff()])
+    _rename_asset(feed, which, name)
+    stack.set_feed(feed)
+    tree = _tree(tmp_path)
+    fetcher = stack.fetcher()
+
+    with pytest.raises(ManifestError):
+        stack.add("a", fetcher=fetcher)
+
+    assert _tree(tmp_path) == tree  # nothing created or removed, in the work dir or outside
+    assert [u for u in fetcher.requested if not u.endswith("/manifest.json")] == []
+    assert stack.recorder.calls == []
+
+
+@pytest.mark.parametrize("name", UNSAFE_NAMES)
+def test_apply_chain_refuses_an_unsafe_diff_asset_name(tmp_path, name):
+    stack = fx.Stack(tmp_path)
+    stack.add("a")
+    feed = fx.build_feed("a", tmp_path / "feed", diffs=[_a_diff()])
+    _rename_asset(feed, "diff", name)
+    stack.set_feed(feed)
+    fetcher = stack.fetcher()
+    client = feed_client(fetcher, fx.REPO, stack.index.get("a"))
+    (tmp_path / "x").write_bytes(b"not the chain's")  # where "../x" would land, and be discarded
+    tree = _tree(tmp_path)
+    before = stack.snapshot()
+
+    with pytest.raises(ManifestError):
+        _chain(stack, client, feed.manifest["diffs"])
+
+    assert _tree(tmp_path) == tree
+    assert stack.snapshot() == before  # the cursor did not move
+    assert fetcher.requested == []
+
+
+def test_apply_chain_checks_every_asset_name_before_the_first_download(tmp_path):
+    second = fx.diff_records("a", "a-d1", "a-d2", [records.edge_delete_in_release("a", "R1")])
+    stack = fx.Stack(tmp_path)
+    stack.add("a")
+    feed = fx.build_feed("a", tmp_path / "feed", diffs=[_a_diff(), second])
+    feed.manifest["diffs"][1]["asset"] = "../a-d2.jsonl.zst"
+    stack.set_feed(feed)
+    fetcher = stack.fetcher()
+    client = feed_client(fetcher, fx.REPO, stack.index.get("a"))
+    before = stack.snapshot()
+
+    with pytest.raises(ManifestError):
+        _chain(stack, client, feed.manifest["diffs"])
+
+    assert stack.snapshot() == before  # the good first diff was not applied either
+    assert fetcher.requested == []
+
+
+def test_asset_path_joins_only_a_plain_file_name(tmp_path):
+    assert index.asset_path(tmp_path, "feed-a.qdrant.jsonl.zst") == (
+        tmp_path / "feed-a.qdrant.jsonl.zst"
+    )
+    for name in [*UNSAFE_NAMES, None, "x\x00y"]:
+        with pytest.raises(ManifestError):
+            index.asset_path(tmp_path, name)
 
 
 # --- diffs after the baseline ---
@@ -735,33 +893,60 @@ def test_an_existing_staging_database_is_dropped_before_the_restore(tmp_path):
     assert fx.staging_db("a") not in stack.server.databases
 
 
-def test_the_restoring_marker_is_written_before_any_live_write_and_removed_at_the_end(tmp_path):
+# The live writes each scenario must run, every one after the marker is written.
+_MERGE = {"put_entities", "put_edges", "upsert_points", "indexes"}
+_REMOVE = {"delete_points_in_release", "delete_edges", "delete_entities"}
+MARKER_SCENARIOS = {
+    "empty-install": ("a", _MERGE | {"restore", "graph", "ensure_collection"}),
+    "b-after-a": ("b", _MERGE),
+    "readd": ("b", _MERGE | _REMOVE),  # no marker before this add: its deletes pin the order
+    "unfinished": ("a", _MERGE | _REMOVE),  # the killed add's marker is still there
+}
+
+
+def _state_bytes(stack):
+    path = state.state_path(stack.state_dir)
+    return path.read_bytes() if path.exists() else None
+
+
+@pytest.mark.parametrize("scenario", list(MARKER_SCENARIOS))
+def test_the_restoring_marker_is_written_before_any_live_write_and_removed_at_the_end(
+    tmp_path, monkeypatch, scenario
+):
+    release, expected = MARKER_SCENARIOS[scenario]
     stack = fx.Stack(tmp_path)
-    stack.add("a")
-    marker = state.restoring_path(stack.state_dir, "b")
-    state_file = state.state_path(stack.state_dir).read_bytes()
+    kw = {}
+    if scenario in ("b-after-a", "readd"):
+        stack.add("a")
+    if scenario == "readd":
+        stack.add("b")
+        kw["readd"] = True
+    if scenario == "unfinished":
+        _leave_unfinished(stack, "a", monkeypatch)
+    marker = state.restoring_path(stack.state_dir, release)
+    state_file = _state_bytes(stack)
     writes = []
 
     def hook(name):
         assert marker.exists(), f"{name} ran before the restoring marker was written"
         writes.append(name)
 
-    def merge_hook(name):
+    def store_hook(name):
         hook(name)
-        if name in ("put_entities", "put_edges", "upsert_points"):
-            # The merge runs before the state records the release.
-            assert state.state_path(stack.state_dir).read_bytes() == state_file
+        # Every store write runs before the state records the release.
+        assert _state_bytes(stack) == state_file
 
     stack.recorder.before_live_write = hook
     stack.add(
-        "b",
-        qdrant=fx.GuardedWriter(stack.qdrant, merge_hook),
-        arango=fx.GuardedWriter(stack.arango, merge_hook),
+        release,
+        qdrant=fx.GuardedWriter(stack.qdrant, store_hook),
+        arango=fx.GuardedWriter(stack.arango, store_hook),
+        **kw,
     )
 
-    assert {"put_entities", "put_edges", "upsert_points", "indexes"} <= set(writes)
+    assert expected <= set(writes), expected - set(writes)
     assert not marker.exists()
-    assert "b" in state.load(stack.state_dir).held
+    assert release in state.load(stack.state_dir).held
 
 
 def test_a_staging_name_equal_to_the_live_database_is_refused(tmp_path, monkeypatch):
