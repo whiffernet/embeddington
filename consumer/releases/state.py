@@ -99,11 +99,15 @@ def _atomic_write(path: Path, text: str) -> None:
     """Write ``text`` to ``path`` atomically (tmp file plus ``os.replace``), mode 0600."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(text)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def load(state_dir: Path) -> ReleaseState | None:
@@ -204,6 +208,10 @@ def publish_search_defaults(state_dir: Path, state: ReleaseState, index: Release
     ``<state>/releases/offered.json`` (every offered release in index order, with whether
     this install holds it).
 
+    Each file is written atomically, but the set is not. The files go in the order
+    ``offered.json``, ``newest_release``, ``current_release`` so that a crash part way
+    never leaves the default the MCP acts on beside a stale offered list.
+
     Raises:
         ManifestError: If the state is invalid or holds no release.
     """
@@ -220,6 +228,6 @@ def publish_search_defaults(state_dir: Path, state: ReleaseState, index: Release
         }
         for e in index.releases
     ]
-    _atomic_write(root / "current_release", resolved + "\n")
-    _atomic_write(root / "newest_release", index.current + "\n")
     _atomic_write(root / "releases" / "offered.json", json.dumps(offered, indent=2) + "\n")
+    _atomic_write(root / "newest_release", index.current + "\n")
+    _atomic_write(root / "current_release", resolved + "\n")

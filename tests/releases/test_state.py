@@ -205,3 +205,31 @@ def test_publish_named_default_not_reverted_by_second_call(tmp_path):
 def test_publish_leaves_no_tmp_files(tmp_path):
     st.publish_search_defaults(tmp_path, st.ReleaseState(held=_held("brazil")), INDEX)
     assert not list(tmp_path.rglob("*.tmp"))
+
+
+def test_failed_write_cleans_up_tmp_and_keeps_original(tmp_path, monkeypatch):
+    st.save(tmp_path, st.ReleaseState(held=_held("brazil")))
+    path = st.state_path(tmp_path)
+    before = path.read_text()
+
+    def boom(src, dst):
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(st.os, "replace", boom)
+    with pytest.raises(OSError, match="disk gone"):
+        st.save(tmp_path, st.ReleaseState(held=_held("brazil", "australia")))
+    assert not list(path.parent.glob("*.tmp"))
+    assert path.read_text() == before
+
+
+def test_publish_writes_search_default_last(tmp_path, monkeypatch):
+    written = []
+    real = st._atomic_write
+
+    def spy(path, text):
+        written.append(path.name)
+        real(path, text)
+
+    monkeypatch.setattr(st, "_atomic_write", spy)
+    st.publish_search_defaults(tmp_path, st.ReleaseState(held=_held("brazil")), INDEX)
+    assert written == ["offered.json", "newest_release", "current_release"]
