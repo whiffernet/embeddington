@@ -190,6 +190,17 @@ def _stamp(now):
     return now.replace(":", "-")
 
 
+def _kept(release, now, n=""):
+    """The name a journal is kept under once its drop was rolled back."""
+    return f"drop-{release}-{_stamp(now)}{n}-rolled-back.jsonl.zst"
+
+
+def _rolled_back(release, now):
+    """What a drop says when it put the stores back and checked them."""
+    kept = _kept(release, now)
+    return f"rolled back to how they were before the drop, and its journal is kept as {kept}"
+
+
 def _what_changed(before, after):
     """What a drop really did to the stores, counted from two ``Stack.docs()`` pictures."""
     (p0, e0, d0), (p1, e1, d1) = before, after
@@ -313,9 +324,11 @@ def test_a_failed_post_drop_check_restores_every_document(tmp_path, monkeypatch)
     assert _without_backups(before) == before  # only the journal is left out
     assert err.value.release == "a"
     assert "'b'" in err.value.detail and "edges 2 to 1" in err.value.detail
+    assert _rolled_back("a", fx.NOW) in err.value.detail
     text = str(err.value)
     assert "says so" not in text and fx.CANARY not in text and "http" not in text
-    assert _backups(stack) == [f"drop-a-{_stamp(fx.NOW)}.jsonl.zst"]  # the journal is kept
+    assert str(stack.state_dir) not in text  # the journal's file name only
+    assert _backups(stack) == [_kept("a", fx.NOW)]  # the journal is kept, marked
 
 
 def test_drop_then_readd_returns_every_count(tmp_path):
@@ -397,9 +410,7 @@ def test_a_failed_drop_puts_back_the_bare_entities_it_deleted(tmp_path, monkeypa
     assert _without_backups(stack.snapshot()) == _without_backups(before)
     ents = stack.live.collections[fx.ENTITIES]
     assert ents["X"]["releases"] == [] and ents["Y"]["releases"] == []
-    assert _backups(stack) == sorted(
-        [f"drop-a-{_stamp(fx.NOW)}.jsonl.zst", f"drop-b-{_stamp(LATER)}.jsonl.zst"]
-    )
+    assert _backups(stack) == sorted([f"drop-a-{_stamp(fx.NOW)}.jsonl.zst", _kept("b", LATER)])
 
 
 # --- the journal ---
@@ -480,9 +491,7 @@ def test_a_rolled_back_drop_keeps_every_journal(tmp_path, monkeypatch):
         with pytest.raises(errors.ReleaseCheckFailed):
             _drop(stack, "a", now=LATER)
 
-    assert _backups(stack) == sorted(
-        [f"drop-a-{_stamp(fx.NOW)}.jsonl.zst", f"drop-a-{_stamp(LATER)}.jsonl.zst"]
-    )
+    assert _backups(stack) == sorted([f"drop-a-{_stamp(fx.NOW)}.jsonl.zst", _kept("a", LATER)])
 
 
 # --- failures part way ---
@@ -493,12 +502,13 @@ def test_a_drop_that_fails_part_way_is_put_back_and_the_error_raised(tmp_path):
     before = stack.snapshot()
     stack.live.delete_error_code = 1200  # every Arango delete fails, as on a write conflict
 
-    with pytest.raises(writers.StoreWriteError):
+    with pytest.raises(writers.StoreWriteError) as err:
         _drop(stack, "a")
 
     stack.live.delete_error_code = None
     assert _without_backups(stack.snapshot()) == _without_backups(before)
-    assert _backups(stack) == [f"drop-a-{_stamp(fx.NOW)}.jsonl.zst"]
+    assert _backups(stack) == [_kept("a", fx.NOW)]
+    assert any(_rolled_back("a", fx.NOW) in note for note in err.value.__notes__)
 
 
 def test_a_drop_whose_state_cannot_be_saved_is_put_back(tmp_path, monkeypatch):
@@ -530,13 +540,16 @@ def test_a_rollback_that_fails_too_says_so_and_keeps_the_journal(tmp_path, monke
     with pytest.raises(writers.StoreWriteError) as part_way:
         _drop(failing, "a")
 
-    journal = f"drop-a-{_stamp(fx.NOW)}.jsonl.zst"
-    assert "put back as they were" not in mismatch.value.detail
-    assert f"from the journal {journal} failed too (StoreWriteError)" in mismatch.value.detail
+    failed = (
+        "putting the stores back from the journal failed (StoreWriteError), so the restore is "
+        f"INCOMPLETE; the journal is kept as {_kept('a', fx.NOW)}"
+    )
+    assert "rolled back to how they were" not in mismatch.value.detail
+    assert failed in mismatch.value.detail
     assert isinstance(mismatch.value.__cause__, writers.StoreWriteError)
-    assert any("failed too (StoreWriteError)" in note for note in part_way.value.__notes__)
+    assert any(failed in note for note in part_way.value.__notes__)
     for stack in (mismatched, failing):
-        assert _backups(stack) == [journal]
+        assert _backups(stack) == [_kept("a", fx.NOW)]
         assert sorted(state.load(stack.state_dir).held) == ["a", "b"]
 
 
@@ -676,3 +689,285 @@ def test_readd_starts_from_the_newest_baseline_never_the_held_cursor(tmp_path):
     assert (result.baseline_tag, result.head_sha, result.diffs_applied) == ("feed-a", "a-d1", 1)
     assert result.readd is True
     assert result.counts == stores.ReleaseCounts(points=3, entities=3, edges=2)
+
+
+# --- fix round 1: every journaled document is checked after the drop and its rollback (R22) ---
+
+
+def _alter_b_entries(monkeypatch):
+    """A faulty trim that also rewrites b's entries on every edge it trims, changing no count."""
+    real = release_ops.trim_edge_provenance
+
+    def faulty(stored, release):
+        trimmed = real(stored, release)
+        if trimmed is not None:
+            for entry in trimmed["provenance"]:
+                if entry.get("release") == "b":
+                    entry["confidence"] = 0.1
+        return trimmed
+
+    monkeypatch.setattr(release_ops, "trim_edge_provenance", faulty)
+
+
+def _remove_then(monkeypatch, after):
+    """Run the real removal, then ``after(qdrant, arango, removed)``; return what it returns."""
+    real_remove = stores.remove_release_data
+
+    def remove(release, *, qdrant, arango):
+        removed = real_remove(release, qdrant=qdrant, arango=arango)
+        return after(qdrant, arango, removed)
+
+    monkeypatch.setattr(stores, "remove_release_data", remove)
+
+
+@pytest.mark.parametrize("batch", [drop_mod.ARANGO_BATCH, 1], ids=["batched", "one-at-a-time"])
+def test_a_drop_that_alters_another_releases_entry_and_no_count_rolls_back(
+    tmp_path, monkeypatch, batch
+):
+    stack = _stack(tmp_path, "a", "b")
+    before = stack.snapshot()
+    monkeypatch.setattr(drop_mod, "ARANGO_BATCH", batch)
+    _alter_b_entries(monkeypatch)  # R1 keeps b's entry, with another confidence
+
+    with pytest.raises(errors.ReleaseCheckFailed) as err:
+        _drop(stack, "a")
+
+    assert _without_backups(stack.snapshot()) == _without_backups(before)
+    assert "1 edge lost or changed another release's entries" in err.value.detail
+    assert "rolled back to how they were" in err.value.detail
+    assert "counts" not in err.value.detail  # no count moved
+
+
+def test_a_drop_that_moves_another_releases_tag_and_no_count_rolls_back(tmp_path, monkeypatch):
+    stack = _three(tmp_path)
+    stack.add("a")
+    stack.add("b")
+    before = stack.snapshot()
+    real = release_ops.drop_release_from_entity
+
+    def faulty(entity, release, has_edges):  # b's tag moves from E1 to X: b still tags 3
+        out = real(entity, release, has_edges)
+        if out is not None and out["_key"] in ("E1", "X"):
+            out["releases"] = [] if out["_key"] == "E1" else ["b"]
+        return out
+
+    monkeypatch.setattr(release_ops, "drop_release_from_entity", faulty)
+
+    with pytest.raises(errors.ReleaseCheckFailed) as err:
+        _drop(stack, "a")
+
+    assert _without_backups(stack.snapshot()) == _without_backups(before)
+    assert "2 entities lost or gained another release's tag" in err.value.detail
+    assert "counts" not in err.value.detail
+
+
+@pytest.mark.parametrize("counted", [False, True], ids=["uncounted", "counted"])
+def test_a_drop_that_deletes_a_bare_entity_an_edge_still_holds_rolls_back(
+    tmp_path, monkeypatch, counted
+):
+    stack = _bare_x(tmp_path)  # Y is bare, held by RY, which keeps c's entry when b goes
+    before = stack.snapshot()
+
+    def orphan_y_too(qdrant, arango, removed):  # an orphan pass that missed RY
+        gone = arango.delete_entities(["Y"])
+        extra = gone if counted else 0
+        return dataclasses.replace(removed, entities_deleted=removed.entities_deleted + extra)
+
+    _remove_then(monkeypatch, orphan_y_too)
+
+    with pytest.raises(errors.ReleaseCheckFailed) as err:
+        _drop(stack, "b", now=LATER)
+
+    assert _without_backups(stack.snapshot()) == _without_backups(before)
+    assert "1 bare entity that an edge still holds was deleted" in err.value.detail
+    assert ("entities_deleted 3, previewed 2" in err.value.detail) is counted
+
+
+def test_a_removal_fault_the_journal_cannot_undo_is_an_incomplete_restore(tmp_path, monkeypatch):
+    stack = _stack(tmp_path, "a", "b")
+
+    def lose_a_b_point(qdrant, arango, removed):  # b's points are not in a's journal
+        qdrant.delete_point("b-p1")
+        return removed
+
+    _remove_then(monkeypatch, lose_a_b_point)
+
+    with pytest.raises(errors.ReleaseCheckFailed) as err:
+        _drop(stack, "a")
+
+    detail = err.value.detail
+    assert "the drop changed the counts of 'b' (points 2 to 1)" in detail
+    assert "the restore is INCOMPLETE (the counts of 'b' are still off (points 2 to 1))" in detail
+    assert f"the journal is kept as {_kept('a', fx.NOW)}" in detail
+    assert "rolled back to how they were" not in detail
+    assert str(stack.state_dir) not in str(err.value)
+    assert stores.count_release(stack.qdrant, stack.arango, "a") == stores.ReleaseCounts(2, 3, 2)
+    assert sorted(state.load(stack.state_dir).held) == ["a", "b"]
+    assert _backups(stack) == [_kept("a", fx.NOW)]
+
+
+def test_a_removal_that_raises_after_a_fault_the_journal_cannot_undo_says_so(tmp_path, monkeypatch):
+    stack = _stack(tmp_path, "a", "b")
+
+    def remove(release, *, qdrant, arango):
+        qdrant.delete_point("b-p1")
+        raise writers.StoreWriteError("delete from relationships_v3 failed: Arango error code 1200")
+
+    monkeypatch.setattr(stores, "remove_release_data", remove)
+
+    with pytest.raises(writers.StoreWriteError) as err:
+        _drop(stack, "a")
+
+    (note,) = err.value.__notes__
+    assert "the restore is INCOMPLETE (the counts of 'b' are still off (points 2 to 1))" in note
+    assert f"the journal is kept as {_kept('a', fx.NOW)}" in note
+
+
+def test_a_retry_with_the_same_stamp_never_overwrites_a_kept_journal(tmp_path, monkeypatch):
+    stack = _stack(tmp_path, "a", "b")
+    _strip_also(monkeypatch, "b")
+    with pytest.raises(errors.ReleaseCheckFailed):
+        _drop(stack, "a")
+    first = stack.state_dir.joinpath(*BACKUPS, _kept("a", fx.NOW))
+    kept = first.read_bytes()
+    payload = {"filename": "a-9.md", "release": "a", "text": "a chunk 9"}
+    stack.qdrant.upsert_points([("a-p9", [0.9, 0.2, 0.3, 0.4], payload)])  # a changes
+
+    with pytest.raises(errors.ReleaseCheckFailed) as err:
+        _drop(stack, "a")  # the same now()
+
+    assert first.read_bytes() == kept
+    assert set(_by_kind(_journal(first), "point")) == {"a-p1", "a-p2"}
+    assert _backups(stack) == sorted([_kept("a", fx.NOW), _kept("a", fx.NOW, "-2")])
+    assert _kept("a", fx.NOW, "-2") in err.value.detail
+
+
+def test_a_journal_never_overwrites_an_earlier_one_with_the_same_stamp(tmp_path, monkeypatch):
+    stack = _stack(tmp_path, "a", "b")
+    _drop(stack, "a")
+    first = stack.state_dir.joinpath(*BACKUPS, f"drop-a-{_stamp(fx.NOW)}.jsonl.zst")
+    kept = first.read_bytes()
+    stack.add("a")
+    payload = {"filename": "a-9.md", "release": "a", "text": "a chunk 9"}
+    stack.qdrant.upsert_points([("a-p9", [0.9, 0.2, 0.3, 0.4], payload)])  # a's journal differs
+    _strip_also(monkeypatch, "b")
+
+    with pytest.raises(errors.ReleaseCheckFailed):
+        _drop(stack, "a")  # the same now(), so the same stamp
+
+    assert first.read_bytes() == kept
+    assert set(_by_kind(_journal(first), "point")) == {"a-p1", "a-p2"}
+    assert _backups(stack) == sorted([first.name, _kept("a", fx.NOW, "-2")])
+
+
+def test_a_later_verified_drop_never_prunes_a_kept_journal(tmp_path, monkeypatch):
+    stack = _stack(tmp_path, "a", "b")
+    with monkeypatch.context() as m:
+        _strip_also(m, "b")
+        with pytest.raises(errors.ReleaseCheckFailed):
+            _drop(stack, "a", now=fx.NOW)
+
+    _drop(stack, "a", now=LATER)
+
+    assert _backups(stack) == sorted([_kept("a", fx.NOW), f"drop-a-{_stamp(LATER)}.jsonl.zst"])
+
+
+def test_write_journal_never_replaces_a_file(tmp_path):
+    stack = _stack(tmp_path, "a", "b")
+    path = stack.state_dir.joinpath(*BACKUPS, "drop-a-taken.jsonl.zst")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"an earlier journal")
+
+    with pytest.raises(FileExistsError) as err:
+        drop_mod.write_journal("a", qdrant=stack.qdrant, arango=stack.arango, path=path)
+
+    assert path.read_bytes() == b"an earlier journal"
+    assert sorted(p.name for p in path.parent.iterdir()) == [path.name]  # no part file left
+    assert str(stack.state_dir) not in str(err.value)
+
+
+def _restore_then(monkeypatch, after):
+    """Run the real restore, then ``after(qdrant, arango)``: a restore that falls short."""
+    real_restore = drop_mod._restore
+
+    def restore(path, qdrant, arango):
+        real_restore(path, qdrant, arango)
+        after(qdrant, arango)
+
+    monkeypatch.setattr(drop_mod, "_restore", restore)
+
+
+def _alter_r1_for_b(qdrant, arango):
+    (r1,) = arango.get_edges(["R1"]).values()
+    for entry in r1["provenance"]:
+        if entry["release"] == "b":
+            entry["confidence"] = 0.1
+    arango.put_edges([r1])
+
+
+@pytest.mark.parametrize(
+    ("short", "says"),
+    [
+        (lambda q, a: q.delete_point("a-p1"), "the counts of 'a' are still off (points 2 to 1)"),
+        (_alter_r1_for_b, "1 edge is not as the journal has it"),
+    ],
+    ids=["own-point", "edge"],
+)
+def test_a_restore_that_does_not_come_back_whole_is_incomplete(tmp_path, monkeypatch, short, says):
+    stack = _stack(tmp_path, "a", "b")
+    _strip_also(monkeypatch, "b")
+    _restore_then(monkeypatch, short)
+
+    with pytest.raises(errors.ReleaseCheckFailed) as err:
+        _drop(stack, "a")
+
+    assert f"the restore is INCOMPLETE ({says}); the journal is kept as" in err.value.detail
+    assert "rolled back to how they were" not in err.value.detail
+    assert _backups(stack) == [_kept("a", fx.NOW)]
+
+
+def test_a_restore_that_cannot_be_checked_says_so(tmp_path, monkeypatch):
+    stack = _stack(tmp_path, "a", "b")
+    before = stack.snapshot()
+    _strip_also(monkeypatch, "b")
+
+    def unreadable(*args):
+        raise writers.StoreWriteError("read failed: Arango error code 1200")
+
+    monkeypatch.setattr(drop_mod, "_restore_problems", unreadable)
+
+    with pytest.raises(errors.ReleaseCheckFailed) as err:
+        _drop(stack, "a")
+
+    assert (
+        "the stores were put back from the journal, but checking them failed (StoreWriteError), "
+        f"so the restore may be INCOMPLETE; the journal is kept as {_kept('a', fx.NOW)}"
+    ) in err.value.detail
+    assert isinstance(err.value.__cause__, writers.StoreWriteError)
+    assert _without_backups(stack.snapshot()) == _without_backups(before)
+
+
+def test_the_document_check_reads_every_batch_of_the_journal(tmp_path, monkeypatch):
+    stack = _stack(tmp_path, "a", "b")
+    before = stack.snapshot()
+    order = [e["_key"] for batch in stack.arango.iter_entities_tagged("a") for e in batch]
+    ents = stack.live.collections[fx.ENTITIES]
+    late = [key for key in order if "b" in ents[key]["releases"]][-1]
+    assert order.index(late) > 0  # the journal lists it after the first batch of one
+    monkeypatch.setattr(drop_mod, "ARANGO_BATCH", 1)
+    real = release_ops.drop_release_from_entity
+
+    def faulty(entity, release, has_edges):  # tags it with a release no one holds
+        out = real(entity, release, has_edges)
+        if out is not None and out["_key"] == late:
+            out["releases"] = [*out["releases"], "z"]
+        return out
+
+    monkeypatch.setattr(release_ops, "drop_release_from_entity", faulty)
+
+    with pytest.raises(errors.ReleaseCheckFailed) as err:
+        _drop(stack, "a")
+
+    assert "1 entity lost or gained another release's tag" in err.value.detail
+    assert "counts" not in err.value.detail
+    assert _without_backups(stack.snapshot()) == _without_backups(before)

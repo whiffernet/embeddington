@@ -5,13 +5,20 @@ A drop runs in a fixed order while it holds the install lock:
 1. ``preview_drop`` refuses a release the install does not hold, or the last one it holds,
    and counts what the drop will do. It writes nothing.
 2. ``write_journal`` writes the before-image of every document the drop can change to
-   ``<state>/releases/backups/drop-<R>-<stamp>.jsonl.zst``.
+   ``<state>/releases/backups/drop-<R>-<stamp>.jsonl.zst``, under a name no journal in the
+   folder has (a second drop in the same second gets ``-2``).
 3. ``stores.remove_release_data`` removes the release.
-4. Every other held release's counts are checked against the preview's.
-5. On a match, the release leaves the state (and the default, if it was the default),
-   the search defaults are published, and older journals for the release are deleted.
-   On a mismatch, or if step 3 or 4 fails, the journal is written back and the state file
-   is left as it was.
+4. The drop is checked three ways: the removal's counts equal the preview's, field by field;
+   every other held release's counts equal the preview's; and, streaming the journal, every
+   journaled edge still holds exactly the other releases' entries it held, every journaled
+   entity exactly the other releases' tags, and no journaled entity the preview kept is gone.
+5. When every check passes, the release leaves the state (and the default, if it was the
+   default), the search defaults are published, and older journals for the release are
+   deleted. Otherwise, or if step 3 or 4 fails, the state file is left as it was and the stores
+   are put back from the journal, which is then checked the same way (every other release's
+   counts and the release's own, and every journaled document as the journal has it). The
+   journal is renamed ``...-rolled-back.jsonl.zst``, which no later drop deletes, and the error
+   says whether the rollback is complete, naming the journal file.
 
 The preview's counts are worked out from reads alone, with the same ``release_ops`` rules the
 removal uses; the drop is never run on a copy to find them. The undo for a finished drop is
@@ -20,12 +27,14 @@ adding the release again, from a fresh download (``readd_release``).
 
 from __future__ import annotations
 
+import errno
 import io
+import itertools
 import json
 import os
 import re
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -46,6 +55,8 @@ ARANGO_BATCH = 1000  # entity ids per query, and documents per bulk write when r
 QDRANT_BATCH = 256  # points per scroll page and per upsert
 _KINDS = ("point", "edge", "entity")
 _UNSAFE = re.compile(r"[^0-9A-Za-z+._-]")
+_SUFFIX = ".jsonl.zst"
+_KEPT = "-rolled-back.jsonl.zst"  # a rolled-back drop's journal; never pruned
 
 
 @dataclass(frozen=True)
@@ -101,12 +112,17 @@ def preview_drop(name: str, *, state, qdrant, arango) -> DropPreview:
         LastReleaseRefused: ``name`` is the only release the install holds.
         RecordError: A stored edge or entity is malformed; the drop would refuse it too.
     """
+    return _preview(name, state=state, qdrant=qdrant, arango=arango)[0]
+
+
+def _preview(name: str, *, state, qdrant, arango) -> tuple[DropPreview, _Plan]:
+    """``preview_drop``, with the plan behind it (which entities it expects to delete)."""
     if state is None or name not in state.held:
         raise ReleaseNotHeld(name)
     if len(state.held) == 1:
         raise LastReleaseRefused(name)
     plan = _plan(name, arango)
-    return DropPreview(
+    preview = DropPreview(
         release=name,
         points=qdrant.count_points_in_release(name),
         edges_trimmed=plan.edges_trimmed,
@@ -120,16 +136,22 @@ def preview_drop(name: str, *, state, qdrant, arango) -> DropPreview:
         },
         default_reset=state.default_release == name,
     )
+    return preview, plan
 
 
 @dataclass
 class _Plan:
-    """The edge and entity counts of a drop, worked out without writing."""
+    """The edge and entity counts of a drop, worked out without writing.
+
+    ``deleted`` holds the keys of the entities the drop is expected to delete, so the drop can
+    tell an entity it should have deleted from one it should have kept.
+    """
 
     edges_trimmed: int = 0
     edges_deleted: int = 0
     entities_untagged: int = 0
     entities_deleted: int = 0
+    deleted: set[str] = field(default_factory=set)
 
 
 def _plan(release: str, arango) -> _Plan:
@@ -150,18 +172,20 @@ def _plan(release: str, arango) -> _Plan:
             else:
                 plan.edges_trimmed += 1
 
-    def deleted(entities: list[dict]) -> int:
+    def deleted(entities: list[dict]) -> list[str]:
         handles = [arango.entity_id(e["_key"]) for e in entities]
         gone = [key for handle in handles for key in doomed.get(handle, ())]
         touched = arango.entity_ids_with_edges_excluding(handles, gone)
-        return sum(
-            1
+        keys = [
+            e["_key"]
             for e, handle in zip(entities, handles, strict=True)
             if release_ops.drop_release_from_entity(e, release, handle in touched) is None
-        )
+        ]
+        plan.deleted.update(keys)
+        return keys
 
     for batch in arango.iter_entities_tagged(release):
-        gone = deleted(batch)
+        gone = len(deleted(batch))
         plan.entities_deleted += gone
         plan.entities_untagged += len(batch) - gone
 
@@ -170,7 +194,7 @@ def _plan(release: str, arango) -> _Plan:
     for keys in _chunks(sorted({handle.split("/", 1)[1] for handle in doomed}), ARANGO_BATCH):
         bare = [e for e in arango.get_entities(keys).values() if _is_bare(e)]
         if bare:
-            plan.entities_deleted += deleted(bare)
+            plan.entities_deleted += len(deleted(bare))
     return plan
 
 
@@ -212,6 +236,8 @@ def write_journal(
       pass deletes these when it deletes their last edge; all of them are kept, not only the
       ones the preview expects to go, so a faulty trim can be undone as well.
 
+    The journal is moved into place only if nothing is at ``path``: it never replaces a file.
+
     Args:
         release: The release.
         qdrant: A Qdrant writer.
@@ -221,6 +247,9 @@ def write_journal(
 
     Returns:
         ``path``.
+
+    Raises:
+        FileExistsError: A file is already at ``path``; it is left as it was.
     """
     path = Path(path)
     created = now() if now is not None else datetime.now(UTC).isoformat(timespec="seconds")
@@ -236,11 +265,47 @@ def write_journal(
                 _journal_docs(sink, release, qdrant, arango)
             fh.flush()
             os.fsync(fh.fileno())  # on disk before the drop changes anything
-        os.replace(part, path)
+        _move_no_clobber(part, path)
     except BaseException:
         part.unlink(missing_ok=True)
         raise
     return path
+
+
+def _move_no_clobber(src: Path, dst: Path) -> None:
+    """Rename ``src`` to ``dst``, never replacing a file already at ``dst``.
+
+    A hard link fails when ``dst`` exists, where ``os.replace`` would replace it. On a
+    filesystem without hard links the check and the rename are two steps; the install lock
+    keeps every other drop out between them.
+
+    Raises:
+        FileExistsError: ``dst`` exists (the error names its file name only).
+    """
+    try:
+        os.link(src, dst)
+    except FileExistsError:
+        raise FileExistsError(errno.EEXIST, "a journal of that name exists", dst.name) from None
+    except OSError:
+        if dst.exists():
+            raise FileExistsError(errno.EEXIST, "a journal of that name exists", dst.name) from None
+        os.replace(src, dst)
+        return
+    src.unlink()
+
+
+def _journal_path(folder: Path, release: str, created: str) -> Path:
+    """Name a drop's journal so that it is no journal already in ``folder``, kept or not.
+
+    The name is ``drop-<release>-<stamp>.jsonl.zst``; when that, or its rolled-back form, is
+    taken (a retry in the same second), ``-2``, ``-3`` and so on go after the stamp.
+    """
+    stem = f"drop-{release}-{_UNSAFE.sub('-', created)}"
+    for n in itertools.count(1):
+        base = stem if n == 1 else f"{stem}-{n}"
+        if not (folder / (base + _SUFFIX)).exists() and not (folder / (base + _KEPT)).exists():
+            return folder / (base + _SUFFIX)
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def _line(sink, record: dict) -> None:
@@ -304,26 +369,193 @@ def _restore(path: Path, qdrant, arango) -> None:
     )
 
 
-def _restore_after(exc: BaseException, path: Path, qdrant, arango) -> None:
-    """Put the stores back after ``exc``; if that fails too, say so on ``exc``."""
+def _keep(journal: Path) -> tuple[Path, bool]:
+    """Rename a rolled-back drop's journal to its ``-rolled-back`` name, which is never pruned.
+
+    Returns:
+        Where the journal now is, and whether it was renamed. A journal that could not be
+        renamed is left, whole, under its own name.
+    """
+    kept = journal.with_name(journal.name.removesuffix(_SUFFIX) + _KEPT)
     try:
-        _restore(path, qdrant, arango)
-    except Exception as restore_exc:
-        exc.add_note(
-            f"putting the stores back from the drop journal {path.name} failed too "
-            f"({type(restore_exc).__name__}); the journal is kept"
+        _move_no_clobber(journal, kept)
+    except OSError:
+        return journal, False
+    return kept, True
+
+
+def _roll_back(
+    journal: Path, before: dict[str, ReleaseCounts], qdrant, arango
+) -> tuple[str, Exception | None]:
+    """Put the stores back from ``journal``, check them, and say how that went.
+
+    The check is every count in ``before`` (each other held release's, and the dropped
+    release's own) and every journaled edge and entity, which must be as the journal has it.
+    The message names the journal by its file name only.
+
+    Args:
+        journal: The drop's journal.
+        before: The counts of every held release, the dropped one included, before the drop.
+        qdrant: The live Qdrant writer.
+        arango: The live Arango writer.
+
+    Returns:
+        A sentence for the error, and the exception that stopped the restore, if one did.
+        Only a rollback that was written and checked in full says the stores were rolled back.
+    """
+    kept, renamed = _keep(journal)
+    where = f"journal is kept as {kept.name}"
+    if not renamed:
+        where += " (it could not be marked as kept: move it aside before dropping it again)"
+    try:
+        _restore(kept, qdrant, arango)
+    except Exception as exc:
+        message = (
+            f"putting the stores back from the journal failed ({type(exc).__name__}), "
+            f"so the restore is INCOMPLETE; the {where}"
         )
+        return message, exc
+    try:
+        off = _restore_problems(kept, before, qdrant, arango)
+    except Exception as exc:
+        message = (
+            "the stores were put back from the journal, but checking them failed "
+            f"({type(exc).__name__}), so the restore may be INCOMPLETE; the {where}"
+        )
+        return message, exc
+    if off:
+        message = (
+            "the stores were put back from the journal, but the restore is INCOMPLETE "
+            f"({'; '.join(off)}); the {where}"
+        )
+        return message, None
+    return f"the stores were rolled back to how they were before the drop, and its {where}", None
 
 
 def _delete_older_journals(folder: Path, release: str, keep: Path) -> None:
-    """Delete every journal of ``release`` in ``folder`` except ``keep``.
+    """Delete every journal of ``release`` in ``folder`` except ``keep`` and the kept ones.
 
-    A release's name can be another's prefix (``a`` and ``a-x``), so a file counts as this
-    release's only when its header names it.
+    A rolled-back drop's journal (``...-rolled-back.jsonl.zst``) is never deleted. A release's
+    name can be another's prefix (``a`` and ``a-x``), so a file counts as this release's only
+    when its header names it.
     """
-    for path in folder.glob(f"drop-{release}-*.jsonl.zst"):
-        if path != keep and _journal_release(path) == release:
+    for path in folder.glob(f"drop-{release}-*{_SUFFIX}"):
+        if path == keep or path.name.endswith(_KEPT):
+            continue
+        if _journal_release(path) == release:
             path.unlink(missing_ok=True)
+
+
+# --- the checks ---
+
+
+def _pairs(path: Path, kind: str, fetch) -> Iterator[tuple[dict, dict | None]]:
+    """Yield each journaled document of ``kind`` with the store's copy now (None if gone).
+
+    Streams the journal: ``ARANGO_BATCH`` documents are read, and fetched, at a time.
+    """
+    for batch in _chunks(_read_journal(path, kind), ARANGO_BATCH):
+        now = fetch([doc["_key"] for doc in batch])
+        for doc in batch:
+            yield doc, now.get(doc["_key"])
+
+
+def _other_entries(edge: dict | None, release: str) -> list[dict]:
+    """An edge's provenance entries for every release but ``release``, in canonical order."""
+    if edge is None:
+        return []
+    entries = edge.get("provenance") or []
+    return release_ops.canonical_provenance(e for e in entries if e.get("release") != release)
+
+
+def _other_tags(entity: dict | None, release: str) -> list[str]:
+    """An entity's ``releases`` without ``release``; nothing for a deleted entity."""
+    if entity is None:
+        return []
+    return [r for r in entity.get("releases") or [] if r != release]
+
+
+def _plain(doc: dict) -> dict:
+    """A stored document without the fields the store sets itself."""
+    return {k: v for k, v in doc.items() if k not in ("_id", "_rev")}
+
+
+def _many(n: int, noun: str) -> str:
+    """``1 edge``, ``2 edges``, ``1 entity``, ``3 entities``."""
+    plural = noun[:-1] + "ies" if noun.endswith("y") else noun + "s"
+    return f"{n} {noun if n == 1 else plural}"
+
+
+def _removal_problems(
+    preview: DropPreview, removed: stores.RemovalCounts, after: dict[str, ReleaseCounts]
+) -> list[str]:
+    """What the removal's counts and the other releases' counts got wrong, if anything."""
+    problems = []
+    wrong = [
+        f"{f.name} {getattr(removed, f.name)}, previewed {getattr(preview, f.name)}"
+        for f in fields(stores.RemovalCounts)
+        if getattr(removed, f.name) != getattr(preview, f.name)
+    ]
+    if wrong:
+        problems.append(f"the removal's counts differ from the preview ({', '.join(wrong)})")
+    if after != preview.others:
+        problems.append(_describe(preview.others, after))
+    return problems
+
+
+def _document_problems(path: Path, release: str, deleted: set[str], arango) -> list[str]:
+    """Check every journaled edge and entity after a removal, streaming the journal.
+
+    An edge must hold exactly the other releases' entries it held (none, if it is gone). An
+    entity must hold exactly the other releases' tags it held (none, if it is gone), and may
+    be gone only if the preview expected it to go.
+
+    Args:
+        path: The drop's journal.
+        release: The release dropped.
+        deleted: The keys of the entities the preview expected the drop to delete.
+        arango: The live Arango writer.
+
+    Returns:
+        One sentence per kind of fault found; empty when every document is right.
+    """
+    problems = []
+    edges = sum(
+        1
+        for was, now in _pairs(path, "edge", arango.get_edges)
+        if _other_entries(was, release) != _other_entries(now, release)
+    )
+    if edges:
+        problems.append(f"{_many(edges, 'edge')} lost or changed another release's entries")
+    tags = held = 0
+    for was, now in _pairs(path, "entity", arango.get_entities):
+        if _other_tags(was, release) != _other_tags(now, release):
+            tags += 1
+        elif now is None and was["_key"] not in deleted:
+            held += 1
+    if tags:
+        problems.append(f"{_many(tags, 'entity')} lost or gained another release's tag")
+    if held:
+        verb = "was" if held == 1 else "were"
+        problems.append(f"{_many(held, 'bare entity')} that an edge still holds {verb} deleted")
+    return problems
+
+
+def _restore_problems(path: Path, before: dict[str, ReleaseCounts], qdrant, arango) -> list[str]:
+    """Check the stores after a restore: every count as before, every document as journaled."""
+    off = []
+    for name in sorted(before):
+        now = stores.count_release(qdrant, arango, name)
+        if now != before[name]:
+            off.append(f"the counts of {name!r} are still off ({_moved(before[name], now)})")
+    for kind, fetch in (("edge", arango.get_edges), ("entity", arango.get_entities)):
+        n = sum(
+            1 for was, now in _pairs(path, kind, fetch) if now is None or _plain(now) != _plain(was)
+        )
+        if n:
+            verb = "is" if n == 1 else "are"
+            off.append(f"{_many(n, kind)} {verb} not as the journal has it")
+    return off
 
 
 # --- the drop ---
@@ -358,41 +590,38 @@ def drop_release(
         InstallBusy: Another change holds the install lock; nothing was read or written.
         ReleaseNotHeld: The install does not hold ``name``.
         LastReleaseRefused: ``name`` is the only held release.
-        ReleaseCheckFailed: Another release's counts changed; every document was put back
-            from the journal and the state is unchanged.
-        StoreWriteError, RecordError: The removal failed part way; every document was put
-            back from the journal, the state is unchanged, and the error is raised again.
+        ReleaseCheckFailed: A check after the removal failed; the state is unchanged, the
+            stores were put back from the journal, and the detail says whether that rollback
+            checked out or is INCOMPLETE, naming the kept journal file.
+        StoreWriteError, RecordError: The removal or a check failed part way; the stores were
+            put back the same way, the state is unchanged, and the error is raised again with
+            a note saying how the rollback went.
     """
     with install_lock(state_dir):
         current = state_mod.load(state_dir)
-        preview = preview_drop(name, state=current, qdrant=qdrant, arango=arango)
+        preview, plan = _preview(name, state=current, qdrant=qdrant, arango=arango)
+        before = {**preview.others, name: stores.count_release(qdrant, arango, name)}
         created = now()
         folder = backups_dir(state_dir)
-        journal = folder / f"drop-{name}-{_UNSAFE.sub('-', created)}.jsonl.zst"
+        journal = _journal_path(folder, name, created)
         write_journal(name, qdrant=qdrant, arango=arango, path=journal, now=lambda: created)
 
         try:
             removed = stores.remove_release_data(name, qdrant=qdrant, arango=arango)
             after = {other: stores.count_release(qdrant, arango, other) for other in preview.others}
-            if after == preview.others:
+            problems = _removal_problems(preview, removed, after)
+            problems += _document_problems(journal, name, plan.deleted, arango)
+            if not problems:
                 del current.held[name]  # its cursor goes with it
                 if preview.default_reset:
                     current.default_release = state_mod._CURRENT
                 state_mod.save(state_dir, current)
         except BaseException as exc:
-            _restore_after(exc, journal, qdrant, arango)
+            exc.add_note(_roll_back(journal, before, qdrant, arango)[0])
             raise
-        if after != preview.others:
-            changed = _describe(preview.others, after)
-            try:
-                _restore(journal, qdrant, arango)
-            except Exception as restore_exc:
-                raise ReleaseCheckFailed(
-                    name,
-                    f"{changed}; putting the stores back from the journal {journal.name} failed "
-                    f"too ({type(restore_exc).__name__}), and the journal is kept",
-                ) from restore_exc
-            raise ReleaseCheckFailed(name, f"{changed}; the stores were put back as they were")
+        if problems:
+            rollback, cause = _roll_back(journal, before, qdrant, arango)
+            raise ReleaseCheckFailed(name, f"{'; '.join(problems)}; {rollback}") from cause
 
         state_mod.publish_search_defaults(state_dir, current, index)
         state_mod.restoring_path(state_dir, name).unlink(missing_ok=True)
@@ -412,17 +641,21 @@ def drop_release(
 
 def _describe(before: dict[str, ReleaseCounts], after: dict[str, ReleaseCounts]) -> str:
     """Name each release whose counts moved and how, e.g. "'b' (edges 2 to 1)"."""
-    moved = []
-    for name in sorted(before):
-        was, now = before[name], after[name]
-        what = [
-            f"{f.name} {getattr(was, f.name)} to {getattr(now, f.name)}"
-            for f in fields(ReleaseCounts)
-            if getattr(was, f.name) != getattr(now, f.name)
-        ]
-        if what:
-            moved.append(f"{name!r} ({', '.join(what)})")
+    moved = [
+        f"{name!r} ({_moved(before[name], after[name])})"
+        for name in sorted(before)
+        if before[name] != after[name]
+    ]
     return f"the drop changed the counts of {', '.join(moved)}"
+
+
+def _moved(was: ReleaseCounts, now: ReleaseCounts) -> str:
+    """The counts that differ, e.g. "points 2 to 1, edges 3 to 2"."""
+    return ", ".join(
+        f"{f.name} {getattr(was, f.name)} to {getattr(now, f.name)}"
+        for f in fields(ReleaseCounts)
+        if getattr(was, f.name) != getattr(now, f.name)
+    )
 
 
 # --- re-add ---

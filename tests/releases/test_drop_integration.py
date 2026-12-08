@@ -192,11 +192,40 @@ def test_a_forced_mismatch_rolls_back_to_an_identical_store(both, tmp_path, monk
     assert "'b' (edges 2 to 1)" in err.value.detail
     assert _picture(qdrant, arango) == before
     assert state.state_path(tmp_path).read_bytes() == state_before
-    assert (
-        drop_mod.backups_dir(tmp_path)
-        .joinpath(f"drop-a-{fx.NOW.replace(':', '-')}.jsonl.zst")
-        .exists()
+    kept = f"drop-a-{fx.NOW.replace(':', '-')}-rolled-back.jsonl.zst"
+    assert sorted(p.name for p in drop_mod.backups_dir(tmp_path).iterdir()) == [kept]
+    assert f"rolled back to how they were before the drop, and its journal is kept as {kept}" in (
+        err.value.detail
     )
+
+
+def test_a_count_preserving_change_to_another_release_rolls_back_on_real_stores(
+    both, tmp_path, monkeypatch
+):
+    qdrant, arango = both
+    _hold(tmp_path, "a", "b")
+    before = _picture(qdrant, arango)
+    state_before = state.state_path(tmp_path).read_bytes()
+    real = release_ops.trim_edge_provenance
+
+    def faulty(stored, release):  # R1 keeps b's entry, with another confidence
+        trimmed = real(stored, release)
+        if trimmed is not None:
+            for entry in trimmed["provenance"]:
+                if entry.get("release") == "b":
+                    entry["confidence"] = 0.1
+        return trimmed
+
+    monkeypatch.setattr(release_ops, "trim_edge_provenance", faulty)
+
+    with pytest.raises(errors.ReleaseCheckFailed) as err:
+        _drop(qdrant, arango, tmp_path, "a")
+
+    assert "1 edge lost or changed another release's entries" in err.value.detail
+    assert "counts" not in err.value.detail  # no count moved
+    assert "rolled back to how they were before the drop" in err.value.detail
+    assert _picture(qdrant, arango) == before
+    assert state.state_path(tmp_path).read_bytes() == state_before
 
 
 def test_an_orphan_is_predicted_journaled_and_put_back_on_real_stores(both, tmp_path, monkeypatch):
