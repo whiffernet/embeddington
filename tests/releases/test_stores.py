@@ -673,3 +673,18 @@ def test_the_sweep_reads_bare_entities_in_batches(monkeypatch, make, batch):
     assert whole[0].entities_deleted == 5  # E3, and the bare B1, B2, B3 and BARE
     assert max(whole[2]) > batch and all(n <= batch for n in batched[2])
     assert batched[3] and all(len(ids) <= batch for ids in batched[3])  # its edge checks too
+
+
+# --- task 8b fix round: the sweep's choice is made in one place (R22b, R59) ---
+
+
+def test_the_sweep_selection_reads_each_page_and_picks_only_what_nothing_keeps(both, monkeypatch):
+    qdrant, arango = both
+    _put_bare_shapes(arango)
+    before = _state(qdrant, arango)
+    monkeypatch.setattr(stores, "ARANGO_BATCH", 1)
+
+    pages = [([e["_key"] for e in page], keys) for page, keys in stores.sweep_pages(arango, "a")]
+
+    assert sorted(pages) == [(["BARE"], ["BARE"]), (["HELD"], [])]  # HELD has b's edge RH
+    assert _state(qdrant, arango) == before  # it only reads

@@ -227,14 +227,8 @@ def _plan(release: str, arango) -> _Plan:
 
     # The sweep: a bare entity that no edge touches even now (a drop killed before its orphan
     # pass left it) goes too. One with any edge is the orphan pass's, counted above or kept.
-    for bare in arango.iter_bare_entities(ARANGO_BATCH):
-        handles = [arango.entity_id(e["_key"]) for e in bare]
-        touched = arango.entity_ids_with_edges(handles)
-        keys = [
-            e["_key"]
-            for e, handle in zip(bare, handles, strict=True)
-            if release_ops.drop_release_from_entity(e, release, handle in touched) is None
-        ]
+    # The removal picks them with this same selection, so the two counts cannot drift apart.
+    for _, keys in stores.sweep_pages(arango, release):
         plan.deleted.update(keys)
         plan.entities_deleted += len(keys)
     return plan
@@ -361,10 +355,11 @@ def _journal_docs(sink, release: str, qdrant, arango) -> None:
     for batch in arango.iter_edges_with_release(release):
         for edge in batch:
             _line(sink, {"kind": "edge", "doc": edge})
-    # Every bare entity: those at the ends of the release's edges (the orphan pass's
-    # candidates) are among them, and so is any the sweep can delete.
-    for batch in arango.iter_bare_entities(ARANGO_BATCH):
-        for entity in batch:
+    # Every bare entity: every page the sweep's selection reads, so whatever it picks is kept.
+    # The orphan pass's candidates (bare entities at the ends of the release's edges) are
+    # among them too.
+    for candidates, _ in stores.sweep_pages(arango, release):
+        for entity in candidates:
             _line(sink, {"kind": "entity", "doc": entity})
     for batch in arango.iter_entities_tagged(release):
         for entity in batch:

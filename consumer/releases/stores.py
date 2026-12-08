@@ -8,6 +8,7 @@ and trim rules are not here: edge trimming and entity untagging come from
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from consumer import lexical_index
@@ -169,33 +170,52 @@ def _delete_bare_orphans(arango, release: str, endpoints: set[str]) -> int:
     return deleted
 
 
-def _sweep_bare_entities(arango, release: str) -> int:
-    """Delete every entity whose ``releases`` list is empty and that no edge touches.
+def sweep_pages(arango, release: str) -> Iterator[tuple[list[dict], list[str]]]:
+    """Read the sweep's candidates a page at a time and pick the ones it deletes; reads only.
 
-    A drop killed after its edge pass and before its orphan pass reached them leaves such
-    entities: they hold no release and nothing points at them, and the ends of the edges a
-    later run deletes do not include them. An entity that holds a release, or that any edge
-    touches, is never deleted. They are read ``ARANGO_BATCH`` at a time, and the walk's result
-    is fixed when it starts, so the deletes made between pages cannot change it.
+    The candidates are the entities whose ``releases`` list is empty, ``ARANGO_BATCH`` at a
+    time. The sweep deletes those that no edge touches: the ones ``release_ops``' untag rule
+    leaves nothing of. A drop killed after its edge pass and before its orphan pass reached
+    them leaves such entities: they hold no release and nothing points at them, and the ends of
+    the edges a later run deletes do not include them. An entity that holds a release, or that
+    any edge touches, is never picked.
+
+    This is the one place the choice is made. The removal deletes what it picks, a drop's
+    preview counts it, and a drop's journal keeps every candidate page, so the preview always
+    promises what the removal does (R22b) and a rollback can put back all of it.
 
     Args:
         arango: An Arango writer.
         release: The release being removed (passed through to the untag rule).
 
-    Returns:
-        How many entities were deleted.
+    Yields:
+        ``(candidates, keys)``: a page of entity documents with an empty ``releases`` list,
+        and the keys among them the sweep deletes (possibly none).
     """
-    deleted = 0
     for bare in arango.iter_bare_entities(ARANGO_BATCH):
         handles = [arango.entity_id(e["_key"]) for e in bare]
         touched = arango.entity_ids_with_edges(handles)
-        doomed = [
+        keys = [
             e["_key"]
             for e, handle in zip(bare, handles, strict=True)
             if release_ops.drop_release_from_entity(e, release, handle in touched) is None
         ]
-        if doomed:
-            deleted += arango.delete_entities(doomed)
+        yield bare, keys
+
+
+def _sweep_bare_entities(arango, release: str) -> int:
+    """Delete what ``sweep_pages`` picks: every entity with no release and no edge.
+
+    The walk's result is fixed when it starts, so the deletes made between pages cannot
+    change it.
+
+    Returns:
+        How many entities were deleted.
+    """
+    deleted = 0
+    for _, keys in sweep_pages(arango, release):
+        if keys:
+            deleted += arango.delete_entities(keys)
     return deleted
 
 

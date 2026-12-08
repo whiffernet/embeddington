@@ -1343,3 +1343,61 @@ def test_the_journal_holds_a_bare_entity_with_no_edge_and_a_rollback_puts_it_bac
 
     assert stack.live.collections[fx.ENTITIES]["X"] == x_before
     assert _without_backups(stack.snapshot()) == _without_backups(before)
+
+
+# --- task 8b fix round: one sweep selection for the preview, the removal and the journal ---
+
+
+def _sweep_pages_then(monkeypatch, change):
+    """Replace ``stores.sweep_pages`` by ``change(real_pages, arango, release)``."""
+    real = getattr(stores, "sweep_pages", None)
+
+    def pages(arango, release):
+        return change(real, arango, release)
+
+    monkeypatch.setattr(stores, "sweep_pages", pages, raising=False)
+
+
+def test_one_sweep_selection_drives_both_the_preview_and_the_removal(tmp_path, monkeypatch):
+    """The preview must promise exactly what the removal does (R22b), so the sweep's choice is
+    made once: a selection that keeps X is kept by both, and the drop still verifies.
+    """
+    stack = _bare_x(tmp_path)
+    _killed_in_the_removal(monkeypatch, stack, at="put_entities", name="b")
+
+    def keeps_x(real, arango, release):
+        for page, keys in real(arango, release):
+            yield page, [key for key in keys if key != "X"]
+
+    _sweep_pages_then(monkeypatch, keeps_x)
+    preview = _preview(stack, "b")
+
+    result = _drop(stack, "b", now=LATEST)
+
+    ents = stack.live.collections[fx.ENTITIES]
+    assert ents["X"]["releases"] == [] and _edgeless(stack, "X")  # the one selection kept it
+    assert _promised(result) == _promised(preview)
+
+
+def test_whatever_the_sweep_selection_picks_is_journaled_and_a_rollback_puts_it_back(
+    tmp_path, monkeypatch
+):
+    """The journal keeps every page the selection reads, so even a faulty selection (here one
+    that also picks Z, an entity a still holds) is undone in full once the checks catch it.
+    """
+    stack = _stack(tmp_path, "a", "b")
+    z = {k: v for k, v in fx.entity("a", "Z").items() if k not in ("_key", "_id", "_rev")}
+    stack.arango.put_entity("Z", z)
+    z_before = copy.deepcopy(stack.live.collections[fx.ENTITIES]["Z"])
+    before = stack.snapshot()
+
+    def also_z(real, arango, release):
+        yield [arango.get_entities(["Z"])["Z"]], ["Z"]
+        yield from real(arango, release)
+
+    _sweep_pages_then(monkeypatch, also_z)
+    with pytest.raises(errors.ReleaseCheckFailed, match="rolled back to how they were"):
+        _drop(stack, "b")
+
+    assert stack.live.collections[fx.ENTITIES]["Z"] == z_before
+    assert _without_backups(stack.snapshot()) == _without_backups(before)

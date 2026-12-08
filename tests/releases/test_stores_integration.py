@@ -238,6 +238,18 @@ def test_the_removal_sweeps_a_bare_entity_no_edge_touches_and_nothing_else(both)
     assert counts.entities_deleted == 2  # E3 and BARE
 
 
+def test_the_sweep_selection_reads_each_page_and_picks_only_what_nothing_keeps(both, monkeypatch):
+    qdrant, arango = both
+    _put_bare_shapes(arango)
+    before = _state(qdrant, arango)
+    monkeypatch.setattr(stores, "ARANGO_BATCH", 1)
+
+    pages = [([e["_key"] for e in page], keys) for page, keys in stores.sweep_pages(arango, "a")]
+
+    assert sorted(pages) == [(["BARE"], ["BARE"]), (["HELD"], [])]  # HELD has b's edge RH
+    assert _state(qdrant, arango) == before  # it only reads
+
+
 def test_a_walk_stopped_early_closes_its_cursor_on_the_server(live, monkeypatch):
     """More rows than one server batch, so the server keeps a cursor between batches."""
     from arango.cursor import Cursor

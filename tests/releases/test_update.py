@@ -6,6 +6,7 @@ network, a container runtime or a real store. The update never asks anything: it
 it did per release, and what it proposes, for the caller to queue.
 """
 
+import dataclasses
 import functools
 import json
 
@@ -14,13 +15,14 @@ import pytest
 from consumer import lexical_index
 from consumer.releases import add as add_mod
 from consumer.releases import chain as chain_mod
+from consumer.releases import drop as drop_mod
 from consumer.releases import errors, state, stores
 from consumer.releases import update as update_mod
 from consumer.releases.index import feed_client, parse_index
 from embeddington.errors import ManifestError
 from embeddington.format import records
 from tests.releases import fixtures as fx
-from tests.releases.test_add import _leave_unfinished
+from tests.releases.test_add import INDEX_WARNINGS, _leave_unfinished
 
 LATER = "2026-12-08T03:00:00+00:00"
 LABELS = {"a": "Alpha", "b": "Beta", "c": "Gamma"}
@@ -62,8 +64,11 @@ def _c_feed(tmp_path, diffs=()):
     return fx.build_feed("c", tmp_path / "sums-c", entities=ents, edges=eds, diffs=diffs)
 
 
-def _update(stack, index, *, fetcher=None, loader=None):
-    """Run update_releases against ``stack`` with ``index`` as the published index."""
+def _update(stack, index, *, fetcher=None, loader=None, add_ops=None):
+    """Run update_releases against ``stack`` with ``index`` as the published index.
+
+    ``add_ops`` are the ops of the add the update starts; the recorder's when None.
+    """
     stack.last_fetcher = fetcher or stack.fetcher()
     return update_mod.update_releases(
         index_loader=loader or (lambda: index),
@@ -74,7 +79,7 @@ def _update(stack, index, *, fetcher=None, loader=None):
         state_dir=stack.state_dir,
         work_dir=stack.work_dir,
         now=lambda: LATER,
-        add=functools.partial(add_mod.add_release, ops=stack.recorder.ops()),
+        add=functools.partial(add_mod.add_release, ops=add_ops or stack.recorder.ops()),
         ops=stack.recorder.ops(),
     )
 
@@ -853,16 +858,7 @@ def test_update_refuses_while_another_change_holds_the_lock(tmp_path):
 # --- PR 190's final review, carried over: the lexical lane every run (R61), index failures are
 # warnings (R62), and partial data of a release not held (R63) ---
 
-WARNINGS = {
-    "ensure_payload_indexes": (
-        "Ensuring the release and filename search indexes failed (LexicalIndexError); searches "
-        "still work, perhaps more slowly, and the next update tries again."
-    ),
-    "ensure_lexical_index": (
-        "Filling the keyword search lane failed (LexicalIndexError); keyword search may miss "
-        "some text until the next update finishes the fill."
-    ),
-}
+WARNINGS = INDEX_WARNINGS  # an update says what an add says
 
 
 def _broken_index_op():
@@ -872,8 +868,8 @@ def _broken_index_op():
 def test_an_update_that_changes_nothing_finishes_a_fill_an_earlier_run_left_unfinished(tmp_path):
     stack = fx.Stack(tmp_path)
     stack.recorder.ensure_lexical_index = _broken_index_op
-    with pytest.raises(lexical_index.LexicalIndexError):
-        stack.add("a")  # a is held and whole; its fill failed
+    added = stack.add("a")  # a is held and whole; its fill failed
+    assert added.warnings == [WARNINGS["ensure_lexical_index"]]
     del stack.recorder.ensure_lexical_index  # Qdrant answers again
     assert not any("chunk_text" in p["payload"] for p in stack.qclient.points.values())
 
@@ -951,3 +947,70 @@ def test_a_release_not_held_whose_change_did_not_finish_is_proposed_with_a_note(
         ),
         update_mod.Proposal("release-add", "c", _add_why("c")),  # no marker: the usual words
     ]
+
+
+# --- task 8b fix round: a drop marker is not partial data (R67); index warnings on add (R68) ---
+
+
+def test_a_drop_whose_publish_failed_after_its_save_gets_the_plain_add_proposal(
+    tmp_path, monkeypatch
+):
+    """A drop saves the state only after its checks found the release gone from both stores, so
+    the marker such a drop leaves (here its publish failed) never means data is left (R67).
+    """
+    stack = _stack(tmp_path, a="pinned", b="pinned")
+    index = _index("a", "a", "b", "c")
+
+    def unwritable(*args, **kwargs):
+        raise OSError("the state folder is read-only")
+
+    with monkeypatch.context() as m:
+        m.setattr(state, "publish_search_defaults", unwritable)
+        with pytest.raises(OSError, match="read-only"):
+            drop_mod.drop_release(
+                "b",
+                state_dir=stack.state_dir,
+                qdrant=stack.qdrant,
+                arango=stack.arango,
+                now=lambda: LATER,
+                index=index,
+            )
+    assert "b" not in _held(stack)  # saved without b
+    assert state.restoring_op(stack.state_dir, "b") == "drop"  # and its marker stayed
+    assert stores.count_release(stack.qdrant, stack.arango, "b") == stores.ReleaseCounts(0, 0, 0)
+    assert state.partial_releases_not_held(stack.state_dir, state.load(stack.state_dir)) == []
+
+    _, proposals = _update(stack, index)
+
+    assert proposals == [
+        update_mod.Proposal("release-add", "b", _add_why("b")),  # the usual words: nothing left
+        update_mod.Proposal("release-add", "c", _add_why("c")),
+    ]
+
+
+@pytest.mark.parametrize("op", list(WARNINGS))
+def test_a_new_currents_index_failure_is_a_warning_and_the_old_current_is_still_proposed_for_drop(
+    tmp_path, op
+):
+    """The new current release is held, whole and published once its baseline is saved; an
+    index step that then fails only affects speed, so it is "added" and the drop is offered.
+    """
+    stack = _stack(tmp_path, a="follow-current", b="pinned")
+    stack.set_feed(_c_feed(tmp_path))
+    add_ops = dataclasses.replace(stack.recorder.ops(), **{op: _broken_index_op})
+
+    run = _update(stack, _index("c", "c", "a", "b"), add_ops=add_ops)  # only the add's op fails
+
+    assert _summary(run.outcomes) == [
+        ("a", "up-to-date", 0, None),
+        ("b", "up-to-date", 0, None),
+        ("c", "added", 0, None),
+    ]
+    assert run.proposals == [
+        update_mod.Proposal("release-drop", "a", "Alpha is no longer the current release")
+    ]
+    assert run.warnings == [WARNINGS[op]]  # the add's warning, carried onto the run
+    held = _held(stack)
+    assert held["c"].last_update == {"at": LATER, "outcome": "added", "applied": 0}
+    assert stores.count_release(stack.qdrant, stack.arango, "c") == stores.ReleaseCounts(2, 3, 2)
+    assert (stack.state_dir / "newest_release").read_text() == "c\n"

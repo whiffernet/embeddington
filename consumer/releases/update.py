@@ -27,9 +27,10 @@ current release is complete (held, no restoring marker, and ``added``, ``updated
 proposed for drop. A ``pinned`` release and the named default never are. A release with both a
 drop and a re-add proposal gets the drop first: they are its two choices. Every offered release
 the install neither holds nor tried to add this run is proposed for add, so a new release is
-never silent. When such a release has a restoring marker (an add of it, or a drop of it, did not
-finish), its proposal says part of its data may be in the stores and that adding it clears that
-first.
+never silent. When an add of such a release did not finish (its restoring marker is an add's),
+its proposal says part of its data may be in the stores and that adding it clears that first. A
+drop's marker on it gets the usual proposal: a drop leaves the state without the release only
+once the release is gone from both stores, so nothing of it is left (R67).
 
 Each held release's ``last_update`` is recorded as soon as it is handled, and the search
 defaults are published once at the end. A named default is never touched. Proposals are
@@ -41,7 +42,9 @@ filled once at the end of every run. The fill touches only points that still lac
 so a run that changed nothing costs one empty scroll page, and a fill an earlier run left
 unfinished is finished by the next run whatever it changes. Both only affect performance: a
 store failure in either (a ``LexicalIndexError``) is a warning on the run
-(``UpdateRun.warnings``), and every release's diffs, records and proposals carry on.
+(``UpdateRun.warnings``), and every release's diffs, records and proposals carry on. The same
+holds inside the add of a new current release: its index warnings join the run's, and the
+release is ``added``, so the older ones are still proposed for drop (R68).
 """
 
 from __future__ import annotations
@@ -52,7 +55,6 @@ from pathlib import Path
 from typing import Any
 
 from consumer.fetcher import discard
-from consumer.lexical_index import LexicalIndexError
 from consumer.releases import add as add_mod
 from consumer.releases import state as state_mod
 from consumer.releases.add import AddOps, AddResult, add_release
@@ -66,14 +68,6 @@ from embeddington.apply.cursor import UpdatePlan, plan_release_update
 FOLLOW_CURRENT = "follow-current"
 _COMPLETE = frozenset({"added", "updated", "up-to-date"})  # a current release that is whole
 _ALSO_DROP = " It is no longer the current release, so dropping it is the other choice."
-_PAYLOAD_WARNING = (
-    "Ensuring the release and filename search indexes failed ({error}); searches still work, "
-    "perhaps more slowly, and the next update tries again."
-)
-_LEXICAL_WARNING = (
-    "Filling the keyword search lane failed ({error}); keyword search may miss some text until "
-    "the next update finishes the fill."
-)
 
 
 @dataclass(frozen=True)
@@ -127,8 +121,9 @@ class UpdateRun(tuple[list[ReleaseOutcome], list[Proposal]]):
         outcomes: What the run did to each release (also ``run[0]``).
         proposals: The changes it suggests (also ``run[1]``).
         warnings: One plain sentence for each step of the run that failed without stopping
-            it: the payload indexes or the lexical fill, which only affect performance. Empty
-            when every step went through. They belong to the run, not to any one release.
+            it: the payload indexes or the lexical fill, which only affect performance, the
+            ones of an add this run started included (R68). Empty when every step went
+            through. They belong to the run, not to any one release.
     """
 
     warnings: list[str]
@@ -192,8 +187,9 @@ def update_releases(
         this run added it. Proposals follow the same order of releases: for each, its
         ``release-drop`` and then its ``release-readd``; then the ``release-add`` ones in index
         order. ``warnings`` has one sentence per index step that failed (the payload indexes,
-        the lexical fill). With no release state and empty stores, all three are empty and
-        nothing is written.
+        the lexical fill), the started add's included; a release whose add only had an index
+        step fail is ``"added"``. With no release state and empty stores, all three are empty
+        and nothing is written.
 
     Raises:
         InstallBusy: Another change is running on this install; nothing was read or written.
@@ -239,7 +235,7 @@ def _update_locked(
     if start.held:
         # Heals an add whose index step failed (R54). It only affects performance, so a
         # failure is a warning and every release is still handled (R62).
-        _index_step(ops.ensure_payload_indexes, _PAYLOAD_WARNING, warnings)
+        add_mod.run_index_step(ops.ensure_payload_indexes, add_mod.PAYLOAD_INDEX_WARNING, warnings)
 
     outcomes: list[ReleaseOutcome] = []
     readds: dict[str, Proposal] = {}
@@ -278,6 +274,7 @@ def _update_locked(
             work_dir=work_dir,
             now=now,
             index=index,
+            warnings=warnings,
         )
         _record(state_dir, tried, now)
         outcomes.append(tried)
@@ -317,22 +314,8 @@ def _update_locked(
         state_mod.publish_search_defaults(state_dir, final, index)
         # Every run: it touches only points still lacking chunk_text, so a complete fill costs
         # one empty scroll page, and one an earlier run left unfinished is finished (R61).
-        _index_step(ops.ensure_lexical_index, _LEXICAL_WARNING, warnings)
+        add_mod.run_index_step(ops.ensure_lexical_index, add_mod.LEXICAL_INDEX_WARNING, warnings)
     return UpdateRun(outcomes, proposals, warnings)
-
-
-def _index_step(step: Callable[[], Any], warning: str, warnings: list[str]) -> None:
-    """Run one index step; an index failure becomes ``warning`` (naming its class) on the run.
-
-    The index steps only affect performance, so their failure never stops the run (R62). Only
-    ``LexicalIndexError`` counts: the steps raise it for every store failure, transport errors
-    included, so any other exception is a fault in the step itself and propagates. The
-    error's text is left out: it can quote a server's reply.
-    """
-    try:
-        step()
-    except LexicalIndexError as exc:
-        warnings.append(warning.format(error=type(exc).__name__))
 
 
 def _add_proposal(entry: ReleaseEntry, *, partial: bool) -> Proposal:
@@ -340,8 +323,9 @@ def _add_proposal(entry: ReleaseEntry, *, partial: bool) -> Proposal:
 
     Args:
         entry: The release, from the index.
-        partial: It has a restoring marker: a change to it did not finish, so part of its data
-            may be in the stores, and the add removes that first.
+        partial: An add of it left its restoring marker (``partial_releases_not_held``): part
+            of its data may be in the stores, and the add removes that first. "May": an add
+            stopped during its download has a marker and stored nothing.
 
     Returns:
         The ``release-add`` proposal.
@@ -461,8 +445,14 @@ def _add_current(
     work_dir: Path,
     now,
     index: ReleaseIndex,
+    warnings: list[str],
 ) -> ReleaseOutcome:
-    """Add the index's current release as ``follow-current``. Never raises."""
+    """Add the index's current release as ``follow-current``. Never raises.
+
+    An add whose index step failed after it recorded the release returns normally: the release
+    is ``"added"`` (whole and published), and the add's warnings go onto the run's ``warnings``
+    (R68). Any error the add raises makes it ``"failed"``.
+    """
     try:
         result = add(
             entry,
@@ -478,6 +468,7 @@ def _add_current(
         )
     except Exception as err:  # a failed add fails that release only
         return ReleaseOutcome(entry.name, "failed", 0, err)
+    warnings.extend(w for w in result.warnings if w not in warnings)
     return ReleaseOutcome(entry.name, "added", result.diffs_applied)
 
 
