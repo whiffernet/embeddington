@@ -225,6 +225,15 @@ class _FakeAql:
             w._AQL_IDS_WITH_EDGES: lambda: sorted(
                 {x for d in docs for x in (d["_from"], d["_to"]) if x in bind["ids"]}
             ),
+            w._AQL_IDS_WITH_OTHER_EDGES: lambda: sorted(
+                {
+                    x
+                    for d in docs
+                    if d["_key"] not in bind["skip"]
+                    for x in (d["_from"], d["_to"])
+                    if x in bind["ids"]
+                }
+            ),
         }
         assert query in handlers, f"unexpected AQL (values must be bound): {query!r}"
         return iter(copy.deepcopy(handlers[query]()))

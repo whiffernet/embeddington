@@ -205,6 +205,16 @@ class FakeArango:
         wanted = set(ids)
         return {x for e in self.edges.values() for x in (e["_from"], e["_to"]) if x in wanted}
 
+    def entity_ids_with_edges_excluding(self, ids, edge_keys):
+        wanted, skip = set(ids), set(edge_keys)
+        return {
+            x
+            for key, e in self.edges.items()
+            if key not in skip
+            for x in (e["_from"], e["_to"])
+            if x in wanted
+        }
+
 
 @pytest.fixture
 def fake_qdrant():

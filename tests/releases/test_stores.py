@@ -507,3 +507,40 @@ def test_aql_always_binds_values(pair):
             writers._AQL_BY_KEYS,
         ):
             assert "@" in text and "'" not in text and '"' not in text
+
+
+# --- the drop preview's surviving-edge query (R3) ---
+
+
+def test_entity_ids_with_edges_excluding_leaves_out_the_named_edges(pair):
+    """Which entities an edge still touches once some edges are gone; fake and real agree."""
+    _, arango = pair
+    x, y, z, w = (_eid(k) for k in "XYZW")
+    arango.put_edges([{"_key": "e1", "_from": x, "_to": y}, {"_key": "e2", "_from": y, "_to": z}])
+    ids = [x, y, z, w]
+    assert arango.entity_ids_with_edges_excluding(ids, []) == {x, y, z}
+    assert arango.entity_ids_with_edges_excluding(ids, []) == arango.entity_ids_with_edges(ids)
+    assert arango.entity_ids_with_edges_excluding(ids, ["e1"]) == {y, z}
+    assert arango.entity_ids_with_edges_excluding(ids, ["e2", "never-existed"]) == {x, y}
+    assert arango.entity_ids_with_edges_excluding(ids, ["e1", "e2"]) == set()
+    assert arango.entity_ids_with_edges_excluding([], ["e1"]) == set()
+    assert arango.entity_ids_with_edges_excluding([x], ["e2"]) == {x}  # e2 does not touch x
+
+
+def test_entity_ids_with_edges_excluding_binds_its_values():
+    fake_arango_db = FakeArangoDb()
+    seen = []
+    real = fake_arango_db.aql.execute
+
+    def spy(query, bind_vars=None, **kw):
+        seen.append((query, dict(bind_vars)))
+        return real(query, bind_vars=bind_vars, **kw)
+
+    fake_arango_db.aql.execute = spy
+    arango = writers.ArangoConsumerWriter(
+        fake_arango_db, entities="entities_v3", relationships="relationships_v3"
+    )
+    arango.entity_ids_with_edges_excluding([_eid("k")], ["e'; DROP"])
+    ((query, bind),) = seen
+    assert "DROP" not in query and "'" not in query
+    assert bind == {"@col": "relationships_v3", "ids": [_eid("k")], "skip": ["e'; DROP"]}

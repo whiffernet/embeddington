@@ -44,6 +44,10 @@ _AQL_IDS_WITH_EDGES = (
     "FOR d IN @@col FILTER d._from IN @ids OR d._to IN @ids "
     "FOR x IN [d._from, d._to] FILTER x IN @ids RETURN DISTINCT x"
 )
+_AQL_IDS_WITH_OTHER_EDGES = (
+    "FOR d IN @@col FILTER (d._from IN @ids OR d._to IN @ids) AND d._key NOT IN @skip "
+    "FOR x IN [d._from, d._to] FILTER x IN @ids RETURN DISTINCT x"
+)
 
 # How many entity ids one ``entity_ids_with_edges`` query carries.
 _ID_CHUNK = 1000
@@ -786,4 +790,30 @@ class ArangoConsumerWriter:
         for i in range(0, len(ids), _ID_CHUNK):
             chunk = ids[i : i + _ID_CHUNK]
             found.update(self._aql(_AQL_IDS_WITH_EDGES, self._relationships_name, ids=chunk))
+        return found
+
+    def entity_ids_with_edges_excluding(self, ids: list[str], edge_keys: list[str]) -> set[str]:
+        """Return which of the given entity ids an edge touches, leaving some edges out.
+
+        This answers "would this entity still have an edge once these edges are gone?" without
+        deleting anything, so a preview can predict what a delete pass will find.
+
+        Args:
+            ids: Full entity handles ``<entities collection>/<key>``.
+            edge_keys: ``_key`` values of edges to leave out. Every query carries all of them,
+                so a caller passes only the edges that may touch ``ids``.
+
+        Returns:
+            The subset of ``ids`` that is the ``_from`` or ``_to`` of at least one edge whose
+            ``_key`` is not in ``edge_keys``.
+        """
+        found: set[str] = set()
+        ids = list(ids)
+        skip = sorted(set(edge_keys))
+        for i in range(0, len(ids), _ID_CHUNK):
+            chunk = ids[i : i + _ID_CHUNK]
+            rows = self._aql(
+                _AQL_IDS_WITH_OTHER_EDGES, self._relationships_name, ids=chunk, skip=skip
+            )
+            found.update(rows)
         return found
