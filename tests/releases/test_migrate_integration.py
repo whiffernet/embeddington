@@ -13,12 +13,16 @@ state dir under tmp_path. The Arango half runs the one-shot ``arangodump`` and
   counts and the same documents.
 * A migrate whose first add fails backs up, checks and wipes the real stores, and its undo puts
   them back as they were.
+* An undo stopped after its Qdrant restore (an error or a kill in the Arango restore) leaves the
+  install refusing every other change, and running the undo again finishes and checks it.
 """
 
 import copy
+import dataclasses
 import hashlib
 import os
 import random
+import types
 import uuid
 
 import pytest
@@ -236,7 +240,13 @@ def test_counts_of_an_absent_database_are_empty(names):
     assert restore_ops.collection_counts(ARANGO_URL, db_name, USER, PASSWORD, ["x"]) == {}
 
 
-def test_a_migrate_whose_add_fails_is_undone_on_real_stores(names, tmp_path):
+def _half_migrated(names, tmp_path):
+    """A real legacy install whose migrate backed up and wiped, then stopped in its first add.
+
+    Returns a namespace with what the tests need: the endpoints and writers, the state dir,
+    the legacy cursor, the index and release, the migrate's own arguments, and the legacy
+    points and documents as they were before the migrate.
+    """
     collection, db_name = names
     qdrant = _fill_qdrant(collection)
     _fill_arango(db_name)
@@ -264,46 +274,111 @@ def test_a_migrate_whose_add_fails_is_undone_on_real_stores(names, tmp_path):
     doc = copy.deepcopy(fx.INDEX_DOC)
     doc["current"] = doc["releases"][0]["name"] = release
     index = parse_index(doc)
-    staging = add_mod.staging_database(release)
 
     def no_feed(entry):
         raise ConnectionError("no feed in this test")
 
+    migrate_args = dict(
+        index=index,
+        client_for=no_feed,
+        endpoints=endpoints,
+        qdrant=qdrant,
+        arango=arango,
+        state_dir=state_dir,
+        work_dir=tmp_path / "work",
+        legacy_cursor=cursor,
+        now=lambda: fx.NOW,
+    )
     with pytest.raises(errors.MigrateIncomplete) as err:
-        migrate_mod.migrate(
-            [release],
-            index=index,
-            client_for=no_feed,
-            endpoints=endpoints,
-            qdrant=qdrant,
-            arango=arango,
-            state_dir=state_dir,
-            work_dir=tmp_path / "work",
-            legacy_cursor=cursor,
-            now=lambda: fx.NOW,
-        )
-
+        migrate_mod.migrate([release], **migrate_args)
     assert err.value.held == [] and isinstance(err.value.__cause__, ConnectionError)
-    assert not qdrant._client.collection_exists(collection)  # wiped
-    assert restore_ops.collection_counts(ARANGO_URL, db_name, USER, PASSWORD, list(documents)) == {}
-    assert V3["search_view"] not in {v["name"] for v in _db(db_name).views()}
-    state = state_mod.load(state_dir)
-    backup = migrate_mod.backups_dir(state_dir) / state.migrate_backup
+    return types.SimpleNamespace(
+        collection=collection,
+        db_name=db_name,
+        qdrant=qdrant,
+        endpoints=endpoints,
+        state_dir=state_dir,
+        cursor=cursor,
+        index=index,
+        release=release,
+        migrate_args=migrate_args,
+        points=points,
+        documents=documents,
+    )
+
+
+def _assert_the_legacy_install_is_back(run):
+    assert _points(run.collection) == run.points
+    assert _documents(run.db_name) == run.documents
+    assert _db(run.db_name).has_graph(V3["graph"])
+    assert V3["search_view"] in {v["name"] for v in _db(run.db_name).views()}
+    assert run.cursor.read_text() == "v4-head"
+    assert (run.state_dir / "current_release").read_text() == "pdf-legacy\n"
+    assert state_mod.load(run.state_dir) is None
+
+
+def test_a_migrate_whose_add_fails_is_undone_on_real_stores(names, tmp_path):
+    run = _half_migrated(names, tmp_path)
+    staging = add_mod.staging_database(run.release)
+
+    assert not run.qdrant._client.collection_exists(run.collection)  # wiped
+    assert (
+        restore_ops.collection_counts(ARANGO_URL, run.db_name, USER, PASSWORD, list(run.documents))
+        == {}
+    )
+    assert V3["search_view"] not in {v["name"] for v in _db(run.db_name).views()}
+    state = state_mod.load(run.state_dir)
+    backup = migrate_mod.backups_dir(run.state_dir) / state.migrate_backup
     assert state.migrated_at is None and (backup / "backup.json").is_file()
-    assert not list(migrate_mod.backups_dir(state_dir).glob("*.part"))
+    assert not list(migrate_mod.backups_dir(run.state_dir).glob("*.part"))
 
     _system().create_database(staging)  # as a kill mid-add would leave it
     try:
-        migrate_mod.undo_migrate(state_dir=state_dir, endpoints=endpoints, index=index)
+        migrate_mod.undo_migrate(state_dir=run.state_dir, endpoints=run.endpoints, index=run.index)
         assert not _system().has_database(staging)
     finally:
         _system().delete_database(staging, ignore_missing=True)
 
-    assert _points(collection) == points
-    assert _documents(db_name) == documents
-    assert _db(db_name).has_graph(V3["graph"])
-    assert V3["search_view"] in {v["name"] for v in _db(db_name).views()}
-    assert cursor.read_text() == "v4-head"
-    assert (state_dir / "current_release").read_text() == "pdf-legacy\n"
-    assert state_mod.load(state_dir) is None
+    _assert_the_legacy_install_is_back(run)
     assert backup.is_dir()  # kept until pruned; prune needs a finished migrate
+
+
+class _Killed(BaseException):
+    """Stands in for the process being killed: nothing in the engine handles it."""
+
+
+@pytest.mark.parametrize("stop", ["error", "kill"])
+def test_an_undo_stopped_after_its_qdrant_restore_is_finished_by_running_it_again(
+    names, tmp_path, stop
+):
+    run = _half_migrated(names, tmp_path)
+    real = migrate_mod.MigrateOps.real(run.endpoints)
+
+    def arango_restore_fails(dump_dir):
+        if stop == "error":
+            raise RuntimeError("arangorestore failed")
+        raise _Killed()
+
+    broken = dataclasses.replace(real, restore_arango=arango_restore_fails)
+    with pytest.raises(errors.UndoIncomplete if stop == "error" else _Killed):
+        migrate_mod.undo_migrate(
+            state_dir=run.state_dir, endpoints=run.endpoints, ops=broken, index=run.index
+        )
+
+    # Half way back: the real Qdrant collection is restored, the KG is not.
+    assert _points(run.collection) == run.points
+    kg = list(run.documents)
+    assert restore_ops.collection_counts(ARANGO_URL, run.db_name, USER, PASSWORD, kg) == {}
+    assert state_mod.load(run.state_dir).undo_started is not None
+
+    # Nothing but the undo may go on: the migrate refuses, prune keeps the backup.
+    with pytest.raises(errors.UndoUnfinished):
+        migrate_mod.migrate([run.release], **run.migrate_args)
+    later = "2027-01-30T00:00:00+00:00"
+    assert migrate_mod.prune_migrate_backup(run.state_dir, lambda: later) is None
+    assert _points(run.collection) == run.points
+    assert restore_ops.collection_counts(ARANGO_URL, run.db_name, USER, PASSWORD, kg) == {}
+
+    migrate_mod.undo_migrate(state_dir=run.state_dir, endpoints=run.endpoints, index=run.index)
+
+    _assert_the_legacy_install_is_back(run)
