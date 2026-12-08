@@ -103,6 +103,35 @@ def ensure_payload_indexes(endpoints: StoreEndpoints) -> dict[str, str]:
     return {"release": "ensured", "filename": "ensured"}
 
 
+def _delete_bare_orphans(arango, release: str, endpoints: set[str]) -> int:
+    """Delete untagged entities among ``endpoints`` that no edge touches any more.
+
+    Args:
+        arango: An Arango writer.
+        release: The release being removed (passed through to the untag rule).
+        endpoints: Entity handles (``<collection>/<key>``) at the ends of deleted edges.
+
+    Returns:
+        How many entities were deleted.
+    """
+    keys = sorted(handle.split("/", 1)[1] for handle in endpoints)
+    bare = [
+        e
+        for e in arango.get_entities(keys).values()
+        if isinstance(e.get("releases"), list) and not e["releases"]
+    ]
+    if not bare:
+        return 0
+    touched = arango.entity_ids_with_edges([arango.entity_id(e["_key"]) for e in bare])
+    doomed = [
+        e["_key"]
+        for e in bare
+        if release_ops.drop_release_from_entity(e, release, arango.entity_id(e["_key"]) in touched)
+        is None
+    ]
+    return arango.delete_entities(doomed)
+
+
 def remove_release_data(release: str, *, qdrant, arango) -> RemovalCounts:
     """Remove one release's data from both stores, leaving every other release intact.
 
@@ -126,18 +155,20 @@ def remove_release_data(release: str, *, qdrant, arango) -> RemovalCounts:
     qdrant.delete_points_in_release(release)
 
     edges_trimmed = edges_deleted = 0
+    orphan_candidates: set[str] = set()  # endpoints of edges that were deleted outright
     for batch in arango.iter_edges_with_release(release):
         keep, doomed = [], []
         for edge in batch:
             trimmed = release_ops.trim_edge_provenance(edge, release)
             if trimmed is None:
-                doomed.append(edge["_key"])
+                doomed.append(edge)
             else:
                 keep.append(trimmed)
         arango.put_edges(keep)
-        arango.delete_edges(doomed)
+        edges_deleted += arango.delete_edges([e["_key"] for e in doomed])
         edges_trimmed += len(keep)
-        edges_deleted += len(doomed)
+        for edge in doomed:
+            orphan_candidates.update((edge["_from"], edge["_to"]))
 
     entities_untagged = entities_deleted = 0
     for batch in arango.iter_entities_tagged(release):
@@ -151,8 +182,12 @@ def remove_release_data(release: str, *, qdrant, arango) -> RemovalCounts:
             else:
                 keep.append(updated)
         arango.put_entities(keep)
-        arango.delete_entities(doomed)
+        entities_deleted += arango.delete_entities(doomed)
         entities_untagged += len(keep)
-        entities_deleted += len(doomed)
+
+    # An entity kept bare (releases == []) only by another release's edge is never tagged with
+    # this release, so the pass above cannot see it when that edge goes. Re-check the ends of
+    # every edge deleted above.
+    entities_deleted += _delete_bare_orphans(arango, release, orphan_candidates)
 
     return RemovalCounts(points, edges_trimmed, edges_deleted, entities_untagged, entities_deleted)

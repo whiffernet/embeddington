@@ -4,7 +4,7 @@ import copy
 import types
 
 import pytest
-from arango.exceptions import CollectionListError, DocumentCountError
+from arango.exceptions import CollectionListError, DocumentCountError, DocumentDeleteError
 from arango.request import Request
 from arango.response import Response
 from qdrant_client import models as qmodels
@@ -181,11 +181,15 @@ class _FakeCollection:
         """Delete by key. Like python-arango: a missing key is an error ENTRY, never a raise."""
         out = []
         for key in documents:
-            if key in self._store:
+            if self._db.delete_error_code is not None:  # e.g. a conflict or read-only database
+                out.append(
+                    _arango_server_error(DocumentDeleteError, self._db.delete_error_code, "no", 409)
+                )
+            elif key in self._store:
                 del self._store[key]
                 out.append({"_key": key})
             else:
-                out.append(KeyError(key))
+                out.append(_arango_server_error(DocumentDeleteError, 1202, "document not found"))
         return out
 
     def find(self, filters, limit=None):
@@ -274,6 +278,7 @@ class FakeArangoDb:
         self.db_exists = True  # flip to False to simulate "database not found"
         self.server_error = None  # (error_code, message, status_code) to raise on any access
         self.aql = _FakeAql(self)
+        self.delete_error_code = None  # set to make every delete_many entry fail with this code
 
     def has_collection(self, name):
         if self.server_error is not None:

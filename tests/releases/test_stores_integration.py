@@ -14,7 +14,7 @@ from consumer import restore_ops, writers
 from consumer.releases import stores
 from embeddington.apply.apply_release import apply_release_diff
 from tests.apply.test_apply_release import _bundle
-from tests.releases.test_stores import _eid, _put_extras, _state
+from tests.releases.test_stores import _edge_doc, _eid, _put_extras, _state
 
 QDRANT_URL = os.environ.get("EMBEDDINGTON_IT_QDRANT_URL")
 ARANGO_URL = os.environ.get("EMBEDDINGTON_IT_ARANGO_URL")
@@ -157,3 +157,32 @@ def test_drop_database_then_again(live):
     restore_ops.drop_database(ARANGO_URL, name, USER, PASSWORD)
     assert not _system().has_database(name)
     restore_ops.drop_database(ARANGO_URL, name, USER, PASSWORD)  # absent: silent no-op
+
+
+def test_deleting_a_missing_key_is_not_an_error_and_is_not_counted(both):
+    _, arango = both
+    assert arango.delete_edges(["never-existed"]) == 0
+    assert arango.delete_entities(["never-existed", "E4"]) == 1  # error 1202 skipped, E4 counted
+    assert arango.delete_entities(["E4"]) == 0
+
+
+def test_three_releases_drop_a_then_b_removes_the_bare_entity(both):
+    qdrant, arango = both
+    bundle = _bundle_with_uuid_points("c")
+    apply_release_diff(lambda: iter(bundle), "c", qdrant, arango)
+    stores.remove_release_data("a", qdrant=qdrant, arango=arango)
+    assert arango.get_entities(["E6"])["E6"]["releases"] == []  # kept bare by RB
+    counts = stores.remove_release_data("b", qdrant=qdrant, arango=arango)
+    assert arango.get_entities(["E6", "E4"]) == {}
+    assert counts.entities_deleted == 2
+    assert set(arango.get_entities(["E1", "E2"])) == {"E1", "E2"}
+
+
+def test_a_bare_entity_with_a_surviving_edge_is_kept(both):
+    qdrant, arango = both
+    bundle = _bundle_with_uuid_points("c")
+    apply_release_diff(lambda: iter(bundle), "c", qdrant, arango)
+    arango.put_edge("RC", _eid("E6"), _eid("E1"), _edge_doc(["c"]))
+    stores.remove_release_data("a", qdrant=qdrant, arango=arango)
+    stores.remove_release_data("b", qdrant=qdrant, arango=arango)
+    assert arango.get_entities(["E6"])["E6"]["releases"] == []

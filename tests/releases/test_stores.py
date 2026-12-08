@@ -12,7 +12,7 @@ import pytest
 from consumer import lexical_index, restore_ops, writers
 from consumer.releases import stores
 from embeddington.apply.apply_release import apply_release_diff
-from embeddington.errors import RecordError
+from embeddington.errors import EmbeddingtonError, RecordError
 from tests.apply.test_apply_release import _bundle, _entry
 from tests.conftest import FakeArango, FakeQdrant
 from tests.consumer.conftest import FakeArangoDb, FakeQdrantClient
@@ -155,10 +155,10 @@ def test_get_put_delete_many(pair):
         _eid("X"),
         _eid("Y"),
     }
-    arango.delete_edges(["e", "never-existed"])
-    arango.delete_entities(["X", "never-existed"])
+    assert arango.delete_edges(["e", "never-existed"]) == 1  # counts what was deleted
+    assert arango.delete_entities(["X", "never-existed"]) == 1
     assert arango.get_edges(["e"]) == {} and set(arango.get_entities(["X", "Y"])) == {"Y"}
-    arango.delete_edges([])
+    assert arango.delete_edges([]) == 0
     arango.put_entities([])
 
 
@@ -270,6 +270,54 @@ def test_remove_release_data_propagates_a_malformed_edge(both):
     arango.put_edge("BAD", _eid("E1"), _eid("E2"), bad)
     with pytest.raises(RecordError):
         stores.remove_release_data("a", qdrant=qdrant, arango=arango)
+
+
+def test_a_failing_delete_raises_instead_of_being_ignored():
+    db = FakeArangoDb()
+    arango = writers.ArangoConsumerWriter(
+        db, entities="entities_v3", relationships="relationships_v3"
+    )
+    arango.put_entities([{"_key": "SECRET-DOC", "name": "payload-text"}])
+    db.delete_error_code = 1200  # a write conflict, not "not found"
+    with pytest.raises(writers.StoreWriteError) as err:
+        arango.delete_entities(["SECRET-DOC"])
+    assert "entities_v3" in str(err.value) and "1200" in str(err.value)
+    assert "payload-text" not in str(err.value) and "SECRET-DOC" not in str(err.value)
+    assert isinstance(err.value, EmbeddingtonError)
+    with pytest.raises(writers.StoreWriteError):
+        arango.delete_edges(["x"])
+    assert "SECRET-DOC" in db.collections["entities_v3"]  # nothing was claimed deleted
+
+
+def test_remove_counts_only_what_was_deleted(both):
+    qdrant, arango = both
+    counts = stores.remove_release_data("a", qdrant=qdrant, arango=arango)
+    assert counts.edges_deleted == 1 and counts.entities_deleted == 1
+
+
+def _add_release_c(qdrant, arango):
+    apply_release_diff(lambda: iter(_bundle("c")), "c", qdrant, arango)
+    arango.put_edge("RC", _eid("E6"), _eid("E1"), _edge_doc(["c"]))
+
+
+def test_dropping_the_edge_that_kept_an_entity_deletes_the_bare_entity(both):
+    """a, b, c held. Drop a: E6 is kept bare by RB. Drop b: RB goes, so E6 must go too."""
+    qdrant, arango = both
+    apply_release_diff(lambda: iter(_bundle("c")), "c", qdrant, arango)
+    stores.remove_release_data("a", qdrant=qdrant, arango=arango)
+    assert arango.get_entities(["E6"])["E6"]["releases"] == []
+    counts = stores.remove_release_data("b", qdrant=qdrant, arango=arango)
+    assert arango.get_entities(["E6", "E4"]) == {}
+    assert counts.entities_deleted == 2  # E4 (tagged b) and the bare E6
+    assert set(arango.get_entities(["E1", "E2"])) == {"E1", "E2"}
+
+
+def test_a_bare_entity_still_touched_by_a_surviving_edge_is_kept(both):
+    qdrant, arango = both
+    _add_release_c(qdrant, arango)
+    stores.remove_release_data("a", qdrant=qdrant, arango=arango)
+    stores.remove_release_data("b", qdrant=qdrant, arango=arango)  # RB gone, RC still touches E6
+    assert arango.get_entities(["E6"])["E6"]["releases"] == []
 
 
 # --- fake/real parity on the same inputs ---

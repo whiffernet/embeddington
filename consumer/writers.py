@@ -12,7 +12,10 @@ from collections.abc import Iterator
 from arango.exceptions import ArangoServerError, CollectionListError, DocumentCountError
 from qdrant_client import models as qmodels
 
+from embeddington.errors import EmbeddingtonError
+
 # ArangoDB ERR codes that mean "the thing you asked about is not there".
+_ERR_DOCUMENT_NOT_FOUND = 1202
 _ERR_COLLECTION_NOT_FOUND = 1203
 _ERR_DATABASE_NOT_FOUND = 1228
 
@@ -44,6 +47,41 @@ _AQL_IDS_WITH_EDGES = (
 
 # How many entity ids one ``entity_ids_with_edges`` query carries.
 _ID_CHUNK = 1000
+
+
+class StoreWriteError(EmbeddingtonError):
+    """A bulk write or delete to the store failed for a document (not merely "not found")."""
+
+
+def _delete_keys(collection, name: str, keys: list[str]) -> int:
+    """Delete documents by key and report how many were really deleted.
+
+    python-arango's ``delete_many`` has no ``ignore_missing``: every per-document failure
+    comes back as an exception OBJECT in the result list rather than being raised. A key that
+    is already gone (error 1202) is skipped; any other failure (a write conflict, a read-only
+    database, a permission error) raises, so a delete that did not happen is never counted.
+
+    Args:
+        collection: The python-arango collection handle.
+        name: Its name, for the error message.
+        keys: Document ``_key`` values.
+
+    Returns:
+        The number of documents deleted.
+
+    Raises:
+        StoreWriteError: A document failed to delete for a reason other than "not found". The
+            message names the collection and the error code, never document contents.
+    """
+    deleted = 0
+    for outcome in collection.delete_many(list(keys), check_rev=False):
+        if isinstance(outcome, Exception):
+            code = getattr(outcome, "error_code", None)
+            if code == _ERR_DOCUMENT_NOT_FOUND:
+                continue
+            raise StoreWriteError(f"delete from {name} failed: Arango error code {code}")
+        deleted += 1
+    return deleted
 
 
 def _is_absence(exc: ArangoServerError) -> bool:
@@ -694,19 +732,33 @@ class ArangoConsumerWriter:
         if docs:
             self._entities.import_bulk(self._bulk_body(docs), on_duplicate="replace")
 
-    def delete_edges(self, keys: list[str]) -> None:
-        """Delete several edges by ``_key``; missing keys are ignored.
+    def delete_edges(self, keys: list[str]) -> int:
+        """Delete several edges by ``_key``; keys already gone are skipped.
 
-        python-arango's ``delete_many`` has no ``ignore_missing``: a missing key comes back as
-        an error entry in its result list (no exception), which is exactly "ignored".
+        Args:
+            keys: Edge ``_key`` values.
+
+        Returns:
+            How many edges were actually deleted.
+
+        Raises:
+            StoreWriteError: Any failure other than "not found".
         """
-        if keys:
-            self._edges.delete_many(list(keys), check_rev=False)
+        return _delete_keys(self._edges, self._relationships_name, keys) if keys else 0
 
-    def delete_entities(self, keys: list[str]) -> None:
-        """Delete several entities by ``_key``; missing keys are ignored (see ``delete_edges``)."""
-        if keys:
-            self._entities.delete_many(list(keys), check_rev=False)
+    def delete_entities(self, keys: list[str]) -> int:
+        """Delete several entities by ``_key``; keys already gone are skipped.
+
+        Args:
+            keys: Entity ``_key`` values.
+
+        Returns:
+            How many entities were actually deleted.
+
+        Raises:
+            StoreWriteError: Any failure other than "not found".
+        """
+        return _delete_keys(self._entities, self._entities_name, keys) if keys else 0
 
     def entity_ids_with_edges(self, ids: list[str]) -> set[str]:
         """Return which of the given entity ids any edge touches, as source or target.

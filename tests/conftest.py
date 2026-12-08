@@ -190,12 +190,16 @@ class FakeArango:
             self.put_entity(doc["_key"], doc)
 
     def delete_edges(self, keys):
-        for key in keys:
+        gone = [k for k in keys if k in self.edges]
+        for key in gone:
             self.delete_edge(key)
+        return len(gone)
 
     def delete_entities(self, keys):
-        for key in keys:
+        gone = [k for k in keys if k in self.entities]
+        for key in gone:
             self.delete_entity(key)
+        return len(gone)
 
     def entity_ids_with_edges(self, ids):
         wanted = set(ids)
