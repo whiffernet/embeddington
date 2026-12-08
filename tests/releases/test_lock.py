@@ -62,7 +62,7 @@ def _held_elsewhere(state_dir):
         [sys.executable, "-c", code, str(state_dir)],
         env=dict(os.environ, PYTHONPATH=str(REPO_ROOT)),
         cwd=REPO_ROOT,
-        timeout=20,
+        timeout=4,
     )
     return done.returncode == 7
 

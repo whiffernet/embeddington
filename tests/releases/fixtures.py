@@ -537,25 +537,34 @@ class GuardedWriter:
 
 
 _LOCK_HOLDER = """
+import os
 import sys
+import threading
 from pathlib import Path
 from consumer.releases.lock import install_lock
+# Watchdog: if the parent is stuck waiting on this lock (a regression to a blocking acquire),
+# exit anyway, so the parent's wait ends and its assertions fail instead of hanging.
+threading.Timer(float(sys.argv[2]), lambda: os._exit(0)).start()
 with install_lock(Path(sys.argv[1])):
     print("ready", flush=True)
     sys.stdin.read()
 """
+
+LOCK_HOLDER_DEADLINE = 3.0  # seconds the child holds the lock at most
 
 
 @contextlib.contextmanager
 def lock_held_by_another_process(state_dir: Path):
     """Run a child process that holds the install lock until the block exits.
 
-    A child is needed because the lock is re-entrant within one process. The child is always
-    killed if it outlives the block.
+    A child is needed because the lock is re-entrant within one process. The child gives up
+    the lock after ``LOCK_HOLDER_DEADLINE`` seconds even if never told to, so a regressed,
+    blocking acquire ends in a failed assertion, not a hang. It is always killed if it outlives
+    the block.
     """
     root = Path(__file__).resolve().parents[2]
     child = subprocess.Popen(
-        [sys.executable, "-c", _LOCK_HOLDER, str(state_dir)],
+        [sys.executable, "-c", _LOCK_HOLDER, str(state_dir), str(LOCK_HOLDER_DEADLINE)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
