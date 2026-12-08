@@ -260,7 +260,7 @@ def test_add_refuses_a_live_graph_holding_only_one_of_its_collections(tmp_path):
 # --- legacy installs, held releases, modes ---
 
 
-@pytest.mark.parametrize("stale_marker", [False, True])
+@pytest.mark.parametrize("stale_marker", [None, "a", "b"])
 def test_add_refuses_on_a_legacy_install(tmp_path, stale_marker):
     stack = fx.Stack(tmp_path)
     # A single-release install: data in both stores, no release tags, no release state.
@@ -269,10 +269,8 @@ def test_add_refuses_on_a_legacy_install(tmp_path, stale_marker):
     stack.live.collections[fx.RELATIONSHIPS] = {}
     stack.qclient.exists = True
     stack.qclient.points["legacy"] = {"vector": [0.0] * 4, "payload": {"filename": "x.md"}}
-    if stale_marker:  # even a leftover marker must not make legacy data look like ours
-        marker = state.restoring_path(stack.state_dir, "a")
-        marker.parent.mkdir(parents=True)
-        marker.write_text("{}")
+    if stale_marker:  # a leftover marker, ours or another's, holds none of this data
+        _mark(stack, stale_marker)
     before = stack.snapshot()
     fetcher = stack.fetcher()
 
@@ -407,6 +405,115 @@ def test_add_killed_mid_merge_then_added_again_equals_a_clean_add(
         assert killed.docs() == clean.docs()  # nothing shared, so field for field too
     assert state.load(killed.state_dir) == state.load(clean.state_dir)
     assert not marker.exists()
+
+
+# --- no release state: another release's unfinished add ---
+
+
+def _mark(stack, release):
+    """Leave a restoring marker for ``release``, as an add that died before writing data does."""
+    marker = state.restoring_path(stack.state_dir, release)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("{}")
+
+
+def _leave_unfinished(stack, release, monkeypatch):
+    """Kill an add of ``release`` after its first point batch: its data in both stores, its
+    marker left behind, no release state."""
+    monkeypatch.setattr(add_mod, "QDRANT_BATCH", 1)
+    real_upsert = stack.qclient.upsert
+    start = len(stack.qclient.upsert_batches)
+
+    def upsert(collection_name, points):
+        if len(stack.qclient.upsert_batches) > start:
+            raise Killed("killed in a Qdrant batch")
+        real_upsert(collection_name, points)
+
+    stack.qclient.upsert = upsert
+    try:
+        with pytest.raises(Killed):
+            stack.add(release)
+    finally:
+        stack.qclient.upsert = real_upsert
+    assert stores.count_release(stack.qdrant, stack.arango, release).points == 1
+
+
+def _refused_without_a_write(stack, release, unfinished):
+    before = stack.snapshot()
+    calls = list(stack.recorder.calls)
+    fetcher = stack.fetcher()
+
+    with pytest.raises(errors.UnfinishedAdd) as caught:
+        stack.add(release, fetcher=fetcher)
+
+    assert caught.value.release == unfinished
+    assert f"add {unfinished!r} again" in str(caught.value)
+    assert stack.snapshot() == before  # live stores, state file and every marker
+    assert fetcher.requested == []  # refused before fetching anything
+    assert stack.recorder.calls == calls
+
+
+def test_add_names_another_releases_unfinished_add_and_writes_nothing(tmp_path, monkeypatch):
+    stack = fx.Stack(tmp_path)
+    _leave_unfinished(stack, "b", monkeypatch)
+    assert state.load(stack.state_dir) is None
+
+    _refused_without_a_write(stack, "a", unfinished="b")
+
+
+def test_once_the_unfinished_add_is_finished_the_other_release_adds(tmp_path, monkeypatch):
+    clean = fx.Stack(tmp_path / "clean")
+    clean.add("b")
+    clean.add("a")
+    stack = fx.Stack(tmp_path / "stack")
+    _leave_unfinished(stack, "b", monkeypatch)
+    with pytest.raises(errors.UnfinishedAdd):
+        stack.add("a")
+
+    assert stack.add("b").readd is True  # the advice in the error works
+    stack.add("a")
+
+    assert stack.docs() == clean.docs()
+    assert state.load(stack.state_dir) == state.load(clean.state_dir)
+
+
+@pytest.mark.parametrize("data_of", ["none", "a", "b", "both"])
+def test_markers_for_two_releases_and_no_state(tmp_path, monkeypatch, data_of):
+    """Markers for both a and b; which release's partial data is in the stores varies.
+
+    a's own leftovers path wins for a only when every stored point and entity is a's. b's
+    marker with none of b's data in the stores blocks nothing. b's data in the stores blocks a,
+    fail closed, even when a's data is there too. Two adds that both left data can only come
+    from adds run at the same time (each add refuses at step 1 while another's unfinished data
+    is stored), and then neither can finish the other: each names the other, nothing is
+    written, and the stores need repair by hand.
+    """
+    stack = fx.Stack(tmp_path)
+    if data_of in ("none", "a"):
+        _mark(stack, "b")  # b's add died before writing data
+    if data_of in ("none", "b"):
+        _mark(stack, "a")
+    if data_of in ("a", "both"):
+        _leave_unfinished(stack, "a", monkeypatch)
+    if data_of == "b":
+        _leave_unfinished(stack, "b", monkeypatch)
+    if data_of == "both":
+        with monkeypatch.context() as m:  # two adds at once: b passed step 1 before a wrote
+            m.setattr(add_mod, "_refuse_foreign_data", lambda *a, **k: None)
+            _leave_unfinished(stack, "b", monkeypatch)
+
+    if data_of in ("b", "both"):
+        _refused_without_a_write(stack, "a", unfinished="b")
+        if data_of == "both":
+            _refused_without_a_write(stack, "b", unfinished="a")
+        return
+
+    result = stack.add("a")
+
+    assert result.readd is (data_of == "a")
+    assert "a" in state.load(stack.state_dir).held
+    assert not state.restoring_path(stack.state_dir, "a").exists()
+    assert state.restoring_path(stack.state_dir, "b").exists()  # not a's to remove
 
 
 # --- diffs after the baseline ---
@@ -745,3 +852,6 @@ def test_release_errors_name_the_release_and_are_embeddington_errors():
     assert cases[2].detail == "3 staged entities belong to another release"
     assert isinstance(errors.LegacyInstall(), EmbeddingtonError)
     assert "migrate" in str(errors.LegacyInstall())
+    unfinished = errors.UnfinishedAdd("b")
+    assert isinstance(unfinished, EmbeddingtonError)
+    assert unfinished.release == "b" and "add 'b' again" in str(unfinished)

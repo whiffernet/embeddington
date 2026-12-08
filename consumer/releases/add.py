@@ -9,7 +9,12 @@ release is recorded in the state, its diffs are replayed, and the search default
 
 ``<state>/releases/<R>.restoring`` marks an add in flight. It is written before the first live
 write and removed only at the very end, so a run that dies in between leaves it behind. The
-next add of R then removes R's partial data before merging, and ends equal to a clean add.
+next add of R then removes R's partial data before merging, and ends with the same counts,
+points and release tags as a clean add. That removal is a live write, so it runs at the start
+of step 6, after both checks and after the marker, and not when the install is first looked at
+in step 1: a re-add whose check fails then leaves R's data as it was. With no release state
+yet, another release's marker beside its data in the stores refuses the add (``UnfinishedAdd``)
+until that release is added again.
 
 Every side effect outside the two live writers (downloads, the dump restores, dropping a
 database, the named graph, the payload indexes) goes through ``AddOps``, so a test runs none of
@@ -30,18 +35,20 @@ from consumer.fetcher import discard
 from consumer.releases import state as state_mod
 from consumer.releases import stores
 from consumer.releases.chain import apply_chain
-from consumer.releases.errors import LegacyInstall, ReleaseCheckFailed
+from consumer.releases.errors import LegacyInstall, ReleaseCheckFailed, UnfinishedAdd
 from consumer.releases.index import ReleaseEntry, ReleaseIndex, fetch_feed_manifest
 from consumer.releases.stores import ReleaseCounts, StoreEndpoints
 from embeddington import release_ops
 from embeddington.apply.cursor import plan_release_update
 from embeddington.apply.schema_names import resolve_schema_names
+from embeddington.errors import ManifestError
 from embeddington.format import bundle, records
 
 ARANGO_BATCH = 1000  # staged entities or edges read, and live docs merged, per batch
 QDRANT_BATCH = 256  # points per Qdrant upsert
 STAGING_PREFIX = "embeddington_stage_"
 _STORE_MANAGED = ("_id", "_rev")
+_MARKER_SUFFIX = ".restoring"  # as state.restoring_path names a marker
 
 
 @dataclass(frozen=True)
@@ -168,14 +175,17 @@ def add_release(
 ) -> AddResult:
     """Merge one release's newest baseline into the shared stores, then follow its chain.
 
-    The steps run in a fixed order. (1) Check the install. (2) Fetch the feed, plan from its
+    The steps run in a fixed order. (1) Check the install, reading only: with no release state,
+    refuse data that is not this release's own leftovers. (2) Fetch the feed, plan from its
     newest baseline, write the restoring marker. (3) Download both baseline assets. (4) Restore
     the dump into the staging database and check it. (5) Check every point in the bundle.
-    (6) Create the live structure if there is none, and remove this release's leftovers.
+    (6) The first live writes: create the live structure if there is none, then remove this
+    release's leftovers (of a held release being re-added, or of an add that did not finish).
     (7) Merge entities, then edges, then upsert the points. (8) Drop the staging database,
     record the release, replay its diffs, ensure the payload indexes, remove the marker, save
     and publish the search defaults. Steps 4 and 5 finish before anything live is written, so
-    a failed check leaves the live stores and the state file as they were.
+    a failed check leaves the live stores and the state file as they were. Leftovers are
+    removed in step 6, not step 1, for the same reason.
 
     Args:
         entry: The release to add, from the release index.
@@ -195,7 +205,10 @@ def add_release(
         What was added.
 
     Raises:
-        LegacyInstall: The stores hold data but the install has no release state.
+        UnfinishedAdd: The install has no release state, and another release's add stopped
+            part way and left its data in the stores. Adding that release again finishes it.
+        LegacyInstall: The install has no release state, and the stores hold data that no
+            unfinished add accounts for.
         ValueError: The state already holds the release and ``readd`` is False; ``mode`` is
             unknown; or the staging database name is the live database's.
         ReleaseCheckFailed: The baseline is not a point bundle; the staged graph or the points
@@ -218,7 +231,7 @@ def add_release(
     marker_before = marker.exists()
     current = state_mod.load(state_dir)
     if current is None:
-        _refuse_legacy_data(qdrant, arango, release, our_marker=marker_before)
+        _refuse_foreign_data(qdrant, arango, release, state_dir)
         current = state_mod.ReleaseState()
     elif release in current.held and not readd:
         raise ValueError(
@@ -342,26 +355,60 @@ def _baseline_into_live(
     return removed
 
 
-def _refuse_legacy_data(qdrant, arango, release, *, our_marker) -> None:
-    """With no release state, allow only empty stores, or this release's own leftovers.
+def _refuse_foreign_data(qdrant, arango, release, state_dir) -> None:
+    """With no release state, allow only empty stores, or this release's own leftovers. Reads only.
 
-    Leftovers count as ours only when the restoring marker says an add of this release was in
-    flight AND every point and entity stored is tagged with this release. Anything else is a
-    single-release install, which must be migrated first; its records are never merged with.
+    In order:
+
+    1. Empty stores: go on. A restoring marker of any release marks no data here.
+    2. This release has a restoring marker and every stored point and entity is tagged with
+       it: these are its own leftovers, which step 6 removes. Go on.
+    3. Another release X has a restoring marker and some of X's data is stored: an add of X
+       stopped part way. Refuse, naming X (the first by name if several); adding X again
+       finishes it. This holds even when this release's leftovers are stored too: nothing is
+       merged next to another add's partial data. Sequential adds cannot leave two releases'
+       data (each refuses here while another's is stored), so that needs two adds run at once;
+       then each add names the other and the stores need repair by hand.
+    4. Anything else is a single-release install, which must be migrated first; its records
+       are never merged with. A marker whose release holds none of the data changes nothing.
 
     Raises:
-        LegacyInstall: The stores hold data that is not this release's leftovers.
+        UnfinishedAdd: Another release's unfinished add left data in the stores.
+        LegacyInstall: The stores hold data that no unfinished add accounts for.
     """
     points, entities = qdrant.point_count(), arango.entity_count()
     if not points and not entities:
         return
-    if (
-        our_marker
-        and points == qdrant.count_points_in_release(release)
-        and (not entities or entities == arango.count_entities_tagged(release))
-    ):
+
+    def holds(name: str) -> tuple[int, int]:
+        return (
+            qdrant.count_points_in_release(name) if points else 0,
+            arango.count_entities_tagged(name) if entities else 0,
+        )
+
+    marked = _marked_releases(state_dir)
+    if release in marked and holds(release) == (points, entities):
         return
+    for other in sorted(marked - {release}):
+        if any(holds(other)):
+            raise UnfinishedAdd(other)
     raise LegacyInstall()
+
+
+def _marked_releases(state_dir: Path) -> set[str]:
+    """The releases with a restoring marker under ``<state>/releases/``.
+
+    A file whose name is not a valid release name was not written by an add, and is ignored.
+    """
+    found = set()
+    for path in (Path(state_dir) / "releases").glob(f"*{_MARKER_SUFFIX}"):
+        name = path.name[: -len(_MARKER_SUFFIX)]
+        try:
+            if state_mod.restoring_path(state_dir, name) == path:
+                found.add(name)
+        except ManifestError:
+            continue
+    return found
 
 
 def _write_marker(marker: Path, release: str, now: Callable[[], str]) -> None:

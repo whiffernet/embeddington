@@ -50,6 +50,24 @@ class LegacyInstall(EmbeddingtonError):
         )
 
 
+class UnfinishedAdd(EmbeddingtonError):
+    """An earlier add of another release stopped part way, and its data is in the stores.
+
+    The install has no release state yet, so nothing else may be added until that add is
+    finished: adding the same release again removes its partial data and completes it.
+
+    Attributes:
+        release: The release whose add did not finish.
+    """
+
+    def __init__(self, name: str):
+        self.release = name
+        super().__init__(
+            f"the add of release {name!r} did not finish and its data is in the stores; "
+            f"add {name!r} again to finish it"
+        )
+
+
 class ReleaseNotHeld(EmbeddingtonError):
     """This install does not hold the release."""
 
