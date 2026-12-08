@@ -7,6 +7,7 @@ and against every other held release's counts, which it must leave exactly as th
 
 import copy
 import dataclasses
+import functools
 import gc
 import io
 import json
@@ -17,8 +18,10 @@ import pytest
 import zstandard
 
 from consumer import writers
+from consumer.releases import add as add_mod
 from consumer.releases import drop as drop_mod
 from consumer.releases import errors, state, stores
+from consumer.releases import update as update_mod
 from consumer.releases.index import feed_client, parse_index
 from embeddington import release_ops
 from embeddington.format import records
@@ -944,7 +947,11 @@ def test_a_restore_that_cannot_be_checked_says_so(tmp_path, monkeypatch):
         f"so the restore may be INCOMPLETE; the journal is kept as {_kept('a', fx.NOW)}"
     ) in err.value.detail
     assert isinstance(err.value.__cause__, writers.StoreWriteError)
-    assert _without_backups(stack.snapshot()) == _without_backups(before)
+    # The stores are back, but no check says so: the drop's marker stays (R48).
+    *stores_after, files = _without_backups(stack.snapshot())
+    marker = files.pop("releases/a.restoring")
+    assert json.loads(marker)["op"] == "drop"
+    assert (*stores_after, files) == _without_backups(before)
 
 
 def test_the_document_check_reads_every_batch_of_the_journal(tmp_path, monkeypatch):
@@ -971,3 +978,243 @@ def test_the_document_check_reads_every_batch_of_the_journal(tmp_path, monkeypat
     assert "1 entity lost or gained another release's tag" in err.value.detail
     assert "counts" not in err.value.detail
     assert _without_backups(stack.snapshot()) == _without_backups(before)
+
+
+# --- final review: a drop killed part way leaves a signal (R48) ---
+
+
+class Killed(BaseException):
+    """Stands in for the process being killed: nothing in the engine handles it."""
+
+
+def _killed_in_the_removal(monkeypatch, stack, *, at="put_entities"):
+    """Kill a drop of ``a`` part way through its removal, as SIGKILL or the OOM killer would.
+
+    The removal deletes a's points and walks its edges, then dies at the first ``at`` write.
+    A real kill also skips the rollback, so ``_roll_back`` dies too: nothing after the kill runs.
+    """
+
+    def dead(*args, **kwargs):
+        raise Killed("the process is gone")
+
+    def hook(name):
+        if name == at:
+            raise Killed(f"killed in {name}")
+
+    with monkeypatch.context() as m:
+        m.setattr(drop_mod, "_roll_back", dead)
+        with pytest.raises(Killed):
+            _drop(stack, "a", arango=fx.GuardedWriter(stack.arango, hook))
+
+
+def _update_all(stack):
+    """Run the nightly update over ``stack`` with its own index, adds through the recorder."""
+    stack.last_fetcher = stack.fetcher()
+    return update_mod.update_releases(
+        index_loader=lambda: stack.index,
+        client_for=lambda entry: feed_client(stack.last_fetcher, fx.REPO, entry),
+        endpoints=fx.ENDPOINTS,
+        qdrant=stack.qdrant,
+        arango=stack.arango,
+        state_dir=stack.state_dir,
+        work_dir=stack.work_dir,
+        now=lambda: LATER,
+        add=functools.partial(add_mod.add_release, ops=stack.recorder.ops()),
+    )
+
+
+def test_the_drop_marker_is_there_when_the_removal_starts(tmp_path, monkeypatch):
+    stack = _stack(tmp_path, "a", "b")
+    marker = state.restoring_path(stack.state_dir, "a")
+    seen = []
+    real_remove = stores.remove_release_data
+
+    def spy(release, *, qdrant, arango):
+        seen.append(json.loads(marker.read_text()) if marker.exists() else None)
+        return real_remove(release, qdrant=qdrant, arango=arango)
+
+    monkeypatch.setattr(stores, "remove_release_data", spy)
+
+    _drop(stack, "a")
+
+    (written,) = seen
+    assert written is not None, "the removal started with no restoring marker"
+    assert written["op"] == "drop" and written["release"] == "a"
+    assert not marker.exists()  # a verified drop removes it
+
+
+def test_a_drop_killed_in_the_removal_leaves_its_marker_and_the_update_applies_nothing(
+    tmp_path, monkeypatch
+):
+    stack = _stack(tmp_path, "a", "b")
+    payload = {"filename": "a-new.md", "release": "a", "text": "a chunk 3"}
+    point = records.in_release(records.point_upsert("a-p3", [0.3, 0.2, 0.3, 0.4], payload), "a")
+    diff = fx.diff_records("a", "a-base", "a-d1", [point])
+
+    _killed_in_the_removal(monkeypatch, stack)
+
+    marker = state.restoring_path(stack.state_dir, "a")
+    assert json.loads(marker.read_text())["op"] == "drop"
+    assert sorted(state.load(stack.state_dir).held) == ["a", "b"]  # the state was never saved
+    partial = stores.count_release(stack.qdrant, stack.arango, "a")
+    assert partial.points == 0 and partial.entities == 3  # half removed
+
+    stack.set_feed(fx.build_feed("a", tmp_path / "d", diffs=[diff]))
+    before = stack.docs()
+    outcomes, proposals = _update_all(stack)
+
+    by_release = {o.release: o for o in outcomes}
+    assert (by_release["a"].outcome, by_release["a"].incomplete) == ("needs-readd", True)
+    assert by_release["a"].applied == 0
+    assert "a-p3" not in stack.qclient.points and stack.docs() == before  # no diff walked on
+    assert [p.kind for p in proposals if p.release == "a"] == ["release-readd"]
+    record = state.load(stack.state_dir).held["a"].last_update
+    assert record["incomplete"] is True
+    assert record["message"] == (
+        "the last drop of a did not finish; its data is incomplete until it is dropped or "
+        "added again"
+    )
+    assert "drop did not finish" in next(p.why for p in proposals if p.release == "a")
+
+
+@pytest.mark.parametrize("at", ["put_edges", "put_entities", "delete_entities"])
+def test_running_a_killed_drop_again_finishes_it_like_a_clean_drop(tmp_path, monkeypatch, at):
+    clean = _stack(tmp_path / "clean", "a", "b")
+    _drop(clean, "a")
+    stack = _stack(tmp_path / "killed", "a", "b")
+    _killed_in_the_removal(monkeypatch, stack, at=at)
+    assert state.restoring_path(stack.state_dir, "a").exists()
+
+    result = _drop(stack, "a", now=LATER)
+
+    assert result.release == "a"
+    assert stack.docs() == clean.docs()
+    assert stores.count_release(stack.qdrant, stack.arango, "a") == stores.ReleaseCounts(0, 0, 0)
+    assert sorted(state.load(stack.state_dir).held) == ["b"]
+    assert not state.restoring_path(stack.state_dir, "a").exists()
+
+
+def test_a_readd_after_a_killed_drop_finishes_it(tmp_path, monkeypatch):
+    clean = _stack(tmp_path / "clean", "a", "b")
+    stack = _stack(tmp_path / "killed", "a", "b")
+    _killed_in_the_removal(monkeypatch, stack)
+
+    result = _readd(stack, "a")
+
+    assert result.readd is True
+    assert stack.tagging() == clean.tagging()
+    assert not state.restoring_path(stack.state_dir, "a").exists()
+
+
+def test_a_verified_drop_leaves_no_marker(tmp_path):
+    stack = _stack(tmp_path, "a", "b")
+
+    _drop(stack, "a")
+
+    assert not state.restoring_path(stack.state_dir, "a").exists()
+    assert state.restoring_releases(stack.state_dir) == []
+
+
+@pytest.mark.parametrize("fails", ["check", "part-way"])
+def test_a_rollback_that_checks_out_leaves_no_new_marker(tmp_path, monkeypatch, fails):
+    stack = _stack(tmp_path, "a", "b")
+    if fails == "check":
+        _strip_also(monkeypatch, "b")
+    else:
+        stack.live.delete_error_code = 1200
+
+    with pytest.raises((errors.ReleaseCheckFailed, writers.StoreWriteError)) as err:
+        _drop(stack, "a")
+
+    text = err.value.detail if fails == "check" else " ".join(err.value.__notes__)
+    assert _rolled_back("a", fx.NOW) in text
+    assert not state.restoring_path(stack.state_dir, "a").exists()
+
+
+@pytest.mark.parametrize("fails", ["check", "part-way"])
+def test_an_incomplete_rollback_leaves_the_drop_marker(tmp_path, monkeypatch, fails):
+    stack = _stack(tmp_path, "a", "b")
+
+    def broken(path, qdrant, arango):
+        raise writers.StoreWriteError("put back failed: Arango error code 1200")
+
+    monkeypatch.setattr(drop_mod, "_restore", broken)
+    if fails == "check":
+        _strip_also(monkeypatch, "b")
+    else:
+        stack.live.delete_error_code = 1200
+
+    with pytest.raises((errors.ReleaseCheckFailed, writers.StoreWriteError)):
+        _drop(stack, "a")
+
+    marker = state.restoring_path(stack.state_dir, "a")
+    assert json.loads(marker.read_text())["op"] == "drop"
+
+
+def test_a_rolled_back_drop_leaves_an_earlier_add_marker_as_it_was(tmp_path, monkeypatch):
+    stack = _stack(tmp_path, "a", "b")
+    marker = state.restoring_path(stack.state_dir, "a")
+    marker.write_text('{"release": "a", "started_at": "then"}\n', encoding="utf-8")
+    _strip_also(monkeypatch, "b")
+
+    with pytest.raises(errors.ReleaseCheckFailed):
+        _drop(stack, "a")
+
+    assert marker.read_text() == '{"release": "a", "started_at": "then"}\n'
+
+
+# --- final review: R itself is gone after the removal (F8) ---
+
+
+def test_a_removal_that_leaves_one_of_the_releases_points_rolls_back(tmp_path, monkeypatch):
+    stack = _stack(tmp_path, "a", "b")
+    before = stack.snapshot()
+    left = copy.deepcopy(stack.qclient.points["a-p1"])
+
+    def leave_a_point(qdrant, arango, removed):
+        qdrant.upsert_points([("a-p1", left["vector"], left["payload"])])
+        return removed
+
+    _remove_then(monkeypatch, leave_a_point)
+
+    with pytest.raises(errors.ReleaseCheckFailed) as err:
+        _drop(stack, "a")
+
+    assert "the removal left 'a' in the stores (points 1)" in err.value.detail
+    assert _rolled_back("a", fx.NOW) in err.value.detail
+    assert _without_backups(stack.snapshot()) == _without_backups(before)
+    assert sorted(state.load(stack.state_dir).held) == ["a", "b"]
+
+
+# --- final review: a killed journal write is cleaned up at the next drop (F9) ---
+
+
+def test_a_drop_deletes_journal_part_files_a_killed_drop_left(tmp_path):
+    stack = _stack(tmp_path, "a", "b")
+    folder = stack.state_dir.joinpath(*BACKUPS)
+    folder.mkdir(parents=True)
+    stale = [folder / "drop-a-then.jsonl.zst.part", folder / "drop-b-then.jsonl.zst.part"]
+    for path in stale:
+        path.write_bytes(b"half a journal")
+    other = folder / "migrate-then.part"  # a migrate's unfinished backup is not a journal
+    other.mkdir()
+    (other / "backup.json").write_text("{}")
+    kept = folder / "notes.txt"
+    kept.write_text("mine")
+
+    _drop(stack, "a")
+
+    assert not any(path.exists() for path in stale)
+    assert (other / "backup.json").read_text() == "{}" and kept.read_text() == "mine"
+
+
+def test_part_files_are_cleaned_up_even_when_the_drop_is_then_refused(tmp_path):
+    stack = _stack(tmp_path, "a")
+    folder = stack.state_dir.joinpath(*BACKUPS)
+    folder.mkdir(parents=True)
+    (folder / "drop-a-then.jsonl.zst.part").write_bytes(b"half a journal")
+
+    with pytest.raises(errors.LastReleaseRefused):
+        _drop(stack, "a")
+
+    assert _backups(stack) == []

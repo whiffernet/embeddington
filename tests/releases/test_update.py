@@ -646,6 +646,20 @@ def test_a_retired_release_whose_add_did_not_finish_is_reported_incomplete_and_n
     assert _kinds(proposals) == [("release-readd", "b")]
 
 
+def test_a_retired_release_whose_drop_did_not_finish_says_so(tmp_path):
+    stack = _stack(tmp_path, a="pinned", b="pinned")
+    marker = state.restoring_path(stack.state_dir, "b")
+    marker.write_text(json.dumps({"op": "drop", "release": "b", "started_at": fx.NOW}) + "\n")
+
+    outcomes, proposals = _update(stack, _index("a", "a"))
+
+    assert outcomes[1].incomplete is True and proposals == []
+    assert _held(stack)["b"].last_update["message"] == (
+        "the last drop of b did not finish and this release is no longer offered; its data is "
+        "incomplete until it is dropped again"
+    )
+
+
 # --- what the update refuses, and what it never writes ---
 
 

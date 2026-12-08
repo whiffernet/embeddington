@@ -120,6 +120,33 @@ def restoring_path(state_dir: Path, name: str) -> Path:
     return Path(state_dir) / "releases" / f"{name}.restoring"
 
 
+def restoring_op(state_dir: Path, name: str) -> str | None:
+    """Say what left ``name``'s restoring marker: ``"add"``, ``"drop"``, or None for no marker.
+
+    A drop writes ``{"op": "drop", ...}`` before it removes anything. An add writes no ``op``,
+    so a marker without ``"op": "drop"`` (an unreadable one too) is an add's: either way the
+    release's data is incomplete until it is added again (or, after a drop, dropped again).
+
+    Args:
+        state_dir: The install's state directory.
+        name: The release.
+
+    Returns:
+        ``"drop"``, ``"add"``, or None when the release has no marker.
+
+    Raises:
+        ManifestError: If ``name`` is not a valid release name.
+    """
+    path = restoring_path(state_dir, name)
+    if not path.exists():
+        return None
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "add"
+    return "drop" if isinstance(doc, dict) and doc.get("op") == "drop" else "add"
+
+
 def restoring_releases(state_dir: Path) -> list[str]:
     """The releases whose add left its restoring marker, by name: adds that did not finish.
 

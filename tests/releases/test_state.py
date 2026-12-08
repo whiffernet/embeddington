@@ -163,6 +163,26 @@ def test_restoring_path_refuses_bad_name(tmp_path, name):
         st.restoring_path(tmp_path, name)
 
 
+@pytest.mark.parametrize(
+    ("text", "op"),
+    [
+        (None, None),
+        ('{"op": "drop", "release": "zurich", "started_at": "now"}', "drop"),
+        ('{"release": "zurich", "started_at": "now"}', "add"),
+        ("{}", "add"),
+        ("not json", "add"),
+    ],
+    ids=["none", "drop", "add", "empty", "unreadable"],
+)
+def test_restoring_op_says_what_left_the_marker(tmp_path, text, op):
+    if text is not None:
+        marker = st.restoring_path(tmp_path, "zurich")
+        marker.parent.mkdir(parents=True)
+        marker.write_text(text)
+
+    assert st.restoring_op(tmp_path, "zurich") == op
+
+
 def test_publish_writes_files(tmp_path):
     state = st.ReleaseState(held=_held("brazil", "australia"))
     st.publish_search_defaults(tmp_path, state, INDEX)

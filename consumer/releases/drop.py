@@ -2,23 +2,32 @@
 
 A drop runs in a fixed order while it holds the install lock:
 
+0. Journal part files a killed drop left (``drop-*.jsonl.zst.part``) are deleted.
 1. ``preview_drop`` refuses a release the install does not hold, or the last one it holds,
    and counts what the drop will do. It writes nothing.
 2. ``write_journal`` writes the before-image of every document the drop can change to
    ``<state>/releases/backups/drop-<R>-<stamp>.jsonl.zst``, under a name no journal in the
-   folder has (a second drop in the same second gets ``-2``).
+   folder has (a second drop in the same second gets ``-2``). Then the release's restoring
+   marker, ``<state>/releases/<R>.restoring``, is written as ``{"op": "drop", ...}`` (a marker
+   already there, from an add that did not finish, is left as it is).
 3. ``stores.remove_release_data`` removes the release.
-4. The drop is checked three ways: the removal's counts equal the preview's, field by field;
-   every other held release's counts equal the preview's; and, streaming the journal, every
-   journaled edge still holds exactly the other releases' entries it held, every journaled
-   entity exactly the other releases' tags, and no journaled entity the preview kept is gone.
+4. The drop is checked four ways: the removal's counts equal the preview's, field by field;
+   every other held release's counts equal the preview's; the release itself is gone from both
+   stores; and, streaming the journal, every journaled edge still holds exactly the other
+   releases' entries it held, every journaled entity exactly the other releases' tags, and no
+   journaled entity the preview kept is gone.
 5. When every check passes, the release leaves the state (and the default, if it was the
-   default), the search defaults are published, and older journals for the release are
-   deleted. Otherwise, or if step 3 or 4 fails, the state file is left as it was and the stores
-   are put back from the journal, which is then checked the same way (every other release's
-   counts and the release's own, and every journaled document as the journal has it). The
-   journal is renamed ``...-rolled-back.jsonl.zst``, which no later drop deletes, and the error
-   says whether the rollback is complete, naming the journal file.
+   default), the search defaults are published, the marker is deleted, and older journals for
+   the release are deleted. Otherwise, or if step 3 or 4 fails, the state file is left as it
+   was and the stores are put back from the journal, which is then checked the same way (every
+   other release's counts and the release's own, and every journaled document as the journal
+   has it). The journal is renamed ``...-rolled-back.jsonl.zst``, which no later drop deletes,
+   and the error says whether the rollback is complete, naming the journal file. The marker
+   this drop wrote is deleted only when the rollback checks out complete.
+
+A drop killed outright (SIGKILL, the OOM killer, a power cut) runs no rollback. Its marker then
+stays: the next update reports the release ``needs-readd`` and incomplete and applies nothing
+to it, and running the drop again (or adding the release again) finishes the job.
 
 The preview's counts are worked out from reads alone, with the same ``release_ops`` rules the
 removal uses; the drop is never run on a copy to find them. The undo for a finished drop is
@@ -390,7 +399,7 @@ def _keep(journal: Path) -> tuple[Path, bool]:
 
 def _roll_back(
     journal: Path, before: dict[str, ReleaseCounts], qdrant, arango
-) -> tuple[str, Exception | None]:
+) -> tuple[str, Exception | None, bool]:
     """Put the stores back from ``journal``, check them, and say how that went.
 
     The check is every count in ``before`` (each other held release's, and the dropped
@@ -404,8 +413,9 @@ def _roll_back(
         arango: The live Arango writer.
 
     Returns:
-        A sentence for the error, and the exception that stopped the restore, if one did.
-        Only a rollback that was written and checked in full says the stores were rolled back.
+        A sentence for the error, the exception that stopped the restore (if one did), and
+        whether the restore was written and checked in full. Only such a rollback says the
+        stores were rolled back.
     """
     kept, renamed = _keep(journal)
     where = f"journal is kept as {kept.name}"
@@ -418,7 +428,7 @@ def _roll_back(
             f"putting the stores back from the journal failed ({type(exc).__name__}), "
             f"so the restore is INCOMPLETE; the {where}"
         )
-        return message, exc
+        return message, exc, False
     try:
         off = _restore_problems(kept, before, qdrant, arango)
     except Exception as exc:
@@ -426,14 +436,37 @@ def _roll_back(
             "the stores were put back from the journal, but checking them failed "
             f"({type(exc).__name__}), so the restore may be INCOMPLETE; the {where}"
         )
-        return message, exc
+        return message, exc, False
     if off:
         message = (
             "the stores were put back from the journal, but the restore is INCOMPLETE "
             f"({'; '.join(off)}); the {where}"
         )
-        return message, None
-    return f"the stores were rolled back to how they were before the drop, and its {where}", None
+        return message, None, False
+    done = f"the stores were rolled back to how they were before the drop, and its {where}"
+    return done, None, True
+
+
+def _delete_part_journals(folder: Path) -> None:
+    """Delete the journal part files (``drop-*.jsonl.zst.part``) a killed drop left in ``folder``.
+
+    A part file is never a whole journal: ``write_journal`` renames it into place only once it
+    is complete. Only a drop writes them, and the install lock keeps every other drop out, so
+    any part file here is a dead drop's. Nothing else in the folder (a migrate's backup among
+    it) is touched.
+    """
+    if not folder.is_dir():
+        return
+    for part in folder.glob(f"drop-*{_SUFFIX}.part"):
+        if part.is_file():
+            part.unlink(missing_ok=True)
+
+
+def _write_drop_marker(marker: Path, release: str, started: str) -> None:
+    """Write a drop's restoring marker, ``{"op": "drop", "release", "started_at"}``."""
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    doc = {"op": "drop", "release": release, "started_at": started}
+    marker.write_text(json.dumps(doc) + "\n", encoding="utf-8")
 
 
 def _delete_older_journals(folder: Path, release: str, keep: Path) -> None:
@@ -488,6 +521,20 @@ def _many(n: int, noun: str) -> str:
     """``1 edge``, ``2 edges``, ``1 entity``, ``3 entities``."""
     plural = noun[:-1] + "ies" if noun.endswith("y") else noun + "s"
     return f"{n} {noun if n == 1 else plural}"
+
+
+def _left_problems(name: str, left: ReleaseCounts) -> list[str]:
+    """What of the dropped release the stores still hold after its removal, if anything.
+
+    Nothing else checks this: the journal checks compare every document without the release,
+    so they cannot see a point, tag or entry of the release itself that the removal missed.
+    """
+    if left == ReleaseCounts(0, 0, 0):
+        return []
+    held = ", ".join(
+        f"{f.name} {getattr(left, f.name)}" for f in fields(ReleaseCounts) if getattr(left, f.name)
+    )
+    return [f"the removal left {name!r} in the stores ({held})"]
 
 
 def _removal_problems(
@@ -599,25 +646,36 @@ def drop_release(
         LastReleaseRefused: ``name`` is the only held release.
         ReleaseCheckFailed: A check after the removal failed; the state is unchanged, the
             stores were put back from the journal, and the detail says whether that rollback
-            checked out or is INCOMPLETE, naming the kept journal file.
+            checked out or is INCOMPLETE, naming the kept journal file. An INCOMPLETE rollback
+            leaves the drop's restoring marker, so the release reads incomplete.
         StoreWriteError, RecordError: The removal or a check failed part way; the stores were
             put back the same way, the state is unchanged, and the error is raised again with
-            a note saying how the rollback went.
+            a note saying how the rollback went. The marker is left as for a failed check.
     """
     with install_lock(state_dir):
         current = state_mod.load(state_dir)
         state_mod.refuse_unfinished(current)
+        folder = backups_dir(state_dir)
+        _delete_part_journals(folder)
+        if current is None:
+            raise ReleaseNotHeld(name)
         preview, plan = _preview(name, state=current, qdrant=qdrant, arango=arango)
         before = {**preview.others, name: stores.count_release(qdrant, arango, name)}
         created = now()
-        folder = backups_dir(state_dir)
         journal = _journal_path(folder, name, created)
         write_journal(name, qdrant=qdrant, arango=arango, path=journal, now=lambda: created)
+        # From here a kill leaves the marker: the release reads incomplete until a drop or an
+        # add of it finishes. A marker an unfinished add left stays as it is.
+        marker = state_mod.restoring_path(state_dir, name)
+        marked_before = marker.exists()
+        if not marked_before:
+            _write_drop_marker(marker, name, created)
 
         try:
             removed = stores.remove_release_data(name, qdrant=qdrant, arango=arango)
             after = {other: stores.count_release(qdrant, arango, other) for other in preview.others}
             problems = _removal_problems(preview, removed, after)
+            problems += _left_problems(name, stores.count_release(qdrant, arango, name))
             problems += _document_problems(journal, name, plan.deleted, arango)
             if not problems:
                 del current.held[name]  # its cursor goes with it
@@ -625,14 +683,19 @@ def drop_release(
                     current.default_release = state_mod._CURRENT
                 state_mod.save(state_dir, current)
         except BaseException as exc:
-            exc.add_note(_roll_back(journal, before, qdrant, arango)[0])
+            note, _, complete = _roll_back(journal, before, qdrant, arango)
+            exc.add_note(note)
+            if complete and not marked_before:
+                marker.unlink(missing_ok=True)
             raise
         if problems:
-            rollback, cause = _roll_back(journal, before, qdrant, arango)
+            rollback, cause, complete = _roll_back(journal, before, qdrant, arango)
+            if complete and not marked_before:
+                marker.unlink(missing_ok=True)
             raise ReleaseCheckFailed(name, f"{'; '.join(problems)}; {rollback}") from cause
 
         state_mod.publish_search_defaults(state_dir, current, index)
-        state_mod.restoring_path(state_dir, name).unlink(missing_ok=True)
+        marker.unlink(missing_ok=True)
         _delete_older_journals(folder, name, keep=journal)
         return DropPreview(
             release=name,

@@ -11,8 +11,9 @@ lists, and a failure stops only that release:
   This is checked first: with no index entry there is nothing to fetch or re-add. If its
   restoring marker is there too, the outcome and ``last_update`` say its data is incomplete;
 - its restoring marker is there (an add or re-add of it was killed before its baseline was
-  recorded): ``needs-readd``, marked incomplete, and a ``release-readd`` proposal; nothing is
-  fetched or applied, so no diff is walked onto half-merged data;
+  recorded, or a drop of it was killed part way): ``needs-readd``, marked incomplete, and a
+  ``release-readd`` proposal; nothing is fetched or applied, so no diff is walked onto
+  half-merged or half-removed data;
 - its feed's plan is ``up_to_date``: ``up-to-date``; ``diffs``: they are applied with
   ``apply_chain``, which saves the release's cursor after each (``updated``);
 - the plan is ``baseline`` (a refreshed baseline, or a cursor the retained chain no longer
@@ -70,8 +71,9 @@ class ReleaseOutcome:
             a download that is not there is the fetcher's ``FileNotFoundError``, and a network
             or store failure keeps its own type, so the caller can tell them apart.
         incomplete: The release's restoring marker is there: an add or re-add of it stopped
-            before its baseline was recorded, so its data is incomplete. Set with
-            ``"needs-readd"``, and with ``"not-offered"``, where no re-add can be proposed.
+            before its baseline was recorded, or a drop of it stopped part way, so its data is
+            incomplete (``state.restoring_op`` says which). Set with ``"needs-readd"``, and with
+            ``"not-offered"``, where no re-add can be proposed.
     """
 
     release: str
@@ -295,8 +297,9 @@ def _update_one(
     if entry is None:
         return ReleaseOutcome(name, "not-offered", incomplete=unfinished), None
     if unfinished:
+        op = state_mod.restoring_op(state_dir, name)
         return ReleaseOutcome(name, "needs-readd", incomplete=True), _readd(
-            entry, f"{entry.label}'s last add did not finish"
+            entry, f"{entry.label}'s last {op} did not finish"
         )
     scratch = Path(work_dir) / f"update-{name}"
     plan: UpdatePlan | None = None
@@ -393,12 +396,40 @@ def _record(state_dir: Path, outcome: ReleaseOutcome, now: Callable[[], str]) ->
         record["message"] = str(outcome.error)
     if outcome.incomplete:
         record["incomplete"] = True
-        record["message"] = (
-            f"the last add or re-add of {outcome.release} did not finish and this release is "
-            "no longer offered; its data is incomplete"
-            if outcome.outcome == "not-offered"
-            else f"the last add or re-add of {outcome.release} did not finish; its data is "
-            "incomplete until it is added again"
+        record["message"] = _incomplete_message(
+            outcome, state_mod.restoring_op(state_dir, outcome.release)
         )
     latest.held[outcome.release].last_update = record
     state_mod.save(state_dir, latest)
+
+
+def _incomplete_message(outcome: ReleaseOutcome, op: str | None) -> str:
+    """Say why a release's data is incomplete, and what finishes it.
+
+    Args:
+        outcome: The release's outcome, with ``incomplete`` set.
+        op: What left its restoring marker (``state.restoring_op``): ``"drop"``, or an add.
+
+    Returns:
+        One sentence for ``last_update["message"]``.
+    """
+    name, retired = outcome.release, outcome.outcome == "not-offered"
+    if op == "drop":
+        if retired:
+            return (
+                f"the last drop of {name} did not finish and this release is no longer offered; "
+                "its data is incomplete until it is dropped again"
+            )
+        return (
+            f"the last drop of {name} did not finish; its data is incomplete until it is "
+            "dropped or added again"
+        )
+    if retired:
+        return (
+            f"the last add or re-add of {name} did not finish and this release is no longer "
+            "offered; its data is incomplete"
+        )
+    return (
+        f"the last add or re-add of {name} did not finish; its data is incomplete until it is "
+        "added again"
+    )
