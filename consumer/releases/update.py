@@ -1,0 +1,347 @@
+"""Update every release an install holds, each on its own chain, without asking anything.
+
+This is what the nightly update runs, unattended, so it never surprises the user: nothing is
+dropped, and nothing is downloaded in bulk except the current release an install that follows
+it has opted into. The whole run holds the install lock.
+
+Each held release is handled on its own, in index order and then the ones the index no longer
+lists, and a failure stops only that release:
+
+- the index no longer lists it: ``not-offered``; its data is kept and nothing is proposed;
+- its restoring marker is there (an add or re-add of it was killed part way): ``needs-readd``
+  and a ``release-readd`` proposal; nothing is fetched or applied, so no diff is walked onto
+  half-merged data;
+- its feed's plan is ``up_to_date``: ``up-to-date``; ``diffs``: they are applied with
+  ``apply_chain``, which saves the release's cursor after each (``updated``);
+- the plan is ``baseline`` (a refreshed baseline, or a cursor the retained chain no longer
+  reaches): ``needs-readd`` and a ``release-readd`` proposal; nothing is applied;
+- the fetch, the plan or a diff fails: ``failed``, with the error.
+
+Then follow-current: when the index's current release is not held and the install holds a
+``follow-current`` release, the current release is added as ``follow-current``. Once the
+current release is held, and its add (if this run made one) did not fail, every other
+``follow-current`` release the index still offers is proposed for drop; a ``pinned`` release
+never is. Every offered release the install neither holds nor tried to add this run is proposed
+for add, so a new release is never silent.
+
+Each held release's ``last_update`` is recorded as soon as it is handled, and the search
+defaults are published once at the end. A named default is never touched. Proposals are
+returned, not queued: the caller queues them.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from consumer.fetcher import discard
+from consumer.releases import add as add_mod
+from consumer.releases import state as state_mod
+from consumer.releases.add import AddResult, add_release
+from consumer.releases.chain import apply_chain
+from consumer.releases.index import ReleaseEntry, ReleaseIndex, fetch_feed_manifest, human_size
+from consumer.releases.lock import install_lock
+from consumer.releases.stores import StoreEndpoints
+from embeddington.apply.cursor import UpdatePlan, plan_release_update
+from embeddington.errors import ManifestError
+
+FOLLOW_CURRENT = "follow-current"
+
+
+@dataclass(frozen=True)
+class ReleaseOutcome:
+    """What an update did to one release.
+
+    Attributes:
+        release: The release.
+        outcome: ``"up-to-date"``, ``"updated"``, ``"added"``, ``"failed"``,
+            ``"needs-readd"`` or ``"not-offered"``.
+        applied: How many diffs were applied to it in this run (before a failure, for
+            ``"failed"``).
+        error: What failed, for ``"failed"``; None otherwise. Usually an ``EmbeddingtonError``;
+            a download that is not there is the fetcher's ``FileNotFoundError``, and a network
+            or store failure keeps its own type, so the caller can tell them apart.
+    """
+
+    release: str
+    outcome: str
+    applied: int = 0
+    error: Exception | None = None
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """A change the update suggests and never makes itself.
+
+    Attributes:
+        kind: ``"release-add"``, ``"release-drop"`` or ``"release-readd"``.
+        release: The release it is about.
+        why: One sentence for the user.
+    """
+
+    kind: str
+    release: str
+    why: str
+
+
+def update_releases(
+    *,
+    index_loader: Callable[[], ReleaseIndex],
+    client_for: Callable[[ReleaseEntry], Any],
+    endpoints: StoreEndpoints,
+    qdrant,
+    arango,
+    state_dir: Path,
+    work_dir: Path,
+    now: Callable[[], str],
+    add: Callable[..., AddResult] = add_release,
+) -> tuple[list[ReleaseOutcome], list[Proposal]]:
+    """Update every held release, follow the current one where asked, and propose the rest.
+
+    The install lock is held for the whole run; the nested add takes it again re-entrantly.
+
+    Args:
+        index_loader: Returns the published release index.
+        client_for: Returns a release's ``ReleaseClient`` (``feed_client``) for an index entry.
+        endpoints: The live stores and the KG schema, passed on to ``add``.
+        qdrant: The live Qdrant writer.
+        arango: The live Arango writer.
+        state_dir: The install's state directory.
+        work_dir: Scratch space for downloads; each release's are removed once it is handled.
+        now: Returns the current time as an ISO string.
+        add: Adds a release (``add_release``'s signature); replaced in tests.
+
+    Returns:
+        ``(outcomes, proposals)``. Outcomes are in the order the releases were handled: the
+        held ones in index order, then the held ones the index no longer lists (by name), then
+        the current release if this run added it. Proposals are the ``release-readd`` ones as
+        their releases were handled, then the ``release-drop`` ones in index order, then the
+        ``release-add`` ones in index order. With no release state and empty stores, both are
+        empty and nothing is written.
+
+    Raises:
+        InstallBusy: Another change is running on this install; nothing was read or written.
+        LegacyInstall: There is no release state and the stores hold data from the
+            single-release feed. Nothing was written.
+        UnfinishedAdd: There is no release state and the stores hold the data of an add that
+            did not finish. Nothing was written.
+        ManifestError: The release state is unreadable or invalid.
+        Exception: Whatever ``index_loader`` raises; nothing was written. A failure inside one
+            release is never raised: it is that release's ``failed`` outcome.
+    """
+    with install_lock(state_dir):
+        return _update_locked(
+            index_loader=index_loader,
+            client_for=client_for,
+            endpoints=endpoints,
+            qdrant=qdrant,
+            arango=arango,
+            state_dir=state_dir,
+            work_dir=work_dir,
+            now=now,
+            add=add,
+        )
+
+
+def _update_locked(
+    *, index_loader, client_for, endpoints, qdrant, arango, state_dir, work_dir, now, add
+) -> tuple[list[ReleaseOutcome], list[Proposal]]:
+    """``update_releases``' run, with the install lock held."""
+    start = state_mod.load(state_dir)
+    if start is None:
+        # The add's own step-1 check, with no release being added: only empty stores pass.
+        add_mod._refuse_foreign_data(qdrant, arango, None, state_dir)
+        return [], []
+    index = index_loader()  # without the index there are no feeds: a failure here propagates
+
+    outcomes: list[ReleaseOutcome] = []
+    proposals: list[Proposal] = []
+    for name in _held_order(start, index):
+        outcome, proposal = _update_one(
+            name,
+            index.get(name),
+            start.held[name].cursor,
+            client_for=client_for,
+            qdrant=qdrant,
+            arango=arango,
+            state_dir=state_dir,
+            work_dir=work_dir,
+        )
+        _record(state_dir, outcome, now)
+        outcomes.append(outcome)
+        if proposal is not None:
+            proposals.append(proposal)
+
+    tried = None
+    current = index.get(index.current)  # parse_index guarantees it is listed
+    if (
+        current is not None
+        and current.name not in start.held
+        and any(held.mode == FOLLOW_CURRENT for held in start.held.values())
+    ):
+        tried = _add_current(
+            current,
+            add=add,
+            client_for=client_for,
+            endpoints=endpoints,
+            qdrant=qdrant,
+            arango=arango,
+            state_dir=state_dir,
+            work_dir=work_dir,
+            now=now,
+            index=index,
+        )
+        _record(state_dir, tried, now)
+        outcomes.append(tried)
+
+    final = state_mod.load(state_dir)
+    if final is None:  # the state was there at the start and only this run writes it
+        raise ManifestError("the release state disappeared during the update")
+    current_held = index.current in final.held and (tried is None or tried.outcome != "failed")
+    if current_held:
+        for entry in index.releases:
+            held = final.held.get(entry.name)
+            if held and held.mode == FOLLOW_CURRENT and entry.name != index.current:
+                proposals.append(
+                    Proposal(
+                        "release-drop",
+                        entry.name,
+                        f"{entry.label} is no longer the current release",
+                    )
+                )
+    for entry in index.releases:
+        if entry.name not in final.held and (tried is None or entry.name != tried.release):
+            proposals.append(
+                Proposal(
+                    "release-add",
+                    entry.name,
+                    f"{entry.label} ({entry.status}) is available and this install doesn't "
+                    f"hold it: about {human_size(entry.baseline_size_bytes)} to download.",
+                )
+            )
+
+    if final.held:
+        state_mod.publish_search_defaults(state_dir, final, index)
+    return outcomes, proposals
+
+
+def _held_order(state: state_mod.ReleaseState, index: ReleaseIndex) -> list[str]:
+    """The held releases in index order, then the ones the index no longer lists, by name."""
+    listed = [name for name in index.names() if name in state.held]
+    return listed + sorted(name for name in state.held if index.get(name) is None)
+
+
+def _update_one(
+    name: str,
+    entry: ReleaseEntry | None,
+    cursor: str | None,
+    *,
+    client_for,
+    qdrant,
+    arango,
+    state_dir: Path,
+    work_dir: Path,
+) -> tuple[ReleaseOutcome, Proposal | None]:
+    """Handle one held release. Never raises: a failure is the release's ``failed`` outcome."""
+    if entry is None:
+        return ReleaseOutcome(name, "not-offered"), None
+    if state_mod.restoring_path(state_dir, name).exists():
+        return ReleaseOutcome(name, "needs-readd"), _readd(
+            entry, f"{entry.label}'s last add did not finish"
+        )
+    scratch = Path(work_dir) / f"update-{name}"
+    plan: UpdatePlan | None = None
+    try:
+        client = client_for(entry)
+        plan = plan_release_update(cursor, fetch_feed_manifest(client, entry))
+        if plan.mode == "baseline":
+            return ReleaseOutcome(name, "needs-readd"), _readd(
+                entry,
+                f"{entry.label} has a new baseline that this install's updates cannot reach",
+            )
+        if plan.mode == "up_to_date":
+            return ReleaseOutcome(name, "up-to-date"), None
+        applied = apply_chain(
+            name,
+            plan.diffs,
+            client=client,
+            qdrant=qdrant,
+            arango=arango,
+            state_dir=state_dir,
+            work_dir=scratch,
+        )
+        return ReleaseOutcome(name, "updated", applied), None
+    except Exception as err:  # each release fails on its own
+        return ReleaseOutcome(name, "failed", _applied_before(state_dir, name, plan), err), None
+    finally:
+        discard(scratch)
+
+
+def _readd(entry: ReleaseEntry, reason: str) -> Proposal:
+    return Proposal(
+        "release-readd",
+        entry.name,
+        f"{reason}: adding it again replaces its data, about "
+        f"{human_size(entry.baseline_size_bytes)} to download.",
+    )
+
+
+def _applied_before(state_dir: Path, name: str, plan: UpdatePlan | None) -> int:
+    """How many of the plan's diffs were applied before a failure, read from the saved cursor."""
+    if plan is None or plan.mode != "diffs":
+        return 0
+    latest = state_mod.load(state_dir)
+    held = latest.held.get(name) if latest else None
+    cursor = held.cursor if held else None
+    return next((i + 1 for i, d in enumerate(plan.diffs) if d["head_sha"] == cursor), 0)
+
+
+def _add_current(
+    entry: ReleaseEntry,
+    *,
+    add,
+    client_for,
+    endpoints,
+    qdrant,
+    arango,
+    state_dir: Path,
+    work_dir: Path,
+    now,
+    index: ReleaseIndex,
+) -> ReleaseOutcome:
+    """Add the index's current release as ``follow-current``. Never raises."""
+    try:
+        result = add(
+            entry,
+            client=client_for(entry),
+            endpoints=endpoints,
+            qdrant=qdrant,
+            arango=arango,
+            state_dir=state_dir,
+            work_dir=work_dir,
+            mode=FOLLOW_CURRENT,
+            now=now,
+            index=index,
+        )
+    except Exception as err:  # a failed add fails that release only
+        return ReleaseOutcome(entry.name, "failed", 0, err)
+    return ReleaseOutcome(entry.name, "added", result.diffs_applied)
+
+
+def _record(state_dir: Path, outcome: ReleaseOutcome, now: Callable[[], str]) -> None:
+    """Save ``outcome`` as its release's ``last_update``, if the state holds the release.
+
+    A failure adds ``error_code`` (the exception's class name) and ``message`` (its text; the
+    engine's error texts carry no password, credentialed URL or document text).
+    """
+    latest = state_mod.load(state_dir)
+    if latest is None or outcome.release not in latest.held:
+        return  # an add that failed before it recorded the release
+    record: dict[str, Any] = {"at": now(), "outcome": outcome.outcome, "applied": outcome.applied}
+    if outcome.error is not None:
+        record["error_code"] = type(outcome.error).__name__
+        record["message"] = str(outcome.error)
+    latest.held[outcome.release].last_update = record
+    state_mod.save(state_dir, latest)

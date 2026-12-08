@@ -402,8 +402,11 @@ def _baseline_into_live(
     return removed
 
 
-def _refuse_foreign_data(qdrant, arango, release, state_dir) -> None:
+def _refuse_foreign_data(qdrant, arango, release: str | None, state_dir) -> None:
     """With no release state, allow only empty stores, or this release's own leftovers. Reads only.
+
+    ``release`` is None when nothing is being added (an update of an install with no release
+    state): then only empty stores pass, and rules 3 and 4 decide what is refused.
 
     In order:
 

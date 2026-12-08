@@ -212,3 +212,44 @@ def test_feed_manifest_without_release_is_refused(fake_fetcher_cls):
     client, entry, *_ = _feed(fake_fetcher_cls, _manifest(release=None))
     with pytest.raises(ManifestError):
         index.fetch_feed_manifest(client, entry)
+
+
+# --- human_size: the one way a size is shown (decimal units, as the install wizard shows them) ---
+
+
+@pytest.mark.parametrize(
+    "n, shown",
+    [
+        (0, "0 MB"),
+        (1, "1 MB"),  # a non-empty download never reads as nothing
+        (1_499_999, "1 MB"),
+        (1_500_000, "2 MB"),  # half up, not to even
+        (2_500_000, "3 MB"),
+        (628_090_435, "628 MB"),  # brazil's baseline
+        (999_499_999, "999 MB"),
+        (999_500_000, "1.0 GB"),  # would round to 1000 MB: shown in GB instead
+        (1_000_000_000, "1.0 GB"),
+        (1_049_999_999, "1.0 GB"),
+        (1_050_000_000, "1.1 GB"),
+        (1_735_787_224, "1.7 GB"),  # the three published baselines together
+        (2_512_361_740, "2.5 GB"),  # brazil's disk estimate
+        (12_345_678_901, "12.3 GB"),
+    ],
+)
+def test_human_size_boundaries(n, shown):
+    assert index.human_size(n) == shown
+
+
+def test_human_size_of_the_published_releases():
+    entries = index.parse_index(_doc()).releases
+    assert [index.human_size(e.baseline_size_bytes) for e in entries] == [
+        "628 MB",
+        "609 MB",
+        "498 MB",
+    ]
+
+
+@pytest.mark.parametrize("bad", [-1, True, 1.5, "628"])
+def test_human_size_refuses_what_is_not_a_byte_count(bad):
+    with pytest.raises(ValueError):
+        index.human_size(bad)
