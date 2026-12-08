@@ -341,6 +341,42 @@ def test_a_bare_entity_still_touched_by_a_surviving_edge_is_kept(both):
     assert arango.get_entities(["E6"])["E6"]["releases"] == []
 
 
+@pytest.mark.parametrize("make", [_fake_pair, _real_pair], ids=["fake", "real"])
+@pytest.mark.parametrize("batch", [1, 2])
+def test_the_orphan_pass_fetches_its_candidates_in_batches(monkeypatch, make, batch):
+    """Dropping b after a: the ends of b's deleted edges (E1, E2, E4, E6) are the candidates."""
+
+    def run(size):
+        qdrant, arango = make()
+        for release in ("a", "b"):
+            apply_release_diff(lambda r=release: iter(_bundle(r)), release, qdrant, arango)
+        _put_extras(arango)
+        stores.remove_release_data("a", qdrant=qdrant, arango=arango)
+        asked = []
+        real = arango.get_entities
+
+        def spy(keys):
+            asked.append(list(keys))
+            return real(keys)
+
+        arango.get_entities = spy
+        with monkeypatch.context() as m:
+            if size is not None:
+                m.setattr(stores, "ARANGO_BATCH", size, raising=False)
+            counts = stores.remove_release_data("b", qdrant=qdrant, arango=arango)
+        return counts, _state(qdrant, arango), asked
+
+    whole, batched = run(None), run(batch)
+
+    assert batched[:2] == whole[:2]  # the same removal, the same stores
+    assert whole[0].entities_deleted == 4  # E1, E2 and E4 (tagged b), and the bare E6
+    assert max(len(keys) for keys in whole[2]) > batch  # unbatched, one call asks for more
+    assert all(len(keys) <= batch for keys in batched[2])
+    assert sorted(k for keys in batched[2] for k in keys) == sorted(
+        k for keys in whole[2] for k in keys
+    )
+
+
 # --- fake/real parity on the same inputs ---
 
 

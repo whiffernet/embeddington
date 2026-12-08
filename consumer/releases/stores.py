@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from consumer import lexical_index
 from embeddington import release_ops
 
+ARANGO_BATCH = 1000  # entity keys fetched, checked and deleted per call in the orphan pass
+
 
 @dataclass(frozen=True, repr=False)
 class StoreEndpoints:
@@ -106,6 +108,11 @@ def ensure_payload_indexes(endpoints: StoreEndpoints) -> dict[str, str]:
 def _delete_bare_orphans(arango, release: str, endpoints: set[str]) -> int:
     """Delete untagged entities among ``endpoints`` that no edge touches any more.
 
+    The endpoints are fetched ``ARANGO_BATCH`` keys at a time, as the drop's preview reads them:
+    a large release deletes hundreds of thousands of edges, and their ends must not all be held
+    in memory at once. The edge pass is finished before this runs, and deleting entities changes
+    no edge, so each batch's "still touched by an edge" answer is final.
+
     Args:
         arango: An Arango writer.
         release: The release being removed (passed through to the untag rule).
@@ -115,21 +122,27 @@ def _delete_bare_orphans(arango, release: str, endpoints: set[str]) -> int:
         How many entities were deleted.
     """
     keys = sorted(handle.split("/", 1)[1] for handle in endpoints)
-    bare = [
-        e
-        for e in arango.get_entities(keys).values()
-        if isinstance(e.get("releases"), list) and not e["releases"]
-    ]
-    if not bare:
-        return 0
-    touched = arango.entity_ids_with_edges([arango.entity_id(e["_key"]) for e in bare])
-    doomed = [
-        e["_key"]
-        for e in bare
-        if release_ops.drop_release_from_entity(e, release, arango.entity_id(e["_key"]) in touched)
-        is None
-    ]
-    return arango.delete_entities(doomed)
+    deleted = 0
+    for start in range(0, len(keys), ARANGO_BATCH):
+        chunk = keys[start : start + ARANGO_BATCH]
+        bare = [
+            e
+            for e in arango.get_entities(chunk).values()
+            if isinstance(e.get("releases"), list) and not e["releases"]
+        ]
+        if not bare:
+            continue
+        touched = arango.entity_ids_with_edges([arango.entity_id(e["_key"]) for e in bare])
+        doomed = [
+            e["_key"]
+            for e in bare
+            if release_ops.drop_release_from_entity(
+                e, release, arango.entity_id(e["_key"]) in touched
+            )
+            is None
+        ]
+        deleted += arango.delete_entities(doomed)
+    return deleted
 
 
 def remove_release_data(release: str, *, qdrant, arango) -> RemovalCounts:
