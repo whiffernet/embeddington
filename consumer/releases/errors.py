@@ -119,25 +119,27 @@ class BackupCheckFailed(EmbeddingtonError):
 
 
 class MigrateIncomplete(EmbeddingtonError):
-    """A migrate wiped the single-release data, then adding one of its releases failed.
+    """A migrate stopped after its backup: while wiping the single-release data, or in an add.
 
     The release state keeps every release added so far. Running the migrate again resumes it
     (only the releases not yet held are added); undoing it puts the single-release install
     back from its backup. The failure itself is the exception's ``__cause__``.
 
     Attributes:
-        release: The release whose add failed.
+        release: The release whose add failed, or None when the wipe failed.
         held: The releases the install holds now, by name.
     """
 
-    def __init__(self, release: str, held: list[str]):
+    def __init__(self, release: str | None, held: list[str]):
         self.release = release
         self.held = list(held)
         done = ", ".join(repr(name) for name in self.held) or "none"
+        step = (
+            "removing the single-release data" if release is None else f"adding release {release!r}"
+        )
         super().__init__(
-            f"the migrate stopped while adding release {release!r} (releases added so far: "
-            f"{done}); run the migrate again to finish it, or undo it to go back to the "
-            "single-release install"
+            f"the migrate stopped while {step} (releases added so far: {done}); run the "
+            "migrate again to finish it, or undo it to go back to the single-release install"
         )
 
 
@@ -180,10 +182,21 @@ class MigrateUnfinished(EmbeddingtonError):
     itself (resumed) or its undo may change them. Nothing was read or written.
     """
 
+    message = "an earlier migrate did not finish; run migrate again to finish it, or undo it"
+
     def __init__(self):
-        super().__init__(
-            "an earlier migrate did not finish; run migrate again to finish it, or undo it"
-        )
+        super().__init__(self.message)
+
+
+class UndoUnfinished(MigrateUnfinished):
+    """A change was refused because an earlier undo of a migrate did not finish.
+
+    The stores are part way back to the single-release install, so nothing but the undo, run
+    again, may change them: not the migrate, an add, an update, a drop or a prune. Nothing was
+    read or written.
+    """
+
+    message = "an earlier undo did not finish; run undo again"
 
 
 class MigratedInstall(EmbeddingtonError):

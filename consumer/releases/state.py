@@ -8,12 +8,14 @@ closed with ``ManifestError``: the state is never guessed or silently reset.
 ``newest_release`` and ``releases/offered.json``).
 """
 
+import errno
 import json
 import os
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from consumer.releases.errors import MigrateUnfinished, UndoUnfinished
 from consumer.releases.index import ReleaseIndex
 from embeddington.errors import ManifestError
 
@@ -50,6 +52,9 @@ class ReleaseState:
         held: Held releases keyed by name.
         migrated_at: When the install was migrated to multi-release, if it was.
         migrate_backup: Where the pre-migrate backup lives, if one was taken.
+        undo_started: When an undo of the migrate began, if one began and has not finished.
+            The undo sets it before its first destructive step; deleting the state, its last
+            step, clears it.
     """
 
     schema: int = _SCHEMA
@@ -57,6 +62,7 @@ class ReleaseState:
     held: dict[str, HeldRelease] = field(default_factory=dict)
     migrated_at: str | None = None
     migrate_backup: str | None = None
+    undo_started: str | None = None
 
 
 def migrate_unfinished(state: ReleaseState | None) -> bool:
@@ -74,6 +80,29 @@ def migrate_unfinished(state: ReleaseState | None) -> bool:
         True when a backup is named and ``migrated_at`` is unset.
     """
     return state is not None and bool(state.migrate_backup) and state.migrated_at is None
+
+
+def undo_unfinished(state: ReleaseState | None) -> bool:
+    """Whether ``state`` is that of an undo of a migrate that began and has not finished."""
+    return state is not None and state.undo_started is not None
+
+
+def refuse_unfinished(state: ReleaseState | None, *, during_migrate: bool = False) -> None:
+    """Refuse a change while an undo, or a migrate, of this install is unfinished.
+
+    Args:
+        state: The install's release state, or None when it has none.
+        during_migrate: The change is one of the migrate's own adds, which an unfinished
+            migrate allows (an unfinished undo allows nothing but itself).
+
+    Raises:
+        UndoUnfinished: An undo began and has not finished.
+        MigrateUnfinished: A migrate began and has not finished.
+    """
+    if undo_unfinished(state):
+        raise UndoUnfinished()
+    if migrate_unfinished(state) and not during_migrate:
+        raise MigrateUnfinished()
 
 
 def state_path(state_dir: Path) -> Path:
@@ -127,21 +156,44 @@ def _validate(state: ReleaseState) -> None:
             )
     if state.default_release != _CURRENT and state.default_release not in state.held:
         raise ManifestError(f"default release {state.default_release!r} is not a held release")
+    if state.undo_started is not None and not isinstance(state.undo_started, str):
+        raise ManifestError("release state: undo_started must be a time or null")
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    """Write ``text`` to ``path`` atomically (tmp file plus ``os.replace``), mode 0600."""
+    """Write ``text`` to ``path`` atomically and durably, mode 0600.
+
+    The temporary file is synced to disk before it is renamed over ``path``, and the folder is
+    synced after, so a crash leaves either the old file or the new one, never an empty one.
+    The migrate and its undo rely on that: a state saved before a destructive step must still
+    be there after a power loss.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.chmod(tmp, 0o600)
         os.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+    _sync_folder(path.parent)
+
+
+def _sync_folder(folder: Path) -> None:
+    """fsync a folder so a rename in it is durable; a filesystem that cannot is left as is."""
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    except OSError as exc:
+        if exc.errno not in (errno.EINVAL, errno.ENOTSUP):
+            raise
+    finally:
+        os.close(fd)
 
 
 def load(state_dir: Path) -> ReleaseState | None:
@@ -190,6 +242,7 @@ def load(state_dir: Path) -> ReleaseState | None:
         held=held,
         migrated_at=doc.get("migrated_at"),
         migrate_backup=doc.get("migrate_backup"),
+        undo_started=doc.get("undo_started"),
     )
     _validate(state)
     return state

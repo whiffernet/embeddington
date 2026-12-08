@@ -45,7 +45,6 @@ from consumer.releases import add as add_mod
 from consumer.releases import state as state_mod
 from consumer.releases.add import AddResult, add_release
 from consumer.releases.chain import apply_chain
-from consumer.releases.errors import MigrateUnfinished
 from consumer.releases.index import ReleaseEntry, ReleaseIndex, fetch_feed_manifest, human_size
 from consumer.releases.lock import install_lock
 from consumer.releases.stores import StoreEndpoints
@@ -134,8 +133,9 @@ def update_releases(
 
     Raises:
         InstallBusy: Another change is running on this install; nothing was read or written.
-        MigrateUnfinished: An earlier migrate of this install did not finish; nothing beyond
-            the state was read, and nothing was written.
+        MigrateUnfinished: An earlier migrate of this install did not finish (or, as
+            ``UndoUnfinished``, an earlier undo); nothing beyond the state was read, and
+            nothing was written.
         LegacyInstall: There is no release state and the stores hold data from the
             single-release feed. Nothing was written.
         UnfinishedAdd: There is no release state and the stores hold the data of an add that
@@ -163,8 +163,7 @@ def _update_locked(
 ) -> tuple[list[ReleaseOutcome], list[Proposal]]:
     """``update_releases``' run, with the install lock held."""
     start = state_mod.load(state_dir)
-    if state_mod.migrate_unfinished(start):
-        raise MigrateUnfinished()
+    state_mod.refuse_unfinished(start)
     if start is None:
         # The add's own step-1 check, with no release being added: only empty stores pass.
         add_mod._refuse_foreign_data(qdrant, arango, None, state_dir)

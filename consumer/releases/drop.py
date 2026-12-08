@@ -46,7 +46,6 @@ from consumer.releases import state as state_mod
 from consumer.releases import stores
 from consumer.releases.errors import (
     LastReleaseRefused,
-    MigrateUnfinished,
     ReleaseCheckFailed,
     ReleaseNotHeld,
 )
@@ -593,8 +592,9 @@ def drop_release(
 
     Raises:
         InstallBusy: Another change holds the install lock; nothing was read or written.
-        MigrateUnfinished: An earlier migrate of this install did not finish; nothing beyond
-            the state was read, and nothing was written.
+        MigrateUnfinished: An earlier migrate of this install did not finish (or, as
+            ``UndoUnfinished``, an earlier undo); nothing beyond the state was read, and
+            nothing was written.
         ReleaseNotHeld: The install does not hold ``name``.
         LastReleaseRefused: ``name`` is the only held release.
         ReleaseCheckFailed: A check after the removal failed; the state is unchanged, the
@@ -606,8 +606,7 @@ def drop_release(
     """
     with install_lock(state_dir):
         current = state_mod.load(state_dir)
-        if state_mod.migrate_unfinished(current):
-            raise MigrateUnfinished()
+        state_mod.refuse_unfinished(current)
         preview, plan = _preview(name, state=current, qdrant=qdrant, arango=arango)
         before = {**preview.others, name: stores.count_release(qdrant, arango, name)}
         created = now()

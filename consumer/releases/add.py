@@ -43,7 +43,6 @@ from consumer.releases import stores
 from consumer.releases.chain import apply_chain
 from consumer.releases.errors import (
     LegacyInstall,
-    MigrateUnfinished,
     ReleaseCheckFailed,
     UnfinishedAdd,
 )
@@ -276,8 +275,9 @@ def _add_release_locked(
         What was added.
 
     Raises:
-        MigrateUnfinished: An earlier migrate of this install did not finish. Nothing has been
-            read beyond the state, or written.
+        MigrateUnfinished: An earlier migrate of this install did not finish (or, as
+            ``UndoUnfinished``, an earlier undo). Nothing has been read beyond the state, or
+            written.
         UnfinishedAdd: The install has no release state, and another release's add stopped
             part way and left its data in the stores. Adding that release again finishes it.
         LegacyInstall: The install has no release state, and the stores hold data that no
@@ -306,8 +306,8 @@ def _add_release_locked(
     marker = state_mod.restoring_path(state_dir, release)
     marker_before = marker.exists()
     current = state_mod.load(state_dir)
-    if state_mod.migrate_unfinished(current) and not _during_migrate:
-        raise MigrateUnfinished()  # only the migrate's own adds may run until it finishes
+    # Only the migrate's own adds may run until it finishes; nothing while an undo is unfinished.
+    state_mod.refuse_unfinished(current, during_migrate=_during_migrate)
     if current is None:
         _refuse_foreign_data(qdrant, arango, release, state_dir)
         current = state_mod.ReleaseState()

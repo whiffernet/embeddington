@@ -14,6 +14,7 @@ import gzip
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -1685,3 +1686,237 @@ def test_undo_drops_the_staging_databases_a_killed_add_left(tmp_path, with_index
     assert stack.server.exists("embeddington_stage_zz")  # not a release this install knows
     assert stack.server.exists("embeddington_stage_")
     assert state.load(stack.state_dir) is None
+
+
+# --- fix round 1: R41 (an unfinished undo), R42 (a resume's wipe needs its backup), minors ---
+
+UNDO_UNFINISHED = "an earlier undo did not finish; run undo again"
+UNDO_STAMP = "2026-12-08T09:00:00+00:00"
+
+
+def _migrated(tmp_path, finished):
+    """A legacy install migrated to a and b, or whose migrate was killed in b's add."""
+    stack = legacy_stack(tmp_path)
+    fakes = MigrateFakes(stack)
+    before = (_stores(stack), _files(stack))
+    if finished:
+        _migrate(stack, fakes)
+        return stack, fakes, before
+
+    def kill_in_b(name):
+        if "a" in state.load(stack.state_dir).held:
+            stack.recorder.before_live_write = None
+            raise Killed(name)
+
+    stack.recorder.before_live_write = kill_in_b
+    with pytest.raises(Killed):
+        _migrate(stack, fakes)
+    assert sorted(state.load(stack.state_dir).held) == ["a"]
+    return stack, fakes, before
+
+
+@pytest.mark.parametrize("finished", [False, True], ids=["unfinished-migrate", "finished-migrate"])
+def test_an_undo_killed_part_way_blocks_every_other_change_until_it_is_run_again(
+    tmp_path, finished
+):
+    stack, fakes, (stores_before, files_before) = _migrated(tmp_path, finished)
+    marked = []
+    fakes.hooks["drop_kg"] = lambda *_: marked.append(state.load(stack.state_dir).undo_started)
+    _kill_once(fakes, "restore_arango")
+
+    with pytest.raises(Killed):
+        migrate_mod.undo_migrate(
+            state_dir=stack.state_dir,
+            endpoints=fx.ENDPOINTS,
+            ops=fakes.ops(),
+            now=lambda: UNDO_STAMP,
+        )
+
+    del fakes.hooks["drop_kg"]
+    assert marked and set(marked) == {UNDO_STAMP}  # marked durably before the first drop
+    assert state.load(stack.state_dir).undo_started == UNDO_STAMP
+    half = stack.snapshot()  # Qdrant restored, the KG wiped: neither legacy nor per-release
+    calls = len(fakes.calls)
+
+    def refuses(change):
+        read = []
+        with pytest.raises(errors.UndoUnfinished) as err:
+            change(read)
+        assert str(err.value) == UNDO_UNFINISHED and read == []
+        assert stack.snapshot() == half and fakes.calls[calls:] == []
+
+    refuses(lambda read: _migrate(stack, fakes))
+    refuses(lambda read: stack.add("b", readd=finished))
+    refuses(lambda read: _plain_update(stack, read))
+    refuses(lambda read: _plain_drop(stack, read))
+    assert (
+        migrate_mod.prune_migrate_backup(stack.state_dir, lambda: _at(timedelta(days=30))) is None
+    )
+    assert stack.snapshot() == half and _backups(stack) == [BACKUP]
+
+    _undo(stack, fakes)  # the retry restores everything and checks it
+
+    assert _stores(stack) == stores_before and _files(stack) == files_before
+    assert state.load(stack.state_dir) is None and _backups(stack) == [BACKUP]
+
+
+def test_an_undo_that_stops_on_an_error_blocks_the_migrate_it_was_undoing(tmp_path):
+    # The review's sequence: migrate [a, b] holds a and stops in b; the undo stops after the
+    # Qdrant restore; "run the migrate again" must not add b into the restored legacy data.
+    stack, fakes, (stores_before, files_before) = _migrated(tmp_path, False)
+    fakes.restore_short = fx.ENTITIES
+
+    with pytest.raises(errors.UndoIncomplete):
+        _undo(stack, fakes)
+
+    assert state.load(stack.state_dir).undo_started is not None
+    half = stack.snapshot()
+    calls = len(fakes.calls)
+    for change in (lambda: _migrate(stack, fakes), lambda: _plain_drop(stack, [])):
+        with pytest.raises(errors.UndoUnfinished):
+            change()
+    assert stack.snapshot() == half and fakes.calls[calls:] == []
+
+    fakes.restore_short = None
+    _undo(stack, fakes)
+    assert _stores(stack) == stores_before and _files(stack) == files_before
+
+
+def _killed_at_the_kg_drop(tmp_path):
+    stack = legacy_stack(tmp_path)
+    fakes = MigrateFakes(stack)
+    _kill_once(fakes, "drop_kg")
+    with pytest.raises(Killed):
+        _migrate(stack, fakes)
+    return stack, fakes
+
+
+@pytest.mark.parametrize("fault", ["missing", "damaged", "unreadable", "other-stores"])
+def test_a_resume_that_must_still_wipe_refuses_without_a_sound_backup(tmp_path, fault):
+    stack, fakes = _killed_at_the_kg_drop(tmp_path)
+    folder = backups_dir(stack.state_dir) / BACKUP
+    meta = folder / "backup.json"
+    if fault == "missing":
+        shutil.rmtree(folder)
+    elif fault == "damaged":
+        (folder / restore_ops.SNAPSHOT_FILE).write_bytes(b"not the snapshot")
+    elif fault == "unreadable":
+        meta.write_text("{")
+    else:
+        meta.write_text(meta.read_text().replace('"technology"', '"another"'))
+    before = stack.snapshot()
+    calls = len(fakes.calls)
+
+    with pytest.raises(errors.MigrateRefused) as err:
+        _migrate(stack, fakes)
+
+    message = str(err.value)
+    assert BACKUP in message and "cannot safely continue" in message
+    assert ("missing" in message) is (fault == "missing")
+    assert stack.snapshot() == before and fakes.calls[calls:] == []
+
+
+def test_a_resume_past_the_wipe_finishes_without_its_backup(tmp_path):
+    stack, fakes, _ = _migrated(tmp_path, False)  # a is held: the wipe is done
+    shutil.rmtree(backups_dir(stack.state_dir) / BACKUP)
+
+    _migrate(stack, fakes)
+
+    _assert_like_a_fresh_install(stack, tmp_path)
+
+
+def test_a_wipe_that_fails_says_to_run_the_migrate_again_or_undo_it(tmp_path):
+    stack = legacy_stack(tmp_path)
+    fakes = MigrateFakes(stack)
+    boom = RuntimeError("the view could not be dropped")
+
+    def fail(*_):
+        del fakes.hooks["drop_view"]
+        raise boom
+
+    fakes.hooks["drop_view"] = fail
+
+    with pytest.raises(errors.MigrateIncomplete) as err:
+        _migrate(stack, fakes)
+
+    assert err.value.__cause__ is boom
+    assert err.value.release is None and err.value.held == []
+    assert "run the migrate again to finish it, or undo it" in str(err.value)
+    assert "the view could not be dropped" not in str(err.value)
+    _migrate(stack, fakes)
+    _assert_like_a_fresh_install(stack, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "existing, says",
+    [
+        (state.ReleaseState(), "holds no release"),
+        (
+            state.ReleaseState(held={"a": state.HeldRelease("a", "follow-current")}),
+            "already holds releases",
+        ),
+        (
+            state.ReleaseState(
+                held={"a": state.HeldRelease("a", "follow-current")}, migrated_at=fx.NOW
+            ),
+            "already migrated",
+        ),
+    ],
+    ids=["empty-state", "holds-releases", "migrated"],
+)
+def test_migrate_says_why_it_refuses_an_install_with_a_release_state(tmp_path, existing, says):
+    stack = legacy_stack(tmp_path)
+    state.save(stack.state_dir, existing)
+    fakes = MigrateFakes(stack)
+    before = stack.snapshot()
+
+    with pytest.raises(errors.MigrateRefused) as err:
+        _migrate(stack, fakes)
+
+    assert says in str(err.value)
+    assert stack.snapshot() == before and fakes.calls == []
+
+
+def test_a_resume_keeps_the_releases_held_and_adds_the_chosen_ones_not_yet_held(tmp_path):
+    stack, fakes, _ = _migrated(tmp_path, False)  # a held, b's add killed
+    calls = len(fakes.calls)
+
+    results = _migrate(stack, fakes, ["b"])  # a is not among the new choices
+
+    assert [r.release for r in results] == ["b"]
+    assert not any(c[:2] == ("download", "feed-a") for c in fakes.calls[calls:])
+    held = state.load(stack.state_dir).held
+    assert sorted(held) == ["a", "b"] and held["a"].mode == "follow-current"
+    assert state.load(stack.state_dir).migrated_at == fx.NOW
+
+
+def test_prune_leaves_an_orphan_backup_alone(tmp_path):
+    stack = legacy_stack(tmp_path / "legacy")
+    orphan = backups_dir(stack.state_dir) / "migrate-2026-11-01T00-00-00+00-00"
+    orphan.mkdir(parents=True)
+    (orphan / "backup.json").write_text("{}")
+    later = lambda: _at(timedelta(days=30))  # noqa: E731
+
+    assert migrate_mod.prune_migrate_backup(stack.state_dir, later) is None  # no state at all
+
+    _migrate(stack, MigrateFakes(stack), ["a"])
+    message = migrate_mod.prune_migrate_backup(stack.state_dir, later)
+
+    assert BACKUP in message
+    assert _backups(stack) == [orphan.name]  # only the backup the state names is removed
+
+
+def test_undo_works_for_a_migrate_taken_with_no_legacy_cursor(tmp_path):
+    stack = legacy_stack(tmp_path)
+    (stack.state_dir / ".cursor").unlink()
+    fakes = MigrateFakes(stack)
+    stores_before, files_before = _stores(stack), _files(stack)
+
+    _migrate(stack, fakes)
+    meta = json.loads((backups_dir(stack.state_dir) / BACKUP / "backup.json").read_text())
+    assert meta["cursor_sha256"] is None
+
+    _undo(stack, fakes)
+
+    assert _stores(stack) == stores_before and _files(stack) == files_before
+    assert not (stack.state_dir / ".cursor").exists()

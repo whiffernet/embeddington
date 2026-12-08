@@ -1,7 +1,9 @@
 """Tests for the per-install release state: what an install holds, and its search default."""
 
 import json
+import os
 import stat
+from pathlib import Path
 
 import pytest
 
@@ -233,3 +235,51 @@ def test_publish_writes_search_default_last(tmp_path, monkeypatch):
     monkeypatch.setattr(st, "_atomic_write", spy)
     st.publish_search_defaults(tmp_path, st.ReleaseState(held=_held("brazil")), INDEX)
     assert written == ["offered.json", "newest_release", "current_release"]
+
+
+def test_undo_started_round_trips_and_an_older_file_loads_it_as_none(tmp_path):
+    stamp = "2026-12-07T12:00:00+00:00"
+    st.save(
+        tmp_path,
+        st.ReleaseState(held=_held("brazil"), migrate_backup="migrate-x", undo_started=stamp),
+    )
+    path = st.state_path(tmp_path)
+    doc = json.loads(path.read_text())
+    assert doc["undo_started"] == stamp
+    assert st.load(tmp_path).undo_started == stamp
+
+    del doc["undo_started"]  # a file written before the field existed
+    path.write_text(json.dumps(doc))
+    assert st.load(tmp_path).undo_started is None
+
+    doc["undo_started"] = 5
+    path.write_text(json.dumps(doc))
+    with pytest.raises(ManifestError):
+        st.load(tmp_path)
+
+
+def test_save_syncs_the_file_before_the_rename_and_the_folder_after(tmp_path, monkeypatch):
+    events = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fsync(fd):
+        info = os.fstat(fd)
+        events.append(("fsync", "folder" if stat.S_ISDIR(info.st_mode) else "file", info.st_ino))
+        real_fsync(fd)
+
+    def replace(src, dst):
+        events.append(("replace", Path(src).name, Path(dst).name))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace)
+
+    path = st.state_path(tmp_path)
+    for _ in range(2):  # every save, not only the first
+        events.clear()
+        st.save(tmp_path, st.ReleaseState(held=_held("brazil")))
+        assert events == [
+            ("fsync", "file", path.stat().st_ino),  # the file that was renamed into place
+            ("replace", "state.json.tmp", "state.json"),
+            ("fsync", "folder", path.parent.stat().st_ino),
+        ]

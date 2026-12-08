@@ -71,6 +71,7 @@ from consumer.releases.errors import (
     ReleaseNotOffered,
     UndoIncomplete,
     UndoRefused,
+    UndoUnfinished,
 )
 from consumer.releases.index import ReleaseEntry, ReleaseIndex
 from consumer.releases.lock import install_lock
@@ -260,6 +261,10 @@ def migrate(
     The steps, what each failure leaves, and how a resume runs are in the module docstring.
     The install lock is held for the whole run.
 
+    A resume keeps every release already held and adds the chosen releases not yet held (and
+    re-adds a held one whose add did not finish). A held release that is not among the new
+    choices stays held; drop it afterwards if it is not wanted.
+
     Args:
         choices: The releases to hold afterwards; a repeated name counts once.
         index: The release index.
@@ -281,17 +286,23 @@ def migrate(
         ReleaseNotOffered: A chosen release is not in the index. Nothing was touched.
         ValueError: ``choices`` is empty. Nothing was touched.
         InstallBusy: Another change holds the install lock. Nothing was touched.
-        MigrateRefused: The install already holds releases, or its stores hold nothing to
-            migrate. Nothing was touched.
+        UndoUnfinished: An undo of this migrate began and did not finish; only the undo, run
+            again, may continue. Nothing was touched.
+        MigrateRefused: The install has a release state that is not an unfinished migrate's,
+            its stores hold nothing to migrate, or a resume that still has to wipe finds its
+            backup missing, damaged or of other stores. Nothing was touched.
         BackupCheckFailed: The backup did not check out. Nothing was changed and the
             unfinished backup was removed.
-        MigrateIncomplete: An add failed after the wipe. The state keeps the releases added so
-            far; run the migrate again to resume, or undo it.
+        MigrateIncomplete: The wipe failed, or an add failed after it. The state keeps the
+            releases added so far; run the migrate again to resume, or undo it.
+        ManifestError: The release state is unreadable, or names no valid backup folder.
     """
     entries = _entries(choices, index)
     ops = ops or MigrateOps.real(endpoints)
     with install_lock(state_dir):
         current = state_mod.load(state_dir)
+        if state_mod.undo_unfinished(current):
+            raise UndoUnfinished()
         if current is None:
             live = _live_counts(qdrant, ops)
             if not live["points"] and not any(live["collections"].values()):
@@ -309,10 +320,21 @@ def migrate(
             current = state_mod.ReleaseState(migrate_backup=name)
             state_mod.save(state_dir, current)
         elif not state_mod.migrate_unfinished(current):
-            raise MigrateRefused("it already holds releases; it is not a single-release install")
+            raise MigrateRefused(_not_single_release(current))
+        elif not current.held:  # a resume that must wipe again: only with a sound backup
+            problem = _resume_backup_problem(Path(state_dir), current.migrate_backup, endpoints)
+            if problem:
+                raise MigrateRefused(
+                    f"its backup {current.migrate_backup} {problem}, so the migrate cannot "
+                    "safely continue: it still has to remove the single-release data, which "
+                    "could then not be put back; nothing was changed"
+                )
 
         if not current.held:  # nothing added yet: the stores hold legacy or partial data only
-            _wipe(qdrant, ops)
+            try:
+                _wipe(qdrant, ops)
+            except Exception as exc:
+                raise MigrateIncomplete(None, []) from exc
 
         results = []
         for entry in entries:
@@ -356,11 +378,14 @@ def undo_migrate(
     endpoints: StoreEndpoints,
     ops: MigrateOps | None = None,
     index: ReleaseIndex | None = None,
+    now: Callable[[], str] | None = None,
 ) -> None:
     """Put the single-release install back from the backup a migrate took.
 
     Works on a finished or an unfinished migrate, until its backup is pruned. Holds the
-    install lock. The order is in the module docstring; the state is deleted last.
+    install lock. The order is in the module docstring. Before its first destructive step it
+    saves ``undo_started`` in the state, so that until it finishes (deleting the state, last)
+    every other change refuses with ``UndoUnfinished``; an undo run again is the retry.
 
     Args:
         state_dir: The install's state directory.
@@ -369,6 +394,8 @@ def undo_migrate(
         index: The release index. The staging database an add of each release it lists would
             use is dropped (an absent one is fine). Those of the held releases and of every add
             that left its restoring marker are dropped whether it is given or not.
+        now: Returns the current time as an ISO string; it stamps ``undo_started``. The
+            current UTC time when None.
 
     Raises:
         InstallBusy: Another change holds the install lock. Nothing was touched.
@@ -400,6 +427,10 @@ def undo_migrate(
             raise UndoRefused(
                 f"the backup {name} is damaged ({'; '.join(damage)}); nothing was changed"
             )
+
+        if current.undo_started is None:  # a retry keeps the first stamp
+            current.undo_started = (now or _utc_now)()
+            state_mod.save(state_dir, current)  # durable before the first destructive step
 
         staging = _staging_databases(Path(state_dir), current, index, endpoints.database)
         add_ops = ops.add or AddOps.real(endpoints)
@@ -435,7 +466,8 @@ def undo_migrate(
 def prune_migrate_backup(state_dir: Path, now: Callable[[], str]) -> str | None:
     """Delete a finished migrate's backup once it is 14 days old. Holds the install lock.
 
-    An unfinished migrate's backup is never pruned: it is the only way back.
+    An unfinished migrate's backup is never pruned, nor the backup of a migrate whose undo is
+    unfinished: it is the only way back. A backup folder the state does not name is left alone.
 
     Args:
         state_dir: The install's state directory.
@@ -451,7 +483,12 @@ def prune_migrate_backup(state_dir: Path, now: Callable[[], str]) -> str | None:
     """
     with install_lock(state_dir):
         current = state_mod.load(state_dir)
-        if current is None or not current.migrate_backup or current.migrated_at is None:
+        if (
+            current is None
+            or state_mod.undo_unfinished(current)
+            or not current.migrate_backup
+            or current.migrated_at is None
+        ):
             return None
         migrated = _instant(current.migrated_at)
         if _instant(now()) - migrated < PRUNE_AFTER:
@@ -521,6 +558,47 @@ def _entries(choices: Iterable[str], index: ReleaseIndex) -> list[ReleaseEntry]:
     if not entries:
         raise ValueError("choose at least one release to migrate to")
     return entries
+
+
+def _not_single_release(state: state_mod.ReleaseState) -> str:
+    """Why an install with this (not unfinished-migrate) release state cannot be migrated."""
+    if state.migrated_at is not None:
+        return "it was already migrated to per-release feeds"
+    if state.held:
+        names = ", ".join(repr(name) for name in sorted(state.held))
+        return f"it already holds releases ({names}); it is not a single-release install"
+    return (
+        "it has a release state that holds no release, so it is not a single-release install; "
+        "add releases instead"
+    )
+
+
+def _resume_backup_problem(
+    state_dir: Path, name: str | None, endpoints: StoreEndpoints
+) -> str | None:
+    """What is wrong with the backup a resume would wipe under, or None. Reads only.
+
+    The checks are the undo's own: the folder is there, ``backup.json`` is readable and of
+    these stores, and nothing in the backup differs from it.
+
+    Raises:
+        ManifestError: ``name`` is not a backup folder name.
+    """
+    folder = _backup_folder(state_dir, str(name))
+    if not folder.is_dir():
+        return "is missing"
+    try:
+        meta = _read_meta(folder, str(name))
+    except UndoRefused:
+        return "is damaged (its backup.json cannot be read)"
+    if meta["collection"] != endpoints.collection or meta["db"] != endpoints.database:
+        return "is of another Qdrant collection or Arango database"
+    damage = _backup_damage(folder, meta)
+    return f"is damaged ({'; '.join(damage)})" if damage else None
+
+
+def _utc_now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def _held_now(state_dir: Path) -> list[str]:
