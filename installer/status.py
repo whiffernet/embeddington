@@ -130,11 +130,14 @@ def _releases(env, home):
     ``repeated_failures`` once a release has failed the same way two runs in a row (R34);
     ``kept`` lists every migrate backup and drop journal still on disk, including one an
     undo kept and one no state names, so a person can see what takes space.
+    ``pending_adds`` names the releases an interrupted fresh install chose and doesn't hold
+    yet (R84); an install that has them is a releases install even before one is held.
     """
     # Imported on use, as in installer.state: the release engine is needed only when a
     # status is collected.
     from consumer.releases import state as release_state
     from consumer.releases.errors import ReleaseStateError
+    from installer import pending_adds
     from installer.engine.release_verbs import kept_backups
 
     state_dir = state_paths.resolve_state_dir(env, home)
@@ -143,15 +146,17 @@ def _releases(env, home):
     except OSError:  # a folder that can't be listed hides nothing the doctor would fix
         kept = []
     has_state = release_state.state_path(state_dir).exists()
-    if not has_state and not kept:
+    still_to_add = pending_adds.read(state_dir)
+    if not has_state and not kept and not still_to_add:
         return None
     doc = {
-        "install": "releases" if has_state else "single-release",
+        "install": "releases" if has_state or still_to_add else "single-release",
         "held": [],
         "default": None,
         "newest": None,
         "repeated_failures": [],
         "kept": kept,
+        "pending_adds": still_to_add,
     }
     if not has_state:
         return doc
@@ -262,6 +267,13 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
     releases = _releases(env, home)
     if releases is not None and releases["held"] is None:
         fix.append("The release state can't be read (EMB-92). Run: embeddington releases list")
+    if (releases or {}).get("pending_adds"):
+        names = ", ".join(releases["pending_adds"])
+        rerun = "embeddington update" if releases["held"] else "embeddington-setup"
+        fix.append(
+            f"An install stopped before it added {names}; the next run adds them (to cancel "
+            f"one: embeddington releases drop <name>). Run: {rerun}"
+        )
     for failure in (releases or {}).get("repeated_failures", []):
         fix.append(
             f"{failure['release']} failed the same way {failure['repeats']} updates in a row. "
@@ -314,6 +326,9 @@ def _render_releases(console, releases):
         console.print("  Releases: [red]✗[/red] no release is held")
     else:
         console.print("  Releases: this install follows the single-release feed")
+    if releases.get("pending_adds"):
+        names = escape(", ".join(releases["pending_adds"]))
+        console.print(f"  Still to add: {names} (an install stopped part way; the next run adds)")
     for item in releases["kept"]:
         console.print(f"  Kept:     {escape(item['path'])} ({item['kind']}, {item['size']})")
 

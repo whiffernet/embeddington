@@ -6,6 +6,7 @@ fresh one adds the chosen releases, the current one following. Every store and f
 (``fx.Stack``), every state directory is a ``tmp_path``, and nothing reaches a network.
 """
 
+import dataclasses
 import io
 import json
 import os
@@ -584,3 +585,135 @@ def test_a_fresh_install_answered_all_holds_every_release_without_the_picker(tmp
 
     held = state_mod.load(stack.state_dir).held
     assert {n: h.mode for n, h in held.items()} == {"a": "follow-current", "b": "pinned"}
+
+
+# --- R84: the releases a fresh install chose survive an interruption ---
+
+
+def interrupted(w, name):
+    """``w`` (a release wiring), where fetching ``name`` is interrupted (Ctrl-C, a timeout)."""
+
+    def client_for(entry):
+        if entry.name == name:
+            raise KeyboardInterrupt
+        return w.client_for(entry)
+
+    return dataclasses.replace(w, client_for=client_for)
+
+
+def _still_to_add(state_dir):
+    from installer import pending_adds
+
+    return pending_adds.read(state_dir)
+
+
+def _killed_on(tmp_path, stack, legacy, name, **kw):
+    with pytest.raises(KeyboardInterrupt):
+        _run(
+            tmp_path / "killed",
+            stack.state_dir,
+            wiring_fn=legacy,
+            release_wiring_fn=lambda: interrupted(wiring(stack), name),
+            **kw,
+        )
+
+
+def test_a_fresh_install_records_the_releases_still_to_add_as_it_goes(tmp_path):
+    stack, legacy = _fresh(tmp_path)
+
+    _killed_on(tmp_path, stack, legacy, "b")
+
+    assert list(state_mod.load(stack.state_dir).held) == ["a"]
+    assert _still_to_add(stack.state_dir) == ["b"]
+
+
+def test_a_fresh_install_killed_on_its_first_add_has_recorded_every_choice(tmp_path):
+    stack, legacy = _fresh(tmp_path)
+
+    _killed_on(tmp_path, stack, legacy, "a")
+
+    assert _still_to_add(stack.state_dir) == ["a", "b"]
+
+
+def test_the_run_after_an_interrupted_fresh_install_adds_the_rest_without_a_proposal(tmp_path):
+    stack, legacy = _fresh(tmp_path)
+    _killed_on(tmp_path, stack, legacy, "b")
+
+    result = _run(tmp_path / "next", stack.state_dir, release_wiring_fn=lambda: wiring(stack))
+
+    rows = {r["release"]: r for r in result["releases"]["outcomes"]}
+    assert (rows["b"]["outcome"], rows["b"]["mode"]) == ("added", "pinned")
+    assert [p for p in result["releases"]["proposals"] if p["release"] == "b"] == []
+    assert set(state_mod.load(stack.state_dir).held) == {"a", "b"}
+    assert _still_to_add(stack.state_dir) == []
+
+
+def test_an_install_stopped_before_anything_was_held_adds_the_recorded_choice(tmp_path):
+    stack, legacy = _fresh(tmp_path)
+    _killed_on(tmp_path, stack, legacy, "b", releases="b")
+
+    result = _run(
+        tmp_path / "next",
+        stack.state_dir,
+        wiring_fn=legacy,
+        release_wiring_fn=lambda: wiring(stack),
+        choose_releases=_never,  # the recorded choice stands: nobody is asked again
+    )
+
+    assert result["releases"]["chosen"] == ["b"]
+    assert list(state_mod.load(stack.state_dir).held) == ["b"]
+    assert _still_to_add(stack.state_dir) == []
+
+
+def test_a_release_still_to_add_that_fails_again_stays_recorded_and_unproposed(tmp_path):
+    stack, legacy = _fresh(tmp_path)
+    _killed_on(tmp_path, stack, legacy, "b")
+    del stack.feeds["b"]
+
+    result = _run(tmp_path / "next", stack.state_dir, release_wiring_fn=lambda: wiring(stack))
+
+    rows = {r["release"]: r for r in result["releases"]["outcomes"]}
+    assert rows["b"]["outcome"] == "failed"
+    assert rows["b"]["card"].fix_command == "embeddington releases add b"
+    assert [p for p in result["releases"]["proposals"] if p["release"] == "b"] == []
+    assert _still_to_add(stack.state_dir) == ["b"]
+
+
+def test_a_release_still_to_add_that_the_feed_stopped_offering_is_forgotten_and_said(tmp_path):
+    from installer import pending_adds
+
+    stack = sized_stack(tmp_path, "a")
+    pending_adds.write(stack.state_dir, ["zz"])
+
+    result = _run(tmp_path, stack.state_dir, release_wiring_fn=lambda: wiring(stack))
+
+    assert any(
+        w.startswith("zz was chosen when this install was set up, but the feed no longer offers")
+        for w in result["releases"]["warnings"]
+    )
+    assert _still_to_add(stack.state_dir) == []
+
+
+def test_a_record_of_the_releases_still_to_add_that_cant_be_written_is_a_note(
+    tmp_path, monkeypatch
+):
+    from installer import pending_adds
+
+    def unwritable(*_a):
+        raise PermissionError("read-only state folder")
+
+    monkeypatch.setattr(pending_adds, "write", unwritable)
+    stack, legacy = _fresh(tmp_path)
+
+    result = _run(
+        tmp_path, stack.state_dir, wiring_fn=legacy, release_wiring_fn=lambda: wiring(stack)
+    )
+
+    assert set(state_mod.load(stack.state_dir).held) == {"a", "b"}
+    assert (
+        result["releases"]["warnings"].count(
+            "The releases still to add couldn't be recorded (PermissionError); if this run stops "
+            "part way, the next one won't know them."
+        )
+        == 1
+    )

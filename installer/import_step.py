@@ -67,6 +67,7 @@ from consumer.fetcher import HttpFetcher
 from consumer.releases import state as release_state
 from embeddington.apply import schema_names
 from embeddington.errors import ChecksumError, EmbeddingtonError, SchemaVersionError
+from installer import pending_adds
 from installer.engine import display
 from installer.errors import SetupError, anchor
 
@@ -434,10 +435,11 @@ def _named_card(name, err, *, how):
     )
 
 
-def _release_doc(state_dir, outcomes, proposals, warnings, *, work_dir, modes=None, how="update"):
+def _release_doc(state_dir, outcomes, proposals, warnings, *, work_dir, modes=None, adds=()):
     """The ``releases`` part of a release path's result (see `run_import`).
 
-    ``how`` is what each failed release's card says failed (see `_named_card`).
+    A failed release in ``adds`` was being added, so its card says so (see `_named_card`);
+    any other failed release was being updated.
     """
     from installer.engine import release_cards
 
@@ -452,7 +454,7 @@ def _release_doc(state_dir, outcomes, proposals, warnings, *, work_dir, modes=No
         repeats = last.get("repeats") if o.outcome == "failed" else None
         card = release_cards.release_error(o.error, work_dir=work_dir) if o.error else None
         if card is not None:
-            card = _named_card(o.release, card, how=how)
+            card = _named_card(o.release, card, how="add" if o.release in adds else "update")
         rows.append(
             {
                 "release": o.release,
@@ -501,13 +503,19 @@ def _engine_ops(console, wiring):
 
 
 def _update_releases(console, repo_root, state_dir, release_wiring_fn, now):
-    """Path 1: update every held release; nothing here asks anything."""
+    """Path 1: update every held release; nothing here asks anything.
+
+    Then the releases an interrupted fresh install still had to add (R84) are added as the
+    fresh install would have, without a proposal: a release that fails stays on the record
+    for the next run, and one the feed no longer offers is taken off it, and said.
+    """
     from consumer.releases.add import add_release
     from consumer.releases.update import update_releases
     from installer.engine import release_cards
 
     with release_cards.as_cards():
         wiring = release_wiring_fn()  # reads the release index: a failure is its feed card
+    recorded = pending_adds.read(state_dir)
     narrated, ops = _engine_ops(console, wiring)
     with release_cards.as_cards(wiring.work_dir):
         with console.status("[cyan]Updating each release this install holds...[/cyan]"):
@@ -523,12 +531,66 @@ def _update_releases(console, repo_root, state_dir, release_wiring_fn, now):
                 add=functools.partial(add_release, ops=narrated),
                 ops=ops,
             )
+    outcomes, proposals, warnings = list(run.outcomes), list(run.proposals), list(run.warnings)
+    adds = []
+    if recorded:
+        adds, more, notes = _add_still_to_add(console, repo_root, state_dir, wiring, now, recorded)
+        outcomes += more
+        warnings = notes + warnings
+        proposals = [p for p in proposals if not (p.kind == "release-add" and p.release in adds)]
     doc = _release_doc(
-        state_dir, run.outcomes, run.proposals, run.warnings, work_dir=wiring.work_dir
+        state_dir, outcomes, proposals, warnings, work_dir=wiring.work_dir, adds=adds
     )
     if any(row["mode"] for row in doc["outcomes"]):
         persist_legacy_releases(repo_root, True)
     return _release_result(doc)
+
+
+def _add_still_to_add(console, repo_root, state_dir, wiring, now, recorded):
+    """Add the recorded releases an interrupted fresh install did not hold yet (R84).
+
+    Returns:
+        (the releases tried, their outcomes, the notes to put first).
+    """
+    from installer.engine import release_cards
+
+    index = wiring.index
+    with release_cards.as_cards():
+        current = release_state.load(state_dir)
+        held = current.held if current is not None else {}
+        partial = release_state.partial_releases_not_held(state_dir, current)
+    offered = index.names()
+    gone = [n for n in recorded if n not in offered and n not in held]
+    notes = [_NO_LONGER_OFFERED.format(name=n) for n in gone]
+    chosen = [n for n in recorded if n in offered and n not in held]
+    if not chosen:
+        _record_still_to_add(state_dir, [], notes)
+        return [], [], notes
+    partial = [n for n in partial if n in offered]
+    order, outcomes, warnings, _modes = _add_chosen(
+        console, repo_root, state_dir, wiring, now, chosen, partial
+    )
+    return order, outcomes, notes + warnings
+
+
+_NO_LONGER_OFFERED = (
+    "{name} was chosen when this install was set up, but the feed no longer offers it, so it "
+    "wasn't added."
+)
+_UNRECORDED = (
+    "The releases still to add couldn't be recorded ({error}); if this run stops part way, the "
+    "next one won't know them."
+)
+
+
+def _record_still_to_add(state_dir, names, warnings):
+    """Record the releases still to add (R84); a failure is a note, never a failed run."""
+    try:
+        pending_adds.write(state_dir, names)
+    except OSError as exc:
+        note = _UNRECORDED.format(error=type(exc).__name__)
+        if note not in warnings:
+            warnings.append(note)
 
 
 _HALF_ADDED = (
@@ -538,11 +600,12 @@ _HALF_ADDED = (
 
 
 def _fresh_install(console, repo_root, state_dir, release_wiring_fn, now, releases, choose):
-    """Path 3: add the chosen releases to empty stores, the current one following."""
-    from consumer.releases import errors as rel
-    from consumer.releases.add import add_release
-    from consumer.releases.update import FOLLOW_CURRENT, ReleaseOutcome
-    from installer.engine import display, release_cards, release_changes
+    """Path 3: add the chosen releases to empty stores, the current one following.
+
+    The choice is ``releases`` when given; otherwise the one an interrupted earlier run
+    recorded (R84); otherwise the picker's (or every offered release).
+    """
+    from installer.engine import release_cards, release_changes
 
     with release_cards.as_cards():
         wiring = release_wiring_fn()  # reads the release index
@@ -550,15 +613,60 @@ def _fresh_install(console, repo_root, state_dir, release_wiring_fn, now, releas
         names = release_changes.choose(releases, index) if releases is not None else None
         partial = release_state.partial_releases_not_held(state_dir, None)
         partial = [n for n in partial if n in index.names()]
+    if names is None:  # an earlier run's choice stands (R84): nobody is asked again
+        names = [n for n in pending_adds.read(state_dir) if n in index.names()] or None
     if names is None:  # the picker asks a person: what it raises is theirs, not a card
         names = list(choose(index)) if choose is not None else index.names()
     names = names or index.names()
-    # A release an earlier add left part of goes first, chosen or not (R85): until it is
-    # finished, no other release may be added beside its data.
-    unchosen = [n for n in partial if n not in names]
-    order = partial + [n for n in names if n not in partial]
+    order, outcomes, warnings, modes = _add_chosen(
+        console, repo_root, state_dir, wiring, now, names, partial
+    )
+    if not modes:
+        # Nothing was added: the first release's card stops the run, and carries every other
+        # release's card for the caller to show and journal (R83).
+        named = [
+            _named_card(
+                o.release,
+                release_cards.release_error(o.error, work_dir=wiring.work_dir),
+                how="install",
+            )
+            for o in outcomes
+        ]
+        named[0].other_cards = named[1:]
+        raise named[0] from outcomes[0].error
+    doc = _release_doc(
+        state_dir, outcomes, [], warnings, work_dir=wiring.work_dir, modes=modes, adds=order
+    )
+    doc["chosen"] = order
+    return _release_result(doc)
+
+
+def _add_chosen(console, repo_root, state_dir, wiring, now, chosen, partial):
+    """Add ``chosen``, as a fresh install does, recording what is still to add as it goes.
+
+    A release an earlier add left part of (``partial``) goes first, chosen or not (R85):
+    until it is finished, no other release may be added beside its data, and a note says
+    why it was added. The names still to add are recorded before the first add and after
+    each one (R84), so an interrupted run's choice survives it. Each add that lands records
+    the KG schema and that releases are held, where the next run and the MCP read them.
+
+    Returns:
+        (the order tried, the outcomes, the warnings, each added release's mode).
+
+    Raises:
+        SetupError: Another change holds the install, or a migrate is unfinished.
+    """
+    from consumer.releases import errors as rel
+    from consumer.releases.add import add_release
+    from consumer.releases.update import FOLLOW_CURRENT, ReleaseOutcome
+    from installer.engine import display, release_cards, release_changes
+
+    index = wiring.index
+    unchosen = [n for n in partial if n not in chosen]
+    order = partial + [n for n in chosen if n not in partial]
     narrated, _ops = _engine_ops(console, wiring)
     outcomes, warnings, modes = [], [], {}
+    _record_still_to_add(state_dir, order, warnings)
     for name in order:
         entry = index.get(name)
         mode = FOLLOW_CURRENT if name == index.current else release_changes.PINNED
@@ -589,29 +697,12 @@ def _fresh_install(console, repo_root, state_dir, release_wiring_fn, now, releas
         modes[name] = mode
         outcomes.append(ReleaseOutcome(name, "added", result.diffs_applied))
         warnings.extend(w for w in result.warnings if w not in warnings)
-    # Only a run that added something gets here, and nothing is added beside an unfinished
-    # release, so each one named was finished.
-    warnings[:0] = [_HALF_ADDED.format(name=n) for n in unchosen]
-    if not modes:
-        # Nothing was added: the first release's card stops the run, and carries every other
-        # release's card for the caller to show and journal (R83).
-        named = [
-            _named_card(
-                o.release,
-                release_cards.release_error(o.error, work_dir=wiring.work_dir),
-                how="install",
-            )
-            for o in outcomes
-        ]
-        named[0].other_cards = named[1:]
-        raise named[0] from outcomes[0].error
-    _persist_kg_schema(repo_root, wiring.endpoints.kg_schema)
-    persist_legacy_releases(repo_root, True)
-    doc = _release_doc(
-        state_dir, outcomes, [], warnings, work_dir=wiring.work_dir, modes=modes, how="add"
-    )
-    doc["chosen"] = order
-    return _release_result(doc)
+        _record_still_to_add(state_dir, [n for n in order if n not in modes], warnings)
+        _persist_kg_schema(repo_root, wiring.endpoints.kg_schema)
+        persist_legacy_releases(repo_root, True)
+    # Nothing is added beside an unfinished release, so one named here was finished.
+    warnings[:0] = [_HALF_ADDED.format(name=n) for n in unchosen if n in modes]
+    return order, outcomes, warnings, modes
 
 
 def _legacy_update(

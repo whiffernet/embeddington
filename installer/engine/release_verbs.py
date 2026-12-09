@@ -286,8 +286,58 @@ def _add(args, ctx):
 
 def _drop(args, ctx):
     name = _release_name(args.name)
+    forgotten = _forget_still_to_add(args, ctx, name)
+    if forgotten is not None:
+        return forgotten
     rc.check_held(ctx, name)  # a release not held is EMB-46, never "already done"
     return _change(args, ctx, action="drop", kind="release-drop", params={"release": name})
+
+
+def _forget_still_to_add(args, ctx, name):
+    """Take a release an interrupted install still had to add off its record (R84).
+
+    It is not held, so there is nothing to drop: this only stops the next run adding it.
+    Data an add of it left part way stays until it is added or dropped.
+
+    Returns:
+        (the ``release-change`` document, route ``"pending-cleared"``, exit 0), or None when
+        ``name`` is held or isn't on the record.
+    """
+    from installer import pending_adds
+
+    current = rc.load_state(ctx)
+    if current is not None and name in current.held:
+        return None
+    if getattr(args, "dry_run", False):
+        if name not in pending_adds.read(ctx.state_dir()):
+            return None
+        line = f"Dry run: {name} would be taken off the releases still to add; nothing changed."
+    else:
+        try:
+            removed = pending_adds.remove(ctx.state_dir(), name)
+        except OSError as exc:  # the record can't be rewritten: its card, as any change's
+            raise release_cards.release_error(exc) from exc
+        if not removed:
+            return None
+        line = (
+            f"{name} won't be added: it was still waiting from an install that stopped part "
+            "way, and isn't held, so there was nothing else to drop."
+        )
+    _say(ctx, line)
+    doc = {
+        "schema": 1,
+        "kind": CHANGE_KIND,
+        "action": "drop",
+        "change": "release-drop",
+        "params": {"release": name},
+        "route": "pending-cleared",
+        "status": "previewed" if getattr(args, "dry_run", False) else "applied",
+        "proposal_id": None,
+        "preview": None,
+        "result": line,
+        "warnings": [],
+    }
+    return doc, jsonout.EXIT_OK
 
 
 def _migrate(args, ctx):

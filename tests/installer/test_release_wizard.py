@@ -6,6 +6,8 @@ install and an update say what each release did; a failed release gets its card.
 is a recording fake (``tests.installer.test_cli``); nothing reaches a store or a network.
 """
 
+import dataclasses
+
 import pytest
 from rich.console import Console
 
@@ -410,15 +412,28 @@ def test_an_update_where_one_release_failed_exits_1_after_every_step(argv):
 # --- R81: every failed release is journaled once and on every receipt ---
 
 
-def real_import(stack, root):
+def real_import(stack, root, *, interrupt=None):
     """The real ``run_import`` on ``stack``'s fakes, called the way the wizard calls it.
 
     Its cards are the real ones (named, with the add command on a fresh install); nothing
-    reaches a store, a feed or the network.
+    reaches a store, a feed or the network. ``interrupt`` names a release whose fetch is
+    interrupted (KeyboardInterrupt), as a Ctrl-C or a timeout would.
     """
     from installer import import_step
     from tests.installer.engine.test_release_changes import wiring
     from tests.releases import fixtures as fx
+
+    def release_wiring():
+        w = wiring(stack)
+        if interrupt is None:
+            return w
+
+        def client_for(entry):
+            if entry.name == interrupt:
+                raise KeyboardInterrupt
+            return w.client_for(entry)
+
+        return dataclasses.replace(w, client_for=client_for)
 
     repo = root / "import-clone"  # not the context's clone: the plan must still see none
     (repo / "consumer").mkdir(parents=True, exist_ok=True)
@@ -435,7 +450,7 @@ def real_import(stack, root):
             cwd=root,
             update_fn=_never_asked,
             wiring_fn=lambda *_a: ("rc", stack.qdrant, stack.arango, "importer"),
-            release_wiring_fn=lambda: wiring(stack),
+            release_wiring_fn=release_wiring,
             now=lambda: fx.NOW,
             **kw,
         )
@@ -574,3 +589,31 @@ def test_a_stop_after_the_receipt_does_not_show_a_release_card_twice():
     assert cli.main(["--update", "--yes"], console=con, deps=deps, input_fn=_never_asked) == 1
 
     assert con.export_text().count("zurich wasn't added: no route.") == 1
+
+
+# --- R84: an install killed after its first add is finished by the next run ---
+
+
+@pytest.mark.parametrize(
+    "argv, typed", [(["--update", "--yes"], None), ([], "u")], ids=["update", "menu"]
+)
+def test_an_install_killed_after_its_first_add_is_finished_by_the_next_run(tmp_path, argv, typed):
+    from tests.installer.engine.test_release_changes import sized_stack
+
+    stack = sized_stack(tmp_path / "stack")
+    deps = make_deps(Recorder(state=FRESH))
+    deps["run_import"] = real_import(stack, tmp_path, interrupt="b")
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["--yes"], console=recording(), deps=deps, input_fn=_never_asked)
+
+    rec = Recorder(state=ALL_GOOD)  # the state file is there now: it reads as installed
+    deps = make_deps(rec)
+    deps["run_import"] = real_import(stack, tmp_path)
+    con = recording()
+    typing = answers(typed) if typed else _never_asked
+    code = cli.main(argv, console=con, deps=deps, input_fn=typing)
+
+    text = con.export_text()
+    assert "b: added (pinned)" in text[text.index("Receipt") :]
+    assert [p for p in rec.proposed if p[1].get("release") == "b"] == []
+    assert code == 0

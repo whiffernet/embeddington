@@ -857,3 +857,30 @@ def test_human_runs_write_nothing_to_stdout_but_the_console(rig, argv):
     rig.held("a", "b")
     res = rig.run(*argv)
     assert res.out == "" and res.said
+
+
+@pytest.mark.parametrize("held", [("a",), ()], ids=["some-held", "none-held"])
+def test_drop_of_a_release_still_to_add_forgets_it(rig, held):
+    """R84: an interrupted install's choice, still pending, is cancelled by a drop."""
+    from installer import pending_adds
+
+    rig.held(*held)
+    pending_adds.write(rig.stack.state_dir, ["b"])
+
+    res = rig.run("releases", "drop", "b", "--json")
+
+    assert res.code == 0 and res.doc["route"] == "pending-cleared"
+    assert pending_adds.read(rig.stack.state_dir) == []
+    assert "b won't be added" in res.said
+
+
+def test_a_dry_run_drop_of_a_release_still_to_add_changes_nothing(rig):
+    from installer import pending_adds
+
+    rig.held("a")
+    pending_adds.write(rig.stack.state_dir, ["b"])
+
+    res = rig.run("releases", "drop", "b", "--dry-run", "--json")
+
+    assert res.code == 0 and res.doc["status"] == "previewed"
+    assert pending_adds.read(rig.stack.state_dir) == ["b"]
