@@ -29,6 +29,7 @@ from installer import (
     mcp_env,
     path_shim,
     preflight,
+    release_choice,
     runlog,
     runner,
     stack,
@@ -491,6 +492,141 @@ def _command_step(console, deps, args, input_fn):
     )
 
 
+def _choose_releases(console, index, *, assume_yes, input_fn):
+    """Show every offered release with its sizes, then ask which to install.
+
+    ``a`` (the default, and what an unattended run takes) is every release; ``p`` lists
+    them numbered, all ticked: a number toggles one, Enter accepts. The last ticked release
+    can't be unticked.
+
+    Args:
+        console: rich Console.
+        index: The release index (``consumer.releases.index.ReleaseIndex``).
+        assume_yes: Take every release without asking (``--yes``).
+        input_fn: callable() -> str reading one answer.
+
+    Returns:
+        The chosen release names, in index order.
+    """
+    from installer.engine import display
+
+    entries = list(index.releases)
+    names = [e.name for e in entries]
+    for line in release_choice.rows(entries):
+        display.say(console, line)
+    count = release_choice.count_word(len(entries))
+    if assume_yes or len(entries) == 1:
+        display.say(console, f"Adding all {count}." if len(entries) > 1 else "Adding it.")
+        return names
+    choice = ui.choose(
+        console,
+        "Which releases?",
+        [("a", release_choice.all_label(entries)), ("p", "Pick")],
+        default_key="a",
+        input_fn=input_fn,
+    )
+    if choice == "a":
+        return names
+    ticked = [True] * len(entries)
+    width = max(len(e.label) for e in entries)
+    while True:
+        for n, entry in enumerate(entries, 1):
+            mark = "x" if ticked[n - 1] else " "
+            display.say(
+                console,
+                f"  {n}  [{mark}] {entry.label:<{width}}  ({release_choice.entry_words(entry)})",
+            )
+        display.say(console, "Type a number to tick or untick it, or press Enter to go on.")
+        console.print("> ", end="")
+        answer = input_fn().strip()
+        if not answer:
+            return [name for name, keep in zip(names, ticked, strict=True) if keep]
+        if not (answer.isdigit() and 1 <= int(answer) <= len(entries)):
+            display.say(console, f"Type a number from 1 to {len(entries)}, or press Enter.")
+            continue
+        at = int(answer) - 1
+        if ticked[at] and sum(ticked) == 1:
+            display.say(console, "At least one release must stay ticked.")
+            continue
+        ticked[at] = not ticked[at]
+
+
+_OUTCOME_WORDS = {
+    "up-to-date": "already current",
+    "added": "added",
+    "needs-readd": "incomplete, so it needs adding again",
+    "not-offered": "no longer offered",
+}
+_MODE_WORDS = {"follow-current": "follows the current release", "pinned": "pinned"}
+RETIRING = (
+    "This install follows the single-release feed, which stops updating on {date}. "
+    "Run `embeddington releases migrate` to move to per-release feeds."
+)
+
+
+def _release_line(row):
+    """``"brazil: applied 2 update(s) (follows the current release)"``, one release's line."""
+    outcome = row["outcome"]
+    if outcome == "updated":
+        words = f"applied {row['applied']} update(s)"
+    elif outcome == "failed":
+        words = "failed"
+        if row.get("repeats", 1) > 1:
+            words += f", the same way {row['repeats']} runs in a row"
+    else:
+        words = _OUTCOME_WORDS.get(outcome, outcome)
+    mode = _MODE_WORDS.get(row.get("mode"))
+    return f"{row['release']}: {words}" + (f" ({mode})" if mode else "")
+
+
+def _release_lines(doc, label):
+    """The receipt's release lines: one per release, then the run's notes and clean-ups.
+
+    Args:
+        doc: ``result["releases"]`` from ``import_step.run_import``.
+        label: The first line's left column (``"  Releases: "``); later lines line up.
+
+    Returns:
+        The lines, without a trailing newline.
+    """
+    pad = " " * len(label)
+    lines = [
+        (label if n == 0 else pad) + _release_line(row) for n, row in enumerate(doc["outcomes"])
+    ]
+    lines += [f"{pad}Note: {warning}" for warning in doc.get("warnings", [])]
+    lines += [f"{pad}{line}" for line in doc.get("pruned", [])]
+    return lines
+
+
+def _after_releases(console, deps, result):
+    """Queue a release run's proposals for a person; return its failed releases' cards.
+
+    A proposal that can't be queued is said, and the run still finishes: the update did
+    what it could, and the proposal comes back on the next one.
+    """
+    doc = result.get("releases")
+    if not doc:
+        return []
+    for proposal in doc.get("proposals", []):
+        kind, name = proposal["kind"], proposal["release"]
+        try:
+            deps["propose"](kind, {"release": name}, proposal["why"])
+        except errors.SetupError as exc:
+            console.print(
+                f"[yellow]Couldn't queue {escape(kind)} of {escape(name)}: "
+                f"{escape(exc.friendly)}[/yellow]"
+            )
+    return [row["card"] for row in doc["outcomes"] if row.get("card") is not None]
+
+
+def _retiring_line(result):
+    """The single-release feed's retirement line, or None (a release install never has one)."""
+    when = result.get("retires_on")
+    if result.get("mode") == "releases" or not when:
+        return None
+    return "  " + RETIRING.format(date=when)
+
+
 def _update_receipt(
     did,
     points,
@@ -506,7 +642,9 @@ def _update_receipt(
     heavy (enumerated) when one-time upgrades landed.
 
     Args:
-        did: dict of what happened — keys "data_mode", "applied", "deps", "env".
+        did: dict of what happened — keys "data_mode", "applied", "deps", "env", and
+            "releases" (``result["releases"]`` of a release update) and "retiring" (the
+            single-release feed's retirement line) when there are any.
         points, entities: proof-of-life counts.
         mcp_changed: True if mcp/ changed in this pull (drives the restart hint).
         cron_outcome: install_cron's or refresh_cron_line's return, or None if not
@@ -521,7 +659,9 @@ def _update_receipt(
         A ready-to-print receipt string.
     """
     mode, applied = did.get("data_mode"), did.get("applied", 0)
-    if mode == "diffs" and applied:
+    if mode == "releases":
+        data = f"  Data:     {points:,} vectors · {entities:,} entities"
+    elif mode == "diffs" and applied:
         data = (
             f"  Data:     applied {applied} update(s) — {points:,} vectors · {entities:,} entities"
         )
@@ -550,6 +690,10 @@ def _update_receipt(
         heavy.append("  Claude:   registration repointed at this clone")
 
     lines = [data]
+    if did.get("releases"):
+        lines += _release_lines(did["releases"], "  Releases: ")
+    if did.get("retiring"):
+        lines.append(did["retiring"])
     if heavy:
         lines.append("  One-time upgrades applied:")
         lines.extend(heavy)
@@ -697,6 +841,8 @@ def _update_flow(console, deps, args, input_fn):
     password = deps["read_password"](console)
     result, points, entities = _import_with_readiness_retry(console, deps, args, password)
     did["data_mode"], did["applied"] = result.get("mode"), result.get("applied", 0)
+    did["releases"], did["retiring"] = result.get("releases"), _retiring_line(result)
+    cards = _after_releases(console, deps, result)
     deps["record_update"](did["data_mode"], pull_ok=(pull.rc == 0))
 
     # Prompt-free, and idempotent: this is the line that repairs an install wired by an
@@ -744,6 +890,8 @@ def _update_flow(console, deps, args, input_fn):
         )
     )
     console.print(command_line)
+    for card in cards:
+        ui.show_error(console, card)
     _waiting_section(console, deps)
     return 0
 
@@ -1193,8 +1341,16 @@ def _install_flow(console, deps, st, args, input_fn):
 
     ui.rule(console, "Knowledge graph")
     result = deps["run_import"](
-        console, _repo_root(), password, repo=args.repo, force_baseline=args.force_baseline
+        console,
+        _repo_root(),
+        password,
+        repo=args.repo,
+        force_baseline=args.force_baseline,
+        choose_releases=lambda index: _choose_releases(
+            console, index, assume_yes=args.yes, input_fn=input_fn
+        ),
     )
+    cards = _after_releases(console, deps, result)
     points, entities = deps["proof_of_life"](console)
     console.print(
         f"[green]✓[/green] {points:,} vectors · {entities:,} entities — she's a real graph, man."
@@ -1221,16 +1377,25 @@ def _install_flow(console, deps, st, args, input_fn):
     command_line = _command_step(console, deps, args, input_fn)
 
     ui.rule(console, "Receipt")
+    if result.get("releases"):
+        data = "\n".join(_release_lines(result["releases"], "  Releases:  "))
+    else:
+        data = f"  Version:   {result['cursor']}"
+    retiring = _retiring_line(result)
+    if retiring:
+        data += "\n" + retiring
     console.print(
         f"  Install:   {_repo_root()}\n"
         f"  State:     {state_paths.resolve_state_dir(os.environ, Path.home())}\n"
-        f"  Version:   {result['cursor']}\n"
+        f"{data}\n"
         f"{_claude_receipt(wiring)}\n"
         f"{_cron_receipt(cron_outcome, _repo_root())}\n"
         f"{command_line}\n"
         f"  Health:    embeddington-setup --check\n"
         f"  Leaving?   embeddington-setup --uninstall\n"
     )
+    for card in cards:
+        ui.show_error(console, card)
     _waiting_section(console, deps)
     return 0
 

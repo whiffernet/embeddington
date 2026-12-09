@@ -285,3 +285,147 @@ def test_fresh_install_still_defaults_updates_on_at_six(ctx_factory):
     assert q(doc, "updates")["default"] == "on"
     assert q(doc, "updates_time")["default"] == "06:00"
     assert not any(c["cmd"][:1] == ["crontab"] for c in make(ctx_factory).run.calls)
+
+
+# --- the releases question (issue 179): fresh installs only, every release by default ---
+
+RELEASES_JSON = json.dumps(
+    {
+        "schema_version": "1.0",
+        "current": "brazil",
+        "releases": [
+            {
+                "name": "brazil",
+                "label": "Brazil",
+                "status": "current",
+                "feed_tag": "feed-brazil",
+                "baseline_size_bytes": 628_000_000,
+                "disk_estimate_bytes": 2_500_000_000,
+            },
+            {
+                "name": "australia",
+                "label": "Australia",
+                "status": "frozen",
+                "frozen_on": "2026-12-05",
+                "feed_tag": "feed-australia",
+                "baseline_size_bytes": 609_000_000,
+                "disk_estimate_bytes": 2_400_000_000,
+            },
+            {
+                "name": "zurich",
+                "label": "Zurich",
+                "status": "frozen",
+                "frozen_on": "2026-09-27",
+                "feed_tag": "feed-zurich",
+                "baseline_size_bytes": 498_000_000,
+                "disk_estimate_bytes": 2_000_000_000,
+            },
+        ],
+    }
+)
+
+
+def with_index(ctx_factory, body=RELEASES_JSON, **kw):
+    """A ctx whose http_get serves the release index (and nothing else)."""
+    from tests.installer.conftest import FakeHttp
+
+    ctx = make(ctx_factory, **kw)
+    return dataclasses.replace(ctx, http_get=FakeHttp({"releases/releases.json": (200, body)}))
+
+
+def test_a_fresh_install_plan_asks_which_releases_listing_each_with_its_sizes(ctx_factory):
+    doc = plan.build_install_plan(with_index(ctx_factory), launcher=False, runtimes=[rt()])
+    question = q(doc, "releases")
+    assert question["default"] == "all"
+    values = [o["value"] for o in question["options"]]
+    assert values == ["all", "brazil", "australia", "zurich"]
+    first = question["options"][0]
+    assert first["recommended"] and first["label"] == (
+        "All three: 1.7 GB download, about 6.9 GB on disk"
+    )
+    prompt = question["prompt"]
+    for words in (
+        "Brazil (current, 628 MB download, about 2.5 GB on disk)",
+        "Australia (frozen since 2026-12-05, 609 MB download, about 2.4 GB on disk)",
+        "Zurich (frozen since 2026-09-27, 498 MB download, about 2.0 GB on disk)",
+    ):
+        assert words in prompt
+    assert all(o["reason"] for o in question["options"])
+
+
+def test_an_existing_install_is_not_asked_about_releases(ctx_factory, tmp_path):
+    env_file = tmp_path / "repo" / "consumer" / ".env"
+    ctx = with_index(ctx_factory, exists=[env_file])
+    doc = plan.build_install_plan(ctx, launcher=False, runtimes=[rt()])
+    assert q(doc, "releases") is None
+
+
+def test_without_the_release_list_the_plan_offers_every_release(ctx_factory):
+    doc = plan.build_install_plan(make(ctx_factory), launcher=False, runtimes=[rt()])
+    question = q(doc, "releases")
+    assert [o["value"] for o in question["options"]] == ["all"]
+    assert "couldn't be read" in question["options"][0]["reason"]
+
+
+def test_a_damaged_release_list_is_the_same_as_none(ctx_factory):
+    ctx = with_index(ctx_factory, body='{"releases": "nope"}')
+    doc = plan.build_install_plan(ctx, launcher=False, runtimes=[rt()])
+    assert [o["value"] for o in q(doc, "releases")["options"]] == ["all"]
+
+
+def test_the_releases_answer_takes_one_name_a_list_or_all(ctx_factory):
+    doc = plan.build_install_plan(with_index(ctx_factory), launcher=False, runtimes=[rt()])
+    assert plan.parse_answers(doc)["releases"] == "all"
+    assert plan.parse_answers(doc, ["releases=australia"])["releases"] == "australia"
+    both = plan.parse_answers(doc, ["releases=australia, brazil,australia"])
+    assert both["releases"] == "australia,brazil"
+    for bad in ("mars", "australia,mars", "all,brazil", ""):
+        with pytest.raises(plan.SetupError) as info:
+            plan.parse_answers(doc, [f"releases={bad}"])
+        assert info.value.code == "EMB-73", bad
+
+
+def test_the_releases_answer_reaches_the_import(ctx_factory):
+    ctx = with_index(ctx_factory)
+    doc = plan.build_install_plan(ctx, launcher=False, runtimes=[rt()])
+    answers = plan.parse_answers(doc, ["releases=australia"])
+    seen = {}
+
+    def run_import(*_a, **kw):
+        seen.update(kw)
+
+    job = plan._Job(ctx, answers.given)
+    inner = plan._for_this_run(
+        ctx, answers, {"run_import": run_import, "claude_wiring": None}, None, job
+    )
+    inner["run_import"]("console", "root", "pw", repo="r", force_baseline=False)
+    assert seen["releases"] == "australia" and seen["repo"] == "r"
+
+
+def test_the_plan_reads_the_release_list_with_only_rich_installed():
+    """The launcher plans before the clone has its packages: the reader is stdlib only."""
+    from tests.installer.engine.test_plan_imports import _run
+
+    res = _run(
+        "import installer.release_choice as rc\n"
+        "rows = rc.parse_offered('''" + RELEASES_JSON + "''')\n"
+        "assert [r.name for r in rows] == ['brazil', 'australia', 'zurich']\n"
+        "assert 'embeddington' not in sys.modules\n"
+    )
+    assert res.returncode == 0, res.stderr
+
+
+def test_a_releases_answer_still_counts_when_a_stopped_first_try_made_the_install_existing(
+    ctx_factory, tmp_path
+):
+    """Its consumer/.env makes it read as existing, but the import may still be fresh."""
+    env_file = tmp_path / "repo" / "consumer" / ".env"
+    doc = plan.build_install_plan(
+        with_index(ctx_factory, exists=[env_file]), launcher=False, runtimes=[rt()]
+    )
+    assert q(doc, "releases") is None
+    assert plan.parse_answers(doc, ["releases=australia"])["releases"] == "australia"
+    assert plan.parse_answers(doc, ["releases=a,,b"])["releases"] == "a,b"
+    for bad in ("", "Mars!", "all,a"):
+        with pytest.raises(plan.SetupError):
+            plan.parse_answers(doc, [f"releases={bad}"])

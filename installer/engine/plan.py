@@ -18,10 +18,11 @@ are imported inside `apply_install`.
 """
 
 import json
+import re
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
-from installer import cron, docker_ladder, path_shim
+from installer import cron, docker_ladder, path_shim, release_choice
 from installer.docker_probe import find_runtimes, rank_runtimes
 from installer.engine import cards, jsonout, paths, settings
 from installer.engine.appliers import RuntimeInstall
@@ -154,6 +155,53 @@ def _install_dir_question(ctx, install_dir):
     if not any(o.recommended for o in options):
         options[0] = Option(**{**asdict(options[0]), "recommended": True})
     return _question("install_dir", "Where should embeddington live?", options)
+
+
+def _releases_question(ctx):
+    """Which releases a fresh install adds: every offered one by default.
+
+    The prompt lists each release with its status and sizes, the same rows the wizard prints.
+    When the release index can't be read (offline, or the launcher can't reach it), "all" is
+    the only answer: the install reads the index itself and adds every release it offers.
+    """
+    prompt = "Which ServiceNow releases should this install hold?"
+    try:
+        offered = release_choice.read_offered(ctx.http_get)
+    except (OSError, ValueError) as exc:
+        reason = (
+            "the list of releases couldn't be read just now, so the install adds every "
+            "release it offers"
+        )
+        return _question(
+            _RELEASES_ANSWER,
+            prompt,
+            [Option("all", "Every offered release", True, reason, {"error": str(exc)})],
+        )
+    listed = "; ".join(f"{o.label} ({release_choice.entry_words(o)})" for o in offered)
+    options = [
+        Option(
+            "all",
+            release_choice.all_label(offered),
+            True,
+            "searches can use any of them, and the newest one is followed as it updates",
+            {"releases": ", ".join(o.name for o in offered)},
+        )
+    ]
+    options += [
+        Option(
+            o.name,
+            f"{o.label} only",
+            False,
+            release_choice.entry_words(o),
+            {"status": o.status, "frozen_on": o.frozen_on or ""},
+        )
+        for o in offered
+    ]
+    return _question(
+        _RELEASES_ANSWER,
+        f"{prompt} {listed}. Answer all, one name, or names joined by commas.",
+        options,
+    )
 
 
 def _installable(ctx, runtime):
@@ -309,6 +357,8 @@ def _questions(ctx, findings, runtimes, *, launcher, install_dir):
     elif launcher:
         questions.append(_install_dir_question(ctx, install_dir))
     questions.append(_runtime_question(ctx, runtimes))
+    if not existing:
+        questions.append(_releases_question(ctx))
     if ctx.which("claude"):
         questions.append(
             _yes_no(
@@ -474,9 +524,12 @@ def render_plan(ctx, doc):
 
 # --- answers ------------------------------------------------------------------------------
 
-# The answers that aren't one of their question's options: a time, and the clone's folder.
+# The answers that aren't one of their question's options: a time, the clone's folder,
+# and several releases joined by commas.
 _TIME_ANSWER = "updates_time"
 _FOLDER_ANSWER = "install_dir"
+_RELEASES_ANSWER = "releases"
+_RELEASE_NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
 
 class Answers(dict):
@@ -551,7 +604,25 @@ def _checked(question, value):
             return cron.normalize_time(value)
         except ValueError:
             choices = f"a 24-hour time like 06:00, or {choices}"
+    if qid == _RELEASES_ANSWER:
+        names = list(dict.fromkeys(n.strip() for n in value.split(",") if n.strip()))
+        if names and all(n in allowed and n != "all" for n in names):
+            return ",".join(names)
+        choices = f"all, one release, or releases joined by commas ({', '.join(allowed[1:])})"
     raise _mismatch(f"{value!r} isn't an answer to {qid}.", f"Answer {qid} with {choices}.")
+
+
+def _releases_words(value):
+    """``all`` or release names joined by commas, de-duplicated (EMB-73 otherwise)."""
+    names = list(dict.fromkeys(n.strip() for n in value.split(",") if n.strip()))
+    if value.strip() == "all" or (
+        names and all(n != "all" and _RELEASE_NAME.fullmatch(n) for n in names)
+    ):
+        return "all" if value.strip() == "all" else ",".join(names)
+    raise _mismatch(
+        f"{value!r} isn't an answer to {_RELEASES_ANSWER}.",
+        f"Answer {_RELEASES_ANSWER} with all, one release, or releases joined by commas.",
+    )
 
 
 def parse_answers(plan, items=None, path=None):
@@ -564,9 +635,11 @@ def parse_answers(plan, items=None, path=None):
 
     Returns:
         `Answers`: one per question, the plan's default where none was given, plus
-        ``install_dir`` when it was given. ``updates_time`` takes any 24-hour time
-        (stored as ``HH:MM``) and ``install_dir`` any folder; every other answer must be
-        one of its question's options.
+        ``install_dir`` and ``releases`` when they were given. ``updates_time`` takes any
+        24-hour time (stored as ``HH:MM``), ``install_dir`` any folder, and ``releases``
+        ``all`` or offered names joined by commas (any well-formed names when the plan
+        doesn't ask it, since the install checks them against the index); every other
+        answer must be one of its question's options.
 
     Raises:
         SetupError: EMB-73 for a question the plan doesn't ask, an answer that isn't one
@@ -588,6 +661,11 @@ def parse_answers(plan, items=None, path=None):
             answers[key] = value
         elif key in questions:
             answers[key] = _checked(questions[key], value)
+        elif key == _RELEASES_ANSWER:
+            # No releases question: an install whose first try stopped after it began (so
+            # it now reads as existing) can still be a fresh install that adds what was
+            # answered. The names are checked against the index when it is read.
+            answers[key] = _releases_words(value)
         else:
             answerable = [*questions, *([] if _FOLDER_ANSWER in questions else [_FOLDER_ANSWER])]
             raise _mismatch(
@@ -813,6 +891,10 @@ def _for_this_run(ctx, answers, steps, run, job):
     from installer import claude_step, desktop
 
     inner = dict(steps)
+    releases = answers.get(_RELEASES_ANSWER)
+    if releases is not None:  # a fresh install adds what was answered, without the picker
+        run_import = steps["run_import"]
+        inner["run_import"] = lambda *a, **kw: run_import(*a, **{**kw, "releases": releases})
     inner["propose"] = _no_proposal
     inner["waiting"] = lambda: []
     inner["has_terminal"] = lambda: False

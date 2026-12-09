@@ -494,7 +494,9 @@ def _install_deps(machine, console, stills):
         )
         stills.save(console, "check", title)
 
-    def run_import(con, repo_root, password, *, repo, force_baseline):
+    def run_import(con, repo_root, password, *, repo, force_baseline, **_release_choice):
+        # The demo machine installs the single-release feed (wiring_fn only, so no release
+        # routing): the wizard's release picker (choose_releases) is never reached.
         return import_step.run_import(
             con,
             repo_root,
