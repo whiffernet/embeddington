@@ -6,6 +6,7 @@ install and an update say what each release did; a failed release gets its card.
 is a recording fake (``tests.installer.test_cli``); nothing reaches a store or a network.
 """
 
+import pytest
 from rich.console import Console
 
 from consumer.releases.index import parse_index
@@ -240,12 +241,12 @@ def test_a_release_that_failed_on_install_gets_its_card():
 # --- updates ---
 
 
-def _update_with(result, *, rec=None):
+def _update_with(result, *, rec=None, code=0):
     rec = rec or Recorder(state=ALL_GOOD)
     deps = make_deps(rec)
     deps["run_import"] = lambda *_a, **_k: result
     con = recording()
-    assert cli.main([], console=con, deps=deps, input_fn=lambda: "u") == 0
+    assert cli.main([], console=con, deps=deps, input_fn=lambda: "u") == code
     return rec, con.export_text()
 
 
@@ -258,7 +259,7 @@ def test_an_update_lists_each_release_and_shows_a_failed_ones_card():
     result["releases"]["warnings"] = ["The keyword search lane wasn't filled. (It said: 503)"]
     result["releases"]["pruned"] = ["Removed the backup migrate-x from 2026-11-01."]
 
-    _rec, text = _update_with(result)
+    _rec, text = _update_with(result, code=1)  # a release failed (R76)
 
     receipt = text[text.index("Receipt") :]
     assert "brazil: applied 2 update(s) (follows the current release)" in receipt
@@ -359,3 +360,48 @@ def test_a_lone_release_is_named_not_counted():
     (brazil,) = [e for e in INDEX.releases if e.name == "brazil"]
     assert release_choice.all_label([brazil]) == ("Brazil: 628 MB download, about 2.5 GB on disk")
     assert release_choice.all_label(INDEX.releases).startswith("All three: ")
+
+
+# --- R76: an update where a release failed exits nonzero ---
+
+
+def _update_exit(result, argv=()):
+    """Run an update with ``result`` as the import's; return (code, rec, smoke calls, text)."""
+    rec = Recorder(state=ALL_GOOD)
+    deps = make_deps(rec)
+    deps["run_import"] = lambda *_a, **_k: result
+    smoked = []
+    deps["mcp_deps_installed"] = lambda: True
+    deps["smoke_test_server"] = lambda: smoked.append(1) or ("ok", "")
+    con = recording()
+    code = cli.main(list(argv), console=con, deps=deps, input_fn=lambda: "u")
+    return code, rec, smoked, con.export_text()
+
+
+def _three(failed=()):
+    card = errors.SetupError("EMB-41", "The download of australia failed.", "Run it again.")
+    result = _added(["brazil", "australia", "zurich"], failed=failed, card=card)
+    rows = result["releases"]["outcomes"]
+    rows[0].update(outcome="updated", applied=2)
+    if "australia" not in failed:
+        rows[1].update(outcome="up-to-date")
+    rows[2].update(outcome="up-to-date")
+    return result
+
+
+def test_an_update_whose_releases_all_worked_or_were_current_exits_0():
+    code, _rec, _smoked, _text = _update_exit(_three())
+    assert code == 0
+
+
+@pytest.mark.parametrize("argv", [(), ("--update",)])
+def test_an_update_where_one_release_failed_exits_1_after_every_step(argv):
+    code, rec, smoked, text = _update_exit(_three(failed=("australia",)), argv)
+
+    assert code == 1  # the code main returns for a failed update
+    assert "claude_wiring" in rec.order and smoked == [1]  # Claude wiring and the smoke check ran
+    receipt = text[text.index("Receipt") :]
+    assert "brazil: applied 2 update(s) (follows the current release)" in receipt
+    assert "australia: failed" in receipt
+    assert "zurich: already current (pinned)" in receipt
+    assert "The download of australia failed." in receipt  # its card, after the receipt

@@ -775,8 +775,12 @@ def _update_flow(console, deps, args, input_fn):
         input_fn: callable() -> str used for interactive prompts.
 
     Returns:
-        0 on success (this flow only raises via the steps it calls, or via the
-        `merge_env` OSError wrap below; a SetupError propagates to `main`'s handler).
+        0 on success. 1, the code `main` returns for a failed update, when any release's
+        outcome is ``failed``: every other step still runs (the receipt and its cards,
+        Claude wiring, the smoke check), so a nightly job's log and any wrapper see the
+        failure without the update stopping early. Otherwise this flow only raises via the
+        steps it calls, or via the `merge_env` OSError wrap below; a SetupError propagates
+        to `main`'s handler.
     """
     pre = deps["git_head"]()
     pull = deps["git_pull"](console)
@@ -896,7 +900,13 @@ def _update_flow(console, deps, args, input_fn):
     for card in cards:
         ui.show_error(console, card)
     _waiting_section(console, deps)
-    return 0
+    return 1 if _a_release_failed(result) else 0
+
+
+def _a_release_failed(result):
+    """Whether any release in a release run's result failed (R76)."""
+    outcomes = (result.get("releases") or {}).get("outcomes", [])
+    return any(row["outcome"] == "failed" for row in outcomes)
 
 
 def _offer_desktop_on_update(console, deps, args, input_fn, smoke):
