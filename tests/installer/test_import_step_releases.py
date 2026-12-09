@@ -738,3 +738,81 @@ def test_a_record_of_the_releases_still_to_add_that_cant_be_written_is_a_note(
         )
         == 1
     )
+
+
+# --- R88: a failed add's card, by the card's own flag, never by its words ---
+
+
+@pytest.mark.parametrize(
+    "exc, fix_command, words",
+    [
+        (
+            urllib.error.URLError("no route to host"),
+            "embeddington releases add b",
+            "The command to run again is embeddington releases add b. ",
+        ),
+        (
+            lexical_index.LexicalIndexError("filename index create failed"),
+            "embeddington bundle",
+            "The command to run again is embeddington releases add b. ",
+        ),
+        (
+            RuntimeError("nobody expected this"),
+            "embeddington bundle",
+            " Then add it with: embeddington releases add b",
+        ),
+    ],
+    ids=["download", "stores", "unexpected"],
+)
+def test_a_failed_adds_card_says_how_to_add_it_and_keeps_a_report_first(
+    tmp_path, monkeypatch, exc, fix_command, words
+):
+    from consumer.releases import add as add_mod
+
+    real = add_mod.add_release
+
+    def add(entry, **kw):
+        if entry.name == "b":
+            raise exc
+        return real(entry, **kw)
+
+    monkeypatch.setattr(add_mod, "add_release", add)
+    stack, legacy = _fresh(tmp_path)
+
+    result = _run(
+        tmp_path, stack.state_dir, wiring_fn=legacy, release_wiring_fn=lambda: wiring(stack)
+    )
+
+    card = {r["release"]: r for r in result["releases"]["outcomes"]}["b"]["card"]
+    assert card.friendly.startswith("b wasn't added: ")
+    assert words in card.fix
+    assert card.fix_command == fix_command
+
+
+def test_every_card_that_says_run_the_same_command_again_carries_the_rerun_flag():
+    """R88: the flag, not the words, decides; this keeps the two in step for every card."""
+    from installer.engine import release_cards
+
+    rules = {rule.build: rule for rule in release_cards._RULES}
+    assert len(rules) > 20  # every card's builder, not a vacuous few
+    for build, rule in rules.items():
+        card = build(rule.code, _AnyError("x"), None)
+        assert card.rerun == ("same command again" in card.fix), build.__name__
+
+
+class _AnyError(Exception):
+    """Stands in for any error a card reads: sizes are numbers, every other field is "x"."""
+
+    needed, free = 10, 1
+
+    def __getattr__(self, name):
+        return "x"
+
+
+def test_a_cards_rerun_flag_survives_the_note_a_change_adds():
+    from installer.engine import release_cards
+
+    exc = urllib.error.URLError("no route to host")
+    exc.add_note("Everything was put back.")
+    card = release_cards.release_error(exc)
+    assert card.rerun and card.friendly.endswith("Everything was put back.")

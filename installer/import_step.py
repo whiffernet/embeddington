@@ -423,21 +423,30 @@ def _named_card(name, err, *, how):
 
     ``how`` is what failed. ``"update"``: the update of it (some of its diffs may have gone in
     first). ``"install"``: its add, in a fresh install that added nothing, so the cause's own
-    fix (running the install again) stands. ``"add"``: its add, in a fresh install that
-    finished with other releases in place, so the fix is the release's add command.
+    fix (running the install again) stands. ``"add"``: its add, in a run that went on without
+    it, so the release's add command is what to run (R88): it is the command to run again when
+    the cause says to (``rerun``), and the step after the cause's own fix otherwise. The cause's
+    own fix command (a report first, ``embeddington bundle``) is kept when it has one.
     """
     if how != "add":
         words = f"The update of {name} failed" if how == "update" else f"{name} wasn't added"
         return SetupError(
-            err.code, f"{words}: {err.friendly}", err.fix, fix_command=err.fix_command
+            err.code,
+            f"{words}: {err.friendly}",
+            err.fix,
+            fix_command=err.fix_command,
+            rerun=err.rerun,
         )
     command = f"embeddington releases add {name}"
-    then = "Here that command is" if "same command" in err.fix else "Then add it with"
+    if err.rerun:
+        fix = f"The command to run again is {command}. {err.fix}"
+    else:
+        fix = f"{err.fix} Then add it with: {command}"
     return SetupError(
         err.code,
         f"{name} wasn't added: {err.friendly}",
-        f"{err.fix} {then}: {command}",
-        fix_command=command,
+        fix,
+        fix_command=err.fix_command or command,
     )
 
 

@@ -60,8 +60,8 @@ SAME_MIGRATE = (
 MIGRATE_UNDO = "embeddington releases migrate --undo"
 
 
-def _card(code, friendly, fix, command=None):
-    return SetupError(code, friendly, fix, fix_command=command)
+def _card(code, friendly, fix, command=None, *, rerun=False):
+    return SetupError(code, friendly, fix, fix_command=command, rerun=rerun)
 
 
 # --- each card's words (the code comes from the table) ---
@@ -156,6 +156,7 @@ def _check_failed(code, exc, _work_dir):
         code,
         f"Release {exc.release!r} failed a check: {exc.detail}.",
         "Run the same command again. If it fails the same way, " + BUNDLE_FIX,
+        rerun=True,
     )
 
 
@@ -178,6 +179,7 @@ def _not_enough_disk(code, exc, work_dir):
         f"and only {human_size(exc.free)} is free. Nothing was changed.",
         f"Free at least {human_size(max(exc.needed - exc.free, 0))} on {where}, then run the "
         "same command again.",
+        rerun=True,
     )
 
 
@@ -196,6 +198,7 @@ def _busy(code, _exc, _work_dir):
         "Another embeddington change (an update, an add, a drop or a migrate) is running on "
         "this install, so this one didn't start. Nothing was changed.",
         "Wait for it to finish, then run the same command again.",
+        rerun=True,
     )
 
 
@@ -241,6 +244,7 @@ def _checksum(code, _exc, _work_dir):
         code,
         "A downloaded file didn't match its checksum, so nothing from it was used.",
         "Run the same command again: it downloads the file afresh. If it repeats, " + BUNDLE_FIX,
+        rerun=True,
     )
 
 
@@ -249,6 +253,7 @@ def _download(code, exc, _work_dir):
         code,
         f"A download from the release feed failed ({type(exc).__name__}).",
         "Check your internet connection, then run the same command again; downloads start afresh.",
+        rerun=True,
     )
 
 
@@ -257,6 +262,7 @@ def _missing(code, _exc, _work_dir):
         code,
         "A file the release feed should have isn't there (HTTP 404).",
         "Run the same command again in a few minutes; if it repeats, " + BUNDLE_FIX,
+        rerun=True,
     )
 
 
@@ -266,6 +272,7 @@ def _feed(code, exc, _work_dir):
         f"The release feed couldn't be used ({type(exc).__name__}: "
         f"{display.one_line(str(exc), limit=300)}).",
         "Run the same command again later; if it repeats, " + BUNDLE_FIX,
+        rerun=True,
     )
 
 
@@ -276,6 +283,7 @@ def _stores(code, exc, _work_dir):
         f"{display.one_line(str(exc), limit=300)}).",
         "Run the same command again; if it repeats, " + BUNDLE_FIX,
         "embeddington bundle",
+        rerun=True,
     )
 
 
@@ -389,7 +397,13 @@ def release_error(exc: BaseException, *, work_dir: Path | None = None) -> SetupE
     err = rule.build(rule.code, exc, work_dir) if rule else cards.unexpected_error(exc)
     notes = " ".join(str(n) for n in getattr(exc, "__notes__", ()) if n)
     if notes:
-        err = SetupError(err.code, f"{err.friendly} {notes}", err.fix, fix_command=err.fix_command)
+        err = SetupError(
+            err.code,
+            f"{err.friendly} {notes}",
+            err.fix,
+            fix_command=err.fix_command,
+            rerun=err.rerun,
+        )
     return err
 
 
@@ -586,6 +600,7 @@ def failure_card(ctx, wiring, exc: BaseException, *, what: str, in_place) -> Set
             f"{_upper(what)} itself finished, but a step after it failed. {card.friendly}",
             card.fix,
             fix_command=card.fix_command,
+            rerun=card.rerun,
         )
     return card
 

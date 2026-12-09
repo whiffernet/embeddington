@@ -118,9 +118,11 @@ class SetupError(Exception):
         fix: The concrete next action for the user (a command, a URL, a choice).
         fix_command: A single command that carries out the fix, when there is one.
         evidence: What the failing command said (must already be free of secrets).
+        rerun: The fix starts by running the same command again. A caller that shows the
+            card on another command's behalf names that command (R88).
     """
 
-    def __init__(self, code, friendly, fix, *, fix_command=None, evidence=None):
+    def __init__(self, code, friendly, fix, *, fix_command=None, evidence=None, rerun=False):
         if code not in CODES:
             raise ValueError(f"unregistered error code: {code}")
         self.code = code
@@ -128,4 +130,5 @@ class SetupError(Exception):
         self.fix = fix
         self.fix_command = fix_command
         self.evidence = evidence
+        self.rerun = rerun
         super().__init__(f"[{code}] {friendly}")
