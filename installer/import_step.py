@@ -531,6 +531,12 @@ def _update_releases(console, repo_root, state_dir, release_wiring_fn, now):
     return _release_result(doc)
 
 
+_HALF_ADDED = (
+    "{name} was half added by an earlier run; finished it first; drop it with "
+    "`embeddington releases drop {name}` if you don't want it."
+)
+
+
 def _fresh_install(console, repo_root, state_dir, release_wiring_fn, now, releases, choose):
     """Path 3: add the chosen releases to empty stores, the current one following."""
     from consumer.releases import errors as rel
@@ -542,13 +548,15 @@ def _fresh_install(console, repo_root, state_dir, release_wiring_fn, now, releas
         wiring = release_wiring_fn()  # reads the release index
         index = wiring.index
         names = release_changes.choose(releases, index) if releases is not None else None
-        partial = set(release_state.partial_releases_not_held(state_dir, None))
+        partial = release_state.partial_releases_not_held(state_dir, None)
+        partial = [n for n in partial if n in index.names()]
     if names is None:  # the picker asks a person: what it raises is theirs, not a card
         names = list(choose(index)) if choose is not None else index.names()
     names = names or index.names()
-    # A release an earlier add left part of goes first: until it is finished, no other
-    # release may be added beside its data.
-    order = [n for n in names if n in partial] + [n for n in names if n not in partial]
+    # A release an earlier add left part of goes first, chosen or not (R85): until it is
+    # finished, no other release may be added beside its data.
+    unchosen = [n for n in partial if n not in names]
+    order = partial + [n for n in names if n not in partial]
     narrated, _ops = _engine_ops(console, wiring)
     outcomes, warnings, modes = [], [], {}
     for name in order:
@@ -581,6 +589,9 @@ def _fresh_install(console, repo_root, state_dir, release_wiring_fn, now, releas
         modes[name] = mode
         outcomes.append(ReleaseOutcome(name, "added", result.diffs_applied))
         warnings.extend(w for w in result.warnings if w not in warnings)
+    # Only a run that added something gets here, and nothing is added beside an unfinished
+    # release, so each one named was finished.
+    warnings[:0] = [_HALF_ADDED.format(name=n) for n in unchosen]
     if not modes:
         # Nothing was added: the first release's card stops the run, and carries every other
         # release's card for the caller to show and journal (R83).

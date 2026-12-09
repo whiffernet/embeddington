@@ -950,12 +950,14 @@ def _run_wizard(ctx, job, argv, steps, mode, log):
         _say_gathered_releases(job, raised)
     if code == 0 and not raised:
         job.receipt.append(_DONE.get(mode, _INSTALLED))
+        _say_release_notes(job)
         return True
     failed_releases = [] if raised else _failed_releases(job.import_result)
     if failed_releases:
         # R79: the run finished and only releases failed (the wizard exits 1 for that,
         # R76). Name each with its card; the steps after the run still go ahead.
         _say_failed_releases(job, mode, failed_releases)
+        _say_release_notes(job)
         return True
     job.failed = True
     if not raised:
@@ -980,6 +982,13 @@ def _say_gathered_releases(job, raised):
         job.errors.append(cards.card(err))
         job.receipt.append(f"{err.code}: {err.friendly}")
         job.receipt.append(f"To fix it: {err.fix}")
+
+
+def _say_release_notes(job):
+    """Receipt the release run's notes (a half-added release finished first, R85; a step
+    that only warned), as the wizard's own receipt shows them."""
+    doc = (job.import_result or {}).get("releases") or {}
+    job.receipt.extend(f"Note: {warning}" for warning in doc.get("warnings", []))
 
 
 def _failed_releases(result):

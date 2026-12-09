@@ -855,3 +855,20 @@ def test_a_plan_update_whose_retried_import_raised_reports_only_the_stop(box, mo
 
     assert [c["code"] for c in doc["errors"]] == ["EMB-45"]
     assert code == 1
+
+
+def test_a_plan_runs_receipt_carries_the_release_notes(box, monkeypatch, capsys):
+    """R85: what the wizard's receipt notes (a half-added release finished first) is said."""
+    b = _mac_install(box)
+    note = (
+        "b was half added by an earlier run; finished it first; drop it with "
+        "`embeddington releases drop b` if you don't want it."
+    )
+    result = _release_update()
+    result["releases"]["warnings"] = [note]
+    b.deps["run_import"] = lambda *_a, **_k: result
+
+    code, doc = _answer_update(b, monkeypatch, capsys)
+
+    assert f"Note: {note}" in doc["receipt"]
+    assert code == doc["exit_code"] == 3 and doc["ok"] is True  # waiting on its proposals

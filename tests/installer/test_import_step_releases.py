@@ -433,6 +433,55 @@ def test_a_fresh_install_left_part_way_finishes_that_release_first(tmp_path):
     assert set(state_mod.load(stack.state_dir).held) == {"a", "b"}
 
 
+def _half_added(stack, name):
+    """Stores holding only part of ``name``'s add, its marker beside them."""
+    marker = state_mod.restoring_path(stack.state_dir, name)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({"op": "add", "release": name}))
+    stack.qclient.exists = True
+    stack.qclient.points = {"p1": {"vector": [0.1, 0.2, 0.3, 0.5], "payload": {"release": name}}}
+
+
+@pytest.mark.parametrize("choice", [{"releases": "a"}, {"choose_releases": lambda _i: ["a"]}])
+def test_a_resumed_fresh_install_finishes_the_half_added_release_first_and_says_why(
+    tmp_path, choice
+):
+    """R85: b was half added and this run chose only a; b is finished first, and said."""
+    stack, legacy = _fresh(tmp_path)
+    _half_added(stack, "b")
+
+    result = _run(
+        tmp_path,
+        stack.state_dir,
+        wiring_fn=legacy,
+        release_wiring_fn=lambda: wiring(stack),
+        **choice,
+    )
+
+    assert result["releases"]["chosen"] == ["b", "a"]
+    assert set(state_mod.load(stack.state_dir).held) == {"a", "b"}
+    assert result["releases"]["warnings"] == [
+        "b was half added by an earlier run; finished it first; drop it with "
+        "`embeddington releases drop b` if you don't want it."
+    ]
+
+
+def test_a_resumed_fresh_install_that_chose_the_half_added_release_says_nothing_more(tmp_path):
+    stack, legacy = _fresh(tmp_path)
+    _half_added(stack, "b")
+
+    result = _run(
+        tmp_path,
+        stack.state_dir,
+        wiring_fn=legacy,
+        release_wiring_fn=lambda: wiring(stack),
+        releases="b",
+    )
+
+    assert result["releases"]["chosen"] == ["b"]
+    assert result["releases"]["warnings"] == []
+
+
 # --- pruning the migrate backups ---
 
 
