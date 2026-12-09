@@ -125,23 +125,34 @@ def _read_line(path):
 def _releases(env, home):
     """The ``releases`` section, or None for an install with no release state and no backups.
 
-    ``held`` is None when the release state can't be read. A failure is listed under
+    ``install`` is ``"releases"`` with a release state and ``"single-release"`` without one
+    (backups only); ``held`` is None when the release state can't be read. A failure is listed under
     ``repeated_failures`` once a release has failed the same way two runs in a row (R34);
     ``kept`` lists every migrate backup and drop journal still on disk, including one an
     undo kept and one no state names, so a person can see what takes space.
     """
-    # Imported here: they need the installed package, which the installer's own modules
-    # do not assume at import time.
+    # Imported on use, as in installer.state: the release engine is needed only when a
+    # status is collected.
     from consumer.releases import state as release_state
     from consumer.releases.errors import ReleaseStateError
     from installer.engine.release_verbs import kept_backups
 
     state_dir = state_paths.resolve_state_dir(env, home)
-    kept = kept_backups(state_dir / "releases" / "backups")
+    try:
+        kept = kept_backups(state_dir / "releases" / "backups")
+    except OSError:  # a folder that can't be listed hides nothing the doctor would fix
+        kept = []
     has_state = release_state.state_path(state_dir).exists()
     if not has_state and not kept:
         return None
-    doc = {"held": [], "default": None, "newest": None, "repeated_failures": [], "kept": kept}
+    doc = {
+        "install": "releases" if has_state else "single-release",
+        "held": [],
+        "default": None,
+        "newest": None,
+        "repeated_failures": [],
+        "kept": kept,
+    }
     if not has_state:
         return doc
     try:
@@ -299,6 +310,8 @@ def _render_releases(console, releases):
             f"  Releases: {escape(', '.join(releases['held']))} · searches use "
             f"{escape(str(searches))}{escape(newest)}"
         )
+    elif releases["install"] == "releases":
+        console.print("  Releases: [red]✗[/red] no release is held")
     else:
         console.print("  Releases: this install follows the single-release feed")
     for item in releases["kept"]:

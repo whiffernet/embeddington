@@ -589,7 +589,8 @@ def _release_lines(doc, label):
         label: The first line's left column (``"  Releases: "``); later lines line up.
 
     Returns:
-        The lines, without a trailing newline.
+        The lines, without a trailing newline, markup-escaped (notes quote what a store or
+        the feed said, brackets included).
     """
     pad = " " * len(label)
     lines = [
@@ -597,7 +598,7 @@ def _release_lines(doc, label):
     ]
     lines += [f"{pad}Note: {warning}" for warning in doc.get("warnings", [])]
     lines += [f"{pad}{line}" for line in doc.get("pruned", [])]
-    return lines
+    return [escape(line) for line in lines]
 
 
 def _after_releases(console, deps, result):

@@ -76,8 +76,8 @@ def _mcp_password_resolvable(repo_root):
 
 def _release_fields(env, home):
     """The release-install fields of `InstallState`, as keyword arguments."""
-    # Imported here: the release state module needs the installed package, and this module
-    # is also read where only the installer's own files are.
+    # Imported on use: they bring in the release engine and import_step's store clients,
+    # which this module's other users (InstallState in tests and scripts) don't need.
     from consumer.releases import state as release_state
     from consumer.releases.errors import ReleaseStateError
     from installer import import_step

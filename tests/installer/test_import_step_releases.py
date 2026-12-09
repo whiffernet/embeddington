@@ -495,3 +495,20 @@ def test_the_single_release_path_reports_the_feeds_retirement_date(tmp_path):
 def test_legacy_retires_on_is_none_without_the_file(tmp_path):
     env = {"EMBEDDINGTON_HOME": str(tmp_path / "state")}
     assert import_step.legacy_retires_on(env, tmp_path) is None
+
+
+def test_a_fresh_install_answered_all_holds_every_release_without_the_picker(tmp_path):
+    """The plan's default answer is "all"."""
+    stack, legacy = _fresh(tmp_path)
+
+    _run(
+        tmp_path,
+        stack.state_dir,
+        wiring_fn=legacy,
+        release_wiring_fn=lambda: wiring(stack),
+        releases="all",
+        choose_releases=_never,
+    )
+
+    held = state_mod.load(stack.state_dir).held
+    assert {n: h.mode for n, h in held.items()} == {"a": "follow-current", "b": "pinned"}

@@ -389,10 +389,20 @@ def test_status_shows_the_backups_still_kept_even_after_an_undo(tmp_path):
     got = collect(tmp_path)
     (kept,) = got["releases"]["kept"]
     assert kept["path"] == str(folder) and kept["kind"] == "migrate backup"
-    assert got["releases"]["held"] == []
+    assert got["releases"]["held"] == [] and got["releases"]["install"] == "single-release"
     out = Console(file=io.StringIO(), force_terminal=False, width=200)
     status.render_status(out, got)
     assert "migrate-20261101T000000Z" in out.file.getvalue()
+    assert "follows the single-release feed" in out.file.getvalue()
+
+
+def test_a_release_state_holding_nothing_says_so(tmp_path):
+    _release_state(tmp_path)
+    got = collect(tmp_path)
+    assert got["releases"]["install"] == "releases" and got["releases"]["held"] == []
+    out = Console(file=io.StringIO(), force_terminal=False, width=200)
+    status.render_status(out, got)
+    assert "no release is held" in out.file.getvalue()
 
 
 def test_a_damaged_release_state_is_reported_not_raised(tmp_path):

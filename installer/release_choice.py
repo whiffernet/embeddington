@@ -71,14 +71,12 @@ def rows(entries) -> list[str]:
 
 
 def all_label(entries) -> str:
-    """``"All three: 1.7 GB download, about 6.9 GB on disk"``."""
+    """``"All three: 1.7 GB download, about 6.9 GB on disk"``; a lone release by its label."""
     entries = list(entries)
     download = sum(e.baseline_size_bytes for e in entries)
     disk = sum(e.disk_estimate_bytes for e in entries)
-    return (
-        f"All {count_word(len(entries))}: {human_size(download)} download, about "
-        f"{human_size(disk)} on disk"
-    )
+    head = entries[0].label if len(entries) == 1 else f"All {count_word(len(entries))}"
+    return f"{head}: {human_size(download)} download, about {human_size(disk)} on disk"
 
 
 def entry_words(entry) -> str:

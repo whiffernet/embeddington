@@ -343,3 +343,19 @@ def test_a_repair_of_a_single_release_install_says_how_to_move_too():
     assert cli.main([], console=con, deps=deps, input_fn=answers("r", "", "", "", "")) == 0
     text = " ".join(con.export_text().split())
     assert RETIRING in text and "Version: abc" in text
+
+
+def test_a_note_with_brackets_is_printed_as_it_was_said():
+    result = _added(["brazil"])
+    result["releases"]["warnings"] = ["The lane said [bold]nothing[/bold] and [x] stayed."]
+    result["releases"]["pruned"] = ["Removed /state/[draft]/migrate-x."]
+    _rec, text = _update_with(result)
+    receipt = text[text.index("Receipt") :]
+    assert "The lane said [bold]nothing[/bold] and [x] stayed." in receipt
+    assert "Removed /state/[draft]/migrate-x." in receipt
+
+
+def test_a_lone_release_is_named_not_counted():
+    (brazil,) = [e for e in INDEX.releases if e.name == "brazil"]
+    assert release_choice.all_label([brazil]) == ("Brazil: 628 MB download, about 2.5 GB on disk")
+    assert release_choice.all_label(INDEX.releases).startswith("All three: ")
