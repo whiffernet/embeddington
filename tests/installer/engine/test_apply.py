@@ -710,7 +710,7 @@ def test_an_update_where_a_release_failed_finishes_names_it_and_exits_1(box, mon
     receipt = doc["receipt"]
     assert not any("didn't finish" in line or "stopped" in line for line in receipt)
     assert "The update finished, but a release failed: australia." in receipt
-    assert "australia: EMB-41 The download of australia failed." in receipt
+    assert "EMB-41: The download of australia failed." in receipt
     assert "To fix it: Run the update again." in receipt
     assert [c["code"] for c in doc["errors"]] == ["EMB-41"]
     # Everything after the run still happened: the Claude line, Desktop, the proposals.
@@ -743,4 +743,38 @@ def test_an_update_that_really_stopped_keeps_its_stopped_receipt(box, monkeypatc
     assert any(line.startswith("The run stopped: EMB-31") for line in doc["receipt"])
     assert not any("finished" in line for line in doc["receipt"])
     assert pending.list_proposals(b.ctx) == []  # nothing is proposed after a stopped run
+    assert code == doc["exit_code"] == 1 and doc["ok"] is False
+
+
+# --- R81: a fresh install through the plan where one release failed ---------------------
+
+
+def test_a_plan_install_holding_one_release_and_failing_the_other_says_so_and_exits_1(
+    box, tmp_path, monkeypatch, capsys
+):
+    from tests.installer.engine.test_release_changes import sized_stack
+    from tests.installer.test_release_wizard import journal, real_import
+
+    b = box()
+    stack = sized_stack(tmp_path / "stack")
+    del stack.feeds["b"]  # b's download fails; a is added
+    b.deps["run_import"] = real_import(stack, tmp_path)
+    argv = ["install", "--json"]
+    for item in ("updates=on", "updates_time=07:30", "path_entry=yes"):
+        argv += ["--answer", item]
+
+    code = answers_main(b, monkeypatch, argv)
+    doc = json.loads(capsys.readouterr().out)
+
+    receipt = doc["receipt"]
+    assert "The install finished, but a release failed: b." in receipt
+    assert not any("didn't finish" in line or "stopped" in line for line in receipt)
+    (card_line,) = [line for line in receipt if line.startswith("EMB-41")]
+    assert "b wasn't added:" in card_line
+    assert any("embeddington releases add b" in line for line in receipt)
+    (card,) = doc["errors"]  # once, though the wizard also journaled it
+    assert card["code"] == "EMB-41" and card["fix_command"] == "embeddington releases add b"
+    assert len(journal()) == 1
+    kinds = sorted(p.kind for p in pending.list_proposals(b.ctx))
+    assert kinds == ["path-entry", "schedule-install"]  # the steps after the run went ahead
     assert code == doc["exit_code"] == 1 and doc["ok"] is False

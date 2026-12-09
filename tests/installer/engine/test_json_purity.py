@@ -400,3 +400,27 @@ def test_update_without_json_keeps_the_flows_own_exit_code(machine, monkeypatch)
     m.deps["propose"]("path-entry", {}, "because")  # waiting, yet the plain verb stays 0
     monkeypatch.setattr(cli, "main", lambda *a, **k: 0)
     assert command.main(["update", "--yes"], deps=m.deps) == 0
+
+
+# --- R81: a release that failed in an update is an error card, journaled once ----------------
+
+
+def test_update_json_and_the_errors_journal_name_a_failed_release_once(machine, tmp_path, capfd):
+    from tests.installer.engine.test_release_changes import sized_stack
+    from tests.installer.test_release_wizard import journal, real_import
+
+    m = machine()
+    stack = sized_stack(tmp_path / "stack", "a", "b")
+    del stack.feeds["b"]  # b's update fails; a is current
+    m.deps["run_import"] = real_import(stack, tmp_path)
+
+    code, doc, _ = run_json(["update", "--json", "--yes"], m.deps, capfd)
+
+    assert code == doc["exit_code"] == 1 and doc["ok"] is False
+    (card,) = doc["errors"]
+    assert card["code"] == "EMB-41" and card["summary"].startswith("The update of b failed:")
+    (entry,) = journal()
+    assert entry["summary"] == card["summary"] and entry["flow"] == "update"
+
+    code, listed, _ = run_json(["errors", "--json"], m.deps, capfd)
+    assert [e["summary"] for e in listed["errors"]] == [card["summary"]]

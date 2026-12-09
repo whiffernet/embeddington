@@ -601,12 +601,25 @@ def _release_lines(doc, label):
     return [escape(line) for line in lines]
 
 
-def _after_releases(console, deps, result):
-    """Queue a release run's proposals for a person; return its failed releases' cards.
+def _after_releases(console, deps, result, *, flow):
+    """Queue a release run's proposals; journal its failed releases' cards and return them.
 
     A proposal that can't be queued is said, and the run still finishes: the update did
-    what it could, and the proposal comes back on the next one.
+    what it could, and the proposal comes back on the next one. Each failed release's card
+    goes in the errors journal once, here (R81), so ``embeddington errors`` and
+    ``update --json`` name it; the plan path reports the same card without journaling it.
+
+    Args:
+        console: rich Console.
+        deps: the step-function bundle (``propose``).
+        result: ``run_import``'s result.
+        flow: The flow the journal records ("install", "repair", "update").
+
+    Returns:
+        The failed releases' cards, to show after the receipt.
     """
+    from installer.engine import cards as journal
+
     doc = result.get("releases")
     if not doc:
         return []
@@ -619,7 +632,10 @@ def _after_releases(console, deps, result):
                 f"[yellow]Couldn't queue {escape(kind)} of {escape(name)}: "
                 f"{escape(exc.friendly)}[/yellow]"
             )
-    return [row["card"] for row in doc["outcomes"] if row.get("card") is not None]
+    failed = [row["card"] for row in doc["outcomes"] if row.get("card") is not None]
+    for card in failed:
+        journal.record(_state_dir(), card, flow=flow)
+    return failed
 
 
 def _retiring_line(result):
@@ -849,7 +865,7 @@ def _update_flow(console, deps, args, input_fn):
     result, points, entities = _import_with_readiness_retry(console, deps, args, password)
     did["data_mode"], did["applied"] = result.get("mode"), result.get("applied", 0)
     did["releases"], did["retiring"] = result.get("releases"), _retiring_line(result)
-    cards = _after_releases(console, deps, result)
+    cards = _after_releases(console, deps, result, flow="update")
     deps["record_update"](did["data_mode"], pull_ok=(pull.rc == 0))
 
     # Prompt-free, and idempotent: this is the line that repairs an install wired by an
@@ -1418,7 +1434,14 @@ def _gate_preflight(console, results):
 
 
 def _install_flow(console, deps, st, args, input_fn):
-    """Fresh install or resume: every step self-skips when state says it's done."""
+    """Fresh install or resume: every step self-skips when state says it's done.
+
+    Returns:
+        0 when it finished. 1, as for an update (R76), when it finished but a release
+        failed (a fresh install's add, or a repair's update of a release): every step
+        still ran, and the receipt and the release's card say what failed. A SetupError
+        propagates to `main`'s handler.
+    """
     results = deps["run_preflight"](console)
     _gate_preflight(console, results)
     deps["ensure_docker"](console, args.yes, input_fn)
@@ -1441,7 +1464,7 @@ def _install_flow(console, deps, st, args, input_fn):
             console, index, assume_yes=args.yes, input_fn=input_fn
         ),
     )
-    cards = _after_releases(console, deps, result)
+    cards = _after_releases(console, deps, result, flow="repair" if args.repair else "install")
     points, entities = deps["proof_of_life"](console)
     console.print(
         f"[green]✓[/green] {points:,} vectors · {entities:,} entities — she's a real graph, man."
@@ -1488,7 +1511,7 @@ def _install_flow(console, deps, st, args, input_fn):
     for card in cards:
         ui.show_error(console, card)
     _waiting_section(console, deps)
-    return 0
+    return 1 if _a_release_failed(result) else 0
 
 
 def _menu(console, deps, st, args, input_fn):

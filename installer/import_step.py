@@ -249,7 +249,8 @@ def run_import(
         single-release feed stops updating, or None; see `legacy_retires_on`). On a release
         path, the same keys (``mode`` is ``"releases"``, ``cursor`` None) plus ``releases``:
         ``outcomes`` (one dict per release: ``release``, ``outcome``, ``applied``,
-        ``incomplete``, ``mode``, ``repeats`` and ``card``, the SetupError of a failed one),
+        ``incomplete``, ``mode``, ``repeats`` and ``card``, the SetupError of a failed one,
+        which names the release; on a fresh install its fix is the release's add command),
         ``proposals`` (``kind``, ``release``, ``why``, for the caller to queue), ``warnings``
         (sentences), ``pruned`` (one line per migrate backup removed) and, on a fresh
         install, ``chosen`` (the releases it tried, in the order it tried them).
@@ -398,8 +399,35 @@ def _prune(state_dir, now):
     return lines
 
 
-def _release_doc(state_dir, outcomes, proposals, warnings, *, work_dir, modes=None):
-    """The ``releases`` part of a release path's result (see `run_import`)."""
+def _named_card(name, err, *, adding):
+    """A failed release's card, naming the release (R81): it is journaled and shown alone.
+
+    An update's failure says the update of it failed (some of its diffs may have gone in
+    first). A fresh install's failed add keeps its cause and gets the release's add command
+    as its fix, since the install itself finished with the other releases in place.
+    """
+    if not adding:
+        return SetupError(
+            err.code,
+            f"The update of {name} failed: {err.friendly}",
+            err.fix,
+            fix_command=err.fix_command,
+        )
+    command = f"embeddington releases add {name}"
+    then = "Here that command is" if "same command" in err.fix else "Then add it with"
+    return SetupError(
+        err.code,
+        f"{name} wasn't added: {err.friendly}",
+        f"{err.fix} {then}: {command}",
+        fix_command=command,
+    )
+
+
+def _release_doc(state_dir, outcomes, proposals, warnings, *, work_dir, modes=None, adding=False):
+    """The ``releases`` part of a release path's result (see `run_import`).
+
+    ``adding`` marks a fresh install's adds, whose failed releases' cards name the add command.
+    """
     from installer.engine import release_cards
 
     try:
@@ -412,6 +440,8 @@ def _release_doc(state_dir, outcomes, proposals, warnings, *, work_dir, modes=No
         last = (held[o.release].last_update or {}) if o.release in held else {}
         repeats = last.get("repeats") if o.outcome == "failed" else None
         card = release_cards.release_error(o.error, work_dir=work_dir) if o.error else None
+        if card is not None:
+            card = _named_card(o.release, card, adding=adding)
         rows.append(
             {
                 "release": o.release,
@@ -545,7 +575,9 @@ def _fresh_install(console, repo_root, state_dir, release_wiring_fn, now, releas
         raise release_cards.release_error(failed, work_dir=wiring.work_dir) from failed
     _persist_kg_schema(repo_root, wiring.endpoints.kg_schema)
     persist_legacy_releases(repo_root, True)
-    doc = _release_doc(state_dir, outcomes, [], warnings, work_dir=wiring.work_dir, modes=modes)
+    doc = _release_doc(
+        state_dir, outcomes, [], warnings, work_dir=wiring.work_dir, modes=modes, adding=True
+    )
     doc["chosen"] = order
     return _release_result(doc)
 

@@ -231,7 +231,7 @@ def test_a_release_that_failed_on_install_gets_its_card():
     deps["run_import"] = _fresh_import(rec, failed=("zurich",), card=card)
     con = recording()
 
-    assert cli.main(["--yes"], console=con, deps=deps, input_fn=_never_asked) == 0
+    assert cli.main(["--yes"], console=con, deps=deps, input_fn=_never_asked) == 1  # R81
 
     text = con.export_text()
     assert "zurich: failed" in text
@@ -405,3 +405,86 @@ def test_an_update_where_one_release_failed_exits_1_after_every_step(argv):
     assert "australia: failed" in receipt
     assert "zurich: already current (pinned)" in receipt
     assert "The download of australia failed." in receipt  # its card, after the receipt
+
+
+# --- R81: every failed release is journaled once and on every receipt ---
+
+
+def real_import(stack, root):
+    """The real ``run_import`` on ``stack``'s fakes, called the way the wizard calls it.
+
+    Its cards are the real ones (named, with the add command on a fresh install); nothing
+    reaches a store, a feed or the network.
+    """
+    from installer import import_step
+    from tests.installer.engine.test_release_changes import wiring
+    from tests.releases import fixtures as fx
+
+    repo = root / "import-clone"  # not the context's clone: the plan must still see none
+    (repo / "consumer").mkdir(parents=True, exist_ok=True)
+    (repo / "mcp").mkdir(exist_ok=True)
+    (repo / "consumer" / ".env").write_text(f"ARANGO_ROOT_PASSWORD={fx.CANARY}\n")
+
+    def run_import(console, _root, password, **kw):
+        return import_step.run_import(
+            console,
+            repo,
+            password,
+            env={"EMBEDDINGTON_HOME": str(stack.state_dir)},
+            home=root,
+            cwd=root,
+            update_fn=_never_asked,
+            wiring_fn=lambda *_a: ("rc", stack.qdrant, stack.arango, "importer"),
+            release_wiring_fn=lambda: wiring(stack),
+            now=lambda: fx.NOW,
+            **kw,
+        )
+
+    return run_import
+
+
+def journal():
+    """The errors journal's entries, newest first (the state dir is a tmp_path)."""
+    from installer.engine import cards
+
+    return cards.recent_cards(cli._state_dir(), limit=cards.KEEP)
+
+
+def test_an_install_holding_one_release_and_failing_the_other_says_so_and_exits_1(tmp_path):
+    from tests.installer.engine.test_release_changes import sized_stack
+
+    stack = sized_stack(tmp_path / "stack")
+    del stack.feeds["b"]  # b's download fails; a is added
+    rec = Recorder(state=FRESH)
+    deps = make_deps(rec)
+    deps["run_import"] = real_import(stack, tmp_path)
+    con = recording()
+
+    code = cli.main([], console=con, deps=deps, input_fn=lambda: "")  # Enter: every release
+
+    text = con.export_text()
+    receipt = text[text.index("Receipt") :]
+    assert "a: added (follows the current release)" in receipt
+    assert "b: failed" in receipt
+    assert "b wasn't added:" in receipt  # its card, after the receipt
+    assert "embeddington releases add b" in receipt  # whose fix is the add command
+    (entry,) = journal()  # journaled once
+    assert entry["code"] == "EMB-41" and entry["summary"].startswith("b wasn't added:")
+    assert entry["fix_command"] == "embeddington releases add b"
+    assert entry["flow"] == "install"
+    assert code == 1  # R76: a finished run with a failed release exits 1
+
+
+def test_a_repair_where_a_release_failed_journals_it_as_a_repair_and_exits_1():
+    stack_card = errors.SetupError("EMB-41", "The update of zurich failed: no route.", "Again.")
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    result = _added(["brazil", "zurich"], failed=("zurich",), card=stack_card)
+    deps["run_import"] = lambda *_a, **_k: result
+    con = recording()
+
+    code = cli.main(["--repair", "--yes"], console=con, deps=deps, input_fn=_never_asked)
+
+    assert "The update of zurich failed: no route." in con.export_text()
+    (entry,) = journal()
+    assert (entry["code"], entry["flow"]) == ("EMB-41", "repair")
+    assert code == 1

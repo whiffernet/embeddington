@@ -930,7 +930,7 @@ def _for_this_run(ctx, answers, steps, run, job):
 def _run_wizard(ctx, job, argv, steps, mode, log):
     """Run the wizard unattended; True when it finished without an error.
 
-    An update that finished with failed releases counts as finished (R79): its exit is 1,
+    A run that finished with failed releases counts as finished (R79, R81): its exit is 1,
     but nothing stopped it, so its receipt names each failed release with its card and the
     steps after the run still go ahead.
     """
@@ -982,8 +982,8 @@ def _say_failed_releases(job, mode, rows):
         if err is None:
             job.receipt.append(f"{row['release']}: failed")
             continue
-        job.errors.append(cards.card(err))
-        job.receipt.append(f"{row['release']}: {err.code} {err.friendly}")
+        job.errors.append(cards.card(err))  # the wizard journaled it: not again here
+        job.receipt.append(f"{err.code}: {err.friendly}")
         job.receipt.append(f"To fix it: {err.fix}")
     job.failed = True  # exit 1, as the wizard's own exit says, even for a row with no card
 
@@ -1159,11 +1159,12 @@ def apply_install(ctx, plan, answers, *, deps=None):
       given by name proposes ``schedule-remove`` when the crontab has the line;
       ``path_entry=yes`` proposes ``path-entry``.
 
-    Claude and the preview-first proposals follow only a run that finished. An update that
-    finished with failed releases (the wizard exits 1 for those) counts as finished: its
-    receipt names each failed release with its card, the steps after it still run, and it
-    exits 1. A run that stopped on an error proposes nothing. Nothing is moved or cloned: a given
-    ``install_dir`` must be this clone. Nothing preview-first is approved or applied here.
+    Claude and the preview-first proposals follow only a run that finished. A run that
+    finished with failed releases (an install, repair or update; the wizard exits 1 for
+    those) counts as finished: its receipt names each failed release with its card, the
+    steps after it still run, and it exits 1. A run that stopped on an error proposes
+    nothing. Nothing is moved or cloned: a given ``install_dir`` must be this clone.
+    Nothing preview-first is approved or applied here.
 
     Args:
         ctx: The EngineContext; its console gets the wizard's output.
