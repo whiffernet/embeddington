@@ -445,6 +445,26 @@ def as_cards(work_dir: Path | None = None):
 # --- the migrate's own command ---
 
 
+def force_baseline_refused() -> SetupError:
+    """``--force-baseline`` on an install that holds releases: refused, naming what works (R86).
+
+    The flag re-restores a single-release install's baseline; a releases install restores one
+    release at a time, by dropping it and adding it again.
+
+    Returns:
+        The EMB-97 card.
+    """
+    return _card(
+        "EMB-97",
+        "--force-baseline re-restores a single-release install, and this install holds "
+        "per-release data, so nothing was done.",
+        "To restore one release from a fresh download, drop it and add it again: "
+        "embeddington releases drop <name>, then embeddington releases add <name> (a release "
+        "whose add didn't finish needs only the add). For an ordinary update, run the same "
+        "command without --force-baseline.",
+    )
+
+
 def migrate_command(releases: str | None) -> str:
     """``embeddington releases migrate``, with ``--releases`` unless every release was chosen."""
     if releases is None or releases.strip() in ("", "all"):

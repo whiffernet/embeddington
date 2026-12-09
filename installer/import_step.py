@@ -223,7 +223,8 @@ def run_import(
             ``mcp/.env`` record the KG schema and that releases are held).
         password: the local Arango root password (from stack.read_password).
         repo: GitHub owner/name for the single-release feed's Releases.
-        force_baseline: forwarded verbatim to updater.update (the legacy path only).
+        force_baseline: forwarded verbatim to updater.update (the legacy path only). On an
+            install with a release state it is refused (EMB-97) before anything is done.
         env: environment mapping (default: os.environ).
         home: home directory (default: Path.home()).
         cwd: current working directory (default: Path.cwd()).
@@ -259,10 +260,11 @@ def run_import(
     Raises:
         SetupError: Legacy path: EMB-41 network, EMB-42 checksum, EMB-43 guard refusal (the
             guard's own message is preserved), EMB-45 any other updater error. Release
-            paths: the card of what stopped the whole run (the release index couldn't be
-            read, another change holds the install, a migrate is unfinished, the state is
-            damaged), or, when a fresh install added none of its releases, the card of the
-            first one it tried, naming it, with the others' cards in its ``other_cards``.
+            paths: the card of what stopped the whole run (``force_baseline`` was given, the
+            release index couldn't be read, another change holds the install, a migrate is
+            unfinished, the state is damaged), or, when a fresh install added none of its
+            releases, the card of the first one it tried, naming it, with the others' cards in
+            its ``other_cards``.
     """
     env = os.environ if env is None else env
     home = Path.home() if home is None else Path(home)
@@ -279,6 +281,10 @@ def run_import(
         release_wiring_fn = functools.partial(_production_release_wiring, repo_root, env, home)
 
     if releases_wired and release_state.state_path(state_dir).exists():
+        if force_baseline:  # never an ordinary update in its place (R86)
+            from installer.engine import release_cards
+
+            raise release_cards.force_baseline_refused()
         result = _update_releases(console, repo_root, state_dir, release_wiring_fn, now)
         result["releases"]["pruned"] = _prune(state_dir, now)
         return result

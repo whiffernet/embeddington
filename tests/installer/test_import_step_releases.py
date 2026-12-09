@@ -135,6 +135,27 @@ def test_a_migrated_install_with_its_old_cursor_still_updates_only_its_releases(
     assert [r["release"] for r in result["releases"]["outcomes"]] == ["a"]
 
 
+def test_force_baseline_on_a_release_install_is_refused_with_the_per_release_recovery(tmp_path):
+    """R86: the flag re-restores a single-release install; here it says so and does nothing."""
+    stack = sized_stack(tmp_path, "a")
+    before = _snapshot(stack.state_dir)
+
+    with pytest.raises(SetupError) as info:
+        _run(
+            tmp_path,
+            stack.state_dir,
+            release_wiring_fn=lambda: wiring(stack),
+            force_baseline=True,
+        )
+
+    card = info.value
+    assert card.code == "EMB-97"
+    assert "--force-baseline" in card.friendly and "single-release" in card.friendly
+    assert "embeddington releases drop <name>" in card.fix
+    assert "embeddington releases add <name>" in card.fix
+    assert _snapshot(stack.state_dir) == before
+
+
 def test_a_feed_index_that_cannot_be_read_is_a_feed_card_and_nothing_is_written(tmp_path):
     """R21: the index is read before anything else, so a failure writes nothing."""
     stack = sized_stack(tmp_path, "a")
