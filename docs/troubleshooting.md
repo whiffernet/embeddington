@@ -354,6 +354,12 @@ The updater hit something other than a network, checksum, or guard failure (a ch
 gap, a schema version mismatch, ...). Re-run the installer; if it repeats, run
 `embeddington-consume update` directly for the full error.
 
+From an `embeddington releases` command (an add, a drop or a migrate), EMB-45 means the
+release feed couldn't be used (a chain gap, a manifest it can't read, a schema it doesn't
+support) or a step that reads or writes your stores failed; the message says which. Run
+the same `embeddington releases` command again. If it fails the same way, run
+`embeddington bundle` and attach the file it writes to an issue.
+
 <a id="emb-46"></a>
 ### EMB-46 — no such release
 
@@ -587,9 +593,11 @@ the migrate stopped before removing anything). Nothing was changed.
 
 An add, a migrate or the migrate's undo stopped part way, and until it is finished
 nothing else may change your releases. The message names the command that finishes it:
-`embeddington releases add <name>` for an add, `embeddington releases migrate` for a
-migrate (it picks up where it stopped), or `embeddington releases migrate --undo` for an
-undo. A migrate that stopped can also be undone instead of finished.
+`embeddington releases add <name>` for an add, or `embeddington releases migrate --undo`
+for an undo. A migrate is finished by running the same `embeddington releases migrate`
+command that began it, with the same `--releases` if you gave one: it picks up where it
+stopped, and plain `embeddington releases migrate` would add every release on offer. A
+migrate that stopped can also be undone instead of finished.
 
 <a id="emb-97"></a>
 ### EMB-97 — this install holds per-release data

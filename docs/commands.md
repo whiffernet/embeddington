@@ -74,7 +74,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
     moves an install made before per-release feeds onto them: it backs up your stores,
     removes the single-release data and adds each release. `--undo` puts the
     single-release install back from that backup while it is kept. Both ask first, as
-    `add` does.
+    `add` does. A migrate that stops is finished by the same command that began it,
+    `--releases` included.
   - `embeddington releases default NAME|current` chooses the release searches use, and
     `embeddington releases pin NAME` (`--off`) keeps a release on its own feed instead of
     following the current one. Both change only your settings for releases, so they just

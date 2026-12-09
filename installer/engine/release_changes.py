@@ -1,4 +1,4 @@
-"""The release Change kinds, the cards for every release-engine error, and the wiring they share.
+"""The release Change kinds and the wiring they share.
 
 Five preview-first kinds are registered here (``installer.engine.pending`` imports this module,
 so ``embeddington approve`` finds them): ``release-add``, ``release-drop``, ``release-readd``,
@@ -7,11 +7,9 @@ alone; its ``preview`` reads the stores and the release index and writes nothing
 runs the engine in ``consumer.releases`` and prints what it is doing as it goes, because a large
 release takes minutes to add or drop.
 
-Every exception the engine raises becomes a card (`release_error`): each release error class
-has its own advice, errors with the same advice share a code, download and checksum errors keep
-EMB-41 and EMB-42, and anything nobody expected is EMB-99 naming only its class. When a change
-finished but publishing the search defaults after it did not, the card says so (EMB-93) and
-names the command that publishes them again.
+Every exception a change raises becomes its card, from the one table in
+`installer.engine.release_cards`; a change that finished but whose search defaults weren't
+published says so (EMB-93) and names the command that publishes them again.
 
 The production wiring (`connect`) is the one place the local stores' addresses and the feed's
 repository are filled in; tests replace it with fakes. Heavy modules (the store clients, zstd,
@@ -20,32 +18,21 @@ the HTTP fetcher) are imported inside functions, so importing this module stays 
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
-import http.client
 import json
 import re
-import urllib.error
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 from consumer.releases import errors as rel
 from consumer.releases import state as state_mod
 from consumer.releases.index import ReleaseEntry, ReleaseIndex, human_size
-from embeddington.errors import (
-    ChainGapError,
-    ChecksumError,
-    EmbeddingtonError,
-    ManifestError,
-    SchemaVersionError,
-)
-from installer.engine import cards, display
+from installer.engine import display
 from installer.engine.changes import Preview, register
 from installer.engine.levels import Level
-from installer.errors import SetupError
+from installer.engine.release_cards import as_cards, failure_card, for_migrate
 
 # Download speed the previews' time estimates assume. Task 12 replaces it with a measured value.
 BYTES_PER_SECOND = 5_000_000
@@ -57,10 +44,6 @@ FEED_REPO = "whiffernet/embeddington"
 FEED_KG_SCHEMA = "v3"  # every per-release feed is a v3 feed
 FOLLOW_CURRENT, PINNED = "follow-current", "pinned"
 _GOOD_OUTCOMES = frozenset({"added", "updated", "up-to-date"})
-_BUNDLE_FIX = (
-    "Run `embeddington bundle`, then open an issue at "
-    "https://github.com/whiffernet/embeddington/issues and attach the file it writes."
-)
 
 
 # --- the wiring ---
@@ -150,472 +133,19 @@ def legacy_cursor(ctx) -> Path:
     return state_paths.default_cursor_path(ctx.env, ctx.home)
 
 
-# --- the cards ---
-
-
-def _card(code, friendly, fix, command=None):
-    return SetupError(code, friendly, fix, fix_command=command)
-
-
-def _undo_unfinished(_exc, _work_dir):
-    return _card(
-        "EMB-96",
-        "An undo of this install's migrate began and didn't finish, so only the undo may "
-        "change the install now. Nothing was changed.",
-        "Run the undo again: embeddington releases migrate --undo",
-        "embeddington releases migrate --undo",
-    )
-
-
-def _migrate_unfinished(_exc, _work_dir):
-    return _card(
-        "EMB-96",
-        "This install's migrate to per-release feeds didn't finish, so only the migrate or "
-        "its undo may change the install now. Nothing was changed.",
-        "Finish it: embeddington releases migrate. Or go back to the single-release install: "
-        "embeddington releases migrate --undo",
-        "embeddington releases migrate",
-    )
-
-
-def _undo_incomplete(exc, _work_dir):
-    return _card(
-        "EMB-96",
-        f"The undo of the migrate didn't finish: {exc.detail}. The backup {exc.backup} and the "
-        "release state are kept.",
-        "Run the undo again: embeddington releases migrate --undo",
-        "embeddington releases migrate --undo",
-    )
-
-
-def _migrate_incomplete(exc, _work_dir):
-    step = (
-        "removing the single-release data"
-        if exc.release is None
-        else f"adding release {exc.release!r}"
-    )
-    cause = exc.__cause__
-    why = f" ({type(cause).__name__})" if cause is not None else ""
-    done = ", ".join(exc.held) or "none"
-    return _card(
-        "EMB-96",
-        f"The migrate stopped while {step}{why}. Releases added so far: {done}.",
-        "Run it again to finish it (it picks up where it stopped): embeddington releases "
-        "migrate. Or go back to the single-release install: embeddington releases migrate --undo",
-        "embeddington releases migrate",
-    )
-
-
-def _unfinished_add(exc, _work_dir):
-    return _card(
-        "EMB-96",
-        f"An earlier add of {exc.release!r} stopped part way and left part of its data in your "
-        "stores, so nothing else can be added until it is finished.",
-        f"Add it again to finish it: embeddington releases add {exc.release}",
-        f"embeddington releases add {exc.release}",
-    )
-
-
-def _not_offered(exc, _work_dir):
-    return _card(
-        "EMB-46",
-        f"The release index doesn't offer a release called {exc.release!r}.",
-        "See the releases on offer: embeddington releases list",
-        "embeddington releases list",
-    )
-
-
-def _not_held(exc, _work_dir):
-    return _card(
-        "EMB-46",
-        f"This install doesn't hold a release called {exc.release!r}.",
-        "See the releases it holds: embeddington releases list",
-        "embeddington releases list",
-    )
-
-
-def _last_release(exc, _work_dir):
-    return _card(
-        "EMB-47",
-        f"{exc.release!r} is the only release this install holds, so dropping it would leave "
-        "nothing to search. Nothing was changed.",
-        f"Add another release first (embeddington releases add <name>), then drop {exc.release}.",
-    )
-
-
-def _check_failed(exc, _work_dir):
-    return _card(
-        "EMB-48",
-        f"Release {exc.release!r} failed a check: {exc.detail}.",
-        "Run the same command again. If it fails the same way, " + _BUNDLE_FIX,
-    )
-
-
-def _legacy(_exc, _work_dir):
-    return _card(
-        "EMB-49",
-        "This install holds the single-release corpus, so releases can't be added, dropped or "
-        "chosen beside it. Nothing was changed.",
-        "Move it to per-release feeds first: embeddington releases migrate (it shows what it "
-        "will do before it changes anything)",
-        "embeddington releases migrate",
-    )
-
-
-def _not_enough_disk(exc, work_dir):
-    where = f"the disk that holds {work_dir}" if work_dir else "the disk your state folder is on"
-    return _card(
-        "EMB-91",
-        f"This needs about {human_size(exc.needed)} of free disk for the download and staging, "
-        f"and only {human_size(exc.free)} is free. Nothing was changed.",
-        f"Free at least {human_size(max(exc.needed - exc.free, 0))} on {where}, then run the "
-        "same command again.",
-    )
-
-
-def _state_damaged(exc, _work_dir):
-    return _card(
-        "EMB-92",
-        f"Your release state file is damaged, so nothing was changed: {exc}.",
-        "Leave the file as it is: it records which releases your stores hold. " + _BUNDLE_FIX,
-        "embeddington bundle",
-    )
-
-
-def _busy(_exc, _work_dir):
-    return _card(
-        "EMB-94",
-        "Another embeddington change (an update, an add, a drop or a migrate) is running on "
-        "this install, so this one didn't start. Nothing was changed.",
-        "Wait for it to finish, then run the same command again.",
-    )
-
-
-def _migrate_refused(exc, _work_dir):
-    return _card(
-        "EMB-95",
-        f"The migrate can't run: {exc.detail}. Nothing was changed.",
-        "See what this install holds: embeddington releases list",
-        "embeddington releases list",
-    )
-
-
-def _undo_refused(exc, _work_dir):
-    return _card(
-        "EMB-95",
-        f"The migrate can't be undone: {exc.detail}. Nothing was changed.",
-        "See what this install holds: embeddington releases list",
-        "embeddington releases list",
-    )
-
-
-def _backup_failed(exc, _work_dir):
-    return _card(
-        "EMB-95",
-        f"The backup taken before the migrate didn't check out ({exc.detail}), so the migrate "
-        "stopped. Nothing was changed, and the unfinished backup was removed.",
-        "Make sure the disk your state folder is on has room for a copy of your stores, then "
-        "run embeddington releases migrate again.",
-        "embeddington releases migrate",
-    )
-
-
-def _migrated(_exc, _work_dir):
-    return _card(
-        "EMB-97",
-        "This install holds per-release data, so the single-release updater won't touch it.",
-        "Use embeddington update: it updates each release this install holds.",
-        "embeddington update",
-    )
-
-
-# Checked in order: a subclass comes before its base (UndoUnfinished before MigrateUnfinished).
-_ENGINE_CARDS: tuple[tuple[type, Callable[[Any, Any], SetupError]], ...] = (
-    (rel.UndoUnfinished, _undo_unfinished),
-    (rel.MigrateUnfinished, _migrate_unfinished),
-    (rel.UndoIncomplete, _undo_incomplete),
-    (rel.MigrateIncomplete, _migrate_incomplete),
-    (rel.UnfinishedAdd, _unfinished_add),
-    (rel.ReleaseNotOffered, _not_offered),
-    (rel.ReleaseNotHeld, _not_held),
-    (rel.LastReleaseRefused, _last_release),
-    (rel.ReleaseCheckFailed, _check_failed),
-    (rel.LegacyInstall, _legacy),
-    (rel.NotEnoughDisk, _not_enough_disk),
-    (rel.ReleaseStateError, _state_damaged),
-    (rel.InstallBusy, _busy),
-    (rel.MigrateRefused, _migrate_refused),
-    (rel.UndoRefused, _undo_refused),
-    (rel.BackupCheckFailed, _backup_failed),
-    (rel.MigratedInstall, _migrated),
-)
-# What the feed's fetcher (urllib) raises. Matched by type, never by name: the store clients
-# have their own errors named HTTPError and ConnectionError, and a store that is down is not a
-# failed download.
-_DOWNLOAD_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException)
-# The same errors by class name, for an update's recorded outcome, which keeps only the name.
-_DOWNLOAD_NAMES = frozenset(
-    {
-        "URLError",
-        "HTTPError",
-        "TimeoutError",
-        "timeout",
-        "ConnectionError",
-        "ConnectionResetError",
-        "ConnectionRefusedError",
-        "ConnectionAbortedError",
-        "BrokenPipeError",
-        "RemoteDisconnected",
-        "IncompleteRead",
-        "HTTPException",
-    }
-)
-_CHECKSUM_NAMES = frozenset({"ChecksumError", "SnapshotChecksumError"})
-_FEED_ERRORS = (ManifestError, SchemaVersionError, ChainGapError)
-
-
-def _named(exc: BaseException, names: frozenset[str]) -> bool:
-    """Whether ``exc``'s class, or a class it derives from, has one of ``names``."""
-    return any(cls.__name__ in names for cls in type(exc).__mro__)
-
-
-def _missing_from_feed(exc: BaseException) -> bool:
-    """The fetcher's 404: a FileNotFoundError naming the URL it asked for."""
-    return (
-        isinstance(exc, FileNotFoundError)
-        and bool(exc.args)
-        and str(exc.args[0]).startswith(("https://", "http://"))
-    )
-
-
-def release_error(exc: BaseException, *, work_dir: Path | None = None) -> SetupError:
-    """Turn anything a release change raised into its card.
-
-    A SetupError is returned unchanged. Each release-engine error has its own advice; download
-    and HTTP errors are EMB-41, checksum errors EMB-42, the feed's and the stores' own errors
-    EMB-45, and anything else EMB-99, which names only the exception's class (its message can
-    carry secrets). A note the engine added to the exception (a drop's rollback says how it
-    went) is kept at the end of the card's text.
-
-    Args:
-        exc: The exception.
-        work_dir: Where downloads go, named by the not-enough-disk card.
-
-    Returns:
-        The card.
-    """
-    if isinstance(exc, SetupError):
-        return exc
-    err = _classify(exc, work_dir)
-    notes = " ".join(str(n) for n in getattr(exc, "__notes__", ()) if n)
-    if notes:
-        err = SetupError(err.code, f"{err.friendly} {notes}", err.fix, fix_command=err.fix_command)
-    return err
-
-
-def _classify(exc: BaseException, work_dir: Path | None) -> SetupError:
-    for cls, build in _ENGINE_CARDS:
-        if isinstance(exc, cls):
-            return build(exc, work_dir)
-    if isinstance(exc, ChecksumError) or _named(exc, _CHECKSUM_NAMES):
-        return _card(
-            "EMB-42",
-            "A downloaded file didn't match its checksum, so nothing from it was used.",
-            "Run the same command again: it downloads the file afresh. If it repeats, "
-            + _BUNDLE_FIX,
-        )
-    if isinstance(exc, _DOWNLOAD_ERRORS):
-        return _card(
-            "EMB-41",
-            f"A download from the release feed failed ({type(exc).__name__}).",
-            "Check your internet connection, then run the same command again; downloads start "
-            "afresh.",
-        )
-    if _missing_from_feed(exc):
-        return _card(
-            "EMB-41",
-            "A file the release feed should have isn't there (HTTP 404).",
-            "Run the same command again in a few minutes; if it repeats, " + _BUNDLE_FIX,
-        )
-    if isinstance(exc, _FEED_ERRORS):
-        return _card(
-            "EMB-45",
-            f"The release feed couldn't be used ({type(exc).__name__}: "
-            f"{display.one_line(str(exc), limit=300)}).",
-            "Run the same command again later; if it repeats, " + _BUNDLE_FIX,
-        )
-    if isinstance(exc, EmbeddingtonError):
-        return _card(
-            "EMB-45",
-            f"A step that reads or writes your stores failed "
-            f"({type(exc).__name__}: {display.one_line(str(exc), limit=300)}).",
-            "Run the same command again; if it repeats, " + _BUNDLE_FIX,
-            "embeddington bundle",
-        )
-    return cards.unexpected_error(exc)
-
-
-# The code each release-engine error's card has, by class name: an update records only the name.
-_OUTCOME_CODES = {
-    "ReleaseNotOffered": "EMB-46",
-    "ReleaseNotHeld": "EMB-46",
-    "LastReleaseRefused": "EMB-47",
-    "ReleaseCheckFailed": "EMB-48",
-    "LegacyInstall": "EMB-49",
-    "NotEnoughDisk": "EMB-91",
-    "ReleaseStateError": "EMB-92",
-    "InstallBusy": "EMB-94",
-    "MigrateRefused": "EMB-95",
-    "UndoRefused": "EMB-95",
-    "BackupCheckFailed": "EMB-95",
-    "UnfinishedAdd": "EMB-96",
-    "MigrateIncomplete": "EMB-96",
-    "MigrateUnfinished": "EMB-96",
-    "UndoIncomplete": "EMB-96",
-    "UndoUnfinished": "EMB-96",
-    "MigratedInstall": "EMB-97",
-}
-
-
-def outcome_code(error_class: str) -> str:
-    """The card code for a release whose last update failed, from its error's class name.
-
-    The update records only the class name (``last_update.error_code``). Download and HTTP
-    errors are EMB-41 and checksum errors EMB-42; a release-engine error has its own code;
-    anything else is EMB-99, shown with the class name (R31).
-
-    Args:
-        error_class: The recorded class name, for example ``"URLError"``.
-
-    Returns:
-        The code, for example ``"EMB-41"``.
-    """
-    if error_class in _CHECKSUM_NAMES:
-        return "EMB-42"
-    if error_class in _DOWNLOAD_NAMES or error_class == "FileNotFoundError":
-        return "EMB-41"
-    return _OUTCOME_CODES.get(error_class, "EMB-99")
-
-
-@contextlib.contextmanager
-def _as_cards(work_dir: Path | None = None):
-    """Raise whatever the block raises as its card; ``hold.work_dir`` may be set inside."""
-    hold = SimpleNamespace(work_dir=work_dir)
-    try:
-        yield hold
-    except SetupError:
-        raise
-    except Exception as exc:  # noqa: BLE001 - every engine failure becomes a card
-        raise release_error(exc, work_dir=hold.work_dir) from exc
+# --- the cards (installer.engine.release_cards) ---
 
 
 def wired(ctx) -> Wiring:
     """`connect`, with any failure turned into its card."""
-    with _as_cards():
+    with as_cards():
         return connect(ctx)
 
 
 def load_state(ctx):
     """The install's release state, or None when it has none; a damaged file is EMB-92."""
-    with _as_cards():
+    with as_cards():
         return state_mod.load(ctx.state_dir())
-
-
-def stale_defaults(state_dir: Path, index: ReleaseIndex) -> bool:
-    """Whether the published search defaults differ from what the state and index say now.
-
-    Reads ``current_release``, ``newest_release`` and ``releases/offered.json`` and compares
-    them with what ``state.publish_search_defaults`` would write. An install that holds no
-    release publishes nothing, so its defaults are never stale.
-
-    Args:
-        state_dir: The install's state directory.
-        index: The release index.
-
-    Returns:
-        True when a publish is owed.
-    """
-    current = state_mod.load(state_dir)
-    if current is None or not current.held:
-        return False
-    resolved, _note = state_mod.resolve_default(current, index)
-    root = Path(state_dir)
-
-    def read(path: Path) -> str | None:
-        try:
-            return path.read_text(encoding="utf-8")
-        except OSError:
-            return None
-
-    if read(root / "current_release") != resolved + "\n":
-        return True
-    if read(root / "newest_release") != index.current + "\n":
-        return True
-    want = [
-        {
-            "name": e.name,
-            "label": e.label,
-            "status": e.status,
-            "frozen_on": e.frozen_on,
-            "held": e.name in current.held,
-        }
-        for e in index.releases
-    ]
-    try:
-        return json.loads(read(root / "releases" / "offered.json") or "null") != want
-    except ValueError:
-        return True
-
-
-def failure_card(ctx, wiring: Wiring, exc: BaseException, *, what: str, in_place) -> SetupError:
-    """The card for a change that raised, told apart by whether the change itself finished.
-
-    When the change is in place and the published search defaults are stale, publishing after
-    it failed: EMB-93, whose command publishes them again. When it is in place and the defaults
-    are current, a step after it failed: the failure's own card, saying the change finished.
-    Otherwise the failure's own card.
-
-    Args:
-        ctx: The EngineContext.
-        wiring: The wiring the change ran with.
-        exc: What it raised.
-        what: The change, in words ("the drop of b").
-        in_place: Callable returning whether the change is in place now.
-
-    Returns:
-        The card.
-    """
-    card = release_error(exc, work_dir=wiring.work_dir)
-    if isinstance(exc, SetupError):
-        return card
-    try:
-        done = bool(in_place())
-        stale = done and stale_defaults(ctx.state_dir(), wiring.index)
-        default = state_mod.load(ctx.state_dir()).default_release if stale else None
-    except Exception:  # noqa: BLE001 - the original failure is the one to report
-        return card
-    if stale:
-        command = f"embeddington releases default {default}"
-        why = display.one_line(f"{type(exc).__name__}: {exc}", limit=200)
-        return _card(
-            "EMB-93",
-            f"{_upper(what)} itself finished, but the search defaults weren't updated ({why}), "
-            "so searches can still use the old default release.",
-            f"Publish them again: {command} (the next embeddington update publishes them too).",
-            command,
-        )
-    if done:
-        return SetupError(
-            card.code,
-            f"{_upper(what)} itself finished, but a step after it failed. {card.friendly}",
-            card.fix,
-            fix_command=card.fix_command,
-        )
-    return card
-
-
-def _upper(text: str) -> str:
-    return text[:1].upper() + text[1:]
 
 
 # --- what the previews say ---
@@ -706,7 +236,7 @@ def check_held(ctx, name: str):
         SetupError: EMB-49 on a single-release install, EMB-46 when the release isn't held,
             EMB-92 when the state file is damaged.
     """
-    with _as_cards():
+    with as_cards():
         current = state_mod.load(ctx.state_dir())
         _refuse_legacy(ctx, current, name)
         if name not in current.held:
@@ -859,10 +389,13 @@ def _persist_schema(ctx, schema: str) -> None:
 def journals_of(folder: Path, name: str) -> list[Path]:
     """Every journal of release ``name`` in ``folder``, kept or rolled back, oldest first.
 
-    A journal is ``drop-<name>-<stamp>...``; the stamp starts with a digit, so another
-    release whose name starts with ``<name>-`` is not matched.
+    A journal is ``drop-<name>-<stamp>...jsonl.zst``, where the stamp is the drop's time with
+    its colons made dashes (``2026-12-05T12-00-00+00-00``). The pattern requires that whole
+    shape straight after ``<name>-``: a release name has no capital ``T``, so another release
+    whose name starts with ``<name>-`` (``au-2027`` beside ``au``) is never matched.
     """
-    pattern = re.compile(rf"^drop-{re.escape(name)}-\d.*\.jsonl\.zst$")
+    stamp = r"\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d"
+    pattern = re.compile(rf"^drop-{re.escape(name)}-{stamp}[^/]*\.jsonl\.zst$")
     if not folder.is_dir():
         return []
     return sorted(p for p in folder.iterdir() if p.is_file() and pattern.match(p.name))
@@ -894,7 +427,7 @@ class ReleaseAdd:
         """Sizes, time and disk for the add; refuses what the add would refuse first."""
         name = _name(params)
         wiring = wired(ctx)
-        with _as_cards(wiring.work_dir):
+        with as_cards(wiring.work_dir):
             from consumer.releases import add as add_mod
 
             entry = _entry(wiring.index, name)
@@ -921,7 +454,7 @@ class ReleaseAdd:
         self.warnings = []
         name = _name(params)
         wiring = wired(ctx)
-        with _as_cards(wiring.work_dir):
+        with as_cards(wiring.work_dir):
             entry = _entry(wiring.index, name)
         mode = FOLLOW_CURRENT if name == wiring.index.current else PINNED
         _say(ctx, f"Adding {name}: {download_words(entry.baseline_size_bytes)}.")
@@ -991,7 +524,7 @@ class ReleaseReadd:
         """What adding it again replaces, downloads and needs."""
         name = _name(params)
         wiring = wired(ctx)
-        with _as_cards(wiring.work_dir):
+        with as_cards(wiring.work_dir):
             from consumer.releases import add as add_mod
 
             entry = _entry(wiring.index, name)
@@ -1030,7 +563,7 @@ class ReleaseReadd:
         self.warnings = []
         name = _name(params)
         wiring = wired(ctx)
-        with _as_cards(wiring.work_dir):
+        with as_cards(wiring.work_dir):
             entry = _entry(wiring.index, name)
             mode = _readd_mode(wiring.index, _held(state_mod.load(ctx.state_dir())), name)
         _say(ctx, f"Adding {name} again: {download_words(entry.baseline_size_bytes)}.")
@@ -1091,7 +624,7 @@ class ReleaseDrop:
 
         name = _name(params)
         wiring = wired(ctx)
-        with _as_cards(wiring.work_dir):
+        with as_cards(wiring.work_dir):
             current = state_mod.load(ctx.state_dir())
             state_mod.refuse_unfinished(current)
             _refuse_legacy(ctx, current, name)
@@ -1233,7 +766,7 @@ class ReleaseMigrate:
         from consumer.releases import migrate as migrate_mod
 
         wiring = wired(ctx)
-        with _as_cards(wiring.work_dir):
+        with as_cards(wiring.work_dir):
             choices = choose(params.get("releases", "all"), wiring.index)
             current = state_mod.load(ctx.state_dir())
             if state_mod.undo_unfinished(current):
@@ -1309,7 +842,7 @@ class ReleaseMigrate:
 
         self.warnings = []
         wiring = wired(ctx)
-        with _as_cards(wiring.work_dir):
+        with as_cards(wiring.work_dir):
             choices = choose(params.get("releases", "all"), wiring.index)
 
         def say(text):
@@ -1348,9 +881,10 @@ class ReleaseMigrate:
                 ops=ops,
             )
         except Exception as exc:
-            raise failure_card(
+            card = failure_card(
                 ctx, wiring, exc, what="the migrate", in_place=lambda: self.is_done(ctx, params)
-            ) from exc
+            )
+            raise for_migrate(card, params.get("releases", "all")) from exc
         _persist_schema(ctx, wiring.endpoints.kg_schema)
         self.warnings = [w for result in results for w in result.warnings]
         done = load_state(ctx)
@@ -1405,7 +939,7 @@ class ReleaseMigrateUndo:
     def preview(self, ctx, params):
         """What the undo restores from which backup; refuses what the undo would refuse."""
         wiring = wired(ctx)
-        with _as_cards(wiring.work_dir):
+        with as_cards(wiring.work_dir):
             current = state_mod.load(ctx.state_dir())
             folder, meta = _backup_of(ctx, current)
         counts = meta.get("counts", {})
@@ -1443,7 +977,7 @@ class ReleaseMigrateUndo:
 
         self.warnings = []
         wiring = wired(ctx)
-        with _as_cards(wiring.work_dir):
+        with as_cards(wiring.work_dir):
             folder, meta = _backup_of(ctx, state_mod.load(ctx.state_dir()))
 
         def say(text):

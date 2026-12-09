@@ -9,6 +9,7 @@ import copy
 import inspect
 import json
 import urllib.error
+from types import SimpleNamespace
 
 import pytest
 
@@ -24,7 +25,7 @@ from embeddington.errors import (
     SchemaVersionError,
 )
 from installer import errors as setup_errors
-from installer.engine import changes, pending, release_changes
+from installer.engine import changes, pending, release_cards, release_changes
 from installer.engine.levels import Level
 from installer.errors import SetupError
 from tests.releases import fixtures as fx
@@ -152,7 +153,7 @@ def test_the_factories_cover_every_engine_error_class():
     "cls", sorted(_engine_error_factories(), key=lambda c: c.__name__), ids=lambda c: c.__name__
 )
 def test_every_engine_error_reaches_its_own_card_never_emb99(cls):
-    err = release_changes.release_error(_engine_error_factories()[cls]())
+    err = release_cards.release_error(_engine_error_factories()[cls]())
     assert isinstance(err, SetupError)
     assert err.code != "EMB-99"
     assert err.code in setup_errors.CODES
@@ -189,7 +190,7 @@ def test_every_engine_error_reaches_its_own_card_never_emb99(cls):
     ids=lambda v: type(v).__name__ if isinstance(v, Exception) else str(v)[:12],
 )
 def test_each_card_gives_its_own_advice(exc, code, words):
-    err = release_changes.release_error(exc)
+    err = release_cards.release_error(exc)
     assert err.code == code
     text = f"{err.friendly} {err.fix}"
     for word in words:
@@ -197,7 +198,7 @@ def test_each_card_gives_its_own_advice(exc, code, words):
 
 
 def test_not_enough_disk_names_both_numbers_and_the_work_folder(tmp_path):
-    err = release_changes.release_error(
+    err = release_cards.release_error(
         rel_errors.NotEnoughDisk(5_000_000_000, 1_200_000_000), work_dir=tmp_path / "work"
     )
     assert "5.0 GB" in err.friendly and "1.2 GB" in err.friendly
@@ -206,7 +207,7 @@ def test_not_enough_disk_names_both_numbers_and_the_work_folder(tmp_path):
 
 def test_a_damaged_state_file_is_never_blamed_on_the_feed():
     """R53: ReleaseStateError is a ManifestError, but its card is about the state file."""
-    err = release_changes.release_error(_engine_error_factories()[rel_errors.ReleaseStateError]())
+    err = release_cards.release_error(_engine_error_factories()[rel_errors.ReleaseStateError]())
     assert err.code == "EMB-92"
     assert "your release state file is damaged" in err.friendly.lower()
     assert "feed" not in f"{err.friendly} {err.fix}".lower()
@@ -214,12 +215,37 @@ def test_a_damaged_state_file_is_never_blamed_on_the_feed():
 
 def test_an_unfinished_undo_is_told_to_run_the_undo_not_the_migrate():
     """UndoUnfinished subclasses MigrateUnfinished: it must be matched first."""
-    undo = release_changes.release_error(rel_errors.UndoUnfinished())
-    migrate = release_changes.release_error(rel_errors.MigrateUnfinished())
+    undo = release_cards.release_error(rel_errors.UndoUnfinished())
+    migrate = release_cards.release_error(rel_errors.MigrateUnfinished())
     assert undo.code == migrate.code == "EMB-96"
     assert undo.fix_command == "embeddington releases migrate --undo"
-    assert migrate.fix_command == "embeddington releases migrate"
     assert "undo" in undo.friendly.lower()
+
+
+@pytest.mark.parametrize(
+    "exc", [rel_errors.MigrateUnfinished(), rel_errors.MigrateIncomplete("b", ["a"])]
+)
+def test_a_migrate_card_without_its_choice_names_no_command_that_might_add_more(exc):
+    """Important 1: plain `releases migrate` adds every offered release; the card can't know
+    the --releases the migrate began with, so it says to run that same command instead."""
+    err = release_cards.release_error(exc)
+    assert err.fix_command is None
+    assert "same embeddington releases migrate" in err.fix and "--releases" in err.fix
+
+
+def test_a_migrate_card_with_its_choice_names_the_exact_command():
+    err = release_cards.for_migrate(
+        release_cards.release_error(rel_errors.MigrateIncomplete("b", [])), "b"
+    )
+    assert err.fix_command == "embeddington releases migrate --releases b"
+    assert "embeddington releases migrate --releases b" in err.fix
+    assert "embeddington releases migrate --undo" in err.fix  # the way back is unchanged
+    every = release_cards.for_migrate(
+        release_cards.release_error(rel_errors.MigrateUnfinished()), "all"
+    )
+    assert every.fix_command == "embeddington releases migrate"
+    undo = release_cards.for_migrate(release_cards.release_error(rel_errors.UndoUnfinished()), "b")
+    assert undo.fix_command == "embeddington releases migrate --undo"
 
 
 @pytest.mark.parametrize(
@@ -238,7 +264,7 @@ def test_an_unfinished_undo_is_told_to_run_the_undo_not_the_migrate():
     ids=lambda v: type(v).__name__ if isinstance(v, Exception) else v,
 )
 def test_download_checksum_and_feed_errors_keep_their_codes(exc, code):
-    assert release_changes.release_error(exc).code == code
+    assert release_cards.release_error(exc).code == code
 
 
 # Named like the store clients' own errors: httpx's (Qdrant's transport) and requests' (Arango's).
@@ -254,13 +280,13 @@ _RequestsConnectionError = type("ConnectionError", (OSError,), {})
 )
 def test_a_store_client_error_named_like_a_download_error_is_not_emb41(exc, capsys):
     """A store that is down is not a failed feed download, whatever its client calls it."""
-    err = release_changes.release_error(exc)
+    err = release_cards.release_error(exc)
     assert err.code == "EMB-99" and type(exc).__name__ in err.friendly
     capsys.readouterr()
 
 
 def test_anything_else_is_emb99_naming_only_the_class(capsys):
-    err = release_changes.release_error(RuntimeError(f"kaboom {fx.CANARY}"))
+    err = release_cards.release_error(RuntimeError(f"kaboom {fx.CANARY}"))
     assert err.code == "EMB-99"
     assert "RuntimeError" in err.friendly
     assert fx.CANARY not in f"{err.friendly} {err.fix}"
@@ -269,7 +295,7 @@ def test_anything_else_is_emb99_naming_only_the_class(capsys):
 
 def test_a_setup_error_passes_through_unchanged():
     original = SetupError("EMB-33", "no password", "re-run the installer")
-    assert release_changes.release_error(original) is original
+    assert release_cards.release_error(original) is original
 
 
 @pytest.mark.parametrize(
@@ -278,17 +304,176 @@ def test_a_setup_error_passes_through_unchanged():
         ("URLError", "EMB-41"),
         ("HTTPError", "EMB-41"),
         ("TimeoutError", "EMB-41"),
+        ("timeout", "EMB-41"),  # socket.timeout's old name
         ("ConnectionResetError", "EMB-41"),
         ("ChecksumError", "EMB-42"),
         ("SnapshotChecksumError", "EMB-42"),
         ("ReleaseCheckFailed", "EMB-48"),
         ("KeyError", "EMB-99"),
-        ("StoreWriteError", "EMB-99"),
+        ("StoreWriteError", "EMB-45"),
+        ("ChainGapError", "EMB-45"),
+        ("ManifestError", "EMB-45"),
     ],
 )
 def test_an_update_outcome_maps_its_error_class_to_a_code(name, code):
     """R31: download and HTTP errors are EMB-41, checksums EMB-42, the rest by class or 99."""
-    assert release_changes.outcome_code(name) == code
+    assert release_cards.outcome_code(name) == code
+
+
+# --- R71: one table, advice that fits a release change ---
+
+
+def _feed_and_store_errors():
+    from consumer.writers import StoreWriteError
+
+    return {
+        "ChainGapError": lambda: ChainGapError("diff 7 does not continue the chain"),
+        "ManifestError": lambda: ManifestError("feed manifest is not valid"),
+        "SchemaVersionError": lambda: SchemaVersionError("feed has schema major 9"),
+        "StoreWriteError": lambda: StoreWriteError("qdrant refused the upsert"),
+        "ChecksumError": lambda: ChecksumError("b.zst does not match"),
+        "SnapshotChecksumError": lambda: restore_ops.SnapshotChecksumError("technology"),
+        "URLError": lambda: urllib.error.URLError("name resolution failed"),
+        "HTTPError": lambda: urllib.error.HTTPError("https://x/y", 503, "unavailable", {}, None),
+        "TimeoutError": lambda: TimeoutError("timed out"),
+        "ConnectionResetError": lambda: ConnectionResetError("reset"),
+        "KeyError": lambda: KeyError("x"),
+    }
+
+
+_AGREEMENT = {
+    **{cls.__name__: make for cls, make in _engine_error_factories().items()},
+    **_feed_and_store_errors(),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_AGREEMENT))
+def test_the_live_card_and_the_recorded_outcome_get_the_same_code(name, capsys):
+    """R71: `releases list` shows a recorded failure with the code its live card has."""
+    exc = _AGREEMENT[name]()
+    assert release_cards.outcome_code(type(exc).__name__) == release_cards.release_error(exc).code
+    capsys.readouterr()
+
+
+def _every_embeddington_error():
+    """Every EmbeddingtonError class in the consumer and the format, by module and name."""
+    import importlib
+    import pkgutil
+
+    import consumer
+    from embeddington import errors as emb
+
+    modules = [emb] + [
+        importlib.import_module(info.name)
+        for info in pkgutil.walk_packages(consumer.__path__, "consumer.")
+    ]
+    found = {}
+    for module in modules:
+        for cls in vars(module).values():
+            if (
+                isinstance(cls, type)
+                and issubclass(cls, emb.EmbeddingtonError)
+                and cls.__module__ == module.__name__
+            ):
+                found[f"{module.__name__}.{cls.__name__}"] = cls
+    return found
+
+
+_EVERY_ERROR = _every_embeddington_error()
+
+
+@pytest.mark.parametrize("qualname", sorted(_EVERY_ERROR))
+def test_every_engine_error_class_shows_one_code_live_and_recorded(qualname, capsys):
+    """R71 guard: a new error class (one subclassing a feed error in a module too heavy for
+    release_cards to import, say) can't show one code live and another in `releases list`."""
+    cls = _EVERY_ERROR[qualname]
+    make = _engine_error_factories().get(cls)
+    exc = make() if make else cls("CANARY-detail")
+    assert release_cards.outcome_code(cls.__name__) == release_cards.release_error(exc).code
+    capsys.readouterr()
+
+
+def test_the_error_walk_finds_the_heavy_modules_errors():
+    """The guard above is not vacuous: it reaches the store writer's and restore_ops' errors."""
+    names = {q.rsplit(".", 1)[1] for q in _EVERY_ERROR}
+    assert {"StoreWriteError", "SnapshotError", "LexicalIndexError", "UnfinishedAdd"} <= names
+    assert len(_EVERY_ERROR) >= 29  # as of this change
+
+
+@pytest.mark.parametrize("name", ["ChainGapError", "ManifestError", "StoreWriteError"])
+def test_feed_and_store_errors_get_advice_that_fits_a_release_change(name):
+    """R71: never EMB-45's single-release advice (re-run the installer, embeddington-consume)."""
+    err = release_cards.release_error(_feed_and_store_errors()[name]())
+    assert err.code == "EMB-45"
+    text = f"{err.friendly} {err.fix}"
+    assert "installer" not in text and "embeddington-consume" not in text
+    assert "Run the same command again" in err.fix
+
+
+def test_the_emb45_troubleshooting_entry_covers_release_commands():
+    from pathlib import Path
+
+    doc = (Path(__file__).parents[3] / "docs" / "troubleshooting.md").read_text()
+    section = doc.split("### EMB-45", 1)[1].split("\n### ", 1)[0]
+    assert "embeddington releases" in section
+
+
+def test_stale_defaults_round_trip(tmp_path):
+    """False right after a real publish; True after a save that publishes nothing."""
+    stack = sized_stack(tmp_path, "a", "b")
+    current = state_mod.load(stack.state_dir)
+    state_mod.publish_search_defaults(stack.state_dir, current, stack.index)
+    assert release_cards.stale_defaults(stack.state_dir, stack.index) is False
+    current.default_release = "b"
+    state_mod.save(stack.state_dir, current)
+    assert release_cards.stale_defaults(stack.state_dir, stack.index) is True
+    state_mod.publish_search_defaults(stack.state_dir, current, stack.index)
+    assert release_cards.stale_defaults(stack.state_dir, stack.index) is False
+    current.default_release = "current"
+    del current.held["b"]
+    state_mod.save(stack.state_dir, current)  # as a drop whose publish failed leaves it
+    assert release_cards.stale_defaults(stack.state_dir, stack.index) is True
+
+
+def test_a_failure_after_a_finished_change_with_current_defaults_says_it_finished(tmp_path):
+    """failure_card's other branch: in place, defaults current, so not EMB-93."""
+    stack = sized_stack(tmp_path, "a", "b")
+    w = SimpleNamespace(index=stack.index, work_dir=stack.work_dir)
+    ctx = SimpleNamespace(state_dir=lambda: stack.state_dir)
+    err = release_cards.failure_card(
+        ctx, w, rel_errors.ReleaseCheckFailed("b", "x"), what="the add of b", in_place=lambda: True
+    )
+    assert err.code == "EMB-48"
+    assert err.friendly.startswith("The add of b itself finished, but a step after it failed.")
+
+
+def test_the_card_mapping_lives_in_release_cards():
+    """R74: Task 10's update receipt imports the mapping from its own module."""
+    for fn in (
+        release_cards.release_error,
+        release_cards.outcome_code,
+        release_cards.failure_card,
+        release_cards.stale_defaults,
+    ):
+        assert fn.__module__ == "installer.engine.release_cards", fn
+
+
+# --- R73: journals of this release only ---
+
+
+def test_journals_of_never_matches_a_release_whose_name_starts_with_this_ones(tmp_path):
+    ours = [
+        "drop-au-2026-12-05T12-00-00+00-00.jsonl.zst",
+        "drop-au-2026-12-05T12-00-00+00-00-2-rolled-back.jsonl.zst",
+    ]
+    theirs = [
+        "drop-au-2027-2026-12-05T12-00-00+00-00.jsonl.zst",  # release au-2027
+        "drop-au-2026-12-2026-12-05T12-00-00+00-00.jsonl.zst",  # release au-2026-12
+    ]
+    for name in ours + theirs:
+        (tmp_path / name).write_bytes(b"x")
+    assert [p.name for p in release_changes.journals_of(tmp_path, "au")] == sorted(ours)
+    assert [p.name for p in release_changes.journals_of(tmp_path, "au-2027")] == [theirs[0]]
 
 
 def test_every_new_code_is_registered():

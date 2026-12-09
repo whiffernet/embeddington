@@ -17,7 +17,7 @@ from consumer.releases import migrate as migrate_mod
 from consumer.releases import state as state_mod
 from consumer.releases.index import human_size
 from installer import command
-from installer.engine import cards, pending, release_changes
+from installer.engine import cards, pending, release_cards, release_changes
 from installer.engine.context import EngineContext
 from installer.errors import SetupError
 from tests.installer.engine.test_release_changes import (
@@ -211,6 +211,71 @@ def test_list_maps_a_failed_update_to_its_card_code(rig):
     assert held["b"]["last_update_code"] == "EMB-41"
 
 
+def test_list_with_no_release_held_yet_says_so(rig):
+    """R75: a migrate saves a state holding nothing before its first add."""
+    rig.legacy()
+    state_mod.save(rig.stack.state_dir, state_mod.ReleaseState(migrate_backup="migrate-x"))
+    res = rig.run("releases", "list")
+    assert res.code == 0
+    assert "no release is held yet" in res.said.lower() and "None" not in res.said
+    assert "same embeddington releases migrate" in res.said and "--releases" in res.said
+    doc = rig.run("releases", "list", "--json").doc
+    assert doc["held"] == [] and doc["searches"] is None and doc["migrate_unfinished"] is True
+
+
+def _drop_left_incomplete(rig, *, message):
+    rig.held("a", "b")
+    rig.stack.index = sized_index(drop=("b",))
+    state_mod.restoring_path(rig.stack.state_dir, "b").write_text('{"op": "drop"}\n')
+    if message:
+        current = rig.state()
+        current.held["b"].last_update = {
+            "at": fx.NOW,
+            "outcome": "not-offered",
+            "applied": 0,
+            "incomplete": True,
+            "message": message,
+        }
+        state_mod.save(rig.stack.state_dir, current)
+
+
+def test_the_incomplete_badge_says_what_the_engine_said(rig):
+    """R75: a drop marker on a release no longer offered is finished by dropping it again."""
+    said = (
+        "the last drop of b did not finish and this release is no longer offered; its data is "
+        "incomplete until it is dropped again"
+    )
+    _drop_left_incomplete(rig, message=said)
+    res = rig.run("releases", "list")
+    assert said in res.said and "add it again" not in res.said
+    doc = rig.run("releases", "list", "--json").doc
+    assert {h["name"]: h["incomplete_note"] for h in doc["held"]}["b"] == said
+
+
+def test_the_incomplete_badge_without_a_message_follows_the_marker(rig):
+    _drop_left_incomplete(rig, message=None)
+    res = rig.run("releases", "list")
+    assert "drop it again (embeddington releases drop b)" in res.said
+    assert "add it again" not in res.said
+
+
+@pytest.mark.parametrize(
+    ("marker", "offered", "says"),
+    [
+        ("{}", True, "add it again (embeddington releases add b)"),
+        ("{}", False, "drop it (embeddington releases drop b)"),
+        ('{"op": "drop"}', True, "drop it again (embeddington releases drop b) or add it again"),
+    ],
+    ids=["add-offered", "add-retired", "drop-offered"],
+)
+def test_the_incomplete_badge_names_a_command_that_finishes_it(rig, marker, offered, says):
+    rig.held("a", "b")
+    if not offered:
+        rig.stack.index = sized_index(drop=("b",))
+    state_mod.restoring_path(rig.stack.state_dir, "b").write_text(marker + "\n")
+    assert says in rig.run("releases", "list").said
+
+
 def test_list_on_a_single_release_install_says_to_migrate(rig):
     rig.legacy()
     res = rig.run("releases", "list")
@@ -328,6 +393,43 @@ def test_an_index_warning_is_a_success_with_a_warning_not_a_card(rig):
     human = rig.run("releases", "list").said  # still a held, whole release
     assert "incomplete" not in human
     assert cards.recent_cards(rig.ctx.state_dir()) == []
+
+
+def _lexical_fails(stack):
+    from consumer import lexical_index
+
+    def failing():
+        raise lexical_index.LexicalIndexError("qdrant said no")
+
+    stack.recorder.ensure_lexical_index = failing
+
+
+def test_a_readd_with_an_index_warning_is_a_success_with_a_warning(rig):
+    """R68/R72: readd's warnings show as for add."""
+    stack = rig.held("a", "b")
+    state_mod.restoring_path(stack.state_dir, "b").write_text("{}\n")
+    _lexical_fails(stack)
+    res = rig.run("releases", "add", "b", "--json", interactive=True, answer="y")
+    assert res.code == 0, res.doc
+    assert res.doc["change"] == "release-readd" and res.doc["status"] == "applied"
+    assert len(res.doc["warnings"]) == 1 and "keyword search" in res.doc["warnings"][0]
+    assert cards.recent_cards(rig.ctx.state_dir()) == []
+
+
+@pytest.mark.parametrize("held", [("a", "b"), ("a",)], ids=["held", "not-held"])
+def test_the_unfinished_add_cards_command_finishes_the_add(rig, held):
+    """R72: the EMB-96 card's exact command works: a held release goes through
+    ReleaseReadd.apply, one not held through the add, and either ends whole."""
+    rig.held(*held)
+    state_mod.restoring_path(rig.stack.state_dir, "b").write_text("{}\n")
+    card = release_cards.release_error(rel_errors.UnfinishedAdd("b"))
+    assert card.fix_command == "embeddington releases add b"
+    res = rig.run(*card.fix_command.split()[1:], "--json", interactive=True, answer="y")
+    assert res.code == 0, res.doc
+    assert res.doc["change"] == ("release-readd" if "b" in held else "release-add")
+    assert res.doc["status"] == "applied"
+    assert "b" in rig.state().held and rig.points_of("b") > 0
+    assert not state_mod.restoring_path(rig.stack.state_dir, "b").exists()
 
 
 def test_add_of_a_release_already_held_is_already_done(rig):
@@ -513,6 +615,15 @@ def test_default_on_a_single_release_install_is_emb49(rig):
     assert res.code == 1 and res.doc["error"]["code"] == "EMB-49"
 
 
+@pytest.mark.parametrize("verb", ["default", "pin", "drop", "add"])
+def test_a_name_that_is_not_a_release_name_is_emb46_never_the_feed_card(rig, verb):
+    """R71: `releases default ../x` used to say the release feed couldn't be used."""
+    rig.held("a", "b")
+    res = rig.run("releases", verb, "../x", "--json")
+    assert res.code == 1 and res.doc["error"]["code"] == "EMB-46"
+    assert "feed" not in res.doc["error"]["summary"].lower()
+
+
 def test_pin_and_unpin(rig):
     rig.held("a", "b")
     res = rig.run("releases", "pin", "a", "--json")
@@ -566,6 +677,42 @@ def test_migrate_at_a_terminal_moves_the_install_and_prints_progress(rig):
     said = rig.ctx.console.file.getvalue().lower()
     assert "backing up" in said and "adding a" in said and "adding b" in said
     assert res.doc["warnings"] == []
+
+
+def test_a_migrate_of_chosen_releases_that_stops_names_its_own_resume_command(rig):
+    """Important 1: the card's command resumes with the same choice, never every release."""
+    import urllib.error
+
+    rig.legacy()
+    real = rig.stack.recorder.download
+
+    def offline(*a, **k):
+        raise urllib.error.URLError("offline")
+
+    rig.stack.recorder.download = offline
+    res = rig.run("releases", "migrate", "--releases", "b", "--json", interactive=True, answer="y")
+    assert res.code == 1
+    card = res.doc["error"]
+    assert card["code"] == "EMB-96"
+    assert card["fix_command"] == "embeddington releases migrate --releases b"
+    assert "embeddington releases migrate --releases b" in card["fix"]
+
+    rig.stack.recorder.download = real
+    again = rig.run(*card["fix_command"].split()[1:], "--json", interactive=True, answer="y")
+    assert again.code == 0, again.doc
+    assert set(rig.state().held) == {"b"}  # only what was chosen: a was never added
+
+
+def test_a_migrate_with_index_warnings_is_a_success_with_warnings(rig):
+    """R68/R72: every add's warning reaches the migrate's document; no card."""
+    rig.legacy()
+    _lexical_fails(rig.stack)
+    res = rig.run("releases", "migrate", "--json", interactive=True, answer="y")
+    assert res.code == 0, res.doc
+    assert res.doc["status"] == "applied" and res.doc["warnings"]
+    assert all("keyword search" in w for w in res.doc["warnings"])
+    assert set(rig.state().held) == set(ALL)
+    assert cards.recent_cards(rig.ctx.state_dir()) == []
 
 
 def test_migrate_undo_passes_the_index_and_puts_the_install_back(rig, monkeypatch):

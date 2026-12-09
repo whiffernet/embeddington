@@ -21,7 +21,7 @@ from consumer.releases import errors as rel
 from consumer.releases import state as state_mod
 from consumer.releases.index import human_size
 from consumer.releases.lock import install_lock
-from installer.engine import display, jsonout, levels, pending
+from installer.engine import display, jsonout, levels, pending, release_cards
 from installer.engine import release_changes as rc
 from installer.engine.changes import REGISTRY
 from installer.engine.levels import Level, Route
@@ -71,17 +71,18 @@ def _list(args, ctx):
     current = rc.load_state(ctx)
     state_dir = Path(ctx.state_dir())
     held = []
+    offering = {e.name for e in wiring.index.releases}
     if current is not None:
         from consumer.releases import stores
 
         for name in sorted(current.held):
             h = current.held[name]
-            with rc._as_cards():
+            with release_cards.as_cards():
                 counts = stores.count_release(wiring.qdrant, wiring.arango, name)
             last = h.last_update or {}
             code = None
             if last.get("outcome") == "failed" and last.get("error_code"):
-                code = rc.outcome_code(str(last["error_code"]))
+                code = release_cards.outcome_code(str(last["error_code"]))
             held.append(
                 {
                     "name": name,
@@ -89,8 +90,7 @@ def _list(args, ctx):
                     "cursor": h.cursor,
                     "last_update": h.last_update,
                     "last_update_code": code,
-                    "incomplete": bool(last.get("incomplete"))
-                    or state_mod.restoring_path(state_dir, name).exists(),
+                    **_incomplete(state_dir, name, last, offered=name in offering),
                     "counts": {
                         "points": counts.points,
                         "entities": counts.entities,
@@ -122,7 +122,7 @@ def _list(args, ctx):
         install = "single-release"
     else:
         install = "none"
-    with rc._as_cards():
+    with release_cards.as_cards():
         partial = state_mod.partial_releases_not_held(state_dir, current)
     folder = state_dir / "releases" / "backups"
     doc = {
@@ -144,6 +144,33 @@ def _list(args, ctx):
     }
     _show_list(ctx, doc)
     return doc, jsonout.EXIT_OK
+
+
+def _incomplete(state_dir: Path, name: str, last: dict, *, offered: bool) -> dict:
+    """``incomplete`` and ``incomplete_note`` for one held release.
+
+    The note is the engine's own ``last_update["message"]`` when the release is incomplete and
+    the update said why (R75). Otherwise it follows the restoring marker and the index: a drop
+    finishes either kind of marker, and an add only a release still offered.
+    """
+    with release_cards.as_cards():
+        op = state_mod.restoring_op(state_dir, name)
+    if not (last.get("incomplete") or op):
+        return {"incomplete": False, "incomplete_note": None}
+    drop, add = f"embeddington releases drop {name}", f"embeddington releases add {name}"
+    if last.get("incomplete") and last.get("message"):
+        note = str(last["message"])
+    elif op == "drop":
+        note = "its last drop didn't finish: " + (
+            f"drop it again ({drop}) or add it again ({add})"
+            if offered
+            else f"drop it again ({drop})"
+        )
+    elif offered:
+        note = f"its last add didn't finish: add it again ({add})"
+    else:
+        note = f"its last add didn't finish and it is no longer offered: drop it ({drop})"
+    return {"incomplete": True, "incomplete_note": note}
 
 
 def _kept(folder: Path) -> list[dict]:
@@ -175,8 +202,8 @@ def _show_list(ctx, doc):
             "This install holds the single-release corpus. To choose releases, move it to "
             "per-release feeds first: embeddington releases migrate",
         )
-    elif doc["install"] == "none":
-        _say(ctx, "This install holds no release yet.")
+    elif doc["install"] == "none" or not doc["held"]:
+        _say(ctx, "No release is held yet.")
     else:
         default = doc["default"]
         why = " (it follows the current release)" if default == "current" else ""
@@ -186,8 +213,8 @@ def _show_list(ctx, doc):
     if doc["migrate_unfinished"]:
         _say(
             ctx,
-            "A migrate didn't finish: run embeddington releases migrate to finish it, or "
-            "embeddington releases migrate --undo to go back.",
+            f"A migrate didn't finish: run {release_cards.SAME_MIGRATE} again to finish it, or "
+            f"{release_cards.MIGRATE_UNDO} to go back.",
         )
     if doc["undo_unfinished"]:
         _say(ctx, "An undo didn't finish: run embeddington releases migrate --undo again.")
@@ -195,7 +222,7 @@ def _show_list(ctx, doc):
         _say(ctx, "Held:")
     for h in doc["held"]:
         c = h["counts"]
-        badge = "  [incomplete: add it again to finish it]" if h["incomplete"] else ""
+        badge = f"  [incomplete: {h['incomplete_note']}]" if h["incomplete"] else ""
         _say(
             ctx,
             f"  {h['name']}  {h['mode']}  {c['points']} points, {c['entities']} entities, "
@@ -234,12 +261,20 @@ def _show_list(ctx, doc):
 # --- the preview-first changes ---
 
 
+def _release_name(name, *, offered=False):
+    """``name``, refused as not offered (or not held) when it can't name a release at all."""
+    if not release_cards.is_release_name(name):
+        error = rel.ReleaseNotOffered(name) if offered else rel.ReleaseNotHeld(name)
+        raise release_cards.release_error(error)
+    return name
+
+
 def _add(args, ctx):
-    name = args.name
+    name = _release_name(args.name, offered=True)
     current = rc.load_state(ctx)
     kind = "release-add"
     if current is not None and name in current.held:
-        with rc._as_cards():
+        with release_cards.as_cards():
             marked = state_mod.restoring_path(ctx.state_dir(), name).exists()
         if marked:
             kind = "release-readd"  # its last add or drop didn't finish: add it again
@@ -247,7 +282,7 @@ def _add(args, ctx):
 
 
 def _drop(args, ctx):
-    name = args.name
+    name = _release_name(args.name)
     rc.check_held(ctx, name)  # a release not held is EMB-46, never "already done"
     return _change(args, ctx, action="drop", kind="release-drop", params={"release": name})
 
@@ -255,7 +290,7 @@ def _drop(args, ctx):
 def _migrate(args, ctx):
     if args.undo:
         if rc.load_state(ctx) is None:
-            raise rc.release_error(rel.UndoRefused("this install was never migrated"))
+            raise release_cards.release_error(rel.UndoRefused("this install was never migrated"))
         return _change(args, ctx, action="migrate-undo", kind="release-migrate-undo", params={})
     releases = args.releases.strip()
     if releases != "all":
@@ -345,7 +380,7 @@ def _state_change(ctx, action, name, change_state, in_place, words):
     Returns:
         (the ``release-change`` document, 0).
     """
-    with rc._as_cards():
+    with release_cards.as_cards():
         current = state_mod.load(ctx.state_dir())
         if current is None and rc.legacy_cursor(ctx).exists():
             raise rel.LegacyInstall()
@@ -361,7 +396,7 @@ def _state_change(ctx, action, name, change_state, in_place, words):
             saved = change_state(ctx.state_dir(), wiring.index)
     except Exception as exc:  # noqa: BLE001 - every failure becomes its card
         what = f"the {action} of {name}" if action == "pin" else f"setting the default to {name}"
-        raise rc.failure_card(ctx, wiring, exc, what=what, in_place=done) from exc
+        raise release_cards.failure_card(ctx, wiring, exc, what=what, in_place=done) from exc
     line = words(saved, wiring.index)
     _say(ctx, line)
     doc = {
@@ -381,7 +416,7 @@ def _state_change(ctx, action, name, change_state, in_place, words):
 
 
 def _default(args, ctx):
-    name = args.name
+    name = args.name if args.name == state_mod._CURRENT else _release_name(args.name)
 
     def change_state(state_dir, index):
         return state_mod.set_default(state_dir, name, index=index)  # it publishes
@@ -400,7 +435,7 @@ def _default(args, ctx):
 
 
 def _pin(args, ctx):
-    name = args.name
+    name = _release_name(args.name)
     mode = rc.FOLLOW_CURRENT if args.off else rc.PINNED
 
     def change_state(state_dir, index):
