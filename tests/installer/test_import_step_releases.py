@@ -196,7 +196,8 @@ def test_the_single_release_cursor_takes_todays_path_then_the_payload_indexes(tm
     assert indexed == ["both"]
 
 
-def test_an_up_to_date_single_release_run_leaves_the_indexes_alone(tmp_path):
+def test_an_up_to_date_single_release_run_still_ensures_the_payload_indexes(tmp_path):
+    """R82: every legacy run ensures both indexes; a current install gets them too."""
     state_dir = tmp_path / "state"
     cursor_store.write_cursor(state_dir / ".cursor", "c0ffee")
     indexed = []
@@ -209,7 +210,7 @@ def test_an_up_to_date_single_release_run_leaves_the_indexes_alone(tmp_path):
         index_fn=lambda: indexed.append("both"),
     )
 
-    assert indexed == []
+    assert indexed == ["both"]
 
 
 def test_the_production_payload_index_step_puts_both_indexes_on_the_local_store(monkeypatch):
@@ -221,6 +222,28 @@ def test_the_production_payload_index_step_puts_both_indexes_on_the_local_store(
 
     where = (import_step.QDRANT_URL, import_step.COLLECTION)
     assert seen == [("r", *where), ("f", *where)]
+
+
+@pytest.mark.parametrize("broken", ["release", "filename"])
+def test_each_payload_index_is_ensured_even_when_the_other_fails(monkeypatch, broken):
+    """R82: one index failing doesn't skip the other; the step still says it failed."""
+    seen = []
+
+    def ensure(name):
+        def put(*_a):
+            seen.append(name)
+            if name == broken:
+                raise lexical_index.LexicalIndexError(f"{name} index create failed")
+
+        return put
+
+    monkeypatch.setattr(lexical_index, "ensure_release_index", ensure("release"))
+    monkeypatch.setattr(lexical_index, "ensure_filename_index", ensure("filename"))
+
+    with pytest.raises(lexical_index.LexicalIndexError, match=broken):
+        import_step._ensure_payload_indexes()
+
+    assert seen == ["release", "filename"]
 
 
 def test_a_failed_payload_index_step_is_a_warning_not_a_failed_update(tmp_path):

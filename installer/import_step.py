@@ -36,7 +36,7 @@ Releases (issue 179). ``run_import`` picks one of three paths, in this order:
    and never by the single-release updater (which would refuse with EMB-97 anyway).
 2. It has the single-release cursor, a legacy cursor it can adopt, or stores holding data
    no unfinished release add accounts for: today's ``updater.update`` path, unchanged, then
-   the ``release`` and ``filename`` payload indexes once the stores changed.
+   the ``release`` and ``filename`` payload indexes (on every run: both are idempotent).
 3. Neither: a fresh install. The chosen releases (every offered one unless the caller
    chose) are added with ``consumer.releases.add.add_release``; the index's current
    release follows the current release, the others are pinned.
@@ -239,8 +239,8 @@ def run_import(
             is not given, only the single-release path runs (no release routing, no
             pruning), exactly as before releases existed.
         index_fn: the legacy path's ``release`` and ``filename`` payload-index step, run
-            after a run that changed the stores. Default: the production stores' when the
-            production wiring is used, and none when ``wiring_fn`` replaces it.
+            after every legacy run, up to date or not. Default: the production stores' when
+            the production wiring is used, and none when ``wiring_fn`` replaces it.
         now: returns the current time as an ISO string (default: the clock, UTC).
 
     Returns:
@@ -315,7 +315,7 @@ def run_import(
     result = _legacy_update(
         console, rc, qdrant, arango, cursor, work_dir, importer, legacy, force_baseline, update_fn
     )
-    if index_fn is not None and result.get("mode") != "up_to_date":
+    if index_fn is not None:  # every run, up to date or not (R82): both PUTs are idempotent
         try:
             index_fn()
         except lexical_index.LexicalIndexError as exc:
@@ -358,9 +358,21 @@ def _fresh(qdrant, arango, state_dir):
 
 
 def _ensure_payload_indexes():
-    """The legacy path's ``release`` and ``filename`` payload indexes on the local stores."""
-    lexical_index.ensure_release_index(QDRANT_URL, COLLECTION)
-    lexical_index.ensure_filename_index(QDRANT_URL, COLLECTION)
+    """The legacy path's ``release`` and ``filename`` payload indexes on the local stores.
+
+    Each is tried even when the other fails (R82).
+
+    Raises:
+        LexicalIndexError: After both were tried, when either failed (the first failure).
+    """
+    failed = []
+    for ensure in (lexical_index.ensure_release_index, lexical_index.ensure_filename_index):
+        try:
+            ensure(QDRANT_URL, COLLECTION)
+        except lexical_index.LexicalIndexError as exc:
+            failed.append(exc)
+    if failed:
+        raise failed[0]
 
 
 def _production_release_wiring(repo_root, env, home):
