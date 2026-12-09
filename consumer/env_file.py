@@ -72,6 +72,26 @@ def set_key(path, key, value):
         handle.write(prefix + new_line + "\n")
 
 
+def remove_key(path, key):
+    """Remove every ``KEY=`` line from a dotenv-style file; a no-op when there is none.
+
+    Every other line and its order is kept, and the file is rewritten atomically (see
+    ``_atomic_write``), keeping its permission bits. A missing file, or one without the key,
+    is left untouched.
+
+    Args:
+        path: Path to the file. Need not exist.
+        key: The ``KEY`` name to remove.
+    """
+    try:
+        lines = path.read_text().splitlines()
+    except FileNotFoundError:
+        return
+    kept = [line for line in lines if not line.startswith(f"{key}=")]
+    if len(kept) != len(lines):
+        _atomic_write(path, "".join(line + "\n" for line in kept))
+
+
 def _atomic_write(path, content):
     """Replace ``path``'s content via a sibling temp file + ``os.replace``.
 

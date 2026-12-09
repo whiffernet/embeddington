@@ -379,11 +379,17 @@ _DROP_ARANGO = {
 }
 
 
-def _persist_schema(ctx, schema: str) -> None:
-    """Record the KG schema the stores now hold where the next run and the MCP read it."""
+def _persist_schema(ctx, schema: str, *, releases_held: bool = True) -> None:
+    """Record the KG schema the stores now hold, and whether they hold releases.
+
+    Both go where the next run and the MCP read them: the schema in ``consumer/.env`` and
+    ``mcp/.env``, and ``EMBEDDINGTON_LEGACY_RELEASES`` in ``mcp/.env``
+    (``import_step.persist_legacy_releases``).
+    """
     from installer import import_step
 
     import_step._persist_kg_schema(ctx.repo_root, schema)
+    import_step.persist_legacy_releases(ctx.repo_root, releases_held)
 
 
 def journals_of(folder: Path, name: str) -> list[Path]:
@@ -1010,7 +1016,11 @@ class ReleaseMigrateUndo:
             ) from exc
         schema = _schema_of(meta)
         if schema is not None:
-            _persist_schema(ctx, schema)
+            _persist_schema(ctx, schema, releases_held=False)
+        else:
+            from installer import import_step
+
+            import_step.persist_legacy_releases(ctx.repo_root, False)
         return (
             f"Put the single-release install back from {folder.name}. The backup is kept in "
             f"{folder.parent}."

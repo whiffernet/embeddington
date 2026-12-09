@@ -22,6 +22,7 @@ baseline route:
 import os
 import sys
 import time
+from datetime import date
 from pathlib import Path
 
 from consumer.cursor_store import read_cursor, write_cursor
@@ -198,6 +199,32 @@ def _save_current_release(manifest, path):
         path.unlink()
 
 
+def _save_retires_on(manifest, path):
+    """Persist (or clear) the date the single-release feed stops updating, for the wizard.
+
+    Only a plain ``YYYY-MM-DD`` date is saved; a missing field, or anything else, removes a
+    date saved earlier, so a feed that stops declaring it stops being reported.
+
+    Args:
+        manifest: The fetched manifest dict.
+        path: Destination file.
+    """
+    path = Path(path)
+    value = manifest.get("retires_on")
+    day = value.strip() if isinstance(value, str) else ""
+    try:
+        valid = len(day) == 10 and date.fromisoformat(day).isoformat() == day
+    except ValueError:
+        valid = False
+    if valid:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(day + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    elif path.exists():
+        path.unlink()
+
+
 def update(
     release_client,
     qdrant,
@@ -300,6 +327,7 @@ def _update_locked(
         if current_release_path is not None
         else Path(cursor_path).parent / "current_release",
     )
+    _save_retires_on(manifest, Path(cursor_path).parent / "legacy_retires_on")
 
     adopted_from = None
     if force_baseline:

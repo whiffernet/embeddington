@@ -1,0 +1,497 @@
+"""``run_import`` picks one of three paths (issue 179): releases, single-release, fresh install.
+
+An install with a release state updates its releases and never the single-release updater; one
+with the single-release cursor (or one to adopt, or populated stores) takes today's path; a
+fresh one adds the chosen releases, the current one following. Every store and feed is a fake
+(``fx.Stack``), every state directory is a ``tmp_path``, and nothing reaches a network.
+"""
+
+import io
+import json
+import os
+import time
+import urllib.error
+from datetime import datetime, timedelta
+
+import pytest
+from rich.console import Console
+
+from consumer import cursor_store, lexical_index
+from consumer.releases import state as state_mod
+from consumer.releases.drop import backups_dir
+from installer import import_step
+from installer.errors import SetupError
+from tests.installer.engine.test_release_changes import sized_stack, wiring
+from tests.releases import fixtures as fx
+
+UPDATED = {"mode": "diffs", "applied": 2, "cursor": "c0ffee", "baseline": None}
+UPDATED["adopted_from"] = None
+
+
+def console():
+    return Console(file=io.StringIO(), force_terminal=False, width=200)
+
+
+def _never(*_a, **_k):
+    raise AssertionError("this path must not run")
+
+
+class Counts:
+    """Legacy-wiring stores that only answer the counts ``run_import`` asks for."""
+
+    def __init__(self, points=0, entities=0, error=None):
+        self.points, self.entities, self.error = points, entities, error
+
+    def point_count(self):
+        if self.error:
+            raise self.error
+        return self.points
+
+    def entity_count(self):
+        if self.error:
+            raise self.error
+        return self.entities
+
+
+def _repo(root):
+    """A clone with the two env files ``run_import`` records facts in."""
+    repo = root / "repo"
+    (repo / "consumer").mkdir(parents=True)
+    (repo / "mcp").mkdir()
+    (repo / "consumer" / ".env").write_text(f"ARANGO_ROOT_PASSWORD={fx.CANARY}\n")
+    return repo
+
+
+def _run(root, state_dir, **kw):
+    """``run_import`` with every path's dependencies faked; a path not wired must not run."""
+    kw.setdefault("update_fn", _never)
+    kw.setdefault("wiring_fn", _never)
+    kw.setdefault("release_wiring_fn", _never)
+    kw.setdefault("now", lambda: fx.NOW)
+    return import_step.run_import(
+        kw.pop("console", None) or console(),
+        kw.pop("repo_root", None) or _repo(root),
+        fx.CANARY,
+        env={"EMBEDDINGTON_HOME": str(state_dir)},
+        home=root,
+        cwd=kw.pop("cwd", root),
+        **kw,
+    )
+
+
+def _legacy_wiring(qdrant, arango):
+    return lambda *_a: ("rc", qdrant, arango, "importer")
+
+
+def _snapshot(folder):
+    """Every file under ``folder`` with its bytes and mtime: what "nothing written" compares."""
+    if not folder.exists():
+        return {}
+    return {
+        str(p.relative_to(folder)): (p.read_bytes(), p.stat().st_mtime_ns)
+        for p in sorted(folder.rglob("*"))
+        if p.is_file()
+    }
+
+
+# --- path 1: an install with a release state ---
+
+
+def test_an_install_with_a_release_state_updates_its_releases_not_the_single_release_feed(
+    tmp_path,
+):
+    stack = sized_stack(tmp_path, "a")
+
+    result = _run(tmp_path, stack.state_dir, release_wiring_fn=lambda: wiring(stack))
+
+    assert result["mode"] == "releases" and result["cursor"] is None
+    rows = result["releases"]["outcomes"]
+    assert [(r["release"], r["outcome"], r["mode"]) for r in rows] == [
+        ("a", "up-to-date", "follow-current")
+    ]
+    assert [(p["kind"], p["release"]) for p in result["releases"]["proposals"]] == [
+        ("release-add", "b")
+    ]
+
+
+def test_a_migrated_install_with_its_old_cursor_still_updates_only_its_releases(tmp_path):
+    """R25/R39: once a release state exists, the single-release cursor beside it is ignored."""
+    stack = sized_stack(tmp_path, "a")
+    current = state_mod.load(stack.state_dir)
+    current.migrated_at = fx.NOW
+    state_mod.save(stack.state_dir, current)
+    cursor_store.write_cursor(stack.state_dir / ".cursor", "legacyhead")
+
+    result = _run(
+        tmp_path,
+        stack.state_dir,
+        release_wiring_fn=lambda: wiring(stack),
+        wiring_fn=_never,
+        update_fn=_never,
+    )
+
+    assert result["mode"] == "releases"
+    assert [r["release"] for r in result["releases"]["outcomes"]] == ["a"]
+
+
+def test_a_feed_index_that_cannot_be_read_is_a_feed_card_and_nothing_is_written(tmp_path):
+    """R21: the index is read before anything else, so a failure writes nothing."""
+    stack = sized_stack(tmp_path, "a")
+    before = _snapshot(stack.state_dir)
+    repo = _repo(tmp_path)
+    mcp_env = (repo / "mcp" / ".env").exists()
+
+    def unreachable():
+        raise urllib.error.URLError("no route to host")
+
+    with pytest.raises(SetupError) as info:
+        _run(tmp_path, stack.state_dir, repo_root=repo, release_wiring_fn=unreachable)
+
+    assert info.value.code == "EMB-41"
+    assert _snapshot(stack.state_dir) == before
+    assert (repo / "mcp" / ".env").exists() == mcp_env
+
+
+def test_a_release_failing_the_same_way_again_says_how_many_runs_in_a_row(tmp_path):
+    """R34: the second identical failure carries ``repeats`` 2, and its card."""
+    stack = sized_stack(tmp_path, "a")
+    del stack.feeds["a"]  # its feed is gone: every update of it fails the same way
+
+    first = _run(tmp_path / "1", stack.state_dir, release_wiring_fn=lambda: wiring(stack))
+    second = _run(tmp_path / "2", stack.state_dir, release_wiring_fn=lambda: wiring(stack))
+
+    (row1,) = first["releases"]["outcomes"]
+    (row2,) = second["releases"]["outcomes"]
+    assert (row1["outcome"], row1["repeats"]) == ("failed", 1)
+    assert (row2["outcome"], row2["repeats"]) == ("failed", 2)
+    assert isinstance(row2["card"], SetupError) and row2["card"].code == "EMB-41"
+
+
+def test_holding_releases_tells_the_mcp_no_release_is_legacy(tmp_path):
+    stack = sized_stack(tmp_path, "a")
+    repo = _repo(tmp_path)
+
+    _run(tmp_path, stack.state_dir, repo_root=repo, release_wiring_fn=lambda: wiring(stack))
+
+    assert "EMBEDDINGTON_LEGACY_RELEASES=\n" in (repo / "mcp" / ".env").read_text()
+
+
+# --- path 2: the single-release install ---
+
+
+def test_the_single_release_cursor_takes_todays_path_then_the_payload_indexes(tmp_path):
+    state_dir = tmp_path / "state"
+    cursor_store.write_cursor(state_dir / ".cursor", "c0ffee")
+    indexed = []
+
+    result = _run(
+        tmp_path,
+        state_dir,
+        wiring_fn=_legacy_wiring(Counts(5, 5), Counts(5, 5)),
+        update_fn=lambda *_a, **_k: dict(UPDATED),
+        index_fn=lambda: indexed.append("both"),
+    )
+
+    assert {k: result[k] for k in UPDATED} == UPDATED
+    assert indexed == ["both"]
+
+
+def test_an_up_to_date_single_release_run_leaves_the_indexes_alone(tmp_path):
+    state_dir = tmp_path / "state"
+    cursor_store.write_cursor(state_dir / ".cursor", "c0ffee")
+    indexed = []
+
+    _run(
+        tmp_path,
+        state_dir,
+        wiring_fn=_legacy_wiring(Counts(5, 5), Counts(5, 5)),
+        update_fn=lambda *_a, **_k: {**UPDATED, "mode": "up_to_date", "applied": 0},
+        index_fn=lambda: indexed.append("both"),
+    )
+
+    assert indexed == []
+
+
+def test_the_production_payload_index_step_puts_both_indexes_on_the_local_store(monkeypatch):
+    seen = []
+    monkeypatch.setattr(lexical_index, "ensure_release_index", lambda *a: seen.append(("r", *a)))
+    monkeypatch.setattr(lexical_index, "ensure_filename_index", lambda *a: seen.append(("f", *a)))
+
+    import_step._ensure_payload_indexes()
+
+    where = (import_step.QDRANT_URL, import_step.COLLECTION)
+    assert seen == [("r", *where), ("f", *where)]
+
+
+def test_a_failed_payload_index_step_is_a_warning_not_a_failed_update(tmp_path):
+    state_dir = tmp_path / "state"
+    cursor_store.write_cursor(state_dir / ".cursor", "c0ffee")
+    out = console()
+
+    def broken():
+        raise lexical_index.LexicalIndexError("release index create failed")
+
+    result = _run(
+        tmp_path,
+        state_dir,
+        console=out,
+        wiring_fn=_legacy_wiring(Counts(5, 5), Counts(5, 5)),
+        update_fn=lambda *_a, **_k: dict(UPDATED),
+        index_fn=broken,
+    )
+
+    assert result["mode"] == "diffs"
+    assert "search indexes failed" in out.file.getvalue()
+
+
+def test_a_legacy_cursor_to_adopt_takes_todays_path_even_on_empty_stores(tmp_path):
+    work = tmp_path / "work"
+    cursor_store.write_cursor(work / "data" / ".cursor", "c0ffee")
+    seen = {}
+
+    def update_fn(*_a, legacy_cursors=(), **_k):
+        seen["legacy"] = list(legacy_cursors)
+        return dict(UPDATED)
+
+    _run(
+        tmp_path,
+        tmp_path / "state",
+        cwd=work,
+        wiring_fn=_legacy_wiring(Counts(), Counts()),
+        update_fn=update_fn,
+    )
+
+    assert work / "data" / ".cursor" in seen["legacy"]
+
+
+@pytest.mark.parametrize(
+    "stores",
+    [Counts(5, 5), Counts(5, 0), Counts(error=OSError("stores not ready"))],
+    ids=["populated", "interrupted-legacy-restore", "unreadable"],
+)
+def test_stores_with_data_and_no_cursor_take_todays_path_where_its_guard_decides(tmp_path, stores):
+    result = _run(
+        tmp_path,
+        tmp_path / "state",
+        wiring_fn=_legacy_wiring(stores, stores),
+        update_fn=lambda *_a, **_k: dict(UPDATED),
+    )
+
+    assert result["mode"] == "diffs"
+
+
+# --- path 3: a fresh install ---
+
+
+def _fresh(root):
+    """Empty stores and the sized index: what a fresh install's wiring sees."""
+    stack = sized_stack(root)
+    return stack, _legacy_wiring(stack.qdrant, stack.arango)
+
+
+def test_a_fresh_install_adds_every_offered_release_the_current_one_following(tmp_path):
+    stack, legacy = _fresh(tmp_path)
+    repo = _repo(tmp_path)
+
+    result = _run(
+        tmp_path,
+        stack.state_dir,
+        repo_root=repo,
+        wiring_fn=legacy,
+        release_wiring_fn=lambda: wiring(stack),
+    )
+
+    held = state_mod.load(stack.state_dir).held
+    assert {name: h.mode for name, h in held.items()} == {
+        "a": "follow-current",
+        "b": "pinned",
+    }
+    assert [(r["release"], r["outcome"]) for r in result["releases"]["outcomes"]] == [
+        ("a", "added"),
+        ("b", "added"),
+    ]
+    assert result["releases"]["chosen"] == ["a", "b"]
+    assert "EMBEDDINGTON_KG_SCHEMA=v3" in (repo / "consumer" / ".env").read_text()
+    assert "EMBEDDINGTON_LEGACY_RELEASES=\n" in (repo / "mcp" / ".env").read_text()
+
+
+def test_a_fresh_install_answered_with_one_release_holds_exactly_that_one(tmp_path):
+    stack, legacy = _fresh(tmp_path)
+
+    _run(
+        tmp_path,
+        stack.state_dir,
+        wiring_fn=legacy,
+        release_wiring_fn=lambda: wiring(stack),
+        releases="b",
+        choose_releases=_never,  # the answer wins over the picker
+    )
+
+    assert {n: h.mode for n, h in state_mod.load(stack.state_dir).held.items()} == {"b": "pinned"}
+
+
+def test_a_fresh_install_asks_the_picker_with_the_index_before_anything_is_added(tmp_path):
+    stack, legacy = _fresh(tmp_path)
+    asked = []
+
+    def choose(index):
+        asked.append((index.names(), state_mod.load(stack.state_dir)))
+        return ["a"]
+
+    _run(
+        tmp_path,
+        stack.state_dir,
+        wiring_fn=legacy,
+        release_wiring_fn=lambda: wiring(stack),
+        choose_releases=choose,
+    )
+
+    assert asked == [(["a", "b"], None)]
+    assert list(state_mod.load(stack.state_dir).held) == ["a"]
+
+
+def test_a_fresh_install_keeps_the_releases_that_worked_and_carries_the_others_card(tmp_path):
+    stack, legacy = _fresh(tmp_path)
+    del stack.feeds["b"]
+
+    result = _run(
+        tmp_path, stack.state_dir, wiring_fn=legacy, release_wiring_fn=lambda: wiring(stack)
+    )
+
+    rows = {r["release"]: r for r in result["releases"]["outcomes"]}
+    assert rows["a"]["outcome"] == "added" and rows["a"]["card"] is None
+    assert rows["b"]["outcome"] == "failed" and rows["b"]["card"].code == "EMB-41"
+    assert list(state_mod.load(stack.state_dir).held) == ["a"]
+
+
+def test_a_fresh_install_that_added_nothing_fails_with_the_card(tmp_path):
+    stack, legacy = _fresh(tmp_path)
+    del stack.feeds["a"]
+
+    with pytest.raises(SetupError) as info:
+        _run(
+            tmp_path,
+            stack.state_dir,
+            wiring_fn=legacy,
+            release_wiring_fn=lambda: wiring(stack),
+            releases="a",
+        )
+
+    assert info.value.code == "EMB-41"
+
+
+def test_a_fresh_install_whose_index_cannot_be_read_writes_nothing(tmp_path):
+    stack, legacy = _fresh(tmp_path)
+
+    def unreachable():
+        raise urllib.error.URLError("no route to host")
+
+    with pytest.raises(SetupError) as info:
+        _run(tmp_path, stack.state_dir, wiring_fn=legacy, release_wiring_fn=unreachable)
+
+    assert info.value.code == "EMB-41"
+    assert _snapshot(stack.state_dir) == {}
+
+
+def test_a_fresh_install_left_part_way_finishes_that_release_first(tmp_path):
+    """Stores holding only an unfinished add (its marker beside them) are still a fresh install."""
+    stack, legacy = _fresh(tmp_path)
+    marker = state_mod.restoring_path(stack.state_dir, "b")
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({"op": "add", "release": "b"}))
+    stack.qclient.exists = True
+    stack.qclient.points = {"b-p1": {"vector": [0.1, 0.2, 0.3, 0.5], "payload": {"release": "b"}}}
+
+    result = _run(
+        tmp_path, stack.state_dir, wiring_fn=legacy, release_wiring_fn=lambda: wiring(stack)
+    )
+
+    assert result["releases"]["chosen"] == ["b", "a"]
+    assert set(state_mod.load(stack.state_dir).held) == {"a", "b"}
+
+
+# --- pruning the migrate backups ---
+
+
+def _old_backup(state_dir, name, days):
+    folder = backups_dir(state_dir) / name
+    folder.mkdir(parents=True)
+    created = datetime.fromisoformat(fx.NOW) - timedelta(days=days)
+    (folder / "backup.json").write_text(json.dumps({"created": created.isoformat()}))
+    stamp = time.mktime(created.timetuple())
+    os.utime(folder, (stamp, stamp))
+    return folder
+
+
+def test_an_update_prunes_the_migrate_backups_no_one_needs_any_more(tmp_path):
+    stack = sized_stack(tmp_path, "a")
+    orphan = _old_backup(stack.state_dir, "migrate-20261101T000000Z", days=30)
+    recent = _old_backup(stack.state_dir, "migrate-20261205T000000Z", days=2)
+
+    result = _run(tmp_path, stack.state_dir, release_wiring_fn=lambda: wiring(stack))
+
+    assert not orphan.exists() and recent.exists()
+    assert any(orphan.name in line for line in result["releases"]["pruned"])
+
+
+def test_a_single_release_update_prunes_the_backup_an_undo_kept(tmp_path):
+    state_dir = tmp_path / "state"
+    cursor_store.write_cursor(state_dir / ".cursor", "c0ffee")
+    kept = _old_backup(state_dir, "migrate-20261101T000000Z", days=30)
+    out = console()
+
+    _run(
+        tmp_path,
+        state_dir,
+        console=out,
+        wiring_fn=_legacy_wiring(Counts(5, 5), Counts(5, 5)),
+        update_fn=lambda *_a, **_k: dict(UPDATED),
+        release_wiring_fn=_never,  # given, so releases are wired; this path never calls it
+    )
+
+    assert not kept.exists()
+    assert kept.name in out.file.getvalue()
+
+
+def test_injected_single_release_wiring_alone_is_exactly_todays_path(tmp_path):
+    """Without release wiring, nothing is routed or pruned: callers from before releases."""
+    state_dir = tmp_path / "state"
+    kept = _old_backup(state_dir, "migrate-20261101T000000Z", days=30)
+    state_mod.state_path(state_dir).parent.mkdir(parents=True, exist_ok=True)
+
+    result = import_step.run_import(
+        console(),
+        _repo(tmp_path),
+        fx.CANARY,
+        env={"EMBEDDINGTON_HOME": str(state_dir)},
+        home=tmp_path,
+        cwd=tmp_path,
+        wiring_fn=_legacy_wiring(Counts(), Counts()),
+        update_fn=lambda *_a, **_k: dict(UPDATED),
+    )
+
+    assert result == UPDATED
+    assert kept.exists()
+
+
+# --- the single-release feed's retirement date ---
+
+
+def test_the_single_release_path_reports_the_feeds_retirement_date(tmp_path):
+    state_dir = tmp_path / "state"
+    cursor_store.write_cursor(state_dir / ".cursor", "c0ffee")
+    (state_dir / "legacy_retires_on").write_text("2027-03-01\n")
+
+    result = _run(
+        tmp_path,
+        state_dir,
+        wiring_fn=_legacy_wiring(Counts(5, 5), Counts(5, 5)),
+        update_fn=lambda *_a, **_k: dict(UPDATED),
+    )
+
+    assert result["retires_on"] == "2027-03-01"
+
+
+def test_legacy_retires_on_is_none_without_the_file(tmp_path):
+    env = {"EMBEDDINGTON_HOME": str(tmp_path / "state")}
+    assert import_step.legacy_retires_on(env, tmp_path) is None

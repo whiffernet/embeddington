@@ -149,3 +149,28 @@ def test_a_withdrawn_choice_is_proposed_again_by_the_next_unattended_run(
     )
 
     assert again.status == "pending" and again.id != drop.id
+
+
+# --- the MCP is told when the install holds releases, and when it no longer does ---
+
+
+def test_a_migrate_tells_the_mcp_no_release_is_legacy_and_its_undo_takes_that_back(
+    ctx_factory, monkeypatch, capfd, tmp_path
+):
+    from tests.installer.engine.test_release_verbs import Rig
+
+    rig = Rig(ctx_factory, monkeypatch, capfd, tmp_path)
+    rig.legacy()
+    mcp_env = tmp_path / "repo" / "mcp" / ".env"
+    mcp_env.parent.mkdir(parents=True)
+    mcp_env.write_text("ARANGO_PASSWORD=CANARY-not-a-real-password\n")
+
+    assert rig.run("releases", "migrate", interactive=True, answer="y").code == 0
+    lines = mcp_env.read_text().splitlines()
+    assert "EMBEDDINGTON_LEGACY_RELEASES=" in lines
+    assert lines[0] == "ARANGO_PASSWORD=CANARY-not-a-real-password"
+
+    assert rig.run("releases", "migrate", "--undo", interactive=True, answer="y").code == 0
+    lines = mcp_env.read_text().splitlines()
+    assert not any(line.startswith("EMBEDDINGTON_LEGACY_RELEASES=") for line in lines)
+    assert lines[0] == "ARANGO_PASSWORD=CANARY-not-a-real-password"
