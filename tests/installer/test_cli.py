@@ -1439,3 +1439,133 @@ def test_production_deps_take_one_propose_for_every_step_the_ladder_included(mon
     assert captured["propose"]("runtime-install", {}, "why") is None
     deps["propose"]("path-entry", {}, "why")
     assert mine == ["runtime-install", "path-entry"] and queued == ["runtime-install"]
+
+
+# --- the doctor on both install kinds (issue 179) ---------------------------------------
+
+
+def _doctor_rows_of(state, **deps_kw):
+    deps = make_deps(Recorder(state=state))
+    deps.update(deps_kw)
+    _results, rows, healthy = cli._doctor_rows(deps)
+    return {name: (ok, detail) for name, ok, detail in rows}, healthy
+
+
+def test_the_doctor_says_every_held_release_has_a_cursor():
+    held = ("australia", "brazil")
+    rows, healthy = _doctor_rows_of(replace(ALL_GOOD, release_install=True, releases_held=held))
+    assert rows["cursor"] == (True, "every held release has a cursor")
+    assert healthy
+    rows, healthy = _doctor_rows_of(replace(ALL_GOOD, release_install=True))
+    assert rows["cursor"][0] is False and "no release is held" in rows["cursor"][1]
+
+
+def test_the_doctor_names_the_held_releases_without_a_cursor():
+    st = replace(
+        ALL_GOOD,
+        release_install=True,
+        releases_held=("australia", "brazil", "zurich"),
+        releases_without_cursor=("australia", "zurich"),
+    )
+    rows, healthy = _doctor_rows_of(st)
+    ok, detail = rows["cursor"]
+    assert not ok and "australia, zurich" in detail
+    assert not healthy
+
+
+def test_the_doctor_says_a_damaged_release_state_cant_be_read():
+    rows, healthy = _doctor_rows_of(
+        replace(ALL_GOOD, release_install=True, release_state_damaged=True)
+    )
+    assert rows["cursor"][0] is False and "EMB-92" in rows["cursor"][1]
+    assert not healthy
+
+
+def test_a_single_release_install_keeps_its_cursor_row_and_adds_the_feeds_date():
+    rows, _healthy = _doctor_rows_of(ALL_GOOD)
+    assert rows["cursor"] == (True, "present") and "feed" not in rows
+
+    rows, healthy = _doctor_rows_of(replace(ALL_GOOD, retires_on="2999-03-01"))
+    assert rows["cursor"] == (True, "present")
+    ok, detail = rows["feed"]
+    assert ok and "stops updating on 2999-03-01" in detail
+    assert "embeddington releases migrate" in detail and healthy
+
+    rows, healthy = _doctor_rows_of(replace(ALL_GOOD, retires_on="2001-03-01"))
+    assert rows["feed"][0] is False and "stopped updating on 2001-03-01" in rows["feed"][1]
+    assert healthy  # advisory: the install still works
+
+
+def test_the_doctor_compares_the_stores_free_space_with_the_largest_release():
+    def disk_row(free, largest):
+        rows, _ = _doctor_rows_of(
+            replace(ALL_GOOD, container_free_bytes=free), largest_release_disk=lambda: largest
+        )
+        return rows["store disk"]
+
+    ok, detail = disk_row(10_000_000_000, 2_500_000_000)
+    assert ok is True
+    assert detail == (
+        "10.0 GB free where the container runtime keeps the stores' data; the largest "
+        "release needs about 2.5 GB"
+    )
+    ok, detail = disk_row(1_000_000_000, 2_500_000_000)
+    assert ok is False and detail.startswith("only 1.0 GB free")
+    ok, detail = disk_row(None, 2_500_000_000)
+    assert ok is None and "doesn't report" in detail
+    ok, detail = disk_row(10_000_000_000, None)
+    assert ok is None and "couldn't be read" in detail
+
+
+def test_an_unknown_row_renders_as_a_question_mark_not_a_tick():
+    from installer import ui
+
+    con = Console(record=True, width=120)
+    ui.check_rows(con, [("store disk", None, "not checked"), ("cursor", True, "present")])
+    lines = con.export_text().splitlines()
+    assert lines[0].startswith("?") and lines[1].startswith("✓")
+
+
+def test_update_on_a_migrated_install_runs_the_import_not_the_not_installed_card(tmp_path):
+    """A migrate deletes the single-release cursor; the release state stands in for it."""
+    from consumer.releases import state as state_mod
+    from installer import state
+    from installer.runner import RunResult
+    from tests.installer.conftest import FakeRun
+
+    (tmp_path / "consumer").mkdir()
+    (tmp_path / "consumer" / ".env").write_text("ARANGO_ROOT_PASSWORD=CANARY-not-a-secret\n")
+    held = {"brazil": state_mod.HeldRelease("brazil", "follow-current", "c0ffee")}
+    state_mod.save(tmp_path / "state", state_mod.ReleaseState(held=held))
+    assert not (tmp_path / "state" / ".cursor").exists()
+
+    def detect(_console):
+        run = FakeRun([RunResult(0, "", ""), RunResult(0, "qdrant\narango\nembed\n", "")])
+        return state.detect_state(
+            tmp_path,
+            run,
+            lambda: 1,
+            lambda: 1,
+            env={"EMBEDDINGTON_HOME": str(tmp_path / "state")},
+            home=tmp_path,
+        )
+
+    rec = Recorder(state=ALL_GOOD)
+    deps = make_deps(rec)
+    deps["detect_state"] = detect
+    assert cli.main(["--update"], console=console(), deps=deps, input_fn=lambda: "") == 0
+    assert "import" in rec.order
+
+
+def test_a_release_install_has_no_feed_row_even_with_a_stale_date():
+    st = replace(ALL_GOOD, release_install=True, releases_held=("brazil",), retires_on="2001-03-01")
+    rows, healthy = _doctor_rows_of(st)
+    assert "feed" not in rows and healthy
+
+
+def test_check_json_marks_a_row_that_was_not_checked(capsys):
+    deps = make_deps(Recorder(state=ALL_GOOD))  # no free space known, no sizes
+    assert cli.main(["--check", "--json"], console=console(), deps=deps) == 0
+    rows = {row["name"]: row for row in json.loads(capsys.readouterr().out)["rows"]}
+    assert rows["store disk"]["ok"] is False and rows["store disk"]["unknown"] is True
+    assert "unknown" not in rows["cursor"]

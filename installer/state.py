@@ -5,6 +5,7 @@ counters the consumer already ships (point_count / entity_count).
 """
 
 import os
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,6 +36,21 @@ class InstallState:
     # True only when both stores answered a count. stores_populated is False for "read
     # zero" and for "could not read" alike; this tells them apart.
     stores_read: bool = False
+    # A per-release install: it has a release state, and each held release keeps its own
+    # cursor in it (a migrate deletes the single-release cursor). cursor_present then means
+    # the release state is there, so the install still counts as set up; the doctor reads
+    # these fields to say which releases lack a cursor.
+    release_install: bool = False
+    releases_held: tuple[str, ...] = ()
+    releases_without_cursor: tuple[str, ...] = ()
+    release_state_damaged: bool = False  # the release state is there but can't be read
+    # When the single-release feed stops updating ("YYYY-MM-DD"), as its last manifest
+    # said; None on a per-release install or when the feed names no date.
+    retires_on: str | None = None
+    # Free bytes where the container runtime keeps its data (so the stores' data), or None
+    # when the runtime doesn't say where that is or the folder isn't on this machine (a
+    # runtime that keeps its data inside a virtual machine).
+    container_free_bytes: int | None = None
 
 
 def _has_key(env_file, key):
@@ -58,7 +74,62 @@ def _mcp_password_resolvable(repo_root):
     )
 
 
-def detect_state(repo_root, run, point_count, entity_count, *, env=None, home=None, find_spec=None):
+def _release_fields(env, home):
+    """The release-install fields of `InstallState`, as keyword arguments."""
+    # Imported here: the release state module needs the installed package, and this module
+    # is also read where only the installer's own files are.
+    from consumer.releases import state as release_state
+    from consumer.releases.errors import ReleaseStateError
+    from installer import import_step
+
+    state_dir = state_paths.resolve_state_dir(env, home)
+    if not release_state.state_path(state_dir).exists():
+        return {"retires_on": import_step.legacy_retires_on(env, home)}
+    try:
+        loaded = release_state.load(state_dir)
+    except ReleaseStateError:
+        return {"release_install": True, "release_state_damaged": True}
+    held = tuple(sorted(loaded.held)) if loaded is not None else ()
+    return {
+        "release_install": True,
+        "releases_held": held,
+        "releases_without_cursor": tuple(n for n in held if not loaded.held[n].cursor),
+    }
+
+
+_ROOT_DIR = "Docker Root Dir"
+
+
+def _container_free_bytes(info, disk_usage):
+    """Free bytes in the folder `docker info` names as its data root, or None.
+
+    None when the daemon didn't answer, its answer names no data root (a runtime that
+    doesn't print one), or the folder isn't on this machine (the runtime runs in a virtual
+    machine, as on macOS) or can't be measured.
+    """
+    if info.rc != 0:
+        return None
+    for line in info.out.splitlines():
+        key, sep, value = line.strip().partition(":")
+        if sep and key == _ROOT_DIR and value.strip():
+            try:
+                return int(disk_usage(value.strip())[2])
+            except OSError:  # not on this machine (FileNotFoundError), or unreadable
+                return None
+    return None
+
+
+def detect_state(
+    repo_root,
+    run,
+    point_count,
+    entity_count,
+    *,
+    env=None,
+    home=None,
+    find_spec=None,
+    disk_usage=shutil.disk_usage,
+):
     """Detect install state.
 
     Args:
@@ -69,12 +140,16 @@ def detect_state(repo_root, run, point_count, entity_count, *, env=None, home=No
         env / home: forwarded to consumer.state_paths for cursor resolution.
         find_spec: accepted for call-compatibility; no longer used (see the note on
             mcp_deps below).
+        disk_usage: ``shutil.disk_usage``-compatible callable, for the free space where
+            the container runtime keeps its data (injected in tests).
 
     Returns:
         InstallState. Any store error reads as "not populated" — detection must never
         crash a doctor run; the preflight/docker checks own reporting connectivity.
         `docker_present` / `docker_reachable` let a caller tell "the containers are down"
-        apart from "we could not ask", which routing depends on (issue #87).
+        apart from "we could not ask", which routing depends on (issue #87). A per-release
+        install has a cursor when its release state is there (``release_install``); the
+        state's own fields say which held releases lack one, or that it can't be read.
     """
     env = os.environ if env is None else env
     home = Path.home() if home is None else Path(home)
@@ -110,7 +185,9 @@ def detect_state(repo_root, run, point_count, entity_count, *, env=None, home=No
         stores_populated = False
         stores_read = False
 
-    cursor_present = state_paths.default_cursor_path(env, home).exists()
+    releases = _release_fields(env, home)
+    legacy_cursor = state_paths.default_cursor_path(env, home).exists()
+    cursor_present = legacy_cursor or releases.get("release_install", False)
 
     # [CRITIC] NOT find_spec from this process. That tests the wizard's interpreter, not
     # the one .mcp.json launches — and the repo's own `mcp/` directory (no __init__.py)
@@ -131,4 +208,6 @@ def detect_state(repo_root, run, point_count, entity_count, *, env=None, home=No
         frozenset(services),
         services_known,
         stores_read,
+        container_free_bytes=_container_free_bytes(info, disk_usage),
+        **releases,
     )

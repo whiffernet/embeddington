@@ -14,6 +14,9 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from rich.markup import escape
+
+from consumer import state_paths
 from installer import desktop, mcp_clients, mcp_env, update_record
 
 STATUS_SCHEMA = 1
@@ -111,6 +114,65 @@ def _claude(deps, repo_root, env, home, platform):
     }
 
 
+def _read_line(path):
+    """A one-line file's text, or None when it is missing, empty or unreadable."""
+    try:
+        return path.read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
+
+def _releases(env, home):
+    """The ``releases`` section, or None for an install with no release state and no backups.
+
+    ``held`` is None when the release state can't be read. A failure is listed under
+    ``repeated_failures`` once a release has failed the same way two runs in a row (R34);
+    ``kept`` lists every migrate backup and drop journal still on disk, including one an
+    undo kept and one no state names, so a person can see what takes space.
+    """
+    # Imported here: they need the installed package, which the installer's own modules
+    # do not assume at import time.
+    from consumer.releases import state as release_state
+    from consumer.releases.errors import ReleaseStateError
+    from installer.engine.release_verbs import kept_backups
+
+    state_dir = state_paths.resolve_state_dir(env, home)
+    kept = kept_backups(state_dir / "releases" / "backups")
+    has_state = release_state.state_path(state_dir).exists()
+    if not has_state and not kept:
+        return None
+    doc = {"held": [], "default": None, "newest": None, "repeated_failures": [], "kept": kept}
+    if not has_state:
+        return doc
+    try:
+        loaded = release_state.load(state_dir)
+    except ReleaseStateError:
+        return {**doc, "held": None}
+    if loaded is None:  # removed since the check above
+        return doc
+    held = sorted(loaded.held)
+    failures = []
+    for name in held:
+        last = loaded.held[name].last_update or {}
+        repeats = last.get("repeats")
+        if last.get("outcome") == "failed" and isinstance(repeats, int) and repeats > 1:
+            failures.append(
+                {
+                    "release": name,
+                    "error_code": last.get("error_code"),
+                    "message": last.get("message"),
+                    "repeats": repeats,
+                }
+            )
+    return {
+        **doc,
+        "held": held,
+        "default": loaded.default_release,
+        "newest": _read_line(state_dir / "newest_release"),
+        "repeated_failures": failures,
+    }
+
+
 def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
     """Gather the install's status without changing anything.
 
@@ -126,7 +188,9 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
 
     Returns:
         A JSON-serializable dict with keys schema, install_path, version, stack, updates,
-        claude and fix (a list of plain-language next steps, empty when all is well).
+        claude and fix (a list of plain-language next steps, empty when all is well), plus
+        ``releases`` (held, default, newest, repeated_failures, kept) on an install with a
+        release state or kept backups.
     """
     env = os.environ if env is None else env
     home = Path.home() if home is None else Path(home)
@@ -184,8 +248,16 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
         )
     if claude["desktop"] == "not wired":
         fix.append(f"To use the graph from Claude Desktop too, run: {desktop.OFFER_COMMAND}")
+    releases = _releases(env, home)
+    if releases is not None and releases["held"] is None:
+        fix.append("The release state can't be read (EMB-92). Run: embeddington releases list")
+    for failure in (releases or {}).get("repeated_failures", []):
+        fix.append(
+            f"{failure['release']} failed the same way {failure['repeats']} updates in a row. "
+            "Run: embeddington update, and follow the card it shows"
+        )
 
-    return {
+    doc = {
         "schema": STATUS_SCHEMA,
         "install_path": str(repo_root),
         "version": update_record.clone_version(repo_root, run),
@@ -200,6 +272,9 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
         "claude": claude,
         "fix": fix,
     }
+    if releases is not None:
+        doc["releases"] = releases
+    return doc
 
 
 def _mark(value):
@@ -208,6 +283,26 @@ def _mark(value):
     if value in ("down", "not answering", "not installed", "not registered", "not wired"):
         return "[red]✗[/red]"
     return "[yellow]?[/yellow]"
+
+
+def _render_releases(console, releases):
+    """The releases lines of `render_status` (nothing for a single-release install)."""
+    if releases is None:
+        return
+    if releases["held"] is None:
+        console.print("  Releases: [red]✗[/red] the release state can't be read")
+    elif releases["held"]:
+        default = releases["default"]
+        searches = "the current release" if default == "current" else default
+        newest = f" · newest {releases['newest']}" if releases["newest"] else ""
+        console.print(
+            f"  Releases: {escape(', '.join(releases['held']))} · searches use "
+            f"{escape(str(searches))}{escape(newest)}"
+        )
+    else:
+        console.print("  Releases: this install follows the single-release feed")
+    for item in releases["kept"]:
+        console.print(f"  Kept:     {escape(item['path'])} ({item['kind']}, {item['size']})")
 
 
 def render_status(console, status, now=None):
@@ -250,5 +345,6 @@ def render_status(console, status, now=None):
     if claude["last_connected"]:
         when = relative_time(claude["last_connected"], now) or claude["last_connected"]
         console.print(f"  Last client connection: {when}")
+    _render_releases(console, status.get("releases"))
     for line in status["fix"]:
         console.print(f"  [yellow]→ {line}[/yellow]")

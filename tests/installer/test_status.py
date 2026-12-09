@@ -318,3 +318,87 @@ def test_status_label_shows_installed_time(tmp_path):
         collect(tmp_path, overrides={**on, "cron_time": lambda: None})["updates"]["schedule"]
         == "cron (time unknown)"
     )
+
+
+# --- releases (issue 179) ------------------------------------------------------------------
+
+
+def _release_state(tmp_path, **held):
+    from consumer.releases import state as state_mod
+
+    state_dir = tmp_path / "state"
+    state_mod.save(
+        state_dir,
+        state_mod.ReleaseState(
+            held={
+                name: state_mod.HeldRelease(name, mode, "c0ffee", last)
+                for name, (mode, last) in held.items()
+            }
+        ),
+    )
+    (state_dir / "newest_release").write_text("brazil\n")
+    return state_dir
+
+
+def _backup(state_dir, name):
+    folder = state_dir / "releases" / "backups" / name
+    folder.mkdir(parents=True)
+    (folder / "backup.json").write_text('{"created": "2026-11-01T00:00:00+00:00"}')
+    return folder
+
+
+def test_a_single_release_install_with_nothing_kept_has_no_releases_key(tmp_path):
+    assert "releases" not in collect(tmp_path)
+
+
+def test_status_lists_the_held_releases_the_default_and_the_newest(tmp_path):
+    _release_state(
+        tmp_path,
+        brazil=("follow-current", {"outcome": "updated"}),
+        australia=("pinned", {"outcome": "up-to-date"}),
+    )
+    got = collect(tmp_path)
+    assert got["schema"] == 1
+    releases = got["releases"]
+    assert (releases["held"], releases["default"], releases["newest"]) == (
+        ["australia", "brazil"],
+        "current",
+        "brazil",
+    )
+    assert releases["repeated_failures"] == [] and releases["kept"] == []
+    json.dumps(got)
+
+
+def test_status_says_when_a_release_failed_the_same_way_runs_in_a_row(tmp_path):
+    failing = {"outcome": "failed", "error_code": "FileNotFoundError", "repeats": 3}
+    once = {"outcome": "failed", "error_code": "FileNotFoundError"}
+    _release_state(tmp_path, brazil=("follow-current", failing), zurich=("pinned", once))
+    got = collect(tmp_path)
+    assert got["releases"]["repeated_failures"] == [
+        {"release": "brazil", "error_code": "FileNotFoundError", "message": None, "repeats": 3}
+    ]
+    assert any("brazil failed the same way 3 updates in a row" in line for line in got["fix"])
+    out = Console(file=io.StringIO(), force_terminal=False, width=200)
+    status.render_status(out, got)
+    assert "brazil failed the same way 3 updates in a row" in out.file.getvalue()
+
+
+def test_status_shows_the_backups_still_kept_even_after_an_undo(tmp_path):
+    state_dir = tmp_path / "state"
+    folder = _backup(state_dir, "migrate-20261101T000000Z")
+    got = collect(tmp_path)
+    (kept,) = got["releases"]["kept"]
+    assert kept["path"] == str(folder) and kept["kind"] == "migrate backup"
+    assert got["releases"]["held"] == []
+    out = Console(file=io.StringIO(), force_terminal=False, width=200)
+    status.render_status(out, got)
+    assert "migrate-20261101T000000Z" in out.file.getvalue()
+
+
+def test_a_damaged_release_state_is_reported_not_raised(tmp_path):
+    path = tmp_path / "state" / "releases" / "state.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("{not json")
+    got = collect(tmp_path)
+    assert got["releases"]["held"] is None
+    assert any("EMB-92" in line for line in got["fix"])

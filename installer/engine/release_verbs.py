@@ -143,7 +143,7 @@ def _list(args, ctx):
         "migrate_unfinished": state_mod.migrate_unfinished(current),
         "undo_unfinished": state_mod.undo_unfinished(current),
         "backups": str(folder),
-        "kept": _kept(folder),
+        "kept": kept_backups(folder),
     }
     _show_list(ctx, doc)
     return doc, jsonout.EXIT_OK
@@ -176,7 +176,7 @@ def _incomplete(state_dir: Path, name: str, last: dict, *, offered: bool) -> dic
     return {"incomplete": True, "incomplete_note": note}
 
 
-def _kept(folder: Path) -> list[dict]:
+def kept_backups(folder: Path) -> list[dict]:
     """Every migrate backup and drop journal kept in ``folder``, with its path and size."""
     if not folder.is_dir():
         return []

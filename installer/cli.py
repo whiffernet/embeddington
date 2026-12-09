@@ -11,12 +11,13 @@ import os
 import shutil
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from rich.markup import escape
 
 from consumer import lexical_index, state_paths
+from consumer.releases.sizes import human_size
 from installer import (
     claude_step,
     cron,
@@ -315,6 +316,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
             repo_root, mode, run, pull_ok=pull_ok
         ),
         "read_update_record": lambda: update_record.read_record(),
+        "largest_release_disk": lambda: _largest_release_disk(runner.http_get),
         "write_shim": lambda: path_shim.write_shim(repo_root, Path.home()),
         "command_target_present": lambda: path_shim.shim_target(repo_root).exists(),
         "offer_path_entry": lambda console, assume_yes, input_fn: path_shim.offer_path_entry(
@@ -965,6 +967,77 @@ def _desktop_flow(console, deps, args, input_fn):
 _UNKNOWN_CONTAINERS = "unknown — Docker isn't answering"
 
 
+def _largest_release_disk(http_get):
+    """The largest offered release's disk estimate in bytes, or None if the index can't be read."""
+    try:
+        offered = release_choice.read_offered(http_get)
+    except (OSError, ValueError):
+        return None
+    return max((entry.disk_estimate_bytes for entry in offered), default=None)
+
+
+def _cursor_row(st):
+    """The doctor's ``cursor`` row: the single-release cursor, or every held release's."""
+    if not st.release_install:
+        return ("cursor", st.cursor_present, "present" if st.cursor_present else "missing (EMB-43)")
+    if st.release_state_damaged:
+        return (
+            "cursor",
+            False,
+            "the release state can't be read (EMB-92); run: embeddington releases list",
+        )
+    if not st.releases_held:
+        return ("cursor", False, "no release is held (run: embeddington releases list)")
+    if st.releases_without_cursor:
+        names = ", ".join(st.releases_without_cursor)
+        return ("cursor", False, f"no cursor yet for {names} (run: embeddington update)")
+    return ("cursor", True, "every held release has a cursor")
+
+
+def _feed_row(st, today=None):
+    """The doctor's ``feed`` row for a single-release install whose feed names its end, or None.
+
+    Advisory: the install works until the date, and after it only its updates stop.
+    """
+    if st.release_install or not st.retires_on:
+        return None
+    today = today or datetime.now(timezone.utc).date()
+    move = "run: embeddington releases migrate to move to per-release feeds"
+    try:
+        ended = date.fromisoformat(st.retires_on) <= today
+    except ValueError:
+        ended = False
+    if ended:
+        return (
+            "feed",
+            False,
+            f"the single-release feed stopped updating on {st.retires_on}; {move}",
+        )
+    return ("feed", True, f"the single-release feed stops updating on {st.retires_on}; {move}")
+
+
+def _store_disk_row(st, largest):
+    """The doctor's ``store disk`` row (R51): free space for the stores against a release's size.
+
+    ``ok`` is None (shown as ``?``) when either number is unknown; advisory either way.
+    """
+    free = st.container_free_bytes
+    if free is None:
+        return (
+            "store disk",
+            None,
+            "not checked: the container runtime doesn't report the free space where it keeps "
+            "the stores' data",
+        )
+    where = f"{human_size(free)} free where the container runtime keeps the stores' data"
+    if largest is None:
+        return ("store disk", None, f"{where}; the release sizes couldn't be read just now")
+    need = f"the largest release needs about {human_size(largest)}"
+    if free < largest:
+        return ("store disk", False, f"only {where}; {need}")
+    return ("store disk", True, f"{where}; {need}")
+
+
 def _staleness_row(record, schedule=None):
     """Render the doctor's `updates` row from a record. Advisory: a machine that is behind
     is not a machine that is broken, so this never changes the exit code.
@@ -1162,6 +1235,7 @@ def _doctor_rows(deps):
     """
     st = deps["detect_state"](None)
     results = deps["run_preflight"](None)
+    cursor_row, feed_row = _cursor_row(st), _feed_row(st)
     rows = [
         ("consumer/.env", st.env_present, "present" if st.env_present else "missing (EMB-33)"),
         (
@@ -1179,7 +1253,9 @@ def _doctor_rows(deps):
             else ("down (EMB-32)" if st.docker_reachable else _UNKNOWN_CONTAINERS),
         ),
         ("stores", st.stores_populated, "populated" if st.stores_populated else "empty"),
-        ("cursor", st.cursor_present, "present" if st.cursor_present else "missing (EMB-43)"),
+        cursor_row,
+        *([feed_row] if feed_row else []),
+        _store_disk_row(st, deps.get("largest_release_disk", lambda: None)()),
         (
             "mcp deps",
             st.mcp_deps,
@@ -1210,7 +1286,7 @@ def _doctor_rows(deps):
         and st.containers_running
         and st.embed_running
         and st.stores_populated
-        and st.cursor_present
+        and cursor_row[1]
     )
     return results, rows, all(r.ok for r in results) and install_ok
 
@@ -1236,7 +1312,11 @@ def _doctor_json(deps):
     """
 
     def rows_of(items):
-        return [{"name": n, "ok": bool(ok), "detail": d} for n, ok, d in items]
+        # A row that couldn't be checked (ok None) stays ok false, marked unknown.
+        return [
+            {"name": n, "ok": bool(ok), "detail": d, **({"unknown": True} if ok is None else {})}
+            for n, ok, d in items
+        ]
 
     from installer.engine import jsonout
 

@@ -182,3 +182,70 @@ def test_services_come_from_compose_ps_and_are_known_only_when_it_answered(tmp_p
 
     down = detect(tmp_path, run=_docker(1))
     assert not down.services_known
+
+
+# --- a release install, the single-release feed's retirement, and the stores' disk ---
+
+
+def _held(tmp_path, **cursors):
+    from consumer.releases import state as state_mod
+
+    held = {
+        name: state_mod.HeldRelease(name, "follow-current" if n == 0 else "pinned", cursor)
+        for n, (name, cursor) in enumerate(cursors.items())
+    }
+    state_mod.save(tmp_path / "state", state_mod.ReleaseState(held=held))
+
+
+def test_a_release_install_counts_as_installed_and_names_releases_without_a_cursor(tmp_path):
+    _held(tmp_path, a="c0ffee", b=None)
+    st = detect(tmp_path)
+    assert st.release_install and st.cursor_present
+    assert st.releases_without_cursor == ("b",) and not st.release_state_damaged
+
+
+def test_a_damaged_release_state_is_still_an_install_and_says_so(tmp_path):
+    path = tmp_path / "state" / "releases" / "state.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("{not json")
+    st = detect(tmp_path)
+    assert st.release_install and st.release_state_damaged and st.cursor_present
+
+
+def test_the_single_release_feeds_retirement_date_is_read_on_a_legacy_install_only(tmp_path):
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / ".cursor").write_text("abc123\n")
+    (tmp_path / "state" / "legacy_retires_on").write_text("2027-03-01\n")
+    assert detect(tmp_path).retires_on == "2027-03-01"
+    _held(tmp_path, a="c0ffee")
+    assert detect(tmp_path).retires_on is None
+
+
+def test_free_space_is_read_where_the_runtime_keeps_its_data(tmp_path):
+    root = tmp_path / "docker-root"
+    root.mkdir()
+    seen = []
+
+    def disk_usage(path):
+        seen.append(path)
+        return (100, 40, 60_000_000_000)
+
+    info = f"Server:\n Storage Driver: overlay2\n Docker Root Dir: {root}\n Debug Mode: false\n"
+    run = FakeRun([RunResult(0, info, ""), RunResult(0, "qdrant\narango\nembed\n", "")])
+    st = state.detect_state(
+        tmp_path,
+        run,
+        lambda: 1,
+        lambda: 1,
+        env={"EMBEDDINGTON_HOME": str(tmp_path / "state")},
+        home=tmp_path,
+        disk_usage=disk_usage,
+    )
+    assert st.container_free_bytes == 60_000_000_000 and seen == [str(root)]
+
+
+def test_free_space_is_unknown_when_the_runtime_keeps_its_data_out_of_reach(tmp_path):
+    inside_a_vm = "Docker Root Dir: /nonexistent/var/lib/docker\n"
+    assert detect(tmp_path, run=_docker(0, inside_a_vm)).container_free_bytes is None
+    assert detect(tmp_path, run=_docker(0, "Server Version: 27.1.1\n")).container_free_bytes is None
+    assert detect(tmp_path, run=_docker(1)).container_free_bytes is None
