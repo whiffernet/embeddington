@@ -267,3 +267,183 @@ def test_the_staleness_notice_still_reaches_the_installers_own_clone(monkeypatch
     _very_stale_record(tmp_path)
     notice = srv._startup_staleness_notice()
     assert notice is not None and "days ago" in notice
+
+
+# --- releases and the single-release feed's retirement (issue #179) --------------------
+
+
+@pytest.fixture
+def state_dir(monkeypatch, tmp_path):
+    """A managed clone in full mode whose state dir is ``tmp_path``; Qdrant holds australia."""
+    _set_state(monkeypatch, "full")
+    for attr, path in (
+        ("STATE_DIR", tmp_path),
+        ("CURRENT_RELEASE_FILE", tmp_path / "current_release"),
+        ("NEWEST_RELEASE_FILE", tmp_path / "newest_release"),
+        ("OFFERED_RELEASES_FILE", tmp_path / "releases" / "offered.json"),
+        ("LEGACY_RETIRES_ON_FILE", tmp_path / "legacy_retires_on"),
+    ):
+        monkeypatch.setattr(srv.config, attr, path)
+    qdrant = AsyncMock()
+    qdrant.release_names = AsyncMock(return_value=["australia"])
+    monkeypatch.setattr(srv, "_get_qdrant", lambda *a, **k: qdrant)
+    srv._release_present_cache.clear()
+    return tmp_path
+
+
+def _consumer_release_modules():
+    state = srv._import_from_repo("consumer.releases.state")
+    index = srv._import_from_repo("consumer.releases.index")
+    if state is None or index is None:
+        pytest.skip("consumer is not importable here: no consumer package beside the server")
+    return state, index
+
+
+def _publish(state_dir, *held, default="current"):
+    """Publish search defaults with the consumer's own writer; the index offers three."""
+    state, index = _consumer_release_modules()
+
+    def entry(name, status):
+        return index.ReleaseEntry(name, name.title(), status, f"feed-{name}", 1, 2)
+
+    idx = index.ReleaseIndex(
+        "1.0",
+        "brazil",
+        (entry("brazil", "current"), entry("australia", "frozen"), entry("zurich", "frozen")),
+    )
+    st = state.ReleaseState(
+        default_release=default,
+        held={n: state.HeldRelease(n, "follow-current", cursor="c0") for n in held},
+    )
+    state.save(state_dir, st)
+    state.publish_search_defaults(state_dir, st, idx)
+
+
+def _marker(state_dir, name, op=None):
+    doc = {"release": name, "started_at": "2026-12-01T00:00:00Z"}
+    if op:
+        doc["op"] = op
+    (state_dir / "releases").mkdir(parents=True, exist_ok=True)
+    (state_dir / "releases" / f"{name}.restoring").write_text(json.dumps(doc) + "\n")
+
+
+@pytest.mark.asyncio
+async def test_status_reports_the_releases_held_offered_and_half_added(state_dir):
+    _publish(state_dir, "australia")
+    _marker(state_dir, "zurich")  # an add of zurich stopped part way
+    result = await srv.embeddington_status()
+    assert result["releases"] == {
+        "present": ["australia"],
+        "default": "australia",
+        "newest": "brazil",
+        "available": ["brazil", "zurich"],
+        "partial": ["zurich"],
+    }
+    assert "legacy_feed_retires_on" not in result
+    json.dumps(result)
+
+
+@pytest.mark.asyncio
+async def test_status_never_reports_a_half_added_release_as_present(state_dir, monkeypatch):
+    qdrant = AsyncMock()
+    qdrant.release_names = AsyncMock(return_value=["australia", "zurich"])
+    monkeypatch.setattr(srv, "_get_qdrant", lambda *a, **k: qdrant)
+    _publish(state_dir, "australia")
+    _marker(state_dir, "zurich")
+    releases = (await srv.embeddington_status())["releases"]
+    assert releases["present"] == ["australia"] and releases["partial"] == ["zurich"]
+
+
+@pytest.mark.asyncio
+async def test_status_names_no_partial_release_for_a_drop_marker(state_dir, monkeypatch):
+    """R96: a drop marker on a release not held means the drop failed after it was gone."""
+    qdrant = AsyncMock()
+    qdrant.release_names = AsyncMock(return_value=["australia", "zurich"])
+    monkeypatch.setattr(srv, "_get_qdrant", lambda *a, **k: qdrant)
+    _publish(state_dir, "australia")
+    _marker(state_dir, "zurich", op="drop")
+    releases = (await srv.embeddington_status())["releases"]
+    assert releases["partial"] == []
+    assert releases["present"] == ["australia", "zurich"]
+
+
+@pytest.mark.asyncio
+async def test_status_reports_a_chosen_default_and_no_available_when_all_are_held(state_dir):
+    _publish(state_dir, "australia", "brazil", "zurich", default="australia")
+    releases = (await srv.embeddington_status())["releases"]
+    assert releases["default"] == "australia" and releases["newest"] == "brazil"
+    assert releases["available"] == [] and releases["partial"] == []
+
+
+@pytest.mark.asyncio
+async def test_status_reads_the_release_files_on_every_call(state_dir):
+    assert "releases" not in await srv.embeddington_status()
+    _publish(state_dir, "australia")
+    assert (await srv.embeddington_status())["releases"]["newest"] == "brazil"
+
+
+@pytest.mark.asyncio
+async def test_status_in_limited_mode_reports_releases_without_asking_qdrant(
+    state_dir, monkeypatch
+):
+    _publish(state_dir, "australia")
+    _set_state(monkeypatch, "limited", qdrant="down")
+    qdrant = AsyncMock()
+    qdrant.release_names = AsyncMock(return_value=["australia"])
+    monkeypatch.setattr(srv, "_get_qdrant", lambda *a, **k: qdrant)
+    releases = (await srv.embeddington_status())["releases"]
+    qdrant.release_names.assert_not_called()  # a down Qdrant would stall the call
+    assert releases["present"] is None
+    assert releases["newest"] == "brazil" and releases["available"] == ["brazil", "zurich"]
+
+
+@pytest.mark.asyncio
+async def test_status_reports_present_as_unknown_when_qdrant_fails(state_dir, monkeypatch):
+    _publish(state_dir, "australia")
+    qdrant = AsyncMock()
+    qdrant.release_names = AsyncMock(side_effect=RuntimeError("facet down"))
+    monkeypatch.setattr(srv, "_get_qdrant", lambda *a, **k: qdrant)
+    result = await srv.embeddington_status()
+    assert result["releases"]["present"] is None and result["mode"] == "full"
+
+
+@pytest.mark.asyncio
+async def test_status_skips_an_unreadable_offered_list(state_dir):
+    _publish(state_dir, "australia")
+    (state_dir / "releases" / "offered.json").write_text("[{torn")
+    releases = (await srv.embeddington_status())["releases"]
+    assert releases["available"] is None and releases["newest"] == "brazil"
+
+
+@pytest.mark.asyncio
+async def test_status_names_the_legacy_feed_retirement_on_a_legacy_install(state_dir):
+    (state_dir / "legacy_retires_on").write_text("2099-01-01\n")
+    result = await srv.embeddington_status()
+    assert result["legacy_feed_retires_on"] == "2099-01-01"
+    assert "releases" not in result
+    assert result["warnings"] == [
+        "This install follows the single-release feed, which stops updating on 2099-01-01. "
+        "Run `embeddington releases migrate` to move to per-release feeds."
+    ]
+
+
+@pytest.mark.asyncio
+async def test_status_drops_the_retirement_once_the_install_holds_releases(state_dir):
+    """R95: the retires-on file can outlive a migrate."""
+    _publish(state_dir, "australia")
+    (state_dir / "legacy_retires_on").write_text("2099-01-01\n")
+    result = await srv.embeddington_status()
+    assert "legacy_feed_retires_on" not in result and "warnings" not in result
+
+
+@pytest.mark.asyncio
+async def test_status_reports_no_release_fields_for_a_deployment_it_does_not_manage(
+    state_dir, monkeypatch
+):
+    _publish(state_dir, "australia")
+    _marker(state_dir, "zurich")
+    (state_dir / "legacy_retires_on").write_text("2099-01-01\n")
+    monkeypatch.setattr(srv, "_consumer_managed", lambda: False)
+    assert set(await srv.embeddington_status()) == KEYS
+    (state_dir / "releases" / "state.json").unlink()  # the shape of a legacy install
+    assert set(await srv.embeddington_status()) == KEYS

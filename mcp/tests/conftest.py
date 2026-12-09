@@ -36,3 +36,9 @@ def _safe_env(monkeypatch, tmp_path):
 
     monkeypatch.setattr(config, "DEFAULT_RELEASE", None)
     monkeypatch.setattr(config, "CURRENT_RELEASE_FILE", no_release_file)
+    # The other state-dir files the server reads on every call (issue #179) resolve at
+    # import too; point them, and the dir itself, at tmp_path like EMBEDDINGTON_HOME.
+    monkeypatch.setattr(config, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(config, "NEWEST_RELEASE_FILE", tmp_path / "newest_release")
+    monkeypatch.setattr(config, "OFFERED_RELEASES_FILE", tmp_path / "releases" / "offered.json")
+    monkeypatch.setattr(config, "LEGACY_RETIRES_ON_FILE", tmp_path / "legacy_retires_on")

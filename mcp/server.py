@@ -14,12 +14,16 @@ the same code works for both setups.
 from __future__ import annotations
 
 import asyncio
+import functools
 import importlib
+import json
 import logging
 import os
+import re
 import sys
 import time
 import types
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any, NoReturn, Optional, TypedDict
 from urllib.parse import urlparse
@@ -29,6 +33,12 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import Middleware, MiddlewareContext
 from pydantic import Field
+
+# Checked BEFORE load_dotenv: a legacy-releases value from the process env (Claude's
+# JSON config) holds for the process's life, while one from mcp/.env is re-read when
+# that file changes (see _refresh_legacy_releases). The key is config.LEGACY_RELEASES_ENV_KEY,
+# which cannot be imported yet.
+_LEGACY_RELEASES_FROM_PROCESS_ENV = "EMBEDDINGTON_LEGACY_RELEASES" in os.environ
 
 # Load .env BEFORE importing config — config reads env vars at module level.
 # override=False so values already set in the process env (e.g. by Claude
@@ -839,24 +849,157 @@ _RELEASE_PRESENT_TTL = 60.0
 _release_present_cache: dict[str, tuple[float, list[str]]] = {}
 
 
-def _declared_current_release() -> Optional[str]:
-    """Read the producer-declared current release the consumer saved at update time."""
+def _read_state_text(path: Path) -> Optional[str]:
+    """A small state file's text, stripped, or None when it is absent, unreadable or blank."""
     try:
-        text = config.CURRENT_RELEASE_FILE.read_text(encoding="utf-8").strip()
-    except OSError:
+        text = path.read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
         return None
     return text or None
 
 
+def _declared_current_release() -> Optional[str]:
+    """The release unfiltered searches default to, as the consumer saved it, or None.
+
+    On an install that holds releases this is its default release (the newest held unless
+    the user chose another); on a single-release install, the producer-declared current
+    release. Read on every call, never cached.
+    """
+    return _read_state_text(config.CURRENT_RELEASE_FILE)
+
+
+def _newest_release() -> Optional[str]:
+    """The release index's newest release, as the consumer last published it, or None.
+
+    Written only on an install that holds releases. Read on every call, never cached.
+    """
+    return _read_state_text(config.NEWEST_RELEASE_FILE)
+
+
+# --- The install's release state (issue #179) ----------------------------------------
+# The consumer keeps it under <state>/releases/: state.json names the releases the install
+# holds, and a <name>.restoring marker stands for an add or a drop that has not finished.
+# Read with the standard library: the server's own venv lacks the package that
+# consumer.releases.state imports, so importing that module would fail there and quietly
+# hide nothing. test_server_release.py pins this reader to the consumer's.
+_RELEASE_NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+_RESTORING_SUFFIX = ".restoring"
+
+
+class _ReleaseStateUnreadable(Exception):
+    """state.json exists but can't be read as a release state; the held releases are unknown."""
+
+
+def _held_releases() -> Optional[frozenset[str]]:
+    """The releases this install holds, or None when it has no release state at all.
+
+    Returns:
+        The held names, or None for an install with no ``state.json`` (single-release).
+
+    Raises:
+        _ReleaseStateUnreadable: ``state.json`` exists but is unreadable, not JSON, or not a
+            schema-1 state with a ``held`` object.
+    """
+    path = config.STATE_DIR / "releases" / "state.json"
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise _ReleaseStateUnreadable(str(exc)) from exc
+    held = doc.get("held") if isinstance(doc, dict) else None
+    if not isinstance(held, dict) or doc.get("schema") != 1:
+        raise _ReleaseStateUnreadable(f"{path} is not a release state")
+    return frozenset(held)
+
+
+def _marker_is_an_adds(path: Path) -> bool:
+    """Whether a restoring marker is an add's: one without ``"op": "drop"``, or unreadable."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return True
+    return not (isinstance(doc, dict) and doc.get("op") == "drop")
+
+
+def _partial_releases() -> list[str]:
+    """Releases this install doesn't hold whose add left its restoring marker (M7, R96).
+
+    Their data in the stores may be partial, so they are never reported as present nor
+    offered as a search facet. A drop's marker never counts: a drop saves the state only
+    once the release is gone from both stores. A held release's marker doesn't count either
+    (the update reports that release itself).
+
+    Returns:
+        The names, sorted. Empty for a deployment the installer doesn't manage (the state
+        dir belongs to the installer's clone) and when the release state can't be read.
+    """
+    if not _consumer_managed():
+        return []
+    try:
+        held = _held_releases() or frozenset()
+        folder = config.STATE_DIR / "releases"
+        markers = sorted(p for p in folder.glob("*" + _RESTORING_SUFFIX) if p.is_file())
+    except (_ReleaseStateUnreadable, OSError):
+        return []
+    partial = []
+    for marker in markers:
+        name = marker.name[: -len(_RESTORING_SUFFIX)]
+        if _RELEASE_NAME.match(name) and name not in held and _marker_is_an_adds(marker):
+            partial.append(name)
+    return partial
+
+
+def _offered_releases() -> Optional[list[dict[str, Any]]]:
+    """Every offered release, in index order, with whether this install holds it, or None.
+
+    Read on every call from ``offered.json``, which the consumer publishes beside
+    ``newest_release``. None when it is absent or not a list of named entries.
+    """
+    try:
+        doc = json.loads(config.OFFERED_RELEASES_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(doc, list) or not all(
+        isinstance(e, dict) and isinstance(e.get("name"), str) for e in doc
+    ):
+        return None
+    return doc
+
+
+def _legacy_feed_retires_on() -> Optional[str]:
+    """When the single-release feed stops updating, for a legacy install, else None (R95).
+
+    A legacy install has the retires-on file AND holds no release (no release state, or
+    one that holds none): the file can outlive a migrate. A release state that can't be
+    read counts as holding releases (only a migrate writes one), as the doctor reads it.
+    """
+    if not _consumer_managed():
+        return None
+    day = _read_state_text(config.LEGACY_RETIRES_ON_FILE)
+    if day is None:
+        return None
+    try:
+        held = _held_releases()
+    except _ReleaseStateUnreadable:
+        return None
+    return None if held else day
+
+
 async def _releases_present(collection: str) -> list[str]:
-    """Distinct release names in ``collection`` (cached briefly; the set is data)."""
+    """Distinct release names in ``collection``, less any half-added release (M7).
+
+    The store's list is cached briefly (the set is data); the markers are read every call.
+    """
     now = time.monotonic()
     hit = _release_present_cache.get(collection)
     if hit and now - hit[0] < _RELEASE_PRESENT_TTL:
-        return hit[1]
-    names = await _get_qdrant(collection).release_names()
-    _release_present_cache[collection] = (now, names)
-    return names
+        names = hit[1]
+    else:
+        names = await _get_qdrant(collection).release_names()
+        _release_present_cache[collection] = (now, names)
+    partial = _partial_releases()
+    return [n for n in names if n not in partial]
 
 
 async def _resolve_release(
@@ -910,7 +1053,154 @@ def _release_error_envelope(message: str) -> dict[str, Any]:
     }
 
 
+# --- The legacy-public releases, re-read while the server runs (R94) ----------------------
+# A migrate, and its undo, rewrite EMBEDDINGTON_LEGACY_RELEASES in mcp/.env while Claude
+# keeps this process for hours, so the setting is re-read whenever the file changes.
+
+
+def _env_file_signature(path: Path) -> Optional[tuple[int, int, int]]:
+    """``(mtime_ns, size, inode)`` of ``path``, or None when it is absent or can't be read."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+
+# The file as load_dotenv read it at startup, which is what config parsed.
+_legacy_env_signature = _env_file_signature(_ENV_PATH)
+# The note for a value in mcp/.env that couldn't be used, while the file still holds it.
+_legacy_env_warning: Optional[str] = None
+
+
+def _refresh_legacy_releases() -> Optional[str]:
+    """Re-read ``EMBEDDINGTON_LEGACY_RELEASES`` from mcp/.env if the file changed.
+
+    A value set in the process env before mcp/.env loaded holds for the process's life.
+    Otherwise a change of the file's mtime, size or inode re-reads the key: missing means
+    unset (``zurich``), empty means none. A value that can't be used keeps the last good one.
+
+    Returns:
+        A one-line warning naming the file and the key while the file holds a value that
+        can't be used, else None. Never raises.
+    """
+    global _legacy_env_signature, _legacy_env_warning
+    if _LEGACY_RELEASES_FROM_PROCESS_ENV:
+        return None
+    signature = _env_file_signature(_ENV_PATH)
+    if signature == _legacy_env_signature:
+        return _legacy_env_warning
+    _legacy_env_signature = signature
+    key = config.LEGACY_RELEASES_ENV_KEY
+    try:
+        raw = dotenv_values(_ENV_PATH).get(key) if signature is not None else None
+        value = config.parse_legacy_releases(raw)
+    except (OSError, ValueError) as exc:
+        kept = ", ".join(sorted(config.LEGACY_PUBLIC_RELEASES)) or "none"
+        reason = " ".join(str(exc).split())
+        _legacy_env_warning = (
+            f"{_ENV_PATH}: couldn't use {key} ({reason}); still using the last good value ({kept})"
+        )
+        logger.warning("%s", _legacy_env_warning)
+        return _legacy_env_warning
+    _legacy_env_warning = None
+    if value != config.LEGACY_PUBLIC_RELEASES:
+        logger.info("%s re-read from %s: %s", key, _ENV_PATH, sorted(value) or "none")
+        config.LEGACY_PUBLIC_RELEASES = value
+    return None
+
+
+# --- Notes every tool response carries (issue #179) ------------------------------------
+
+
+def _retirement_notice() -> Optional[str]:
+    """The legacy install's line about its feed's retirement date, or None (R95)."""
+    day = _legacy_feed_retires_on()
+    if day is None:
+        return None
+    try:
+        ended = date.fromisoformat(day) <= datetime.now(timezone.utc).date()
+    except ValueError:
+        ended = False
+    return (
+        f"This install follows the single-release feed, which "
+        f"{'stopped' if ended else 'stops'} updating on {day}. "
+        "Run `embeddington releases migrate` to move to per-release feeds."
+    )
+
+
+async def _newest_release_notice(result: dict[str, Any]) -> Optional[str]:
+    """The line for an unfiltered call that searched a default other than the newest release.
+
+    Only a response whose scope came from the saved default (``release_source`` "manifest")
+    qualifies, and only when the newest release (read on every call) is not among the
+    releases present. A failed release lookup leaves the line out; it never fails the call.
+    """
+    if result.get("release_source") != release_mod.SOURCE_MANIFEST:
+        return None
+    newest = _newest_release()
+    searched = result.get("release_applied")
+    if newest is None or not searched or not _consumer_managed():
+        return None
+    collection = result.get("collection") or config.DEFAULT_QDRANT_COLLECTION
+    try:
+        present = await _releases_present(collection)
+    except Exception:  # noqa: BLE001 — an advisory line must never break a tool call
+        return None
+    if newest in present:
+        return None
+    return f"This install doesn't hold {newest}, the newest release; searched {searched}."
+
+
+def _with_install_notes(tool):
+    """Wrap a tool so every response carries the install's notes in ``warnings``.
+
+    Before the call, the legacy-public releases are re-read if mcp/.env changed (R94).
+    After it, the response's ``warnings`` (created when the tool has none) gains, when
+    they apply: the mcp/.env warning, the newest-release line, and the legacy feed's
+    retirement line. Building the notes never fails the call.
+
+    Args:
+        tool: The async tool function; it returns a dict.
+
+    Returns:
+        The wrapped function, with the tool's signature and docstring.
+    """
+
+    @functools.wraps(tool)
+    async def with_notes(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        env_note = _refresh_legacy_releases()
+        result = await tool(*args, **kwargs)
+        try:
+            notes = [env_note, await _newest_release_notice(result), _retirement_notice()]
+        except Exception as exc:  # noqa: BLE001 — advisory notes must never break a tool call
+            logger.warning("install notes skipped: %s", exc)
+            notes = [env_note]
+        notes = [n for n in notes if n]
+        if notes:
+            result["warnings"] = list(result.get("warnings") or []) + notes
+        return result
+
+    return with_notes
+
+
+# The ``release`` argument, as every release-scoped tool describes it.
+_RELEASE_ARG = (
+    "Docs release to scope to (e.g. 'australia'). Omit to search the install's default "
+    "release, which is the newest release unless the user chose another; the response's "
+    "release_applied names it, and its warnings say when the install doesn't hold the "
+    "newest release. 'all' spans every release. An unknown release returns no results "
+    "plus a warning listing the releases present. Cite the returned release for "
+    "version-sensitive claims."
+)
+_KG_RELEASE_ARG = _RELEASE_ARG + (
+    " On an install that follows the single-release feed, Zurich graph data is included "
+    "in every release; on an install that holds releases, Zurich is a release of its own."
+)
+
+
 @mcp.tool
+@_with_install_notes
 async def enrich(
     query: Annotated[str, Field(description="The user's natural-language question.")],
     entity_hints: Annotated[
@@ -960,13 +1250,7 @@ async def enrich(
     ] = True,
     release: Annotated[
         Optional[str],
-        Field(
-            description="Docs release to scope to (e.g. 'australia'). Omit for the "
-            "CURRENT release; 'all' spans every release. An unknown release returns "
-            "no results plus a warning listing the releases present. Cite the "
-            "returned release for version-sensitive claims. Graph data from the "
-            "Zurich PDF corpus is public in every release and always included."
-        ),
+        Field(description=_KG_RELEASE_ARG),
     ] = None,
 ) -> dict[str, Any]:
     """Default starting tool: budgeted parallel vector search + KG concept match.
@@ -1030,13 +1314,15 @@ async def enrich(
         coverage_only: Exclude pdf-legacy-only KG edges (default True). No
             effect on a v2-shaped graph, which has no provenance to exclude.
 
-        release: Docs release to scope to. None (default) means the CURRENT release —
-            the one the producer declared (saved at update time), the
-            EMBEDDINGTON_DEFAULT_RELEASE override, or the only release present. "all"
-            spans every release. An unknown release returns an empty result plus a
-            warning listing the releases present. When several releases are present and
-            none is declared, a default call returns an error naming the fixes rather
-            than guessing. The response reports release_applied and release_source.
+        release: Docs release to scope to. None (default) means the install's default
+            release, which is the newest release unless the user chose another (saved at
+            update time); else the EMBEDDINGTON_DEFAULT_RELEASE override, or the only
+            release present. When the install doesn't hold the newest release, the
+            response's warnings say so. "all" spans every release. An unknown release
+            returns an empty result plus a warning listing the releases present. When
+            several releases are present and none is declared, a default call returns an
+            error naming the fixes rather than guessing. The response reports
+            release_applied and release_source.
     Returns:
         dict with keys vector_chunks, kg_matches, errors, budget, warnings,
         grounding.
@@ -1089,6 +1375,7 @@ async def enrich(
 
 
 @mcp.tool
+@_with_install_notes
 async def vector_search(
     query: Annotated[str, Field(description="Search query.")],
     collection: Annotated[
@@ -1102,12 +1389,7 @@ async def vector_search(
     limit: Annotated[int, Field(ge=1, le=50)] = 10,
     release: Annotated[
         Optional[str],
-        Field(
-            description="Docs release to scope to (e.g. 'australia'). Omit for the "
-            "CURRENT release; 'all' spans every release. An unknown release returns "
-            "no results plus a warning listing the releases present. Cite the "
-            "returned release for version-sensitive claims."
-        ),
+        Field(description=_RELEASE_ARG),
     ] = None,
 ) -> dict[str, Any]:
     """Raw vector search against an allowlisted Qdrant collection.
@@ -1129,13 +1411,15 @@ async def vector_search(
         limit: Maximum number of results to return (1-50); the actual count
             may be lower once the score threshold and dedup are applied.
 
-        release: Docs release to scope to. None (default) means the CURRENT release —
-            the one the producer declared (saved at update time), the
-            EMBEDDINGTON_DEFAULT_RELEASE override, or the only release present. "all"
-            spans every release. An unknown release returns an empty result plus a
-            warning listing the releases present. When several releases are present and
-            none is declared, a default call returns an error naming the fixes rather
-            than guessing. The response reports release_applied and release_source.
+        release: Docs release to scope to. None (default) means the install's default
+            release, which is the newest release unless the user chose another (saved at
+            update time); else the EMBEDDINGTON_DEFAULT_RELEASE override, or the only
+            release present. When the install doesn't hold the newest release, the
+            response's warnings say so. "all" spans every release. An unknown release
+            returns an empty result plus a warning listing the releases present. When
+            several releases are present and none is declared, a default call returns an
+            error naming the fixes rather than guessing. The response reports
+            release_applied and release_source.
     Returns:
         dict with keys results, count, collection, warnings, and optional
         error. `warnings` carries the exact string "lexical lane degraded —
@@ -1205,18 +1489,13 @@ async def vector_search(
 
 
 @mcp.tool
+@_with_install_notes
 async def kg_find_entities(
     text: Annotated[str, Field(description="Text to fuzzy-match against entity names.")],
     limit: Annotated[int, Field(ge=1, le=50)] = 10,
     release: Annotated[
         Optional[str],
-        Field(
-            description="Docs release to scope to (e.g. 'australia'). Omit for the "
-            "CURRENT release; 'all' spans every release. An unknown release returns "
-            "no results plus a warning listing the releases present. Cite the "
-            "returned release for version-sensitive claims. Graph data from the "
-            "Zurich PDF corpus is public in every release and always included."
-        ),
+        Field(description=_KG_RELEASE_ARG),
     ] = None,
 ) -> dict[str, Any]:
     """Find KG entities whose name contains `text`.
@@ -1225,13 +1504,15 @@ async def kg_find_entities(
         text: Text to fuzzy-match (case-insensitive) against entity names.
         limit: Maximum number of entities to return (1-50).
 
-        release: Docs release to scope to. None (default) means the CURRENT release —
-            the one the producer declared (saved at update time), the
-            EMBEDDINGTON_DEFAULT_RELEASE override, or the only release present. "all"
-            spans every release. An unknown release returns an empty result plus a
-            warning listing the releases present. When several releases are present and
-            none is declared, a default call returns an error naming the fixes rather
-            than guessing. The response reports release_applied and release_source.
+        release: Docs release to scope to. None (default) means the install's default
+            release, which is the newest release unless the user chose another (saved at
+            update time); else the EMBEDDINGTON_DEFAULT_RELEASE override, or the only
+            release present. When the install doesn't hold the newest release, the
+            response's warnings say so. "all" spans every release. An unknown release
+            returns an empty result plus a warning listing the releases present. When
+            several releases are present and none is declared, a default call returns an
+            error naming the fixes rather than guessing. The response reports
+            release_applied and release_source.
     Returns:
         dict with keys entities (list), count, and optional error. Each entity
         is `{id, name, type, source_documents, releases}` — source_documents
@@ -1251,6 +1532,7 @@ async def kg_find_entities(
 
 
 @mcp.tool
+@_with_install_notes
 async def kg_get_entity(
     entity_id: Annotated[
         str,
@@ -1275,6 +1557,7 @@ async def kg_get_entity(
 
 
 @mcp.tool
+@_with_install_notes
 async def kg_neighbors(
     entity_id: Annotated[str, Field(description="Full document ID.")],
     depth: Annotated[int, Field(ge=1, le=3, description="Traversal depth (capped at 3).")] = 1,
@@ -1306,13 +1589,7 @@ async def kg_neighbors(
     ] = False,
     release: Annotated[
         Optional[str],
-        Field(
-            description="Docs release to scope to (e.g. 'australia'). Omit for the "
-            "CURRENT release; 'all' spans every release. An unknown release returns "
-            "no results plus a warning listing the releases present. Cite the "
-            "returned release for version-sensitive claims. Graph data from the "
-            "Zurich PDF corpus is public in every release and always included."
-        ),
+        Field(description=_KG_RELEASE_ARG),
     ] = None,
 ) -> dict[str, Any]:
     """Return connected entities + edges around `entity_id`.
@@ -1346,13 +1623,15 @@ async def kg_neighbors(
         coverage_only: Exclude pdf-legacy-only edges (default False). No
             effect on a v2-shaped graph.
 
-        release: Docs release to scope to. None (default) means the CURRENT release —
-            the one the producer declared (saved at update time), the
-            EMBEDDINGTON_DEFAULT_RELEASE override, or the only release present. "all"
-            spans every release. An unknown release returns an empty result plus a
-            warning listing the releases present. When several releases are present and
-            none is declared, a default call returns an error naming the fixes rather
-            than guessing. The response reports release_applied and release_source.
+        release: Docs release to scope to. None (default) means the install's default
+            release, which is the newest release unless the user chose another (saved at
+            update time); else the EMBEDDINGTON_DEFAULT_RELEASE override, or the only
+            release present. When the install doesn't hold the newest release, the
+            response's warnings say so. "all" spans every release. An unknown release
+            returns an empty result plus a warning listing the releases present. When
+            several releases are present and none is declared, a default call returns an
+            error naming the fixes rather than guessing. The response reports
+            release_applied and release_source.
     Returns:
         dict with keys nodes, edges, truncation, and optional error. Node
         dicts carry `releases` for per-entity version context.
@@ -1398,6 +1677,7 @@ async def kg_neighbors(
 
 
 @mcp.tool
+@_with_install_notes
 async def kg_path(
     from_id: Annotated[str, Field(description="Source entity _id.")],
     to_id: Annotated[str, Field(description="Target entity _id.")],
@@ -1412,13 +1692,7 @@ async def kg_path(
     ] = False,
     release: Annotated[
         Optional[str],
-        Field(
-            description="Docs release to scope to (e.g. 'australia'). Omit for the "
-            "CURRENT release; 'all' spans every release. An unknown release returns "
-            "no results plus a warning listing the releases present. Cite the "
-            "returned release for version-sensitive claims. Graph data from the "
-            "Zurich PDF corpus is public in every release and always included."
-        ),
+        Field(description=_KG_RELEASE_ARG),
     ] = None,
 ) -> dict[str, Any]:
     """Find the shortest connection between two known entities.
@@ -1450,13 +1724,15 @@ async def kg_path(
         coverage_only: Drop a pdf-legacy-only-attested path (default False).
             No effect on a v2-shaped graph.
 
-        release: Docs release to scope to. None (default) means the CURRENT release —
-            the one the producer declared (saved at update time), the
-            EMBEDDINGTON_DEFAULT_RELEASE override, or the only release present. "all"
-            spans every release. An unknown release returns an empty result plus a
-            warning listing the releases present. When several releases are present and
-            none is declared, a default call returns an error naming the fixes rather
-            than guessing. The response reports release_applied and release_source.
+        release: Docs release to scope to. None (default) means the install's default
+            release, which is the newest release unless the user chose another (saved at
+            update time); else the EMBEDDINGTON_DEFAULT_RELEASE override, or the only
+            release present. When the install doesn't hold the newest release, the
+            response's warnings say so. "all" spans every release. An unknown release
+            returns an empty result plus a warning listing the releases present. When
+            several releases are present and none is declared, a default call returns an
+            error naming the fixes rather than guessing. The response reports
+            release_applied and release_source.
     Returns:
         dict with keys nodes, edges, optional no_path flag, optional
         abstained/reason/hubs, and optional error.
@@ -1479,6 +1755,7 @@ async def kg_path(
 
 
 @mcp.tool
+@_with_install_notes
 async def kg_schema() -> dict[str, Any]:
     """Discover entity types and relationship predicates in the ServiceNow KG.
 
@@ -1507,11 +1784,15 @@ async def kg_schema() -> dict[str, Any]:
 
 
 @mcp.tool
+@_with_install_notes
 async def embeddington_status() -> dict[str, Any]:
     """Report whether embeddington's local stack is up, and how to fix it if not.
 
     Always answers, even in limited mode, and never raises. Arango is reported as
-    last known (it is not probed here).
+    last known (it is not probed here). On an installer-managed install it also reports
+    which releases the install holds and which offered ones it doesn't (`releases`), and
+    when a single-release install's feed stops updating (`legacy_feed_retires_on`): tell
+    the user when a newer release is available or the feed is retiring.
 
     Returns:
         dict with keys schema (1), mode ("full" | "limited"), reasons (list of str),
@@ -1519,7 +1800,9 @@ async def embeddington_status() -> dict[str, Any]:
         install_path, version, last_update, staleness (each None when unavailable, and
         always None unless the installer manages this clone: the records belong to the
         installer's clone, not to whatever deployment is answering), and fix (list of
-        runnable commands or instructions; empty in full mode).
+        runnable commands or instructions; empty in full mode). For the installer's clone
+        it may add ``releases`` and ``legacy_feed_retires_on`` (see ``_status_releases``
+        and ``_legacy_feed_retires_on``), and ``warnings`` when an install note applies.
     """
     install_path = version = last_update = staleness = None
     managed = _consumer_managed()
@@ -1547,7 +1830,7 @@ async def embeddington_status() -> dict[str, Any]:
             fix = ["embeddington start"]
         else:
             fix = [_unreachable_fix()]
-    return {
+    result: dict[str, Any] = {
         "schema": 1,
         "mode": _mode,
         "reasons": list(_limited_reasons),
@@ -1557,6 +1840,48 @@ async def embeddington_status() -> dict[str, Any]:
         "last_update": last_update,
         "staleness": staleness,
         "fix": fix,
+    }
+    if managed:
+        releases = await _status_releases()
+        if releases is not None:
+            result["releases"] = releases
+        retires_on = _legacy_feed_retires_on()
+        if retires_on is not None:
+            result["legacy_feed_retires_on"] = retires_on
+    return result
+
+
+async def _status_releases() -> Optional[dict[str, Any]]:
+    """The status tool's ``releases`` block, or None on an install that holds no releases.
+
+    Keys: ``present`` (the releases in the store, less any half-added one; None in
+    limited mode or when the store doesn't answer within the startup probe timeout),
+    ``default`` (the install's saved default release, which unfiltered calls search unless
+    EMBEDDINGTON_DEFAULT_RELEASE overrides it), ``newest`` (the index's newest release),
+    ``available`` (offered releases the install doesn't hold, from offered.json; None when
+    it can't be read) and ``partial`` (releases not held whose add stopped part way).
+    Every file is read on every call.
+    """
+    newest = _newest_release()
+    offered = _offered_releases()
+    partial = _partial_releases()
+    if newest is None and offered is None and not partial:
+        return None
+    present: Optional[list[str]] = None
+    if _mode == "full":
+        try:
+            present = await asyncio.wait_for(
+                _releases_present(config.DEFAULT_QDRANT_COLLECTION),
+                timeout=config.STARTUP_PROBE_TIMEOUT,
+            )
+        except Exception:  # noqa: BLE001 — status must answer with the store down
+            present = None
+    return {
+        "present": present,
+        "default": _declared_current_release(),
+        "newest": newest,
+        "available": None if offered is None else [e["name"] for e in offered if not e.get("held")],
+        "partial": partial,
     }
 
 
