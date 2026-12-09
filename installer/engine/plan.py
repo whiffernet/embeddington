@@ -727,6 +727,7 @@ class _Job:
         self.failed = False
         self.held = False  # stopped to wait for a person, with nothing to approve
         self.wiring = None  # Claude Code's WiringResult, when the answers connect it
+        self.import_result = None  # the wizard's last run_import result, kept by the run
 
     def error(self, err):
         """Journal and report a SetupError raised by the apply itself."""
@@ -892,9 +893,15 @@ def _for_this_run(ctx, answers, steps, run, job):
 
     inner = dict(steps)
     releases = answers.get(_RELEASES_ANSWER)
-    if releases is not None:  # a fresh install adds what was answered, without the picker
-        run_import = steps["run_import"]
-        inner["run_import"] = lambda *a, **kw: run_import(*a, **{**kw, "releases": releases})
+    run_import = steps["run_import"]
+
+    def import_and_keep(*a, **kw):
+        if releases is not None:  # a fresh install adds what was answered, not the picker's
+            kw = {**kw, "releases": releases}
+        job.import_result = run_import(*a, **kw)  # which releases failed, for the receipt
+        return job.import_result
+
+    inner["run_import"] = import_and_keep
     inner["propose"] = _no_proposal
     inner["waiting"] = lambda: []
     inner["has_terminal"] = lambda: False
@@ -921,7 +928,12 @@ def _for_this_run(ctx, answers, steps, run, job):
 
 
 def _run_wizard(ctx, job, argv, steps, mode, log):
-    """Run the wizard unattended; True when it finished without an error."""
+    """Run the wizard unattended; True when it finished without an error.
+
+    An update that finished with failed releases counts as finished (R79): its exit is 1,
+    but nothing stopped it, so its receipt names each failed release with its card and the
+    steps after the run still go ahead.
+    """
     from installer import cli, runlog
 
     raised = []
@@ -936,12 +948,44 @@ def _run_wizard(ctx, job, argv, steps, mode, log):
     if code == 0 and not raised:
         job.receipt.append(_DONE.get(mode, _INSTALLED))
         return True
+    failed_releases = [] if raised else _failed_releases(job.import_result)
+    if failed_releases:
+        # R79: the run finished and only releases failed (the wizard exits 1 for that,
+        # R76). Name each with its card; the steps after the run still go ahead.
+        _say_failed_releases(job, mode, failed_releases)
+        return True
     job.failed = True
     if not raised:
         job.receipt.append("The run didn't finish; the output above says why.")
     if log is not None and log.enabled:
         job.receipt.append(f"A log of this run is at {runlog.log_path(ctx.state_dir())}.")
     return False
+
+
+def _failed_releases(result):
+    """The rows of the releases that failed in a release run's import result."""
+    outcomes = ((result or {}).get("releases") or {}).get("outcomes", [])
+    return [row for row in outcomes if row.get("outcome") == "failed"]
+
+
+def _say_failed_releases(job, mode, rows):
+    """Receipt a run that finished with failed releases: each one, with its card (exit 1)."""
+    what = {"update": "update", "repair": "repair"}.get(mode, "install")
+    names = ", ".join(row["release"] for row in rows)
+    if len(rows) == 1:
+        job.receipt.append(f"The {what} finished, but a release failed: {names}.")
+    else:
+        count = release_choice.count_word(len(rows))
+        job.receipt.append(f"The {what} finished, but {count} releases failed: {names}.")
+    for row in rows:
+        err = row.get("card")
+        if err is None:
+            job.receipt.append(f"{row['release']}: failed")
+            continue
+        job.errors.append(cards.card(err))
+        job.receipt.append(f"{row['release']}: {err.code} {err.friendly}")
+        job.receipt.append(f"To fix it: {err.fix}")
+    job.failed = True  # exit 1, as the wizard's own exit says, even for a row with no card
 
 
 def _claude_code_line(answers, job):
@@ -1115,9 +1159,11 @@ def apply_install(ctx, plan, answers, *, deps=None):
       given by name proposes ``schedule-remove`` when the crontab has the line;
       ``path_entry=yes`` proposes ``path-entry``.
 
-    Claude and the preview-first proposals follow only a run that finished. Nothing is
-    moved or cloned: a given ``install_dir`` must be this clone. Nothing preview-first is
-    approved or applied here.
+    Claude and the preview-first proposals follow only a run that finished. An update that
+    finished with failed releases (the wizard exits 1 for those) counts as finished: its
+    receipt names each failed release with its card, the steps after it still run, and it
+    exits 1. A run that stopped on an error proposes nothing. Nothing is moved or cloned: a given
+    ``install_dir`` must be this clone. Nothing preview-first is approved or applied here.
 
     Args:
         ctx: The EngineContext; its console gets the wizard's output.

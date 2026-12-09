@@ -655,3 +655,92 @@ def test_plan_wins_over_answers_and_installs_nothing(box, monkeypatch, capsys):
     code = answers_main(b, monkeypatch, ["install", "--plan", "--json", "--answer", "updates=off"])
     assert code == 0
     assert json.loads(capsys.readouterr().out)["kind"] == "install-plan"
+
+
+# --- R79: an update that finished with a failed release is not a stopped run --------------
+
+
+def _release_update(failed=()):
+    """A release update's import result: brazil and australia, ``failed`` ones with a card."""
+    card = SetupError("EMB-41", "The download of australia failed.", "Run the update again.")
+    rows = [
+        {
+            "release": name,
+            "outcome": "failed" if name in failed else "updated",
+            "applied": 0 if name in failed else 1,
+            "incomplete": False,
+            "mode": "follow-current" if name == "brazil" else "pinned",
+            "repeats": 1,
+            "card": card if name in failed else None,
+        }
+        for name in ("brazil", "australia")
+    ]
+    releases = {"outcomes": rows, "proposals": [], "warnings": [], "pruned": [], "chosen": []}
+    return {"mode": "releases", "applied": 0, "cursor": None, "releases": releases}
+
+
+def _mac_install(box):
+    """An existing install on a Mac with Claude Desktop, so every after-run step applies."""
+    b = box(platform="darwin", have=("brew", "claude"), state=ALL_GOOD)
+    make_existing(b)
+    (b.ctx.home / "Applications" / "Claude.app").mkdir(parents=True)
+    config = b.ctx.home / "Library" / "Application Support" / "Claude"
+    config.mkdir(parents=True)
+    (config / "claude_desktop_config.json").write_text('{"mcpServers": {}}\n')
+    return b
+
+
+ASKED = ("updates=on", "updates_time=07:30", "path_entry=yes", "claude_desktop=config")
+
+
+def _answer_update(b, monkeypatch, capsys):
+    argv = ["install", "--json"]
+    for item in ("mode=update", *ASKED):
+        argv += ["--answer", item]
+    code = answers_main(b, monkeypatch, argv)
+    return code, json.loads(capsys.readouterr().out)
+
+
+def test_an_update_where_a_release_failed_finishes_names_it_and_exits_1(box, monkeypatch, capsys):
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: _release_update(failed=("australia",))
+
+    code, doc = _answer_update(b, monkeypatch, capsys)
+
+    receipt = doc["receipt"]
+    assert not any("didn't finish" in line or "stopped" in line for line in receipt)
+    assert "The update finished, but a release failed: australia." in receipt
+    assert "australia: EMB-41 The download of australia failed." in receipt
+    assert "To fix it: Run the update again." in receipt
+    assert [c["code"] for c in doc["errors"]] == ["EMB-41"]
+    # Everything after the run still happened: the Claude line, Desktop, the proposals.
+    assert any(line.startswith("Claude Code: connected") for line in receipt)
+    kinds = sorted(p.kind for p in pending.list_proposals(b.ctx))
+    assert kinds == ["desktop-config", "path-entry", "schedule-install"]
+    assert code == doc["exit_code"] == 1 and doc["ok"] is False  # as the menu path
+
+
+def test_an_update_whose_releases_all_worked_says_updated_and_waits_on_its_proposals(
+    box, monkeypatch, capsys
+):
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: _release_update()
+
+    code, doc = _answer_update(b, monkeypatch, capsys)
+
+    assert "Updated embeddington." in doc["receipt"] and doc["errors"] == []
+    assert not any("release failed" in line for line in doc["receipt"])
+    assert len(pending.list_proposals(b.ctx)) == 3
+    assert code == doc["exit_code"] == 3 and doc["ok"] is True
+
+
+def test_an_update_that_really_stopped_keeps_its_stopped_receipt(box, monkeypatch, capsys):
+    b = _mac_install(box)
+    b.rec.fail_at = "compose"
+
+    code, doc = _answer_update(b, monkeypatch, capsys)
+
+    assert any(line.startswith("The run stopped: EMB-31") for line in doc["receipt"])
+    assert not any("finished" in line for line in doc["receipt"])
+    assert pending.list_proposals(b.ctx) == []  # nothing is proposed after a stopped run
+    assert code == doc["exit_code"] == 1 and doc["ok"] is False
