@@ -829,3 +829,22 @@ def test_the_retirement_files_name_is_written_once_in_consumer():
     named = [p.relative_to(root) for p in sources if '"legacy_retires_on"' in p.read_text()]
     assert named == [Path("consumer/updater.py")]
     assert updater.RETIRES_ON_FILE == "legacy_retires_on"
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_a_failed_legacy_releases_write_says_the_claude_tools_need_no_restart(
+    tmp_path, monkeypatch, capsys, held
+):
+    """The MCP re-reads mcp/.env on its next call, so the fix needs no restart."""
+
+    def refuse(*_a, **_k):
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(import_step.env_file, "set_key", refuse)
+    monkeypatch.setattr(import_step.env_file, "remove_key", refuse)
+    import_step.persist_legacy_releases(tmp_path, held)
+    err = capsys.readouterr().err
+    assert "could not update EMBEDDINGTON_LEGACY_RELEASES" in err
+    assert "read-only file system" in err
+    assert "the Claude tools pick it up on their next search, with no restart" in err
+    assert "Restart" not in err

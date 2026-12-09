@@ -14,6 +14,7 @@ the same code works for both setups.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import functools
 import importlib
 import json
@@ -926,9 +927,10 @@ def _partial_releases() -> list[str]:
     """Releases this install doesn't hold whose add left its restoring marker (M7, R96).
 
     Their data in the stores may be partial, so they are never reported as present nor
-    offered as a search facet. A drop's marker never counts: a drop saves the state only
-    once the release is gone from both stores. A held release's marker doesn't count either
-    (the update reports that release itself).
+    offered as a search facet, and a call that names one matches nothing, as for a release
+    that isn't present (``_resolve_release``). A drop's marker never counts: a drop saves
+    the state only once the release is gone from both stores. A held release's marker
+    doesn't count either (the update reports that release itself).
 
     Returns:
         The names, sorted. Empty for a deployment the installer doesn't manage (the state
@@ -968,22 +970,20 @@ def _offered_releases() -> Optional[list[dict[str, Any]]]:
 
 
 def _legacy_feed_retires_on() -> Optional[str]:
-    """When the single-release feed stops updating, for a legacy install, else None (R95).
+    """When the single-release feed stops updating, for a legacy install, else None.
 
-    A legacy install has the retires-on file AND holds no release (no release state, or
-    one that holds none): the file can outlive a migrate. A release state that can't be
-    read counts as holding releases (only a migrate writes one), as the doctor reads it.
+    A legacy install has the retires-on file AND no release state: the doctor's rule
+    (installer/state.py). Any ``state.json``, readable or not and holding releases or
+    none yet (a migrate part way), makes a release install; the file can outlive one.
     """
     if not _consumer_managed():
         return None
-    day = _read_state_text(config.LEGACY_RETIRES_ON_FILE)
-    if day is None:
-        return None
     try:
-        held = _held_releases()
-    except _ReleaseStateUnreadable:
+        if (config.STATE_DIR / "releases" / "state.json").exists():
+            return None
+    except OSError:
         return None
-    return None if held else day
+    return _read_state_text(config.LEGACY_RETIRES_ON_FILE)
 
 
 async def _releases_present(collection: str) -> list[str]:
@@ -1038,6 +1038,10 @@ async def _resolve_release(
         )
     except release_mod.ReleaseUndeclared as exc:
         return None, str(exc)
+    if scope.applied is not None and scope.applied in _partial_releases():
+        # Named outright (or by the env override) but half-added: search it like a release
+        # that isn't present, never its partial data.
+        scope = dataclasses.replace(scope, withheld=True)
     return scope, None
 
 
@@ -1194,8 +1198,8 @@ _RELEASE_ARG = (
     "version-sensitive claims."
 )
 _KG_RELEASE_ARG = _RELEASE_ARG + (
-    " On an install that follows the single-release feed, Zurich graph data is included "
-    "in every release; on an install that holds releases, Zurich is a release of its own."
+    " By default, older shared graph data is included whatever release is in scope; an "
+    "install that holds releases turns that off, and Zurich is then a release of its own."
 )
 
 
@@ -1361,7 +1365,7 @@ async def enrich(
         score_threshold=config.SCORE_THRESHOLD,
         lexical_ready=(_lexical_status == "ready"),
         coverage_only=coverage_only,
-        release=scope.applied if scope else None,
+        release=scope.match if scope else None,
     )
     if scope:
         result.update(scope.envelope())
@@ -1462,7 +1466,7 @@ async def vector_search(
         _get_qdrant(collection),
         score_threshold=config.SCORE_THRESHOLD,
         lexical_ready=(_lexical_status == "ready"),
-        release=scope.applied if scope else None,
+        release=scope.match if scope else None,
     )
     envelope = scope.envelope() if scope else {}
     if result["error"]:
@@ -1522,7 +1526,7 @@ async def kg_find_entities(
     if release_error:
         return {"entities": [], "count": 0, "error": release_error}
     try:
-        kw = {"release": scope.applied} if scope and scope.applied is not None else {}
+        kw = {"release": scope.match} if scope and scope.applied is not None else {}
         entities = _get_arango().find_entities(text=text, limit=limit, **kw)
         envelope = scope.envelope() if scope else {}
         warnings = list(scope.warnings) if scope else []
@@ -1644,7 +1648,7 @@ async def kg_neighbors(
             "truncation": {"truncated": False, "available": None, "returned": 0},
             "error": release_error,
         }
-    kw = {"release": scope.applied} if scope and scope.applied is not None else {}
+    kw = {"release": scope.match} if scope and scope.applied is not None else {}
     try:
         result = _get_arango().neighbors(
             entity_id, depth=depth, types=types, limit=limit, coverage_only=coverage_only, **kw
@@ -1740,7 +1744,7 @@ async def kg_path(
     scope, release_error = await _resolve_release(release)
     if release_error:
         return {"nodes": [], "edges": [], "error": release_error}
-    kw = {"release": scope.applied} if scope and scope.applied is not None else {}
+    kw = {"release": scope.match} if scope and scope.applied is not None else {}
     try:
         result = _get_arango().shortest_path(
             from_id, to_id, max_hops=max_hops, coverage_only=coverage_only, **kw

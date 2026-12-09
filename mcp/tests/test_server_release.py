@@ -427,12 +427,70 @@ async def test_no_retirement_warning_on_an_install_that_holds_releases(install, 
 
 
 @pytest.mark.asyncio
-async def test_the_retirement_warning_shows_while_the_release_state_holds_nothing(install):
-    """A migrate that has saved its state but added nothing yet: still a legacy install."""
+async def test_no_retirement_warning_while_the_release_state_holds_nothing(install):
+    """R99: a migrate that saved its state but holds nothing yet is a release install."""
     _declare(install.current, "brazil")
     _hold(install.state)
     install.retires_on.write_text("2099-01-01\n")
-    assert (await srv.kg_schema())["warnings"] == [RETIRING_2099]
+    assert "warnings" not in await srv.kg_schema()
+    assert _notes(await srv.vector_search(query="q"), "single-release feed") == []
+    assert "legacy_feed_retires_on" not in await srv.embeddington_status()
+
+
+# The doctor's view of each state dir, computed by installer/state.py in its own process:
+# inside this one, mcp/qdrant_client.py shadows the qdrant_client package the installer needs.
+_DOCTOR_VIEW = """
+import json, sys
+from installer import state
+out = {}
+for folder in sys.argv[2:]:
+    fields = state._release_fields({"EMBEDDINGTON_HOME": folder}, sys.argv[1])
+    out[folder] = None if fields.get("release_install") else fields.get("retires_on")
+print(json.dumps(out))
+"""
+
+
+def test_the_retirement_line_follows_the_doctors_legacy_rule(tmp_path, monkeypatch):
+    """R99: the line shows exactly when the doctor's feed row would (installer/state.py)."""
+    monkeypatch.setattr(srv, "_consumer_managed", lambda: True)
+    held = tmp_path / "held"
+    _hold(held, "brazil")
+    empty = tmp_path / "empty"
+    _hold(empty)
+    damaged = tmp_path / "damaged"
+    (damaged / "releases").mkdir(parents=True)
+    (damaged / "releases" / "state.json").write_text("{not json")
+    folders = [tmp_path / "legacy", held, empty, damaged, tmp_path / "undated"]
+    for folder in folders:
+        folder.mkdir(parents=True, exist_ok=True)
+        if folder.name != "undated":
+            (folder / "legacy_retires_on").write_text("2099-01-01\n")
+    repo = Path(srv.__file__).resolve().parents[1]
+    run = subprocess.run(
+        [sys.executable, "-c", _DOCTOR_VIEW, str(tmp_path), *map(str, folders)],
+        cwd=repo,
+        env={"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "PYTHONPATH": str(repo)},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if run.returncode and "ModuleNotFoundError" in run.stderr:
+        pytest.skip(f"installer is not importable here: {run.stderr.strip().splitlines()[-1]}")
+    assert run.returncode == 0, run.stderr
+    doctor = json.loads(run.stdout)
+    seen = {}
+    for folder in folders:
+        monkeypatch.setattr(srv.config, "STATE_DIR", folder)
+        monkeypatch.setattr(srv.config, "LEGACY_RETIRES_ON_FILE", folder / "legacy_retires_on")
+        assert srv._legacy_feed_retires_on() == doctor[str(folder)], folder.name
+        seen[folder.name] = doctor[str(folder)]
+    assert seen == {
+        "legacy": "2099-01-01",
+        "held": None,
+        "empty": None,
+        "damaged": None,
+        "undated": None,
+    }
 
 
 @pytest.mark.asyncio
@@ -552,6 +610,108 @@ async def test_markers_hide_nothing_for_a_deployment_the_installer_does_not_mana
     assert _notes(out, "Releases present:") == [
         "unknown release 'zzz': no results. Releases present: australia, brazil"
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_deployment_the_installer_does_not_manage_gets_none_of_the_install_notes(
+    install, monkeypatch
+):
+    """R98 (1): every new state-dir read is gated, so its files change nothing there."""
+    monkeypatch.setattr(srv, "_consumer_managed", lambda: False)
+    install.qdrant.release_names = AsyncMock(return_value=["australia", "brazil"])
+    _declare(install.current, "australia")
+    install.newest.write_text("tokyo\n")
+    (install.state / "releases").mkdir(parents=True, exist_ok=True)
+    (install.state / "releases" / "offered.json").write_text(
+        json.dumps([{"name": "tokyo", "label": "Tokyo", "status": "current", "held": False}])
+    )
+    install.retires_on.write_text("2099-01-01\n")  # no state.json: shaped like a legacy install
+    _add_marker(install.state, "brazil")
+    for tool in ALL_TOOLS:
+        out = await _call(tool)
+        for note in ("newest release", "single-release feed", "EMBEDDINGTON_LEGACY_RELEASES"):
+            assert _notes(out, note) == [], (tool, note)
+    status = await srv.embeddington_status()
+    assert "releases" not in status and "legacy_feed_retires_on" not in status
+    out = await srv.vector_search(query="q", release="zzz")  # the marker hides nothing
+    assert _notes(out, "Releases present:") == [
+        "unknown release 'zzz': no results. Releases present: australia, brazil"
+    ]
+
+
+def _only_brazil_has_data(install):
+    """Clients whose data is all in release ``brazil``: any filter on brazil finds it."""
+    chunk = {"id": "b1", "score": 0.9, "text": "brazil-only", "source": "s", "metadata": {}}
+    install.qdrant.search = AsyncMock(
+        side_effect=lambda *a, **kw: [dict(chunk)] if kw.get("release") == "brazil" else []
+    )
+    entity = {"_id": "entities/b", "name": "brazil-only"}
+    install.arango.find_entities = MagicMock(
+        side_effect=lambda *a, **kw: [dict(entity)] if kw.get("release") == "brazil" else []
+    )
+
+
+def _release_filters(install):
+    """Every ``release`` filter the call handed to a store client."""
+    calls = [
+        *install.qdrant.search.call_args_list,
+        *install.arango.find_entities.call_args_list,
+        *install.arango.neighbors.call_args_list,
+        *install.arango.count_edges.call_args_list,
+        *install.arango.shortest_path.call_args_list,
+    ]
+    return [c.kwargs["release"] for c in calls if "release" in c.kwargs]
+
+
+def _as_named(out, name):
+    """``out`` as JSON with the release name the caller passed replaced by ``name``."""
+    return json.dumps(out, sort_keys=True, default=str).replace("zzz", name)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", RELEASE_TOOLS)
+async def test_a_half_added_release_named_by_the_caller_is_searched_like_a_missing_one(
+    install, tool
+):
+    """R100: no results, the usual not-present warning, and nothing from its partial data."""
+    _only_brazil_has_data(install)
+    _hold(install.state, "australia")
+    _add_marker(install.state, "brazil")
+    missing = await _call(tool, release="zzz")
+    out = await _call(tool, release="brazil")
+    assert "brazil" not in _release_filters(install)
+    assert _notes(out, "Releases present:") == [
+        "unknown release 'brazil': no results. Releases present: australia"
+    ]
+    assert (out["release_applied"], out["release_source"]) == ("brazil", "explicit")
+    assert _as_named(out, "brazil") == _as_named(missing, "brazil")
+    assert "brazil-only" not in json.dumps(out, default=str)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["vector_search", "kg_find_entities"])
+async def test_a_release_whose_add_finished_is_searched_by_name(install, tool):
+    """The control for the test above: the same clients do return brazil's data once held."""
+    _only_brazil_has_data(install)
+    _hold(install.state, "australia", "brazil")
+    out = await _call(tool, release="brazil")
+    assert _release_filters(install) == ["brazil"]
+    assert "brazil-only" in json.dumps(out, default=str)
+
+
+@pytest.mark.asyncio
+async def test_a_default_release_override_naming_a_half_added_release_finds_nothing(
+    install, monkeypatch
+):
+    """The env override can name a half-added release too; its partial data stays out."""
+    monkeypatch.setattr(srv.config, "DEFAULT_RELEASE", "brazil")
+    _only_brazil_has_data(install)
+    _hold(install.state, "australia")
+    _add_marker(install.state, "brazil")
+    out = await srv.vector_search(query="q")
+    assert (out["release_applied"], out["release_source"]) == ("brazil", "env")
+    assert "brazil" not in _release_filters(install)
+    assert out["count"] == 0
 
 
 @pytest.mark.asyncio
@@ -872,6 +1032,11 @@ async def test_the_release_argument_says_what_an_unfiltered_call_searches(name):
         "the user chose another" in text
     )
     assert "CURRENT release" not in text and "PDF" not in text
+    if name != "vector_search":  # R98 (4): true with the legacy setting unset and empty
+        assert (
+            "By default, older shared graph data is included whatever release is in scope; "
+            "an install that holds releases turns that off" in text
+        )
     doc = " ".join((getattr(srv, name).__doc__ or "").split())  # Args, for code readers
     assert (
         "None (default) means the install's default release, which is the newest release "

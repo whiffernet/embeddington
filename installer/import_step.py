@@ -146,7 +146,7 @@ def persist_legacy_releases(repo_root, held):
     except OSError as exc:
         print(
             f"warning: could not update {LEGACY_RELEASES_ENV_KEY} in {env_path} ({exc}). "
-            "Restart the Claude tools after fixing it so searches scope releases right.",
+            "Once it is fixed, the Claude tools pick it up on their next search, with no restart.",
             file=sys.stderr,
         )
 
