@@ -127,7 +127,9 @@ def _list(args, ctx):
         install = "none"
     with release_cards.as_cards():
         partial = state_mod.partial_releases_not_held(state_dir, current)
-    folder = state_dir / "releases" / "backups"
+    from consumer.releases import drop
+
+    folder = drop.backups_dir(state_dir)
     doc = {
         "schema": 1,
         "kind": LIST_KIND,

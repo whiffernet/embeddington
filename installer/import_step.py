@@ -78,7 +78,6 @@ ARANGO_DB = "technology_kg"
 
 KG_SCHEMA_ENV_KEY = "EMBEDDINGTON_KG_SCHEMA"
 LEGACY_RELEASES_ENV_KEY = "EMBEDDINGTON_LEGACY_RELEASES"
-RETIRES_ON_FILE = "legacy_retires_on"  # beside the legacy cursor; consumer.updater writes it
 
 
 def installed_kg_schema(consumer_dir):
@@ -167,7 +166,7 @@ def legacy_retires_on(env=None, home=None):
     """
     env = os.environ if env is None else env
     home = Path.home() if home is None else Path(home)
-    path = state_paths.default_cursor_path(env, home).parent / RETIRES_ON_FILE
+    path = state_paths.default_cursor_path(env, home).parent / updater.RETIRES_ON_FILE
     try:
         value = path.read_text(encoding="utf-8").strip()
     except OSError:

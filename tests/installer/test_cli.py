@@ -91,6 +91,7 @@ def make_deps(rec):
             "claude_wiring", WiringResult("present", "verified", "refreshed")
         ),
         "smoke_test_server": lambda: ("ok", ""),
+        "largest_release_disk": lambda: None,  # the release index isn't read here
         "registered_command": lambda: None,
         "desktop_status": lambda: "unsupported",
         "install_cron": rec.step("install_cron", "skipped-unattended"),
@@ -1585,3 +1586,11 @@ def test_the_doctor_shows_a_question_mark_when_the_index_breaks_off_mid_answer()
     )
     ok, detail = rows["store disk"]
     assert ok is None and "couldn't be read" in detail
+
+
+def test_the_doctor_reads_its_largest_release_disk_step_like_every_other_step():
+    """R90: a missing step is a KeyError, not a row that silently reads "couldn't be read"."""
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    del deps["largest_release_disk"]
+    with pytest.raises(KeyError):
+        cli._doctor_rows(deps)

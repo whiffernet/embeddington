@@ -127,7 +127,8 @@ def _releases(env, home):
 
     ``install`` is ``"releases"`` with a release state and ``"single-release"`` without one
     (backups only); ``held`` is None when the release state can't be read. A failure is listed under
-    ``repeated_failures`` once a release has failed the same way two runs in a row (R34);
+    ``repeated_failures`` once a release has failed the same way two runs in a row (R34), with
+    its EMB ``code`` and the failure's ``error_class`` (R90);
     ``kept`` lists every migrate backup and drop journal still on disk, including one an
     undo kept and one no state names, so a person can see what takes space.
     ``pending_adds`` names the releases an interrupted fresh install chose and doesn't hold
@@ -135,14 +136,16 @@ def _releases(env, home):
     """
     # Imported on use, as in installer.state: the release engine is needed only when a
     # status is collected.
+    from consumer.releases import drop
     from consumer.releases import state as release_state
     from consumer.releases.errors import ReleaseStateError
     from installer import pending_adds
+    from installer.engine.release_cards import outcome_code
     from installer.engine.release_verbs import kept_backups
 
     state_dir = state_paths.resolve_state_dir(env, home)
     try:
-        kept = kept_backups(state_dir / "releases" / "backups")
+        kept = kept_backups(drop.backups_dir(state_dir))
     except OSError:  # a folder that can't be listed hides nothing the doctor would fix
         kept = []
     has_state = release_state.state_path(state_dir).exists()
@@ -172,10 +175,15 @@ def _releases(env, home):
         last = loaded.held[name].last_update or {}
         repeats = last.get("repeats")
         if last.get("outcome") == "failed" and isinstance(repeats, int) and repeats > 1:
+            error_class, module = last.get("error_code"), last.get("error_module")
             failures.append(
                 {
                     "release": name,
-                    "error_code": last.get("error_code"),
+                    # The EMB code, as `releases list` and the live card give it (R90).
+                    "code": outcome_code(str(error_class), str(module) if module else None)
+                    if error_class
+                    else None,
+                    "error_class": error_class,
                     "message": last.get("message"),
                     "repeats": repeats,
                 }

@@ -35,6 +35,10 @@ from embeddington.apply.cursor import SUPPORTED_SCHEMA_MAJOR
 from embeddington.errors import EmbeddingtonError
 from embeddington.format import bundle as bundle_mod
 
+# Beside the legacy cursor: the date the single-release feed stops updating, as its last
+# manifest said. Written here; the installer reads it by this name.
+RETIRES_ON_FILE = "legacy_retires_on"
+
 
 class BaselineRequired(EmbeddingtonError):
     """A baseline restore is needed but no baseline_importer was provided."""
@@ -327,7 +331,7 @@ def _update_locked(
         if current_release_path is not None
         else Path(cursor_path).parent / "current_release",
     )
-    _save_retires_on(manifest, Path(cursor_path).parent / "legacy_retires_on")
+    _save_retires_on(manifest, Path(cursor_path).parent / RETIRES_ON_FILE)
 
     adopted_from = None
     if force_baseline:

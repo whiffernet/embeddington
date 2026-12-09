@@ -884,3 +884,14 @@ def test_a_dry_run_drop_of_a_release_still_to_add_changes_nothing(rig):
 
     assert res.code == 0 and res.doc["status"] == "previewed"
     assert pending_adds.read(rig.stack.state_dir) == ["b"]
+
+
+def test_list_reads_the_kept_backups_where_drop_keeps_them(rig, monkeypatch):
+    """R90: one source of truth for the backups folder."""
+    elsewhere = rig.root / "elsewhere"
+    monkeypatch.setattr(drop_mod, "backups_dir", lambda _state_dir: elsewhere)
+    rig.held("a")
+
+    res = rig.run("releases", "list", "--json")
+
+    assert res.doc["backups"] == str(elsewhere)

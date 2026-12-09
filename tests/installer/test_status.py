@@ -370,12 +370,43 @@ def test_status_lists_the_held_releases_the_default_and_the_newest(tmp_path):
 
 
 def test_status_says_when_a_release_failed_the_same_way_runs_in_a_row(tmp_path):
-    failing = {"outcome": "failed", "error_code": "FileNotFoundError", "repeats": 3}
+    """R90: ``code`` is the EMB code (as ``releases list`` says it); the class is error_class."""
+    failing = {
+        "outcome": "failed",
+        "error_code": "URLError",
+        "error_module": "urllib.error",
+        "repeats": 3,
+    }
+    # A store client's own ConnectionError is not a failed download: the module decides.
+    store_down = {
+        "outcome": "failed",
+        "error_code": "ConnectionError",
+        "error_module": "qdrant_client.http.exceptions",
+        "repeats": 2,
+    }
     once = {"outcome": "failed", "error_code": "FileNotFoundError"}
-    _release_state(tmp_path, brazil=("follow-current", failing), zurich=("pinned", once))
+    _release_state(
+        tmp_path,
+        brazil=("follow-current", failing),
+        canada=("pinned", store_down),
+        zurich=("pinned", once),
+    )
     got = collect(tmp_path)
     assert got["releases"]["repeated_failures"] == [
-        {"release": "brazil", "error_code": "FileNotFoundError", "message": None, "repeats": 3}
+        {
+            "release": "brazil",
+            "code": "EMB-41",
+            "error_class": "URLError",
+            "message": None,
+            "repeats": 3,
+        },
+        {
+            "release": "canada",
+            "code": "EMB-99",
+            "error_class": "ConnectionError",
+            "message": None,
+            "repeats": 2,
+        },
     ]
     assert any("brazil failed the same way 3 updates in a row" in line for line in got["fix"])
     out = Console(file=io.StringIO(), force_terminal=False, width=200)
@@ -442,3 +473,17 @@ def test_status_of_an_install_stopped_before_its_first_release_was_held(tmp_path
         ["brazil"],
     )
     assert any(line.endswith("Run: embeddington-setup") for line in got["fix"])
+
+
+def test_status_reads_the_kept_backups_where_drop_keeps_them(tmp_path, monkeypatch):
+    """R90: one source of truth for the backups folder."""
+    from consumer.releases import drop
+
+    elsewhere = tmp_path / "elsewhere"
+    monkeypatch.setattr(drop, "backups_dir", lambda _state_dir: elsewhere)
+    (elsewhere / "migrate-20261101T000000Z").mkdir(parents=True)
+    (elsewhere / "migrate-20261101T000000Z" / "backup.json").write_text(
+        '{"created": "2026-11-01T00:00:00+00:00"}'
+    )
+    (kept,) = collect(tmp_path)["releases"]["kept"]
+    assert kept["path"].startswith(str(elsewhere))

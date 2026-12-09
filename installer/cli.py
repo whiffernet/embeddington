@@ -1338,7 +1338,7 @@ def _doctor_rows(deps):
         ("stores", st.stores_populated, "populated" if st.stores_populated else "empty"),
         cursor_row,
         *([feed_row] if feed_row else []),
-        _store_disk_row(st, deps.get("largest_release_disk", lambda: None)()),
+        _store_disk_row(st, deps["largest_release_disk"]()),
         (
             "mcp deps",
             st.mcp_deps,

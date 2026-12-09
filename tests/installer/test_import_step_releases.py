@@ -816,3 +816,16 @@ def test_a_cards_rerun_flag_survives_the_note_a_change_adds():
     exc.add_note("Everything was put back.")
     card = release_cards.release_error(exc)
     assert card.rerun and card.friendly.endswith("Everything was put back.")
+
+
+def test_the_retirement_files_name_is_written_once_in_consumer():
+    """R90: consumer names the file it writes; the installer imports that name."""
+    from pathlib import Path
+
+    from consumer import updater
+
+    root = Path(import_step.__file__).resolve().parent.parent
+    sources = [*(root / "consumer").rglob("*.py"), *(root / "installer").rglob("*.py")]
+    named = [p.relative_to(root) for p in sources if '"legacy_retires_on"' in p.read_text()]
+    assert named == [Path("consumer/updater.py")]
+    assert updater.RETIRES_ON_FILE == "legacy_retires_on"
