@@ -7,6 +7,7 @@ is a recording fake (``tests.installer.test_cli``); nothing reaches a store or a
 """
 
 import dataclasses
+import http.client
 
 import pytest
 from rich.console import Console
@@ -617,3 +618,26 @@ def test_an_install_killed_after_its_first_add_is_finished_by_the_next_run(tmp_p
     assert "b: added (pinned)" in text[text.index("Receipt") :]
     assert [p for p in rec.proposed if p[1].get("release") == "b"] == []
     assert code == 0
+
+
+# --- R87: an HTTP protocol error reading the index degrades like any unreadable index ---
+
+
+def broken_http(exc):
+    def http_get(_url, timeout=None):
+        raise exc
+
+    return http_get
+
+
+PROTOCOL_ERRORS = [
+    http.client.IncompleteRead(b"{", 100),
+    http.client.BadStatusLine("garbage"),
+    http.client.RemoteDisconnected("closed"),
+]
+
+
+@pytest.mark.parametrize("exc", PROTOCOL_ERRORS, ids=lambda e: type(e).__name__)
+def test_an_index_that_breaks_off_mid_answer_is_an_oserror(exc):
+    with pytest.raises(OSError):
+        release_choice.read_offered(broken_http(exc))

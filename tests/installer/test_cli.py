@@ -1569,3 +1569,19 @@ def test_check_json_marks_a_row_that_was_not_checked(capsys):
     rows = {row["name"]: row for row in json.loads(capsys.readouterr().out)["rows"]}
     assert rows["store disk"]["ok"] is False and rows["store disk"]["unknown"] is True
     assert "unknown" not in rows["cursor"]
+
+
+def test_the_doctor_shows_a_question_mark_when_the_index_breaks_off_mid_answer():
+    """R87: an HTTP protocol error is "couldn't be read" (?), never a crash."""
+    import http.client
+
+    def broken(_url, timeout=None):
+        raise http.client.IncompleteRead(b"{", 100)
+
+    assert cli._largest_release_disk(broken) is None
+    rows, _ = _doctor_rows_of(
+        replace(ALL_GOOD, container_free_bytes=10_000_000_000),
+        largest_release_disk=lambda: cli._largest_release_disk(broken),
+    )
+    ok, detail = rows["store disk"]
+    assert ok is None and "couldn't be read" in detail

@@ -9,6 +9,7 @@ index itself instead of through ``consumer.releases.index``. It checks only what
 shows; the engine validates the whole index again before anything is added.
 """
 
+import http.client
 import json
 import re
 from dataclasses import dataclass
@@ -149,10 +150,14 @@ def read_offered(http_get, *, timeout=10) -> list[Offered]:
         The offered releases (see `parse_offered`).
 
     Raises:
-        OSError: The index couldn't be downloaded (any status but 200 included).
+        OSError: The index couldn't be downloaded (any status but 200 included, and an HTTP
+            protocol error, such as an answer that breaks off part way, R87).
         ValueError: It isn't a release index this choice can show.
     """
-    status, body = http_get(INDEX_URL, timeout=timeout)
+    try:
+        status, body = http_get(INDEX_URL, timeout=timeout)
+    except http.client.HTTPException as exc:  # not an OSError: callers degrade on OSError
+        raise OSError(f"the release index answer broke off ({type(exc).__name__})") from exc
     if status != 200:
         raise OSError(f"the release index answered HTTP {status}")
     return parse_offered(body)

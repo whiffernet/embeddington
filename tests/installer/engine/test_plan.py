@@ -429,3 +429,20 @@ def test_a_releases_answer_still_counts_when_a_stopped_first_try_made_the_instal
     for bad in ("", "Mars!", "all,a"):
         with pytest.raises(plan.SetupError):
             plan.parse_answers(doc, [f"releases={bad}"])
+
+
+def test_a_release_list_that_breaks_off_mid_answer_offers_every_release(ctx_factory):
+    """R87: an HTTP protocol error reading the index is the same as no index."""
+    import http.client
+
+    ctx = make(ctx_factory)
+    answer = ctx.http_get
+
+    def broken(url, timeout=None):
+        if url.endswith("releases/releases.json"):
+            raise http.client.BadStatusLine("garbage")
+        return answer(url, timeout=timeout)
+
+    ctx = dataclasses.replace(ctx, http_get=broken)
+    doc = plan.build_install_plan(ctx, launcher=False, runtimes=[rt()])
+    assert [o["value"] for o in q(doc, "releases")["options"]] == ["all"]
