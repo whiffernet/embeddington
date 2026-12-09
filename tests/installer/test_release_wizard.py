@@ -488,3 +488,89 @@ def test_a_repair_where_a_release_failed_journals_it_as_a_repair_and_exits_1():
     (entry,) = journal()
     assert (entry["code"], entry["flow"]) == ("EMB-41", "repair")
     assert code == 1
+
+
+# --- R83: a run stopped by a later error still shows the release cards it gathered ---
+
+
+def _stop(code="EMB-44"):
+    def stopped(*_a, **_k):
+        raise errors.SetupError(code, "A later step failed.", "Fix the later step.")
+
+    return stopped
+
+
+ZURICH_CARD = errors.SetupError("EMB-41", "zurich wasn't added: no route.", "Add it again.")
+
+
+def test_an_install_stopped_after_a_release_failed_still_shows_and_journals_its_card():
+    rec = Recorder(state=FRESH)
+    deps = make_deps(rec)
+    deps["run_import"] = _fresh_import(rec, failed=("zurich",), card=ZURICH_CARD)
+    deps["claude_wiring"] = _stop()
+    con = recording()
+
+    assert cli.main(["--yes"], console=con, deps=deps, input_fn=_never_asked) == 1
+
+    text = con.export_text()
+    assert text.count("zurich wasn't added: no route.") == 1
+    assert text.index("zurich wasn't added") < text.index("A later step failed.")
+    assert [e["code"] for e in journal()] == ["EMB-44", "EMB-41"]  # each once
+
+
+def test_an_update_whose_stores_never_settled_still_shows_the_last_imports_release_card(
+    monkeypatch,
+):
+    """The import ran twice (EMB-44 retry); only the second run's card is this run's."""
+    monkeypatch.setattr(cli.time, "sleep", lambda _s: None)
+    rec = Recorder(state=ALL_GOOD)
+    deps = make_deps(rec)
+    deps["run_import"] = lambda *_a, **_k: _added(["zurich"], failed=("zurich",), card=ZURICH_CARD)
+    deps["proof_of_life"] = _stop("EMB-44")
+    con = recording()
+
+    assert cli.main(["--update", "--yes"], console=con, deps=deps, input_fn=_never_asked) == 1
+
+    assert con.export_text().count("zurich wasn't added: no route.") == 1
+    assert [e["code"] for e in journal()] == ["EMB-44", "EMB-41"]
+
+
+def test_an_update_stopped_by_a_later_step_still_shows_the_release_card():
+    rec = Recorder(state=ALL_GOOD)
+    deps = make_deps(rec)
+    deps["run_import"] = lambda *_a, **_k: _added(["zurich"], failed=("zurich",), card=ZURICH_CARD)
+    deps["ensure_claude_wiring"] = _stop("EMB-31")
+    con = recording()
+
+    assert cli.main(["--update", "--yes"], console=con, deps=deps, input_fn=_never_asked) == 1
+
+    assert con.export_text().count("zurich wasn't added: no route.") == 1
+    assert [e["code"] for e in journal()] == ["EMB-31", "EMB-41"]
+
+
+def test_a_fresh_install_where_every_add_failed_shows_every_releases_card(tmp_path):
+    from tests.installer.engine.test_release_changes import sized_stack
+
+    stack = sized_stack(tmp_path / "stack")
+    del stack.feeds["a"], stack.feeds["b"]  # neither download works
+    deps = make_deps(Recorder(state=FRESH))
+    deps["run_import"] = real_import(stack, tmp_path)
+    con = recording()
+
+    assert cli.main(["--yes"], console=con, deps=deps, input_fn=_never_asked) == 1
+
+    text = con.export_text()
+    assert "a wasn't added:" in text and "b wasn't added:" in text
+    assert sorted(e["summary"][:15] for e in journal()) == ["a wasn't added:", "b wasn't added:"]
+
+
+def test_a_stop_after_the_receipt_does_not_show_a_release_card_twice():
+    rec = Recorder(state=ALL_GOOD)
+    deps = make_deps(rec)
+    deps["run_import"] = lambda *_a, **_k: _added(["zurich"], failed=("zurich",), card=ZURICH_CARD)
+    deps["waiting"] = _stop("EMB-31")  # after the receipt and its cards
+    con = recording()
+
+    assert cli.main(["--update", "--yes"], console=con, deps=deps, input_fn=_never_asked) == 1
+
+    assert con.export_text().count("zurich wasn't added: no route.") == 1

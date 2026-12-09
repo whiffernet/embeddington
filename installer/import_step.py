@@ -261,7 +261,7 @@ def run_import(
             paths: the card of what stopped the whole run (the release index couldn't be
             read, another change holds the install, a migrate is unfinished, the state is
             damaged), or, when a fresh install added none of its releases, the card of the
-            first one it tried.
+            first one it tried, naming it, with the others' cards in its ``other_cards``.
     """
     env = os.environ if env is None else env
     home = Path.home() if home is None else Path(home)
@@ -411,19 +411,18 @@ def _prune(state_dir, now):
     return lines
 
 
-def _named_card(name, err, *, adding):
+def _named_card(name, err, *, how):
     """A failed release's card, naming the release (R81): it is journaled and shown alone.
 
-    An update's failure says the update of it failed (some of its diffs may have gone in
-    first). A fresh install's failed add keeps its cause and gets the release's add command
-    as its fix, since the install itself finished with the other releases in place.
+    ``how`` is what failed. ``"update"``: the update of it (some of its diffs may have gone in
+    first). ``"install"``: its add, in a fresh install that added nothing, so the cause's own
+    fix (running the install again) stands. ``"add"``: its add, in a fresh install that
+    finished with other releases in place, so the fix is the release's add command.
     """
-    if not adding:
+    if how != "add":
+        words = f"The update of {name} failed" if how == "update" else f"{name} wasn't added"
         return SetupError(
-            err.code,
-            f"The update of {name} failed: {err.friendly}",
-            err.fix,
-            fix_command=err.fix_command,
+            err.code, f"{words}: {err.friendly}", err.fix, fix_command=err.fix_command
         )
     command = f"embeddington releases add {name}"
     then = "Here that command is" if "same command" in err.fix else "Then add it with"
@@ -435,10 +434,10 @@ def _named_card(name, err, *, adding):
     )
 
 
-def _release_doc(state_dir, outcomes, proposals, warnings, *, work_dir, modes=None, adding=False):
+def _release_doc(state_dir, outcomes, proposals, warnings, *, work_dir, modes=None, how="update"):
     """The ``releases`` part of a release path's result (see `run_import`).
 
-    ``adding`` marks a fresh install's adds, whose failed releases' cards name the add command.
+    ``how`` is what each failed release's card says failed (see `_named_card`).
     """
     from installer.engine import release_cards
 
@@ -453,7 +452,7 @@ def _release_doc(state_dir, outcomes, proposals, warnings, *, work_dir, modes=No
         repeats = last.get("repeats") if o.outcome == "failed" else None
         card = release_cards.release_error(o.error, work_dir=work_dir) if o.error else None
         if card is not None:
-            card = _named_card(o.release, card, adding=adding)
+            card = _named_card(o.release, card, how=how)
         rows.append(
             {
                 "release": o.release,
@@ -583,12 +582,22 @@ def _fresh_install(console, repo_root, state_dir, release_wiring_fn, now, releas
         outcomes.append(ReleaseOutcome(name, "added", result.diffs_applied))
         warnings.extend(w for w in result.warnings if w not in warnings)
     if not modes:
-        failed = outcomes[0].error
-        raise release_cards.release_error(failed, work_dir=wiring.work_dir) from failed
+        # Nothing was added: the first release's card stops the run, and carries every other
+        # release's card for the caller to show and journal (R83).
+        named = [
+            _named_card(
+                o.release,
+                release_cards.release_error(o.error, work_dir=wiring.work_dir),
+                how="install",
+            )
+            for o in outcomes
+        ]
+        named[0].other_cards = named[1:]
+        raise named[0] from outcomes[0].error
     _persist_kg_schema(repo_root, wiring.endpoints.kg_schema)
     persist_legacy_releases(repo_root, True)
     doc = _release_doc(
-        state_dir, outcomes, [], warnings, work_dir=wiring.work_dir, modes=modes, adding=True
+        state_dir, outcomes, [], warnings, work_dir=wiring.work_dir, modes=modes, how="add"
     )
     doc["chosen"] = order
     return _release_result(doc)

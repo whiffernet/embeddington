@@ -898,6 +898,7 @@ def _for_this_run(ctx, answers, steps, run, job):
     def import_and_keep(*a, **kw):
         if releases is not None:  # a fresh install adds what was answered, not the picker's
             kw = {**kw, "releases": releases}
+        job.import_result = None  # a retried import's earlier result isn't this run's
         job.import_result = run_import(*a, **kw)  # which releases failed, for the receipt
         return job.import_result
 
@@ -945,6 +946,8 @@ def _run_wizard(ctx, job, argv, steps, mode, log):
         job.errors.append(cards.card(err))
         job.receipt.append(f"The run stopped: {err.code} {err.friendly}")
         job.receipt.append(f"To fix it: {err.fix}")
+    if raised:
+        _say_gathered_releases(job, raised)
     if code == 0 and not raised:
         job.receipt.append(_DONE.get(mode, _INSTALLED))
         return True
@@ -960,6 +963,23 @@ def _run_wizard(ctx, job, argv, steps, mode, log):
     if log is not None and log.enabled:
         job.receipt.append(f"A log of this run is at {runlog.log_path(ctx.state_dir())}.")
     return False
+
+
+def _say_gathered_releases(job, raised):
+    """A stopped run's release cards gathered before it stopped (R83), in errors and receipt.
+
+    They are the import's failed releases (a later step stopped the run) and the other
+    releases' cards a fresh install that added nothing raised with its first. The wizard
+    journaled each, so they are not journaled again here.
+    """
+    gathered = [row["card"] for row in _failed_releases(job.import_result) if row.get("card")]
+    gathered += [other for err in raised for other in getattr(err, "other_cards", ())]
+    if gathered:
+        job.receipt.append("Also failed in this run:")
+    for err in gathered:
+        job.errors.append(cards.card(err))
+        job.receipt.append(f"{err.code}: {err.friendly}")
+        job.receipt.append(f"To fix it: {err.fix}")
 
 
 def _failed_releases(result):

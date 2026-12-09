@@ -778,3 +778,80 @@ def test_a_plan_install_holding_one_release_and_failing_the_other_says_so_and_ex
     kinds = sorted(p.kind for p in pending.list_proposals(b.ctx))
     assert kinds == ["path-entry", "schedule-install"]  # the steps after the run went ahead
     assert code == doc["exit_code"] == 1 and doc["ok"] is False
+
+
+# --- R83: a plan run stopped after a release failed still reports that release's card ----
+
+
+def _plan_install(b, monkeypatch, capsys):
+    argv = ["install", "--json"]
+    for item in ("updates=on", "updates_time=07:30", "path_entry=yes"):
+        argv += ["--answer", item]
+    code = answers_main(b, monkeypatch, argv)
+    return code, json.loads(capsys.readouterr().out)
+
+
+def test_a_plan_install_stopped_after_a_release_failed_lists_both_cards_once(
+    box, tmp_path, monkeypatch, capsys
+):
+    from tests.installer.engine.test_release_changes import sized_stack
+    from tests.installer.test_release_wizard import journal, real_import
+
+    b = box()
+    stack = sized_stack(tmp_path / "stack")
+    del stack.feeds["b"]
+    b.deps["run_import"] = real_import(stack, tmp_path)
+
+    def stop(_console):
+        raise SetupError("EMB-44", "The stores didn't answer.", "Start them.")
+
+    b.deps["proof_of_life"] = stop
+
+    code, doc = _plan_install(b, monkeypatch, capsys)
+
+    assert [c["code"] for c in doc["errors"]] == ["EMB-44", "EMB-41"]
+    assert doc["errors"][1]["summary"].startswith("b wasn't added:")
+    assert any(line.startswith("EMB-41: b wasn't added:") for line in doc["receipt"])
+    assert sorted(e["code"] for e in journal()) == ["EMB-41", "EMB-44"]  # each once
+    assert code == doc["exit_code"] == 1
+
+
+def test_a_plan_install_where_every_add_failed_lists_every_card(box, tmp_path, monkeypatch, capsys):
+    from tests.installer.engine.test_release_changes import sized_stack
+    from tests.installer.test_release_wizard import journal, real_import
+
+    b = box()
+    stack = sized_stack(tmp_path / "stack")
+    del stack.feeds["a"], stack.feeds["b"]
+    b.deps["run_import"] = real_import(stack, tmp_path)
+
+    code, doc = _plan_install(b, monkeypatch, capsys)
+
+    summaries = sorted(c["summary"][:15] for c in doc["errors"])
+    assert summaries == ["a wasn't added:", "b wasn't added:"]
+    assert len(journal()) == 2
+    assert code == doc["exit_code"] == 1
+
+
+def test_a_plan_update_whose_retried_import_raised_reports_only_the_stop(box, monkeypatch, capsys):
+    """The first import's failed release was retried away: it isn't this run's card."""
+    from installer import cli
+
+    monkeypatch.setattr(cli.time, "sleep", lambda _s: None)
+    b = _mac_install(box)
+    imports = [lambda: _release_update(failed=("australia",))]
+
+    def run_import(*_a, **_k):
+        if imports:
+            return imports.pop()()
+        raise SetupError("EMB-45", "The second import failed.", "Run it again.")
+
+    def settling(_console):
+        raise SetupError("EMB-44", "The stores are settling.", "Wait.")
+
+    b.deps["run_import"], b.deps["proof_of_life"] = run_import, settling
+
+    code, doc = _answer_update(b, monkeypatch, capsys)
+
+    assert [c["code"] for c in doc["errors"]] == ["EMB-45"]
+    assert code == 1

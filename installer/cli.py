@@ -729,7 +729,7 @@ def _update_receipt(
     return "\n".join(lines)
 
 
-def _import_with_readiness_retry(console, deps, args, password, *, sleep=None):
+def _import_with_readiness_retry(console, deps, args, password, *, sleep=None, on_stop=None):
     """Run the import + proof-of-life; retry ONCE if the stores are momentarily not ready.
 
     A `docker compose up -d --build` that recreates arango (e.g. to apply the memory cap)
@@ -747,6 +747,9 @@ def _import_with_readiness_retry(console, deps, args, password, *, sleep=None):
         args: parsed CLI args (needs .repo and .force_baseline).
         password: the ArangoDB root password.
         sleep: time.sleep override (injected for testing).
+        on_stop: called with the import's result when the import finished but the
+            proof-of-life after it stops the run, so that result's release cards are
+            still reported (R83). An attempt that is retried is not reported.
 
     Returns:
         (result, points, entities) on success.
@@ -756,6 +759,7 @@ def _import_with_readiness_retry(console, deps, args, password, *, sleep=None):
     """
     sleep = time.sleep if sleep is None else sleep
     for attempt in range(2):
+        result = None
         try:
             result = deps["run_import"](
                 console, _repo_root(), password, repo=args.repo, force_baseline=args.force_baseline
@@ -770,6 +774,8 @@ def _import_with_readiness_retry(console, deps, args, password, *, sleep=None):
                 )
                 sleep(5)
                 continue
+            if result is not None and on_stop is not None:
+                on_stop(result)
             raise
 
 
@@ -796,8 +802,15 @@ def _update_flow(console, deps, args, input_fn):
         Claude wiring, the smoke check), so a nightly job's log and any wrapper see the
         failure without the update stopping early. Otherwise this flow only raises via the
         steps it calls, or via the `merge_env` OSError wrap below; a SetupError propagates
-        to `main`'s handler.
+        to `main`'s handler, after the release cards gathered so far (R83).
     """
+    return _with_release_cards(
+        console, "update", lambda cards: _update_steps(console, deps, args, input_fn, cards)
+    )
+
+
+def _update_steps(console, deps, args, input_fn, cards):
+    """`_update_flow`'s steps; each failed release's card goes in ``cards`` once known."""
     pre = deps["git_head"]()
     pull = deps["git_pull"](console)
     if pull.rc != 0:
@@ -862,10 +875,16 @@ def _update_flow(console, deps, args, input_fn):
             "graph, one time only — safe to leave running).[/cyan]"
         )
     password = deps["read_password"](console)
-    result, points, entities = _import_with_readiness_retry(console, deps, args, password)
+    result, points, entities = _import_with_readiness_retry(
+        console,
+        deps,
+        args,
+        password,
+        on_stop=lambda last: cards.extend(_after_releases(console, deps, last, flow="update")),
+    )
     did["data_mode"], did["applied"] = result.get("mode"), result.get("applied", 0)
     did["releases"], did["retiring"] = result.get("releases"), _retiring_line(result)
-    cards = _after_releases(console, deps, result, flow="update")
+    cards.extend(_after_releases(console, deps, result, flow="update"))
     deps["record_update"](did["data_mode"], pull_ok=(pull.rc == 0))
 
     # Prompt-free, and idempotent: this is the line that repairs an install wired by an
@@ -913,10 +932,47 @@ def _update_flow(console, deps, args, input_fn):
         )
     )
     console.print(command_line)
-    for card in cards:
-        ui.show_error(console, card)
+    _show_release_cards(console, cards)
     _waiting_section(console, deps)
     return 1 if _a_release_failed(result) else 0
+
+
+def _with_release_cards(console, flow, steps):
+    """Run ``steps(cards)``; a SetupError that stops it shows the release cards first (R83).
+
+    ``steps`` puts each failed release's card in ``cards`` (already journaled) as soon as
+    the import returns, and shows them after its receipt. When a later step stops the run,
+    the cards gathered so far are shown here, before `main` shows the stop card. A fresh
+    install that added nothing raises its first release's card carrying the others in
+    ``other_cards``: those are journaled and shown here too (`main` journals the raised one).
+
+    Args:
+        console: rich Console.
+        flow: The flow the journal records ("install", "repair", "update").
+        steps: Callable taking the cards list; returns the flow's exit code.
+
+    Returns:
+        What ``steps`` returned.
+    """
+    from installer.engine import cards as journal
+
+    cards = []
+    try:
+        return steps(cards)
+    except errors.SetupError as exc:
+        for other in getattr(exc, "other_cards", ()):
+            journal.record(_state_dir(), other, flow=flow)
+            cards.append(other)
+        _show_release_cards(console, cards)
+        raise
+
+
+def _show_release_cards(console, cards):
+    """Show each gathered release card once: the list is emptied as they are shown."""
+    shown = list(cards)
+    cards.clear()
+    for card in shown:
+        ui.show_error(console, card)
 
 
 def _a_release_failed(result):
@@ -1440,8 +1496,16 @@ def _install_flow(console, deps, st, args, input_fn):
         0 when it finished. 1, as for an update (R76), when it finished but a release
         failed (a fresh install's add, or a repair's update of a release): every step
         still ran, and the receipt and the release's card say what failed. A SetupError
-        propagates to `main`'s handler.
+        propagates to `main`'s handler, after the release cards gathered so far (R83).
     """
+    flow = "repair" if args.repair else "install"
+    return _with_release_cards(
+        console, flow, lambda cards: _install_steps(console, deps, st, args, input_fn, cards)
+    )
+
+
+def _install_steps(console, deps, st, args, input_fn, cards):
+    """`_install_flow`'s steps; each failed release's card goes in ``cards`` once known."""
     results = deps["run_preflight"](console)
     _gate_preflight(console, results)
     deps["ensure_docker"](console, args.yes, input_fn)
@@ -1464,7 +1528,9 @@ def _install_flow(console, deps, st, args, input_fn):
             console, index, assume_yes=args.yes, input_fn=input_fn
         ),
     )
-    cards = _after_releases(console, deps, result, flow="repair" if args.repair else "install")
+    cards.extend(
+        _after_releases(console, deps, result, flow="repair" if args.repair else "install")
+    )
     points, entities = deps["proof_of_life"](console)
     console.print(
         f"[green]✓[/green] {points:,} vectors · {entities:,} entities — she's a real graph, man."
@@ -1508,8 +1574,7 @@ def _install_flow(console, deps, st, args, input_fn):
         f"  Health:    embeddington-setup --check\n"
         f"  Leaving?   embeddington-setup --uninstall\n"
     )
-    for card in cards:
-        ui.show_error(console, card)
+    _show_release_cards(console, cards)
     _waiting_section(console, deps)
     return 1 if _a_release_failed(result) else 0
 
