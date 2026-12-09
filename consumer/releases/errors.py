@@ -4,8 +4,33 @@ Each names the release it is about. Messages carry no password, no URL and no do
 a failed check names the check and a count, nothing more.
 """
 
+import re
+
 from consumer.releases.index import human_size
 from embeddington.errors import EmbeddingtonError, ManifestError
+
+# The userinfo of a URL (``user:password@`` or ``token@``), straight after its ``://``.
+_USERINFO = re.compile(r"(?<=://)[^/\s@]+@")
+MESSAGE_LIMIT = 300  # characters of an error's text kept in a record or a warning
+
+
+def error_text(exc: BaseException, *, limit: int = MESSAGE_LIMIT) -> str:
+    """One short line saying what ``exc`` says, safe to keep in a state file or show.
+
+    The engine's own messages carry no password, but a store client's or a server's reply can
+    quote a URL with credentials, so every recorded message goes through here: each URL's
+    ``user:password@`` becomes ``***@``, line breaks and runs of spaces become one space, and
+    text past ``limit`` characters is cut with an ellipsis.
+
+    Args:
+        exc: The error.
+        limit: The most characters kept.
+
+    Returns:
+        The line.
+    """
+    text = " ".join(_USERINFO.sub("***@", str(exc)).split())
+    return text if len(text) <= limit else text[: limit - 1] + "\u2026"
 
 
 class ReleaseNotOffered(EmbeddingtonError):

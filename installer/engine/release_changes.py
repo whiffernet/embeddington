@@ -508,6 +508,7 @@ class ReleaseReadd:
 
     kind = "release-readd"
     level = Level.PREVIEW_FIRST
+    rivals = ("release-drop",)  # keeping it whole and dropping it are its two choices (R36)
 
     def __init__(self):
         self.warnings: list[str] = []
@@ -609,6 +610,7 @@ class ReleaseDrop:
 
     kind = "release-drop"
     level = Level.PREVIEW_FIRST
+    rivals = ("release-readd",)  # see ReleaseReadd.rivals
 
     def __init__(self):
         self.warnings: list[str] = []

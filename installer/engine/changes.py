@@ -51,6 +51,9 @@ class Change(Protocol):
     Attributes:
         kind: The stable name proposals use (for example "path-entry").
         level: How much confirmation it needs.
+
+    A kind may also name ``rivals``: the kinds that are one choice with it about the same
+    thing. Applying it withdraws a waiting rival with the same params (`pending.approve`).
     """
 
     kind: str

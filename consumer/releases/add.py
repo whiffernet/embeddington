@@ -50,6 +50,7 @@ from consumer.releases.errors import (
     ReleaseCheckFailed,
     ReleaseStateError,
     UnfinishedAdd,
+    error_text,
 )
 from consumer.releases.index import ReleaseEntry, ReleaseIndex, asset_path, fetch_feed_manifest
 from consumer.releases.lock import install_lock
@@ -166,20 +167,42 @@ LEXICAL_INDEX_WARNING = (
 )
 
 
+class StepWarning(str):
+    """An index step's warning: the sentence, with the error's own short message beside it.
+
+    It is the sentence (``==``, ``in`` and JSON see only the text), so a caller that prints or
+    compares warnings sees a plain string. ``detail`` is what the error said, made one short
+    line with any URL credentials hidden (``errors.error_text``), for a receipt that says what
+    went wrong.
+
+    Attributes:
+        detail: The error's message; empty when there is none.
+    """
+
+    detail: str
+
+    def __new__(cls, sentence: str, detail: str = "") -> StepWarning:
+        """Build the warning from its sentence and the error's message."""
+        warning = super().__new__(cls, sentence)
+        warning.detail = detail
+        return warning
+
+
 def run_index_step(step: Callable[[], Any], warning: str, warnings: list[str]) -> None:
     """Run one index step; a store failure becomes ``warning`` (naming its class) in ``warnings``.
 
     The index steps (the payload indexes, the ``chunk_text`` lexical fill) only affect
     performance, so their failure never stops an add or an update (R62, R68). Only
     ``LexicalIndexError`` counts: the steps raise it for every store failure, transport errors
-    included, so any other exception is a fault in the step itself and propagates. The error's
-    text is left out: it can quote a server's reply. A sentence already in ``warnings`` is not
+    included, so any other exception is a fault in the step itself and propagates. The sentence
+    names only the error's class; its text rides beside it as the `StepWarning`'s ``detail``,
+    one short line with any URL credentials hidden. A sentence already in ``warnings`` is not
     added again (the lexical fill can run, and fail, twice in one add).
 
     Args:
         step: The index op to run.
         warning: Its warning, with ``{error}`` where the error's class name goes.
-        warnings: Where the warning goes.
+        warnings: Where the warning goes, as a `StepWarning`.
 
     Raises:
         Exception: Anything ``step`` raises other than ``LexicalIndexError``.
@@ -189,7 +212,7 @@ def run_index_step(step: Callable[[], Any], warning: str, warnings: list[str]) -
     except LexicalIndexError as exc:
         sentence = warning.format(error=type(exc).__name__)
         if sentence not in warnings:
-            warnings.append(sentence)
+            warnings.append(StepWarning(sentence, error_text(exc)))
 
 
 @dataclass(frozen=True)
@@ -205,9 +228,9 @@ class AddResult:
         readd: Whether the install held this release already, or the stores held leftovers of
             an add of it that did not finish; either way its old data was removed first.
         warnings: One plain sentence for each index step (the payload indexes, the lexical
-            fill) that failed after the release was recorded; empty when every one went
-            through. The release is whole and published either way, and the next update runs
-            both steps again.
+            fill) that failed after the release was recorded, each a `StepWarning` carrying
+            the error's short message; empty when every one went through. The release is
+            whole and published either way, and the next update runs both steps again.
     """
 
     release: str

@@ -41,8 +41,10 @@ does it put the legacy cursor and ``current_release`` back and delete the releas
 so an undo that fails can be run again. The backup is kept.
 
 ``prune_migrate_backup`` deletes the backup once a finished migrate is 14 days old; an
-unfinished migrate's backup is never pruned. Every side effect outside the live writers passed
-in goes through ``MigrateOps``, so a test runs none of them for real.
+unfinished migrate's backup is never pruned. ``prune_unnamed_backups`` deletes the backups no
+state names (the one an undo keeps, an orphan of a stopped migrate) once they are 14 days old.
+Every side effect outside the live writers passed in goes through ``MigrateOps``, so a test
+runs none of them for real.
 """
 
 from __future__ import annotations
@@ -509,6 +511,73 @@ def prune_migrate_backup(state_dir: Path, now: Callable[[], str]) -> str | None:
             f"Removed the backup {name} taken before the migrate of {migrated.date()}; "
             "the migrate can no longer be undone."
         )
+
+
+def prune_unnamed_backups(state_dir: Path, now: Callable[[], str]) -> list[str]:
+    """Delete the migrate backups no release state names, once they are 14 days old.
+
+    `prune_migrate_backup` removes the backup a finished migrate's state names. Two kinds of
+    backup are left that no state names: the one an undo keeps (the undo deletes the state,
+    last), and an orphan a migrate leaves when it is stopped between publishing its backup and
+    saving the state that names it (nothing was wiped by then: the wipe comes after that
+    save). Either is only a copy of data the stores hold again, so each is kept 14 days from
+    its ``created`` time (its folder's modification time when ``backup.json`` can't be read)
+    and then deleted. A ``.part`` folder, a backup a stopped migrate left half written, is
+    deleted at once: with the install lock held no backup is being written. The backup the
+    state names is never touched here, nor anything that isn't a migrate backup.
+
+    An install with no backups folder is left alone: not even the lock is taken, so nothing is
+    written.
+
+    Args:
+        state_dir: The install's state directory.
+        now: Returns the current time as an ISO string.
+
+    Returns:
+        One line per folder removed, oldest name first; empty when nothing was.
+
+    Raises:
+        InstallBusy: Another change holds the install lock. Nothing was touched.
+        ManifestError: The release state is unreadable.
+    """
+    folder = backups_dir(state_dir)
+    if not folder.is_dir():
+        return []
+    removed = []
+    with install_lock(state_dir):
+        current = state_mod.load(state_dir)
+        named = current.migrate_backup if current is not None else None
+        moment = _instant(now())
+        for path in sorted(folder.iterdir()):
+            if not path.is_dir() or path.is_symlink() or not path.name.startswith(_PREFIX):
+                continue
+            if path.name.endswith(_PART):
+                if _BACKUP_NAME.match(path.name[: -len(_PART)]):
+                    shutil.rmtree(path)
+                    removed.append(
+                        f"Removed {path.name}, a backup a stopped migrate left half written."
+                    )
+                continue
+            if path.name == named or not _BACKUP_NAME.match(path.name):
+                continue
+            created = _created(path)
+            if moment - created < PRUNE_AFTER:
+                continue
+            shutil.rmtree(path)
+            removed.append(
+                f"Removed the backup {path.name} from {created.date()}, which no migrate uses "
+                "any more."
+            )
+    return removed
+
+
+def _created(folder: Path) -> datetime:
+    """When the backup in ``folder`` was taken: its ``backup.json`` says, else the folder's time."""
+    try:
+        meta = json.loads((folder / _META).read_text(encoding="utf-8"))
+        return _instant(meta["created"])
+    except (OSError, ValueError, TypeError, KeyError, ManifestError):
+        return datetime.fromtimestamp(folder.stat().st_mtime, tz=UTC)
 
 
 def dump_counts(dump_dir: Path) -> dict[str, int]:

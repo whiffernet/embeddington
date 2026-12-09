@@ -59,7 +59,7 @@ from consumer.releases import add as add_mod
 from consumer.releases import state as state_mod
 from consumer.releases.add import AddOps, AddResult, add_release
 from consumer.releases.chain import apply_chain
-from consumer.releases.errors import ReleaseStateError
+from consumer.releases.errors import ReleaseStateError, error_text
 from consumer.releases.index import ReleaseEntry, ReleaseIndex, fetch_feed_manifest, human_size
 from consumer.releases.lock import install_lock
 from consumer.releases.stores import StoreEndpoints
@@ -138,6 +138,25 @@ class UpdateRun(tuple[list[ReleaseOutcome], list[Proposal]]):
         run = super().__new__(cls, (outcomes, proposals))
         run.warnings = list(warnings or [])
         return run
+
+    def __getnewargs__(self) -> tuple[list[ReleaseOutcome], list[Proposal], list[str]]:  # type: ignore[override]
+        """What ``copy`` and ``pickle`` rebuild the run from: the pair and its warnings."""
+        return (self[0], self[1], self.warnings)
+
+    def __repr__(self) -> str:
+        return f"UpdateRun(outcomes={self[0]!r}, proposals={self[1]!r}, warnings={self.warnings!r})"
+
+    def __eq__(self, other: object) -> bool:
+        """Two runs are equal when their pairs and warnings are; against a plain pair, the pair."""
+        if isinstance(other, UpdateRun):
+            return tuple.__eq__(self, other) and self.warnings == other.warnings
+        return tuple.__eq__(self, other)
+
+    def __ne__(self, other: object) -> bool:
+        equal = self.__eq__(other)
+        return equal if equal is NotImplemented else not equal
+
+    __hash__ = None  # type: ignore[assignment]  # its lists are not hashable either
 
     @property
     def outcomes(self) -> list[ReleaseOutcome]:
@@ -475,8 +494,12 @@ def _add_current(
 def _record(state_dir: Path, outcome: ReleaseOutcome, now: Callable[[], str]) -> None:
     """Save ``outcome`` as its release's ``last_update``, if the state holds the release.
 
-    A failure adds ``error_code`` (the exception's class name) and ``message`` (its text; the
-    engine's error texts carry no password, credentialed URL or document text). Incomplete data
+    A failure adds ``error_code`` (the exception's class name), ``error_module`` (the module
+    the class comes from, unless it is a builtin, whose name alone says which class it is: a
+    store client's ``ConnectionError`` is not the standard one) and ``message`` (its text, one
+    short line with any URL credentials hidden: ``errors.error_text``). When the release's
+    previous ``last_update`` failed the same way (same class, module and message), it adds
+    ``repeats``: how many runs in a row have now failed so (2 on the second). Incomplete data
     adds ``incomplete: true`` and a ``message`` saying so.
     """
     latest = state_mod.load(state_dir)
@@ -484,8 +507,14 @@ def _record(state_dir: Path, outcome: ReleaseOutcome, now: Callable[[], str]) ->
         return  # an add that failed before it recorded the release
     record: dict[str, Any] = {"at": now(), "outcome": outcome.outcome, "applied": outcome.applied}
     if outcome.error is not None:
-        record["error_code"] = type(outcome.error).__name__
-        record["message"] = str(outcome.error)
+        cls = type(outcome.error)
+        record["error_code"] = cls.__name__
+        if cls.__module__ != "builtins":
+            record["error_module"] = cls.__module__
+        record["message"] = error_text(outcome.error)
+        previous = latest.held[outcome.release].last_update or {}
+        if _same_failure(previous, record):
+            record["repeats"] = _repeats(previous) + 1
     if outcome.incomplete:
         record["incomplete"] = True
         record["message"] = _incomplete_message(
@@ -493,6 +522,22 @@ def _record(state_dir: Path, outcome: ReleaseOutcome, now: Callable[[], str]) ->
         )
     latest.held[outcome.release].last_update = record
     state_mod.save(state_dir, latest)
+
+
+_FAILURE_KEYS = ("error_code", "error_module", "message")
+
+
+def _same_failure(previous: dict, record: dict) -> bool:
+    """Whether ``previous`` (a release's last ``last_update``) failed as ``record`` does (R34)."""
+    return previous.get("outcome") == "failed" and all(
+        previous.get(key) == record.get(key) for key in _FAILURE_KEYS
+    )
+
+
+def _repeats(record: dict) -> int:
+    """How many runs in a row a failed ``last_update`` stands for (1 when it says nothing)."""
+    count = record.get("repeats")
+    return count if isinstance(count, int) and not isinstance(count, bool) and count > 1 else 1
 
 
 def _incomplete_message(outcome: ReleaseOutcome, op: str | None) -> str:

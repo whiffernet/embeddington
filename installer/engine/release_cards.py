@@ -39,6 +39,7 @@ from embeddington import errors as emb_errors
 from embeddington.errors import (
     ChainGapError,
     ChecksumError,
+    EmbeddingtonError,
     ManifestError,
     RecordError,
     SchemaVersionError,
@@ -294,10 +295,13 @@ class _Rule:
         code: The card's code.
         build: ``(code, exc, work_dir) -> SetupError``.
         classes: Errors covered with their subclasses.
-        names: Class names covered anywhere in an error's MRO: errors of modules too heavy to
-            import here (the store clients', restore_ops').
-        test: A live error must also pass it. An update records only the class name, so a
-            recorded name is not tested (the updater's FileNotFoundError is the fetcher's 404).
+        names: Class names covered anywhere in an error's MRO: the engine's own errors from
+            modules too heavy to import here (the store writers', restore_ops'). A name counts
+            only on an ``EmbeddingtonError``: another library's class that happens to share
+            the name is not the engine's.
+        test: A live error must also pass it. An update records only the class and its
+            module, so a recorded error is not tested (the updater's FileNotFoundError is the
+            fetcher's 404).
     """
 
     code: str
@@ -307,7 +311,10 @@ class _Rule:
     test: Callable[[BaseException], bool] | None = None
 
     def covers(self, cls: type) -> bool:
-        return issubclass(cls, self.classes) or any(c.__name__ in self.names for c in cls.__mro__)
+        if issubclass(cls, self.classes):
+            return True
+        mro = cls.__mro__
+        return EmbeddingtonError in mro and any(c.__name__ in self.names for c in mro)
 
 
 # Checked in order: a subclass comes before its base (UndoUnfinished before MigrateUnfinished,
@@ -350,6 +357,8 @@ _RULES: tuple[_Rule, ...] = (
 )
 # Where a recorded class name is looked up, in order, to find the class it names.
 _NAMESPACES = (rel, emb_errors, urllib.error, http.client, socket, builtins)
+# The packages whose errors the table may match by name.
+_OWN_PACKAGES = frozenset({"consumer", "embeddington"})
 
 
 def _rule_for(exc: BaseException) -> _Rule | None:
@@ -384,31 +393,39 @@ def release_error(exc: BaseException, *, work_dir: Path | None = None) -> SetupE
     return err
 
 
-def outcome_code(error_class: str) -> str:
-    """The code a release's recorded update failure is shown with, from its class name.
+def outcome_code(error_class: str, module: str | None = None) -> str:
+    """The code a release's recorded update failure is shown with, from its class and module.
 
-    The update records only the class name (``last_update.error_code``). The name is looked up
-    in the engine's, the format's and the standard library's errors, and the same table as
-    `release_error` gives the code, so ``releases list`` and a live card agree (R71). A name
-    found nowhere is matched against the table's names, else EMB-99 (R31). A name is all there
-    is: a store client's ``ConnectionError`` reads as the standard one, a failed download.
+    The update records the class name (``last_update.error_code``) and, unless it is a
+    builtin, the class's module (``last_update.error_module``). The name is looked up in the
+    engine's, the format's and the standard library's errors; with a module, only a class from
+    that module counts. The same table as `release_error` then gives the code, so ``releases
+    list`` and a live card agree (R71). A class found nowhere is matched against the table's
+    names when it is one of the engine's own (its module is under ``consumer`` or
+    ``embeddington``), else EMB-99 (R31). So a store client's ``ConnectionError`` is EMB-99,
+    as its live card is, not a failed download. A record without a module (an older one) is
+    read by its name alone, as before.
 
     Args:
         error_class: The recorded class name, for example ``"URLError"``.
+        module: The recorded module, for example ``"urllib.error"``; None when the record has
+            none (a builtin, or an older record).
 
     Returns:
         The code, for example ``"EMB-41"``.
     """
+    cls = None
     for space in _NAMESPACES:
-        cls = getattr(space, error_class, None)
-        if isinstance(cls, type) and issubclass(cls, BaseException):
+        found = getattr(space, error_class, None)
+        if isinstance(found, type) and issubclass(found, BaseException):
+            if module is None or found.__module__ == module:
+                cls = found
             break
-    else:
-        cls = None
+    ours = module is None or module.split(".", 1)[0] in _OWN_PACKAGES
     for rule in _RULES:
         if cls is not None and rule.covers(cls):
             return rule.code
-        if cls is None and error_class in rule.names:
+        if cls is None and ours and error_class in rule.names:
             return rule.code
     return "EMB-99"
 

@@ -352,7 +352,10 @@ restore.
 
 The updater hit something other than a network, checksum, or guard failure (a chain
 gap, a schema version mismatch, ...). Re-run the installer; if it repeats, run
-`embeddington-consume update` directly for the full error.
+`embeddington-consume update` directly for the full error. On an install that holds
+per-release data (a fresh install, or one moved with `embeddington releases migrate`), run
+`embeddington update` instead: `embeddington-consume update` only updates the
+single-release feed, and refuses such an install (EMB-97).
 
 From an `embeddington releases` command (an add, a drop or a migrate), EMB-45 means the
 release feed couldn't be used (a chain gap, a manifest it can't read, a schema it doesn't
@@ -602,8 +605,10 @@ migrate that stopped can also be undone instead of finished.
 <a id="emb-97"></a>
 ### EMB-97 — this install holds per-release data
 
-The install was migrated to per-release feeds, so the single-release updater won't touch
-it. `embeddington update` updates each release the install holds.
+The install holds per-release data (it was installed with per-release feeds, or moved to
+them with `embeddington releases migrate`), so the single-release updater
+(`embeddington-consume update`) won't touch it. `embeddington update` updates each release
+the install holds.
 
 <a id="emb-99"></a>
 ### EMB-99 — something unexpected went wrong

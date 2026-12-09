@@ -82,7 +82,10 @@ def _list(args, ctx):
             last = h.last_update or {}
             code = None
             if last.get("outcome") == "failed" and last.get("error_code"):
-                code = release_cards.outcome_code(str(last["error_code"]))
+                module = last.get("error_module")
+                code = release_cards.outcome_code(
+                    str(last["error_code"]), str(module) if module else None
+                )
             held.append(
                 {
                     "name": name,
