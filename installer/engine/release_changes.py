@@ -34,8 +34,11 @@ from installer.engine.changes import Preview, register
 from installer.engine.levels import Level
 from installer.engine.release_cards import as_cards, failure_card, for_migrate
 
-# Download speed the previews' time estimates assume. Task 12 replaces it with a measured value.
-BYTES_PER_SECOND = 5_000_000
+# Baseline bytes added per second of a whole add (download, staging, merge, point upsert,
+# chunk_text fill and indexes), which the previews' time estimates assume. Measured on real
+# data: the slowest of the three releases' adds took 296 s for its 609 MB baseline (2.05 MB/s),
+# rounded down. A slow link makes the download, and so the add, take longer than this says.
+BYTES_PER_SECOND = 2_000_000
 # Rough on-disk bytes per stored point (a vector plus its payload and text) and per graph
 # document, for sizing a migrate's backup and a drop's journal before either is written.
 BACKUP_BYTES_PER_POINT = 8_000

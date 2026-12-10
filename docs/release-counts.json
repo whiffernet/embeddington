@@ -1,0 +1,28 @@
+{
+  "releases": {
+    "australia": {
+      "edges": 638042,
+      "entities": 335207,
+      "entity_types": 14,
+      "points": 73460,
+      "predicates": 14,
+      "relationships_per_entity": 1.9
+    },
+    "brazil": {
+      "edges": 628742,
+      "entities": 343609,
+      "entity_types": 14,
+      "points": 77488,
+      "predicates": 14,
+      "relationships_per_entity": 1.8
+    },
+    "zurich": {
+      "edges": 80426,
+      "entities": 50621,
+      "entity_types": 13,
+      "points": 77163,
+      "predicates": 14,
+      "relationships_per_entity": 1.6
+    }
+  }
+}

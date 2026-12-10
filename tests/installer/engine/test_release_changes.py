@@ -503,8 +503,8 @@ def test_the_add_preview_shows_download_disk_and_time(ctx_factory, tmp_path, mon
     assert human_size(B_DOWNLOAD) in text  # "609 MB"
     assert human_size(B_DISK) in text  # "2.4 GB"
     seconds = B_DOWNLOAD / release_changes.BYTES_PER_SECOND
-    assert release_changes.BYTES_PER_SECOND == 5_000_000
-    assert seconds > 60 and "about 2 minutes" in text
+    assert release_changes.BYTES_PER_SECOND == 2_000_000  # measured on real data
+    assert seconds > 60 and "about 5 minutes" in text
     assert "embeddington releases drop b" in preview.undo
     assert fx.CANARY not in json.dumps(preview.to_dict())
 
