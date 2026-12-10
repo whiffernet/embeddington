@@ -224,20 +224,74 @@ def test_the_first_install_shows_the_picker_and_a_releases_line_per_release(shot
     README's "about 512,000".
     """
     measured = json.loads((_ROOT / "docs" / "release-counts.json").read_text(encoding="utf-8"))
-    names = sorted(measured["releases"])
-    graph = visible_text((_COMMITTED / "install-2-graph.svg").read_text(encoding="utf-8"))
+    _the_picker_and_a_line_per_release(
+        shots,
+        measured["releases"],
+        visible_text((_COMMITTED / "install-2-graph.svg").read_text(encoding="utf-8")),
+        visible_text((_COMMITTED / "install-4-receipt.svg").read_text(encoding="utf-8")),
+        (_ROOT / "README.md").read_text(encoding="utf-8"),
+    )
+
+
+def _the_picker_and_a_line_per_release(shots, releases, graph, receipt, readme):
+    """The pins of the test above, on any measured releases (R118 #1, #2): a fourth release,
+    a name with a digit or a dash, or a label that isn't the name capitalised all still pass
+    when the pictures agree, and fail when they don't."""
+    from installer import release_choice
+
+    names = sorted(releases)
     assert "Which releases?" in graph, "the first install doesn't show the release picker"
-    assert re.search(r"\ba All three: [^()]* \(default\)", graph), "All three isn't the default"
+    every = f"All {release_choice.count_word(len(names))}"
+    assert re.search(rf"\ba {every}: [^()]* \(default\)", graph), f"{every} isn't the default"
     for name in names:
-        assert f"Adding {name.capitalize()} ({name}):" in graph, f"no add of {name}"
-    points = sum(counts["points"] for counts in measured["releases"].values())
+        label = shots.INDEX_ENTRIES[name]["label"]
+        assert f"Adding {label} ({name}):" in graph, f"no add of {name}"
+    points = sum(counts["points"] for counts in releases.values())
     assert f"{points:,} vectors · {shots.ENTITIES:,} entities" in graph
-    readme = (_ROOT / "README.md").read_text(encoding="utf-8")
-    assert f"about {round(shots.ENTITIES, -3):,} entities" in readme
-    receipt = visible_text((_COMMITTED / "install-4-receipt.svg").read_text(encoding="utf-8"))
+    # Releases share entities, so all of them in one store hold at least the largest
+    # release's and at most their sum.
+    entities = [counts["entities"] for counts in releases.values()]
+    assert max(entities) <= shots.ENTITIES <= sum(entities), "ENTITIES isn't these releases'"
+    assert f"about {round(shots.ENTITIES, -3):,} entities" in " ".join(readme.split())
     assert receipt.count("Releases:") == 1, "the receipt has no Releases section, or two"
-    added = sorted(re.findall(r"\b([a-z]+): added \(", receipt))
+    added = sorted(re.findall(r"\b([a-z0-9-]+): added \(", receipt))
     assert added == names, f"the receipt's Releases lines name {added}, not {names}"
+
+
+def test_the_picker_pins_follow_the_measured_releases_not_three_capitalised_names():
+    """R118 #1/#2: the pins aren't written for three releases named in lower-case letters,
+    and the README's entity count may wrap onto the next line."""
+    import types
+
+    releases = {
+        "au-2027": {"points": 2, "entities": 30_000},
+        "brazil": {"points": 3, "entities": 40_000},
+        "x9": {"points": 5, "entities": 20_000},
+        "zurich": {"points": 7, "entities": 10_000},
+    }
+    labels = {"au-2027": "Australia 2027", "brazil": "Brazil", "x9": "X9", "zurich": "Zurich"}
+    demo = types.SimpleNamespace(
+        ENTITIES=61_000, INDEX_ENTRIES={n: {"label": label} for n, label in labels.items()}
+    )
+    adds = " ".join(f"Adding {label} ({n}): 1 MB to download." for n, label in labels.items())
+    graph = (
+        f"Which releases? a All four: 4 MB download (default) p Pick {adds} "
+        "17 vectors · 61,000 entities"
+    )
+    receipt = "Releases: " + " ".join(f"{n}: added (pinned)" for n in releases)
+    readme = "all four together come to about\n61,000 entities, not 100,000"
+
+    _the_picker_and_a_line_per_release(demo, releases, graph, receipt, readme)
+
+    more = types.SimpleNamespace(**{**vars(demo), "ENTITIES": 101_000})  # above the sum
+    with pytest.raises(AssertionError, match="ENTITIES"):
+        _the_picker_and_a_line_per_release(
+            more,
+            releases,
+            graph.replace("61,000 entities", "101,000 entities"),
+            receipt,
+            readme.replace("61,000", "101,000"),
+        )
 
 
 # --- the guard that keeps the demo from touching the machine -----------------------------
@@ -252,6 +306,38 @@ def shots():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_a_picker_that_never_shows_its_prompt_ends_the_run_with_a_clear_error(shots):
+    """R118 #5: if the picker's wording changes, the keyboard answers it "y", which it
+    rejects and asks again, forever. The answers are bounded the way ENTER_TIMEOUT bounds
+    the Enter wait, and the error names the prompt the script looks for."""
+    import io
+
+    from rich.console import Console
+
+    screen = shots.Screen()
+    keyboard = shots.Keyboard(Console(file=io.StringIO()), screen)
+    with pytest.raises(shots.DemoError, match=re.escape(shots.PICKER_PROMPT)):
+        for _ in range(10_000):
+            keyboard()
+    assert keyboard.error is not None  # kept, for a wizard that catches what it raises
+
+
+def test_the_keyboards_error_is_the_runs_error_even_if_the_wizard_caught_it(
+    shots, tmp_path, monkeypatch
+):
+    def a_wizard_that_catches_everything(_argv, *, console, deps, input_fn):
+        try:
+            for _ in range(10_000):  # a re-asking picker; bounded, so a RED run ends
+                input_fn()
+        except Exception:  # noqa: BLE001 - as a wizard's own error card would
+            pass
+        return 1
+
+    monkeypatch.setattr(shots.cli, "main", a_wizard_that_catches_everything)
+    with pytest.raises(shots.DemoError, match=re.escape(shots.PICKER_PROMPT)):
+        shots.draw_install(shots.DemoMachine(), shots.Stills(tmp_path))
 
 
 def test_the_guard_refuses_writes_outside_the_output_folder(shots, tmp_path):

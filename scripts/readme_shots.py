@@ -102,20 +102,24 @@ RELEASE_COUNTS = json.loads((_ROOT / "docs" / "release-counts.json").read_text(e
     "releases"
 ]
 # What the release index (releases.json on the `releases` GitHub release) says of each
-# release beyond its name, newest first. The names must be the measured ones (`draw` checks).
+# release beyond its name, its label included, newest first. The names must be the measured
+# ones (`draw` checks).
 INDEX_ENTRIES = {
     "brazil": {
+        "label": "Brazil",
         "status": "current",
         "baseline_size_bytes": 628_090_435,
         "disk_estimate_bytes": 2_512_361_740,
     },
     "australia": {
+        "label": "Australia",
         "status": "frozen",
         "frozen_on": "2026-12-05",
         "baseline_size_bytes": 609_237_634,
         "disk_estimate_bytes": 2_436_950_536,
     },
     "zurich": {
+        "label": "Zurich",
         "status": "frozen",
         "frozen_on": "2026-09-27",
         "baseline_size_bytes": 498_459_155,
@@ -127,7 +131,7 @@ RELEASE_INDEX = parse_index(
         "schema_version": "1.0",
         "current": "brazil",
         "releases": [
-            {"name": name, "label": name.capitalize(), "feed_tag": f"feed-{name}", **entry}
+            {"name": name, "feed_tag": f"feed-{name}", **entry}
             for name, entry in INDEX_ENTRIES.items()
         ],
     }
@@ -174,6 +178,11 @@ PICKER_PROMPT = "Which releases?"
 # bounded: if the wording changes, the run still ends, and the drift test reports it.
 ENTER_PROMPT = "Press Enter to continue."
 ENTER_TIMEOUT = 5
+
+# The person answers a handful of prompts (6 in this run). If the picker's wording changes,
+# the keyboard no longer sees PICKER_PROMPT and answers "y", which the picker rejects and
+# asks again, forever; the answers are bounded, as ENTER_TIMEOUT bounds the Enter wait.
+MAX_ANSWERS = 50
 
 # Variables removed for the run. The state-dir ones would move the receipt's paths off the
 # demo machine; the rest change how Rich draws (terminal or not, colour, width).
@@ -303,9 +312,23 @@ class Keyboard:
     def __init__(self, console, screen):
         self.console = console
         self.screen = screen
+        self.answers = 0
+        self.error = None  # the DemoError it raised, kept for a wizard that catches it
 
     def __call__(self):
-        """Answer one prompt (the ``input_fn`` the wizard reads from)."""
+        """Answer one prompt (the ``input_fn`` the wizard reads from).
+
+        Raises:
+            DemoError: more than MAX_ANSWERS prompts were answered: the wizard is asking the
+                same thing again and again, most likely the picker, under new words.
+        """
+        self.answers += 1
+        if self.answers > MAX_ANSWERS:
+            self.error = DemoError(
+                f"the wizard asked more than {MAX_ANSWERS} questions; has the release picker's "
+                f"prompt changed from {PICKER_PROMPT!r}? Update PICKER_PROMPT in this script."
+            )
+            raise self.error
         if threading.current_thread().name == desktop.ENTER_THREAD_NAME:
             self.screen.asked_for_enter.wait(timeout=ENTER_TIMEOUT)
             self.console.print()  # a terminal echoes the Enter as a line break
@@ -717,7 +740,10 @@ def draw_install(machine, stills):
     console, screen = _console()
     machine.console = console
     deps = _install_deps(machine, console, stills)
-    code = cli.main([], console=console, deps=deps, input_fn=Keyboard(console, screen))
+    keyboard = Keyboard(console, screen)
+    code = cli.main([], console=console, deps=deps, input_fn=keyboard)
+    if keyboard.error is not None:  # the clearer error, even if the wizard caught it
+        raise keyboard.error
     if code != 0:
         raise DemoError(f"the wizard exited {code}:\n{console.export_text()}")
     stills.save(console, "receipt", f"embeddington-setup — {CLONE}")
