@@ -98,9 +98,10 @@ def test_materialize_writes_batches_skips_no_prose_and_follows_cursor(monkeypatc
                     }
                 },
             )
-        if request.url.path.endswith("/points/payload"):
-            calls["payload"].append(json.loads(request.content))
-            return httpx.Response(200, json={"result": {}, "status": "ok"})
+        if request.url.path.endswith("/points/batch"):  # R65: a page's writes in one request
+            ops = json.loads(request.content)["operations"]
+            calls["payload"].extend(op["set_payload"] for op in ops)
+            return httpx.Response(200, json={"result": [], "status": "ok"})
         raise AssertionError(request.url.path)
 
     _mock(monkeypatch, handler)
@@ -130,16 +131,16 @@ def test_materialize_groups_distinct_text_within_a_page(monkeypatch):
                     }
                 },
             )
-        if request.url.path.endswith("/points/payload"):
-            return httpx.Response(200, json={"result": {}, "status": "ok"})
+        if request.url.path.endswith("/points/batch"):  # R65: a page's writes in one request
+            return httpx.Response(200, json={"result": [], "status": "ok"})
         raise AssertionError(request.url.path)
 
     calls = []
 
     def spy_handler(request):
         resp = handler(request)
-        if request.url.path.endswith("/points/payload"):
-            calls.append(json.loads(request.content))
+        if request.url.path.endswith("/points/batch"):
+            calls.extend(op["set_payload"] for op in json.loads(request.content)["operations"])
         return resp
 
     _mock(monkeypatch, spy_handler)
@@ -149,6 +150,93 @@ def test_materialize_groups_distinct_text_within_a_page(monkeypatch):
     assert n == 2
     assert len(calls) == 1  # one set_payload call covering both ids, same text
     assert sorted(calls[0]["points"]) == [10, 11]
+
+
+class _FakeCollection:
+    """A stateful Qdrant stand-in: scroll honours the is_empty filter and the cursor, and both
+    write endpoints (``/points/payload`` and ``/points/batch``) change the stored payloads."""
+
+    def __init__(self, payloads: dict[int, dict]):
+        self.payloads = payloads
+        self.requests: list[tuple[str, dict]] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        path = request.url.path.rsplit("/points/", 1)[-1]
+        self.requests.append((path, body))
+        if path == "scroll":
+            assert body["filter"] == {"must": [{"is_empty": {"key": "chunk_text"}}]}
+            start = body.get("offset") or 0
+            todo = [i for i in sorted(self.payloads) if "chunk_text" not in self.payloads[i]]
+            todo = [i for i in todo if i >= start]
+            page, rest = todo[: body["limit"]], todo[body["limit"] :]
+            points = [{"id": i, "payload": dict(self.payloads[i])} for i in page]
+            return httpx.Response(
+                200,
+                json={"result": {"points": points, "next_page_offset": rest[0] if rest else None}},
+            )
+        if path == "payload":
+            self._set(body)
+            return httpx.Response(200, json={"result": {}, "status": "ok"})
+        if path == "batch":
+            for op in body["operations"]:
+                self._set(op["set_payload"])
+            return httpx.Response(200, json={"result": [], "status": "ok"})
+        raise AssertionError(request.url.path)
+
+    def _set(self, op: dict) -> None:
+        for point in op["points"]:
+            self.payloads[point].update(op["payload"])
+
+    def writes(self, path: str) -> list[dict]:
+        return [body for p, body in self.requests if p == path]
+
+
+def _eight_points() -> dict[int, dict]:
+    return {
+        1: {"text": "a"},
+        2: {"_node_content": json.dumps({"text": ""})},  # no prose: skipped
+        3: {"_node_content": json.dumps({"text": "b"})},
+        4: {"text": "c"},
+        5: {"text": "shared"},
+        6: {"text": "shared"},
+        7: {"text": "d"},
+        8: {"text": "e"},
+    }
+
+
+def test_materialize_sends_each_page_as_one_batch_update(monkeypatch):
+    """R65: one Qdrant batch-update request per scroll page, never one set_payload per text."""
+    store = _FakeCollection(_eight_points())
+    _mock(monkeypatch, store.handler)
+
+    lexical_index.materialize_chunk_text("http://q", "technology", batch=3)
+
+    assert store.writes("payload") == []  # no per-text set_payload requests
+    batches = store.writes("batch")
+    assert len(batches) == len(store.writes("scroll")) == 3  # pages [1,2,3] [4,5,6] [7,8]
+    pages = [
+        [(op["set_payload"]["payload"]["chunk_text"], op["set_payload"]["points"]) for op in b]
+        for b in (body["operations"] for body in batches)
+    ]
+    assert pages == [
+        [("a", [1]), ("b", [3])],
+        [("c", [4]), ("shared", [5, 6])],  # one operation per distinct text in a page
+        [("d", [7]), ("e", [8])],
+    ]
+    assert all(len(ops) <= 3 for ops in pages)  # bounded by the page size
+
+
+def test_materialize_result_is_unchanged_by_batching(monkeypatch):
+    """The stored chunk_text and the count returned are what the per-text writes produced."""
+    store = _FakeCollection(_eight_points())
+    _mock(monkeypatch, store.handler)
+
+    n = lexical_index.materialize_chunk_text("http://q", "technology", batch=3)
+
+    assert n == 7
+    got = {i: p.get("chunk_text") for i, p in store.payloads.items()}
+    assert got == {1: "a", 2: None, 3: "b", 4: "c", 5: "shared", 6: "shared", 7: "d", 8: "e"}
 
 
 def test_materialize_raises_lexical_index_error_on_scroll_failure(monkeypatch):
@@ -340,9 +428,9 @@ def test_incremental_materializes_only_empty_points_then_indexes(monkeypatch):
                     },
                 )
             return httpx.Response(200, json={"result": {"points": [], "next_page_offset": None}})
-        if path == "/collections/technology/points/payload":
-            calls["set_payload"] += 1
-            return httpx.Response(200, json={"result": {}})
+        if path == "/collections/technology/points/batch":  # R65: a page's writes in one request
+            calls["set_payload"] += len(json.loads(request.content)["operations"])
+            return httpx.Response(200, json={"result": []})
         if path == "/collections/technology/index":
             calls["index_put"] += 1
             return httpx.Response(200, json={"result": {}})
