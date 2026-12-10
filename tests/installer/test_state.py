@@ -2,7 +2,7 @@
 
 from installer import state
 from installer.runner import RunResult
-from tests.installer.conftest import FakeRun
+from tests.installer.conftest import FakeRun, arango_error, refusing_entity_count
 
 # Call order inside detect_state: `docker info` first (can we ask?), then
 # `docker compose ps` (what is running?), then the two MCP probes.
@@ -249,3 +249,108 @@ def test_free_space_is_unknown_when_the_runtime_keeps_its_data_out_of_reach(tmp_
     assert detect(tmp_path, run=_docker(0, inside_a_vm)).container_free_bytes is None
     assert detect(tmp_path, run=_docker(0, "Server Version: 27.1.1\n")).container_free_bytes is None
     assert detect(tmp_path, run=_docker(1)).container_free_bytes is None
+
+
+# --- Arango refusing consumer/.env's password (issue 193) -------------------------------
+# A shell that exported ARANGO_ROOT_PASSWORD used to win over consumer/.env when compose
+# created the store, and every later call got HTTP 401. The doctor says so; detection
+# learns it from the entity count the doctor already makes, and compares the two passwords
+# for equality only. Every value here is a fake CANARY string.
+
+_FILE_PASSWORD = "CANARY-file-password"
+_EXPORTED_PASSWORD = "CANARY-exported-password"
+
+
+def _detect_with(tmp_path, *, entities, exported=None, file_password=_FILE_PASSWORD):
+    (tmp_path / "consumer").mkdir(exist_ok=True)
+    if file_password is not None:
+        (tmp_path / "consumer" / ".env").write_text(f"ARANGO_ROOT_PASSWORD={file_password}\n")
+    env = {"EMBEDDINGTON_HOME": str(tmp_path / "state")}
+    if exported is not None:
+        env["ARANGO_ROOT_PASSWORD"] = exported
+    return state.detect_state(
+        tmp_path,
+        FakeRun(list(_HEALTHY_DOCKER)),
+        lambda: 1,
+        entities,
+        env=env,
+        home=tmp_path,
+    )
+
+
+def test_a_401_from_arango_is_told_apart_from_other_store_failures(tmp_path):
+    st = _detect_with(tmp_path, entities=refusing_entity_count())
+    assert st.arango_unauthorized and not st.stores_read and not st.stores_populated
+
+    def unavailable():
+        raise arango_error(503)
+
+    assert not _detect_with(tmp_path, entities=unavailable).arango_unauthorized
+    assert not _detect_with(tmp_path, entities=lambda: 1).arango_unauthorized
+
+
+def test_arangos_answer_is_learned_even_when_qdrant_fails(tmp_path):
+    def qdrant_down():
+        raise ConnectionError("qdrant down")
+
+    st = state.detect_state(
+        tmp_path,
+        FakeRun(list(_HEALTHY_DOCKER)),
+        qdrant_down,
+        refusing_entity_count(),
+        env={"EMBEDDINGTON_HOME": str(tmp_path / "state")},
+        home=tmp_path,
+    )
+    assert st.arango_unauthorized and not st.stores_read
+
+
+def test_a_differing_export_is_reported_when_arango_refuses_the_files_password(tmp_path):
+    st = _detect_with(tmp_path, entities=refusing_entity_count(), exported=_EXPORTED_PASSWORD)
+    assert st.arango_unauthorized and st.exported_password_differs
+
+
+def test_an_export_equal_to_the_files_password_is_not_reported(tmp_path):
+    st = _detect_with(tmp_path, entities=refusing_entity_count(), exported=_FILE_PASSWORD)
+    assert st.arango_unauthorized and not st.exported_password_differs
+
+
+def test_no_export_is_not_reported(tmp_path):
+    st = _detect_with(tmp_path, entities=refusing_entity_count())
+    assert st.arango_unauthorized and not st.exported_password_differs
+    st = _detect_with(tmp_path, entities=refusing_entity_count(), exported="")
+    assert not st.exported_password_differs
+
+
+def test_a_differing_export_is_not_reported_without_a_401(tmp_path):
+    st = _detect_with(tmp_path, entities=lambda: 1, exported=_EXPORTED_PASSWORD)
+    assert not st.arango_unauthorized and not st.exported_password_differs
+
+
+def test_no_usable_password_in_the_file_is_not_a_differing_export(tmp_path):
+    for body in (None, "change-me"):
+        st = _detect_with(
+            tmp_path,
+            entities=refusing_entity_count(),
+            exported=_EXPORTED_PASSWORD,
+            file_password=body,
+        )
+        assert not st.exported_password_differs
+
+
+def test_neither_password_is_kept_in_the_state(tmp_path):
+    st = _detect_with(tmp_path, entities=refusing_entity_count(), exported=_EXPORTED_PASSWORD)
+    assert "CANARY" not in repr(st)
+
+
+def test_an_export_that_isnt_valid_utf8_is_compared_without_a_crash(tmp_path):
+    """os.environ keeps bytes that aren't UTF-8 as lone surrogates; detection never crashes."""
+    exported = "CANARY-\udcff-exported"
+    st = _detect_with(tmp_path, entities=refusing_entity_count(), exported=exported)
+    assert st.arango_unauthorized and st.exported_password_differs
+
+
+def test_a_consumer_env_that_isnt_valid_utf8_is_not_a_differing_export(tmp_path):
+    (tmp_path / "consumer").mkdir()
+    (tmp_path / "consumer" / ".env").write_bytes(b"ARANGO_ROOT_PASSWORD=CANARY-\xff\n")
+    env = {"ARANGO_ROOT_PASSWORD": _EXPORTED_PASSWORD}
+    assert state._exported_password_differs(tmp_path, env) is False

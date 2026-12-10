@@ -64,3 +64,40 @@ def fake_run():
 @pytest.fixture
 def fake_http():
     return FakeHttp()
+
+
+def arango_error(status_code):
+    """A real python-arango server error with this HTTP status, as the driver raises it."""
+    from arango.exceptions import CollectionListError
+    from arango.request import Request
+    from arango.response import Response
+
+    resp = Response(
+        method="get",
+        url="http://fake/_api/collection",
+        headers={},
+        status_code=status_code,
+        status_text="Error",
+        raw_body="",
+    )
+    resp.error_code = 11 if status_code == 401 else 1
+    resp.error_message = "not authorized to execute this request"
+    return CollectionListError(resp, Request(method="get", endpoint="/_api/collection"))
+
+
+def refusing_entity_count():
+    """The real writer's entity_count() against a server that answers HTTP 401.
+
+    The doctor counts entities with ``ArangoConsumerWriter.entity_count``; a wrong password
+    makes its first request (``has_collection``) fail, and the count lets that propagate.
+    """
+    from consumer.writers import ArangoConsumerWriter
+
+    class RefusingDb:
+        def collection(self, _name):
+            return object()
+
+        def has_collection(self, _name):
+            raise arango_error(401)
+
+    return ArangoConsumerWriter(RefusingDb()).entity_count
