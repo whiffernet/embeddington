@@ -285,6 +285,85 @@ def test_list_on_a_single_release_install_says_to_migrate(rig):
     assert doc["install"] == "single-release" and doc["held"] == []
 
 
+def _offline(rig, monkeypatch):
+    """The release index can't be read (no network); the local stores still answer."""
+    import urllib.error
+
+    def no_network(_ctx):
+        raise urllib.error.URLError("no route to host")
+
+    monkeypatch.setattr(release_changes, "connect", no_network)
+    monkeypatch.setattr(
+        release_changes,
+        "connect_stores",
+        lambda _ctx: (fx.ENDPOINTS, rig.stack.qdrant, rig.stack.arango),
+        raising=False,  # so the RED run (before connect_stores existed) failed on behaviour
+    )
+
+
+def test_list_offline_shows_what_the_last_update_saved(rig, monkeypatch):
+    """I6: the audit verb works on a plane: the offered list is the one the last update
+    published (offered.json), and the line says so."""
+    rig.held("a", "b")
+    _offline(rig, monkeypatch)
+
+    res = rig.run("releases", "list", "--json")
+
+    assert res.code == 0, res.doc
+    doc = res.doc
+    assert doc["offered_from"] == "last-update" and "last update" in doc["offered_note"]
+    assert [(o["name"], o["held"]) for o in doc["offered"]] == [("a", True), ("b", True)]
+    assert doc["offered"][0]["download_bytes"] is None  # sizes come only from the index
+    held = {h["name"]: h for h in doc["held"]}
+    assert held["b"]["counts"]["points"] == rig.points_of("b")
+    assert (doc["searches"], doc["newest"]) == ("a", "a")
+    said = rig.run("releases", "list").said
+    assert "from the last update" in said and "  b  " in said
+
+
+def test_list_with_the_index_marks_its_offered_list_as_the_index(rig):
+    rig.held("a")
+    doc = rig.run("releases", "list", "--json").doc
+    assert (doc["offered_from"], doc["offered_note"]) == ("index", None)
+    assert all(h["counts_unknown"] is False for h in doc["held"])
+
+
+def test_list_marks_counts_unknown_when_a_store_does_not_answer(rig, monkeypatch):
+    """I6: a store that is down hides only the counts, not the whole list."""
+    rig.held("a", "b")
+    calls = []
+
+    def down(_release):
+        calls.append(_release)
+        raise ConnectionError("connection refused")
+
+    monkeypatch.setattr(rig.stack.qdrant, "count_points_in_release", down)
+
+    res = rig.run("releases", "list", "--json")
+
+    assert res.code == 0, res.doc
+    for h in res.doc["held"]:
+        assert h["counts_unknown"] is True
+        assert h["counts"] == {"points": None, "entities": None, "edges": None}
+    assert "ConnectionError" in res.doc["counts_note"]
+    assert len(calls) == 1  # one store that doesn't answer isn't asked again per release
+    said = rig.run("releases", "list").said
+    assert "counts unknown" in said and "None points" not in said
+
+
+def test_list_names_the_releases_an_interrupted_install_still_has_to_add(rig):
+    """I6/R84: status names them, and so does list (a held name left on the record isn't)."""
+    from installer import pending_adds
+
+    rig.held("a")
+    pending_adds.write(rig.stack.state_dir, ["a", "b"])
+
+    doc = rig.run("releases", "list", "--json").doc
+    assert doc["pending_adds"] == ["b"]
+    said = rig.run("releases", "list").said
+    assert "Still to add: b" in said and "embeddington releases drop" in said
+
+
 def test_list_on_a_damaged_state_file_is_emb92(rig):
     rig.held("a")
     state_mod.state_path(rig.stack.state_dir).write_text("{not json")
@@ -859,31 +938,113 @@ def test_human_runs_write_nothing_to_stdout_but_the_console(rig, argv):
     assert res.out == "" and res.said
 
 
-@pytest.mark.parametrize("held", [("a",), ()], ids=["some-held", "none-held"])
-def test_drop_of_a_release_still_to_add_forgets_it(rig, held):
-    """R84: an interrupted install's choice, still pending, is cancelled by a drop."""
+# --- NB1: a drop of a release an interrupted install still has to add (R84) ---
+
+
+def _still_to_add(rig, *names):
     from installer import pending_adds
 
-    rig.held(*held)
-    pending_adds.write(rig.stack.state_dir, ["b"])
+    pending_adds.write(rig.stack.state_dir, list(names))
 
-    res = rig.run("releases", "drop", "b", "--json")
+
+def _recorded(rig):
+    from installer import pending_adds
+
+    return pending_adds.read(rig.stack.state_dir)
+
+
+@pytest.mark.parametrize("held", [("a",), ()], ids=["some-held", "none-held"])
+def test_a_person_at_a_terminal_takes_a_release_still_to_add_off_at_once(rig, held):
+    """R84: the person's own install-time choice, undone at once, as before."""
+    rig.held(*held)
+    _still_to_add(rig, "b")
+
+    res = rig.run("releases", "drop", "b", "--json", interactive=True)
 
     assert res.code == 0 and res.doc["route"] == "pending-cleared"
-    assert pending_adds.read(rig.stack.state_dir) == []
+    assert res.doc["status"] == "applied" and res.doc["change"] == "release-cancel-add"
+    assert _recorded(rig) == []
     assert "b won't be added" in res.said
+    assert pending.list_proposals(rig.ctx) == []
 
 
-def test_a_dry_run_drop_of_a_release_still_to_add_changes_nothing(rig):
-    from installer import pending_adds
-
+@pytest.mark.parametrize(
+    ("interactive", "flags", "env"),
+    [
+        (False, (), None),
+        (True, (), {"CLAUDECODE": "1"}),
+        (True, ("--yes",), None),
+    ],
+    ids=["no-terminal", "inside-claude-code", "yes"],
+)
+def test_with_no_person_present_a_drop_of_a_release_still_to_add_waits_in_pending(
+    rig, interactive, flags, env
+):
+    """NB1: Claude (or an unattended run) can't cancel a person's choice; it waits for them."""
     rig.held("a")
-    pending_adds.write(rig.stack.state_dir, ["b"])
+    _still_to_add(rig, "b")
 
-    res = rig.run("releases", "drop", "b", "--dry-run", "--json")
+    res = rig.run("releases", "drop", "b", *flags, "--json", interactive=interactive, env=env)
 
-    assert res.code == 0 and res.doc["status"] == "previewed"
-    assert pending_adds.read(rig.stack.state_dir) == ["b"]
+    assert res.code == 3 and res.doc["route"] == "queue" and res.doc["status"] == "pending"
+    assert _recorded(rig) == ["b"]
+    [proposal] = pending.list_proposals(rig.ctx)
+    assert (proposal.kind, proposal.params) == ("release-cancel-add", {"release": "b"})
+    assert res.doc["proposal_id"] == proposal.id
+
+    approved = rig.run("approve", proposal.id, interactive=True, answer="y")
+    assert approved.code == 0, approved.said
+    assert _recorded(rig) == []
+    assert pending.get(rig.ctx, proposal.id).status == "applied"
+
+
+def test_a_dry_run_drop_of_a_release_still_to_add_previews_and_changes_nothing(rig):
+    rig.held("a")
+    _still_to_add(rig, "b")
+
+    res = rig.run("releases", "drop", "b", "--dry-run", "--json", interactive=True)
+
+    assert res.code == 0 and res.doc["route"] == "dry-run" and res.doc["status"] == "previewed"
+    assert res.doc["change"] == "release-cancel-add" and res.doc["preview"]
+    assert _recorded(rig) == ["b"]
+    assert pending.list_proposals(rig.ctx) == []
+
+
+@pytest.mark.parametrize("flags", [(), ("--dry-run",)], ids=["drop", "dry-run"])
+def test_a_drop_of_a_release_still_to_add_that_an_add_left_part_of_says_what_will_happen(
+    rig, flags
+):
+    """NB1: the next run finishes a half-added release first, whatever the record says, so
+    the record keeps it and the card says so (never "won't be added")."""
+    rig.held("a")
+    _still_to_add(rig, "b", "c")
+    state_mod.restoring_path(rig.stack.state_dir, "b").write_text("{}\n")  # an add's marker
+
+    res = rig.run("releases", "drop", "b", *flags, "--json", interactive=True)
+
+    assert res.code == 1
+    card = res.doc["error"]
+    text = " ".join(f"{card['summary']} {card['fix']}".split())
+    assert "the next run finishes it" in text
+    assert "nothing else can be added beside its data" in text
+    assert "embeddington releases drop b" in text
+    assert "won't be added" not in res.said
+    assert _recorded(rig) == ["b", "c"]
+
+
+def test_a_drop_of_a_release_still_to_add_waits_for_a_busy_install(rig):
+    """NB1: the record is rewritten under the install lock, so a running install can't put
+    the name back; a busy install refuses with EMB-94 and the record is unchanged."""
+    rig.held("a")
+    _still_to_add(rig, "b")
+
+    with fx.lock_held_by_another_process(rig.stack.state_dir) as child:
+        res = rig.run("releases", "drop", "b", "--json", interactive=True)
+        child.stdin.close()
+        assert child.wait(timeout=10) == 0
+
+    assert res.code == 1 and res.doc["error"]["code"] == "EMB-94"
+    assert _recorded(rig) == ["b"]
 
 
 def test_list_reads_the_kept_backups_where_drop_keeps_them(rig, monkeypatch):

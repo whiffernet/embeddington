@@ -170,6 +170,8 @@ def _releases(env, home):
     if loaded is None:  # removed since the check above
         return doc
     held = sorted(loaded.held)
+    # A run that added a release but couldn't rewrite the record leaves its name there (NB2).
+    doc["pending_adds"] = [n for n in still_to_add if n not in loaded.held]
     failures = []
     for name in held:
         last = loaded.held[name].last_update or {}

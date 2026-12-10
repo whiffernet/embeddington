@@ -463,7 +463,9 @@ def force_baseline_refused() -> SetupError:
     """``--force-baseline`` on an install that holds releases: refused, naming what works (R86).
 
     The flag re-restores a single-release install's baseline; a releases install restores one
-    release at a time, by dropping it and adding it again.
+    release at a time, by dropping it and adding it again. Two installs can't take that route
+    (NB3): the only release held can't be dropped (EMB-47), and a release the feed no longer
+    offers can't be added back, so dropping it would remove its only copy.
 
     Returns:
         The EMB-97 card.
@@ -474,7 +476,9 @@ def force_baseline_refused() -> SetupError:
         "per-release data, so nothing was done.",
         "To restore one release from a fresh download, drop it and add it again: "
         "embeddington releases drop <name>, then embeddington releases add <name> (a release "
-        "whose add didn't finish needs only the add). For an ordinary update, run the same "
+        "whose add didn't finish needs only the add). On a one-release install, add another "
+        "release first: the only release can't be dropped. A release the feed no longer "
+        "offers can't be added again, so don't drop it. For an ordinary update, run the same "
         "command without --force-baseline.",
     )
 

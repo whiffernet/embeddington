@@ -461,6 +461,24 @@ def test_status_shows_the_releases_an_interrupted_install_has_still_to_add(tmp_p
     assert "Still to add: zurich" in out.file.getvalue()
 
 
+def test_status_never_names_a_held_release_as_still_to_add(tmp_path):
+    """NB2: a run that added a release but couldn't rewrite the record leaves its name there
+    (only a note says so); status names only the ones not held."""
+    from installer import pending_adds
+
+    state_dir = _release_state(tmp_path, brazil=("follow-current", {"outcome": "added"}))
+    pending_adds.write(state_dir, ["brazil", "zurich"])
+    assert collect(tmp_path)["releases"]["pending_adds"] == ["zurich"]
+
+    pending_adds.write(state_dir, ["brazil"])
+    got = collect(tmp_path)
+    assert got["releases"]["pending_adds"] == []
+    assert not any("stopped before it added" in line for line in got["fix"])
+    out = Console(file=io.StringIO(), force_terminal=False, width=200)
+    status.render_status(out, got)
+    assert "Still to add" not in out.file.getvalue()
+
+
 def test_status_of_an_install_stopped_before_its_first_release_was_held(tmp_path):
     from installer import pending_adds
 

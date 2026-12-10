@@ -18,6 +18,7 @@ import pytest
 from rich.console import Console
 
 from consumer import cursor_store, lexical_index
+from consumer.releases import errors as rel_errors
 from consumer.releases import state as state_mod
 from consumer.releases.drop import backups_dir
 from installer import import_step
@@ -713,6 +714,40 @@ def test_a_release_still_to_add_that_the_feed_stopped_offering_is_forgotten_and_
         for w in result["releases"]["warnings"]
     )
     assert _still_to_add(stack.state_dir) == []
+
+
+@pytest.mark.parametrize(
+    "stop",
+    [rel_errors.InstallBusy(), rel_errors.MigrateUnfinished()],
+    ids=["busy", "migrate-unfinished"],
+)
+def test_an_update_whose_still_to_add_adds_cant_start_keeps_the_updates_result(tmp_path, stop):
+    """NB4: the update itself went through; a change that holds the install (or an unfinished
+    migrate) stops only the adds of the releases still to add, which wait for the next run.
+    The update's outcomes, proposals and notes are still returned."""
+    stack = sized_stack(tmp_path, "a")
+    from installer import pending_adds
+
+    pending_adds.write(stack.state_dir, ["b"])
+    w = wiring(stack)
+
+    def blocked(entry):  # b's add is the first to meet it; a's update goes through
+        if entry.name == "b":
+            raise stop
+        return w.client_for(entry)
+
+    result = _run(
+        tmp_path,
+        stack.state_dir,
+        release_wiring_fn=lambda: dataclasses.replace(w, client_for=blocked),
+    )
+
+    rows = {r["release"]: r for r in result["releases"]["outcomes"]}
+    assert set(rows) == {"a"} and rows["a"]["outcome"] in ("up-to-date", "updated")
+    (note,) = [w for w in result["releases"]["warnings"] if "still to add" in w]
+    assert "b" in note and "next run" in note
+    assert [p for p in result["releases"]["proposals"] if p["release"] == "b"] == []
+    assert _still_to_add(stack.state_dir) == ["b"]
 
 
 def test_a_record_of_the_releases_still_to_add_that_cant_be_written_is_a_note(

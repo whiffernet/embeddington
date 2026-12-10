@@ -117,7 +117,10 @@ def _update_releases(console, repo_root, state_dir, release_wiring_fn, now):
 
     Then the releases an interrupted fresh install still had to add (R84) are added as the
     fresh install would have, without a proposal: a release that fails stays on the record
-    for the next run, and one the feed no longer offers is taken off it, and said.
+    for the next run, and one the feed no longer offers is taken off it, and said. When
+    those adds can't start at all (another change took the install once the update let go
+    of it, or a migrate is unfinished), they wait on the record for the next run, a note
+    says why, and the update's own result still stands (NB4).
     """
     from consumer.releases.add import add_release
     from consumer.releases.update import update_releases
@@ -142,12 +145,25 @@ def _update_releases(console, repo_root, state_dir, release_wiring_fn, now):
                 ops=ops,
             )
     outcomes, proposals, warnings = list(run.outcomes), list(run.proposals), list(run.warnings)
-    adds = []
+    adds, unproposed = [], []
     if recorded:
-        adds, more, notes = _add_still_to_add(console, repo_root, state_dir, wiring, now, recorded)
+        try:
+            adds, more, notes = _add_still_to_add(
+                console, repo_root, state_dir, wiring, now, recorded
+            )
+            unproposed = adds
+        except SetupError as card:  # InstallBusy or MigrateUnfinished: the whole add waits
+            # Still recorded (the record is rewritten after each add that lands), so the next
+            # run adds them unasked: nothing to propose either.
+            waiting = pending_adds.read(state_dir) or recorded
+            more, unproposed = [], waiting
+            why = card.friendly.removesuffix(" Nothing was changed.")
+            notes = [_WAITING.format(names=", ".join(waiting), code=card.code, why=why)]
         outcomes += more
         warnings = notes + warnings
-        proposals = [p for p in proposals if not (p.kind == "release-add" and p.release in adds)]
+        proposals = [
+            p for p in proposals if not (p.kind == "release-add" and p.release in unproposed)
+        ]
     doc = _release_doc(
         state_dir, outcomes, proposals, warnings, work_dir=wiring.work_dir, adds=adds
     )
@@ -186,6 +202,10 @@ def _add_still_to_add(console, repo_root, state_dir, wiring, now, recorded):
 _NO_LONGER_OFFERED = (
     "{name} was chosen when this install was set up, but the feed no longer offers it, so it "
     "wasn't added."
+)
+_WAITING = (
+    "The releases still to add ({names}) weren't added this run; the next run adds them "
+    "({code}: {why})"
 )
 _UNRECORDED = (
     "The releases still to add couldn't be recorded ({error}); if this run stops part way, the "

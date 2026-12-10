@@ -31,7 +31,14 @@ from installer.errors import SetupError
 from tests.releases import fixtures as fx
 from tests.releases.test_migrate import MigrateFakes, legacy_stack
 
-KINDS = ("release-add", "release-drop", "release-readd", "release-migrate", "release-migrate-undo")
+KINDS = (
+    "release-add",
+    "release-drop",
+    "release-readd",
+    "release-migrate",
+    "release-migrate-undo",
+    "release-cancel-add",
+)
 A_DOWNLOAD, A_DISK = 628_000_000, 2_500_000_000
 B_DOWNLOAD, B_DISK = 609_000_000, 2_400_000_000
 
@@ -195,6 +202,22 @@ def test_each_card_gives_its_own_advice(exc, code, words):
     text = f"{err.friendly} {err.fix}"
     for word in words:
         assert word in text
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "On a one-release install, add another release first",
+        "A release the feed no longer offers can't be added again, so don't drop it",
+    ],
+    ids=["one-release-install", "release-no-longer-offered"],
+)
+def test_the_force_baseline_card_names_where_drop_and_add_again_cant_work(words):
+    """NB3: EMB-97's "drop it and add it again" is refused on a one-release install (EMB-47)
+    and, for a release the feed no longer offers, drops its only copy."""
+    card = release_cards.force_baseline_refused()
+    assert card.code == "EMB-97"
+    assert words in " ".join(card.fix.split())
 
 
 def test_not_enough_disk_names_both_numbers_and_the_work_folder(tmp_path):

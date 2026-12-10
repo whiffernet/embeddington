@@ -1,11 +1,13 @@
 """The release Change kinds and the wiring they share.
 
-Five preview-first kinds are registered here (``installer.engine.pending`` imports this module,
+Six preview-first kinds are registered here (``installer.engine.pending`` imports this module,
 so ``embeddington approve`` finds them): ``release-add``, ``release-drop``, ``release-readd``,
-``release-migrate`` and ``release-migrate-undo``. Each one's ``is_done`` reads the release state
-alone; its ``preview`` reads the stores and the release index and writes nothing; its ``apply``
+``release-migrate``, ``release-migrate-undo`` and ``release-cancel-add``. Each one's ``is_done``
+reads the release state alone (``release-cancel-add``'s, the record of releases still to add
+too); its ``preview`` reads the stores and the release index and writes nothing; its ``apply``
 runs the engine in ``consumer.releases`` and prints what it is doing as it goes, because a large
-release takes minutes to add or drop.
+release takes minutes to add or drop. ``release-cancel-add`` touches no store: it takes a release
+off the record an interrupted install left of the releases it still has to add.
 
 Every exception a change raises becomes its card, from the one table in
 `installer.engine.release_cards`; a change that finished but whose search defaults weren't
@@ -46,6 +48,7 @@ BACKUP_BYTES_PER_DOCUMENT = 1_000
 FEED_REPO = "whiffernet/embeddington"
 FEED_KG_SCHEMA = "v3"  # every per-release feed is a v3 feed
 FOLLOW_CURRENT, PINNED = "follow-current", "pinned"
+CANCEL_ADD = "release-cancel-add"
 _GOOD_OUTCOMES = frozenset({"added", "updated", "up-to-date"})
 
 
@@ -92,16 +95,45 @@ def connect(ctx) -> Wiring:
         SetupError: EMB-33 when ``consumer/.env`` has no usable Arango password.
         OSError, urllib.error.URLError, ManifestError: The index could not be read.
     """
-    from consumer import state_paths, writers
+    from consumer import state_paths
     from consumer.fetcher import HttpFetcher
     from consumer.releases.index import feed_client, fetch_index
+
+    endpoints, qdrant, arango = connect_stores(ctx)
+    fetcher = HttpFetcher()
+    index = fetch_index(fetcher, FEED_REPO)
+    return Wiring(
+        index=index,
+        endpoints=endpoints,
+        qdrant=qdrant,
+        arango=arango,
+        client_for=lambda entry: feed_client(fetcher, FEED_REPO, entry),
+        work_dir=state_paths.default_work_dir(ctx.env, ctx.home),
+    )
+
+
+def connect_stores(ctx) -> tuple[Any, Any, Any]:
+    """This machine's local stores alone, without the release index (`connect`'s first half).
+
+    ``embeddington releases list`` uses it when the index can't be read (I6). No store is
+    contacted here.
+
+    Args:
+        ctx: The EngineContext.
+
+    Returns:
+        (the ``StoreEndpoints``, the Qdrant writer, the Arango writer bound to the feeds' KG
+        schema).
+
+    Raises:
+        SetupError: EMB-33 when ``consumer/.env`` has no usable Arango password.
+    """
+    from consumer import writers
     from consumer.releases.stores import StoreEndpoints
     from embeddington.apply.schema_names import resolve_schema_names
     from installer import import_step, stack
 
     password = stack.read_password(Path(ctx.repo_root) / "consumer" / ".env")
-    fetcher = HttpFetcher()
-    index = fetch_index(fetcher, FEED_REPO)
     endpoints = StoreEndpoints(
         qdrant_url=import_step.QDRANT_URL,
         collection=import_step.COLLECTION,
@@ -112,21 +144,16 @@ def connect(ctx) -> Wiring:
         kg_schema=FEED_KG_SCHEMA,
     )
     names = resolve_schema_names(FEED_KG_SCHEMA)
-    return Wiring(
-        index=index,
-        endpoints=endpoints,
-        qdrant=writers.QdrantConsumerWriter.connect(endpoints.qdrant_url, endpoints.collection),
-        arango=writers.ArangoConsumerWriter.connect(
-            endpoints.arango_url,
-            endpoints.database,
-            endpoints.username,
-            password,
-            entities=names["entities"],
-            relationships=names["relationships"],
-        ),
-        client_for=lambda entry: feed_client(fetcher, FEED_REPO, entry),
-        work_dir=state_paths.default_work_dir(ctx.env, ctx.home),
+    qdrant = writers.QdrantConsumerWriter.connect(endpoints.qdrant_url, endpoints.collection)
+    arango = writers.ArangoConsumerWriter.connect(
+        endpoints.arango_url,
+        endpoints.database,
+        endpoints.username,
+        password,
+        entities=names["entities"],
+        relationships=names["relationships"],
     )
+    return endpoints, qdrant, arango
 
 
 def legacy_cursor(ctx) -> Path:
@@ -909,6 +936,109 @@ class ReleaseMigrate:
         return line
 
 
+class ReleaseCancelAdd:
+    """Take a release off the ones an interrupted install still has to add (R84, NB1).
+
+    The record (``<state>/releases/install-pending.json``) is the install-time choice of a
+    fresh install that stopped part way; the next run adds what it names, unasked. Taking a
+    name off it changes nothing in the stores: the release isn't held, so there is nothing
+    to drop. A person at a terminal does it at once (`release_verbs`); anyone else's waits in
+    Pending, as every release change does.
+
+    A release an add left part of can't be taken off: the next run finishes it first,
+    because nothing else can be added beside its data (R85), so the change is refused with a
+    card that says so and the record is left as it is.
+
+    Params: ``release``. Done when the record doesn't name it and it isn't held.
+    """
+
+    kind = CANCEL_ADD
+    level = Level.PREVIEW_FIRST
+
+    def __init__(self):
+        self.warnings: list[str] = []
+
+    def is_done(self, ctx, params):
+        """True when the record doesn't name the release and the install doesn't hold it."""
+        from installer import pending_adds
+
+        name = _name(params)
+        return name not in pending_adds.read(ctx.state_dir()) and name not in _held(load_state(ctx))
+
+    def preview(self, ctx, params):
+        """The record before and after; refuses what the apply would refuse. Writes nothing."""
+        from installer import pending_adds
+
+        name = _name(params)
+        current = load_state(ctx)
+        _refuse_cancel(ctx, current, name)
+        names = pending_adds.read(ctx.state_dir())
+        rest = [n for n in names if n != name]
+        held = _held(current)
+        return Preview(
+            title=f"Don't add release {name}",
+            before=[
+                f"Still to add, from an install that stopped part way: {', '.join(names)}",
+                holds_line(held),
+            ],
+            after=[f"Still to add: {', '.join(rest) or 'nothing'}", holds_line(held)],
+            steps=[
+                f"Take {name} off the releases still to add, so the next run doesn't add it. "
+                f"Nothing in your stores changes: {name} isn't held."
+            ],
+            backup=None,
+            undo=f"embeddington releases add {name}",
+        )
+
+    def apply(self, ctx, params):
+        """Rewrite the record without the release, under the install lock; returns one line."""
+        from consumer.releases.lock import install_lock
+        from installer import pending_adds
+
+        self.warnings = []
+        name = _name(params)
+        with as_cards():
+            with install_lock(ctx.state_dir()):  # a running install can't put it back
+                _refuse_cancel(ctx, state_mod.load(ctx.state_dir()), name)
+                pending_adds.remove(ctx.state_dir(), name)
+        return (
+            f"{name} won't be added: it was still waiting from an install that stopped part "
+            "way, and isn't held, so there was nothing else to drop."
+        )
+
+
+def _refuse_cancel(ctx, current, name: str) -> None:
+    """Refuse taking ``name`` off the record when that can't stop it being added.
+
+    Raises:
+        SetupError: EMB-46 when an add of it left part of its data (the next run finishes it
+            first, whatever the record says), or when it is held by now (only a drop removes
+            it).
+    """
+    from installer.errors import SetupError
+
+    drop, add = f"embeddington releases drop {name}", f"embeddington releases add {name}"
+    if name in _held(current):
+        raise SetupError(
+            "EMB-46",
+            f"{name} was added since this was asked, so it is held now. Nothing was changed.",
+            f"To remove it, drop it: {drop}",
+            fix_command=drop,
+        )
+    with as_cards():
+        partial = state_mod.partial_releases_not_held(ctx.state_dir(), current)
+    if name in partial:
+        raise SetupError(
+            "EMB-46",
+            f"{name} isn't held yet, so there is nothing to drop: an add of it stopped part way "
+            "and left part of its data in your stores, and the next run finishes it, because "
+            "nothing else can be added beside its data. Nothing was changed.",
+            f"Let the next run finish it (or finish it now: {add}), then drop it after that "
+            f"with {drop}",
+            fix_command=add,
+        )
+
+
 def choose(releases: str, index: ReleaseIndex) -> list[str]:
     """The release names ``releases`` means: ``"all"`` is every offered release, in index order.
 
@@ -1077,5 +1207,6 @@ for _change in (
     ReleaseReadd(),
     ReleaseMigrate(),
     ReleaseMigrateUndo(),
+    ReleaseCancelAdd(),
 ):
     register(_change)

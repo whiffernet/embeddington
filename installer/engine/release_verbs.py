@@ -1,11 +1,14 @@
 """``embeddington releases``: see, add, drop, choose and pin releases, and migrate an install.
 
-``list`` (the default) reads only. ``add``, ``drop`` and ``migrate`` are preview-first changes
-(`installer.engine.release_changes`): ``--dry-run`` prints the preview and changes nothing; at a
-terminal the person sees the preview and answers yes or no; an unattended run, a run inside
-Claude Code, and ``--yes`` leave the change waiting in Pending for ``embeddington approve``
-(exit 3). ``default`` and ``pin`` change only the release state, so they just happen, and the
-search defaults are published after each.
+``list`` (the default) reads only, and works without the release index: offline it shows the
+offered releases the last update saved. ``add``, ``drop`` and ``migrate`` are preview-first
+changes (`installer.engine.release_changes`): ``--dry-run`` prints the preview and changes
+nothing; at a terminal the person sees the preview and answers yes or no; an unattended run, a
+run inside Claude Code, and ``--yes`` leave the change waiting in Pending for ``embeddington
+approve`` (exit 3). ``drop`` of a release an interrupted install still has to add takes it off
+that record instead (``release-cancel-add``): at once for a person at a terminal, through
+Pending for anyone else. ``default`` and ``pin`` change only the release state, so they just
+happen, and the search defaults are published after each.
 
 Under ``--json`` everything the steps print goes to stderr and exactly one document goes to
 stdout: ``kind: "releases"`` for ``list``, ``kind: "release-change"`` for the rest, or the same
@@ -15,6 +18,7 @@ kind with an ``error`` card.
 from __future__ import annotations
 
 import contextlib
+import json
 from pathlib import Path
 
 from consumer.releases import errors as rel
@@ -65,60 +69,65 @@ def _say(ctx, text):
 # --- list ---
 
 
+# The feed's cards (a download that failed, a feed that couldn't be used): `list` falls back
+# to what the last update saved, so it works offline.
+_FEED_CODES = frozenset({"EMB-41", "EMB-45"})
+
+
 def _list(args, ctx):
-    """Show what the install holds and what the index offers; changes nothing."""
-    wiring = rc.wired(ctx)
+    """Show what the install holds and what the index offers; changes nothing.
+
+    It reads the release index, but a list works without it (I6): when the index can't be
+    read (offline, say), the offered releases are the ones the last update published
+    (``<state>/releases/offered.json``), without their sizes, and a note says so. A store
+    that doesn't answer leaves the counts unknown (``counts_unknown``), not the whole list.
+    The releases an interrupted install still has to add are listed (``pending_adds``).
+    """
+    from installer import pending_adds
+
+    try:
+        wiring = rc.wired(ctx)
+    except SetupError as err:
+        if err.code not in _FEED_CODES:
+            raise
+        wiring, feed_card = None, err
+        with release_cards.as_cards():
+            _endpoints, qdrant, arango = rc.connect_stores(ctx)
+    else:
+        feed_card, qdrant, arango = None, wiring.qdrant, wiring.arango
     current = rc.load_state(ctx)
     state_dir = Path(ctx.state_dir())
-    held = []
-    offering = {e.name for e in wiring.index.releases}
-    if current is not None:
-        from consumer.releases import stores
-
-        for name in sorted(current.held):
-            h = current.held[name]
-            with release_cards.as_cards():
-                counts = stores.count_release(wiring.qdrant, wiring.arango, name)
-            last = h.last_update or {}
-            code = None
-            if last.get("outcome") == "failed" and last.get("error_code"):
-                module = last.get("error_module")
-                code = release_cards.outcome_code(
-                    str(last["error_code"]), str(module) if module else None
-                )
-            held.append(
-                {
-                    "name": name,
-                    "mode": h.mode,
-                    "cursor": h.cursor,
-                    "last_update": h.last_update,
-                    "last_update_code": code,
-                    **_incomplete(state_dir, name, last, offered=name in offering),
-                    "counts": {
-                        "points": counts.points,
-                        "entities": counts.entities,
-                        "edges": counts.edges,
-                    },
-                }
-            )
-    holds = {h["name"] for h in held}
-    offered = [
-        {
-            "name": e.name,
-            "label": e.label,
-            "status": e.status,
-            "frozen_on": e.frozen_on,
-            "held": e.name in holds,
-            "download_bytes": e.baseline_size_bytes,
-            "disk_estimate_bytes": e.disk_estimate_bytes,
-            "download": human_size(e.baseline_size_bytes),
-            "disk": human_size(e.disk_estimate_bytes),
-        }
-        for e in wiring.index.releases
-    ]
+    holds = set(current.held) if current is not None else set()
+    if wiring is not None:
+        offered = [
+            {
+                "name": e.name,
+                "label": e.label,
+                "status": e.status,
+                "frozen_on": e.frozen_on,
+                "held": e.name in holds,
+                "download_bytes": e.baseline_size_bytes,
+                "disk_estimate_bytes": e.disk_estimate_bytes,
+                "download": human_size(e.baseline_size_bytes),
+                "disk": human_size(e.disk_estimate_bytes),
+            }
+            for e in wiring.index.releases
+        ]
+        newest, offered_from, offered_note = wiring.index.current, "index", None
+    else:
+        offered = _saved_offered(state_dir, holds)
+        newest, offered_from = _read_line(state_dir / "newest_release"), "last-update"
+        offered_note = (
+            f"The release index couldn't be read just now ({feed_card.code}), so this list is "
+            + ("from the last update." if offered else "empty: no update has saved one yet.")
+        )
+    held, counts_note = _held_rows(state_dir, current, qdrant, arango, {o["name"] for o in offered})
     searches = note = None
     if current is not None and current.held:
-        searches, note = state_mod.resolve_default(current, wiring.index)
+        if wiring is not None:
+            searches, note = state_mod.resolve_default(current, wiring.index)
+        else:  # what the last update or release change published
+            searches = _read_line(state_dir / "current_release")
     if current is not None:
         install = "releases"
     elif rc.legacy_cursor(ctx).exists():
@@ -137,10 +146,14 @@ def _list(args, ctx):
         "default": current.default_release if current is not None else None,
         "searches": searches,
         "searches_note": note,
-        "newest": wiring.index.current,
+        "newest": newest,
         "held": held,
+        "counts_note": counts_note,
         "offered": offered,
+        "offered_from": offered_from,
+        "offered_note": offered_note,
         "partial": partial,
+        "pending_adds": [n for n in pending_adds.read(state_dir) if n not in holds],
         "migrated_at": current.migrated_at if current is not None else None,
         "migrate_unfinished": state_mod.migrate_unfinished(current),
         "undo_unfinished": state_mod.undo_unfinished(current),
@@ -149,6 +162,93 @@ def _list(args, ctx):
     }
     _show_list(ctx, doc)
     return doc, jsonout.EXIT_OK
+
+
+def _held_rows(state_dir, current, qdrant, arango, offering):
+    """One row per held release, and the note when the stores' counts are unknown.
+
+    Each release is counted in the stores. Once a store doesn't answer, the counts of that
+    release and every later one are unknown (None, with ``counts_unknown``): the stores
+    aren't asked again for each release, since each ask could wait out a timeout.
+    """
+    from consumer.releases import stores
+
+    rows, failed = [], None
+    for name in sorted(current.held) if current is not None else []:
+        h = current.held[name]
+        counts = None
+        if failed is None:
+            try:
+                found = stores.count_release(qdrant, arango, name)
+                counts = {"points": found.points, "entities": found.entities, "edges": found.edges}
+            except Exception as exc:  # noqa: BLE001 - a store that doesn't answer hides its counts
+                failed = exc
+        last = h.last_update or {}
+        code = None
+        if last.get("outcome") == "failed" and last.get("error_code"):
+            module = last.get("error_module")
+            code = release_cards.outcome_code(
+                str(last["error_code"]), str(module) if module else None
+            )
+        rows.append(
+            {
+                "name": name,
+                "mode": h.mode,
+                "cursor": h.cursor,
+                "last_update": h.last_update,
+                "last_update_code": code,
+                **_incomplete(state_dir, name, last, offered=name in offering),
+                "counts": counts or {"points": None, "entities": None, "edges": None},
+                "counts_unknown": counts is None,
+            }
+        )
+    note = None
+    if failed is not None:
+        note = (
+            f"The stores didn't answer ({type(failed).__name__}), so the counts are unknown. "
+            "Is the stack up? embeddington start"
+        )
+    return rows, note
+
+
+def _saved_offered(state_dir: Path, holds: set) -> list[dict]:
+    """The offered releases the last update published (``releases/offered.json``), no sizes.
+
+    Returns:
+        One row per release, shaped as the index's rows, sizes None; empty when the file is
+        missing or can't be read.
+    """
+    try:
+        saved = json.loads((state_dir / "releases" / "offered.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    rows = []
+    for item in saved if isinstance(saved, list) else []:
+        name = item.get("name") if isinstance(item, dict) else None
+        if not isinstance(name, str) or not release_cards.is_release_name(name):
+            continue
+        rows.append(
+            {
+                "name": name,
+                "label": str(item.get("label") or name),
+                "status": str(item.get("status") or "?"),
+                "frozen_on": item.get("frozen_on"),
+                "held": name in holds,
+                "download_bytes": None,
+                "disk_estimate_bytes": None,
+                "download": None,
+                "disk": None,
+            }
+        )
+    return rows
+
+
+def _read_line(path: Path) -> str | None:
+    """The first line of a small published file, or None when it is missing or empty."""
+    try:
+        return path.read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
 
 
 def _incomplete(state_dir: Path, name: str, last: dict, *, offered: bool) -> dict:
@@ -228,11 +328,12 @@ def _show_list(ctx, doc):
     for h in doc["held"]:
         c = h["counts"]
         badge = f"  [incomplete: {h['incomplete_note']}]" if h["incomplete"] else ""
-        _say(
-            ctx,
-            f"  {h['name']}  {h['mode']}  {c['points']} points, {c['entities']} entities, "
-            f"{c['edges']} edges{badge}",
+        counted = (
+            "counts unknown"
+            if h["counts_unknown"]
+            else f"{c['points']} points, {c['entities']} entities, {c['edges']} edges"
         )
+        _say(ctx, f"  {h['name']}  {h['mode']}  {counted}{badge}")
         last = h["last_update"] or {}
         if last:
             line = f"    last updated {last.get('at', '?')}: {last.get('outcome', '?')}"
@@ -241,21 +342,33 @@ def _show_list(ctx, doc):
             _say(ctx, line)
         if h["cursor"]:
             _say(ctx, f"    at {h['cursor']}")
+    if doc["counts_note"]:
+        _say(ctx, f"  Note: {doc['counts_note']}")
     _say(ctx, "Offered:")
+    if doc["offered_note"]:
+        _say(ctx, f"  Note: {doc['offered_note']}")
     for o in doc["offered"]:
         frozen = f", frozen since {o['frozen_on']}" if o["frozen_on"] else ""
         mark = "  (held)" if o["held"] else ""
-        _say(
-            ctx,
-            f"  {o['name']}  {o['label']}  {o['status']}{frozen}: {o['download']} download, "
-            f"about {o['disk']} on disk{mark}",
+        sizes = (
+            f": {o['download']} download, about {o['disk']} on disk"
+            if o["download"] is not None
+            else ""
         )
+        _say(ctx, f"  {o['name']}  {o['label']}  {o['status']}{frozen}{sizes}{mark}")
     if doc["partial"]:
         names = ", ".join(doc["partial"])
         _say(
             ctx,
             f"Not held, but an add of it stopped part way and may have left partial data: "
             f"{names}. Add it again to finish it (embeddington releases add <name>).",
+        )
+    if doc["pending_adds"]:
+        names = ", ".join(doc["pending_adds"])
+        _say(
+            ctx,
+            f"Still to add: {names} (an install stopped part way; the next run adds them; to "
+            "cancel one: embeddington releases drop <name>).",
         )
     if doc["kept"]:
         _say(ctx, "Kept on disk:")
@@ -288,52 +401,49 @@ def _add(args, ctx):
 
 def _drop(args, ctx):
     name = _release_name(args.name)
-    forgotten = _forget_still_to_add(args, ctx, name)
-    if forgotten is not None:
-        return forgotten
+    if _still_to_add(ctx, name):
+        return _cancel_add(args, ctx, name)
     rc.check_held(ctx, name)  # a release not held is EMB-46, never "already done"
     return _change(args, ctx, action="drop", kind="release-drop", params={"release": name})
 
 
-def _forget_still_to_add(args, ctx, name):
-    """Take a release an interrupted install still had to add off its record (R84).
-
-    It is not held, so there is nothing to drop: this only stops the next run adding it.
-    Data an add of it left part way stays until it is added or dropped.
-
-    Returns:
-        (the ``release-change`` document, route ``"pending-cleared"``, exit 0), or None when
-        ``name`` is held or isn't on the record.
-    """
+def _still_to_add(ctx, name):
+    """Whether ``name`` isn't held and an interrupted install still has to add it (R84)."""
     from installer import pending_adds
 
     current = rc.load_state(ctx)
     if current is not None and name in current.held:
-        return None
-    if getattr(args, "dry_run", False):
-        if name not in pending_adds.read(ctx.state_dir()):
-            return None
-        line = f"Dry run: {name} would be taken off the releases still to add; nothing changed."
-    else:
-        try:
-            removed = pending_adds.remove(ctx.state_dir(), name)
-        except OSError as exc:  # the record can't be rewritten: its card, as any change's
-            raise release_cards.release_error(exc) from exc
-        if not removed:
-            return None
-        line = (
-            f"{name} won't be added: it was still waiting from an install that stopped part "
-            "way, and isn't held, so there was nothing else to drop."
-        )
+        return False
+    return name in pending_adds.read(ctx.state_dir())
+
+
+def _cancel_add(args, ctx, name):
+    """Take a release still to add off the record (``release-cancel-add``, NB1).
+
+    It undoes a person's install-time choice, so only a person at a terminal does it at once,
+    as before; with no person present (no terminal, ``--yes``, or inside Claude Code) it waits
+    in Pending like every other release change, and ``--dry-run`` only previews it. A release
+    an add left part of is refused with the card that says the next run finishes it.
+
+    Returns:
+        (the ``release-change`` document, the exit code). At once, its route is
+        ``"pending-cleared"``.
+    """
+    kind, params = rc.CANCEL_ADD, {"release": name}
+    interactive = ctx.interactive and ctx.env.get("CLAUDECODE") != "1"
+    route = levels.route(REGISTRY[kind].level, interactive=interactive, assume_yes=ctx.assume_yes)
+    if getattr(args, "dry_run", False) or route is not Route.CONFIRM:
+        return _change(args, ctx, action="drop", kind=kind, params=params)
+    line = REGISTRY[kind].apply(ctx, params)
     _say(ctx, line)
     doc = {
         "schema": 1,
         "kind": CHANGE_KIND,
         "action": "drop",
-        "change": "release-drop",
-        "params": {"release": name},
+        "change": kind,
+        "params": params,
         "route": "pending-cleared",
-        "status": "previewed" if getattr(args, "dry_run", False) else "applied",
+        "status": "applied",
         "proposal_id": None,
         "preview": None,
         "result": line,
