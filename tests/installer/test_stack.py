@@ -64,15 +64,24 @@ def test_read_password_missing_file_is_emb33_with_doesnt_exist_message(tmp_path)
     assert "doesn't exist" in exc.value.friendly
 
 
+def _consumer_dir(tmp_path):
+    """tmp_path as a consumer dir whose .env holds a usable password; compose_up reads it
+    first. A test that wrote its own .env keeps it."""
+    env = tmp_path / ".env"
+    if not env.exists():
+        env.write_text("ARANGO_ROOT_PASSWORD=CANARY-compose-pw\n")
+    return tmp_path
+
+
 def test_compose_up_streams_and_raises_emb31_on_failure(tmp_path):
     ok = FakeRun([RunResult(0, "", "")])
-    stack.compose_up(ok, tmp_path)
+    stack.compose_up(ok, _consumer_dir(tmp_path))
     assert ok.calls[0]["cmd"][:4] == ["docker", "compose", "up", "-d"]
     assert ok.calls[0]["stream"] is True
 
     bad = FakeRun([RunResult(17, "", "")])
     with pytest.raises(errors.SetupError) as exc:
-        stack.compose_up(bad, tmp_path)
+        stack.compose_up(bad, _consumer_dir(tmp_path))
     assert exc.value.code == "EMB-31"
     # The run log's whereabouts, by URL: the card prints from any folder, not the clone (#175).
     assert (
@@ -192,7 +201,7 @@ def test_compose_failure_journals_service_state_and_container_logs(tmp_path):
     run = fail_then_diagnose()
     note, collected = notes()
     with pytest.raises(errors.SetupError):
-        stack.compose_up(run, tmp_path, note=note)
+        stack.compose_up(run, _consumer_dir(tmp_path), note=note)
 
     body = "\n".join(collected)
     assert "Exited (1)" in body
@@ -202,7 +211,7 @@ def test_compose_failure_journals_service_state_and_container_logs(tmp_path):
 def test_compose_failure_asks_compose_the_two_read_only_questions(tmp_path):
     run = fail_then_diagnose()
     with pytest.raises(errors.SetupError):
-        stack.compose_up(run, tmp_path, note=lambda _: None)
+        stack.compose_up(run, _consumer_dir(tmp_path), note=lambda _: None)
 
     issued = [" ".join(c["cmd"]) for c in run.calls]
     assert "docker compose ps" in issued
@@ -214,14 +223,14 @@ def test_compose_failure_asks_compose_the_two_read_only_questions(tmp_path):
 def test_diagnostics_run_in_the_compose_directory(tmp_path):
     run = fail_then_diagnose()
     with pytest.raises(errors.SetupError):
-        stack.compose_up(run, tmp_path, note=lambda _: None)
-    assert all(c["cwd"] == tmp_path for c in run.calls)
+        stack.compose_up(run, _consumer_dir(tmp_path), note=lambda _: None)
+    assert run.calls and all(c["cwd"] == tmp_path for c in run.calls)
 
 
 def test_a_successful_compose_up_asks_nothing_extra(tmp_path):
     run = FakeRun([RunResult(0, "", "")])
     note, collected = notes()
-    stack.compose_up(run, tmp_path, note=note)
+    stack.compose_up(run, _consumer_dir(tmp_path), note=note)
     assert len(run.calls) == 1
     assert collected == []
 
@@ -235,7 +244,7 @@ def test_the_password_never_reaches_the_journal(tmp_path):
     note, collected = notes()
 
     with pytest.raises(errors.SetupError):
-        stack.compose_up(run, tmp_path, note=note)
+        stack.compose_up(run, _consumer_dir(tmp_path), note=note)
 
     body = "\n".join(collected)
     assert "sekrit-token" not in body
@@ -246,7 +255,7 @@ def test_diagnostics_that_fail_do_not_replace_the_real_error(tmp_path):
     """A daemon that died mid-build answers nothing; EMB-31 must still be what surfaces."""
     run = FakeRun([RunResult(17, "", ""), RunResult(1, "", "cannot connect"), RunResult(1, "", "")])
     with pytest.raises(errors.SetupError) as exc:
-        stack.compose_up(run, tmp_path, note=lambda _: None)
+        stack.compose_up(run, _consumer_dir(tmp_path), note=lambda _: None)
     assert exc.value.code == "EMB-31"
 
 
@@ -254,7 +263,7 @@ def test_note_is_optional(tmp_path):
     """stack.py must stay usable without the journal — and without importing it."""
     run = fail_then_diagnose()
     with pytest.raises(errors.SetupError) as exc:
-        stack.compose_up(run, tmp_path)
+        stack.compose_up(run, _consumer_dir(tmp_path))
     assert exc.value.code == "EMB-31"
 
 
@@ -271,7 +280,7 @@ def test_an_exported_password_is_redacted_even_when_the_file_differs(monkeypatch
     note, collected = notes()
 
     with pytest.raises(errors.SetupError):
-        stack.compose_up(run, tmp_path, note=note)
+        stack.compose_up(run, _consumer_dir(tmp_path), note=note)
 
     body = "\n".join(collected)
     assert "exported-value" not in body
@@ -286,3 +295,39 @@ def test_both_password_sources_are_collected(tmp_path, monkeypatch):
 
 def test_missing_sources_yield_no_secrets_and_no_crash(tmp_path):
     assert stack._known_passwords(tmp_path, env={}) == []
+
+
+# --- compose_up refuses to run without a usable password (issue 193) --------------------
+# The compose file takes the password from .env through env_file, which has no fail-fast
+# of its own: an empty value would create a store whose root password is empty. Every
+# installer path that brings the stack up goes through compose_up, so it checks first.
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        None,
+        "",
+        "ARANGO_MEMORY_CAP=2G\n",
+        "ARANGO_ROOT_PASSWORD=\n",
+        "ARANGO_ROOT_PASSWORD=change-me\n",
+    ],
+)
+def test_compose_up_without_a_usable_password_is_emb33_and_runs_nothing(tmp_path, body):
+    if body is not None:
+        (tmp_path / ".env").write_text(body)
+    run = FakeRun()
+    with pytest.raises(errors.SetupError) as exc:
+        stack.compose_up(run, tmp_path)
+    assert exc.value.code == "EMB-33"
+    assert run.calls == []
+
+
+def test_an_exported_password_does_not_stand_in_for_an_empty_file(tmp_path, monkeypatch):
+    (tmp_path / ".env").write_text("ARANGO_ROOT_PASSWORD=\n")
+    monkeypatch.setenv("ARANGO_ROOT_PASSWORD", "CANARY-exported-value")
+    run = FakeRun()
+    with pytest.raises(errors.SetupError) as exc:
+        stack.compose_up(run, tmp_path)
+    assert exc.value.code == "EMB-33" and run.calls == []
+    assert "CANARY" not in exc.value.friendly + exc.value.fix

@@ -442,6 +442,8 @@ def test_compose_failure_diagnostics_reach_the_journal(tmp_path):
     from installer import cli
 
     log = runlog.open_log(tmp_path / "state")
+    (tmp_path / "consumer").mkdir()
+    (tmp_path / "consumer" / ".env").write_text("ARANGO_ROOT_PASSWORD=CANARY-pw\n")
     run = FakeRun(
         [
             RunResult(17, "", ""),

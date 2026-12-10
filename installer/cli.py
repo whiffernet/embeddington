@@ -1483,7 +1483,8 @@ def _start_flow(console, deps, args, input_fn):
 
     Returns:
         0 when the containers and the embed service are running afterwards, else 1.
-        Docker, compose and readiness failures raise EMB-2x/EMB-31/EMB-32 from the steps.
+        Docker, compose and readiness failures raise EMB-2x/EMB-31/EMB-32 from the steps,
+        and a consumer/.env with no usable password raises EMB-33 before compose runs.
     """
     ui.rule(console, "Local stack")
     deps["ensure_docker"](console, args.yes, input_fn)

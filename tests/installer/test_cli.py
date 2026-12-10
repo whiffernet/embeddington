@@ -1685,3 +1685,19 @@ def test_check_explains_a_401_and_never_shows_either_password(
     shown = human.file.getvalue() + "".join(capsys.readouterr())
     assert expected in " ".join(shown.split())
     assert "CANARY" not in shown
+
+
+def test_every_flow_that_brings_the_stack_up_refuses_an_empty_password(tmp_path):
+    """install, update and start all call the production compose_up step; with an empty
+    ARANGO_ROOT_PASSWORD it stops with EMB-33 before compose runs (issue 193)."""
+    import types
+
+    from tests.installer.conftest import FakeRun
+
+    (tmp_path / "consumer").mkdir()
+    (tmp_path / "consumer" / ".env").write_text("ARANGO_ROOT_PASSWORD=\nARANGO_MEMORY_CAP=2G\n")
+    run = FakeRun()
+    deps = cli._production_deps(tmp_path, types.SimpleNamespace(), run)
+    with pytest.raises(errors.SetupError) as exc:
+        deps["compose_up"](None)
+    assert exc.value.code == "EMB-33" and run.calls == []

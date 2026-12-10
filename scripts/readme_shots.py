@@ -525,6 +525,8 @@ def demo_machine(machine):
       both), install.sh's banner is taken as shown, as it is in a one-line install, and
       the variables that change how Rich draws are unset (see _UNSET);
     - installer.cli._repo_root: the clone is /Users/you/embeddington (the receipt);
+    - stack.read_password: the clone's consumer/.env holds a password (compose_up reads it
+      before it runs compose);
     - desktop.detect_desktop: Claude Desktop is in /Applications;
     - desktop.build_bundle: the extension is not written;
     - shutil.which: only the demo machine's programs exist (cron records where docker is);
@@ -546,6 +548,7 @@ def demo_machine(machine):
     with contextlib.ExitStack() as patches:
         patches.enter_context(mock.patch.dict(os.environ, env, clear=True))
         patches.enter_context(mock.patch.object(cli, "_repo_root", lambda: CLONE))
+        patches.enter_context(mock.patch.object(stack, "read_password", lambda _path: "demo"))
         patches.enter_context(mock.patch.object(desktop, "detect_desktop", detect))
         patches.enter_context(mock.patch.object(desktop, "build_bundle", machine.build_bundle))
         patches.enter_context(mock.patch("shutil.which", machine.which))
