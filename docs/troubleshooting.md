@@ -352,7 +352,64 @@ restore.
 
 The updater hit something other than a network, checksum, or guard failure (a chain
 gap, a schema version mismatch, ...). Re-run the installer; if it repeats, run
-`embeddington-consume update` directly for the full error.
+`embeddington-consume update` directly for the full error. On an install that holds
+per-release data (a fresh install, or one moved with `embeddington releases migrate`), run
+`embeddington update` instead: `embeddington-consume update` only updates the
+single-release feed, and refuses such an install (EMB-97).
+
+From an `embeddington releases` command (an add, a drop or a migrate), EMB-45 means the
+release feed couldn't be used (a chain gap, a manifest it can't read, a schema it doesn't
+support) or a step that reads or writes your stores failed; the message says which. Run
+the same `embeddington releases` command again. If it fails the same way, run
+`embeddington bundle` and attach the file it writes to an issue.
+
+<a id="emb-46"></a>
+### EMB-46 — no such release
+
+The release index doesn't offer a release by that name, or this install doesn't hold it.
+The message says which. `embeddington releases list` shows what this install holds and
+what it can add; use a name from there.
+
+You get it too when you drop a release an interrupted install still has to add, but an add
+of it already began and left part of its data in your stores. The next run finishes that
+add first, because nothing else can be added beside its data, so taking it off the list
+can't stop it. Let the next run finish it (or run `embeddington releases add <name>`), then
+drop it.
+
+<a id="emb-47"></a>
+### EMB-47 — that's the only release this install holds
+
+Dropping it would leave nothing to search, so nothing was changed. Add another release
+first (`embeddington releases add <name>`), then drop this one.
+
+<a id="emb-48"></a>
+### EMB-48 — a release failed a check
+
+Adding, updating or dropping a release checks the data before and after every step. One
+of those checks failed, and the message names it. Nothing half-done was kept: a failed
+add removes what it staged, and a failed drop puts everything back from its journal (the
+message says whether that went through). Run the same command again; if it fails the same
+way, run `embeddington bundle` and open an issue with the file it writes.
+
+A drop that put things back keeps its journal, renamed
+`drop-NAME-<time>-rolled-back.jsonl.zst`, in `releases/backups/` under your
+[state directory](configuration.md#the-state-directory). Nothing deletes it for you, not
+even a later drop: it is the copy to recover from if the rollback was incomplete (the
+message says so, in capitals). `embeddington releases list` and `embeddington status` show
+it with its size. Once the release looks right in `embeddington releases list`, or you
+have added it again, delete the file by hand. The message names only the file;
+`embeddington releases list` (under "Kept on disk") and `embeddington status` give its full
+path, so `rm` that path.
+
+<a id="emb-49"></a>
+### EMB-49 — this install holds the single-release corpus
+
+An install made before per-release feeds holds one corpus with no release tags, so
+releases can't be added, dropped or chosen beside it. Move it to per-release feeds first:
+`embeddington releases migrate`. It shows what it will back up, remove and download before
+it changes anything, and `embeddington releases migrate --undo` puts the old install back
+while its backup is kept. The single-release feed stops updating on a set day
+([which, and how the move works](updates.md#moving-off-the-single-release-feed)).
 
 <a id="emb-51"></a>
 ### EMB-51 — MCP dependency install failed
@@ -510,6 +567,87 @@ that list.
 
 You approved a change, but making it failed part way. The message says what went wrong.
 Fix that, then ask for the change again.
+
+<a id="emb-91"></a>
+### EMB-91 — not enough free disk for that release
+
+A release is downloaded, then staged and merged, and both need room at once. The message
+gives how much is needed and how much is free. Free at least the difference on the disk
+that holds your state folder (see [the state directory](configuration.md#the-state-directory)),
+then run the same command again. Nothing was changed.
+
+Every add checks this before it downloads anything: one you run, one a fresh install, a
+migrate or an update makes. A drop doesn't check. It needs room for its journal (Australia's
+measured about 650 MB; the preview's figure is a cautious upper bound, about twice that). If
+the disk fills while the journal is being written, the drop stops before it removes
+anything, deletes its half-written journal, and shows this code with "the disk filled up
+while writing the drop's journal". Free some space on the disk that holds your state
+folder, then run the same command again. A `.part` journal file is left behind only when a
+drop is killed part way; the next drop deletes it.
+
+<a id="emb-92"></a>
+### EMB-92 — your release state file is damaged
+
+`releases/state.json` in your state folder records which releases your stores hold, and
+it can't be read. Nothing was changed. Leave the file as it is (it is the only record of
+what your stores hold), run `embeddington bundle`, and open an issue with the file it
+writes.
+
+<a id="emb-93"></a>
+### EMB-93 — the change finished, but the search defaults weren't updated
+
+The add, drop or other release change itself went through, but writing the small files
+that tell searches which release to use failed afterwards (a full disk, say). Until they
+are written again, searches can still use the old default release. The message names the
+command that writes them again (`embeddington releases default <your default>`); the next
+`embeddington update` writes them too.
+
+<a id="emb-94"></a>
+### EMB-94 — another change is running
+
+Only one change to your releases runs at a time: an update, an add, a drop or a migrate
+holds the install while it runs. Nothing was changed. Wait for the other one to finish,
+then run the same command again.
+
+<a id="emb-95"></a>
+### EMB-95 — the migrate or its undo can't run
+
+The message says why: the install already holds releases, it was never migrated, the
+migrate's backup is gone, or the backup the migrate took didn't match your stores (then
+the migrate stopped before removing anything). Nothing was changed.
+`embeddington releases list` shows what this install holds.
+
+<a id="emb-96"></a>
+### EMB-96 — an earlier change didn't finish
+
+An add, a migrate or the migrate's undo stopped part way, and until it is finished
+nothing else may change your releases. The message names the command that finishes it:
+`embeddington releases add <name>` for an add, or `embeddington releases migrate --undo`
+for an undo. A migrate is finished by running the same `embeddington releases migrate`
+command that began it, with the same `--releases` if you gave one: it picks up where it
+stopped, and plain `embeddington releases migrate` would add every release on offer. A
+migrate that stopped can also be undone instead of finished.
+
+Finished it with fewer releases than it began with? A release whose add was cut off part
+way can then leave part of its data in your stores. Searches never use it by name, and
+`embeddington releases list` says "Not held, but an add of it stopped part way and may
+have left partial data". `embeddington releases add NAME` clears it and adds the release
+properly.
+
+<a id="emb-97"></a>
+### EMB-97 — this install holds per-release data
+
+The install holds per-release data (it was installed with per-release feeds, or moved to
+them with `embeddington releases migrate`), so the single-release updater
+(`embeddington-consume update`) won't touch it. `embeddington update` updates each release
+the install holds.
+
+`--force-baseline` is refused on it the same way: it re-restores a single-release install.
+To restore one release from a fresh download, drop it and add it again
+(`embeddington releases drop <name>`, then `embeddington releases add <name>`). On a
+one-release install, add another release first: the only release can't be dropped
+([EMB-47](#emb-47)). A release the feed no longer offers can't be added again, so don't
+drop it: its data is the only copy.
 
 <a id="emb-99"></a>
 ### EMB-99 — something unexpected went wrong

@@ -1362,6 +1362,18 @@ def test_the_real_lexical_op_fills_chunk_text_incrementally_on_the_endpoints(mon
 
 # --- final review: the indexes run after the marker is deleted (R54) ---
 
+# What an add or an update says when an index step fails; the steps only affect speed (R68).
+INDEX_WARNINGS = {
+    "ensure_payload_indexes": (
+        "Ensuring the release and filename search indexes failed (LexicalIndexError); searches "
+        "still work, perhaps more slowly, and the next update tries again."
+    ),
+    "ensure_lexical_index": (
+        "Filling the keyword search lane failed (LexicalIndexError); keyword search may miss "
+        "some text until the next update finishes the fill."
+    ),
+}
+
 
 def test_an_index_failure_leaves_the_release_whole_and_the_next_update_heals_it(tmp_path):
     stack = fx.Stack(tmp_path)
@@ -1372,9 +1384,9 @@ def test_an_index_failure_leaves_the_release_whole_and_the_next_update_heals_it(
         raise lexical_index.LexicalIndexError("release index create failed: 503")
 
     stack.recorder.ensure_payload_indexes = fails_once
-    with pytest.raises(lexical_index.LexicalIndexError):
-        stack.add("a", mode="follow-current")
+    result = stack.add("a", mode="follow-current")  # a warning now, not an error (R68)
 
+    assert result.warnings == [INDEX_WARNINGS["ensure_payload_indexes"]]
     assert state.load(stack.state_dir).held["a"].cursor == "a-base"  # recorded and whole
     assert not state.restoring_path(stack.state_dir, "a").exists()
     assert stores.count_release(stack.qdrant, stack.arango, "a") == stores.ReleaseCounts(2, 3, 2)
@@ -1394,7 +1406,7 @@ def test_an_index_failure_leaves_the_release_whole_and_the_next_update_heals_it(
     )
 
     assert [(o.release, o.outcome) for o in outcomes] == [("a", "up-to-date")]
-    assert stack.recorder.calls[start:] == [("indexes",)]  # healed, with no re-download
+    assert stack.recorder.calls[start:] == [("indexes",), ("lexical",)]  # no re-download
     assert not any(url.endswith(".zst") for url in fetcher.requested)
 
 
@@ -1490,3 +1502,53 @@ def test_add_refuses_while_another_change_holds_the_lock(tmp_path):
     assert stack.snapshot() == before  # stores, state file and markers untouched
     assert stack.recorder.calls == []  # no op ran
     assert stack.add("a").release == "a"  # and it runs once the holder is gone
+
+
+# --- PR 190's final review, carried over: the defaults are published before the fill (R61) ---
+
+
+@pytest.mark.parametrize("op", list(INDEX_WARNINGS))
+def test_an_index_step_that_fails_after_the_save_is_a_warning_and_the_add_finishes(tmp_path, op):
+    """The indexes and the lexical fill only affect performance: a store failure in either is a
+    warning on the result, and the add still replays its diffs and publishes (R61, R68).
+    """
+    clean = fx.Stack(tmp_path / "clean")
+    clean.set_feed(fx.build_feed("a", tmp_path / "clean-feed", diffs=[_a_diff()]))
+    clean.add("a")
+    stack = fx.Stack(tmp_path / "broken")
+    stack.set_feed(fx.build_feed("a", tmp_path / "broken-feed", diffs=[_a_diff()]))
+
+    def broken():
+        raise lexical_index.LexicalIndexError("scroll failed: 503")
+
+    setattr(stack.recorder, op, broken)
+    result = stack.add("a")
+
+    assert result.warnings == [INDEX_WARNINGS[op]]  # once, though the fill runs twice
+    assert result.diffs_applied == 1 and result.head_sha == "a-d1"
+    held = state.load(stack.state_dir).held["a"]
+    assert held.cursor == "a-d1"
+    assert held.last_update == {"at": fx.NOW, "outcome": "added", "applied": 1}
+    assert not state.restoring_path(stack.state_dir, "a").exists()
+    assert stack.docs()[1:] == clean.docs()[1:]  # the graph, whole
+    assert set(stack.qclient.points) == set(clean.qclient.points)  # and every point
+    assert (stack.state_dir / "current_release").read_text() == "a\n"
+    assert (stack.state_dir / "newest_release").read_text() == "a\n"
+    offered = json.loads((stack.state_dir / "releases" / "offered.json").read_text())
+    assert [(o["name"], o["held"]) for o in offered] == [("a", True), ("b", False)]
+
+
+@pytest.mark.parametrize("op", list(INDEX_WARNINGS))
+def test_an_index_step_that_fails_with_another_error_still_raises_out_of_the_add(tmp_path, op):
+    """Only a store failure (LexicalIndexError, which wraps every one) is a warning; anything
+    else is a fault in the step itself and must not pass as a slow search."""
+    stack = fx.Stack(tmp_path)
+
+    def faulty():
+        raise TypeError("a fault in the step")
+
+    setattr(stack.recorder, op, faulty)
+    with pytest.raises(TypeError, match="a fault in the step"):
+        stack.add("a")
+
+    assert "a" in state.load(stack.state_dir).held  # recorded before the index steps ran

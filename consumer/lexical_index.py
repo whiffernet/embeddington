@@ -113,14 +113,17 @@ def materialize_chunk_text(
 
     Scrolls points missing ``chunk_text``, extracts prose via
     ``_extract_payload_text``, and writes it back grouped by distinct text
-    within each page (fewer ``set_payload`` calls than one per point). Points
-    with no recoverable text are skipped and not counted. Mirrors
-    ``mcp/qdrant_client.py::QdrantSearchClient.materialize_chunk_text``.
+    within each page: one ``set_payload`` operation per distinct text, and all
+    of a page's operations in ONE request to Qdrant's batch-update endpoint
+    (``POST /points/batch``), so a request carries at most ``batch`` operations.
+    Chunk texts are nearly all distinct, so one request per operation would be
+    one HTTP round trip per point, which made a release's fill take minutes
+    (R65). Points with no recoverable text are skipped and not counted.
 
     Args:
         url: Qdrant base URL.
         collection: Collection to materialize into.
-        batch: Scroll page size.
+        batch: Scroll page size, which also bounds the operations per request.
         timeout: Request timeout in seconds.
 
     Returns:
@@ -128,7 +131,7 @@ def materialize_chunk_text(
 
     Raises:
         LexicalIndexError: On any non-200 response, or transport failure, from
-            scroll or set_payload.
+            scroll or the batched set_payload.
     """
     base = url.rstrip("/")
     written = 0
@@ -155,11 +158,15 @@ def materialize_chunk_text(
                 text = _extract_payload_text(p.get("payload", {}) or {})
                 if text:
                     by_text.setdefault(text, []).append(p.get("id"))
-            for text, ids in by_text.items():
+            if by_text:
+                operations = [
+                    {"set_payload": {"payload": {"chunk_text": text}, "points": ids}}
+                    for text, ids in by_text.items()
+                ]
                 try:
                     presp = client.post(
-                        f"{base}/collections/{collection}/points/payload",
-                        json={"payload": {"chunk_text": text}, "points": ids},
+                        f"{base}/collections/{collection}/points/batch",
+                        json={"operations": operations},
                     )
                 except httpx.HTTPError as exc:
                     raise LexicalIndexError(f"set_payload failed: {exc}") from exc
@@ -167,7 +174,7 @@ def materialize_chunk_text(
                     raise LexicalIndexError(
                         f"set_payload failed: {presp.status_code}: {presp.text[:200]}"
                     )
-                written += len(ids)
+                written += sum(len(ids) for ids in by_text.values())
             offset = result.get("next_page_offset")
             if offset is None:
                 return written

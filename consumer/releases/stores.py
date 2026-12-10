@@ -8,12 +8,13 @@ and trim rules are not here: edge trimming and entity untagging come from
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from consumer import lexical_index
 from embeddington import release_ops
 
-ARANGO_BATCH = 1000  # entity keys fetched, checked and deleted per call in the orphan pass
+ARANGO_BATCH = 1000  # entities fetched, checked and deleted per call in the orphan pass and sweep
 
 
 @dataclass(frozen=True, repr=False)
@@ -169,13 +170,63 @@ def _delete_bare_orphans(arango, release: str, endpoints: set[str]) -> int:
     return deleted
 
 
+def sweep_pages(arango, release: str) -> Iterator[tuple[list[dict], list[str]]]:
+    """Read the sweep's candidates a page at a time and pick the ones it deletes; reads only.
+
+    The candidates are the entities whose ``releases`` list is empty, ``ARANGO_BATCH`` at a
+    time. The sweep deletes those that no edge touches: the ones ``release_ops``' untag rule
+    leaves nothing of. A drop killed after its edge pass and before its orphan pass reached
+    them leaves such entities: they hold no release and nothing points at them, and the ends of
+    the edges a later run deletes do not include them. An entity that holds a release, or that
+    any edge touches, is never picked.
+
+    This is the one place the choice is made. The removal deletes what it picks, a drop's
+    preview counts it, and a drop's journal keeps every candidate page, so the preview always
+    promises what the removal does (R22b) and a rollback can put back all of it.
+
+    Args:
+        arango: An Arango writer.
+        release: The release being removed (passed through to the untag rule).
+
+    Yields:
+        ``(candidates, keys)``: a page of entity documents with an empty ``releases`` list,
+        and the keys among them the sweep deletes (possibly none).
+    """
+    for bare in arango.iter_bare_entities(ARANGO_BATCH):
+        handles = [arango.entity_id(e["_key"]) for e in bare]
+        touched = arango.entity_ids_with_edges(handles)
+        keys = [
+            e["_key"]
+            for e, handle in zip(bare, handles, strict=True)
+            if release_ops.drop_release_from_entity(e, release, handle in touched) is None
+        ]
+        yield bare, keys
+
+
+def _sweep_bare_entities(arango, release: str) -> int:
+    """Delete what ``sweep_pages`` picks: every entity with no release and no edge.
+
+    The walk's result is fixed when it starts, so the deletes made between pages cannot
+    change it.
+
+    Returns:
+        How many entities were deleted.
+    """
+    deleted = 0
+    for _, keys in sweep_pages(arango, release):
+        if keys:
+            deleted += arango.delete_entities(keys)
+    return deleted
+
+
 def remove_release_data(release: str, *, qdrant, arango) -> RemovalCounts:
     """Remove one release's data from both stores, leaving every other release intact.
 
     The order matters: points first, then edges, then entities. An entity is deleted only
     if no edge touches it, and that is asked AFTER the edge pass, so an entity whose only
-    edges were this release's goes too. This touches no state and writes no journal; it
-    refuses nothing.
+    edges were this release's goes too. Last, every entity left with no release and no edge
+    is swept, whichever run left it. This touches no state and writes no journal; it refuses
+    nothing.
 
     Args:
         release: The release to remove.
@@ -226,5 +277,8 @@ def remove_release_data(release: str, *, qdrant, arango) -> RemovalCounts:
     # this release, so the pass above cannot see it when that edge goes. Re-check the ends of
     # every edge deleted above.
     entities_deleted += _delete_bare_orphans(arango, release, orphan_candidates)
+    # An earlier removal killed before its orphan pass can have left bare entities with no
+    # edge, which no edge deleted here leads to. Sweep them (R59).
+    entities_deleted += _sweep_bare_entities(arango, release)
 
     return RemovalCounts(points, edges_trimmed, edges_deleted, entities_untagged, entities_deleted)

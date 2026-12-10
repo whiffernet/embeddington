@@ -76,3 +76,15 @@ def test_envelope_reports_applied_and_source():
     s = resolve_scope(None, declared="brazil", present=BOTH)
     assert s.envelope() == {"release_applied": "brazil", "release_source": "manifest"}
     assert isinstance(s, ReleaseScope)
+
+
+def test_a_withheld_release_keeps_its_name_but_matches_nothing():
+    """Issue #179: a half-added release is reported by name and filters on no data."""
+    s = ReleaseScope("brazil", "brazil", "explicit", withheld=True)
+    assert (s.match, s.label, s.envelope()) == (
+        "",
+        "brazil",
+        {"release_applied": "brazil", "release_source": "explicit"},
+    )
+    assert ReleaseScope("brazil", "brazil", "explicit").match == "brazil"
+    assert ReleaseScope("all", None, "explicit", withheld=True).match is None

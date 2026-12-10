@@ -132,3 +132,22 @@ def test_replace_writes_the_temp_file_in_the_same_directory(tmp_path, monkeypatc
     env_file.set_key(p, "FOO", "new")
 
     assert seen_dirs == [str(tmp_path)]
+
+
+def test_remove_key_drops_only_that_key_and_keeps_the_mode(tmp_path):
+    p = tmp_path / ".env"
+    p.write_text("A=1\nEMBEDDINGTON_LEGACY_RELEASES=\nB=2\n")
+    os.chmod(p, 0o600)
+    env_file.remove_key(p, "EMBEDDINGTON_LEGACY_RELEASES")
+    assert p.read_text() == "A=1\nB=2\n"
+    assert stat.S_IMODE(p.stat().st_mode) == 0o600
+
+
+def test_remove_key_without_the_key_or_the_file_changes_nothing(tmp_path):
+    p = tmp_path / ".env"
+    env_file.remove_key(p, "FOO")
+    assert not p.exists()
+    p.write_text("A=1")
+    before = p.stat().st_mtime_ns
+    env_file.remove_key(p, "FOO")
+    assert p.read_text() == "A=1" and p.stat().st_mtime_ns == before

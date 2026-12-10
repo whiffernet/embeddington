@@ -19,8 +19,8 @@ Flags, pointing it at other services, the ArangoDB settings, and storage. Back t
 | `EMBEDDINGTON_CLONE_URL`   | `https://github.com/whiffernet/embeddington.git` | Clone source override (CI, forks)                                                           |
 | `EMBEDDINGTON_DOCKER_BIN`  | unset                                            | Full path to your `docker` CLI, for a runtime installed somewhere the wizard doesn't look   |
 
-`embeddington-consume update` flags (all optional — `--repo` defaults to
-`whiffernet/embeddington`; override it only if you've forked):
+`embeddington-consume update` flags, for a single-release install (all optional — `--repo`
+defaults to `whiffernet/embeddington`; override it only if you've forked):
 
 | Flag                | Default                   | Purpose                                                    |
 | ------------------- | ------------------------- | ---------------------------------------------------------- |
@@ -54,17 +54,51 @@ guessing — `EMBEDDINGTON_DOCKER_BIN=/path/to/docker` skips the question entire
 
 ## The state directory
 
-The **state directory** holds the cursor — the record of which version of the graph you have.
-It resolves in this order: `$EMBEDDINGTON_HOME`, then `$XDG_DATA_HOME/embeddington`, then
-`~/.local/share/embeddington`. There is one local stack per machine, so there is one cursor
-per machine — which is why the working directory does not matter.
+The **state directory** holds the cursors — the record of which version of the graph you
+have. It resolves in this order: `$EMBEDDINGTON_HOME`, then `$XDG_DATA_HOME/embeddington`,
+then `~/.local/share/embeddington`. There is one local stack per machine, so there is one
+state directory per machine — which is why the working directory does not matter. What's in
+it:
+
+| Path                            | What it is                                                                                                                                       |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `releases/state.json`           | The releases your stores hold: each one's mode, cursor and last update, and which one searches use. Damaged? [EMB-92](troubleshooting.md#emb-92) |
+| `current_release`               | The release a search uses when it doesn't name one                                                                                               |
+| `newest_release`                | The newest release on offer, so Claude can say when you don't hold it                                                                            |
+| `releases/offered.json`         | The releases on offer                                                                                                                            |
+| `releases/install-pending.json` | The releases an interrupted fresh install still has to add; removed once all are held                                                            |
+| `releases/NAME.restoring`       | Present while an add or drop of NAME runs; one left behind means it stopped part way                                                             |
+| `releases/backups/`             | A migrate's backup and the drops' journals ([the verbs](commands.md#the-verbs))                                                                  |
+| `install.lock`                  | Held while an update or a release change runs ([EMB-94](troubleshooting.md#emb-94))                                                              |
+| `.cursor`                       | A single-release install's cursor                                                                                                                |
+| `legacy_retires_on`             | On a single-release install, the day its feed stops updating                                                                                     |
+| `work/`                         | Download scratch                                                                                                                                 |
+| `settings.toml`                 | Your settings ([`embeddington settings`](commands.md#the-verbs)); mode 0600                                                                      |
+| `pending/`                      | Changes waiting for `embeddington approve`                                                                                                       |
+| `errors.jsonl`                  | The last 200 error cards, which `embeddington bundle` reads                                                                                      |
+| `run.log`                       | Every command the wizard ran and what it said ([the run log](troubleshooting.md#the-run-log))                                                    |
+| `last_update`                   | When this install last updated, so `status` and `check` can say when that was too long ago                                                       |
+| `install_path`                  | Where this clone is, so a re-run of the one-line install finds it                                                                                |
+| `mcp_clients.json`              | Which Claude apps have connected to the tools, and when                                                                                          |
+| `desktop/`                      | The Claude Desktop extension the installer builds                                                                                                |
+| `desktop_offer_declined.json`   | Present once you said no to Claude Desktop on an update                                                                                          |
+| `bundles/`                      | The reports `embeddington bundle` writes                                                                                                         |
+
+Every update and every release change writes `current_release`, `newest_release` and
+`releases/offered.json` again; the Claude tools read them on every search. Leave these
+files to embeddington: `state.json` in particular is the only record of what your stores
+hold.
 
 > **Careful with `$EMBEDDINGTON_HOME` / `$XDG_DATA_HOME`.** If you export either one from
 > `.bashrc` (or a login profile), **cron does not inherit it** — cron starts a bare shell.
-> The cron run then looks for the cursor in `~/.local/share/embeddington/`, doesn't find the
-> one your interactive shell has been maintaining, and stops with the "already has N points"
-> refusal (exit 3). Either set the variable inside the crontab line itself, or don't set it
-> at all.
+> The cron run then looks in `~/.local/share/embeddington/` and finds neither the cursor nor
+> the release state (`releases/state.json`) your interactive shell has been maintaining.
+> On either kind of install it takes the single-release path and stops with the "already
+> has N points" refusal (exit 3, [EMB-43](troubleshooting.md#emb-43)); nothing is changed.
+> Either set the variable inside the crontab line itself, or don't set it at all. On an
+> install that holds releases, never answer that refusal with `--force-baseline`: from the
+> wrong state directory it can't see your releases, and would re-restore the
+> single-release baseline into your stores.
 
 ## Pointing it somewhere else
 
@@ -109,22 +143,33 @@ after an update on a low-RAM box, that's the first knob to turn.
 
 > _"You want a toe? I can get you a toe… with disk space. Believe me."_
 
-Plan for **~8.5 GB** once everything settles. Itemized:
+Plan for **~11 GB** once everything settles with all three releases, less with fewer.
+Itemized:
 
-| Component                                          | Disk    |
-| -------------------------------------------------- | ------- |
-| `bge-m3` model (first boot, in a volume)           | ~2.2 GB |
-| `embed` service image (CPU-only torch)             | ~1.3 GB |
-| Qdrant + ArangoDB engine images                    | ~0.7 GB |
-| Restored graph (Qdrant ~2.4 GB + Arango ~0.9 GB)   | ~3.3 GB |
-| Baseline download (transient — cleaned up for you) | ~1.0 GB |
+| Component                                                        | Disk    |
+| ---------------------------------------------------------------- | ------- |
+| `bge-m3` model (first boot, in a volume)                         | ~2.2 GB |
+| `embed` service image (CPU-only torch)                           | ~1.3 GB |
+| Qdrant + ArangoDB engine images                                  | ~0.7 GB |
+| Brazil in the stores                                             | ~2.5 GB |
+| Australia in the stores                                          | ~2.4 GB |
+| Zurich in the stores                                             | ~2.0 GB |
+| One release's download while it is added (transient, cleaned up) | ~0.6 GB |
 
-Figure a little extra headroom during the first download — the compressed baseline and the
-restored copy coexist while the restore runs, in `~/.local/share/embeddington/work/` (or
-`$EMBEDDINGTON_HOME/work/` if set). That scratch is deleted once the restore succeeds, and
-each nightly diff bundle is deleted once it applies, so the directory does not grow over
-time. A failed download, or a diff that could not be applied, is left in place deliberately —
-it is evidence, and re-running re-fetches it anyway. Plus **~6–8 GB RAM** — the embedder
-alone holds ~2.3 GB once bge-m3 loads, on top of Qdrant + ArangoDB serving the full graph.
+The release figures are the estimates the wizard's picker and `embeddington releases` show.
+Releases share part of their graph, so all three together take a little less than the sum.
 
-These figures track the current baseline and move with it.
+Figure a little extra headroom while a release is added: its compressed download and the
+copy being staged coexist until the add finishes, in `~/.local/share/embeddington/work/` (or
+`$EMBEDDINGTON_HOME/work/` if set). An add checks for that room before it downloads
+anything ([EMB-91](troubleshooting.md#emb-91)). That scratch is deleted once the add
+succeeds, and each nightly diff bundle is deleted once it applies, so the directory does not
+grow over time. A failed download, or a diff that could not be applied, is left in place
+deliberately — it is evidence, and re-running re-fetches it anyway. Two things take room
+for a while in `releases/backups/` under the state directory: a migrate's backup, for 14
+days ([moving off the single-release feed](updates.md#moving-off-the-single-release-feed)),
+and a drop's journal, until the drop checks out ([the journal](commands.md#the-verbs)).
+Plus **~6–8 GB RAM** — the embedder alone holds ~2.3 GB once bge-m3 loads, on top of
+Qdrant + ArangoDB serving the graph.
+
+These figures track the published releases and move with them.

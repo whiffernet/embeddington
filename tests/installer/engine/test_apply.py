@@ -655,3 +655,317 @@ def test_plan_wins_over_answers_and_installs_nothing(box, monkeypatch, capsys):
     code = answers_main(b, monkeypatch, ["install", "--plan", "--json", "--answer", "updates=off"])
     assert code == 0
     assert json.loads(capsys.readouterr().out)["kind"] == "install-plan"
+
+
+# --- R79: an update that finished with a failed release is not a stopped run --------------
+
+
+def _release_update(failed=()):
+    """A release update's import result: brazil and australia, ``failed`` ones with a card."""
+    card = SetupError("EMB-41", "The download of australia failed.", "Run the update again.")
+    rows = [
+        {
+            "release": name,
+            "outcome": "failed" if name in failed else "updated",
+            "applied": 0 if name in failed else 1,
+            "incomplete": False,
+            "mode": "follow-current" if name == "brazil" else "pinned",
+            "repeats": 1,
+            "card": card if name in failed else None,
+        }
+        for name in ("brazil", "australia")
+    ]
+    releases = {"outcomes": rows, "proposals": [], "warnings": [], "pruned": [], "chosen": []}
+    return {"mode": "releases", "applied": 0, "cursor": None, "releases": releases}
+
+
+def _mac_install(box):
+    """An existing install on a Mac with Claude Desktop, so every after-run step applies."""
+    b = box(platform="darwin", have=("brew", "claude"), state=ALL_GOOD)
+    make_existing(b)
+    (b.ctx.home / "Applications" / "Claude.app").mkdir(parents=True)
+    config = b.ctx.home / "Library" / "Application Support" / "Claude"
+    config.mkdir(parents=True)
+    (config / "claude_desktop_config.json").write_text('{"mcpServers": {}}\n')
+    return b
+
+
+ASKED = ("updates=on", "updates_time=07:30", "path_entry=yes", "claude_desktop=config")
+
+
+def _answer_update(b, monkeypatch, capsys):
+    argv = ["install", "--json"]
+    for item in ("mode=update", *ASKED):
+        argv += ["--answer", item]
+    code = answers_main(b, monkeypatch, argv)
+    return code, json.loads(capsys.readouterr().out)
+
+
+def test_an_update_where_a_release_failed_finishes_names_it_and_exits_1(box, monkeypatch, capsys):
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: _release_update(failed=("australia",))
+
+    code, doc = _answer_update(b, monkeypatch, capsys)
+
+    receipt = doc["receipt"]
+    assert not any("didn't finish" in line or "stopped" in line for line in receipt)
+    assert "The update finished, but a release failed: australia." in receipt
+    assert "EMB-41: The download of australia failed." in receipt
+    assert "To fix it: Run the update again." in receipt
+    assert [c["code"] for c in doc["errors"]] == ["EMB-41"]
+    # Everything after the run still happened: the Claude line, Desktop, the proposals.
+    assert any(line.startswith("Claude Code: connected") for line in receipt)
+    kinds = sorted(p.kind for p in pending.list_proposals(b.ctx))
+    assert kinds == ["desktop-config", "path-entry", "schedule-install"]
+    assert code == doc["exit_code"] == 1 and doc["ok"] is False  # as the menu path
+
+
+def test_an_update_whose_releases_all_worked_says_updated_and_waits_on_its_proposals(
+    box, monkeypatch, capsys
+):
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: _release_update()
+
+    code, doc = _answer_update(b, monkeypatch, capsys)
+
+    assert "Updated embeddington." in doc["receipt"] and doc["errors"] == []
+    assert not any("release failed" in line for line in doc["receipt"])
+    assert len(pending.list_proposals(b.ctx)) == 3
+    assert code == doc["exit_code"] == 3 and doc["ok"] is True
+
+
+def test_an_update_that_really_stopped_keeps_its_stopped_receipt(box, monkeypatch, capsys):
+    b = _mac_install(box)
+    b.rec.fail_at = "compose"
+
+    code, doc = _answer_update(b, monkeypatch, capsys)
+
+    assert any(line.startswith("The run stopped: EMB-31") for line in doc["receipt"])
+    assert not any("finished" in line for line in doc["receipt"])
+    assert pending.list_proposals(b.ctx) == []  # nothing is proposed after a stopped run
+    assert code == doc["exit_code"] == 1 and doc["ok"] is False
+
+
+# --- R81: a fresh install through the plan where one release failed ---------------------
+
+
+def test_a_plan_install_holding_one_release_and_failing_the_other_says_so_and_exits_1(
+    box, tmp_path, monkeypatch, capsys
+):
+    from tests.installer.engine.test_release_changes import sized_stack
+    from tests.installer.test_release_wizard import journal, real_import
+
+    b = box()
+    stack = sized_stack(tmp_path / "stack")
+    del stack.feeds["b"]  # b's download fails; a is added
+    b.deps["run_import"] = real_import(stack, tmp_path)
+    argv = ["install", "--json"]
+    for item in ("updates=on", "updates_time=07:30", "path_entry=yes"):
+        argv += ["--answer", item]
+
+    code = answers_main(b, monkeypatch, argv)
+    doc = json.loads(capsys.readouterr().out)
+
+    receipt = doc["receipt"]
+    assert "The install finished, but a release failed: b." in receipt
+    assert not any("didn't finish" in line or "stopped" in line for line in receipt)
+    (card_line,) = [line for line in receipt if line.startswith("EMB-41")]
+    assert "b wasn't added:" in card_line
+    assert any("embeddington releases add b" in line for line in receipt)
+    (card,) = doc["errors"]  # once, though the wizard also journaled it
+    assert card["code"] == "EMB-41" and card["fix_command"] == "embeddington releases add b"
+    assert len(journal()) == 1
+    kinds = sorted(p.kind for p in pending.list_proposals(b.ctx))
+    assert kinds == ["path-entry", "schedule-install"]  # the steps after the run went ahead
+    assert code == doc["exit_code"] == 1 and doc["ok"] is False
+
+
+# --- R83: a plan run stopped after a release failed still reports that release's card ----
+
+
+def _plan_install(b, monkeypatch, capsys):
+    argv = ["install", "--json"]
+    for item in ("updates=on", "updates_time=07:30", "path_entry=yes"):
+        argv += ["--answer", item]
+    code = answers_main(b, monkeypatch, argv)
+    return code, json.loads(capsys.readouterr().out)
+
+
+def test_a_plan_install_stopped_after_a_release_failed_lists_both_cards_once(
+    box, tmp_path, monkeypatch, capsys
+):
+    from tests.installer.engine.test_release_changes import sized_stack
+    from tests.installer.test_release_wizard import journal, real_import
+
+    b = box()
+    stack = sized_stack(tmp_path / "stack")
+    del stack.feeds["b"]
+    b.deps["run_import"] = real_import(stack, tmp_path)
+
+    def stop(_console):
+        raise SetupError("EMB-44", "The stores didn't answer.", "Start them.")
+
+    b.deps["proof_of_life"] = stop
+
+    code, doc = _plan_install(b, monkeypatch, capsys)
+
+    assert [c["code"] for c in doc["errors"]] == ["EMB-44", "EMB-41"]
+    assert doc["errors"][1]["summary"].startswith("b wasn't added:")
+    assert any(line.startswith("EMB-41: b wasn't added:") for line in doc["receipt"])
+    assert sorted(e["code"] for e in journal()) == ["EMB-41", "EMB-44"]  # each once
+    assert code == doc["exit_code"] == 1
+
+
+def test_a_plan_install_where_every_add_failed_lists_every_card(box, tmp_path, monkeypatch, capsys):
+    from tests.installer.engine.test_release_changes import sized_stack
+    from tests.installer.test_release_wizard import journal, real_import
+
+    b = box()
+    stack = sized_stack(tmp_path / "stack")
+    del stack.feeds["a"], stack.feeds["b"]
+    b.deps["run_import"] = real_import(stack, tmp_path)
+
+    code, doc = _plan_install(b, monkeypatch, capsys)
+
+    summaries = sorted(c["summary"][:15] for c in doc["errors"])
+    assert summaries == ["a wasn't added:", "b wasn't added:"]
+    assert len(journal()) == 2
+    assert code == doc["exit_code"] == 1
+
+
+def test_a_plan_update_whose_retried_import_raised_reports_only_the_stop(box, monkeypatch, capsys):
+    """The first import's failed release was retried away: it isn't this run's card."""
+    from installer import cli
+
+    monkeypatch.setattr(cli.time, "sleep", lambda _s: None)
+    b = _mac_install(box)
+    imports = [lambda: _release_update(failed=("australia",))]
+
+    def run_import(*_a, **_k):
+        if imports:
+            return imports.pop()()
+        raise SetupError("EMB-45", "The second import failed.", "Run it again.")
+
+    def settling(_console):
+        raise SetupError("EMB-44", "The stores are settling.", "Wait.")
+
+    b.deps["run_import"], b.deps["proof_of_life"] = run_import, settling
+
+    code, doc = _answer_update(b, monkeypatch, capsys)
+
+    assert [c["code"] for c in doc["errors"]] == ["EMB-45"]
+    assert code == 1
+
+
+def test_a_plan_runs_receipt_carries_the_release_notes(box, monkeypatch, capsys):
+    """R85: what the wizard's receipt notes (a half-added release finished first) is said."""
+    b = _mac_install(box)
+    note = (
+        "b was half added by an earlier run; finished it first; drop it with "
+        "`embeddington releases drop b` if you don't want it."
+    )
+    result = _release_update()
+    result["releases"]["warnings"] = [note]
+    b.deps["run_import"] = lambda *_a, **_k: result
+
+    code, doc = _answer_update(b, monkeypatch, capsys)
+
+    assert f"Note: {note}" in doc["receipt"]
+    assert code == doc["exit_code"] == 3 and doc["ok"] is True  # waiting on its proposals
+
+
+# --- Minor 3: a releases answer on an install that already exists isn't used ------------
+
+
+def _existing_releases_update():
+    """An update of an install that holds releases: no ``chosen``, since nothing was chosen."""
+    result = _release_update()
+    del result["releases"]["chosen"]
+    return result
+
+
+def test_a_releases_answer_an_existing_install_didnt_use_is_said_with_the_add_command(
+    box, monkeypatch, capsys
+):
+    """It chooses a new install's releases; an install that holds releases adds one with
+    embeddington releases add, so a caller is never left believing it was added."""
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: _existing_releases_update()
+    argv = ["install", "--json", "--answer", "releases=zurich"]
+    for item in ("mode=update", *ASKED):
+        argv += ["--answer", item]
+
+    code = answers_main(b, monkeypatch, argv)
+    doc = json.loads(capsys.readouterr().out)
+
+    (line,) = [line for line in doc["receipt"] if "releases answer" in line]
+    assert "wasn't used" in line and "embeddington releases add zurich" in line
+    assert code == doc["exit_code"] == 3  # waiting on its proposals, as without the answer
+
+
+def test_a_releases_answer_on_a_single_release_install_names_the_migrate(box, monkeypatch, capsys):
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: {
+        "mode": "diffs",
+        "applied": 1,
+        "cursor": "abc",
+        "baseline": None,
+        "adopted_from": None,
+        "retires_on": None,
+    }
+    argv = ["install", "--json", "--answer", "releases=brazil,zurich"]
+    for item in ("mode=update", *ASKED):
+        argv += ["--answer", item]
+
+    answers_main(b, monkeypatch, argv)
+    doc = json.loads(capsys.readouterr().out)
+
+    (line,) = [line for line in doc["receipt"] if "releases answer" in line]
+    assert "wasn't used" in line
+    assert "embeddington releases migrate --releases brazil,zurich" in line
+
+
+def test_a_releases_answer_a_fresh_install_used_is_not_called_unused(box, monkeypatch, capsys):
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: _release_update()  # carries "chosen"
+    argv = ["install", "--json", "--answer", "releases=brazil"]
+    for item in ("mode=update", *ASKED):
+        argv += ["--answer", item]
+
+    answers_main(b, monkeypatch, argv)
+    doc = json.loads(capsys.readouterr().out)
+
+    assert not any("releases answer" in line for line in doc["receipt"])
+
+
+def test_a_releases_answer_naming_only_releases_the_install_holds_is_not_called_unused(
+    box, monkeypatch, capsys
+):
+    """An install whose first try stopped after its first add reads as existing: its next
+    run updates and adds what the first try recorded, so an answer naming only releases it
+    now holds was honoured, and no line says otherwise."""
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: _existing_releases_update()  # brazil, australia
+    argv = ["install", "--json", "--answer", "releases=brazil,australia"]
+    for item in ("mode=update", *ASKED):
+        argv += ["--answer", item]
+
+    answers_main(b, monkeypatch, argv)
+    doc = json.loads(capsys.readouterr().out)
+
+    assert not any("releases answer" in line for line in doc["receipt"])
+
+
+def test_an_unused_releases_answer_names_only_the_releases_not_held(box, monkeypatch, capsys):
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: _existing_releases_update()
+    argv = ["install", "--json", "--answer", "releases=brazil,zurich"]
+    for item in ("mode=update", *ASKED):
+        argv += ["--answer", item]
+
+    answers_main(b, monkeypatch, argv)
+    doc = json.loads(capsys.readouterr().out)
+
+    (line,) = [line for line in doc["receipt"] if "releases answer" in line]
+    assert "embeddington releases add zurich" in line
+    assert "releases add brazil" not in line

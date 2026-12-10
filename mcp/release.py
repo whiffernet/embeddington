@@ -46,12 +46,24 @@ class ReleaseScope:
         source: Where the scope came from (explicit, env, manifest, sole-release,
             no-releases).
         warnings: Human-readable notes for the response envelope.
+        withheld: The named release's data must not be searched (its add stopped part
+            way, issue #179): the call matches nothing, as for a release not present.
     """
 
     requested: Optional[str]
     applied: Optional[str]
     source: str
     warnings: tuple[str, ...] = field(default_factory=tuple)
+    withheld: bool = False
+
+    @property
+    def match(self) -> Optional[str]:
+        """The release value the stores filter on: ``applied``, or ``""`` when withheld.
+
+        No data carries an empty release, so a withheld release finds nothing, just as a
+        name no data carries does. None means no release filter.
+        """
+        return "" if self.withheld and self.applied is not None else self.applied
 
     @property
     def label(self) -> str:

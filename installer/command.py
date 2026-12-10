@@ -4,9 +4,9 @@
 it is deliberately thin: ``check``, ``update``, ``start`` and ``uninstall`` map onto flags of
 `installer.cli.main`, ``status`` onto `installer.status`, and the engine verbs
 (``stop``, ``errors``, ``propose``, ``pending``, ``approve``, ``reject``, ``settings``,
-``bundle``, ``logs``) onto
-`installer.engine.verbs`. ``install`` opens the wizard like bare ``embeddington`` (``--yes``
-runs it unattended, ``--plan`` prints the read-only plan, and ``--answers FILE`` or
+``bundle``, ``logs``) onto `installer.engine.verbs`, and ``releases`` onto
+`installer.engine.release_verbs`. ``install`` opens the wizard like bare ``embeddington``
+(``--yes`` runs it unattended, ``--plan`` prints the read-only plan, and ``--answers FILE`` or
 ``--answer KEY=VALUE`` applies answers to that plan: just-do-it work runs, the rest waits
 in Pending; ``--plan`` wins over both). With no subcommand it opens the wizard on a
 terminal and prints the status report anywhere else.
@@ -21,6 +21,7 @@ the result as one document.
 
 import argparse
 import contextlib
+import importlib
 import json
 import sys
 
@@ -105,6 +106,7 @@ def _build_parser():
     # SUPPRESS keeps a flag given before ``set`` from being reset by the subparser.
     q.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print JSON")
     q.add_argument("--yes", action="store_true", default=argparse.SUPPRESS, help="unattended")
+    _add_releases_parser(sub)
     p = sub.add_parser(
         "bundle", help="write one file to hand your own Claude when something breaks"
     )
@@ -122,6 +124,44 @@ def _build_parser():
     )
     p.add_argument("--json", action="store_true", help="print one JSON document")
     return parser
+
+
+def _add_releases_parser(sub):
+    """``releases`` and its actions: list, add, drop, migrate, default and pin."""
+    p = sub.add_parser("releases", help="see, add, drop and choose releases")
+    p.add_argument("--json", action="store_true", help="print one JSON document")
+    p.add_argument("--yes", action="store_true", help="unattended: changes wait in Pending")
+    actions = p.add_subparsers(dest="releases_action")
+    shown = [actions.add_parser("list", help="the releases this install holds and can add")]
+    q = actions.add_parser("add", help="add a release (shows what it will do first)")
+    q.add_argument("name", help="the release, e.g. zurich")
+    shown.append(q)
+    q = actions.add_parser("drop", help="drop a release (shows what it will do first)")
+    q.add_argument("name", help="a release this install holds")
+    shown.append(q)
+    q = actions.add_parser(
+        "migrate", help="move a single-release install to per-release feeds, or undo that"
+    )
+    q.add_argument(
+        "--releases",
+        default="all",
+        help="all (the default), or release names joined by commas, e.g. pdf-legacy,zurich",
+    )
+    q.add_argument("--undo", action="store_true", help="put the single-release install back")
+    shown.append(q)
+    for q in shown[1:]:
+        q.add_argument("--dry-run", action="store_true", help="show the preview, change nothing")
+    q = actions.add_parser("default", help="choose the release searches use by default")
+    q.add_argument("name", help="a held release, or current to follow the newest one")
+    shown.append(q)
+    q = actions.add_parser("pin", help="keep a release on its own feed, or --off to follow")
+    q.add_argument("name", help="a held release")
+    q.add_argument("--off", action="store_true", help="follow the current release again")
+    shown.append(q)
+    # SUPPRESS keeps a flag given before the action from being reset by its subparser.
+    for q in shown:
+        q.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="JSON")
+        q.add_argument("--yes", action="store_true", default=argparse.SUPPRESS, help="unattended")
 
 
 def _answering(args):
@@ -147,9 +187,14 @@ ENGINE_VERBS = {
     "approve": "approve_verb",
     "reject": "reject_verb",
     "settings": "settings_verb",
+    "releases": "releases_verb",
     "bundle": "bundle_verb",
     "logs": "logs_verb",
 }
+
+
+# Engine verbs whose handler lives in a module of its own, not installer.engine.verbs.
+_VERB_MODULES = {"releases": "installer.engine.release_verbs"}
 
 
 def _interactive():
@@ -168,6 +213,8 @@ def _json_kind(args):
         return "install-plan" if args.plan else "install-result"
     if args.command == "settings":
         return "settings-set" if args.settings_action == "set" else "settings"
+    if args.command == "releases":
+        return "releases" if args.releases_action in (None, "list") else "release-change"
     if args.command in ("update", "start", "stop"):
         return f"{args.command}-result"
     return args.command
@@ -244,7 +291,10 @@ def _dispatch(args, console, repo_root, deps, input_fn):
             assume_yes=getattr(args, "yes", False),
             json_mode=getattr(args, "json", False),
         )
-        handler = getattr(verbs, ENGINE_VERBS[args.command])
+        module = verbs
+        if args.command in _VERB_MODULES:
+            module = importlib.import_module(_VERB_MODULES[args.command])
+        handler = getattr(module, ENGINE_VERBS[args.command])
         if args.command == "stop":
             return handler(args, ctx, get_deps=get_deps)
         return handler(args, ctx)

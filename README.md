@@ -22,9 +22,10 @@ It comes in two parts that stay in sync:
 - **ArangoDB** — an entity/relationship graph (`entities_v3` / `relationships_v3`) for
   structured traversal: what depends on what, what a feature extends, the whole tied-together rug of it.
 
-You get the data, not a service. embeddington ships the graph as a **baseline** plus small
-daily **diffs** on GitHub Releases. Your copy restores the baseline once, then pulls only
-what changed — idempotent, and resumable at _diff_ granularity
+You get the data, not a service. embeddington ships each ServiceNow release (Zurich,
+Australia, Brazil) as its own **baseline** plus small daily **diffs** on GitHub Releases, and
+one install holds whichever releases you pick. Your copy restores each release once, then
+pulls only what changed — idempotent, and resumable at _diff_ granularity
 ([how](docs/updates.md#how-updating-works)). Real easy. Just takin' it easy for all us data sinners.
 
 A bundled MCP server (`mcp/`) lets Claude query the graph directly — vector search and
@@ -72,29 +73,30 @@ you where to look. The docs are still the truth.
 
 > _"There's a lot of strands to keep in old Duder's head."_
 
-These are the counts of the current published baseline, **`baseline-2026-12`** (the
-ServiceNow **Brazil** documentation) — and, with no diffs published on top of it yet,
-exactly what a fresh install restores today. They move
-when the next baseline or diff batch is published.
+Each release as its own feed publishes it, counted on real data. A test keeps this table
+equal to [docs/release-counts.json](docs/release-counts.json); both move with the feeds.
 
-| Metric                                      | Count       |
-| ------------------------------------------- | ----------- |
-| Vectors (Qdrant chunks, `bge-m3`, 1024-dim) | **77,488**  |
-| Entities (graph nodes)                      | **393,448** |
-| Relationships / triples (graph edges)       | **700,408** |
-| Entity types                                | 14          |
-| Relationship predicates                     | 14          |
-| Avg. relationships per entity               | ~1.8        |
+| Metric                                      | Zurich     | Australia   | Brazil      |
+| ------------------------------------------- | ---------- | ----------- | ----------- |
+| Vectors (Qdrant chunks, `bge-m3`, 1024-dim) | **77,163** | **73,460**  | **77,488**  |
+| Entities (graph nodes)                      | **50,621** | **335,207** | **343,609** |
+| Relationships / triples (graph edges)       | **80,426** | **638,042** | **628,742** |
+| Entity types                                | 13         | 14          | 14          |
+| Relationship predicates                     | 14         | 14          | 14          |
+| Avg. relationships per entity               | ~1.6       | ~1.9        | ~1.8        |
 
 Each edge is one subject–predicate–object triple, so "relationships" and "triples" are the
-same count. Distance metric is cosine; chunking is ~1500 tokens / 200 overlap.
+same count. Distance metric is cosine; chunking is ~1500 tokens / 200 overlap. Releases
+share much of their graph: an entity or edge two releases both hold is stored once, tagged
+with both, so all three together come to about 512,000 entities and 1.17 million edges, not
+the columns' sum. Vectors aren't shared; each release brings its own.
 
 > _"I'm the Dude. So that's what you call me."_ — one document, one id, every time.
 
-Every chunk is **one current version of one document** — no superseded copies, so a search
-never hands you back two versions of the same page. Chunk ids are derived from the document
-path, so when a document changes, its new chunks take the old ones' place instead
-of piling up beside them. One rug, not a stack of them.
+Within a release, every chunk is **one current version of one document** — no superseded
+copies, so a search of one release never hands you back two versions of the same page. When
+a document changes, an update replaces its chunks instead of piling new ones up beside them.
+One rug, not a stack of them.
 
 ---
 
@@ -113,8 +115,8 @@ No account, no token, no access request — the download is a plain HTTPS GET.
 Cross-platform: Linux, macOS (Intel **and** Apple Silicon), and Windows via WSL2 — the
 stores and the embedder all run in containers.
 
-Room for it: about 8.5 GB of disk and 6–8 GB of RAM, itemized in
-[docs/configuration.md](docs/configuration.md#how-much-room-youll-need-storage).
+Room for it: about 11 GB of disk with all three releases (less with fewer) and 6–8 GB of RAM,
+itemized in [docs/configuration.md](docs/configuration.md#how-much-room-youll-need-storage).
 
 ---
 
@@ -137,10 +139,11 @@ runtime. No runtime? It offers to set one up for you (OrbStack or Colima on a Ma
 
 ![The installer's checklist: Python, disk space, four free ports and Docker, each with a green tick](docs/images/install-1-check.svg)
 
-**2. It starts the local databases and loads the knowledge graph.** The first run builds
-the embedder and downloads the graph, so give it 10–20 minutes.
+**2. It starts the local databases, asks which releases you want, and loads them.** Enter
+takes all three. The first run builds the embedder and downloads about 1.7 GB of release
+data (plus the embedding model), so give it half an hour or so.
 
-![The local stack starts (Docker's own output left out), then the graph loads: 77,488 vectors and 393,448 entities](docs/images/install-2-graph.svg)
+![The local stack starts (Docker's own output left out), the installer lists Brazil, Australia and Zurich with their sizes, takes all three, and adds each in turn: 228,111 vectors and 512,463 entities](docs/images/install-2-graph.svg)
 
 **3. It connects Claude.** Claude Code gets the graph in every folder. On a Mac with Claude
 Desktop, it opens Claude Desktop's own install window: click **Install** there.
@@ -149,12 +152,12 @@ Desktop, it opens Claude Desktop's own install window: click **Install** there.
 
 **4. It offers daily auto-updates, then prints a receipt** of what you have and what to type next.
 
-![The receipt: install and data folders, version, Claude and Claude Desktop connected, auto-updates on, and the commands to use next](docs/images/install-4-receipt.svg)
+![The receipt: install and data folders, the three releases added, Claude and Claude Desktop connected, auto-updates on, and the commands to use next](docs/images/install-4-receipt.svg)
 
 **5. Later, from any folder, `embeddington status`** shows what's running, how fresh the
-graph is, and whether Claude can reach it.
+graph is, which releases you hold, and whether Claude can reach it.
 
-![embeddington status: the stack running, the graph populated, updates fresh, Claude Code registered and Claude Desktop connected](docs/images/install-5-status.svg)
+![embeddington status: the stack running, the graph populated, updates fresh, Claude Code registered, Claude Desktop connected, and the three releases held](docs/images/install-5-status.svg)
 
 That's it: open Claude and ask ([how](#in-the-parlance-of-our-times-query-with-claude)).
 
@@ -179,8 +182,10 @@ That's it: open Claude and ask ([how](#in-the-parlance-of-our-times-query-with-c
 
 ## The embeddington command
 
-Once installed, `embeddington` works from any directory: `status`, `update`, `bundle` and the
-rest are in [docs/commands.md](docs/commands.md). A change Claude proposes waits in `pending`
+Once installed, `embeddington` works from any directory: `status`, `update`, `releases`,
+`bundle` and the rest are in [docs/commands.md](docs/commands.md). `embeddington releases`
+lists the releases you hold and what's on offer; `releases add` and `releases drop` show what
+they'll do and ask first. A change Claude proposes waits in `pending`
 until you `approve` it in your own terminal ([the three levels of change](docs/commands.md#the-change-levels)).
 
 ---
@@ -205,6 +210,11 @@ With the embeddington MCP loaded, ask Claude the kind of deep, multi-hop Service
 architecture questions that need the graph **and** the docs together. Talk to it like you'd
 talk to a colleague who's read everything: describe the mess you're actually in, then say
 what you want back — a recommendation, the trade-offs, a decision framework, whatever helps.
+
+**Which release does it search?** A question that names none searches one release, not all
+of them: the newest you hold, unless you picked another with `embeddington releases default`.
+Name a release, or ask across all of them, and Claude scopes the search to match; the answer
+says which release it searched ([more](docs/claude.md#releases)).
 
 From inside the clone you can put **`/embeddington-ask`** in front of any of these and get the
 same answer with the grounding contract applied: if the graph doesn't actually hold what you
@@ -231,9 +241,17 @@ Day to day, the shortcut is `embeddington update`, from any directory: the same 
 no menu. (No `embeddington` command yet? Re-run the one-liner and choose **Update**, or
 `embeddington-setup` → Update.)
 
-The installer also offers to run that **Update** for you every day at 06:00.
+The installer also offers to run that **Update** for you every day at 06:00. Each release
+you hold updates from its own feed, and the newest one follows the current release: when
+ServiceNow ships the next one, the update adds it, then asks before it drops the old one.
+A release you `pin` stays put, and any other new release waits for your yes.
 [docs/updates.md](docs/updates.md) has the rest: Update or Repair, the daily job and its
 `PATH`, how to tell it's running, the platform notes, re-baselines, and what each run prints.
+
+**Installed before releases came along?** The Dude abides; the single-release feed doesn't:
+it stops updating on **2027-03-10**. `embeddington releases migrate` moves you to per-release
+feeds: it shows what it will do, backs up your stores first, and `--undo` puts the old install
+back for 14 days afterwards ([the details](docs/updates.md#moving-off-the-single-release-feed)).
 
 ---
 

@@ -6,7 +6,8 @@ and to hold at least one entity and one point, before anything live is touched. 
 the live stores written: the graph structure if the install has none yet, the named graph
 (ensured on every add), then each staged entity and edge merged with what is already there
 (the merge rules are ``embeddington.release_ops``'s, never a copy), then the points. Last, the
-release is recorded in the state, its diffs are replayed, and the search defaults published.
+release is recorded in the state and the search defaults are published, then the indexes are
+ensured and its diffs replayed.
 
 ``<state>/releases/<R>.restoring`` marks an add in flight. It is written before the first live
 write and removed once the baseline is merged, recorded in the state at its head and the payload
@@ -33,12 +34,13 @@ from __future__ import annotations
 import json
 import shutil
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from consumer import restore_ops, writers
 from consumer.fetcher import discard
+from consumer.lexical_index import LexicalIndexError
 from consumer.releases import state as state_mod
 from consumer.releases import stores
 from consumer.releases.chain import apply_chain
@@ -48,6 +50,7 @@ from consumer.releases.errors import (
     ReleaseCheckFailed,
     ReleaseStateError,
     UnfinishedAdd,
+    error_text,
 )
 from consumer.releases.index import ReleaseEntry, ReleaseIndex, asset_path, fetch_feed_manifest
 from consumer.releases.lock import install_lock
@@ -79,12 +82,13 @@ class AddOps:
         drop_database: ``(db) -> None``. Drops one whole database; an absent one is a no-op.
         ensure_named_graph: ``() -> None``. Creates the live named graph if it is absent.
         ensure_payload_indexes: ``() -> dict``. Makes sure the ``release`` and ``filename``
-            payload indexes exist.
+            payload indexes exist. Raises ``LexicalIndexError`` for any store failure.
         staging_writer: ``(db) -> writer``. An Arango writer bound to ``db``, using the live
             schema's collection names.
         ensure_lexical_index: ``() -> str``. Fills ``chunk_text`` on every point that lacks
             it and makes sure its full-text index exists (incremental: points that already
-            carry it are not touched). Returns the index status.
+            carry it are not touched). Returns the index status. Raises
+            ``LexicalIndexError`` for any store failure.
         free_space: ``(folder) -> int``. The bytes free on the disk ``folder`` is on (or would
             be on: a folder that does not exist yet is read through its nearest parent).
     """
@@ -153,6 +157,64 @@ class AddOps:
         )
 
 
+PAYLOAD_INDEX_WARNING = (
+    "Ensuring the release and filename search indexes failed ({error}); searches still work, "
+    "perhaps more slowly, and the next update tries again."
+)
+LEXICAL_INDEX_WARNING = (
+    "Filling the keyword search lane failed ({error}); keyword search may miss some text until "
+    "the next update finishes the fill."
+)
+
+
+class StepWarning(str):
+    """An index step's warning: the sentence, with the error's own short message beside it.
+
+    It is the sentence (``==``, ``in`` and JSON see only the text), so a caller that prints or
+    compares warnings sees a plain string. ``detail`` is what the error said, made one short
+    line with any URL credentials hidden (``errors.error_text``), for a receipt that says what
+    went wrong.
+
+    Attributes:
+        detail: The error's message; empty when there is none.
+    """
+
+    detail: str
+
+    def __new__(cls, sentence: str, detail: str = "") -> StepWarning:
+        """Build the warning from its sentence and the error's message."""
+        warning = super().__new__(cls, sentence)
+        warning.detail = detail
+        return warning
+
+
+def run_index_step(step: Callable[[], Any], warning: str, warnings: list[str]) -> None:
+    """Run one index step; a store failure becomes ``warning`` (naming its class) in ``warnings``.
+
+    The index steps (the payload indexes, the ``chunk_text`` lexical fill) only affect
+    performance, so their failure never stops an add or an update (R62, R68). Only
+    ``LexicalIndexError`` counts: the steps raise it for every store failure, transport errors
+    included, so any other exception is a fault in the step itself and propagates. The sentence
+    names only the error's class; its text rides beside it as the `StepWarning`'s ``detail``,
+    one short line with any URL credentials hidden. A sentence already in ``warnings`` is not
+    added again (the lexical fill can run, and fail, twice in one add).
+
+    Args:
+        step: The index op to run.
+        warning: Its warning, with ``{error}`` where the error's class name goes.
+        warnings: Where the warning goes, as a `StepWarning`.
+
+    Raises:
+        Exception: Anything ``step`` raises other than ``LexicalIndexError``.
+    """
+    try:
+        step()
+    except LexicalIndexError as exc:
+        sentence = warning.format(error=type(exc).__name__)
+        if sentence not in warnings:
+            warnings.append(StepWarning(sentence, error_text(exc)))
+
+
 @dataclass(frozen=True)
 class AddResult:
     """What an add did.
@@ -165,6 +227,10 @@ class AddResult:
         diffs_applied: How many diffs were replayed after the baseline.
         readd: Whether the install held this release already, or the stores held leftovers of
             an add of it that did not finish; either way its old data was removed first.
+        warnings: One plain sentence for each index step (the payload indexes, the lexical
+            fill) that failed after the release was recorded, each a `StepWarning` carrying
+            the error's short message; empty when every one went through. The release is
+            whole and published either way, and the next update runs both steps again.
     """
 
     release: str
@@ -173,6 +239,7 @@ class AddResult:
     counts: ReleaseCounts
     diffs_applied: int
     readd: bool
+    warnings: list[str] = field(default_factory=list)
 
 
 class _Progress:
@@ -264,15 +331,17 @@ def _add_release_locked(
     being re-added, or of an add that did not finish).
     (7) Merge entities, then edges, then upsert the points, then check every other held release
     still holds what it held. (8) Drop the staging database,
-    record the release at its baseline head and remove the marker; then ensure the payload
-    indexes and fill the ``chunk_text`` lexical lane, replay its diffs (filling the lexical lane
-    again if any were applied), save and publish the search defaults. Steps 4 and 5 finish before
+    record the release at its baseline head, remove the marker and publish the search defaults;
+    then ensure the payload indexes and fill the ``chunk_text`` lexical lane, replay its diffs
+    (filling the lexical lane again if any were applied) and save. Steps 4 and 5 finish before
     anything live is written, so a failed check leaves the live stores and the state file as
     they were. Leftovers are removed in step 6, not step 1, for the same reason. A diff that
-    fails in step 8 leaves the release held and whole at the last diff applied, with no marker,
-    so the next update resumes its chain; an index step that fails there leaves it held and whole
-    too, and the next update ensures the payload indexes again. A failure at any step removes
-    this add's downloads.
+    fails in step 8 leaves the release held and whole at the last diff applied, with no marker
+    and the search defaults published, so the next update resumes its chain. An index step that
+    fails there with a store failure (``LexicalIndexError``) does not stop the add: it only
+    affects performance, so it is a warning on the result, the diffs are still replayed, and the
+    next update runs both index steps again (R68). A failure at any step removes this add's
+    downloads.
 
     Args:
         entry: The release to add, from the release index.
@@ -291,7 +360,7 @@ def _add_release_locked(
         ops: The side-effecting ops; ``AddOps.real(endpoints)`` when None.
 
     Returns:
-        What was added.
+        What was added, with a warning for each index step that failed (``AddResult``).
 
     Raises:
         MigrateUnfinished: An earlier migrate of this install did not finish (or, as
@@ -388,7 +457,8 @@ def _add_release_locked(
         discard(scratch)
         raise
 
-    # 8. Finish: record the release at its baseline, then replay its diffs, then publish.
+    # 8. Finish: record the release at its baseline and publish, then replay its diffs.
+    warnings: list[str] = []
     try:
         current.held[release] = state_mod.HeldRelease(
             release,
@@ -400,9 +470,13 @@ def _add_release_locked(
         # The baseline is merged and recorded at its head: the release is whole. From here a
         # failure is a diff or an index failure, which the next update resumes or heals.
         marker.unlink(missing_ok=True)
-        # The indexes only affect performance, so they run after the marker is gone (R54).
-        ops.ensure_payload_indexes()
-        ops.ensure_lexical_index()  # chunk_text for the baseline's points (R50)
+        # Searches can use it now, so the defaults are published before the steps that may
+        # fail: the indexes and the lexical fill only affect performance, so a store failure in
+        # either is a warning and the add goes on (R54, R61, R68).
+        state_mod.publish_search_defaults(state_dir, current, index)
+        run_index_step(ops.ensure_payload_indexes, PAYLOAD_INDEX_WARNING, warnings)
+        # chunk_text for the baseline's points (R50)
+        run_index_step(ops.ensure_lexical_index, LEXICAL_INDEX_WARNING, warnings)
         applied = apply_chain(
             release,
             plan.diffs,
@@ -412,15 +486,14 @@ def _add_release_locked(
             state_dir=state_dir,
             work_dir=scratch,
         )
-        if applied:
-            ops.ensure_lexical_index()  # and for the points the diffs added
+        if applied:  # and for the points the diffs added
+            run_index_step(ops.ensure_lexical_index, LEXICAL_INDEX_WARNING, warnings)
         final = state_mod.load(state_dir)  # apply_chain moved the cursor on
         if final is None:  # this add saved it, and only it writes the state under the lock
             raise ReleaseStateError("the release state disappeared during the add")
         held = final.held[release]
         held.last_update = {"at": now(), "outcome": "added", "applied": applied}
-        state_mod.save(state_dir, final)
-        state_mod.publish_search_defaults(state_dir, final, index)
+        state_mod.save(state_dir, final)  # the diffs moved only its cursor: nothing to republish
     finally:
         discard(scratch)
     return AddResult(
@@ -430,6 +503,7 @@ def _add_release_locked(
         counts=stores.count_release(qdrant, arango, release),
         diffs_applied=applied,
         readd=held_before or removed,
+        warnings=warnings,
     )
 
 

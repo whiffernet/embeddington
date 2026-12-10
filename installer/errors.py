@@ -43,6 +43,10 @@ CODES = {
     "EMB-43": "populated store with no cursor — refusing to re-restore (guard)",
     "EMB-44": "proof-of-life query returned zero",
     "EMB-45": "updater error (chain gap, schema version, ...)",
+    "EMB-46": "release not offered by the index, or not held by this install",
+    "EMB-47": "refused to drop the only release this install holds",
+    "EMB-48": "a release failed a check (staging, merge or drop)",
+    "EMB-49": "single-release install: migrate before adding, dropping or choosing releases",
     "EMB-51": "MCP dependency install failed (Claude wiring is optional)",
     "EMB-52": "the MCP server did not start or answer when the installer probed it",
     "EMB-53": "Desktop extension couldn't be built or opened",
@@ -57,6 +61,13 @@ CODES = {
     "EMB-74": "debug bundle couldn't be written",
     "EMB-81": "no pending change with that id",
     "EMB-82": "an approved change failed while applying",
+    "EMB-91": "not enough free disk for a release's download and staging",
+    "EMB-92": "the release state file is damaged",
+    "EMB-93": "a release change finished but its search defaults weren't published",
+    "EMB-94": "another embeddington change holds the install lock",
+    "EMB-95": "migrate or its undo refused, or the migrate's backup didn't check out",
+    "EMB-96": "an add, migrate or undo didn't finish; only its own command may run",
+    "EMB-97": "per-release install: the single-release updater refused",
     "EMB-99": "something unexpected went wrong (not one of the errors above)",
 }
 
@@ -107,9 +118,11 @@ class SetupError(Exception):
         fix: The concrete next action for the user (a command, a URL, a choice).
         fix_command: A single command that carries out the fix, when there is one.
         evidence: What the failing command said (must already be free of secrets).
+        rerun: The fix starts by running the same command again. A caller that shows the
+            card on another command's behalf names that command (R88).
     """
 
-    def __init__(self, code, friendly, fix, *, fix_command=None, evidence=None):
+    def __init__(self, code, friendly, fix, *, fix_command=None, evidence=None, rerun=False):
         if code not in CODES:
             raise ValueError(f"unregistered error code: {code}")
         self.code = code
@@ -117,4 +130,5 @@ class SetupError(Exception):
         self.fix = fix
         self.fix_command = fix_command
         self.evidence = evidence
+        self.rerun = rerun
         super().__init__(f"[{code}] {friendly}")

@@ -593,3 +593,98 @@ def test_entity_ids_with_edges_excluding_binds_its_values():
     ((query, bind),) = seen
     assert "DROP" not in query and "'" not in query
     assert bind == {"@col": "relationships_v3", "ids": [_eid("k")], "skip": ["e'; DROP"]}
+
+
+# --- PR 190's final review, carried over: bare entities with no edge are swept (R59) ---
+
+
+def _put_bare_shapes(arango):
+    """Four entities beside the shared bundle, only one of which a removal may delete.
+
+    BARE has an empty ``releases`` list and no edge: what a killed drop can leave behind.
+    HELD has an empty list and an edge of b's; LONE holds b and has no edge; PLAIN has no
+    ``releases`` list at all.
+    """
+    arango.put_entity("BARE", _entity_doc("BARE", []))
+    arango.put_entity("HELD", _entity_doc("HELD", []))
+    arango.put_edge("RH", _eid("HELD"), _eid("E4"), _edge_doc(["b"]))
+    arango.put_entity("LONE", _entity_doc("LONE", ["b"]))
+    arango.put_entity("PLAIN", {"name": "PLAIN", "type": "Thing"})
+
+
+def test_iter_bare_entities_yields_only_entities_with_an_empty_releases_list(both):
+    _, arango = both
+    _put_bare_shapes(arango)
+
+    assert _keys(arango.iter_bare_entities()) == {"BARE", "HELD"}
+    assert [len(p) for p in arango.iter_bare_entities(batch=1)] == [1, 1]
+
+
+def test_the_removal_sweeps_a_bare_entity_no_edge_touches_and_nothing_else(both):
+    qdrant, arango = both
+    _put_bare_shapes(arango)
+    before = _state(qdrant, arango)
+
+    counts = stores.remove_release_data("a", qdrant=qdrant, arango=arango)
+
+    entities = _state(qdrant, arango)[1]
+    assert "BARE" not in entities
+    for key in ("HELD", "LONE", "PLAIN"):  # an edge, a release, or no releases list at all
+        assert entities[key] == before[1][key]
+    assert counts.entities_deleted == 2  # E3 (tagged a, its only edge gone) and BARE
+
+
+@pytest.mark.parametrize("make", [_fake_pair, _real_pair], ids=["fake", "real"])
+@pytest.mark.parametrize("batch", [1, 2])
+def test_the_sweep_reads_bare_entities_in_batches(monkeypatch, make, batch):
+    def run(size):
+        qdrant, arango = make()
+        for release in ("a", "b"):
+            apply_release_diff(lambda r=release: iter(_bundle(r)), release, qdrant, arango)
+        _put_extras(arango)
+        for key in ("B1", "B2", "B3"):
+            arango.put_entity(key, _entity_doc(key, []))
+        _put_bare_shapes(arango)
+        pages, asked, sweeping = [], [], []
+        real_iter, real_touched = arango.iter_bare_entities, arango.entity_ids_with_edges
+
+        def iter_spy(batch=1000):
+            sweeping.append(True)  # the sweep runs last: every edge check from here is its own
+            for page in real_iter(batch):
+                pages.append(len(page))
+                yield page
+
+        def touched_spy(ids):
+            if sweeping:
+                asked.append(list(ids))
+            return real_touched(ids)
+
+        arango.iter_bare_entities = iter_spy
+        arango.entity_ids_with_edges = touched_spy
+        with monkeypatch.context() as m:
+            if size is not None:
+                m.setattr(stores, "ARANGO_BATCH", size)
+            counts = stores.remove_release_data("a", qdrant=qdrant, arango=arango)
+        return counts, _state(qdrant, arango), pages, asked
+
+    whole, batched = run(None), run(batch)
+
+    assert batched[:2] == whole[:2]  # the same removal, the same stores
+    assert whole[0].entities_deleted == 5  # E3, and the bare B1, B2, B3 and BARE
+    assert max(whole[2]) > batch and all(n <= batch for n in batched[2])
+    assert batched[3] and all(len(ids) <= batch for ids in batched[3])  # its edge checks too
+
+
+# --- task 8b fix round: the sweep's choice is made in one place (R22b, R59) ---
+
+
+def test_the_sweep_selection_reads_each_page_and_picks_only_what_nothing_keeps(both, monkeypatch):
+    qdrant, arango = both
+    _put_bare_shapes(arango)
+    before = _state(qdrant, arango)
+    monkeypatch.setattr(stores, "ARANGO_BATCH", 1)
+
+    pages = [([e["_key"] for e in page], keys) for page, keys in stores.sweep_pages(arango, "a")]
+
+    assert sorted(pages) == [(["BARE"], ["BARE"]), (["HELD"], [])]  # HELD has b's edge RH
+    assert _state(qdrant, arango) == before  # it only reads

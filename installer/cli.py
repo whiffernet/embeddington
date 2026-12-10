@@ -11,12 +11,13 @@ import os
 import shutil
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from rich.markup import escape
 
 from consumer import lexical_index, state_paths
+from consumer.releases.sizes import human_size
 from installer import (
     claude_step,
     cron,
@@ -29,6 +30,7 @@ from installer import (
     mcp_env,
     path_shim,
     preflight,
+    release_choice,
     runlog,
     runner,
     stack,
@@ -314,6 +316,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
             repo_root, mode, run, pull_ok=pull_ok
         ),
         "read_update_record": lambda: update_record.read_record(),
+        "largest_release_disk": lambda: _largest_release_disk(runner.http_get),
         "write_shim": lambda: path_shim.write_shim(repo_root, Path.home()),
         "command_target_present": lambda: path_shim.shim_target(repo_root).exists(),
         "offer_path_entry": lambda console, assume_yes, input_fn: path_shim.offer_path_entry(
@@ -491,6 +494,172 @@ def _command_step(console, deps, args, input_fn):
     )
 
 
+def _choose_releases(console, index, *, assume_yes, input_fn):
+    """Show every offered release with its sizes, then ask which to install.
+
+    ``a`` (the default, and what an unattended run takes) is every release; ``p`` lists
+    them numbered, all ticked: a number toggles one, Enter accepts. The last ticked release
+    can't be unticked.
+
+    Args:
+        console: rich Console.
+        index: The release index (``consumer.releases.index.ReleaseIndex``).
+        assume_yes: Take every release without asking (``--yes``).
+        input_fn: callable() -> str reading one answer.
+
+    Returns:
+        The chosen release names, in index order.
+    """
+    from installer.engine import display
+
+    entries = list(index.releases)
+    names = [e.name for e in entries]
+    for line in release_choice.rows(entries):
+        display.say(console, line)
+    count = release_choice.count_word(len(entries))
+    if assume_yes or len(entries) == 1:
+        display.say(console, f"Adding all {count}." if len(entries) > 1 else "Adding it.")
+        return names
+    choice = ui.choose(
+        console,
+        "Which releases?",
+        [("a", release_choice.all_label(entries)), ("p", "Pick")],
+        default_key="a",
+        input_fn=input_fn,
+    )
+    if choice == "a":
+        return names
+    ticked = [True] * len(entries)
+    width = max(len(e.label) for e in entries)
+    while True:
+        for n, entry in enumerate(entries, 1):
+            mark = "x" if ticked[n - 1] else " "
+            display.say(
+                console,
+                f"  {n}  [{mark}] {entry.label:<{width}}  ({release_choice.entry_words(entry)})",
+            )
+        display.say(console, "Type a number to tick or untick it, or press Enter to go on.")
+        console.print("> ", end="")
+        answer = input_fn().strip()
+        if not answer:
+            return [name for name, keep in zip(names, ticked, strict=True) if keep]
+        if not (answer.isdigit() and 1 <= int(answer) <= len(entries)):
+            display.say(console, f"Type a number from 1 to {len(entries)}, or press Enter.")
+            continue
+        at = int(answer) - 1
+        if ticked[at] and sum(ticked) == 1:
+            display.say(console, "At least one release must stay ticked.")
+            continue
+        ticked[at] = not ticked[at]
+
+
+_OUTCOME_WORDS = {
+    "up-to-date": "already current",
+    "added": "added",
+    "needs-readd": "incomplete, so it needs adding again",
+    "not-offered": "no longer offered",
+}
+_MODE_WORDS = {"follow-current": "follows the current release", "pinned": "pinned"}
+RETIRING = (
+    "This install follows the single-release feed, which {verb} updating on {date}. "
+    "Run `embeddington releases migrate` to move to per-release feeds."
+)
+
+
+def _release_line(row):
+    """``"brazil: applied 2 update(s) (follows the current release)"``, one release's line."""
+    outcome = row["outcome"]
+    if outcome == "updated":
+        words = f"applied {row['applied']} update(s)"
+    elif outcome == "failed":
+        words = "failed"
+        if row.get("repeats", 1) > 1:
+            words += f", the same way {row['repeats']} runs in a row"
+    else:
+        words = _OUTCOME_WORDS.get(outcome, outcome)
+    mode = _MODE_WORDS.get(row.get("mode"))
+    return f"{row['release']}: {words}" + (f" ({mode})" if mode else "")
+
+
+def _release_lines(doc, label):
+    """The receipt's release lines: one per release, then the run's notes and clean-ups.
+
+    Args:
+        doc: ``result["releases"]`` from ``import_step.run_import``.
+        label: The first line's left column (``"  Releases: "``); later lines line up.
+
+    Returns:
+        The lines, without a trailing newline, markup-escaped (notes quote what a store or
+        the feed said, brackets included).
+    """
+    pad = " " * len(label)
+    lines = [
+        (label if n == 0 else pad) + _release_line(row) for n, row in enumerate(doc["outcomes"])
+    ]
+    lines += [f"{pad}Note: {warning}" for warning in doc.get("warnings", [])]
+    lines += [f"{pad}{line}" for line in doc.get("pruned", [])]
+    return [escape(line) for line in lines]
+
+
+def _after_releases(console, deps, result, *, flow):
+    """Queue a release run's proposals; journal its failed releases' cards and return them.
+
+    A proposal that can't be queued is said, and the run still finishes: the update did
+    what it could, and the proposal comes back on the next one. Each failed release's card
+    goes in the errors journal once, here (R81), so ``embeddington errors`` and
+    ``update --json`` name it; the plan path reports the same card without journaling it.
+
+    Args:
+        console: rich Console.
+        deps: the step-function bundle (``propose``).
+        result: ``run_import``'s result.
+        flow: The flow the journal records ("install", "repair", "update").
+
+    Returns:
+        The failed releases' cards, to show after the receipt.
+    """
+    from installer.engine import cards as journal
+
+    doc = result.get("releases")
+    if not doc:
+        return []
+    for proposal in doc.get("proposals", []):
+        kind, name = proposal["kind"], proposal["release"]
+        try:
+            deps["propose"](kind, {"release": name}, proposal["why"])
+        except errors.SetupError as exc:
+            console.print(
+                f"[yellow]Couldn't queue {escape(kind)} of {escape(name)}: "
+                f"{escape(exc.friendly)}[/yellow]"
+            )
+    failed = [row["card"] for row in doc["outcomes"] if row.get("card") is not None]
+    for card in failed:
+        journal.record(_state_dir(), card, flow=flow)
+    return failed
+
+
+def _retiring_line(result):
+    """The single-release feed's retirement line, or None (a release install never has one)."""
+    when = result.get("retires_on")
+    if result.get("mode") == "releases" or not when:
+        return None
+    verb = "stopped" if _feed_ended(when) else "stops"
+    return "  " + RETIRING.format(verb=verb, date=when)
+
+
+def _feed_ended(day, today=None):
+    """Whether the single-release feed's last day ``day`` (ISO) has come (#18).
+
+    The same test as the doctor's ``feed`` row and the Claude tools' notice: the day itself
+    counts as passed. A date that can't be read hasn't.
+    """
+    today = today or datetime.now(timezone.utc).date()
+    try:
+        return date.fromisoformat(day) <= today
+    except (TypeError, ValueError):
+        return False
+
+
 def _update_receipt(
     did,
     points,
@@ -506,7 +675,9 @@ def _update_receipt(
     heavy (enumerated) when one-time upgrades landed.
 
     Args:
-        did: dict of what happened — keys "data_mode", "applied", "deps", "env".
+        did: dict of what happened — keys "data_mode", "applied", "deps", "env", and
+            "releases" (``result["releases"]`` of a release update) and "retiring" (the
+            single-release feed's retirement line) when there are any.
         points, entities: proof-of-life counts.
         mcp_changed: True if mcp/ changed in this pull (drives the restart hint).
         cron_outcome: install_cron's or refresh_cron_line's return, or None if not
@@ -521,7 +692,9 @@ def _update_receipt(
         A ready-to-print receipt string.
     """
     mode, applied = did.get("data_mode"), did.get("applied", 0)
-    if mode == "diffs" and applied:
+    if mode == "releases":
+        data = f"  Data:     {points:,} vectors · {entities:,} entities"
+    elif mode == "diffs" and applied:
         data = (
             f"  Data:     applied {applied} update(s) — {points:,} vectors · {entities:,} entities"
         )
@@ -550,6 +723,10 @@ def _update_receipt(
         heavy.append("  Claude:   registration repointed at this clone")
 
     lines = [data]
+    if did.get("releases"):
+        lines += _release_lines(did["releases"], "  Releases: ")
+    if did.get("retiring"):
+        lines.append(did["retiring"])
     if heavy:
         lines.append("  One-time upgrades applied:")
         lines.extend(heavy)
@@ -566,7 +743,7 @@ def _update_receipt(
     return "\n".join(lines)
 
 
-def _import_with_readiness_retry(console, deps, args, password, *, sleep=None):
+def _import_with_readiness_retry(console, deps, args, password, *, sleep=None, on_stop=None):
     """Run the import + proof-of-life; retry ONCE if the stores are momentarily not ready.
 
     A `docker compose up -d --build` that recreates arango (e.g. to apply the memory cap)
@@ -584,6 +761,9 @@ def _import_with_readiness_retry(console, deps, args, password, *, sleep=None):
         args: parsed CLI args (needs .repo and .force_baseline).
         password: the ArangoDB root password.
         sleep: time.sleep override (injected for testing).
+        on_stop: called with the import's result when the import finished but the
+            proof-of-life after it stops the run, so that result's release cards are
+            still reported (R83). An attempt that is retried is not reported.
 
     Returns:
         (result, points, entities) on success.
@@ -593,6 +773,7 @@ def _import_with_readiness_retry(console, deps, args, password, *, sleep=None):
     """
     sleep = time.sleep if sleep is None else sleep
     for attempt in range(2):
+        result = None
         try:
             result = deps["run_import"](
                 console, _repo_root(), password, repo=args.repo, force_baseline=args.force_baseline
@@ -607,6 +788,8 @@ def _import_with_readiness_retry(console, deps, args, password, *, sleep=None):
                 )
                 sleep(5)
                 continue
+            if result is not None and on_stop is not None:
+                on_stop(result)
             raise
 
 
@@ -628,9 +811,20 @@ def _update_flow(console, deps, args, input_fn):
         input_fn: callable() -> str used for interactive prompts.
 
     Returns:
-        0 on success (this flow only raises via the steps it calls, or via the
-        `merge_env` OSError wrap below; a SetupError propagates to `main`'s handler).
+        0 on success. 1, the code `main` returns for a failed update, when any release's
+        outcome is ``failed``: every other step still runs (the receipt and its cards,
+        Claude wiring, the smoke check), so a nightly job's log and any wrapper see the
+        failure without the update stopping early. Otherwise this flow only raises via the
+        steps it calls, or via the `merge_env` OSError wrap below; a SetupError propagates
+        to `main`'s handler, after the release cards gathered so far (R83).
     """
+    return _with_release_cards(
+        console, "update", lambda cards: _update_steps(console, deps, args, input_fn, cards)
+    )
+
+
+def _update_steps(console, deps, args, input_fn, cards):
+    """`_update_flow`'s steps; each failed release's card goes in ``cards`` once known."""
     pre = deps["git_head"]()
     pull = deps["git_pull"](console)
     if pull.rc != 0:
@@ -695,8 +889,16 @@ def _update_flow(console, deps, args, input_fn):
             "graph, one time only — safe to leave running).[/cyan]"
         )
     password = deps["read_password"](console)
-    result, points, entities = _import_with_readiness_retry(console, deps, args, password)
+    result, points, entities = _import_with_readiness_retry(
+        console,
+        deps,
+        args,
+        password,
+        on_stop=lambda last: cards.extend(_after_releases(console, deps, last, flow="update")),
+    )
     did["data_mode"], did["applied"] = result.get("mode"), result.get("applied", 0)
+    did["releases"], did["retiring"] = result.get("releases"), _retiring_line(result)
+    cards.extend(_after_releases(console, deps, result, flow="update"))
     deps["record_update"](did["data_mode"], pull_ok=(pull.rc == 0))
 
     # Prompt-free, and idempotent: this is the line that repairs an install wired by an
@@ -744,8 +946,53 @@ def _update_flow(console, deps, args, input_fn):
         )
     )
     console.print(command_line)
+    _show_release_cards(console, cards)
     _waiting_section(console, deps)
-    return 0
+    return 1 if _a_release_failed(result) else 0
+
+
+def _with_release_cards(console, flow, steps):
+    """Run ``steps(cards)``; a SetupError that stops it shows the release cards first (R83).
+
+    ``steps`` puts each failed release's card in ``cards`` (already journaled) as soon as
+    the import returns, and shows them after its receipt. When a later step stops the run,
+    the cards gathered so far are shown here, before `main` shows the stop card. A fresh
+    install that added nothing raises its first release's card carrying the others in
+    ``other_cards``: those are journaled and shown here too (`main` journals the raised one).
+
+    Args:
+        console: rich Console.
+        flow: The flow the journal records ("install", "repair", "update").
+        steps: Callable taking the cards list; returns the flow's exit code.
+
+    Returns:
+        What ``steps`` returned.
+    """
+    from installer.engine import cards as journal
+
+    cards = []
+    try:
+        return steps(cards)
+    except errors.SetupError as exc:
+        for other in getattr(exc, "other_cards", ()):
+            journal.record(_state_dir(), other, flow=flow)
+            cards.append(other)
+        _show_release_cards(console, cards)
+        raise
+
+
+def _show_release_cards(console, cards):
+    """Show each gathered release card once: the list is emptied as they are shown."""
+    shown = list(cards)
+    cards.clear()
+    for card in shown:
+        ui.show_error(console, card)
+
+
+def _a_release_failed(result):
+    """Whether any release in a release run's result failed (R76)."""
+    outcomes = (result.get("releases") or {}).get("outcomes", [])
+    return any(row["outcome"] == "failed" for row in outcomes)
 
 
 def _offer_desktop_on_update(console, deps, args, input_fn, smoke):
@@ -815,6 +1062,72 @@ def _desktop_flow(console, deps, args, input_fn):
 # Said instead of "down" when the daemon never answered: claiming the containers are down
 # asserts evidence we do not have, and sends the user to debug the wrong layer.
 _UNKNOWN_CONTAINERS = "unknown — Docker isn't answering"
+
+
+def _largest_release_disk(http_get):
+    """The largest offered release's disk estimate in bytes, or None if the index can't be read."""
+    try:
+        offered = release_choice.read_offered(http_get)
+    except (OSError, ValueError):
+        return None
+    return max((entry.disk_estimate_bytes for entry in offered), default=None)
+
+
+def _cursor_row(st):
+    """The doctor's ``cursor`` row: the single-release cursor, or every held release's."""
+    if not st.release_install:
+        return ("cursor", st.cursor_present, "present" if st.cursor_present else "missing (EMB-43)")
+    if st.release_state_damaged:
+        return (
+            "cursor",
+            False,
+            "the release state can't be read (EMB-92); run: embeddington releases list",
+        )
+    if not st.releases_held:
+        return ("cursor", False, "no release is held (run: embeddington releases list)")
+    if st.releases_without_cursor:
+        names = ", ".join(st.releases_without_cursor)
+        return ("cursor", False, f"no cursor yet for {names} (run: embeddington update)")
+    return ("cursor", True, "every held release has a cursor")
+
+
+def _feed_row(st, today=None):
+    """The doctor's ``feed`` row for a single-release install whose feed names its end, or None.
+
+    Advisory: the install works until the date, and after it only its updates stop.
+    """
+    if st.release_install or not st.retires_on:
+        return None
+    move = "run: embeddington releases migrate to move to per-release feeds"
+    if _feed_ended(st.retires_on, today):
+        return (
+            "feed",
+            False,
+            f"the single-release feed stopped updating on {st.retires_on}; {move}",
+        )
+    return ("feed", True, f"the single-release feed stops updating on {st.retires_on}; {move}")
+
+
+def _store_disk_row(st, largest):
+    """The doctor's ``store disk`` row (R51): free space for the stores against a release's size.
+
+    ``ok`` is None (shown as ``?``) when either number is unknown; advisory either way.
+    """
+    free = st.container_free_bytes
+    if free is None:
+        return (
+            "store disk",
+            None,
+            "not checked: the container runtime doesn't report the free space where it keeps "
+            "the stores' data",
+        )
+    where = f"{human_size(free)} free where the container runtime keeps the stores' data"
+    if largest is None:
+        return ("store disk", None, f"{where}; the release sizes couldn't be read just now")
+    need = f"the largest release needs about {human_size(largest)}"
+    if free < largest:
+        return ("store disk", False, f"only {where}; {need}")
+    return ("store disk", True, f"{where}; {need}")
 
 
 def _staleness_row(record, schedule=None):
@@ -1014,6 +1327,7 @@ def _doctor_rows(deps):
     """
     st = deps["detect_state"](None)
     results = deps["run_preflight"](None)
+    cursor_row, feed_row = _cursor_row(st), _feed_row(st)
     rows = [
         ("consumer/.env", st.env_present, "present" if st.env_present else "missing (EMB-33)"),
         (
@@ -1031,7 +1345,9 @@ def _doctor_rows(deps):
             else ("down (EMB-32)" if st.docker_reachable else _UNKNOWN_CONTAINERS),
         ),
         ("stores", st.stores_populated, "populated" if st.stores_populated else "empty"),
-        ("cursor", st.cursor_present, "present" if st.cursor_present else "missing (EMB-43)"),
+        cursor_row,
+        *([feed_row] if feed_row else []),
+        _store_disk_row(st, deps["largest_release_disk"]()),
         (
             "mcp deps",
             st.mcp_deps,
@@ -1062,7 +1378,7 @@ def _doctor_rows(deps):
         and st.containers_running
         and st.embed_running
         and st.stores_populated
-        and st.cursor_present
+        and cursor_row[1]
     )
     return results, rows, all(r.ok for r in results) and install_ok
 
@@ -1088,7 +1404,11 @@ def _doctor_json(deps):
     """
 
     def rows_of(items):
-        return [{"name": n, "ok": bool(ok), "detail": d} for n, ok, d in items]
+        # A row that couldn't be checked (ok None) stays ok false, marked unknown.
+        return [
+            {"name": n, "ok": bool(ok), "detail": d, **({"unknown": True} if ok is None else {})}
+            for n, ok, d in items
+        ]
 
     from installer.engine import jsonout
 
@@ -1179,7 +1499,22 @@ def _gate_preflight(console, results):
 
 
 def _install_flow(console, deps, st, args, input_fn):
-    """Fresh install or resume: every step self-skips when state says it's done."""
+    """Fresh install or resume: every step self-skips when state says it's done.
+
+    Returns:
+        0 when it finished. 1, as for an update (R76), when it finished but a release
+        failed (a fresh install's add, or a repair's update of a release): every step
+        still ran, and the receipt and the release's card say what failed. A SetupError
+        propagates to `main`'s handler, after the release cards gathered so far (R83).
+    """
+    flow = "repair" if args.repair else "install"
+    return _with_release_cards(
+        console, flow, lambda cards: _install_steps(console, deps, st, args, input_fn, cards)
+    )
+
+
+def _install_steps(console, deps, st, args, input_fn, cards):
+    """`_install_flow`'s steps; each failed release's card goes in ``cards`` once known."""
     results = deps["run_preflight"](console)
     _gate_preflight(console, results)
     deps["ensure_docker"](console, args.yes, input_fn)
@@ -1193,7 +1528,17 @@ def _install_flow(console, deps, st, args, input_fn):
 
     ui.rule(console, "Knowledge graph")
     result = deps["run_import"](
-        console, _repo_root(), password, repo=args.repo, force_baseline=args.force_baseline
+        console,
+        _repo_root(),
+        password,
+        repo=args.repo,
+        force_baseline=args.force_baseline,
+        choose_releases=lambda index: _choose_releases(
+            console, index, assume_yes=args.yes, input_fn=input_fn
+        ),
+    )
+    cards.extend(
+        _after_releases(console, deps, result, flow="repair" if args.repair else "install")
     )
     points, entities = deps["proof_of_life"](console)
     console.print(
@@ -1221,18 +1566,26 @@ def _install_flow(console, deps, st, args, input_fn):
     command_line = _command_step(console, deps, args, input_fn)
 
     ui.rule(console, "Receipt")
+    if result.get("releases"):
+        data = "\n".join(_release_lines(result["releases"], "  Releases:  "))
+    else:
+        data = f"  Version:   {result['cursor']}"
+    retiring = _retiring_line(result)
+    if retiring:
+        data += "\n" + retiring
     console.print(
         f"  Install:   {_repo_root()}\n"
         f"  State:     {state_paths.resolve_state_dir(os.environ, Path.home())}\n"
-        f"  Version:   {result['cursor']}\n"
+        f"{data}\n"
         f"{_claude_receipt(wiring)}\n"
         f"{_cron_receipt(cron_outcome, _repo_root())}\n"
         f"{command_line}\n"
         f"  Health:    embeddington-setup --check\n"
         f"  Leaving?   embeddington-setup --uninstall\n"
     )
+    _show_release_cards(console, cards)
     _waiting_section(console, deps)
-    return 0
+    return 1 if _a_release_failed(result) else 0
 
 
 def _menu(console, deps, st, args, input_fn):

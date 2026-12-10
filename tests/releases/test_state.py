@@ -457,3 +457,23 @@ def test_the_state_edits_refuse_an_unfinished_migrate_or_undo(tmp_path, edit, un
             st.set_mode(tmp_path, "australia", "pinned")
 
     assert _files(tmp_path) == before
+
+
+# --- PR 190's final review, carried over: markers of releases not held (R63) ---
+
+
+def test_partial_releases_not_held_names_every_unheld_release_whose_add_did_not_finish(tmp_path):
+    """A drop saves the state only once the release is gone from both stores, so a drop marker
+    on a release the state does not hold never means data is left (R67); an add's can."""
+    for name in ("c", "a", "b"):
+        marker = st.restoring_path(tmp_path, name)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text('{"op": "drop"}\n' if name == "c" else "{}\n")
+    (tmp_path / "releases" / "e.restoring").write_text("half a marker")  # unreadable: an add's
+    (tmp_path / "releases" / "Not_A_Release.restoring").write_text("{}\n")
+    (tmp_path / "releases" / "d.restoring").mkdir()  # not a marker file
+    held = st.ReleaseState(held={"a": st.HeldRelease("a", "pinned")})
+
+    assert st.partial_releases_not_held(tmp_path, held) == ["b", "e"]  # adds' markers, not c's
+    assert st.partial_releases_not_held(tmp_path, None) == ["a", "b", "e"]
+    assert st.partial_releases_not_held(tmp_path / "elsewhere", held) == []

@@ -17,11 +17,15 @@ every relative link between the README, CONTRIBUTING.md, SECURITY.md and docs/ m
 included), the README must stay a landing page of 300 lines or fewer, and the install
 walkthrough's pictures (docs/images/, made by scripts/readme_shots.py) must carry nothing
 from the machine that drew them.
+
+The README's "By the numbers" table is pinned to docs/release-counts.json, the counts
+scripts/release_counts.py measured for each release, cell by cell.
 """
 
 import ast
 import getpass
 import html
+import json
 import re
 import socket
 from pathlib import Path
@@ -873,3 +877,129 @@ def test_readme_points_at_the_bundle_check_list():
         " ([check it before you share it](docs/commands.md#the-verbs))" in readme
     )
     assert "Check it before you share it." in (_ROOT / "docs" / "commands.md").read_text()
+
+
+# --- the README's per-release counts (issue 179) ----------------------------------------
+
+_RELEASE_COUNTS = _ROOT / "docs" / "release-counts.json"
+
+# Each row of the README's "By the numbers" table, and the field of docs/release-counts.json
+# it shows. The labels are pinned as written, so a row can't drift to a different metric.
+_COUNT_ROWS = {
+    "Vectors (Qdrant chunks, `bge-m3`, 1024-dim)": "points",
+    "Entities (graph nodes)": "entities",
+    "Relationships / triples (graph edges)": "edges",
+    "Entity types": "entity_types",
+    "Relationship predicates": "predicates",
+    "Avg. relationships per entity": "relationships_per_entity",
+}
+
+
+def _cells(line):
+    """The cells of one Markdown table row, stripped."""
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def _counts_table(readme):
+    """The "By the numbers" table: its release columns, and {row label: [cell, ...]}.
+
+    Args:
+        readme: the README's text.
+
+    Returns:
+        (the column headings after the first, in order; each data row's cells by label).
+
+    Raises:
+        AssertionError: the section or its table is missing.
+    """
+    assert "## By the numbers" in readme, "README.md has no '## By the numbers' section"
+    section = readme[readme.index("## By the numbers") :]
+    section = section[: section.index("\n## ")]
+    lines = [line for line in section.splitlines() if line.lstrip().startswith("|")]
+    assert len(lines) >= 3, "the 'By the numbers' section has no table"
+    header, rule, *rows = lines
+    assert set(rule.replace("|", "").strip()) <= set("-: "), f"not a table rule: {rule!r}"
+    columns = [_plain(cell) for cell in _cells(header)[1:]]
+    return columns, {_cells(row)[0]: _cells(row)[1:] for row in rows}
+
+
+def _plain(cell):
+    """A cell without its emphasis or its "about" tilde: ``**77,488**`` -> ``77,488``."""
+    return cell.replace("*", "").replace("~", "").strip()
+
+
+def _shown(field, value):
+    """How the README writes a measured value: counts with thousands commas, the average as is."""
+    return str(value) if field == "relationships_per_entity" else f"{value:,}"
+
+
+def _count_mismatches(readme, measured):
+    """Every way the README's table differs from the measured counts (empty when it matches).
+
+    Args:
+        readme: the README's text.
+        measured: docs/release-counts.json's ``releases`` object.
+
+    Returns:
+        (the mismatches as sentences, how many cells were compared).
+    """
+    columns, rows = _counts_table(readme)
+    problems = []
+    if sorted(c.lower() for c in columns) != sorted(measured):
+        problems.append(f"the columns are {columns}, the measured releases {sorted(measured)}")
+    if sorted(rows) != sorted(_COUNT_ROWS):
+        problems.append(f"the rows are {sorted(rows)}, expected {sorted(_COUNT_ROWS)}")
+    compared = 0
+    for label, cells in rows.items():
+        field = _COUNT_ROWS.get(label)
+        if field is None:
+            continue
+        if len(cells) != len(columns):
+            problems.append(f"row {label!r} has {len(cells)} cells for {len(columns)} columns")
+            continue
+        for column, cell in zip(columns, cells, strict=True):
+            release = measured.get(column.lower())
+            if release is None:
+                continue
+            compared += 1
+            want = _shown(field, release[field])
+            if _plain(cell) != want:
+                problems.append(f"{column} {label}: README says {cell!r}, measured {want}")
+    return problems, compared
+
+
+def test_readme_release_counts_match_the_measured_file():
+    """Issue 179: one column per release, every cell the count scripts/release_counts.py
+    measured on real data and wrote to docs/release-counts.json."""
+    measured = json.loads(_RELEASE_COUNTS.read_text(encoding="utf-8"))["releases"]
+    assert len(measured) >= 3, f"docs/release-counts.json measures too few releases: {measured}"
+    problems, compared = _count_mismatches(_readme_text(), measured)
+    assert not problems, "README 'By the numbers' disagrees with docs/release-counts.json:\n" + (
+        "\n".join(problems)
+    )
+    assert compared == len(measured) * len(_COUNT_ROWS), f"only {compared} cells were compared"
+
+
+# --- the single-release feed's last day (issue 179) -------------------------------------
+# docs/updates.md is the date's home; the README and the CHANGELOG name it too. Moving the
+# date is a find-and-replace, and this keeps one copy from being missed.
+_LAST_DAY = re.compile(r"stops updating on\W{0,3}(\d{4}-\d{2}-\d{2})")
+_LAST_DAY_PAGES = ("README.md", "CHANGELOG.md", "docs/updates.md")
+
+
+def _last_days():
+    """Map each date the docs give as the single-release feed's last day to its pages."""
+    pages = [_ROOT / "README.md", _ROOT / "CHANGELOG.md", *sorted((_ROOT / "docs").glob("*.md"))]
+    found = {}
+    for page in pages:
+        for match in _LAST_DAY.finditer(page.read_text(encoding="utf-8")):
+            found.setdefault(match.group(1), set()).add(page.relative_to(_ROOT).as_posix())
+    return found
+
+
+def test_the_single_release_feeds_last_day_is_one_date_everywhere():
+    found = _last_days()
+    naming = set().union(*found.values()) if found else set()
+    missing = sorted(set(_LAST_DAY_PAGES) - naming)
+    assert not missing, f"these pages don't name the single-release feed's last day: {missing}"
+    assert len(found) == 1, f"the docs give more than one last day: {found}"

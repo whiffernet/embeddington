@@ -243,28 +243,41 @@ SCORE_THRESHOLD = float(os.environ.get("EMBEDDINGTON_SCORE_THRESHOLD", "0.50"))
 DEFAULT_RELEASE = (os.environ.get("EMBEDDINGTON_DEFAULT_RELEASE") or "").strip() or None
 
 
-def _default_current_release_path(environ=os.environ, home=None):
-    """Return where the consumer saves the producer-declared current release.
+def _default_state_dir(environ=os.environ, home=None):
+    """Return the consumer's machine-global state directory.
 
-    Mirrors the consumer's machine-global state-dir ladder (EMBEDDINGTON_HOME, then
+    Mirrors the consumer's state-dir ladder (EMBEDDINGTON_HOME, then
     XDG_DATA_HOME/embeddington, then ~/.local/share/embeddington); the packages share no
     runtime, hence the duplication.
     """
     from pathlib import Path
 
+    if environ.get("EMBEDDINGTON_HOME"):
+        return Path(environ["EMBEDDINGTON_HOME"])
+    if environ.get("XDG_DATA_HOME"):
+        return Path(environ["XDG_DATA_HOME"]) / "embeddington"
+    return Path(home or Path.home()) / ".local" / "share" / "embeddington"
+
+
+def _default_current_release_path(environ=os.environ, home=None):
+    """Return where the consumer saves the release unfiltered searches default to."""
+    from pathlib import Path
+
     override = environ.get("EMBEDDINGTON_CURRENT_RELEASE_FILE")
     if override:
         return Path(override)
-    if environ.get("EMBEDDINGTON_HOME"):
-        base = Path(environ["EMBEDDINGTON_HOME"])
-    elif environ.get("XDG_DATA_HOME"):
-        base = Path(environ["XDG_DATA_HOME"]) / "embeddington"
-    else:
-        base = Path(home or Path.home()) / ".local" / "share" / "embeddington"
-    return base / "current_release"
+    return _default_state_dir(environ, home) / "current_release"
 
 
+STATE_DIR = _default_state_dir()
 CURRENT_RELEASE_FILE = _default_current_release_path()
+#: The release index's current (newest) release, one line, written beside current_release
+#: when the install holds releases. Read on every call, like CURRENT_RELEASE_FILE.
+NEWEST_RELEASE_FILE = STATE_DIR / "newest_release"
+#: Every offered release in index order, each with whether this install holds it.
+OFFERED_RELEASES_FILE = STATE_DIR / "releases" / "offered.json"
+#: The date ("YYYY-MM-DD") the single-release feed stops updating, as its last manifest said.
+LEGACY_RETIRES_ON_FILE = STATE_DIR / "legacy_retires_on"
 
 
 def _parse_release_collections(raw):
@@ -280,8 +293,21 @@ RELEASE_AXIS_COLLECTIONS = frozenset({DEFAULT_QDRANT_COLLECTION}) | _parse_relea
 )
 
 
-def _parse_legacy_releases(raw):
-    """Parse ``EMBEDDINGTON_LEGACY_RELEASES``; unset means ``zurich``, empty means none."""
+LEGACY_RELEASES_ENV_KEY = "EMBEDDINGTON_LEGACY_RELEASES"
+
+
+def parse_legacy_releases(raw):
+    """Parse ``EMBEDDINGTON_LEGACY_RELEASES``; unset means ``zurich``, empty means none.
+
+    Args:
+        raw: The raw value, or None when the key is unset.
+
+    Returns:
+        The legacy-public release names.
+
+    Raises:
+        ValueError: A name is not a plain release name.
+    """
     if raw is None:
         return frozenset({"zurich"})
     names = {x.strip() for x in raw.split(",") if x.strip()}
@@ -295,4 +321,7 @@ def _parse_legacy_releases(raw):
 #: keeps publishing the Zurich PDF-derived graph (provenance ``origin == "pdf-legacy"``)
 #: alongside the current release, so a release-scoped graph query must keep it too, or
 #: a public install (one docs release) loses that data by default (issue #160).
-LEGACY_PUBLIC_RELEASES = _parse_legacy_releases(os.environ.get("EMBEDDINGTON_LEGACY_RELEASES"))
+#: This is the value at import; unless the key came from the process env, server.py
+#: re-reads it from mcp/.env when that file changes (the installer rewrites the key on a
+#: migrate and its undo while the MCP keeps running).
+LEGACY_PUBLIC_RELEASES = parse_legacy_releases(os.environ.get(LEGACY_RELEASES_ENV_KEY))

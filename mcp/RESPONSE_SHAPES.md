@@ -123,15 +123,53 @@ guard for missing keys).
 
 ## Tools → top-level envelopes
 
-| Tool                                                                 | Success envelope                                                                                                                                      |
-| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enrich(query, entity_hints?, top_k=5, edge_budget=60, predicates?)` | `{vector_chunks: [chunk], kg_matches: [match], errors: {}, budget: {edge_budget, returned, truncated}, warnings: [], grounding: {tier, reasons: []}}` |
-| `vector_search(query, collection?, limit=10)`                        | `{results: [chunk], count, collection, warnings: []}`                                                                                                 |
-| `kg_find_entities(text, limit=10)`                                   | `{entities: [entity], count}`                                                                                                                         |
-| `kg_get_entity(entity_id)`                                           | `{entity: <full doc> \| null}`                                                                                                                        |
-| `kg_neighbors(entity_id, depth=1, types?, limit=100)`                | `{nodes: [node], edges: [edge], truncation: {truncated, available, returned}}`                                                                        |
-| `kg_path(from_id, to_id, max_hops=4)`                                | `{nodes: [node], edges: [path_edge]}` — or the abstention envelope below                                                                              |
-| `kg_schema()`                                                        | `{entity_types: [str], predicates: [str]}`                                                                                                            |
+| Tool                                                                           | Success envelope                                                                                                                                                                       |
+| ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enrich(query, entity_hints?, top_k=5, edge_budget=60, predicates?, release?)` | `{vector_chunks: [chunk], kg_matches: [match], errors: {}, budget: {edge_budget, returned, truncated}, warnings: [], grounding: {tier, reasons: []}, release_applied, release_source}` |
+| `vector_search(query, collection?, limit=10, release?)`                        | `{results: [chunk], count, collection, warnings: [], release_applied, release_source}`                                                                                                 |
+| `kg_find_entities(text, limit=10, release?)`                                   | `{entities: [entity], count, warnings: [], release_applied, release_source}`                                                                                                           |
+| `kg_get_entity(entity_id)`                                                     | `{entity: <full doc> \| null}`                                                                                                                                                         |
+| `kg_neighbors(entity_id, depth=1, types?, limit=100, release?)`                | `{nodes: [node], edges: [edge], truncation: {truncated, available, returned}, warnings: [], release_applied, release_source}`                                                          |
+| `kg_path(from_id, to_id, max_hops=4, release?)`                                | `{nodes: [node], edges: [path_edge], warnings: [], release_applied, release_source}` — or the abstention envelope below                                                                |
+| `kg_schema()`                                                                  | `{entity_types: [str], predicates: [str]}`                                                                                                                                             |
+
+### Releases (issue #179)
+
+The five search tools take `release` and report the scope they searched:
+`release_applied` (the release, or `"all"`) and `release_source` (`"explicit"`, `"env"`
+for `EMBEDDINGTON_DEFAULT_RELEASE`, `"manifest"` for the install's saved default,
+`"sole-release"` or `"no-releases"`). Omitted, `release` means the install's default
+release. A release name the stores don't hold returns an empty result and a warning,
+`"unknown release '<x>': no results. Releases present: <names>"`. When several releases
+are present and none is declared, an omitted `release` is refused rather than guessed:
+`enrich` returns `errors: {release: "<message>"}` with `grounding.tier` `"none"`, and the
+`kg_*` tools return `{..., error: "<message>"}`.
+
+A release whose add stopped part way is **withheld**: searched by name, it matches as a
+release with no data does. The vector lane returns nothing for it. The graph lane does not
+return nothing: a release scope keeps entities tagged with the release, **untagged
+entities, and entities tagged with a legacy-public release**
+(`EMBEDDINGTON_LEGACY_RELEASES`), and edges with a provenance entry for the release **or a
+legacy-public `pdf-legacy` one**. So a withheld scope still returns untagged entities and
+the legacy-public graph data, exactly as a name with no data at all does.
+`release="all"` applies no release filter, so it reaches whatever part of a half-added
+release is in the stores.
+
+**Install notes.** On a clone the installer manages, any tool's `warnings` (added to a
+response that has none) can end with these lines, each a plain sentence:
+
+- `"This install doesn't hold <newest>, the newest release; searched <release>."` — only
+  on a call whose scope came from the saved default (`release_source` `"manifest"`).
+- `"This install follows the single-release feed, which stops updating on <day>. Run
+  `embeddington releases migrate` to move to per-release feeds."` — "stopped" once the day
+  has come.
+- A line naming `mcp/.env` and `EMBEDDINGTON_LEGACY_RELEASES` when the file holds a value
+  that can't be used (the last good value stays in force).
+
+`embeddington_status` adds, on an installer-managed clone, `releases`: `{present,
+default, newest, available, partial}` (`present` is null when the store doesn't answer;
+`available` is null when the offered list can't be read), and on a single-release install
+`legacy_feed_retires_on` (an ISO date).
 
 `enrich`'s `predicates` param (v0.3.0) is an optional relationship-predicate
 allowlist scoping KG expansion — omit it unless you've already called

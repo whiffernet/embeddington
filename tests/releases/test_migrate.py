@@ -28,7 +28,7 @@ from consumer.cursor_store import read_cursor
 from consumer.releases import errors, state
 from consumer.releases import migrate as migrate_mod
 from consumer.releases.drop import backups_dir, drop_release
-from consumer.releases.index import feed_client
+from consumer.releases.index import feed_client, parse_index
 from consumer.releases.lock import install_lock_path
 from consumer.releases.stores import ReleaseCounts
 from consumer.releases.update import update_releases
@@ -444,6 +444,38 @@ def test_undo_migrate_restores_the_legacy_cursor_and_clears_the_state(tmp_path):
     assert fakes.views == {V3["search_view"]}  # the dump's view came back with it
     assert ("ensure_graph", V3["graph"]) in fakes.calls
     assert _backups(stack) == [BACKUP]  # kept: nothing is deleted on the way back
+
+
+def test_migrate_reports_each_add_as_it_lands_and_not_a_failed_one(tmp_path):
+    """Minor 4: ``on_added`` hears of each release once its add lands, before the next add, so
+    the caller can record what the stores now hold even when a later add fails."""
+    stack = legacy_stack(tmp_path)
+    fakes = MigrateFakes(stack)
+    broken = copy.deepcopy(stack.feeds["b"])
+    broken.assets.pop(next(iter(broken.manifest["baselines"][-1]["assets"].values())))
+    stack.set_feed(broken)
+    heard = []
+
+    def on_added(result):
+        heard.append((result.release, sorted(state.load(stack.state_dir).held)))
+
+    with pytest.raises(errors.MigrateIncomplete):
+        migrate_mod.migrate(
+            ["a", "b"],
+            index=stack.index,
+            client_for=lambda entry: feed_client(stack.fetcher(), fx.REPO, entry),
+            endpoints=fx.ENDPOINTS,
+            qdrant=fakes.qdrant,
+            arango=stack.arango,
+            state_dir=stack.state_dir,
+            work_dir=stack.work_dir,
+            legacy_cursor=stack.state_dir / ".cursor",
+            now=lambda: fx.NOW,
+            ops=fakes.ops(),
+            on_added=on_added,
+        )
+
+    assert heard == [("a", ["a"])]  # a, once it was held; never b
 
 
 def test_migrate_resumes_after_a_failed_add(tmp_path):
@@ -1920,3 +1952,42 @@ def test_undo_works_for_a_migrate_taken_with_no_legacy_cursor(tmp_path):
 
     assert _stores(stack) == stores_before and _files(stack) == files_before
     assert not (stack.state_dir / ".cursor").exists()
+
+
+# --- PR 190's final review, carried over: a resume keeps a held release's mode (R60) ---
+
+
+def test_a_resume_after_the_current_release_moved_re_adds_with_the_held_mode(tmp_path, monkeypatch):
+    """a is current when the migrate starts and is held as follow-current; the migrate is killed
+    before a's marker goes. By the resume, b is the index's current release. The resume re-adds
+    a with the mode a is held with, never the mode the moved index would give it.
+    """
+    stack = legacy_stack(tmp_path)
+    fakes = MigrateFakes(stack)
+    real_save = state.save
+
+    def killed_after_a_is_recorded(state_dir, value):
+        real_save(state_dir, value)
+        if "a" in value.held and state.restoring_path(state_dir, "a").exists():
+            raise Killed("after the save that records a, before its marker is deleted")
+
+    with monkeypatch.context() as m:
+        m.setattr(state, "save", killed_after_a_is_recorded)
+        with pytest.raises(Killed):
+            _migrate(stack, fakes)
+    assert state.load(stack.state_dir).held["a"].mode == "follow-current"
+    doc = copy.deepcopy(fx.INDEX_DOC)
+    doc["current"] = "b"
+    doc["releases"][0]["status"], doc["releases"][1]["status"] = "updated", "current"
+    stack.index = parse_index(doc)
+
+    results = _migrate(stack, fakes)
+
+    assert [(r.release, r.readd) for r in results] == [("a", True), ("b", False)]
+    done = state.load(stack.state_dir)
+    assert done.migrated_at == fx.NOW
+    assert {name: held.mode for name, held in done.held.items()} == {
+        "a": "follow-current",  # as it was held
+        "b": "follow-current",  # the index's current release now
+    }
+    assert not state.restoring_path(stack.state_dir, "a").exists()

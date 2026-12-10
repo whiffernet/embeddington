@@ -318,3 +318,190 @@ def test_status_label_shows_installed_time(tmp_path):
         collect(tmp_path, overrides={**on, "cron_time": lambda: None})["updates"]["schedule"]
         == "cron (time unknown)"
     )
+
+
+# --- releases (issue 179) ------------------------------------------------------------------
+
+
+def _release_state(tmp_path, **held):
+    from consumer.releases import state as state_mod
+
+    state_dir = tmp_path / "state"
+    state_mod.save(
+        state_dir,
+        state_mod.ReleaseState(
+            held={
+                name: state_mod.HeldRelease(name, mode, "c0ffee", last)
+                for name, (mode, last) in held.items()
+            }
+        ),
+    )
+    (state_dir / "newest_release").write_text("brazil\n")
+    return state_dir
+
+
+def _backup(state_dir, name):
+    folder = state_dir / "releases" / "backups" / name
+    folder.mkdir(parents=True)
+    (folder / "backup.json").write_text('{"created": "2026-11-01T00:00:00+00:00"}')
+    return folder
+
+
+def test_a_single_release_install_with_nothing_kept_has_no_releases_key(tmp_path):
+    assert "releases" not in collect(tmp_path)
+
+
+def test_status_lists_the_held_releases_the_default_and_the_newest(tmp_path):
+    _release_state(
+        tmp_path,
+        brazil=("follow-current", {"outcome": "updated"}),
+        australia=("pinned", {"outcome": "up-to-date"}),
+    )
+    got = collect(tmp_path)
+    assert got["schema"] == 1
+    releases = got["releases"]
+    assert (releases["held"], releases["default"], releases["newest"]) == (
+        ["australia", "brazil"],
+        "current",
+        "brazil",
+    )
+    assert releases["repeated_failures"] == [] and releases["kept"] == []
+    json.dumps(got)
+
+
+def test_status_says_when_a_release_failed_the_same_way_runs_in_a_row(tmp_path):
+    """R90: ``code`` is the EMB code (as ``releases list`` says it); the class is error_class."""
+    failing = {
+        "outcome": "failed",
+        "error_code": "URLError",
+        "error_module": "urllib.error",
+        "repeats": 3,
+    }
+    # A store client's own ConnectionError is not a failed download: the module decides.
+    store_down = {
+        "outcome": "failed",
+        "error_code": "ConnectionError",
+        "error_module": "qdrant_client.http.exceptions",
+        "repeats": 2,
+    }
+    once = {"outcome": "failed", "error_code": "FileNotFoundError"}
+    _release_state(
+        tmp_path,
+        brazil=("follow-current", failing),
+        canada=("pinned", store_down),
+        zurich=("pinned", once),
+    )
+    got = collect(tmp_path)
+    assert got["releases"]["repeated_failures"] == [
+        {
+            "release": "brazil",
+            "code": "EMB-41",
+            "error_class": "URLError",
+            "message": None,
+            "repeats": 3,
+        },
+        {
+            "release": "canada",
+            "code": "EMB-99",
+            "error_class": "ConnectionError",
+            "message": None,
+            "repeats": 2,
+        },
+    ]
+    assert any("brazil failed the same way 3 updates in a row" in line for line in got["fix"])
+    out = Console(file=io.StringIO(), force_terminal=False, width=200)
+    status.render_status(out, got)
+    assert "brazil failed the same way 3 updates in a row" in out.file.getvalue()
+
+
+def test_status_shows_the_backups_still_kept_even_after_an_undo(tmp_path):
+    state_dir = tmp_path / "state"
+    folder = _backup(state_dir, "migrate-20261101T000000Z")
+    got = collect(tmp_path)
+    (kept,) = got["releases"]["kept"]
+    assert kept["path"] == str(folder) and kept["kind"] == "migrate backup"
+    assert got["releases"]["held"] == [] and got["releases"]["install"] == "single-release"
+    out = Console(file=io.StringIO(), force_terminal=False, width=200)
+    status.render_status(out, got)
+    assert "migrate-20261101T000000Z" in out.file.getvalue()
+    assert "follows the single-release feed" in out.file.getvalue()
+
+
+def test_a_release_state_holding_nothing_says_so(tmp_path):
+    _release_state(tmp_path)
+    got = collect(tmp_path)
+    assert got["releases"]["install"] == "releases" and got["releases"]["held"] == []
+    out = Console(file=io.StringIO(), force_terminal=False, width=200)
+    status.render_status(out, got)
+    assert "no release is held" in out.file.getvalue()
+
+
+def test_a_damaged_release_state_is_reported_not_raised(tmp_path):
+    path = tmp_path / "state" / "releases" / "state.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("{not json")
+    got = collect(tmp_path)
+    assert got["releases"]["held"] is None
+    assert any("EMB-92" in line for line in got["fix"])
+
+
+def test_status_shows_the_releases_an_interrupted_install_has_still_to_add(tmp_path):
+    """R84: the run after it adds them; until then status names them."""
+    from installer import pending_adds
+
+    state_dir = _release_state(tmp_path, brazil=("follow-current", {"outcome": "added"}))
+    pending_adds.write(state_dir, ["zurich"])
+    got = collect(tmp_path)
+    assert got["releases"]["pending_adds"] == ["zurich"]
+    assert any(
+        "zurich" in line and line.endswith("Run: embeddington update") for line in got["fix"]
+    )
+    out = Console(file=io.StringIO(), force_terminal=False, width=200)
+    status.render_status(out, got)
+    assert "Still to add: zurich" in out.file.getvalue()
+
+
+def test_status_never_names_a_held_release_as_still_to_add(tmp_path):
+    """NB2: a run that added a release but couldn't rewrite the record leaves its name there
+    (only a note says so); status names only the ones not held."""
+    from installer import pending_adds
+
+    state_dir = _release_state(tmp_path, brazil=("follow-current", {"outcome": "added"}))
+    pending_adds.write(state_dir, ["brazil", "zurich"])
+    assert collect(tmp_path)["releases"]["pending_adds"] == ["zurich"]
+
+    pending_adds.write(state_dir, ["brazil"])
+    got = collect(tmp_path)
+    assert got["releases"]["pending_adds"] == []
+    assert not any("stopped before it added" in line for line in got["fix"])
+    out = Console(file=io.StringIO(), force_terminal=False, width=200)
+    status.render_status(out, got)
+    assert "Still to add" not in out.file.getvalue()
+
+
+def test_status_of_an_install_stopped_before_its_first_release_was_held(tmp_path):
+    from installer import pending_adds
+
+    pending_adds.write(tmp_path / "state", ["brazil"])
+    got = collect(tmp_path)
+    releases = got["releases"]
+    assert (releases["install"], releases["held"], releases["pending_adds"]) == (
+        "releases",
+        [],
+        ["brazil"],
+    )
+    assert any(line.endswith("Run: embeddington-setup") for line in got["fix"])
+
+
+def test_status_reads_the_kept_backups_where_drop_keeps_them(tmp_path, monkeypatch):
+    """R90: one source of truth for the backups folder."""
+    from consumer.releases import drop
+
+    elsewhere = tmp_path / "elsewhere"
+    monkeypatch.setattr(drop, "backups_dir", lambda _state_dir: elsewhere)
+    (elsewhere / "migrate-20261101T000000Z").mkdir(parents=True)
+    (elsewhere / "migrate-20261101T000000Z" / "backup.json").write_text(
+        '{"created": "2026-11-01T00:00:00+00:00"}'
+    )
+    (kept,) = collect(tmp_path)["releases"]["kept"]
+    assert kept["path"].startswith(str(elsewhere))

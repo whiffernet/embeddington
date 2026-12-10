@@ -23,6 +23,7 @@ from installer.engine import (
     appliers,  # noqa: F401 - importing it registers the built-ins
     cards,
     display,
+    release_changes,  # noqa: F401 - importing it registers the release kinds
 )
 from installer.engine.changes import KIND_PATTERN, REGISTRY, fingerprint
 from installer.engine.files import write_private
@@ -70,7 +71,8 @@ class Proposal:
         why: The proposer's reason, possibly empty.
         preview: The `Preview` as a dict: as proposed, or as approved once applied.
         fingerprint: `fingerprint` of that preview.
-        status: "pending", "applied", "rejected" or "failed".
+        status: "pending", "applied", "rejected", "failed" or "withdrawn" (another change
+            that ends this one was applied: see `approve`).
         resolved_at: ISO-8601 UTC time it left "pending", else None.
         result: The outcome in one line ("already done", the apply result, the error).
     """
@@ -365,7 +367,9 @@ def approve(ctx, id):
     proposed against has changed, the person is told before seeing the current preview.
     A no (the default) leaves it waiting. The preview and the apply share one pinned
     clock reading, so the backup the preview names is the one made. After applying, the
-    change is checked again; if it still isn't in place it is marked failed.
+    change is checked again; if it still isn't in place it is marked failed. Once it is
+    applied (or found already done), every waiting rival it ends is withdrawn
+    (`_withdraw_rivals`).
 
     Args:
         ctx: The EngineContext. ``--yes`` / ``EMBEDDINGTON_YES`` never answers for the
@@ -392,6 +396,7 @@ def approve(ctx, id):
 
     if change.is_done(ctx, proposal.params):
         _resolve(ctx, proposal, "applied", ALREADY_DONE)
+        _withdraw_rivals(ctx, proposal)
         say(f"Already done: nothing to change for {proposal.kind}.")
         return proposal
 
@@ -437,5 +442,29 @@ def approve(ctx, id):
         _resolve(ctx, proposal, "failed", f"{err.code} {err.friendly}")
         raise err
     _resolve(ctx, proposal, "applied", result)
+    _withdraw_rivals(ctx, proposal)
     say(result)
     return proposal
+
+
+def _withdraw_rivals(ctx, applied):
+    """Withdraw the waiting changes that ``applied`` ends (R36).
+
+    A change kind may name ``rivals``: the other kinds that are one choice with it about the
+    same thing (dropping a release, or adding it again). Once one is applied, a waiting rival
+    with the same params is marked "withdrawn", saying which change ended it. Withdrawn is not
+    a person's no: an unattended run may propose it again (``skip_if_rejected`` passes over
+    only "rejected").
+
+    Args:
+        ctx: The EngineContext.
+        applied: The proposal just applied.
+    """
+    rivals = getattr(_change(applied.kind), "rivals", ())
+    if not rivals:
+        return
+    about = " of " + ", ".join(applied.params.values()) if applied.params else ""
+    why = f"withdrawn: {applied.id} ({applied.kind}{about}) was approved"
+    for other in list_proposals(ctx):
+        if other.id != applied.id and other.kind in rivals and other.params == applied.params:
+            _resolve(ctx, other, "withdrawn", why)

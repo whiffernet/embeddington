@@ -9,7 +9,10 @@ until the pictures are regenerated:
     python scripts/readme_shots.py
 """
 
+import ast
+import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -142,20 +145,153 @@ def test_the_pictures_do_not_depend_on_the_terminal(tmp_path_factory, variable, 
     _assert_matches_committed(out)
 
 
-def test_the_importer_lines_in_the_pictures_are_the_importers_own():
-    """The generator prints the importer's two lines itself (the importer isn't run), so pin
-    them to the source that really prints them: reword either one there, and this fails
-    until the generator and the pictures follow.
+# The ops the wizard narrates (release_changes.narrated_add_ops): each says one phase.
+_NARRATED = frozenset(
+    {
+        "download",
+        "decompress",
+        "restore_arango_dump",
+        "ensure_named_graph",
+        "ensure_payload_indexes",
+        "ensure_lexical_index",
+    }
+)
+
+
+def _narrated_ops(source, function, *, after_call=None):
+    """The narrated ``ops.<name>`` a function uses, in source order, repeats run together.
+
+    Args:
+        source: the module's source text.
+        function: the name of the function (or method) to read.
+        after_call: when given, only what comes after the first call to this function.
     """
-    source = (_ROOT / "consumer" / "restore_ops.py").read_text(encoding="utf-8")
-    for printed in (
-        "print(f\"search analyzers created: {', '.join(created)}\")",
-        "print(f\"chunk_text index: {result['chunk_text_status']}\")",
-    ):
-        assert printed in source, f"consumer/restore_ops.py no longer has {printed}"
-    shots = _SCRIPT.read_text(encoding="utf-8")
-    assert "f\"search analyzers created: {', '.join(['norm_en'])}\"" in shots
-    assert "f\"chunk_text index: {'ready'}\"" in shots
+    tree = ast.parse(source)
+    body = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == function
+    )
+    start = (0, 0)
+    if after_call is not None:
+        call = next(
+            node
+            for node in ast.walk(body)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == after_call
+        )
+        start = (call.end_lineno, call.end_col_offset)
+    used = sorted(
+        ((node.lineno, node.col_offset), node.attr)
+        for node in ast.walk(body)
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "ops"
+        and node.attr in _NARRATED
+        and (node.lineno, node.col_offset) > start
+    )
+    names = [name for _where, name in used]
+    return [name for i, name in enumerate(names) if i == 0 or names[i - 1] != name]
+
+
+def test_the_demo_adds_say_their_phases_in_the_real_adds_order():
+    """The generator calls each add's narrated ops itself (no add is run), so pin their order
+    to consumer/releases/add.py: reorder the real add's phases and this fails until the
+    generator and the pictures follow.
+    """
+    add = (_ROOT / "consumer" / "releases" / "add.py").read_text(encoding="utf-8")
+    real = _narrated_ops(add, "_baseline_into_live") + _narrated_ops(
+        add, "_add_release_locked", after_call="_baseline_into_live"
+    )
+    demo = _narrated_ops(_SCRIPT.read_text(encoding="utf-8"), "add_release")
+    assert real == [
+        "download",
+        "decompress",
+        "restore_arango_dump",
+        "ensure_named_graph",
+        "ensure_payload_indexes",
+        "ensure_lexical_index",
+    ], f"the real add's narrated phases changed: {real}"
+    assert demo == real, f"the pictures' adds say {demo}; the real add says {real}"
+
+
+def test_the_first_install_shows_the_picker_and_a_releases_line_per_release(shots):
+    """The walkthrough is a fresh install of every release measured in
+    docs/release-counts.json (the README's table): the picker with its default, All three,
+    each release's add, and one Releases line per release in the receipt. The proof-of-life
+    totals agree with the same counts: vectors add up, and the shared entities are the
+    README's "about 512,000".
+    """
+    measured = json.loads((_ROOT / "docs" / "release-counts.json").read_text(encoding="utf-8"))
+    _the_picker_and_a_line_per_release(
+        shots,
+        measured["releases"],
+        visible_text((_COMMITTED / "install-2-graph.svg").read_text(encoding="utf-8")),
+        visible_text((_COMMITTED / "install-4-receipt.svg").read_text(encoding="utf-8")),
+        (_ROOT / "README.md").read_text(encoding="utf-8"),
+    )
+
+
+def _the_picker_and_a_line_per_release(shots, releases, graph, receipt, readme):
+    """The pins of the test above, on any measured releases (R118 #1, #2): a fourth release,
+    a name with a digit or a dash, or a label that isn't the name capitalised all still pass
+    when the pictures agree, and fail when they don't."""
+    from installer import release_choice
+
+    names = sorted(releases)
+    assert "Which releases?" in graph, "the first install doesn't show the release picker"
+    every = f"All {release_choice.count_word(len(names))}"
+    assert re.search(rf"\ba {every}: [^()]* \(default\)", graph), f"{every} isn't the default"
+    for name in names:
+        label = shots.INDEX_ENTRIES[name]["label"]
+        assert f"Adding {label} ({name}):" in graph, f"no add of {name}"
+    points = sum(counts["points"] for counts in releases.values())
+    assert f"{points:,} vectors · {shots.ENTITIES:,} entities" in graph
+    # Releases share entities, so all of them in one store hold at least the largest
+    # release's and at most their sum.
+    entities = [counts["entities"] for counts in releases.values()]
+    assert max(entities) <= shots.ENTITIES <= sum(entities), "ENTITIES isn't these releases'"
+    assert f"about {round(shots.ENTITIES, -3):,} entities" in " ".join(readme.split())
+    assert receipt.count("Releases:") == 1, "the receipt has no Releases section, or two"
+    added = sorted(re.findall(r"\b([a-z0-9-]+): added \(", receipt))
+    assert added == names, f"the receipt's Releases lines name {added}, not {names}"
+
+
+def test_the_picker_pins_follow_the_measured_releases_not_three_capitalised_names():
+    """R118 #1/#2: the pins aren't written for three releases named in lower-case letters,
+    and the README's entity count may wrap onto the next line."""
+    import types
+
+    releases = {
+        "au-2027": {"points": 2, "entities": 30_000},
+        "brazil": {"points": 3, "entities": 40_000},
+        "x9": {"points": 5, "entities": 20_000},
+        "zurich": {"points": 7, "entities": 10_000},
+    }
+    labels = {"au-2027": "Australia 2027", "brazil": "Brazil", "x9": "X9", "zurich": "Zurich"}
+    demo = types.SimpleNamespace(
+        ENTITIES=61_000, INDEX_ENTRIES={n: {"label": label} for n, label in labels.items()}
+    )
+    adds = " ".join(f"Adding {label} ({n}): 1 MB to download." for n, label in labels.items())
+    graph = (
+        f"Which releases? a All four: 4 MB download (default) p Pick {adds} "
+        "17 vectors · 61,000 entities"
+    )
+    receipt = "Releases: " + " ".join(f"{n}: added (pinned)" for n in releases)
+    readme = "all four together come to about\n61,000 entities, not 100,000"
+
+    _the_picker_and_a_line_per_release(demo, releases, graph, receipt, readme)
+
+    more = types.SimpleNamespace(**{**vars(demo), "ENTITIES": 101_000})  # above the sum
+    with pytest.raises(AssertionError, match="ENTITIES"):
+        _the_picker_and_a_line_per_release(
+            more,
+            releases,
+            graph.replace("61,000 entities", "101,000 entities"),
+            receipt,
+            readme.replace("61,000", "101,000"),
+        )
 
 
 # --- the guard that keeps the demo from touching the machine -----------------------------
@@ -170,6 +306,38 @@ def shots():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_a_picker_that_never_shows_its_prompt_ends_the_run_with_a_clear_error(shots):
+    """R118 #5: if the picker's wording changes, the keyboard answers it "y", which it
+    rejects and asks again, forever. The answers are bounded the way ENTER_TIMEOUT bounds
+    the Enter wait, and the error names the prompt the script looks for."""
+    import io
+
+    from rich.console import Console
+
+    screen = shots.Screen()
+    keyboard = shots.Keyboard(Console(file=io.StringIO()), screen)
+    with pytest.raises(shots.DemoError, match=re.escape(shots.PICKER_PROMPT)):
+        for _ in range(10_000):
+            keyboard()
+    assert keyboard.error is not None  # kept, for a wizard that catches what it raises
+
+
+def test_the_keyboards_error_is_the_runs_error_even_if_the_wizard_caught_it(
+    shots, tmp_path, monkeypatch
+):
+    def a_wizard_that_catches_everything(_argv, *, console, deps, input_fn):
+        try:
+            for _ in range(10_000):  # a re-asking picker; bounded, so a RED run ends
+                input_fn()
+        except Exception:  # noqa: BLE001 - as a wizard's own error card would
+            pass
+        return 1
+
+    monkeypatch.setattr(shots.cli, "main", a_wizard_that_catches_everything)
+    with pytest.raises(shots.DemoError, match=re.escape(shots.PICKER_PROMPT)):
+        shots.draw_install(shots.DemoMachine(), shots.Stills(tmp_path))
 
 
 def test_the_guard_refuses_writes_outside_the_output_folder(shots, tmp_path):

@@ -27,17 +27,24 @@ current release is complete (held, no restoring marker, and ``added``, ``updated
 proposed for drop. A ``pinned`` release and the named default never are. A release with both a
 drop and a re-add proposal gets the drop first: they are its two choices. Every offered release
 the install neither holds nor tried to add this run is proposed for add, so a new release is
-never silent.
+never silent. When an add of such a release did not finish (its restoring marker is an add's),
+its proposal says part of its data may be in the stores and that adding it clears that first. A
+drop's marker on it gets the usual proposal: a drop leaves the state without the release only
+once the release is gone from both stores, so nothing of it is left (R67).
 
 Each held release's ``last_update`` is recorded as soon as it is handled, and the search
 defaults are published once at the end. A named default is never touched. Proposals are
 returned, not queued: the caller queues them.
 
 The indexes: when the install holds a release, the ``release`` and ``filename`` payload
-indexes are ensured once, before any release is handled (they only affect performance, so an
-add whose index step failed is healed by the next update). The ``chunk_text`` lexical lane is
-filled once at the end when the run changed what is held: a release added, or a cursor moved
-(diffs applied, a failed diff's earlier ones included). A run that changed nothing skips it.
+indexes are ensured once, before any release is handled, and the ``chunk_text`` lexical lane is
+filled once at the end of every run. The fill touches only points that still lack the field,
+so a run that changed nothing costs one empty scroll page, and a fill an earlier run left
+unfinished is finished by the next run whatever it changes. Both only affect performance: a
+store failure in either (a ``LexicalIndexError``) is a warning on the run
+(``UpdateRun.warnings``), and every release's diffs, records and proposals carry on. The same
+holds inside the add of a new current release: its index warnings join the run's, and the
+release is ``added``, so the older ones are still proposed for drop (R68).
 """
 
 from __future__ import annotations
@@ -52,7 +59,7 @@ from consumer.releases import add as add_mod
 from consumer.releases import state as state_mod
 from consumer.releases.add import AddOps, AddResult, add_release
 from consumer.releases.chain import apply_chain
-from consumer.releases.errors import ReleaseStateError
+from consumer.releases.errors import ReleaseStateError, error_text
 from consumer.releases.index import ReleaseEntry, ReleaseIndex, fetch_feed_manifest, human_size
 from consumer.releases.lock import install_lock
 from consumer.releases.stores import StoreEndpoints
@@ -104,6 +111,64 @@ class Proposal:
     why: str
 
 
+class UpdateRun(tuple[list[ReleaseOutcome], list[Proposal]]):
+    """What ``update_releases`` returns: the pair ``(outcomes, proposals)``, plus ``warnings``.
+
+    It is that pair, so ``outcomes, proposals = update_releases(...)`` reads it as before; the
+    run's warnings ride beside it.
+
+    Attributes:
+        outcomes: What the run did to each release (also ``run[0]``).
+        proposals: The changes it suggests (also ``run[1]``).
+        warnings: One plain sentence for each step of the run that failed without stopping
+            it: the payload indexes or the lexical fill, which only affect performance, the
+            ones of an add this run started included (R68). Empty when every step went
+            through. They belong to the run, not to any one release.
+    """
+
+    warnings: list[str]
+
+    def __new__(
+        cls,
+        outcomes: list[ReleaseOutcome],
+        proposals: list[Proposal],
+        warnings: list[str] | None = None,
+    ) -> UpdateRun:
+        """Build the pair and attach ``warnings`` (none when None)."""
+        run = super().__new__(cls, (outcomes, proposals))
+        run.warnings = list(warnings or [])
+        return run
+
+    def __getnewargs__(self) -> tuple[list[ReleaseOutcome], list[Proposal], list[str]]:  # type: ignore[override]
+        """What ``copy`` and ``pickle`` rebuild the run from: the pair and its warnings."""
+        return (self[0], self[1], self.warnings)
+
+    def __repr__(self) -> str:
+        return f"UpdateRun(outcomes={self[0]!r}, proposals={self[1]!r}, warnings={self.warnings!r})"
+
+    def __eq__(self, other: object) -> bool:
+        """Two runs are equal when their pairs and warnings are; against a plain pair, the pair."""
+        if isinstance(other, UpdateRun):
+            return tuple.__eq__(self, other) and self.warnings == other.warnings
+        return tuple.__eq__(self, other)
+
+    def __ne__(self, other: object) -> bool:
+        equal = self.__eq__(other)
+        return equal if equal is NotImplemented else not equal
+
+    __hash__ = None  # type: ignore[assignment]  # its lists are not hashable either
+
+    @property
+    def outcomes(self) -> list[ReleaseOutcome]:
+        """What the run did to each release."""
+        return self[0]
+
+    @property
+    def proposals(self) -> list[Proposal]:
+        """The changes the run suggests."""
+        return self[1]
+
+
 def update_releases(
     *,
     index_loader: Callable[[], ReleaseIndex],
@@ -116,7 +181,7 @@ def update_releases(
     now: Callable[[], str],
     add: Callable[..., AddResult] = add_release,
     ops: AddOps | None = None,
-) -> tuple[list[ReleaseOutcome], list[Proposal]]:
+) -> UpdateRun:
     """Update every held release, follow the current one where asked, and propose the rest.
 
     The install lock is held for the whole run; the nested add takes it again re-entrantly.
@@ -135,12 +200,15 @@ def update_releases(
             the real ones to ``endpoints``. The nested add gets its own from ``add``.
 
     Returns:
-        ``(outcomes, proposals)``. Outcomes are in the order the releases were handled: the
-        held ones in index order, then the held ones the index no longer lists (by name), then
-        the current release if this run added it. Proposals follow the same order of releases:
-        for each, its ``release-drop`` and then its ``release-readd``; then the
-        ``release-add`` ones in index order. With no release state and empty stores, both are
-        empty and nothing is written.
+        An ``UpdateRun``: the pair ``(outcomes, proposals)``, with the run's ``warnings``.
+        Outcomes are in the order the releases were handled: the held ones in index order,
+        then the held ones the index no longer lists (by name), then the current release if
+        this run added it. Proposals follow the same order of releases: for each, its
+        ``release-drop`` and then its ``release-readd``; then the ``release-add`` ones in index
+        order. ``warnings`` has one sentence per index step that failed (the payload indexes,
+        the lexical fill), the started add's included; a release whose add only had an index
+        step fail is ``"added"``. With no release state and empty stores, all three are empty
+        and nothing is written.
 
     Raises:
         InstallBusy: Another change is running on this install; nothing was read or written.
@@ -152,11 +220,9 @@ def update_releases(
         UnfinishedAdd: There is no release state and the stores hold the data of an add that
             did not finish. Nothing was written.
         ReleaseStateError: The release state is unreadable or invalid (a ``ManifestError``).
-        LexicalIndexError: Ensuring the payload indexes failed (nothing was written), or
-            filling the lexical lane at the end failed (every release's ``last_update`` and
-            the search defaults were already written).
         Exception: Whatever ``index_loader`` raises; nothing was written. A failure inside one
-            release is never raised: it is that release's ``failed`` outcome.
+            release is never raised: it is that release's ``failed`` outcome; nor is an index
+            step's ``LexicalIndexError``: it is one of the run's ``warnings``.
     """
     with install_lock(state_dir):
         return _update_locked(
@@ -175,17 +241,20 @@ def update_releases(
 
 def _update_locked(
     *, index_loader, client_for, endpoints, qdrant, arango, state_dir, work_dir, now, add, ops
-) -> tuple[list[ReleaseOutcome], list[Proposal]]:
+) -> UpdateRun:
     """``update_releases``' run, with the install lock held."""
     start = state_mod.load(state_dir)
     state_mod.refuse_unfinished(start)
     if start is None:
         # The add's own step-1 check, with no release being added: only empty stores pass.
         add_mod.refuse_foreign_data(qdrant, arango, None, state_dir)
-        return [], []
+        return UpdateRun([], [])
     index = index_loader()  # without the index there are no feeds: a failure here propagates
+    warnings: list[str] = []
     if start.held:
-        ops.ensure_payload_indexes()  # heals an add whose index step failed (R54)
+        # Heals an add whose index step failed (R54). It only affects performance, so a
+        # failure is a warning and every release is still handled (R62).
+        add_mod.run_index_step(ops.ensure_payload_indexes, add_mod.PAYLOAD_INDEX_WARNING, warnings)
 
     outcomes: list[ReleaseOutcome] = []
     readds: dict[str, Proposal] = {}
@@ -224,6 +293,7 @@ def _update_locked(
             work_dir=work_dir,
             now=now,
             index=index,
+            warnings=warnings,
         )
         _record(state_dir, tried, now)
         outcomes.append(tried)
@@ -254,27 +324,39 @@ def _update_locked(
             if name in drops:  # keeping it and dropping it are its two choices
                 readd = Proposal(readd.kind, readd.release, readd.why + _ALSO_DROP)
             proposals.append(readd)
+    partial = set(state_mod.partial_releases_not_held(state_dir, final))
     for entry in index.releases:
         if entry.name not in final.held and (tried is None or entry.name != tried.release):
-            proposals.append(
-                Proposal(
-                    "release-add",
-                    entry.name,
-                    f"{entry.label} ({entry.status}) is available and this install doesn't "
-                    f"hold it: about {human_size(entry.baseline_size_bytes)} to download.",
-                )
-            )
+            proposals.append(_add_proposal(entry, partial=entry.name in partial))
 
     if final.held:
         state_mod.publish_search_defaults(state_dir, final, index)
-    if _cursors(final) != _cursors(start):  # a release added, or diffs applied (R50)
-        ops.ensure_lexical_index()
-    return outcomes, proposals
+        # Every run: it touches only points still lacking chunk_text, so a complete fill costs
+        # one empty scroll page, and one an earlier run left unfinished is finished (R61).
+        add_mod.run_index_step(ops.ensure_lexical_index, add_mod.LEXICAL_INDEX_WARNING, warnings)
+    return UpdateRun(outcomes, proposals, warnings)
 
 
-def _cursors(state: state_mod.ReleaseState) -> dict[str, str | None]:
-    """Every held release's cursor, by name: what changes when data is added or applied."""
-    return {name: held.cursor for name, held in state.held.items()}
+def _add_proposal(entry: ReleaseEntry, *, partial: bool) -> Proposal:
+    """Propose adding an offered release the install does not hold.
+
+    Args:
+        entry: The release, from the index.
+        partial: An add of it left its restoring marker (``partial_releases_not_held``): part
+            of its data may be in the stores, and the add removes that first. "May": an add
+            stopped during its download has a marker and stored nothing.
+
+    Returns:
+        The ``release-add`` proposal.
+    """
+    size = human_size(entry.baseline_size_bytes)
+    head = f"{entry.label} ({entry.status}) is available and this install doesn't hold it"
+    if partial:
+        head += (
+            ", but a change to it that did not finish may have left some of its data in the "
+            "stores; adding it clears that first"
+        )
+    return Proposal("release-add", entry.name, f"{head}: about {size} to download.")
 
 
 def _current_is_complete(
@@ -382,8 +464,14 @@ def _add_current(
     work_dir: Path,
     now,
     index: ReleaseIndex,
+    warnings: list[str],
 ) -> ReleaseOutcome:
-    """Add the index's current release as ``follow-current``. Never raises."""
+    """Add the index's current release as ``follow-current``. Never raises.
+
+    An add whose index step failed after it recorded the release returns normally: the release
+    is ``"added"`` (whole and published), and the add's warnings go onto the run's ``warnings``
+    (R68). Any error the add raises makes it ``"failed"``.
+    """
     try:
         result = add(
             entry,
@@ -399,14 +487,19 @@ def _add_current(
         )
     except Exception as err:  # a failed add fails that release only
         return ReleaseOutcome(entry.name, "failed", 0, err)
+    warnings.extend(w for w in result.warnings if w not in warnings)
     return ReleaseOutcome(entry.name, "added", result.diffs_applied)
 
 
 def _record(state_dir: Path, outcome: ReleaseOutcome, now: Callable[[], str]) -> None:
     """Save ``outcome`` as its release's ``last_update``, if the state holds the release.
 
-    A failure adds ``error_code`` (the exception's class name) and ``message`` (its text; the
-    engine's error texts carry no password, credentialed URL or document text). Incomplete data
+    A failure adds ``error_code`` (the exception's class name), ``error_module`` (the module
+    the class comes from, unless it is a builtin, whose name alone says which class it is: a
+    store client's ``ConnectionError`` is not the standard one) and ``message`` (its text, one
+    short line with any URL credentials hidden: ``errors.error_text``). When the release's
+    previous ``last_update`` failed the same way (same class, module and message), it adds
+    ``repeats``: how many runs in a row have now failed so (2 on the second). Incomplete data
     adds ``incomplete: true`` and a ``message`` saying so.
     """
     latest = state_mod.load(state_dir)
@@ -414,8 +507,14 @@ def _record(state_dir: Path, outcome: ReleaseOutcome, now: Callable[[], str]) ->
         return  # an add that failed before it recorded the release
     record: dict[str, Any] = {"at": now(), "outcome": outcome.outcome, "applied": outcome.applied}
     if outcome.error is not None:
-        record["error_code"] = type(outcome.error).__name__
-        record["message"] = str(outcome.error)
+        cls = type(outcome.error)
+        record["error_code"] = cls.__name__
+        if cls.__module__ != "builtins":
+            record["error_module"] = cls.__module__
+        record["message"] = error_text(outcome.error)
+        previous = latest.held[outcome.release].last_update or {}
+        if _same_failure(previous, record):
+            record["repeats"] = _repeats(previous) + 1
     if outcome.incomplete:
         record["incomplete"] = True
         record["message"] = _incomplete_message(
@@ -423,6 +522,22 @@ def _record(state_dir: Path, outcome: ReleaseOutcome, now: Callable[[], str]) ->
         )
     latest.held[outcome.release].last_update = record
     state_mod.save(state_dir, latest)
+
+
+_FAILURE_KEYS = ("error_code", "error_module", "message")
+
+
+def _same_failure(previous: dict, record: dict) -> bool:
+    """Whether ``previous`` (a release's last ``last_update``) failed as ``record`` does (R34)."""
+    return previous.get("outcome") == "failed" and all(
+        previous.get(key) == record.get(key) for key in _FAILURE_KEYS
+    )
+
+
+def _repeats(record: dict) -> int:
+    """How many runs in a row a failed ``last_update`` stands for (1 when it says nothing)."""
+    count = record.get("repeats")
+    return count if isinstance(count, int) and not isinstance(count, bool) and count > 1 else 1
 
 
 def _incomplete_message(outcome: ReleaseOutcome, op: str | None) -> str:

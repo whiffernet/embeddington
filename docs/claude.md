@@ -73,6 +73,48 @@ and `mcp/RESPONSE_SHAPES.md` for the details.
 signal on the response distinguishes a solid answer from one that's thin or empty, so
 Claude can say what wasn't found instead of guessing — see `mcp/RESPONSE_SHAPES.md`.
 
+### Releases
+
+An install holds one or more ServiceNow releases (Zurich, Australia, Brazil). `enrich`,
+`vector_search`, `kg_find_entities`, `kg_neighbors` and `kg_path` take an optional
+`release`, and Claude fills it in from your question:
+
+- **No release named** (an unfiltered search) searches one release, the install's default,
+  not all of them. The default is the current release (Brazil today); if you don't hold
+  that one, it's the next release on the list that you do hold.
+  `embeddington releases default NAME` picks another, and `embeddington releases default
+  current` goes back. Each response's `release_applied` names the release it searched, and
+  when the install doesn't hold the newest release, its `warnings` say so: "This install
+  doesn't hold brazil, the newest release; searched australia."
+- **A release named** (`release="zurich"`) searches only that one. A release you don't
+  hold returns no results, with a warning listing the releases that are there.
+- **`release="all"`** searches everything in your stores at once.
+
+A release whose add stopped part way is never searched by name: naming it matches nothing,
+as for a release you don't hold, until `embeddington releases add NAME` finishes it.
+`release="all"` still reaches whatever part of it is in the stores.
+
+`embeddington_status` reports the same: `releases` gives `present` (the releases in your
+stores, less any half-added one), `default`, `newest`, `available` (the ones on offer you
+don't hold) and `partial` (the half-added ones). On a single-release install,
+`legacy_feed_retires_on` gives the day its feed stops updating, and every tool response
+carries this warning
+([moving off the single-release feed](updates.md#moving-off-the-single-release-feed)):
+
+> This install follows the single-release feed, which stops updating on 2027-03-10. Run
+> `embeddington releases migrate` to move to per-release feeds.
+
+From that day on it says "stopped" in place of "stops". The update receipt says the same.
+
+None of this needs a restart. The tools read the release files in your
+[state directory](configuration.md#the-state-directory) on every call, so a new default
+counts on the next search, and a release you add can be searched by name within a minute
+(the list of releases in the stores is kept for up to 60 seconds). On a single-release
+install, graph searches also take in the older shared graph data tagged Zurich. Once an
+install holds releases, the installer sets `EMBEDDINGTON_LEGACY_RELEASES=` (empty) in
+`mcp/.env` and Zurich is a release of its own; the tools pick that change up on their next
+call too.
+
 ## Slash commands
 
 Launch Claude Code from the clone and nine commands come with it — thin wrappers over the

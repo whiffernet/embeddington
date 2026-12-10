@@ -209,15 +209,39 @@ class _FakeCollection:
         return iter(hits if limit is None else hits[:limit])
 
 
+class _FakeCursor:
+    """What python-arango's ``aql.execute`` returns: an iterator over the rows, and ``close``.
+
+    Each ``close`` is counted on the fake AQL API (``closed``), so a test can check that every
+    cursor the writer opened (``opened``) was closed, as the real one frees its server result.
+    """
+
+    def __init__(self, rows, aql):
+        self._rows = iter(rows)
+        self._aql = aql
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self._rows)
+
+    def close(self, ignore_missing=False):
+        self._aql.closed += 1
+
+
 class _FakeAql:
     """Runs ONLY the writer's own AQL constants, matched by exact text.
 
     A query formatted with values (rather than bind variables) would not equal any constant
-    and fails here, so the fake doubles as a check that the writer binds its values.
+    and fails here, so the fake doubles as a check that the writer binds its values. Every
+    cursor it hands out is counted in ``opened``, and every close of one in ``closed``.
     """
 
     def __init__(self, db):
         self._db = db
+        self.opened = 0
+        self.closed = 0
 
     def execute(self, query, bind_vars=None, batch_size=None, **cursor_options):
         """Run one writer AQL constant; ``cursor_options`` (``stream``, ``ttl``) are accepted.
@@ -244,6 +268,7 @@ class _FakeAql:
             w._AQL_COUNT_EDGES_WITH_RELEASE: lambda: [sum(1 for d in docs if _prov_has(d, rel))],
             w._AQL_ENTITIES_TAGGED: lambda: [d for d in docs if _tagged(d, rel)],
             w._AQL_COUNT_ENTITIES_TAGGED: lambda: [sum(1 for d in docs if _tagged(d, rel))],
+            w._AQL_BARE_ENTITIES: lambda: [d for d in docs if d.get("releases") == []],
             w._AQL_IDS_WITH_EDGES: lambda: sorted(
                 {x for d in docs for x in (d["_from"], d["_to"]) if x in bind["ids"]}
             ),
@@ -258,7 +283,8 @@ class _FakeAql:
             ),
         }
         assert query in handlers, f"unexpected AQL (values must be bound): {query!r}"
-        return iter(copy.deepcopy(handlers[query]()))
+        self.opened += 1
+        return _FakeCursor(copy.deepcopy(handlers[query]()), self)
 
 
 def _prov_has(doc, release):

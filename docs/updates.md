@@ -2,9 +2,9 @@
 
 > _"Strikes and gutters, ups and downs."_
 
-Your graph already landed during install — the wizard restored the baseline and verified it,
-so there's nothing to import by hand. This page is about **keeping it current** afterward.
-The short version is in the [README](../README.md#roll-it-forward-staying-current).
+Your graph already landed during install — the wizard added each release you chose and
+checked it, so there's nothing to import by hand. This page is about **keeping it current**
+afterward. The short version is in the [README](../README.md#roll-it-forward-staying-current).
 
 ## Update or Repair
 
@@ -31,6 +31,65 @@ From then on, `embeddington update` does the same job from any directory.
 
 After a code update your data works immediately; to load new Claude search-tool code,
 reopen Claude Desktop (Claude Code picks it up on its next run).
+
+## Each release on its own feed
+
+Every release you hold updates from its own feed, on its own, and one that fails stops
+only itself: the others still update, and the receipt gives the failed one its card. Each
+release is one of two kinds, which `embeddington releases` shows:
+
+- **follows the current release** (`follow-current`). A fresh install's current release
+  (Brazil today) is this kind. When the index's current release moves on to one you don't
+  hold, the update adds it on its own, as this kind, and once it's complete it proposes
+  dropping the release it replaces, unless you named that one with `embeddington releases
+  default`. The drop waits in Pending for `embeddington approve`.
+- **pinned** (`pinned`). It stays on its release and is never proposed for a drop. The other releases
+  a fresh install adds are pinned. `embeddington releases pin NAME` pins one, and
+  `--off` makes it follow again.
+
+Nothing else is added or dropped without your yes. A release on offer that you don't hold is
+proposed for adding. A release whose feed stops being offered keeps its data and is reported
+as no longer offered; nothing is dropped. A frozen release (listed as `frozen since <date>`)
+gets no more updates from its feed. Proposals appear in `embeddington pending`.
+
+## Moving off the single-release feed
+
+An install made before per-release feeds follows the **single-release feed**, which
+**stops updating on 2027-03-10**. It keeps working after that day; only its updates stop.
+Once the feed announces the day, the update's receipt, `embeddington check`'s `feed` row and
+every Claude tool response name it, with the command that moves the install:
+
+```bash
+embeddington releases migrate                      # every release on offer
+embeddington releases migrate --releases brazil   # or only the ones you name, comma-separated
+```
+
+It shows what it will back up, remove, download and need on disk, and asks first (with no
+one to ask, it waits in Pending). Then it:
+
+1. backs up your stores into `<state>/releases/backups/migrate-<time>/` (a Qdrant snapshot
+   and a graph dump; under 1 GB for today's single-release data, which measured about
+   890 MB, and the preview's figure is a cautious upper bound) and checks the backup before
+   anything else happens. `<state>` is your
+   [state directory](configuration.md#the-state-directory);
+2. removes the single-release data;
+3. adds each release you chose from its own feed. The current one follows the current
+   release; the others are pinned.
+
+`embeddington releases migrate --undo` puts the single-release install back from that backup.
+The backup is kept for 14 days after the migrate finishes; the first update after that
+(the daily job included) removes it, and from then on the migrate can't be undone. The
+`embeddington releases` commands themselves never remove a backup. An undo keeps the backup
+it restored from, and the first update 14 days after the backup was taken removes that too.
+`embeddington releases list` and `embeddington status` show every backup still on disk.
+
+A migrate that stops part way (a lost connection, a closed laptop) is finished by running
+the same command again, `--releases` and all: it takes no second backup and adds only what
+it hasn't. `--undo` works on a stopped migrate too. Until it is finished or undone, nothing
+else may change your releases. Run it again with fewer releases than before, and a release
+whose add was cut off part way can stay partly in your stores. It stays until you add it
+again (`embeddington releases add NAME`), which clears it first, and
+`embeddington releases list` names it until then.
 
 ## The daily job
 
@@ -73,8 +132,9 @@ reported anywhere: the record is a local file, read locally, and removed by
 `embeddington-setup --uninstall`.
 
 If you'd rather run the data-only piece by hand for some reason — diffs and the keyword
-index, no container/config/venv changes — `embeddington-consume update` is still there; see
-[configuration.md](configuration.md#flags) for its flags.
+index, no container/config/venv changes — `embeddington-consume update` is still there for a
+single-release install; see [configuration.md](configuration.md#flags) for its flags. It
+won't touch an install that holds releases ([EMB-97](troubleshooting.md#emb-97)).
 
 ## Auto-updates on your platform
 
@@ -103,11 +163,19 @@ just works. Each platform has a wrinkle worth knowing:
 
 ## Re-baselines
 
-Most runs are tiny — just the newer diffs. The exception is a **re-baseline**: after the
-publisher compacts history, the next update does a full restore — it **drops and recreates**
-the local Qdrant collection from the baseline's manifest config, streams every point back in,
-then restores the Arango dump on top (several minutes; the same few-hundred-MB download as any
-other baseline). That's expected, not an error.
+Most runs are tiny — just the newer diffs. The exception is a **re-baseline**: the publisher
+compacts a feed's history and cuts a new baseline.
+
+On an install that holds releases, the update doesn't restore it on its own. It reports that
+release as needing a re-add, applies nothing to it, and proposes adding it again: a fresh
+download of that one release, which replaces what your stores hold of it and leaves the other
+releases as they are. The proposal waits in `embeddington pending` for `embeddington approve`;
+until then the release keeps the data it has.
+
+A single-release install restores the new baseline in its next update, a full restore — it
+**drops and recreates** the local Qdrant collection from the baseline's manifest config,
+streams every point back in, then restores the Arango dump on top (several minutes; the same
+few-hundred-MB download as any other baseline). That's expected, not an error.
 
 > _"This aggression will not stand, man."_ — your old chunks, overruled. A baseline is a
 > complete statement of the corpus, not a suggestion.
@@ -118,8 +186,22 @@ the new one, two copies of every document, and nobody wants that in their rug.
 
 ## What it prints
 
-**First run** (or the first run after a new baseline is cut) restores the
-whole graph:
+`embeddington update` ends with a receipt. On an install that holds releases, it gives one
+line per release; a release that failed gets its error card after the receipt:
+
+```
+  Data:     228,111 vectors · 512,463 entities
+  Releases: brazil: applied 2 update(s) (follows the current release)
+            australia: already current (pinned)
+            zurich: already current (pinned)
+  Stack, index, and settings already current.
+```
+
+A release can also read `added`, `incomplete, so it needs adding again`, `no longer offered`
+or `failed`.
+
+The single-release updater, `embeddington-consume update`, prints its own summary. Its
+**first run** (or the first run after a new baseline is cut) restores the whole graph:
 
 ```
 Embeddington update complete.
@@ -150,17 +232,22 @@ it just loaded was already current. Nothing more to fetch, man.
 
 > _"The word you're looking for is 'Yes.'"_
 
-- A **manifest** on the `diffs` release lists the current baseline and an ordered,
-  SHA-chained list of diffs. The CLI tracks a local **cursor** (the last point it applied).
-- On each run it computes the shortest path to current: restore the latest baseline if it
-  has no usable cursor, otherwise apply the contiguous diffs after its cursor.
+- The release index (`releases.json` on the `releases` GitHub release) lists every release
+  on offer and the GitHub release that holds its feed (`feed-<name>`). Each feed's
+  **manifest** lists its current baseline and an ordered, SHA-chained list of diffs; the
+  single-release feed's manifest is on the `diffs` release. The install tracks a local
+  **cursor** per release (the last point it applied).
+- On each run it computes the shortest path to current: apply the contiguous diffs after the
+  cursor. With no usable cursor, the single-release updater restores the latest baseline, and
+  a release is proposed for adding again ([re-baselines](#re-baselines)).
 - Every download is checksum-verified, every write is keyed (upsert/delete by id), and the
   cursor only advances after a diff fully applies — so an interrupted diff-apply run resumes
   cleanly at the next diff. An interrupted baseline download restarts that one asset from
   zero (it streams to disk, so it won't eat your RAM doing it). This aggression toward data
   loss will not stand.
-- A full baseline restore also warms the MCP server's lexical search index (`chunk_text`)
-  as part of the import, so hybrid retrieval is ready the moment the restore finishes rather
-  than on your first query. It prints its own status line (`chunk_text index: ready`); if
+- Adding a release, and a full single-release baseline restore, also fill the MCP server's
+  lexical search index (`chunk_text`) as part of the import, so hybrid retrieval is ready the
+  moment it finishes rather than on your first query; every update finishes any of it left
+  undone. The restore prints its own status line (`chunk_text index: ready`); if
   you ever restore a Qdrant snapshot by hand outside `embeddington-consume`, re-run it
   standalone with `embeddington-consume ensure-index`.

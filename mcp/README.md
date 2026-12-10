@@ -86,16 +86,18 @@ The server reads its connection details from the environment (set them in the
 `.mcp.json` / Desktop `env` block, or a `.env` next to `server.py`). New
 information is welcome to come to light here:
 
-| Variable                   | Example                       | What it points at                                                           |
-| -------------------------- | ----------------------------- | --------------------------------------------------------------------------- |
-| `QDRANT_URL`               | `http://localhost:6333`       | Your Qdrant instance (holds the `technology` collection).                   |
-| `ARANGO_URL`               | `http://localhost:8529`       | Your ArangoDB instance (holds the ServiceNow graph).                        |
-| `ARANGO_DATABASE`          | `technology_kg`               | The database with `entities_v2`, `relationships_v2`, `servicenow_graph_v2`. |
-| `ARANGO_USER`              | `root`                        | The Arango user the server authenticates as.                                |
-| `ARANGO_PASSWORD`          | _(required)_                  | That user's password. Unset, it's read from `ARANGO_ROOT_PASSWORD` in the clone's `consumer/.env`; with neither, the server refuses to start. |
-| `EMBED_URL`                | `http://localhost:8100/embed` | The local embedding service, producing 1024-dim `bge-m3` vectors.           |
-| `EXTRA_QDRANT_COLLECTIONS` | _(unset)_                     | Optional. Additional collections to allow, as `name:embed_index` pairs.     |
-| `EMBEDDINGTON_KG_SCHEMA`   | `v2` (default)                | Which physical Arango collection/graph generation to read. See below.       |
+| Variable                       | Example                       | What it points at                                                                                                                             |
+| ------------------------------ | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `QDRANT_URL`                   | `http://localhost:6333`       | Your Qdrant instance (holds the `technology` collection).                                                                                     |
+| `ARANGO_URL`                   | `http://localhost:8529`       | Your ArangoDB instance (holds the ServiceNow graph).                                                                                          |
+| `ARANGO_DATABASE`              | `technology_kg`               | The database with `entities_v2`, `relationships_v2`, `servicenow_graph_v2`.                                                                   |
+| `ARANGO_USER`                  | `root`                        | The Arango user the server authenticates as.                                                                                                  |
+| `ARANGO_PASSWORD`              | _(required)_                  | That user's password. Unset, it's read from `ARANGO_ROOT_PASSWORD` in the clone's `consumer/.env`; with neither, the server refuses to start. |
+| `EMBED_URL`                    | `http://localhost:8100/embed` | The local embedding service, producing 1024-dim `bge-m3` vectors.                                                                             |
+| `EXTRA_QDRANT_COLLECTIONS`     | _(unset)_                     | Optional. Additional collections to allow, as `name:embed_index` pairs.                                                                       |
+| `EMBEDDINGTON_KG_SCHEMA`       | `v2` (default)                | Which physical Arango collection/graph generation to read. See below.                                                                         |
+| `EMBEDDINGTON_DEFAULT_RELEASE` | _(unset)_                     | Optional. Overrides the install's saved default release for a call that names none; `all` searches every release.                             |
+| `EMBEDDINGTON_LEGACY_RELEASES` | _(unset)_                     | Releases whose older shared graph data stays in every release scope. Unset means `zurich`; empty means none. See below.                       |
 
 ### Schema generations
 
@@ -169,21 +171,48 @@ hands Claude both the documents and the connected structure, so it has the most 
 over in one shot. Six more are for targeted drill-downs once you know where you're
 headed, and `embeddington_status` says whether the stack behind them is up.
 
-| Tool                                      | What it does                                                                                                                                            | Needs embed service? |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
-| `enrich(query, entity_hints, top_k)`      | **The default move** — vector search **and** KG entity match + 1-hop neighbors, in parallel. The richest single call.                                   | Yes                  |
-| `vector_search(query, collection, limit)` | Raw vector search against an allowlisted Qdrant collection (defaults to `technology`).                                                                  | Yes                  |
-| `kg_find_entities(text, limit)`           | Fuzzy-match entity names; relevance-ranked, hub entities win.                                                                                           | No                   |
-| `kg_get_entity(entity_id)`                | Fetch one full entity document by its `_id`.                                                                                                            | No                   |
-| `kg_neighbors(entity_id, depth, types)`   | Traverse connected entities + edges around a node (depth 1–3).                                                                                          | No                   |
-| `kg_path(from_id, to_id, max_hops)`       | Shortest usable path between two entities; suppresses release-mediated paths and abstains (with the hub named) instead of returning a hub-mediated one. | No                   |
-| `kg_schema()`                             | List the entity types and relationship predicates in the graph.                                                                                         | No                   |
-| `embeddington_status()`                   | Whether the local stack is up, and the commands that fix it when it isn't. Answers even while the stack is down.                                        | No                   |
+| Tool                                               | What it does                                                                                                                                            | Needs embed service? |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
+| `enrich(query, entity_hints, top_k, release)`      | **The default move** — vector search **and** KG entity match + 1-hop neighbors, in parallel. The richest single call.                                   | Yes                  |
+| `vector_search(query, collection, limit, release)` | Raw vector search against an allowlisted Qdrant collection (defaults to `technology`).                                                                  | Yes                  |
+| `kg_find_entities(text, limit, release)`           | Fuzzy-match entity names; relevance-ranked, hub entities win.                                                                                           | No                   |
+| `kg_get_entity(entity_id)`                         | Fetch one full entity document by its `_id`.                                                                                                            | No                   |
+| `kg_neighbors(entity_id, depth, types, release)`   | Traverse connected entities + edges around a node (depth 1–3).                                                                                          | No                   |
+| `kg_path(from_id, to_id, max_hops, release)`       | Shortest usable path between two entities; suppresses release-mediated paths and abstains (with the hub named) instead of returning a hub-mediated one. | No                   |
+| `kg_schema()`                                      | List the entity types and relationship predicates in the graph.                                                                                         | No                   |
+| `embeddington_status()`                            | Whether the local stack is up, and the commands that fix it when it isn't. Answers even while the stack is down.                                        | No                   |
 
 The install fields `embeddington_status` reports, the client record (`mcp_clients.json`,
 at most 20 clients) and the "updates have stopped" notice apply only to a clone the installer
 manages; any other deployment of the server reads none of the installer's records and
 writes nothing.
+
+### Releases
+
+An install can hold several ServiceNow docs releases (Zurich, Australia, Brazil). The five
+search tools take `release`: omit it to search the install's default release (the newest,
+unless the user chose another), name one to scope to it, or pass `all` to span every
+release. A name the stores don't hold returns nothing, plus a warning listing the releases
+present. A release whose add stopped part way matches nothing by name, as if absent, though
+`all` still reaches whatever part of it is in the stores. Each response says what it
+searched: `release_applied` (the release, or `all`) and `release_source` (`explicit`, `env`
+for `EMBEDDINGTON_DEFAULT_RELEASE`, `manifest` for the install's saved default,
+`sole-release` or `no-releases`).
+
+On a clone the installer manages, every tool response can end its `warnings` with install
+notes: the install doesn't hold the newest release (on a call that searched the saved
+default); a single-release install's feed stops updating on a given day, or has stopped,
+and `embeddington releases migrate` moves it; or `mcp/.env` holds an
+`EMBEDDINGTON_LEGACY_RELEASES` value that can't be used. `embeddington_status` adds
+`releases` (`present`, `default`, `newest`, `available`, `partial`) and, on a
+single-release install, `legacy_feed_retires_on`.
+
+`EMBEDDINGTON_LEGACY_RELEASES` names the releases whose older shared graph data (provenance
+`pdf-legacy`) every release scope keeps. Unset, it means `zurich`, which keeps a
+single-release install's graph whole. The installer writes it empty once the install holds
+releases (Zurich is then a release of its own) and removes it again on
+`embeddington releases migrate --undo`. Unless it was set in the server's own environment,
+the server re-reads it from `mcp/.env` whenever that file changes, so no restart is needed.
 
 `vector_search` and `enrich` embed the query first, so they need `EMBED_URL`
 reachable. The `kg_*` traversal tools talk to ArangoDB only — pure graph, no

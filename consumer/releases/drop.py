@@ -19,8 +19,10 @@ A drop runs in a fixed order while it holds the install lock:
 5. When every check passes, the release leaves the state (and the default, if it was the
    default), the search defaults are published, the marker is deleted, and the release's
    journals are deleted, this drop's own included: the feed can download the release again.
-   A release the index no longer offers cannot be downloaded again, so this drop's own journal
-   is then kept as the only copy (older ones still go). Otherwise, or if step 3 or 4 fails,
+   A release the index no longer offers cannot be downloaded again, so every journal of it is
+   then kept, this drop's and the older ones: a drop killed part way and run again journals
+   only what the killed run left, so an older journal can be the only full copy. Otherwise,
+   or if step 3 or 4 fails,
    the state file is left as it was and the stores are put back from the journal, which is
    then checked the same way (every other release's counts and the release's own, and every
    journaled document as the journal has it). The journal is renamed
@@ -30,7 +32,9 @@ A drop runs in a fixed order while it holds the install lock:
 
 A drop killed outright (SIGKILL, the OOM killer, a power cut) runs no rollback. Its marker then
 stays: the next update reports the release ``needs-readd`` and incomplete and applies nothing
-to it, and running the drop again (or adding the release again) finishes the job.
+to it, and running the drop again (or adding the release again) finishes the job. A removal
+killed after its edge pass can leave entities with no release and no edge; every removal ends
+by sweeping those, so the drop run again deletes them too (and its preview counts them).
 
 The preview's counts are worked out from reads alone, with the same ``release_ops`` rules the
 removal uses; the drop is never run on a copy to find them. The undo for a finished drop is
@@ -57,6 +61,7 @@ from consumer.releases import add as add_mod
 from consumer.releases import state as state_mod
 from consumer.releases import stores
 from consumer.releases.errors import (
+    DiskFull,
     LastReleaseRefused,
     ReleaseCheckFailed,
     ReleaseNotHeld,
@@ -87,15 +92,17 @@ class DropPreview:
         entities_untagged: Entities that lose this release's tag and stay.
         entities_deleted: Entities deleted: tagged with this release and left with no release
             and no edge, plus entities already untagged by an earlier drop whose last edge
-            this drop deletes.
+            this drop deletes, plus entities an earlier drop that did not finish left with no
+            release and no edge (the sweep).
         others: Every other held release's counts, which the drop must leave as they are.
         offered: The release index still offers the release, so a re-add can download it
             again. When it does not, the drop cannot be undone, and its journal is kept.
         default_reset: The release is the install's named default, so the default goes back
             to "current".
         journal: Where the drop's before-images are kept: set only after a verified drop of a
-            release the index no longer offers (the journal is then the only copy). None in a
-            preview, and after a verified drop of an offered release, whose journal is deleted.
+            release the index no longer offers, whose journals (this one and any older one)
+            are all kept. None in a preview, and after a verified drop of an offered release,
+            whose journals are deleted.
     """
 
     release: str
@@ -178,7 +185,7 @@ class _Plan:
 
 
 def _plan(release: str, arango) -> _Plan:
-    """Walk the edge pass, the entity pass and the orphan pass of a removal, reading only.
+    """Walk the edge pass, the entity pass, the orphan pass and the sweep of a removal, reading.
 
     ``stores.remove_release_data`` deletes an edge when ``trim_edge_provenance`` leaves it
     nothing, and asks whether an entity has edges AFTER that. Here the same question is asked
@@ -218,6 +225,13 @@ def _plan(release: str, arango) -> _Plan:
         bare = [e for e in arango.get_entities(keys).values() if _is_bare(e)]
         if bare:
             plan.entities_deleted += len(deleted(bare))
+
+    # The sweep: a bare entity that no edge touches even now (a drop killed before its orphan
+    # pass left it) goes too. One with any edge is the orphan pass's, counted above or kept.
+    # The removal picks them with this same selection, so the two counts cannot drift apart.
+    for _, keys in stores.sweep_pages(arango, release):
+        plan.deleted.update(keys)
+        plan.entities_deleted += len(keys)
     return plan
 
 
@@ -254,10 +268,10 @@ def write_journal(
 
     - every point of the release, with its vector;
     - every edge with an entry for the release;
-    - every entity tagged with the release;
-    - every entity with an empty ``releases`` list at either end of such an edge. The orphan
-      pass deletes these when it deletes their last edge; all of them are kept, not only the
-      ones the preview expects to go, so a faulty trim can be undone as well.
+    - every entity with an empty ``releases`` list. The orphan pass deletes one when it deletes
+      its last edge, and the sweep one that no edge touches; all of them are kept, not only
+      the ones the preview expects to go, so a faulty trim or sweep can be undone as well;
+    - every entity tagged with the release.
 
     The journal is moved into place only if nothing is at ``path``: it never replaces a file.
 
@@ -273,6 +287,8 @@ def write_journal(
 
     Raises:
         FileExistsError: A file is already at ``path``; it is left as it was.
+        DiskFull: The disk filled up while it was written (``ENOSPC``); the part file is
+            removed, as on any failure.
     """
     path = Path(path)
     created = now() if now is not None else datetime.now(UTC).isoformat(timespec="seconds")
@@ -289,8 +305,10 @@ def write_journal(
             fh.flush()
             os.fsync(fh.fileno())  # on disk before the drop changes anything
         _move_no_clobber(part, path)
-    except BaseException:
+    except BaseException as exc:
         part.unlink(missing_ok=True)
+        if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+            raise DiskFull("the drop's journal", path.parent) from exc
         raise
     return path
 
@@ -339,16 +357,15 @@ def _journal_docs(sink, release: str, qdrant, arango) -> None:
     for page in qdrant.scroll_points_in_release(release, batch=QDRANT_BATCH):
         for point in page:
             _line(sink, {"kind": "point", "doc": point})
-    bare_seen: set[str] = set()
     for batch in arango.iter_edges_with_release(release):
-        ends: set[str] = set()
         for edge in batch:
             _line(sink, {"kind": "edge", "doc": edge})
-            ends.update(handle.split("/", 1)[1] for handle in (edge["_from"], edge["_to"]))
-        for key, entity in sorted(arango.get_entities(sorted(ends - bare_seen)).items()):
-            if _is_bare(entity):
-                bare_seen.add(key)
-                _line(sink, {"kind": "entity", "doc": entity})
+    # Every bare entity: every page the sweep's selection reads, so whatever it picks is kept.
+    # The orphan pass's candidates (bare entities at the ends of the release's edges) are
+    # among them too.
+    for candidates, _ in stores.sweep_pages(arango, release):
+        for entity in candidates:
+            _line(sink, {"kind": "entity", "doc": entity})
     for batch in arango.iter_entities_tagged(release):
         for entity in batch:
             _line(sink, {"kind": "entity", "doc": entity})
@@ -479,15 +496,15 @@ def _write_drop_marker(marker: Path, release: str, started: str) -> None:
     marker.write_text(json.dumps(doc) + "\n", encoding="utf-8")
 
 
-def _delete_older_journals(folder: Path, release: str, keep: Path | None) -> None:
-    """Delete every journal of ``release`` in ``folder`` except ``keep`` and the kept ones.
+def _delete_journals(folder: Path, release: str) -> None:
+    """Delete every journal of ``release`` in ``folder`` except the rolled-back ones.
 
     A rolled-back drop's journal (``...-rolled-back.jsonl.zst``) is never deleted. A release's
     name can be another's prefix (``a`` and ``a-x``), so a file counts as this release's only
-    when its header names it. With ``keep`` None, the drop's own journal goes too.
+    when its header names it.
     """
     for path in folder.glob(f"drop-{release}-*{_SUFFIX}"):
-        if path == keep or path.name.endswith(_KEPT):
+        if path.name.endswith(_KEPT):
             continue
         if _journal_release(path) == release:
             path.unlink(missing_ok=True)
@@ -646,7 +663,7 @@ def drop_release(
 
     Returns:
         What the drop did. Its counts equal ``preview_drop``'s. ``journal`` is set only when the
-        journal is kept: the release is no longer offered.
+        journals are kept (this one and any older one): the release is no longer offered.
 
     Raises:
         InstallBusy: Another change holds the install lock; nothing was read or written.
@@ -707,10 +724,15 @@ def drop_release(
 
         state_mod.publish_search_defaults(state_dir, current, index)
         marker.unlink(missing_ok=True)
-        # A verified drop's journal has done its job: the feed can download the release again.
-        # A release the index no longer offers cannot be downloaded, so its journal is kept.
-        kept = None if preview.offered else journal
-        _delete_older_journals(folder, name, keep=kept)
+        # A verified drop's journals have done their job: the feed can download the release
+        # again. A release the index no longer offers cannot be downloaded, so all of them are
+        # kept: when this drop re-ran a killed one, this journal holds only what the killed run
+        # left, and the killed run's journal is the only full copy (R58).
+        kept = None
+        if preview.offered:
+            _delete_journals(folder, name)
+        else:
+            kept = journal
         return DropPreview(
             release=name,
             points=removed.points,

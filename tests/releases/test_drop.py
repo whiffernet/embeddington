@@ -395,7 +395,7 @@ def test_a_verified_drop_of_a_release_no_longer_offered_keeps_its_journal(tmp_pa
     assert preview.offered is False and result.offered is False
     own = f"drop-a-{_stamp(LATER)}.jsonl.zst"
     assert result.journal == folder / own and result.journal.exists()  # the only copy left
-    assert _backups(stack) == [own]  # the older one goes, as before
+    assert _backups(stack) == [older, own]  # and an older one may be the only full copy (R58)
 
 
 def test_the_preview_says_whether_the_release_is_still_offered(tmp_path):
@@ -929,6 +929,45 @@ def test_write_journal_never_replaces_a_file(tmp_path):
     assert str(stack.state_dir) not in str(err.value)
 
 
+def test_a_disk_that_fills_while_the_journal_is_written_stops_the_drop_cleanly(
+    tmp_path, monkeypatch
+):
+    """Minor 2: ENOSPC part way through the journal is DiskFull (its own card, not EMB-99):
+    the half-written part file is removed, and nothing else was changed."""
+    import errno
+
+    stack = _stack(tmp_path, "a", "b")
+    before = stack.snapshot()
+
+    def fills_the_disk(sink, *args, **kwargs):
+        sink.write(b"x" * 4096)
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(drop_mod, "_journal_docs", fills_the_disk)
+
+    with pytest.raises(errors.DiskFull) as raised:
+        _drop(stack, "a")
+
+    folder = stack.state_dir.joinpath(*BACKUPS)
+    assert raised.value.folder == folder and "journal" in raised.value.what
+    assert isinstance(raised.value.__cause__, OSError)
+    assert list(folder.iterdir()) == []  # no .part file, no journal
+    assert stack.snapshot() == before
+    assert not state.restoring_path(stack.state_dir, "a").exists()
+
+
+def test_any_other_journal_write_failure_is_raised_as_it_was(tmp_path, monkeypatch):
+    """Only a full disk becomes DiskFull; a permission error, say, is still what it was."""
+    stack = _stack(tmp_path, "a", "b")
+
+    def refused(*_a, **_k):
+        raise PermissionError("read-only folder")
+
+    monkeypatch.setattr(drop_mod, "_journal_docs", refused)
+    with pytest.raises(PermissionError):
+        _drop(stack, "a")
+
+
 def _restore_then(monkeypatch, after):
     """Run the real restore, then ``after(qdrant, arango)``: a restore that falls short."""
     real_restore = drop_mod._restore
@@ -1027,24 +1066,25 @@ class Killed(BaseException):
     """Stands in for the process being killed: nothing in the engine handles it."""
 
 
-def _killed_in_the_removal(monkeypatch, stack, *, at="put_entities"):
-    """Kill a drop of ``a`` part way through its removal, as SIGKILL or the OOM killer would.
+def _killed_in_the_removal(monkeypatch, stack, *, at="put_entities", name="a", index=None):
+    """Kill a drop of ``name`` part way through its removal, as SIGKILL or the OOM killer would.
 
-    The removal deletes a's points and walks its edges, then dies at the first ``at`` write.
-    A real kill also skips the rollback, so ``_roll_back`` dies too: nothing after the kill runs.
+    The removal deletes the release's points and walks its edges, then dies at the first ``at``
+    write. A real kill also skips the rollback, so ``_roll_back`` dies too: nothing after the
+    kill runs.
     """
 
     def dead(*args, **kwargs):
         raise Killed("the process is gone")
 
-    def hook(name):
-        if name == at:
-            raise Killed(f"killed in {name}")
+    def hook(write):
+        if write == at:
+            raise Killed(f"killed in {write}")
 
     with monkeypatch.context() as m:
         m.setattr(drop_mod, "_roll_back", dead)
         with pytest.raises(Killed):
-            _drop(stack, "a", arango=fx.GuardedWriter(stack.arango, hook))
+            _drop(stack, name, index=index, arango=fx.GuardedWriter(stack.arango, hook))
 
 
 def _update_all(stack):
@@ -1259,3 +1299,144 @@ def test_part_files_are_cleaned_up_even_when_the_drop_is_then_refused(tmp_path):
         _drop(stack, "a")
 
     assert _backups(stack) == []
+
+
+# --- PR 190's final review, carried over: a killed drop run again (R58, R59) ---
+
+
+def test_running_a_killed_drop_of_a_retired_release_again_keeps_the_killed_runs_journal(
+    tmp_path, monkeypatch
+):
+    """The killed run's journal is whole (it is written before the removal starts); the re-run
+    journals only what the killed run left. Nothing can download a retired release again, so
+    the killed run's journal is the only full copy and must survive the re-run.
+    """
+    stack = _stack(tmp_path, "a", "b")
+    retired = _retired(stack, "a")
+    folder = stack.state_dir.joinpath(*BACKUPS)
+    _killed_in_the_removal(monkeypatch, stack, index=retired)
+    first = folder / f"drop-a-{_stamp(fx.NOW)}.jsonl.zst"
+    whole = _journal(first)
+    assert len(_by_kind(whole, "point")) == 2 and len(_by_kind(whole, "edge")) == 2
+
+    result = _drop(stack, "a", now=LATER, index=retired)
+
+    own = folder / f"drop-a-{_stamp(LATER)}.jsonl.zst"
+    assert result.journal == own and own.exists()
+    assert first.exists() and _journal(first) == whole  # the only full copy of a, kept
+    assert _backups(stack) == [first.name, own.name]
+
+
+def _edgeless(stack, key):
+    """Whether no edge in the live graph touches entity ``key``."""
+    handle = fx.eid(key)
+    edges = stack.live.collections[fx.RELATIONSHIPS].values()
+    return all(handle not in (d["_from"], d["_to"]) for d in edges)
+
+
+@pytest.mark.parametrize("at", ["put_entities", "delete_entities"])
+def test_running_a_killed_drop_again_sweeps_the_bare_entity_it_left_with_no_edge(
+    tmp_path, monkeypatch, at
+):
+    """Dropping b deletes RX, the last edge of the bare X. Killed after the edge pass and before
+    the orphan pass reached X, the drop leaves X bare with no edge; the re-run deletes it.
+    """
+    clean = _bare_x(tmp_path / "clean")
+    _drop(clean, "b", now=LATER)
+    stack = _bare_x(tmp_path / "killed")
+    _killed_in_the_removal(monkeypatch, stack, at=at, name="b")
+    ents = stack.live.collections[fx.ENTITIES]
+    assert ents["X"]["releases"] == [] and _edgeless(stack, "X")  # what nothing swept before
+    preview = _preview(stack, "b")
+
+    result = _drop(stack, "b", now=LATEST)
+
+    assert "X" not in ents
+    assert ents["Y"]["releases"] == [] and not _edgeless(stack, "Y")  # c's RY still holds Y
+    assert _promised(result) == _promised(preview)  # the preview counted X too
+    assert stack.docs() == clean.docs()
+    assert not state.restoring_path(stack.state_dir, "b").exists()
+
+
+def test_the_journal_holds_a_bare_entity_with_no_edge_and_a_rollback_puts_it_back(
+    tmp_path, monkeypatch
+):
+    stack = _bare_x(tmp_path)
+    _killed_in_the_removal(monkeypatch, stack, at="put_entities", name="b")
+    x_before = copy.deepcopy(stack.live.collections[fx.ENTITIES]["X"])
+
+    path = drop_mod.write_journal(
+        "b", qdrant=stack.qdrant, arango=stack.arango, path=tmp_path / "j.jsonl.zst"
+    )
+    assert _by_kind(_journal(path), "entity")["X"] == x_before  # the sweep can delete it
+
+    before = stack.snapshot()
+
+    def miscounted(qdrant, arango, removed):  # the real removal ran, the sweep included
+        assert "X" not in stack.live.collections[fx.ENTITIES]
+        return dataclasses.replace(removed, points=removed.points + 1)
+
+    _remove_then(monkeypatch, miscounted)  # so the re-run fails its checks and rolls back
+    with pytest.raises(errors.ReleaseCheckFailed, match="rolled back to how they were"):
+        _drop(stack, "b", now=LATEST)
+
+    assert stack.live.collections[fx.ENTITIES]["X"] == x_before
+    assert _without_backups(stack.snapshot()) == _without_backups(before)
+
+
+# --- task 8b fix round: one sweep selection for the preview, the removal and the journal ---
+
+
+def _sweep_pages_then(monkeypatch, change):
+    """Replace ``stores.sweep_pages`` by ``change(real_pages, arango, release)``."""
+    real = getattr(stores, "sweep_pages", None)
+
+    def pages(arango, release):
+        return change(real, arango, release)
+
+    monkeypatch.setattr(stores, "sweep_pages", pages, raising=False)
+
+
+def test_one_sweep_selection_drives_both_the_preview_and_the_removal(tmp_path, monkeypatch):
+    """The preview must promise exactly what the removal does (R22b), so the sweep's choice is
+    made once: a selection that keeps X is kept by both, and the drop still verifies.
+    """
+    stack = _bare_x(tmp_path)
+    _killed_in_the_removal(monkeypatch, stack, at="put_entities", name="b")
+
+    def keeps_x(real, arango, release):
+        for page, keys in real(arango, release):
+            yield page, [key for key in keys if key != "X"]
+
+    _sweep_pages_then(monkeypatch, keeps_x)
+    preview = _preview(stack, "b")
+
+    result = _drop(stack, "b", now=LATEST)
+
+    ents = stack.live.collections[fx.ENTITIES]
+    assert ents["X"]["releases"] == [] and _edgeless(stack, "X")  # the one selection kept it
+    assert _promised(result) == _promised(preview)
+
+
+def test_whatever_the_sweep_selection_picks_is_journaled_and_a_rollback_puts_it_back(
+    tmp_path, monkeypatch
+):
+    """The journal keeps every page the selection reads, so even a faulty selection (here one
+    that also picks Z, an entity a still holds) is undone in full once the checks catch it.
+    """
+    stack = _stack(tmp_path, "a", "b")
+    z = {k: v for k, v in fx.entity("a", "Z").items() if k not in ("_key", "_id", "_rev")}
+    stack.arango.put_entity("Z", z)
+    z_before = copy.deepcopy(stack.live.collections[fx.ENTITIES]["Z"])
+    before = stack.snapshot()
+
+    def also_z(real, arango, release):
+        yield [arango.get_entities(["Z"])["Z"]], ["Z"]
+        yield from real(arango, release)
+
+    _sweep_pages_then(monkeypatch, also_z)
+    with pytest.raises(errors.ReleaseCheckFailed, match="rolled back to how they were"):
+        _drop(stack, "b")
+
+    assert stack.live.collections[fx.ENTITIES]["Z"] == z_before
+    assert _without_backups(stack.snapshot()) == _without_backups(before)
