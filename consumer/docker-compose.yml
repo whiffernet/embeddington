@@ -39,9 +39,15 @@ services:
     # edge cache, AQL query limits) as if the host had exactly that much RAM, and
     # mem_limit is a hard cgroup backstop. See .env.example for how to tune it.
     mem_limit: ${ARANGO_MEMORY_CAP:-4g}
+    # The root password, ARANGO_ROOT_PASSWORD, comes from .env through env_file, never by
+    # ${...} interpolation: compose lets a variable exported in your shell override an
+    # interpolated .env value, but never an env_file one. An export used to win here, so
+    # Arango was created with a password that consumer/.env (which every other part of
+    # embeddington reads) didn't have, and every call got HTTP 401 (issue 193).
+    # Compose stops if .env is missing. It no longer stops when .env lacks the password:
+    # then the Arango image refuses to initialize a new store and the container exits.
+    env_file: .env
     environment:
-      # Required — set this in .env (compose fails fast if unset).
-      - ARANGO_ROOT_PASSWORD=${ARANGO_ROOT_PASSWORD:?set ARANGO_ROOT_PASSWORD in .env}
       - ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY=${ARANGO_MEMORY_CAP:-4G}
     ports:
       - "8529:8529"

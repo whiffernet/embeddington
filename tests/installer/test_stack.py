@@ -260,9 +260,10 @@ def test_note_is_optional(tmp_path):
 
 def test_an_exported_password_is_redacted_even_when_the_file_differs(monkeypatch, tmp_path):
     """[CRITIC] Regression for a hole found by running this against a real failing
-    container: `docker compose` resolves ${VAR} from the SHELL ENVIRONMENT first and only
-    falls back to .env, so the value actually handed to the container is not necessarily
-    the one in consumer/.env. Redacting just the file misses the value at risk."""
+    container: while the compose file interpolated the password, `docker compose` resolved
+    ${VAR} from the SHELL ENVIRONMENT before .env, so a store created then holds the
+    exported value, not consumer/.env's, and keeps it (issue 193). Redacting just the file
+    misses the value at risk."""
     (tmp_path / ".env").write_text("ARANGO_ROOT_PASSWORD=file-value\n")
     monkeypatch.setenv("ARANGO_ROOT_PASSWORD", "exported-value")
     leaky = RunResult(0, "arango | started with --server.password exported-value\n", "")

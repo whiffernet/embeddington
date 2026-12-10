@@ -130,12 +130,13 @@ def _failure_diagnostics(run, consumer_dir):
 def _known_passwords(consumer_dir, env=None):
     """Every value the container could actually have been given. Never raises.
 
-    [CRITIC] BOTH sources, not just the file. `docker compose` resolves ${VAR} from the
-    SHELL ENVIRONMENT first and falls back to the .env file, so on a box where
-    ARANGO_ROOT_PASSWORD is exported the live value is not the one in consumer/.env —
-    redacting only the file would miss the value that is genuinely at risk. Found by
-    running this path against a real failing container, where compose interpolated an
-    exported value the file knew nothing about.
+    [CRITIC] BOTH sources, not just the file. The compose file used to interpolate the
+    password, and `docker compose` resolves ${VAR} from the SHELL ENVIRONMENT before the
+    .env file, so a store created then from a shell that exported ARANGO_ROOT_PASSWORD
+    holds the exported value, not consumer/.env's. Found by running this path against a
+    real failing container. The compose file now reads the password through env_file
+    (issue 193), but such a store keeps the password it was created with, so redacting
+    only the file would miss a value that is still at risk.
     """
     env = os.environ if env is None else env
     found = [(env.get("ARANGO_ROOT_PASSWORD") or "").strip()]
