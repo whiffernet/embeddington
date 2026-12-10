@@ -143,7 +143,7 @@ HTTP 401. `embeddington check` says so on its `stores` row. When the shell you r
 exports an `ARANGO_ROOT_PASSWORD` that differs from the file's, the row names that export
 as the likely cause:
 
-```
+```text
 ✗ stores  Arango refused consumer/.env's password (HTTP 401). This shell exports a
           different ARANGO_ROOT_PASSWORD, which may have set the store's password when
           the store was first created. Fix: set ARANGO_ROOT_PASSWORD in consumer/.env
@@ -171,9 +171,11 @@ again.
 **Fix, starting over:** this **deletes your stores' data** (the graph and the search
 index), and the next install downloads it again. Remove the export from your shell and
 your shell profile, run `embeddington uninstall` and let it delete the data, then install
-again. The new store gets the password from the new install's `consumer/.env`. Removing
-the export matters even then: `embeddington-consume`, the manual install's updater, reads
-the password from the environment.
+again. The uninstall can't look inside the stores either, since it logs in with the same
+password, so it shows EMB-61 first; it still offers to delete the data. The new store gets
+the password from the new install's `consumer/.env`. Removing the export matters even then:
+`embeddington-consume`, the manual install's updater, reads the password from the
+environment.
 
 <a id="emb-10"></a>
 ### EMB-10 — no interactive terminal
@@ -343,6 +345,17 @@ cleanly.
 `consumer/.env` either doesn't exist, or exists but its `ARANGO_ROOT_PASSWORD` is
 empty or still the placeholder `change-me`. Re-run the installer to generate one, or
 open the file and set `ARANGO_ROOT_PASSWORD` to any non-empty value yourself.
+
+Install, update, `embeddington start` and a memory-cap change all check this before they
+bring the stack up, so compose never runs without a password. A `docker compose up` you
+run by hand with such a file starts an arango container that stops before Arango starts,
+so no store is created, and its log (`docker compose logs arango`) says why:
+
+```text
+embeddington: ARANGO_ROOT_PASSWORD is empty or unset in consumer/.env; set it, then run docker compose up -d again
+```
+
+The container keeps restarting until you do.
 
 <a id="emb-34"></a>
 ### EMB-34 — nothing installed here yet
