@@ -936,3 +936,36 @@ def test_a_releases_answer_a_fresh_install_used_is_not_called_unused(box, monkey
     doc = json.loads(capsys.readouterr().out)
 
     assert not any("releases answer" in line for line in doc["receipt"])
+
+
+def test_a_releases_answer_naming_only_releases_the_install_holds_is_not_called_unused(
+    box, monkeypatch, capsys
+):
+    """An install whose first try stopped after its first add reads as existing: its next
+    run updates and adds what the first try recorded, so an answer naming only releases it
+    now holds was honoured, and no line says otherwise."""
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: _existing_releases_update()  # brazil, australia
+    argv = ["install", "--json", "--answer", "releases=brazil,australia"]
+    for item in ("mode=update", *ASKED):
+        argv += ["--answer", item]
+
+    answers_main(b, monkeypatch, argv)
+    doc = json.loads(capsys.readouterr().out)
+
+    assert not any("releases answer" in line for line in doc["receipt"])
+
+
+def test_an_unused_releases_answer_names_only_the_releases_not_held(box, monkeypatch, capsys):
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: _existing_releases_update()
+    argv = ["install", "--json", "--answer", "releases=brazil,zurich"]
+    for item in ("mode=update", *ASKED):
+        argv += ["--answer", item]
+
+    answers_main(b, monkeypatch, argv)
+    doc = json.loads(capsys.readouterr().out)
+
+    (line,) = [line for line in doc["receipt"] if "releases answer" in line]
+    assert "embeddington releases add zurich" in line
+    assert "releases add brazil" not in line

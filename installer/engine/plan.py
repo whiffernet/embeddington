@@ -1004,11 +1004,17 @@ def _unused_releases_answer(job):
     the releases were added: the line says it wasn't used and names what adds them.
     """
     answer, result = job.releases_answer, job.import_result
-    if answer is None or result is None or "chosen" in (result.get("releases") or {}):
+    doc = (result or {}).get("releases") or {}
+    if answer is None or result is None or "chosen" in doc:
         return None
     if result.get("mode") == "releases":
-        names = [n for n in answer.split(",") if n != "all"] or ["NAME"]
-        adds = ", then ".join(f"embeddington releases add {n}" for n in names)
+        # An install whose first try stopped part way adds what that try recorded, so a
+        # release the run updated or added was honoured: only the others go unused.
+        ran = {row.get("release") for row in doc.get("outcomes", [])}
+        names = [n for n in answer.split(",") if n != "all" and n not in ran]
+        if answer != "all" and not names:
+            return None
+        adds = ", then ".join(f"embeddington releases add {n}" for n in names or ["NAME"])
         how = f"To add a release to it: {adds} (embeddington releases list shows what is offered)."
     else:
         how = (
