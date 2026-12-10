@@ -9,8 +9,10 @@ print with Rich. Only the machine is simulated, as "the demo machine":
   dir, and ``~/.local/bin`` already on PATH;
 - Docker running, Claude Code installed, Claude Desktop installed; every step succeeds;
 - every command the wizard would run gets a scripted answer, so nothing is run;
-- the release index is the published one, and the person takes every release on offer;
-  each add says its phases as the wizard's narrated ops do, but nothing is downloaded;
+- the release index is the published one, over the releases docs/release-counts.json
+  measures; the person presses Enter at the picker, taking its default, every release;
+- each add steps through the wizard's real narrated ops in the real add's order, but
+  nothing is downloaded;
 - fixed versions and clocks, so a re-run draws the same pictures, byte for byte.
 
 Usage, from the repo root::
@@ -94,46 +96,49 @@ FILES = {"/Applications/Claude.app", str(mcp_env.mcp_python(CLONE)), WHICH["clau
 PYTHON = (3, 13, 1)
 DISK_FREE_GB = 212
 VERSION = "v0.15.0"
-# The release index as published (releases.json on the `releases` GitHub release).
+# Each release's counts, as measured on real data: the README's "By the numbers" table is
+# pinned to the same file, so the pictures and the table can't drift apart.
+RELEASE_COUNTS = json.loads((_ROOT / "docs" / "release-counts.json").read_text(encoding="utf-8"))[
+    "releases"
+]
+# What the release index (releases.json on the `releases` GitHub release) says of each
+# release beyond its name, newest first. The names must be the measured ones (`draw` checks).
+INDEX_ENTRIES = {
+    "brazil": {
+        "status": "current",
+        "baseline_size_bytes": 628_090_435,
+        "disk_estimate_bytes": 2_512_361_740,
+    },
+    "australia": {
+        "status": "frozen",
+        "frozen_on": "2026-12-05",
+        "baseline_size_bytes": 609_237_634,
+        "disk_estimate_bytes": 2_436_950_536,
+    },
+    "zurich": {
+        "status": "frozen",
+        "frozen_on": "2026-09-27",
+        "baseline_size_bytes": 498_459_155,
+        "disk_estimate_bytes": 1_993_836_620,
+    },
+}
 RELEASE_INDEX = parse_index(
     {
         "schema_version": "1.0",
         "current": "brazil",
         "releases": [
-            {
-                "name": "brazil",
-                "label": "Brazil",
-                "status": "current",
-                "feed_tag": "feed-brazil",
-                "baseline_size_bytes": 628_090_435,
-                "disk_estimate_bytes": 2_512_361_740,
-            },
-            {
-                "name": "australia",
-                "label": "Australia",
-                "status": "frozen",
-                "frozen_on": "2026-12-05",
-                "feed_tag": "feed-australia",
-                "baseline_size_bytes": 609_237_634,
-                "disk_estimate_bytes": 2_436_950_536,
-            },
-            {
-                "name": "zurich",
-                "label": "Zurich",
-                "status": "frozen",
-                "frozen_on": "2026-09-27",
-                "feed_tag": "feed-zurich",
-                "baseline_size_bytes": 498_459_155,
-                "disk_estimate_bytes": 1_993_836_620,
-            },
+            {"name": name, "label": name.capitalize(), "feed_tag": f"feed-{name}", **entry}
+            for name, entry in INDEX_ENTRIES.items()
         ],
     }
 )
 # A feed's two baseline assets, as each feed's manifest names them.
 QDRANT_ASSET, ARANGO_ASSET = "{tag}.qdrant.jsonl.zst", "arango-dump.tar.zst"
-# The stores once all three releases are in (docs/release-counts.json counts each one):
-# vectors add up, and an entity two releases share is stored once.
-POINTS, ENTITIES = 228_111, 512_463
+# The stores once all three releases are in. Vectors are per release, so they add up. An
+# entity two releases share is stored once, so the entities are fewer than the sum: this is
+# the count measured with all three in one store (the README's "about 512,000").
+POINTS = sum(counts["points"] for counts in RELEASE_COUNTS.values())
+ENTITIES = 512_463
 INSTALLED_AT = datetime(2026, 12, 4, 17, 42, 10, tzinfo=timezone.utc)
 DESKTOP_SEEN = INSTALLED_AT + timedelta(seconds=40)
 CODE_SEEN = INSTALLED_AT + timedelta(minutes=23, seconds=21)
@@ -161,9 +166,8 @@ UP_AND_RUNNING = InstallState(
 # it up: it says what goes there.
 COMPOSE_ELISION = "… Docker's own output: downloads, the embedder build, containers starting …"
 
-# The wizard's release picker: the person takes every release on offer.
+# The wizard's release picker: the person presses Enter, taking the default, All three.
 PICKER_PROMPT = "Which releases?"
-PICK_ALL = "a"
 
 # Claude Desktop's connection wait reads Enter on a background thread. The person presses
 # it when the wizard asks, which is when this line reaches the screen. The wait for it is
@@ -286,8 +290,8 @@ class Screen(io.StringIO):
 
 
 class Keyboard:
-    """The person installing: says yes to every offer, takes every release, and presses
-    Enter when asked.
+    """The person installing: says yes to every offer, and presses Enter when asked (at the
+    release picker too, taking its default).
 
     A real terminal echoes what is typed, so the answer is printed after the prompt.
 
@@ -306,12 +310,12 @@ class Keyboard:
             self.screen.asked_for_enter.wait(timeout=ENTER_TIMEOUT)
             self.console.print()  # a terminal echoes the Enter as a line break
             return ""
-        answer = "y"
-        if self.screen.asked_for_releases:
+        if self.screen.asked_for_releases:  # Enter: the picker's default, All three
             self.screen.asked_for_releases = False
-            answer = PICK_ALL
-        self.console.print(answer, markup=False, highlight=False)
-        return answer
+            self.console.print()
+            return ""
+        self.console.print("y", markup=False, highlight=False)
+        return "y"
 
 
 class DemoMachine:
@@ -761,6 +765,9 @@ def draw(out):
     Raises:
         DemoError: the flow asked the demo machine something it has no answer for.
     """
+    measured, offered = sorted(RELEASE_COUNTS), sorted(RELEASE_INDEX.names())
+    if measured != offered:
+        raise DemoError(f"the demo index offers {offered}; docs/release-counts.json has {measured}")
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     machine = DemoMachine()

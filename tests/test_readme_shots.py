@@ -10,7 +10,9 @@ until the pictures are regenerated:
 """
 
 import ast
+import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -212,6 +214,30 @@ def test_the_demo_adds_say_their_phases_in_the_real_adds_order():
         "ensure_lexical_index",
     ], f"the real add's narrated phases changed: {real}"
     assert demo == real, f"the pictures' adds say {demo}; the real add says {real}"
+
+
+def test_the_first_install_shows_the_picker_and_a_releases_line_per_release(shots):
+    """The walkthrough is a fresh install of every release measured in
+    docs/release-counts.json (the README's table): the picker with its default, All three,
+    each release's add, and one Releases line per release in the receipt. The proof-of-life
+    totals agree with the same counts: vectors add up, and the shared entities are the
+    README's "about 512,000".
+    """
+    measured = json.loads((_ROOT / "docs" / "release-counts.json").read_text(encoding="utf-8"))
+    names = sorted(measured["releases"])
+    graph = visible_text((_COMMITTED / "install-2-graph.svg").read_text(encoding="utf-8"))
+    assert "Which releases?" in graph, "the first install doesn't show the release picker"
+    assert re.search(r"\ba All three: [^()]* \(default\)", graph), "All three isn't the default"
+    for name in names:
+        assert f"Adding {name.capitalize()} ({name}):" in graph, f"no add of {name}"
+    points = sum(counts["points"] for counts in measured["releases"].values())
+    assert f"{points:,} vectors · {shots.ENTITIES:,} entities" in graph
+    readme = (_ROOT / "README.md").read_text(encoding="utf-8")
+    assert f"about {round(shots.ENTITIES, -3):,} entities" in readme
+    receipt = visible_text((_COMMITTED / "install-4-receipt.svg").read_text(encoding="utf-8"))
+    assert receipt.count("Releases:") == 1, "the receipt has no Releases section, or two"
+    added = sorted(re.findall(r"\b([a-z]+): added \(", receipt))
+    assert added == names, f"the receipt's Releases lines name {added}, not {names}"
 
 
 # --- the guard that keeps the demo from touching the machine -----------------------------
