@@ -885,6 +885,7 @@ def _newest_release() -> Optional[str]:
 # hide nothing. test_server_release.py pins this reader to the consumer's.
 _RELEASE_NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 _RESTORING_SUFFIX = ".restoring"
+_HELD_MODES = frozenset({"follow-current", "pinned"})
 
 
 class _ReleaseStateUnreadable(Exception):
@@ -898,8 +899,8 @@ def _held_releases() -> Optional[frozenset[str]]:
         The held names, or None for an install with no ``state.json`` (single-release).
 
     Raises:
-        _ReleaseStateUnreadable: ``state.json`` exists but is unreadable, not JSON, or not a
-            schema-1 state with a ``held`` object.
+        _ReleaseStateUnreadable: ``state.json`` exists but is unreadable, not JSON, or not
+            a release state the consumer would load (``_is_release_state``).
     """
     path = config.STATE_DIR / "releases" / "state.json"
     try:
@@ -908,10 +909,39 @@ def _held_releases() -> Optional[frozenset[str]]:
         return None
     except (OSError, ValueError) as exc:
         raise _ReleaseStateUnreadable(str(exc)) from exc
-    held = doc.get("held") if isinstance(doc, dict) else None
-    if not isinstance(held, dict) or doc.get("schema") != 1:
+    if not _is_release_state(doc):
         raise _ReleaseStateUnreadable(f"{path} is not a release state")
-    return frozenset(held)
+    return frozenset(doc.get("held", {}))
+
+
+def _is_release_state(doc: Any) -> bool:
+    """Whether ``doc`` passes the checks consumer.releases.state's ``load`` makes.
+
+    A JSON object with schema 1 (not ``true``) and a ``held`` object, missing meaning
+    none held. Each held entry is an object with ``name`` (its valid key) and ``mode``
+    (follow-current or pinned). ``default_release`` is "current" or a held release, and
+    ``undo_started`` is a time or null.
+    """
+    if not isinstance(doc, dict):
+        return False
+    schema = doc.get("schema")
+    if isinstance(schema, bool) or schema != 1:
+        return False
+    held = doc.get("held", {})
+    if not isinstance(held, dict):
+        return False
+    for key, entry in held.items():
+        if not (isinstance(entry, dict) and "name" in entry and "mode" in entry):
+            return False
+        if not _RELEASE_NAME.match(key) or entry["name"] != key:
+            return False
+        if not isinstance(entry["mode"], str) or entry["mode"] not in _HELD_MODES:
+            return False
+    default = doc.get("default_release", "current")
+    if default != "current" and not (isinstance(default, str) and default in held):
+        return False
+    undo = doc.get("undo_started")
+    return undo is None or isinstance(undo, str)
 
 
 def _marker_is_an_adds(path: Path) -> bool:

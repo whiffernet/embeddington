@@ -639,28 +639,60 @@ async def test_a_deployment_the_installer_does_not_manage_gets_none_of_the_insta
     ]
 
 
+def _finds_brazil(kw):
+    """Whether a store holding only brazil's data answers a call with these kwargs.
+
+    Like the real stores: a filter on brazil finds it, and so does no filter at all (a
+    ``release`` of None, or none passed), which searches every release's data.
+    """
+    return kw.get("release") in ("brazil", None)
+
+
 def _only_brazil_has_data(install):
-    """Clients whose data is all in release ``brazil``: any filter on brazil finds it."""
+    """Clients whose data is all in release ``brazil`` (half-added or held)."""
     chunk = {"id": "b1", "score": 0.9, "text": "brazil-only", "source": "s", "metadata": {}}
     install.qdrant.search = AsyncMock(
-        side_effect=lambda *a, **kw: [dict(chunk)] if kw.get("release") == "brazil" else []
+        side_effect=lambda *a, **kw: [dict(chunk)] if _finds_brazil(kw) else []
     )
     entity = {"_id": "entities/b", "name": "brazil-only"}
     install.arango.find_entities = MagicMock(
-        side_effect=lambda *a, **kw: [dict(entity)] if kw.get("release") == "brazil" else []
+        side_effect=lambda *a, **kw: [dict(entity)] if _finds_brazil(kw) else []
     )
 
 
-def _release_filters(install):
-    """Every ``release`` filter the call handed to a store client."""
-    calls = [
+def _store_calls(install):
+    """Every call the tool made to a store client that searches by release."""
+    return [
         *install.qdrant.search.call_args_list,
         *install.arango.find_entities.call_args_list,
         *install.arango.neighbors.call_args_list,
         *install.arango.count_edges.call_args_list,
         *install.arango.shortest_path.call_args_list,
     ]
-    return [c.kwargs["release"] for c in calls if "release" in c.kwargs]
+
+
+def _forget_calls(install):
+    """Clear the store clients' call records, keeping what they answer."""
+    for mock in (
+        install.qdrant.search,
+        install.arango.find_entities,
+        install.arango.neighbors,
+        install.arango.count_edges,
+        install.arango.shortest_path,
+    ):
+        mock.reset_mock()
+
+
+def _withheld_filters_only(install):
+    """Every store call filtered on ``""``: none unfiltered (None or no ``release``)."""
+    calls = _store_calls(install)
+    assert calls, "the tool never asked a store"
+    assert [c.kwargs.get("release", "<none passed>") for c in calls] == [""] * len(calls)
+
+
+def _release_filters(install):
+    """Every ``release`` filter the call handed to a store client."""
+    return [c.kwargs["release"] for c in _store_calls(install) if "release" in c.kwargs]
 
 
 def _as_named(out, name):
@@ -678,8 +710,9 @@ async def test_a_half_added_release_named_by_the_caller_is_searched_like_a_missi
     _hold(install.state, "australia")
     _add_marker(install.state, "brazil")
     missing = await _call(tool, release="zzz")
+    _forget_calls(install)
     out = await _call(tool, release="brazil")
-    assert "brazil" not in _release_filters(install)
+    _withheld_filters_only(install)
     assert _notes(out, "Releases present:") == [
         "unknown release 'brazil': no results. Releases present: australia"
     ]
@@ -700,6 +733,18 @@ async def test_a_release_whose_add_finished_is_searched_by_name(install, tool):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["vector_search", "kg_find_entities"])
+async def test_the_fake_stores_answer_an_unfiltered_call_with_every_release(install, tool):
+    """The fakes above behave like real stores: no release filter finds brazil's data."""
+    _only_brazil_has_data(install)
+    _hold(install.state, "australia")
+    _add_marker(install.state, "brazil")
+    out = await _call(tool, release="all")
+    assert _store_calls(install) and _release_filters(install) == []
+    assert "brazil-only" in json.dumps(out, default=str)
+
+
+@pytest.mark.asyncio
 async def test_a_default_release_override_naming_a_half_added_release_finds_nothing(
     install, monkeypatch
 ):
@@ -710,7 +755,7 @@ async def test_a_default_release_override_naming_a_half_added_release_finds_noth
     _add_marker(install.state, "brazil")
     out = await srv.vector_search(query="q")
     assert (out["release_applied"], out["release_source"]) == ("brazil", "env")
-    assert "brazil" not in _release_filters(install)
+    _withheld_filters_only(install)
     assert out["count"] == 0
 
 
@@ -769,7 +814,33 @@ def _scenarios(root, state_mod):
     future = root / "future"
     (future / "releases").mkdir(parents=True)
     (future / "releases" / "state.json").write_text(json.dumps({"schema": 2, "held": {}}))
-    return [legacy, mixed, migrating, damaged, future]
+
+    # Hand-written state.json shapes (the consumer never saves these), each beside an add
+    # marker, so a reader that wrongly accepts or rejects one shows in the partial list.
+    entry = {"name": "brazil", "mode": "pinned"}
+    raw = {
+        "no-held": {"schema": 1},
+        "held-entry-not-object": {"schema": 1, "held": {"brazil": "follow-current"}},
+        "held-entry-lacks-name": {"schema": 1, "held": {"brazil": {"mode": "pinned"}}},
+        "held-entry-lacks-mode": {"schema": 1, "held": {"brazil": {"name": "brazil"}}},
+        "bool-schema": {"schema": True, "held": {}},
+        "held-not-object": {"schema": 1, "held": ["brazil"]},
+        "not-an-object": [1],
+        "name-differs-from-key": {"schema": 1, "held": {"brazil": {**entry, "name": "chile"}}},
+        "unknown-mode": {"schema": 1, "held": {"brazil": {**entry, "mode": "sometimes"}}},
+        "invalid-key": {"schema": 1, "held": {"Brazil": {**entry, "name": "Brazil"}}},
+        "default-not-held": {"schema": 1, "held": {}, "default_release": "brazil"},
+        "default-held": {"schema": 1, "held": {"brazil": entry}, "default_release": "brazil"},
+        "undo-not-a-time": {"schema": 1, "held": {}, "undo_started": 5},
+    }
+    shaped = []
+    for name, doc in raw.items():
+        folder = root / name
+        (folder / "releases").mkdir(parents=True)
+        (folder / "releases" / "state.json").write_text(json.dumps(doc))
+        _add_marker(folder, "australia")
+        shaped.append(folder)
+    return [legacy, mixed, migrating, damaged, future, *shaped]
 
 
 def test_the_mcp_reads_the_release_state_as_the_consumer_does(tmp_path, monkeypatch):
@@ -778,29 +849,63 @@ def test_the_mcp_reads_the_release_state_as_the_consumer_does(tmp_path, monkeypa
     if state_mod is None:
         pytest.skip("consumer is not importable here: no consumer package beside the server")
     monkeypatch.setattr(srv, "_consumer_managed", lambda: True)
-    seen = {}
+    consumer, mcp = {}, {}
     for folder in _scenarios(tmp_path, state_mod):
-        monkeypatch.setattr(srv.config, "STATE_DIR", folder)
         try:
             loaded = state_mod.load(folder)
         except state_mod.ReleaseStateError:
-            with pytest.raises(srv._ReleaseStateUnreadable):
-                srv._held_releases()
-            assert srv._partial_releases() == []  # unknown holdings: hide nothing
-            seen[folder.name] = "unreadable"
-            continue
-        held = None if loaded is None else frozenset(loaded.held)
-        assert srv._held_releases() == held
-        expected = state_mod.partial_releases_not_held(folder, loaded)
-        assert srv._partial_releases() == expected
-        seen[folder.name] = expected
-    assert seen == {
-        "legacy": ["australia"],
-        "mixed": ["australia", "tokyo"],
-        "migrating": ["brazil"],
-        "damaged": "unreadable",
-        "future": "unreadable",
+            consumer[folder.name] = ("unreadable", [])  # unknown holdings: hide nothing
+        else:
+            held = None if loaded is None else sorted(loaded.held)
+            consumer[folder.name] = (held, state_mod.partial_releases_not_held(folder, loaded))
+        monkeypatch.setattr(srv.config, "STATE_DIR", folder)
+        try:
+            mcp_held = srv._held_releases()
+        except srv._ReleaseStateUnreadable:
+            mcp[folder.name] = ("unreadable", srv._partial_releases())
+        else:
+            held = None if mcp_held is None else sorted(mcp_held)
+            mcp[folder.name] = (held, srv._partial_releases())
+    assert mcp == consumer
+    assert consumer == {
+        "legacy": (None, ["australia"]),
+        "mixed": (["brazil"], ["australia", "tokyo"]),
+        "migrating": ([], ["brazil"]),
+        "damaged": ("unreadable", []),
+        "future": ("unreadable", []),
+        "no-held": ([], ["australia"]),
+        "held-entry-not-object": ("unreadable", []),
+        "held-entry-lacks-name": ("unreadable", []),
+        "held-entry-lacks-mode": ("unreadable", []),
+        "bool-schema": ("unreadable", []),
+        "held-not-object": ("unreadable", []),
+        "not-an-object": ("unreadable", []),
+        "name-differs-from-key": ("unreadable", []),
+        "unknown-mode": ("unreadable", []),
+        "invalid-key": ("unreadable", []),
+        "default-not-held": ("unreadable", []),
+        "default-held": (["brazil"], ["australia"]),
+        "undo-not-a-time": ("unreadable", []),
     }
+
+
+# conftest isolation: a test that rescopes the legacy releases leaves nothing behind. These
+# two run in file order: the first changes the setting the way a tool call does (a plain
+# assignment, as _refresh_legacy_releases makes), the second must still see the default.
+def test_a_legacy_releases_rescope_in_one_test_part_1_changes_the_setting(tmp_path, monkeypatch):
+    env_file = tmp_path / "rescope.env"
+    env_file.write_text("EMBEDDINGTON_LEGACY_RELEASES=\n")
+    monkeypatch.setattr(srv, "_ENV_PATH", env_file)
+    monkeypatch.setattr(srv, "_LEGACY_RELEASES_FROM_PROCESS_ENV", False)
+    assert srv._refresh_legacy_releases() is None
+    assert srv.config.LEGACY_PUBLIC_RELEASES == frozenset()
+
+
+def test_a_legacy_releases_rescope_in_one_test_part_2_does_not_leak(tmp_path):
+    """Every test starts from the unset default and never reads the real mcp/.env."""
+    assert srv.config.LEGACY_PUBLIC_RELEASES == frozenset({"zurich"})
+    assert srv._ENV_PATH == tmp_path / "mcp.env"
+    assert not srv._ENV_PATH.exists()
 
 
 # R94: EMBEDDINGTON_LEGACY_RELEASES is read per call, not once at import.
@@ -952,7 +1057,7 @@ def test_the_process_env_is_checked_for_the_legacy_key_before_mcp_env_loads(tmp_
     assert _import_server_in(tmp_path, "OTHER=1\n") == (False, "zurich")
 
 
-# The same scoping against a real Arango (the emb179-it stack or any throwaway one).
+# The same scoping against a real Arango (any throwaway one).
 
 IT_ARANGO_URL = os.environ.get("EMBEDDINGTON_IT_ARANGO_URL")
 

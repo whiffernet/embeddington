@@ -1,5 +1,7 @@
 """Shared pytest fixtures for embeddington tests."""
 
+import sys
+
 import pytest
 
 
@@ -42,3 +44,14 @@ def _safe_env(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "NEWEST_RELEASE_FILE", tmp_path / "newest_release")
     monkeypatch.setattr(config, "OFFERED_RELEASES_FILE", tmp_path / "releases" / "offered.json")
     monkeypatch.setattr(config, "LEGACY_RETIRES_ON_FILE", tmp_path / "legacy_retires_on")
+    # Every tool call re-reads EMBEDDINGTON_LEGACY_RELEASES from mcp/.env when the file
+    # changes, and assigns config.LEGACY_PUBLIC_RELEASES outside monkeypatch. Start each test
+    # from the unset default (restored after it, whatever a call assigned) and point the
+    # server at a tmp file that doesn't exist, so the real mcp/.env never rescopes a test.
+    monkeypatch.delenv("EMBEDDINGTON_LEGACY_RELEASES", raising=False)
+    monkeypatch.setattr(config, "LEGACY_PUBLIC_RELEASES", config.parse_legacy_releases(None))
+    server = sys.modules.get("server")
+    if server is not None:  # a test that imports it later makes no tool call (no wrapper runs)
+        monkeypatch.setattr(server, "_ENV_PATH", tmp_path / "mcp.env")
+        monkeypatch.setattr(server, "_legacy_env_signature", None)
+        monkeypatch.setattr(server, "_legacy_env_warning", None)
