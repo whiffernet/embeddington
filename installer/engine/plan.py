@@ -728,6 +728,7 @@ class _Job:
         self.held = False  # stopped to wait for a person, with nothing to approve
         self.wiring = None  # Claude Code's WiringResult, when the answers connect it
         self.import_result = None  # the wizard's last run_import result, kept by the run
+        self.releases_answer = None  # the releases answer, to say when the run didn't use it
 
     def error(self, err):
         """Journal and report a SetupError raised by the apply itself."""
@@ -893,6 +894,7 @@ def _for_this_run(ctx, answers, steps, run, job):
 
     inner = dict(steps)
     releases = answers.get(_RELEASES_ANSWER)
+    job.releases_answer = releases
     run_import = steps["run_import"]
 
     def import_and_keep(*a, **kw):
@@ -989,6 +991,34 @@ def _say_release_notes(job):
     that only warned), as the wizard's own receipt shows them."""
     doc = (job.import_result or {}).get("releases") or {}
     job.receipt.extend(f"Note: {warning}" for warning in doc.get("warnings", []))
+    unused = _unused_releases_answer(job)
+    if unused:
+        job.receipt.append(unused)
+
+
+def _unused_releases_answer(job):
+    """The receipt line for a releases answer this run didn't use (Minor 3), or None.
+
+    The answer chooses a fresh install's releases. An install that already exists updates
+    what it holds and never reads it, so a caller that answered it would otherwise believe
+    the releases were added: the line says it wasn't used and names what adds them.
+    """
+    answer, result = job.releases_answer, job.import_result
+    if answer is None or result is None or "chosen" in (result.get("releases") or {}):
+        return None
+    if result.get("mode") == "releases":
+        names = [n for n in answer.split(",") if n != "all"] or ["NAME"]
+        adds = ", then ".join(f"embeddington releases add {n}" for n in names)
+        how = f"To add a release to it: {adds} (embeddington releases list shows what is offered)."
+    else:
+        how = (
+            "To move it to per-release feeds with those releases: "
+            f"embeddington releases migrate --releases {answer}."
+        )
+    return (
+        f"Note: the releases answer ({answer}) wasn't used: it chooses a new install's "
+        f"releases, and this install already exists. {how}"
+    )
 
 
 def _failed_releases(result):

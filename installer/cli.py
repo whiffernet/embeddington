@@ -561,7 +561,7 @@ _OUTCOME_WORDS = {
 }
 _MODE_WORDS = {"follow-current": "follows the current release", "pinned": "pinned"}
 RETIRING = (
-    "This install follows the single-release feed, which stops updating on {date}. "
+    "This install follows the single-release feed, which {verb} updating on {date}. "
     "Run `embeddington releases migrate` to move to per-release feeds."
 )
 
@@ -643,7 +643,21 @@ def _retiring_line(result):
     when = result.get("retires_on")
     if result.get("mode") == "releases" or not when:
         return None
-    return "  " + RETIRING.format(date=when)
+    verb = "stopped" if _feed_ended(when) else "stops"
+    return "  " + RETIRING.format(verb=verb, date=when)
+
+
+def _feed_ended(day, today=None):
+    """Whether the single-release feed's last day ``day`` (ISO) has come (#18).
+
+    The same test as the doctor's ``feed`` row and the Claude tools' notice: the day itself
+    counts as passed. A date that can't be read hasn't.
+    """
+    today = today or datetime.now(timezone.utc).date()
+    try:
+        return date.fromisoformat(day) <= today
+    except (TypeError, ValueError):
+        return False
 
 
 def _update_receipt(
@@ -1084,13 +1098,8 @@ def _feed_row(st, today=None):
     """
     if st.release_install or not st.retires_on:
         return None
-    today = today or datetime.now(timezone.utc).date()
     move = "run: embeddington releases migrate to move to per-release feeds"
-    try:
-        ended = date.fromisoformat(st.retires_on) <= today
-    except ValueError:
-        ended = False
-    if ended:
+    if _feed_ended(st.retires_on, today):
         return (
             "feed",
             False,

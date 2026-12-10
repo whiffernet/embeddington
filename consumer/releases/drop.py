@@ -61,6 +61,7 @@ from consumer.releases import add as add_mod
 from consumer.releases import state as state_mod
 from consumer.releases import stores
 from consumer.releases.errors import (
+    DiskFull,
     LastReleaseRefused,
     ReleaseCheckFailed,
     ReleaseNotHeld,
@@ -286,6 +287,8 @@ def write_journal(
 
     Raises:
         FileExistsError: A file is already at ``path``; it is left as it was.
+        DiskFull: The disk filled up while it was written (``ENOSPC``); the part file is
+            removed, as on any failure.
     """
     path = Path(path)
     created = now() if now is not None else datetime.now(UTC).isoformat(timespec="seconds")
@@ -302,8 +305,10 @@ def write_journal(
             fh.flush()
             os.fsync(fh.fileno())  # on disk before the drop changes anything
         _move_no_clobber(part, path)
-    except BaseException:
+    except BaseException as exc:
         part.unlink(missing_ok=True)
+        if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+            raise DiskFull("the drop's journal", path.parent) from exc
         raise
     return path
 

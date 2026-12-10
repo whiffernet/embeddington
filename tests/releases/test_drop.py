@@ -929,6 +929,45 @@ def test_write_journal_never_replaces_a_file(tmp_path):
     assert str(stack.state_dir) not in str(err.value)
 
 
+def test_a_disk_that_fills_while_the_journal_is_written_stops_the_drop_cleanly(
+    tmp_path, monkeypatch
+):
+    """Minor 2: ENOSPC part way through the journal is DiskFull (its own card, not EMB-99):
+    the half-written part file is removed, and nothing else was changed."""
+    import errno
+
+    stack = _stack(tmp_path, "a", "b")
+    before = stack.snapshot()
+
+    def fills_the_disk(sink, *args, **kwargs):
+        sink.write(b"x" * 4096)
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(drop_mod, "_journal_docs", fills_the_disk)
+
+    with pytest.raises(errors.DiskFull) as raised:
+        _drop(stack, "a")
+
+    folder = stack.state_dir.joinpath(*BACKUPS)
+    assert raised.value.folder == folder and "journal" in raised.value.what
+    assert isinstance(raised.value.__cause__, OSError)
+    assert list(folder.iterdir()) == []  # no .part file, no journal
+    assert stack.snapshot() == before
+    assert not state.restoring_path(stack.state_dir, "a").exists()
+
+
+def test_any_other_journal_write_failure_is_raised_as_it_was(tmp_path, monkeypatch):
+    """Only a full disk becomes DiskFull; a permission error, say, is still what it was."""
+    stack = _stack(tmp_path, "a", "b")
+
+    def refused(*_a, **_k):
+        raise PermissionError("read-only folder")
+
+    monkeypatch.setattr(drop_mod, "_journal_docs", refused)
+    with pytest.raises(PermissionError):
+        _drop(stack, "a")
+
+
 def _restore_then(monkeypatch, after):
     """Run the real restore, then ``after(qdrant, arango)``: a restore that falls short."""
     real_restore = drop_mod._restore

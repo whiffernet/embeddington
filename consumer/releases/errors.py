@@ -91,6 +91,23 @@ class NotEnoughDisk(EmbeddingtonError):
         )
 
 
+class DiskFull(EmbeddingtonError):
+    """The disk filled up while a file was being written (``ENOSPC``).
+
+    Raised in place of the ``OSError`` (kept as its cause), once the unfinished file has been
+    removed. A drop raises it while it writes its journal, before it changes anything.
+
+    Attributes:
+        what: The file being written, in words ("the drop's journal").
+        folder: The folder it was being written in.
+    """
+
+    def __init__(self, what: str, folder):
+        self.what = what
+        self.folder = folder
+        super().__init__(f"the disk filled up while writing {what}")
+
+
 class LegacyInstall(EmbeddingtonError):
     """The stores hold data from the single-release feed and the install has no release state."""
 

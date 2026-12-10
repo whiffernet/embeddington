@@ -8,6 +8,7 @@ is a recording fake (``tests.installer.test_cli``); nothing reaches a store or a
 
 import dataclasses
 import http.client
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from rich.console import Console
@@ -303,10 +304,18 @@ def test_a_proposal_that_cannot_be_queued_is_said_and_the_update_still_finishes(
     assert "Couldn't queue release-drop of zurich" in con.export_text()
 
 
-RETIRING = (
-    "This install follows the single-release feed, which stops updating on 2027-03-01. "
-    "Run `embeddington releases migrate` to move to per-release feeds."
-)
+# The feed's last day, relative to today, so each test keeps its meaning as the days pass.
+TODAY = datetime.now(UTC).date()  # the day the receipt, the doctor and the tools go by
+SOON = (TODAY + timedelta(days=90)).isoformat()
+PAST = (TODAY - timedelta(days=90)).isoformat()
+
+
+def retiring(day, verb="stops"):
+    """The receipt's retirement line, as the doctor and the Claude tools word it too."""
+    return (
+        f"This install follows the single-release feed, which {verb} updating on {day}. "
+        "Run `embeddington releases migrate` to move to per-release feeds."
+    )
 
 
 def _legacy(**extra):
@@ -321,8 +330,21 @@ def _legacy(**extra):
 
 
 def test_a_single_release_update_with_a_retirement_date_says_how_to_move():
-    _rec, text = _update_with(_legacy(retires_on="2027-03-01"))
-    assert RETIRING in " ".join(text.split())
+    _rec, text = _update_with(_legacy(retires_on=SOON))
+    assert retiring(SOON) in " ".join(text.split())
+
+
+def test_after_its_last_day_the_receipt_says_the_feed_stopped():
+    """#18: the same date test as the doctor's feed row and the tools' notice."""
+    _rec, text = _update_with(_legacy(retires_on=PAST))
+    assert retiring(PAST, "stopped") in " ".join(text.split())
+
+
+def test_on_its_last_day_the_feed_has_stopped():
+    """The doctor and the tools count the day itself as passed (``<=``); so does the receipt."""
+    assert cli._feed_ended(TODAY.isoformat())
+    assert not cli._feed_ended(SOON)
+    assert not cli._feed_ended("not a date")
 
 
 def test_the_retirement_line_needs_the_date():
@@ -342,11 +364,11 @@ def test_a_release_install_never_shows_the_retirement_line():
 def test_a_repair_of_a_single_release_install_says_how_to_move_too():
     rec = Recorder(state=ALL_GOOD)
     deps = make_deps(rec)
-    deps["run_import"] = lambda *_a, **_k: _legacy(retires_on="2027-03-01")
+    deps["run_import"] = lambda *_a, **_k: _legacy(retires_on=SOON)
     con = recording()
     assert cli.main([], console=con, deps=deps, input_fn=answers("r", "", "", "", "")) == 0
     text = " ".join(con.export_text().split())
-    assert RETIRING in text and "Version: abc" in text
+    assert retiring(SOON) in text and "Version: abc" in text
 
 
 def test_a_note_with_brackets_is_printed_as_it_was_said():

@@ -872,3 +872,67 @@ def test_a_plan_runs_receipt_carries_the_release_notes(box, monkeypatch, capsys)
 
     assert f"Note: {note}" in doc["receipt"]
     assert code == doc["exit_code"] == 3 and doc["ok"] is True  # waiting on its proposals
+
+
+# --- Minor 3: a releases answer on an install that already exists isn't used ------------
+
+
+def _existing_releases_update():
+    """An update of an install that holds releases: no ``chosen``, since nothing was chosen."""
+    result = _release_update()
+    del result["releases"]["chosen"]
+    return result
+
+
+def test_a_releases_answer_an_existing_install_didnt_use_is_said_with_the_add_command(
+    box, monkeypatch, capsys
+):
+    """It chooses a new install's releases; an install that holds releases adds one with
+    embeddington releases add, so a caller is never left believing it was added."""
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: _existing_releases_update()
+    argv = ["install", "--json", "--answer", "releases=zurich"]
+    for item in ("mode=update", *ASKED):
+        argv += ["--answer", item]
+
+    code = answers_main(b, monkeypatch, argv)
+    doc = json.loads(capsys.readouterr().out)
+
+    (line,) = [line for line in doc["receipt"] if "releases answer" in line]
+    assert "wasn't used" in line and "embeddington releases add zurich" in line
+    assert code == doc["exit_code"] == 3  # waiting on its proposals, as without the answer
+
+
+def test_a_releases_answer_on_a_single_release_install_names_the_migrate(box, monkeypatch, capsys):
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: {
+        "mode": "diffs",
+        "applied": 1,
+        "cursor": "abc",
+        "baseline": None,
+        "adopted_from": None,
+        "retires_on": None,
+    }
+    argv = ["install", "--json", "--answer", "releases=brazil,zurich"]
+    for item in ("mode=update", *ASKED):
+        argv += ["--answer", item]
+
+    answers_main(b, monkeypatch, argv)
+    doc = json.loads(capsys.readouterr().out)
+
+    (line,) = [line for line in doc["receipt"] if "releases answer" in line]
+    assert "wasn't used" in line
+    assert "embeddington releases migrate --releases brazil,zurich" in line
+
+
+def test_a_releases_answer_a_fresh_install_used_is_not_called_unused(box, monkeypatch, capsys):
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: _release_update()  # carries "chosen"
+    argv = ["install", "--json", "--answer", "releases=brazil"]
+    for item in ("mode=update", *ASKED):
+        argv += ["--answer", item]
+
+    answers_main(b, monkeypatch, argv)
+    doc = json.loads(capsys.readouterr().out)
+
+    assert not any("releases answer" in line for line in doc["receipt"])

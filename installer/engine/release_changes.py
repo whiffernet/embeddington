@@ -198,11 +198,22 @@ def duration(seconds: float) -> str:
     return f"about {seconds / 3600:.1f} hours"
 
 
-def download_words(n: int) -> str:
-    """``"628 MB to download, about 2 minutes at 5 MB/s"``."""
+def download_words(n: int, *, adds: str = "the whole add") -> str:
+    """``"609 MB to download, about 5 minutes for the whole add (a slow link takes longer)"``.
+
+    The minutes come from ``BYTES_PER_SECOND``, a whole add's measured rate, not a link
+    speed, so the words say what they cover (I7).
+
+    Args:
+        n: The bytes to download.
+        adds: What the minutes cover: ``"the whole add"``, or ``"all the adds"`` for several.
+
+    Returns:
+        The words.
+    """
     return (
-        f"{human_size(n)} to download, {duration(n / BYTES_PER_SECOND)} at "
-        f"{human_size(BYTES_PER_SECOND)}/s"
+        f"{human_size(n)} to download, {duration(n / BYTES_PER_SECOND)} for {adds} "
+        "(a slow link takes longer)"
     )
 
 
@@ -861,7 +872,8 @@ class ReleaseMigrate:
             steps=[
                 first,
                 "Remove the single-release data",
-                f"Download and add {sizes}: {download_words(p.download_bytes)} in all",
+                f"Download and add {sizes}: "
+                f"{download_words(p.download_bytes, adds='all the adds')}",
                 f"It needs about {human_size(p.disk_estimate_bytes + backup)} on disk: "
                 f"{human_size(p.disk_estimate_bytes)} for the releases and about "
                 f"{human_size(backup)} for the backup",

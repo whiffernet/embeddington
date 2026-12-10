@@ -183,6 +183,17 @@ def _not_enough_disk(code, exc, work_dir):
     )
 
 
+def _disk_full(code, exc, _work_dir):
+    """The disk filled up while a file was written (Minor 2): free space, then run it again."""
+    return _card(
+        code,
+        f"The disk filled up while writing {exc.what}, so it stopped before changing anything. "
+        "Nothing was changed.",
+        f"Free some space on the disk that holds {exc.folder}, then run the same command again.",
+        rerun=True,
+    )
+
+
 def _state_damaged(code, exc, _work_dir):
     return _card(
         code,
@@ -339,6 +350,7 @@ _RULES: tuple[_Rule, ...] = (
     _Rule("EMB-48", _check_failed, (rel.ReleaseCheckFailed,)),
     _Rule("EMB-49", _legacy, (rel.LegacyInstall,)),
     _Rule("EMB-91", _not_enough_disk, (rel.NotEnoughDisk,)),
+    _Rule("EMB-91", _disk_full, (rel.DiskFull,)),
     _Rule("EMB-92", _state_damaged, (rel.ReleaseStateError,)),
     _Rule("EMB-94", _busy, (rel.InstallBusy,)),
     _Rule("EMB-95", _migrate_refused, (rel.MigrateRefused,)),

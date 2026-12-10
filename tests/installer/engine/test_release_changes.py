@@ -125,6 +125,7 @@ def _engine_error_factories():
             "release state at /s/releases/state.json is unreadable: Expecting value"
         ),
         rel_errors.NotEnoughDisk: lambda: rel_errors.NotEnoughDisk(5_000_000_000, 1_200_000_000),
+        rel_errors.DiskFull: lambda: rel_errors.DiskFull("the drop's journal", "/s/backups"),
         rel_errors.LegacyInstall: rel_errors.LegacyInstall,
         rel_errors.UnfinishedAdd: lambda: rel_errors.UnfinishedAdd("b"),
         rel_errors.InstallBusy: rel_errors.InstallBusy,
@@ -218,6 +219,15 @@ def test_the_force_baseline_card_names_where_drop_and_add_again_cant_work(words)
     card = release_cards.force_baseline_refused()
     assert card.code == "EMB-97"
     assert words in " ".join(card.fix.split())
+
+
+def test_a_disk_that_fills_while_a_journal_is_written_gets_the_disk_card(tmp_path):
+    """Minor 2: a full disk is foreseeable, so it is EMB-91 with a fix, never EMB-99."""
+    err = release_cards.release_error(rel_errors.DiskFull("the drop's journal", tmp_path / "bk"))
+    assert err.code == "EMB-91" and err.rerun
+    assert "the drop's journal" in err.friendly and "Nothing was changed" in err.friendly
+    assert f"Free some space on the disk that holds {tmp_path / 'bk'}" in err.fix
+    assert "run the same command again" in err.fix
 
 
 def test_not_enough_disk_names_both_numbers_and_the_work_folder(tmp_path):
@@ -530,6 +540,31 @@ def test_the_add_preview_shows_download_disk_and_time(ctx_factory, tmp_path, mon
     assert seconds > 60 and "about 5 minutes" in text
     assert "embeddington releases drop b" in preview.undo
     assert fx.CANARY not in json.dumps(preview.to_dict())
+
+
+@pytest.mark.parametrize("kind", ["release-add", "release-readd"])
+def test_the_add_previews_time_is_for_the_whole_add_never_a_link_speed(
+    ctx_factory, tmp_path, monkeypatch, kind
+):
+    """I7: BYTES_PER_SECOND is a whole add's rate (download, staging, merge, indexes), so
+    "at 2 MB/s" read as a network speed; the preview says what the minutes cover."""
+    stack = sized_stack(tmp_path, "a")
+    use(monkeypatch, stack)
+    text = text_of(changes.REGISTRY[kind].preview(ctx_factory(), {"release": "b"}))
+    assert "609 MB to download, about 5 minutes for the whole add (a slow link takes longer)" in (
+        text
+    )
+    assert "B/s" not in text  # no rate in MB/s, which read as a link speed
+
+
+def test_the_migrate_previews_time_covers_every_add(ctx_factory, tmp_path, monkeypatch):
+    stack, fakes = sized_legacy(tmp_path)
+    use(monkeypatch, stack, fakes)
+    text = text_of(changes.REGISTRY["release-migrate"].preview(ctx_factory(), {"releases": "all"}))
+    assert "1.2 GB to download, about 10 minutes for all the adds (a slow link takes longer)" in (
+        text
+    )
+    assert "B/s" not in text  # no rate in MB/s, which read as a link speed
 
 
 def test_the_add_preview_names_both_numbers_when_the_disk_is_short(

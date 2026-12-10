@@ -585,6 +585,27 @@ def test_approve_on_the_queued_drop_runs_it(rig):
     assert "removing its points" in res.said.lower()
 
 
+def test_a_drop_that_fills_the_disk_while_journaling_is_the_disk_card(rig, monkeypatch):
+    """Minor 2: EMB-91, "free space, then run it again", never EMB-99's "open an issue"."""
+    import errno
+
+    rig.held("a", "b")
+    before = rig.stack.snapshot()
+
+    def fills_the_disk(*_a, **_k):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(drop_mod, "_journal_docs", fills_the_disk)
+    res = rig.run("releases", "drop", "b", "--json", interactive=True, answer="y")
+
+    assert res.code == 1
+    card = res.doc["error"]
+    assert card["code"] == "EMB-91" and "run the same command again" in card["fix"]
+    assert list(drop_mod.backups_dir(rig.stack.state_dir).iterdir()) == []
+    assert rig.stack.snapshot()[:5] == before[:5]
+    assert set(rig.state().held) == {"a", "b"}
+
+
 def test_drop_of_the_last_release_is_emb47(rig):
     rig.held("a")
     res = rig.run("releases", "drop", "a", "--json")
