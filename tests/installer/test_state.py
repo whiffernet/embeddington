@@ -354,3 +354,47 @@ def test_a_consumer_env_that_isnt_valid_utf8_is_not_a_differing_export(tmp_path)
     (tmp_path / "consumer" / ".env").write_bytes(b"ARANGO_ROOT_PASSWORD=CANARY-\xff\n")
     env = {"ARANGO_ROOT_PASSWORD": _EXPORTED_PASSWORD}
     assert state._exported_password_differs(tmp_path, env) is False
+
+
+# --- Arango is asked only when it can answer (issue 193, fix round 1) -------------------
+# python-arango retries a refused connection with backoff for about 18 s, so asking a
+# stopped Arango made `check`, `status` and the wizard hang whenever the stack was down.
+
+
+def _counting():
+    calls = []
+
+    def entity_count():
+        calls.append("entity_count")
+        return 1
+
+    return entity_count, calls
+
+
+def _qdrant_down():
+    raise ConnectionError("qdrant down")
+
+
+def test_a_stack_whose_arango_isnt_running_never_asks_arango(tmp_path):
+    for points in (lambda: 1, _qdrant_down):
+        entities, calls = _counting()
+        run = FakeRun([RunResult(0, "", ""), RunResult(0, "qdrant\nembed\n", "")])
+        st = detect(tmp_path, run=run, points=points, entities=entities)
+        assert calls == []
+        assert not st.stores_read and not st.stores_populated and not st.arango_unauthorized
+
+
+def test_with_the_services_unknown_arango_is_asked_only_after_qdrant_answers(tmp_path):
+    entities, calls = _counting()
+    st = detect(tmp_path, run=_docker(1), points=_qdrant_down, entities=entities)
+    assert calls == [] and not st.stores_read
+
+    entities, calls = _counting()
+    st = detect(tmp_path, run=_docker(1), points=lambda: 1, entities=entities)
+    assert calls == ["entity_count"] and st.stores_read and st.stores_populated
+
+
+def test_a_running_arango_is_asked_even_when_qdrant_fails(tmp_path):
+    entities, calls = _counting()
+    st = detect(tmp_path, points=_qdrant_down, entities=entities)
+    assert calls == ["entity_count"] and not st.stores_read

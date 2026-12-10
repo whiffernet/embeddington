@@ -54,7 +54,7 @@ class InstallState:
     # runtime that keeps its data inside a virtual machine).
     container_free_bytes: int | None = None
     # Arango answered HTTP 401 to consumer/.env's password when its entities were counted
-    # (issue 193). False when it answered, or failed in any other way.
+    # (issue 193). False when it answered, failed in any other way, or wasn't asked.
     arango_unauthorized: bool = False
     # Arango answered 401, and this process's environment exports an ARANGO_ROOT_PASSWORD
     # that differs from consumer/.env's. The two are compared for equality only; neither
@@ -192,7 +192,9 @@ def detect_state(
         install has a cursor when its release state is there (``release_install``); the
         state's own fields say which held releases lack one, or that it can't be read.
         An entity count that Arango refused with HTTP 401 sets ``arango_unauthorized``,
-        and ``exported_password_differs`` when env exports a different password.
+        and ``exported_password_differs`` when env exports a different password. Arango
+        is counted only when compose says it is running or, when compose couldn't say,
+        after Qdrant answered: a stopped Arango would add python-arango's retries.
     """
     env = os.environ if env is None else env
     home = Path.home() if home is None else Path(home)
@@ -220,18 +222,23 @@ def detect_state(
     containers_running = {"qdrant", "arango"} <= services
     embed_running = "embed" in services
 
-    # Each store is asked on its own, so Arango's answer is known even when Qdrant fails:
-    # a 401 is the doctor's only evidence that the store's password isn't consumer/.env's.
     points = entities = None
     arango_unauthorized = False
     try:
         points = point_count()
     except Exception:
         pass
-    try:
-        entities = entity_count()
-    except Exception as exc:
-        arango_unauthorized = _refused_credentials(exc)
+    # Arango is asked only when it can answer: python-arango retries a refused connection
+    # with backoff for about 18 s, which a stopped stack would add to every check. When
+    # compose says it is running, it is asked even if Qdrant failed, because its 401 is
+    # the doctor's only evidence that the store's password isn't consumer/.env's. When
+    # compose couldn't say, it is asked only after Qdrant answered, as before; when compose
+    # says it isn't running, it isn't asked at all.
+    if "arango" in services or (not services_known and points is not None):
+        try:
+            entities = entity_count()
+        except Exception as exc:
+            arango_unauthorized = _refused_credentials(exc)
     stores_read = stores_populated = False
     if points is not None and entities is not None:
         try:
