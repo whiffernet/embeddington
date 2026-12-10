@@ -321,6 +321,22 @@ def test_list_offline_shows_what_the_last_update_saved(rig, monkeypatch):
     assert "from the last update" in said and "  b  " in said
 
 
+def test_list_offline_with_no_saved_list_never_advises_dropping_an_unfinished_add(rig, monkeypatch):
+    """With no index and no offered.json, what is offered is unknown: an add that didn't
+    finish is advised to be added again (harmless), never to be dropped (which would remove
+    data the feed may not offer again)."""
+    rig.held("a", "b")
+    state_mod.restoring_path(rig.stack.state_dir, "b").write_text('{"op": "add"}\n')
+    (rig.stack.state_dir / "releases" / "offered.json").unlink(missing_ok=True)
+    _offline(rig, monkeypatch)
+
+    doc = rig.run("releases", "list", "--json").doc
+
+    assert doc["offered"] == [] and "no update has saved one" in doc["offered_note"]
+    note = {h["name"]: h["incomplete_note"] for h in doc["held"]}["b"]
+    assert "embeddington releases add b" in note and "drop" not in note
+
+
 def test_list_with_the_index_marks_its_offered_list_as_the_index(rig):
     rig.held("a")
     doc = rig.run("releases", "list", "--json").doc

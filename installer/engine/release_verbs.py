@@ -121,7 +121,9 @@ def _list(args, ctx):
             f"The release index couldn't be read just now ({feed_card.code}), so this list is "
             + ("from the last update." if offered else "empty: no update has saved one yet.")
         )
-    held, counts_note = _held_rows(state_dir, current, qdrant, arango, {o["name"] for o in offered})
+    # Offline with no saved list, what is offered is unknown: never advise dropping on that.
+    offering = {o["name"] for o in offered} if wiring is not None or offered else None
+    held, counts_note = _held_rows(state_dir, current, qdrant, arango, offering)
     searches = note = None
     if current is not None and current.held:
         if wiring is not None:
@@ -167,6 +169,10 @@ def _list(args, ctx):
 def _held_rows(state_dir, current, qdrant, arango, offering):
     """One row per held release, and the note when the stores' counts are unknown.
 
+    ``offering`` is the set of names on offer, or None when that is unknown (offline, and no
+    update has saved the list): an incomplete release is then advised to be added again,
+    never dropped.
+
     Each release is counted in the stores. Once a store doesn't answer, the counts of that
     release and every later one are unknown (None, with ``counts_unknown``): the stores
     aren't asked again for each release, since each ask could wait out a timeout.
@@ -197,7 +203,7 @@ def _held_rows(state_dir, current, qdrant, arango, offering):
                 "cursor": h.cursor,
                 "last_update": h.last_update,
                 "last_update_code": code,
-                **_incomplete(state_dir, name, last, offered=name in offering),
+                **_incomplete(state_dir, name, last, offered=offering is None or name in offering),
                 "counts": counts or {"points": None, "entities": None, "edges": None},
                 "counts_unknown": counts is None,
             }
