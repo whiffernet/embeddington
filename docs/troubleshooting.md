@@ -385,6 +385,14 @@ add removes what it staged, and a failed drop puts everything back from its jour
 message says whether that went through). Run the same command again; if it fails the same
 way, run `embeddington bundle` and open an issue with the file it writes.
 
+A drop that put things back keeps its journal, renamed
+`drop-NAME-<time>-rolled-back.jsonl.zst`, in `releases/backups/` under your
+[state directory](configuration.md#the-state-directory). Nothing deletes it for you, not
+even a later drop: it is the copy to recover from if the rollback was incomplete (the
+message says so, in capitals). `embeddington releases list` and `embeddington status` show
+it with its size. Once the release looks right in `embeddington releases list`, or you
+have added it again, delete the file by hand: `rm` on the path the message names.
+
 <a id="emb-49"></a>
 ### EMB-49 — this install holds the single-release corpus
 
@@ -392,7 +400,8 @@ An install made before per-release feeds holds one corpus with no release tags, 
 releases can't be added, dropped or chosen beside it. Move it to per-release feeds first:
 `embeddington releases migrate`. It shows what it will back up, remove and download before
 it changes anything, and `embeddington releases migrate --undo` puts the old install back
-while its backup is kept.
+while its backup is kept. The single-release feed stops updating on a set day
+([which, and how the move works](updates.md#moving-off-the-single-release-feed)).
 
 <a id="emb-51"></a>
 ### EMB-51 — MCP dependency install failed
@@ -559,6 +568,13 @@ gives how much is needed and how much is free. Free at least the difference on t
 that holds your state folder (see [the state directory](configuration.md#the-state-directory)),
 then run the same command again. Nothing was changed.
 
+Every add checks this before it downloads anything: one you run, one a fresh install, a
+migrate or an update makes. A drop doesn't check. It needs room for its journal (about 650
+MB for Australia; the preview gives the size), and if the disk fills while the journal is
+being written, the drop stops before it removes anything, with
+[EMB-99](#emb-99) naming `OSError`. Free some room and run the drop again; the next drop
+deletes the half-written `.part` file.
+
 <a id="emb-92"></a>
 ### EMB-92 — your release state file is damaged
 
@@ -601,6 +617,12 @@ for an undo. A migrate is finished by running the same `embeddington releases mi
 command that began it, with the same `--releases` if you gave one: it picks up where it
 stopped, and plain `embeddington releases migrate` would add every release on offer. A
 migrate that stopped can also be undone instead of finished.
+
+Finished it with fewer releases than it began with? A release whose add was cut off part
+way can then leave part of its data in your stores. Searches never use it by name, and
+`embeddington releases list` says "Not held, but an add of it stopped part way and may
+have left partial data". `embeddington releases add NAME` clears it and adds the release
+properly.
 
 <a id="emb-97"></a>
 ### EMB-97 — this install holds per-release data

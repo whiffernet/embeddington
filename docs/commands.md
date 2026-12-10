@@ -45,7 +45,24 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 `embeddington` on its own opens the wizard in a terminal and prints `status` anywhere else.
 
 - `embeddington status` (`--json`): what's running, how fresh the data is, who has connected.
+  On an install that holds releases it adds a `Releases:` line (the releases held, which one
+  searches use, and the newest on offer), a `Still to add:` line while an interrupted install
+  has releases left to add, and a `Kept:` line for each migrate backup or drop journal on
+  disk. Under `--json` that is a `releases` object: `install` (`releases`, or
+  `single-release` when only backups are left), `held`, `default`, `newest`,
+  `repeated_failures` (a release that failed the same way two updates in a row, with its
+  code), `kept` and `pending_adds`.
 - `embeddington check` (`--json`): the health check. Changes nothing; exit 0 when healthy.
+  On an install that holds releases, the `cursor` row reads "every held release has a
+  cursor" or names the ones that don't. Two rows are advisory and never change the exit
+  code. `feed`, on a single-release install whose feed has announced its last day, says
+  "the single-release feed stops updating on" that day, and the command that moves it
+  ([the day](updates.md#moving-off-the-single-release-feed)). `store disk` compares the free
+  space where the container runtime keeps the stores' data with the largest release on
+  offer; it shows `?` when that space can't be measured from here (the runtime isn't
+  answering, or it runs in a virtual machine, as on macOS) or the release sizes can't be
+  read. Under `--json` a row that
+  couldn't be checked has `"ok": false` and `"unknown": true`.
 - `embeddington update`, `embeddington start` (`--yes`, `--json`): get the latest code and
   data / bring the local stack up. With no terminal on stdin they run unattended, as with
   `--yes`: no container runtime is installed, no shell profile is edited, Claude Desktop is not
@@ -57,6 +74,28 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   repeated `--answer KEY=VALUE` installs with your answers to the plan's questions: changes
   that are Just do it run, the rest wait in Pending (exit 3). `--json` goes with `--plan` or
   `--answers`. Answers that don't match the plan are [EMB-73](troubleshooting.md#emb-73).
+  A fresh install asks which releases to hold. The wizard lists them:
+
+  ```
+  This install can hold these ServiceNow releases:
+    1  Brazil     current                 628 MB download  ~2.5 GB disk
+    2  Australia  frozen since 2026-12-05 609 MB download  ~2.4 GB disk
+    3  Zurich     frozen since 2026-09-27 498 MB download  ~2.0 GB disk
+  Which releases?
+    a  All three: 1.7 GB download, about 6.9 GB on disk (default)
+    p  Pick
+  ```
+
+  Enter, or `--yes`, takes all three. `p` lists them numbered and ticked: a number ticks or
+  unticks one, Enter goes on, and the last one ticked can't be unticked. The current
+  release follows the current one and the others are pinned
+  ([what that means](updates.md#each-release-on-its-own-feed)). The plan asks the same as
+  its `releases` question: answer `all` (the default), one release, or names joined by
+  commas (`--answer releases=brazil,zurich`). When the list of releases can't be read,
+  `all` is the only answer: the install reads the list itself and adds every release on
+  offer. An install that stops part way adds the rest on its next run, whichever way
+  you start it, without asking again.
+
 - `embeddington settings` (`--json`, `--yes`): show your settings and where each value
   came from. `embeddington settings set KEY VALUE` changes one; a setting that needs a
   preview waits in Pending (exit 3) when nobody can approve it.
@@ -68,14 +107,27 @@ one document too. `embeddington approve` has no `--json`: approving always needs
     show what they will download, remove, keep and need on disk, then ask. `--dry-run`
     prints that and changes nothing. With no one to ask (no terminal, `--yes`, or inside
     Claude Code) the change waits in Pending (exit 3) for `embeddington approve`. A long
-    add or drop prints each step as it goes. Dropping a release takes a journal first and
-    puts everything back from it if any check fails.
+    add or drop prints each step as it goes. An add first checks there is room for its
+    download and staging, and stops with [EMB-91](troubleshooting.md#emb-91) if not.
+  - A drop first writes a journal, a copy of everything it changes, to
+    `<state>/releases/backups/drop-NAME-<time>.jsonl.zst`
+    ([`<state>`](configuration.md#the-state-directory)). It needs temporary disk about the
+    size of the release's journal (about 650 MB for Australia); the preview gives the size,
+    and nothing checks the room first. When every check passes the drop deletes its
+    journal, and any older journal of that release that wasn't rolled back, because the
+    feed can download the release again. A release the feed no longer offers keeps all its
+    journals, since they are then the only copy. If a check fails, the drop puts everything back from the journal and
+    renames it `...-rolled-back.jsonl.zst`
+    ([EMB-48](troubleshooting.md#emb-48)). Nothing ever deletes a rolled-back journal;
+    `embeddington releases list` and `status` show each one, and once you no longer need
+    it, delete the file by hand.
   - `embeddington releases migrate` (`--releases all|NAME,NAME`, `--undo`, `--dry-run`)
     moves an install made before per-release feeds onto them: it backs up your stores,
     removes the single-release data and adds each release. `--undo` puts the
-    single-release install back from that backup while it is kept. Both ask first, as
-    `add` does. A migrate that stops is finished by the same command that began it,
-    `--releases` included.
+    single-release install back from that backup while it is kept: 14 days after the
+    migrate finishes ([the details](updates.md#moving-off-the-single-release-feed)). Both
+    ask first, as `add` does. A migrate that stops is finished by the same command that
+    began it, `--releases` included.
   - `embeddington releases default NAME|current` chooses the release searches use, and
     `embeddington releases pin NAME` (`--off`) keeps a release on its own feed instead of
     following the current one. Both change only your settings for releases, so they just

@@ -9,6 +9,8 @@ print with Rich. Only the machine is simulated, as "the demo machine":
   dir, and ``~/.local/bin`` already on PATH;
 - Docker running, Claude Code installed, Claude Desktop installed; every step succeeds;
 - every command the wizard would run gets a scripted answer, so nothing is run;
+- the release index is the published one, and the person takes every release on offer;
+  each add says its phases as the wizard's narrated ops do, but nothing is downloaded;
 - fixed versions and clocks, so a re-run draws the same pictures, byte for byte.
 
 Usage, from the repo root::
@@ -51,6 +53,10 @@ for _path in (str(_ROOT / "src"), str(_ROOT)):
 
 from rich.console import Console  # noqa: E402
 
+from consumer import state_paths  # noqa: E402
+from consumer.releases import add as release_add  # noqa: E402
+from consumer.releases.add import AddOps  # noqa: E402
+from consumer.releases.index import parse_index  # noqa: E402
 from installer import (  # noqa: E402
     claude_step,
     cli,
@@ -60,11 +66,13 @@ from installer import (  # noqa: E402
     import_step,
     mcp_env,
     path_shim,
+    pending_adds,
     preflight,
     stack,
     status,
     update_record,
 )
+from installer.engine.release_changes import Wiring  # noqa: E402
 from installer.runner import RunResult  # noqa: E402
 from installer.state import InstallState  # noqa: E402
 
@@ -86,9 +94,46 @@ FILES = {"/Applications/Claude.app", str(mcp_env.mcp_python(CLONE)), WHICH["clau
 PYTHON = (3, 13, 1)
 DISK_FREE_GB = 212
 VERSION = "v0.15.0"
-# The counts of the published baseline (the README's "By the numbers").
-POINTS, ENTITIES = 77_488, 393_448
-CURSOR = "08d5adb69e2906e0d6c498db7e06a864fd422ffb"
+# The release index as published (releases.json on the `releases` GitHub release).
+RELEASE_INDEX = parse_index(
+    {
+        "schema_version": "1.0",
+        "current": "brazil",
+        "releases": [
+            {
+                "name": "brazil",
+                "label": "Brazil",
+                "status": "current",
+                "feed_tag": "feed-brazil",
+                "baseline_size_bytes": 628_090_435,
+                "disk_estimate_bytes": 2_512_361_740,
+            },
+            {
+                "name": "australia",
+                "label": "Australia",
+                "status": "frozen",
+                "frozen_on": "2026-12-05",
+                "feed_tag": "feed-australia",
+                "baseline_size_bytes": 609_237_634,
+                "disk_estimate_bytes": 2_436_950_536,
+            },
+            {
+                "name": "zurich",
+                "label": "Zurich",
+                "status": "frozen",
+                "frozen_on": "2026-09-27",
+                "feed_tag": "feed-zurich",
+                "baseline_size_bytes": 498_459_155,
+                "disk_estimate_bytes": 1_993_836_620,
+            },
+        ],
+    }
+)
+# A feed's two baseline assets, as each feed's manifest names them.
+QDRANT_ASSET, ARANGO_ASSET = "{tag}.qdrant.jsonl.zst", "arango-dump.tar.zst"
+# The stores once all three releases are in (docs/release-counts.json counts each one):
+# vectors add up, and an entity two releases share is stored once.
+POINTS, ENTITIES = 228_111, 512_463
 INSTALLED_AT = datetime(2026, 12, 4, 17, 42, 10, tzinfo=timezone.utc)
 DESKTOP_SEEN = INSTALLED_AT + timedelta(seconds=40)
 CODE_SEEN = INSTALLED_AT + timedelta(minutes=23, seconds=21)
@@ -116,13 +161,9 @@ UP_AND_RUNNING = InstallState(
 # it up: it says what goes there.
 COMPOSE_ELISION = "… Docker's own output: downloads, the embedder build, containers starting …"
 
-# What the importer prints during a first restore (consumer/restore_ops.py: the "search
-# analyzers created" and "chunk_text index" lines), with demo values: the custom analyzer
-# the published graph's search views use, and a keyword index that came up ready.
-IMPORTER_LINES = (
-    f"search analyzers created: {', '.join(['norm_en'])}",
-    f"chunk_text index: {'ready'}",
-)
+# The wizard's release picker: the person takes every release on offer.
+PICKER_PROMPT = "Which releases?"
+PICK_ALL = "a"
 
 # Claude Desktop's connection wait reads Enter on a background thread. The person presses
 # it when the wizard asks, which is when this line reaches the screen. The wait for it is
@@ -228,21 +269,25 @@ def violations():
 
 
 class Screen(io.StringIO):
-    """Where the console writes. Notices when the wizard asks for Enter."""
+    """Where the console writes. Notices when the wizard asks for Enter or for releases."""
 
     def __init__(self):
         super().__init__()
         self.asked_for_enter = threading.Event()
+        self.asked_for_releases = False
 
     def write(self, text):
-        """Keep the text, and note the Enter prompt when it appears."""
+        """Keep the text, and note the Enter prompt and the picker when they appear."""
         if ENTER_PROMPT in text:
             self.asked_for_enter.set()
+        if PICKER_PROMPT in text:
+            self.asked_for_releases = True
         return super().write(text)
 
 
 class Keyboard:
-    """The person installing: says yes to every offer, and presses Enter when asked.
+    """The person installing: says yes to every offer, takes every release, and presses
+    Enter when asked.
 
     A real terminal echoes what is typed, so the answer is printed after the prompt.
 
@@ -261,8 +306,12 @@ class Keyboard:
             self.screen.asked_for_enter.wait(timeout=ENTER_TIMEOUT)
             self.console.print()  # a terminal echoes the Enter as a line break
             return ""
-        self.console.print("y", markup=False, highlight=False)
-        return "y"
+        answer = "y"
+        if self.screen.asked_for_releases:
+            self.screen.asked_for_releases = False
+            answer = PICK_ALL
+        self.console.print(answer, markup=False, highlight=False)
+        return answer
 
 
 class DemoMachine:
@@ -272,6 +321,7 @@ class DemoMachine:
         self.console = None
         self.registered = False
         self.unexpected = []
+        self.added = []
 
     # Commands: every subprocess the flow starts goes through here, and none is run.
     def run(self, cmd, *, cwd=None, env=None, timeout=None, stream=False, stdin_devnull=False):
@@ -337,16 +387,78 @@ class DemoMachine:
     def sleep(self, _seconds):
         """Waiting takes no time."""
 
-    def import_graph(self, *_args, **_kwargs):
-        """consumer.updater.update: restores the published baseline, printing as it does."""
-        for line in IMPORTER_LINES:
-            self.console.print(line, markup=False, highlight=False)
+    def empty_stores(self, *_args):
+        """The stores before anything is added: empty, so the install is a fresh one."""
+        empty = SimpleNamespace(point_count=lambda: 0, entity_count=lambda: 0)
+        return None, empty, empty, None
+
+    def release_wiring(self):
+        """release_changes.connect on the demo machine: the published index; no store or feed.
+
+        The adds' ops do nothing (the wizard narrates them, and `add_release` calls them).
+        """
+
+        def quiet(*_args, **_kwargs):
+            return None
+
+        ops = AddOps(
+            download=lambda _client, _tag, asset, dest, _sha256: Path(dest) / asset,
+            decompress=lambda archive: str(archive),
+            restore_arango_dump=quiet,
+            drop_database=quiet,
+            ensure_named_graph=quiet,
+            ensure_payload_indexes=quiet,
+            staging_writer=quiet,
+            ensure_lexical_index=quiet,
+            free_space=lambda _folder: DISK_FREE_GB * 2**30,
+        )
+        return Wiring(
+            index=RELEASE_INDEX,
+            endpoints=SimpleNamespace(kg_schema="v3"),
+            qdrant=None,
+            arango=None,
+            client_for=lambda entry: entry.feed_tag,
+            work_dir=state_paths.default_work_dir(ENV, HOME),
+            add_ops=ops,
+        )
+
+    def add_release(self, entry, *, client, ops, work_dir, **_kwargs):
+        """consumer.releases.add.add_release: one release's add, said phase by phase.
+
+        Nothing is downloaded or restored. ``ops`` are the wizard's narrated ones, called in
+        the order the real add calls them (tests/test_readme_shots.py pins it to add.py), so
+        each phase prints the wizard's own words. The first add also creates the live
+        graph's structure, as the real one does on empty stores.
+
+        Returns:
+            The add's result: no diffs applied (each feed is at its baseline), no warnings.
+        """
+        tag, work = entry.feed_tag, Path(work_dir)
+        ops.download(client, tag, QDRANT_ASSET.format(tag=tag), work, "")
+        archive = ops.download(client, tag, ARANGO_ASSET, work, "")
+        dump = ops.decompress(archive)
+        staging = release_add.staging_database(entry.name)
+        ops.drop_database(staging)
+        ops.restore_arango_dump(staging, dump, import_data=True)
+        if not self.added:
+            ops.restore_arango_dump(import_step.ARANGO_DB, dump, import_data=False)
+        ops.ensure_named_graph()
+        ops.drop_database(staging)
+        ops.ensure_payload_indexes()
+        ops.ensure_lexical_index()
+        self.added.append(entry.name)
+        return SimpleNamespace(diffs_applied=0, warnings=[])
+
+    def releases_later(self, env=None, home=None):
+        """installer.status's releases section later that day: every added release held."""
         return {
-            "mode": "baseline",
-            "applied": 0,
-            "cursor": CURSOR,
-            "baseline": {"tag": "baseline", "points": POINTS, "entities": ENTITIES},
-            "adopted_from": None,
+            "install": "releases",
+            "held": sorted(self.added),
+            "default": "current",
+            "newest": RELEASE_INDEX.current,
+            "repeated_failures": [],
+            "kept": [],
+            "pending_adds": [],
         }
 
     def build_bundle(self, repo_root, out_dir, version, *, home=None):
@@ -392,7 +504,11 @@ def demo_machine(machine):
     - installer.status's update_record.staleness: "now" is DEMO_NOW, not the real clock;
     - cron._write_crontab: no temp file is written;
     - installer.status's which, Path.exists and client record: Claude Code is installed
-      and wired, and both Claudes have connected.
+      and wired, and both Claudes have connected;
+    - consumer.releases.add.add_release: each add only says its phases (`add_release`);
+    - the files a release add records (the releases still to add, the KG schema, and that
+      releases are held), which print nothing: not written;
+    - installer.status's release state: the releases this run added are held.
 
     Args:
         machine: the DemoMachine whose answers to give.
@@ -421,6 +537,15 @@ def demo_machine(machine):
             mock.patch.object(status, "shutil", SimpleNamespace(which=machine.which))
         )
         patches.enter_context(mock.patch.object(status, "Path", DemoPath))
+        patches.enter_context(mock.patch.object(release_add, "add_release", machine.add_release))
+        patches.enter_context(mock.patch.object(pending_adds, "write", lambda *_args: None))
+        patches.enter_context(
+            mock.patch.object(import_step, "_persist_kg_schema", lambda *_args: None)
+        )
+        patches.enter_context(
+            mock.patch.object(import_step, "persist_legacy_releases", lambda *_args: None)
+        )
+        patches.enter_context(mock.patch.object(status, "_releases", machine.releases_later))
         patches.enter_context(
             mock.patch.object(
                 status, "mcp_clients", SimpleNamespace(read_clients=machine.clients_later)
@@ -494,9 +619,9 @@ def _install_deps(machine, console, stills):
         )
         stills.save(console, "check", title)
 
-    def run_import(con, repo_root, password, *, repo, force_baseline, **_release_choice):
-        # The demo machine installs the single-release feed (wiring_fn only, so no release
-        # routing): the wizard's release picker (choose_releases) is never reached.
+    def run_import(con, repo_root, password, *, repo, force_baseline, choose_releases):
+        # Empty stores and no cursor: the fresh install's path, which shows the wizard's
+        # release picker (choose_releases) and adds each release chosen.
         return import_step.run_import(
             con,
             repo_root,
@@ -506,8 +631,10 @@ def _install_deps(machine, console, stills):
             env=ENV,
             home=HOME,
             cwd=CLONE,
-            update_fn=machine.import_graph,
-            wiring_fn=lambda *_args: (None, None, None, None),
+            wiring_fn=machine.empty_stores,
+            release_wiring_fn=machine.release_wiring,
+            choose_releases=choose_releases,
+            now=INSTALLED_AT.isoformat,
         )
 
     def record_update(_mode, pull_ok=None):
@@ -606,7 +733,7 @@ def draw_status(machine, stills):
         "read_update_record": lambda: {
             "at": INSTALLED_AT.isoformat(),
             "version": VERSION,
-            "mode": "baseline",
+            "mode": "releases",
         },
         "cron_present": lambda: True,
         "cron_time": lambda: "06:00",

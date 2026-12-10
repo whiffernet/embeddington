@@ -9,6 +9,7 @@ until the pictures are regenerated:
     python scripts/readme_shots.py
 """
 
+import ast
 import os
 import subprocess
 import sys
@@ -142,20 +143,75 @@ def test_the_pictures_do_not_depend_on_the_terminal(tmp_path_factory, variable, 
     _assert_matches_committed(out)
 
 
-def test_the_importer_lines_in_the_pictures_are_the_importers_own():
-    """The generator prints the importer's two lines itself (the importer isn't run), so pin
-    them to the source that really prints them: reword either one there, and this fails
-    until the generator and the pictures follow.
+# The ops the wizard narrates (release_changes.narrated_add_ops): each says one phase.
+_NARRATED = frozenset(
+    {
+        "download",
+        "decompress",
+        "restore_arango_dump",
+        "ensure_named_graph",
+        "ensure_payload_indexes",
+        "ensure_lexical_index",
+    }
+)
+
+
+def _narrated_ops(source, function, *, after_call=None):
+    """The narrated ``ops.<name>`` a function uses, in source order, repeats run together.
+
+    Args:
+        source: the module's source text.
+        function: the name of the function (or method) to read.
+        after_call: when given, only what comes after the first call to this function.
     """
-    source = (_ROOT / "consumer" / "restore_ops.py").read_text(encoding="utf-8")
-    for printed in (
-        "print(f\"search analyzers created: {', '.join(created)}\")",
-        "print(f\"chunk_text index: {result['chunk_text_status']}\")",
-    ):
-        assert printed in source, f"consumer/restore_ops.py no longer has {printed}"
-    shots = _SCRIPT.read_text(encoding="utf-8")
-    assert "f\"search analyzers created: {', '.join(['norm_en'])}\"" in shots
-    assert "f\"chunk_text index: {'ready'}\"" in shots
+    tree = ast.parse(source)
+    body = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == function
+    )
+    start = (0, 0)
+    if after_call is not None:
+        call = next(
+            node
+            for node in ast.walk(body)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == after_call
+        )
+        start = (call.end_lineno, call.end_col_offset)
+    used = sorted(
+        ((node.lineno, node.col_offset), node.attr)
+        for node in ast.walk(body)
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "ops"
+        and node.attr in _NARRATED
+        and (node.lineno, node.col_offset) > start
+    )
+    names = [name for _where, name in used]
+    return [name for i, name in enumerate(names) if i == 0 or names[i - 1] != name]
+
+
+def test_the_demo_adds_say_their_phases_in_the_real_adds_order():
+    """The generator calls each add's narrated ops itself (no add is run), so pin their order
+    to consumer/releases/add.py: reorder the real add's phases and this fails until the
+    generator and the pictures follow.
+    """
+    add = (_ROOT / "consumer" / "releases" / "add.py").read_text(encoding="utf-8")
+    real = _narrated_ops(add, "_baseline_into_live") + _narrated_ops(
+        add, "_add_release_locked", after_call="_baseline_into_live"
+    )
+    demo = _narrated_ops(_SCRIPT.read_text(encoding="utf-8"), "add_release")
+    assert real == [
+        "download",
+        "decompress",
+        "restore_arango_dump",
+        "ensure_named_graph",
+        "ensure_payload_indexes",
+        "ensure_lexical_index",
+    ], f"the real add's narrated phases changed: {real}"
+    assert demo == real, f"the pictures' adds say {demo}; the real add says {real}"
 
 
 # --- the guard that keeps the demo from touching the machine -----------------------------

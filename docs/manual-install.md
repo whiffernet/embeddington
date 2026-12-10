@@ -99,7 +99,9 @@ embeddington-consume update
 
 The first run restores the whole published graph and prints what it loaded;
 [updates.md](updates.md#what-it-prints) shows that receipt and everything about later
-runs.
+runs. This loads the single-release feed, which stops updating on a set day. The one-line
+installer adds per-release feeds instead; to move an install made this way, see
+[moving off the single-release feed](updates.md#moving-off-the-single-release-feed).
 
 **5. Give the MCP server its own environment.** The server runs from `.mcp-venv`, apart
 from the installer's `.venv`:
