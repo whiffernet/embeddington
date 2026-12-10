@@ -56,13 +56,13 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   On an install that holds releases, the `cursor` row reads "every held release has a
   cursor" or names the ones that don't. Two rows are advisory and never change the exit
   code. `feed`, on a single-release install whose feed has announced its last day, says
-  "the single-release feed stops updating on" that day, and the command that moves it
-  ([the day](updates.md#moving-off-the-single-release-feed)). `store disk` compares the free
-  space where the container runtime keeps the stores' data with the largest release on
-  offer; it shows `?` when that space can't be measured from here (the runtime isn't
-  answering, or it runs in a virtual machine, as on macOS) or the release sizes can't be
-  read. Under `--json` a row that
-  couldn't be checked has `"ok": false` and `"unknown": true`.
+  "the single-release feed stops updating on" that day ("stopped" once it has come), and the
+  command that moves it ([the day](updates.md#moving-off-the-single-release-feed)).
+  `store disk` compares the free space where the container runtime keeps the stores' data
+  with the largest release on offer; it shows `?` when that space can't be measured from
+  here (the runtime isn't answering, or it runs in a virtual machine, as on macOS) or the
+  release sizes can't be read. Under `--json` a row that couldn't be checked has
+  `"ok": false` and `"unknown": true`.
 - `embeddington update`, `embeddington start` (`--yes`, `--json`): get the latest code and
   data / bring the local stack up. With no terminal on stdin they run unattended, as with
   `--yes`: no container runtime is installed, no shell profile is edited, Claude Desktop is not
@@ -94,15 +94,25 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   commas (`--answer releases=brazil,zurich`). When the list of releases can't be read,
   `all` is the only answer: the install reads the list itself and adds every release on
   offer. An install that stops part way adds the rest on its next run, whichever way
-  you start it, without asking again.
+  you start it, without asking again. To keep one of those from being added, run
+  `embeddington releases drop NAME`: at a terminal it comes off the list at once; with no
+  one to ask (no terminal, `--yes`, or inside Claude Code) that waits in Pending, and
+  `--dry-run` only previews it. One whose add began and left part of its data stays: the
+  next run finishes it, and you can drop it after that
+  ([EMB-46](troubleshooting.md#emb-46)).
 
 - `embeddington settings` (`--json`, `--yes`): show your settings and where each value
   came from. `embeddington settings set KEY VALUE` changes one; a setting that needs a
   preview waits in Pending (exit 3) when nobody can approve it.
 - `embeddington releases` (`--json`, `--yes`): the releases this install holds (each one's
   mode, position, last update and size in your stores) and the ones the index offers (their
-  status, frozen date and sizes), plus any backup or drop journal kept on disk. `list` is
-  the same. The rest change your releases:
+  status, frozen date and sizes), plus any backup or drop journal kept on disk and the
+  releases an interrupted install still has to add. `list` is the same, and changes
+  nothing. It works offline: when the release index can't be read it lists the releases
+  on offer as the last update saved them, without their sizes, and says so; a store that
+  doesn't answer leaves the counts unknown. Under `--json`: `offered_from` (`index` or
+  `last-update`), `offered_note`, each held release's `counts_unknown`, `counts_note` and
+  `pending_adds`. The rest change your releases:
   - `embeddington releases add NAME` and `embeddington releases drop NAME` (`--dry-run`)
     show what they will download, remove, keep and need on disk, then ask. `--dry-run`
     prints that and changes nothing. With no one to ask (no terminal, `--yes`, or inside
@@ -112,12 +122,14 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   - A drop first writes a journal, a copy of everything it changes, to
     `<state>/releases/backups/drop-NAME-<time>.jsonl.zst`
     ([`<state>`](configuration.md#the-state-directory)). It needs temporary disk about the
-    size of the release's journal (about 650 MB for Australia); the preview gives the size,
-    and nothing checks the room first. When every check passes the drop deletes its
+    size of the release's journal (Australia's measured about 650 MB); the preview's
+    figure is a cautious upper bound, and nothing checks the room first. A disk that fills
+    while the journal is written stops the drop before it changes anything
+    ([EMB-91](troubleshooting.md#emb-91)). When every check passes the drop deletes its
     journal, and any older journal of that release that wasn't rolled back, because the
     feed can download the release again. A release the feed no longer offers keeps all its
-    journals, since they are then the only copy. If a check fails, the drop puts everything back from the journal and
-    renames it `...-rolled-back.jsonl.zst`
+    journals, since they are then the only copy. If a check fails, the drop puts everything
+    back from the journal and renames it `...-rolled-back.jsonl.zst`
     ([EMB-48](troubleshooting.md#emb-48)). Nothing ever deletes a rolled-back journal;
     `embeddington releases list` and `status` show each one, and once you no longer need
     it, delete the file by hand.

@@ -140,8 +140,8 @@ runtime. No runtime? It offers to set one up for you (OrbStack or Colima on a Ma
 ![The installer's checklist: Python, disk space, four free ports and Docker, each with a green tick](docs/images/install-1-check.svg)
 
 **2. It starts the local databases, asks which releases you want, and loads them.** Enter
-takes all three. The first run builds the embedder and downloads about 1.7 GB, so give it
-half an hour or so.
+takes all three. The first run builds the embedder and downloads about 1.7 GB of release
+data (plus the embedding model), so give it half an hour or so.
 
 ![The local stack starts (Docker's own output left out), the installer lists Brazil, Australia and Zurich with their sizes, takes all three, and adds each in turn: 228,111 vectors and 512,463 entities](docs/images/install-2-graph.svg)
 

@@ -68,8 +68,9 @@ It shows what it will back up, remove, download and need on disk, and asks first
 one to ask, it waits in Pending). Then it:
 
 1. backs up your stores into `<state>/releases/backups/migrate-<time>/` (a Qdrant snapshot
-   and a graph dump; under 1 GB for today's single-release data, and the preview gives the
-   size) and checks the backup before anything else happens. `<state>` is your
+   and a graph dump; under 1 GB for today's single-release data, which measured about
+   890 MB, and the preview's figure is a cautious upper bound) and checks the backup before
+   anything else happens. `<state>` is your
    [state directory](configuration.md#the-state-directory);
 2. removes the single-release data;
 3. adds each release you chose from its own feed. The current one follows the current

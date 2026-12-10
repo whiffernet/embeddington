@@ -370,6 +370,12 @@ The release index doesn't offer a release by that name, or this install doesn't 
 The message says which. `embeddington releases list` shows what this install holds and
 what it can add; use a name from there.
 
+You get it too when you drop a release an interrupted install still has to add, but an add
+of it already began and left part of its data in your stores. The next run finishes that
+add first, because nothing else can be added beside its data, so taking it off the list
+can't stop it. Let the next run finish it (or run `embeddington releases add <name>`), then
+drop it.
+
 <a id="emb-47"></a>
 ### EMB-47 — that's the only release this install holds
 
@@ -391,7 +397,9 @@ A drop that put things back keeps its journal, renamed
 even a later drop: it is the copy to recover from if the rollback was incomplete (the
 message says so, in capitals). `embeddington releases list` and `embeddington status` show
 it with its size. Once the release looks right in `embeddington releases list`, or you
-have added it again, delete the file by hand: `rm` on the path the message names.
+have added it again, delete the file by hand. The message names only the file;
+`embeddington releases list` (under "Kept on disk") and `embeddington status` give its full
+path, so `rm` that path.
 
 <a id="emb-49"></a>
 ### EMB-49 — this install holds the single-release corpus
@@ -569,11 +577,13 @@ that holds your state folder (see [the state directory](configuration.md#the-sta
 then run the same command again. Nothing was changed.
 
 Every add checks this before it downloads anything: one you run, one a fresh install, a
-migrate or an update makes. A drop doesn't check. It needs room for its journal (about 650
-MB for Australia; the preview gives the size), and if the disk fills while the journal is
-being written, the drop stops before it removes anything, with
-[EMB-99](#emb-99) naming `OSError`. Free some room and run the drop again; the next drop
-deletes the half-written `.part` file.
+migrate or an update makes. A drop doesn't check. It needs room for its journal (Australia's
+measured about 650 MB; the preview's figure is a cautious upper bound, about twice that). If
+the disk fills while the journal is being written, the drop stops before it removes
+anything, deletes its half-written journal, and shows this code with "the disk filled up
+while writing the drop's journal". Free some space on the disk that holds your state
+folder, then run the same command again. A `.part` journal file is left behind only when a
+drop is killed part way; the next drop deletes it.
 
 <a id="emb-92"></a>
 ### EMB-92 — your release state file is damaged
@@ -631,6 +641,13 @@ The install holds per-release data (it was installed with per-release feeds, or 
 them with `embeddington releases migrate`), so the single-release updater
 (`embeddington-consume update`) won't touch it. `embeddington update` updates each release
 the install holds.
+
+`--force-baseline` is refused on it the same way: it re-restores a single-release install.
+To restore one release from a fresh download, drop it and add it again
+(`embeddington releases drop <name>`, then `embeddington releases add <name>`). On a
+one-release install, add another release first: the only release can't be dropped
+([EMB-47](#emb-47)). A release the feed no longer offers can't be added again, so don't
+drop it: its data is the only copy.
 
 <a id="emb-99"></a>
 ### EMB-99 — something unexpected went wrong

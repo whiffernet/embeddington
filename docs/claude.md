@@ -98,8 +98,13 @@ as for a release you don't hold, until `embeddington releases add NAME` finishes
 stores, less any half-added one), `default`, `newest`, `available` (the ones on offer you
 don't hold) and `partial` (the half-added ones). On a single-release install,
 `legacy_feed_retires_on` gives the day its feed stops updating, and every tool response
-carries a one-line warning naming that day and `embeddington releases migrate`
-([moving off the single-release feed](updates.md#moving-off-the-single-release-feed)).
+carries this warning
+([moving off the single-release feed](updates.md#moving-off-the-single-release-feed)):
+
+> This install follows the single-release feed, which stops updating on 2027-03-10. Run
+> `embeddington releases migrate` to move to per-release feeds.
+
+From that day on it says "stopped" in place of "stops". The update receipt says the same.
 
 None of this needs a restart. The tools read the release files in your
 [state directory](configuration.md#the-state-directory) on every call, so a new default

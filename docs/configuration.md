@@ -73,6 +73,16 @@ it:
 | `.cursor`                       | A single-release install's cursor                                                                                                                |
 | `legacy_retires_on`             | On a single-release install, the day its feed stops updating                                                                                     |
 | `work/`                         | Download scratch                                                                                                                                 |
+| `settings.toml`                 | Your settings ([`embeddington settings`](commands.md#the-verbs)); mode 0600                                                                      |
+| `pending/`                      | Changes waiting for `embeddington approve`                                                                                                       |
+| `errors.jsonl`                  | The last 200 error cards, which `embeddington bundle` reads                                                                                      |
+| `run.log`                       | Every command the wizard ran and what it said ([the run log](troubleshooting.md#the-run-log))                                                    |
+| `last_update`                   | When this install last updated, so `status` and `check` can say when that was too long ago                                                       |
+| `install_path`                  | Where this clone is, so a re-run of the one-line install finds it                                                                                |
+| `mcp_clients.json`              | Which Claude apps have connected to the tools, and when                                                                                          |
+| `desktop/`                      | The Claude Desktop extension the installer builds                                                                                                |
+| `desktop_offer_declined.json`   | Present once you said no to Claude Desktop on an update                                                                                          |
+| `bundles/`                      | The reports `embeddington bundle` writes                                                                                                         |
 
 Every update and every release change writes `current_release`, `newest_release` and
 `releases/offered.json` again; the Claude tools read them on every search. Leave these
@@ -81,10 +91,14 @@ hold.
 
 > **Careful with `$EMBEDDINGTON_HOME` / `$XDG_DATA_HOME`.** If you export either one from
 > `.bashrc` (or a login profile), **cron does not inherit it** — cron starts a bare shell.
-> The cron run then looks for the cursor in `~/.local/share/embeddington/`, doesn't find the
-> one your interactive shell has been maintaining, and stops with the "already has N points"
-> refusal (exit 3). Either set the variable inside the crontab line itself, or don't set it
-> at all.
+> The cron run then looks in `~/.local/share/embeddington/` and finds neither the cursor nor
+> the release state (`releases/state.json`) your interactive shell has been maintaining.
+> On either kind of install it takes the single-release path and stops with the "already
+> has N points" refusal (exit 3, [EMB-43](troubleshooting.md#emb-43)); nothing is changed.
+> Either set the variable inside the crontab line itself, or don't set it at all. On an
+> install that holds releases, never answer that refusal with `--force-baseline`: from the
+> wrong state directory it can't see your releases, and would re-restore the
+> single-release baseline into your stores.
 
 ## Pointing it somewhere else
 
