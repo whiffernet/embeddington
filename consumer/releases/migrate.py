@@ -258,6 +258,7 @@ def migrate(
     legacy_cursor: Path,
     now: Callable[[], str],
     ops: MigrateOps | None = None,
+    on_added: Callable[[AddResult], None] | None = None,
 ) -> list[AddResult]:
     """Move a single-release install onto the chosen releases, or resume a move that stopped.
 
@@ -280,6 +281,9 @@ def migrate(
         legacy_cursor: The single-release install's cursor file.
         now: Returns the current time as an ISO string; it stamps the backup.
         ops: The side-effecting ops; ``MigrateOps.real(endpoints)`` when None.
+        on_added: Called with each add's result once that release is held, before the next
+            add begins, so the caller can record what the stores now hold (their KG schema,
+            and that they hold releases) even if a later add fails. Never for a failed add.
 
     Returns:
         What each add in this run did, in the order of ``choices``. A resume returns only the
@@ -351,25 +355,26 @@ def migrate(
             else:
                 mode = FOLLOW_CURRENT if entry.name == index.current else PINNED
             try:
-                results.append(
-                    add_release(
-                        entry,
-                        client=client_for(entry),
-                        endpoints=endpoints,
-                        qdrant=qdrant,
-                        arango=arango,
-                        state_dir=state_dir,
-                        work_dir=work_dir,
-                        mode=mode,
-                        now=now,
-                        index=index,
-                        readd=held,
-                        ops=ops.add,
-                        _during_migrate=True,
-                    )
+                added = add_release(
+                    entry,
+                    client=client_for(entry),
+                    endpoints=endpoints,
+                    qdrant=qdrant,
+                    arango=arango,
+                    state_dir=state_dir,
+                    work_dir=work_dir,
+                    mode=mode,
+                    now=now,
+                    index=index,
+                    readd=held,
+                    ops=ops.add,
+                    _during_migrate=True,
                 )
             except Exception as exc:
                 raise MigrateIncomplete(entry.name, _held_now(state_dir)) from exc
+            results.append(added)
+            if on_added is not None:
+                on_added(added)
 
         done = state_mod.load(state_dir)
         if done is None:  # the state was saved above and only this run writes it

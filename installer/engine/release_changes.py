@@ -929,6 +929,9 @@ class ReleaseMigrate:
                 legacy_cursor=legacy_cursor(ctx),
                 now=_iso(ctx),
                 ops=ops,
+                # As a fresh install does after each add (R91): a migrate that stops after
+                # one already left stores of tagged, v3 data (Minor 4).
+                on_added=lambda _added: _persist_schema(ctx, wiring.endpoints.kg_schema),
             )
         except Exception as exc:
             card = failure_card(

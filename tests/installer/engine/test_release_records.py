@@ -174,3 +174,35 @@ def test_a_migrate_tells_the_mcp_no_release_is_legacy_and_its_undo_takes_that_ba
     lines = mcp_env.read_text().splitlines()
     assert not any(line.startswith("EMBEDDINGTON_LEGACY_RELEASES=") for line in lines)
     assert lines[0] == "ARANGO_PASSWORD=CANARY-not-a-real-password"
+
+
+def test_a_migrate_that_stops_after_an_add_already_tells_the_mcp_and_the_next_run(
+    ctx_factory, monkeypatch, capfd, tmp_path
+):
+    """Minor 4: as a fresh install does after each add (R91), a migrate records the KG schema
+    and that releases are held as soon as one release is added, not only when it finishes:
+    one that stops after its first add leaves stores whose data carries release tags."""
+    import urllib.error
+
+    from tests.installer.engine.test_release_verbs import Rig
+
+    rig = Rig(ctx_factory, monkeypatch, capfd, tmp_path)
+    rig.legacy()
+    repo = tmp_path / "repo"
+    for folder in ("mcp", "consumer"):
+        (repo / folder).mkdir(parents=True, exist_ok=True)
+    real = rig.stack.recorder.download
+
+    def b_offline(client, tag, asset, dest, sha256):
+        if "feed-b" in asset or tag.startswith("b-"):
+            raise urllib.error.URLError("offline")
+        return real(client, tag, asset, dest, sha256)
+
+    rig.stack.recorder.download = b_offline
+    res = rig.run("releases", "migrate", "--json", interactive=True, answer="y")
+
+    assert res.code == 1 and res.doc["error"]["code"] == "EMB-96", res.doc
+    assert set(rig.state().held) == {"a"}  # a was added, b wasn't
+    assert "EMBEDDINGTON_LEGACY_RELEASES=" in (repo / "mcp" / ".env").read_text().splitlines()
+    for env in (repo / "mcp" / ".env", repo / "consumer" / ".env"):
+        assert "EMBEDDINGTON_KG_SCHEMA=v3" in env.read_text().splitlines(), env

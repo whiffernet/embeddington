@@ -446,6 +446,38 @@ def test_undo_migrate_restores_the_legacy_cursor_and_clears_the_state(tmp_path):
     assert _backups(stack) == [BACKUP]  # kept: nothing is deleted on the way back
 
 
+def test_migrate_reports_each_add_as_it_lands_and_not_a_failed_one(tmp_path):
+    """Minor 4: ``on_added`` hears of each release once its add lands, before the next add, so
+    the caller can record what the stores now hold even when a later add fails."""
+    stack = legacy_stack(tmp_path)
+    fakes = MigrateFakes(stack)
+    broken = copy.deepcopy(stack.feeds["b"])
+    broken.assets.pop(next(iter(broken.manifest["baselines"][-1]["assets"].values())))
+    stack.set_feed(broken)
+    heard = []
+
+    def on_added(result):
+        heard.append((result.release, sorted(state.load(stack.state_dir).held)))
+
+    with pytest.raises(errors.MigrateIncomplete):
+        migrate_mod.migrate(
+            ["a", "b"],
+            index=stack.index,
+            client_for=lambda entry: feed_client(stack.fetcher(), fx.REPO, entry),
+            endpoints=fx.ENDPOINTS,
+            qdrant=fakes.qdrant,
+            arango=stack.arango,
+            state_dir=stack.state_dir,
+            work_dir=stack.work_dir,
+            legacy_cursor=stack.state_dir / ".cursor",
+            now=lambda: fx.NOW,
+            ops=fakes.ops(),
+            on_added=on_added,
+        )
+
+    assert heard == [("a", ["a"])]  # a, once it was held; never b
+
+
 def test_migrate_resumes_after_a_failed_add(tmp_path):
     stack = legacy_stack(tmp_path)
     fakes = MigrateFakes(stack)
