@@ -15,188 +15,188 @@
         font-weight: 700;
     }
 
-    .terminal-389321724-matrix {
+    .terminal-1516338484-matrix {
         font-family: Fira Code, monospace;
         font-size: 20px;
         line-height: 24.4px;
         font-variant-east-asian: full-width;
     }
 
-    .terminal-389321724-title {
+    .terminal-1516338484-title {
         font-size: 18px;
         font-weight: bold;
         font-family: arial;
     }
 
-    .terminal-389321724-r1 { fill: #00823d }
-.terminal-389321724-r2 { fill: #c5c8c6;font-weight: bold }
-.terminal-389321724-r3 { fill: #c5c8c6 }
-.terminal-389321724-r4 { fill: #868887 }
-.terminal-389321724-r5 { fill: #68a0b3;font-weight: bold }
-.terminal-389321724-r6 { fill: #98a84b }
+    .terminal-1516338484-r1 { fill: #00823d }
+.terminal-1516338484-r2 { fill: #c5c8c6;font-weight: bold }
+.terminal-1516338484-r3 { fill: #c5c8c6 }
+.terminal-1516338484-r4 { fill: #868887 }
+.terminal-1516338484-r5 { fill: #68a0b3;font-weight: bold }
+.terminal-1516338484-r6 { fill: #98a84b }
     </style>
 
     <defs>
-    <clipPath id="terminal-389321724-clip-terminal">
+    <clipPath id="terminal-1516338484-clip-terminal">
       <rect x="0" y="0" width="1170.1999999999998" height="901.8" />
     </clipPath>
-    <clipPath id="terminal-389321724-line-0">
+    <clipPath id="terminal-1516338484-line-0">
     <rect x="0" y="1.5" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-1">
+<clipPath id="terminal-1516338484-line-1">
     <rect x="0" y="25.9" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-2">
+<clipPath id="terminal-1516338484-line-2">
     <rect x="0" y="50.3" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-3">
+<clipPath id="terminal-1516338484-line-3">
     <rect x="0" y="74.7" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-4">
+<clipPath id="terminal-1516338484-line-4">
     <rect x="0" y="99.1" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-5">
+<clipPath id="terminal-1516338484-line-5">
     <rect x="0" y="123.5" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-6">
+<clipPath id="terminal-1516338484-line-6">
     <rect x="0" y="147.9" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-7">
+<clipPath id="terminal-1516338484-line-7">
     <rect x="0" y="172.3" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-8">
+<clipPath id="terminal-1516338484-line-8">
     <rect x="0" y="196.7" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-9">
+<clipPath id="terminal-1516338484-line-9">
     <rect x="0" y="221.1" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-10">
+<clipPath id="terminal-1516338484-line-10">
     <rect x="0" y="245.5" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-11">
+<clipPath id="terminal-1516338484-line-11">
     <rect x="0" y="269.9" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-12">
+<clipPath id="terminal-1516338484-line-12">
     <rect x="0" y="294.3" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-13">
+<clipPath id="terminal-1516338484-line-13">
     <rect x="0" y="318.7" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-14">
+<clipPath id="terminal-1516338484-line-14">
     <rect x="0" y="343.1" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-15">
+<clipPath id="terminal-1516338484-line-15">
     <rect x="0" y="367.5" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-16">
+<clipPath id="terminal-1516338484-line-16">
     <rect x="0" y="391.9" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-17">
+<clipPath id="terminal-1516338484-line-17">
     <rect x="0" y="416.3" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-18">
+<clipPath id="terminal-1516338484-line-18">
     <rect x="0" y="440.7" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-19">
+<clipPath id="terminal-1516338484-line-19">
     <rect x="0" y="465.1" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-20">
+<clipPath id="terminal-1516338484-line-20">
     <rect x="0" y="489.5" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-21">
+<clipPath id="terminal-1516338484-line-21">
     <rect x="0" y="513.9" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-22">
+<clipPath id="terminal-1516338484-line-22">
     <rect x="0" y="538.3" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-23">
+<clipPath id="terminal-1516338484-line-23">
     <rect x="0" y="562.7" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-24">
+<clipPath id="terminal-1516338484-line-24">
     <rect x="0" y="587.1" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-25">
+<clipPath id="terminal-1516338484-line-25">
     <rect x="0" y="611.5" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-26">
+<clipPath id="terminal-1516338484-line-26">
     <rect x="0" y="635.9" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-27">
+<clipPath id="terminal-1516338484-line-27">
     <rect x="0" y="660.3" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-28">
+<clipPath id="terminal-1516338484-line-28">
     <rect x="0" y="684.7" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-29">
+<clipPath id="terminal-1516338484-line-29">
     <rect x="0" y="709.1" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-30">
+<clipPath id="terminal-1516338484-line-30">
     <rect x="0" y="733.5" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-31">
+<clipPath id="terminal-1516338484-line-31">
     <rect x="0" y="757.9" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-32">
+<clipPath id="terminal-1516338484-line-32">
     <rect x="0" y="782.3" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-33">
+<clipPath id="terminal-1516338484-line-33">
     <rect x="0" y="806.7" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-34">
+<clipPath id="terminal-1516338484-line-34">
     <rect x="0" y="831.1" width="1171.2" height="24.65"/>
             </clipPath>
-<clipPath id="terminal-389321724-line-35">
+<clipPath id="terminal-1516338484-line-35">
     <rect x="0" y="855.5" width="1171.2" height="24.65"/>
             </clipPath>
     </defs>
 
-    <rect fill="#292929" stroke="rgba(255,255,255,0.35)" stroke-width="1" x="1" y="1" width="1188" height="950.8" rx="8"/><text class="terminal-389321724-title" fill="#c5c8c6" text-anchor="middle" x="594" y="27">embeddington-setup&#160;—&#160;/Users/you/embeddington</text>
+    <rect fill="#292929" stroke="rgba(255,255,255,0.35)" stroke-width="1" x="1" y="1" width="1188" height="950.8" rx="8"/><text class="terminal-1516338484-title" fill="#c5c8c6" text-anchor="middle" x="594" y="27">embeddington-setup&#160;—&#160;/Users/you/embeddington</text>
             <g transform="translate(26,22)">
             <circle cx="0" cy="0" r="7" fill="#ff5f57"/>
             <circle cx="22" cy="0" r="7" fill="#febc2e"/>
             <circle cx="44" cy="0" r="7" fill="#28c840"/>
             </g>
         
-    <g transform="translate(9, 41)" clip-path="url(#terminal-389321724-clip-terminal)">
+    <g transform="translate(9, 41)" clip-path="url(#terminal-1516338484-clip-terminal)">
     
-    <g class="terminal-389321724-matrix">
-    <text class="terminal-389321724-r1" x="0" y="20" textLength="512.4" clip-path="url(#terminal-389321724-line-0)">─────────────────────────────────────────&#160;</text><text class="terminal-389321724-r2" x="512.4" y="20" textLength="134.2" clip-path="url(#terminal-389321724-line-0)">Local&#160;stack</text><text class="terminal-389321724-r1" x="646.6" y="20" textLength="524.6" clip-path="url(#terminal-389321724-line-0)">&#160;──────────────────────────────────────────</text><text class="terminal-389321724-r3" x="1171.2" y="20" textLength="12.2" clip-path="url(#terminal-389321724-line-0)">
-</text><text class="terminal-389321724-r4" x="0" y="44.4" textLength="915" clip-path="url(#terminal-389321724-line-1)">…&#160;Docker&#x27;s&#160;own&#160;output:&#160;downloads,&#160;the&#160;embedder&#160;build,&#160;containers&#160;starting&#160;…</text><text class="terminal-389321724-r3" x="1171.2" y="44.4" textLength="12.2" clip-path="url(#terminal-389321724-line-1)">
-</text><text class="terminal-389321724-r1" x="0" y="68.8" textLength="488" clip-path="url(#terminal-389321724-line-2)">───────────────────────────────────────&#160;</text><text class="terminal-389321724-r2" x="488" y="68.8" textLength="183" clip-path="url(#terminal-389321724-line-2)">Knowledge&#160;graph</text><text class="terminal-389321724-r1" x="671" y="68.8" textLength="500.2" clip-path="url(#terminal-389321724-line-2)">&#160;────────────────────────────────────────</text><text class="terminal-389321724-r3" x="1171.2" y="68.8" textLength="12.2" clip-path="url(#terminal-389321724-line-2)">
-</text><text class="terminal-389321724-r3" x="0" y="93.2" textLength="585.6" clip-path="url(#terminal-389321724-line-3)">This&#160;install&#160;can&#160;hold&#160;these&#160;ServiceNow&#160;releases:</text><text class="terminal-389321724-r3" x="1171.2" y="93.2" textLength="12.2" clip-path="url(#terminal-389321724-line-3)">
-</text><text class="terminal-389321724-r3" x="0" y="117.6" textLength="841.8" clip-path="url(#terminal-389321724-line-4)">&#160;&#160;1&#160;&#160;Brazil&#160;&#160;&#160;&#160;&#160;current&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;628&#160;MB&#160;download&#160;&#160;~2.5&#160;GB&#160;disk</text><text class="terminal-389321724-r3" x="1171.2" y="117.6" textLength="12.2" clip-path="url(#terminal-389321724-line-4)">
-</text><text class="terminal-389321724-r3" x="0" y="142" textLength="841.8" clip-path="url(#terminal-389321724-line-5)">&#160;&#160;2&#160;&#160;Australia&#160;&#160;frozen&#160;since&#160;2026-12-05&#160;609&#160;MB&#160;download&#160;&#160;~2.4&#160;GB&#160;disk</text><text class="terminal-389321724-r3" x="1171.2" y="142" textLength="12.2" clip-path="url(#terminal-389321724-line-5)">
-</text><text class="terminal-389321724-r3" x="0" y="166.4" textLength="841.8" clip-path="url(#terminal-389321724-line-6)">&#160;&#160;3&#160;&#160;Zurich&#160;&#160;&#160;&#160;&#160;frozen&#160;since&#160;2026-09-27&#160;498&#160;MB&#160;download&#160;&#160;~2.0&#160;GB&#160;disk</text><text class="terminal-389321724-r3" x="1171.2" y="166.4" textLength="12.2" clip-path="url(#terminal-389321724-line-6)">
-</text><text class="terminal-389321724-r3" x="0" y="190.8" textLength="183" clip-path="url(#terminal-389321724-line-7)">Which&#160;releases?</text><text class="terminal-389321724-r3" x="1171.2" y="190.8" textLength="12.2" clip-path="url(#terminal-389321724-line-7)">
-</text><text class="terminal-389321724-r2" x="24.4" y="215.2" textLength="12.2" clip-path="url(#terminal-389321724-line-8)">a</text><text class="terminal-389321724-r3" x="36.6" y="215.2" textLength="158.6" clip-path="url(#terminal-389321724-line-8)">&#160;&#160;All&#160;three:&#160;</text><text class="terminal-389321724-r5" x="195.2" y="215.2" textLength="36.6" clip-path="url(#terminal-389321724-line-8)">1.7</text><text class="terminal-389321724-r3" x="231.8" y="215.2" textLength="244" clip-path="url(#terminal-389321724-line-8)">&#160;GB&#160;download,&#160;about&#160;</text><text class="terminal-389321724-r5" x="475.8" y="215.2" textLength="36.6" clip-path="url(#terminal-389321724-line-8)">6.9</text><text class="terminal-389321724-r3" x="512.4" y="215.2" textLength="146.4" clip-path="url(#terminal-389321724-line-8)">&#160;GB&#160;on&#160;disk&#160;</text><text class="terminal-389321724-r2" x="658.8" y="215.2" textLength="12.2" clip-path="url(#terminal-389321724-line-8)">(</text><text class="terminal-389321724-r3" x="671" y="215.2" textLength="85.4" clip-path="url(#terminal-389321724-line-8)">default</text><text class="terminal-389321724-r2" x="756.4" y="215.2" textLength="12.2" clip-path="url(#terminal-389321724-line-8)">)</text><text class="terminal-389321724-r3" x="1171.2" y="215.2" textLength="12.2" clip-path="url(#terminal-389321724-line-8)">
-</text><text class="terminal-389321724-r2" x="24.4" y="239.6" textLength="12.2" clip-path="url(#terminal-389321724-line-9)">p</text><text class="terminal-389321724-r3" x="36.6" y="239.6" textLength="73.2" clip-path="url(#terminal-389321724-line-9)">&#160;&#160;Pick</text><text class="terminal-389321724-r3" x="1171.2" y="239.6" textLength="12.2" clip-path="url(#terminal-389321724-line-9)">
-</text><text class="terminal-389321724-r3" x="0" y="264" textLength="24.4" clip-path="url(#terminal-389321724-line-10)">&gt;&#160;</text><text class="terminal-389321724-r3" x="1171.2" y="264" textLength="12.2" clip-path="url(#terminal-389321724-line-10)">
-</text><text class="terminal-389321724-r3" x="0" y="288.4" textLength="1171.2" clip-path="url(#terminal-389321724-line-11)">Adding&#160;Brazil&#160;(brazil):&#160;628&#160;MB&#160;to&#160;download,&#160;about&#160;5&#160;minutes&#160;for&#160;the&#160;whole&#160;add&#160;(a&#160;slow&#160;link&#160;takes</text><text class="terminal-389321724-r3" x="1171.2" y="288.4" textLength="12.2" clip-path="url(#terminal-389321724-line-11)">
-</text><text class="terminal-389321724-r3" x="0" y="312.8" textLength="524.6" clip-path="url(#terminal-389321724-line-12)">Downloading&#160;feed-brazil.qdrant.jsonl.zst...</text><text class="terminal-389321724-r3" x="1171.2" y="312.8" textLength="12.2" clip-path="url(#terminal-389321724-line-12)">
-</text><text class="terminal-389321724-r3" x="0" y="337.2" textLength="414.8" clip-path="url(#terminal-389321724-line-13)">Downloading&#160;arango-dump.tar.zst...</text><text class="terminal-389321724-r3" x="1171.2" y="337.2" textLength="12.2" clip-path="url(#terminal-389321724-line-13)">
-</text><text class="terminal-389321724-r3" x="0" y="361.6" textLength="268.4" clip-path="url(#terminal-389321724-line-14)">Unpacking&#160;the&#160;graph...</text><text class="terminal-389321724-r3" x="1171.2" y="361.6" textLength="12.2" clip-path="url(#terminal-389321724-line-14)">
-</text><text class="terminal-389321724-r3" x="0" y="386" textLength="756.4" clip-path="url(#terminal-389321724-line-15)">Restoring&#160;the&#160;graph&#160;into&#160;a&#160;staging&#160;database&#160;and&#160;checking&#160;it...</text><text class="terminal-389321724-r3" x="1171.2" y="386" textLength="12.2" clip-path="url(#terminal-389321724-line-15)">
-</text><text class="terminal-389321724-r3" x="0" y="410.4" textLength="402.6" clip-path="url(#terminal-389321724-line-16)">Creating&#160;the&#160;graph&#x27;s&#160;structure...</text><text class="terminal-389321724-r3" x="1171.2" y="410.4" textLength="12.2" clip-path="url(#terminal-389321724-line-16)">
-</text><text class="terminal-389321724-r3" x="0" y="434.8" textLength="768.6" clip-path="url(#terminal-389321724-line-17)">Merging&#160;it&#160;into&#160;your&#160;stores&#160;and&#160;checking&#160;every&#160;other&#160;release...</text><text class="terminal-389321724-r3" x="1171.2" y="434.8" textLength="12.2" clip-path="url(#terminal-389321724-line-17)">
-</text><text class="terminal-389321724-r3" x="0" y="459.2" textLength="597.8" clip-path="url(#terminal-389321724-line-18)">Recorded.&#160;Making&#160;sure&#160;the&#160;search&#160;indexes&#160;exist...</text><text class="terminal-389321724-r3" x="1171.2" y="459.2" textLength="12.2" clip-path="url(#terminal-389321724-line-18)">
-</text><text class="terminal-389321724-r3" x="0" y="483.6" textLength="414.8" clip-path="url(#terminal-389321724-line-19)">Filling&#160;the&#160;keyword&#160;search&#160;lane...</text><text class="terminal-389321724-r3" x="1171.2" y="483.6" textLength="12.2" clip-path="url(#terminal-389321724-line-19)">
-</text><text class="terminal-389321724-r3" x="0" y="508" textLength="1171.2" clip-path="url(#terminal-389321724-line-20)">Adding&#160;Australia&#160;(australia):&#160;609&#160;MB&#160;to&#160;download,&#160;about&#160;5&#160;minutes&#160;for&#160;the&#160;whole&#160;add&#160;(a&#160;slow&#160;link</text><text class="terminal-389321724-r3" x="1171.2" y="508" textLength="12.2" clip-path="url(#terminal-389321724-line-20)">
-</text><text class="terminal-389321724-r3" x="0" y="532.4" textLength="561.2" clip-path="url(#terminal-389321724-line-21)">Downloading&#160;feed-australia.qdrant.jsonl.zst...</text><text class="terminal-389321724-r3" x="1171.2" y="532.4" textLength="12.2" clip-path="url(#terminal-389321724-line-21)">
-</text><text class="terminal-389321724-r3" x="0" y="556.8" textLength="414.8" clip-path="url(#terminal-389321724-line-22)">Downloading&#160;arango-dump.tar.zst...</text><text class="terminal-389321724-r3" x="1171.2" y="556.8" textLength="12.2" clip-path="url(#terminal-389321724-line-22)">
-</text><text class="terminal-389321724-r3" x="0" y="581.2" textLength="268.4" clip-path="url(#terminal-389321724-line-23)">Unpacking&#160;the&#160;graph...</text><text class="terminal-389321724-r3" x="1171.2" y="581.2" textLength="12.2" clip-path="url(#terminal-389321724-line-23)">
-</text><text class="terminal-389321724-r3" x="0" y="605.6" textLength="756.4" clip-path="url(#terminal-389321724-line-24)">Restoring&#160;the&#160;graph&#160;into&#160;a&#160;staging&#160;database&#160;and&#160;checking&#160;it...</text><text class="terminal-389321724-r3" x="1171.2" y="605.6" textLength="12.2" clip-path="url(#terminal-389321724-line-24)">
-</text><text class="terminal-389321724-r3" x="0" y="630" textLength="768.6" clip-path="url(#terminal-389321724-line-25)">Merging&#160;it&#160;into&#160;your&#160;stores&#160;and&#160;checking&#160;every&#160;other&#160;release...</text><text class="terminal-389321724-r3" x="1171.2" y="630" textLength="12.2" clip-path="url(#terminal-389321724-line-25)">
-</text><text class="terminal-389321724-r3" x="0" y="654.4" textLength="597.8" clip-path="url(#terminal-389321724-line-26)">Recorded.&#160;Making&#160;sure&#160;the&#160;search&#160;indexes&#160;exist...</text><text class="terminal-389321724-r3" x="1171.2" y="654.4" textLength="12.2" clip-path="url(#terminal-389321724-line-26)">
-</text><text class="terminal-389321724-r3" x="0" y="678.8" textLength="414.8" clip-path="url(#terminal-389321724-line-27)">Filling&#160;the&#160;keyword&#160;search&#160;lane...</text><text class="terminal-389321724-r3" x="1171.2" y="678.8" textLength="12.2" clip-path="url(#terminal-389321724-line-27)">
-</text><text class="terminal-389321724-r3" x="0" y="703.2" textLength="1171.2" clip-path="url(#terminal-389321724-line-28)">Adding&#160;Zurich&#160;(zurich):&#160;498&#160;MB&#160;to&#160;download,&#160;about&#160;4&#160;minutes&#160;for&#160;the&#160;whole&#160;add&#160;(a&#160;slow&#160;link&#160;takes</text><text class="terminal-389321724-r3" x="1171.2" y="703.2" textLength="12.2" clip-path="url(#terminal-389321724-line-28)">
-</text><text class="terminal-389321724-r3" x="0" y="727.6" textLength="524.6" clip-path="url(#terminal-389321724-line-29)">Downloading&#160;feed-zurich.qdrant.jsonl.zst...</text><text class="terminal-389321724-r3" x="1171.2" y="727.6" textLength="12.2" clip-path="url(#terminal-389321724-line-29)">
-</text><text class="terminal-389321724-r3" x="0" y="752" textLength="414.8" clip-path="url(#terminal-389321724-line-30)">Downloading&#160;arango-dump.tar.zst...</text><text class="terminal-389321724-r3" x="1171.2" y="752" textLength="12.2" clip-path="url(#terminal-389321724-line-30)">
-</text><text class="terminal-389321724-r3" x="0" y="776.4" textLength="268.4" clip-path="url(#terminal-389321724-line-31)">Unpacking&#160;the&#160;graph...</text><text class="terminal-389321724-r3" x="1171.2" y="776.4" textLength="12.2" clip-path="url(#terminal-389321724-line-31)">
-</text><text class="terminal-389321724-r3" x="0" y="800.8" textLength="756.4" clip-path="url(#terminal-389321724-line-32)">Restoring&#160;the&#160;graph&#160;into&#160;a&#160;staging&#160;database&#160;and&#160;checking&#160;it...</text><text class="terminal-389321724-r3" x="1171.2" y="800.8" textLength="12.2" clip-path="url(#terminal-389321724-line-32)">
-</text><text class="terminal-389321724-r3" x="0" y="825.2" textLength="768.6" clip-path="url(#terminal-389321724-line-33)">Merging&#160;it&#160;into&#160;your&#160;stores&#160;and&#160;checking&#160;every&#160;other&#160;release...</text><text class="terminal-389321724-r3" x="1171.2" y="825.2" textLength="12.2" clip-path="url(#terminal-389321724-line-33)">
-</text><text class="terminal-389321724-r3" x="0" y="849.6" textLength="597.8" clip-path="url(#terminal-389321724-line-34)">Recorded.&#160;Making&#160;sure&#160;the&#160;search&#160;indexes&#160;exist...</text><text class="terminal-389321724-r3" x="1171.2" y="849.6" textLength="12.2" clip-path="url(#terminal-389321724-line-34)">
-</text><text class="terminal-389321724-r3" x="0" y="874" textLength="414.8" clip-path="url(#terminal-389321724-line-35)">Filling&#160;the&#160;keyword&#160;search&#160;lane...</text><text class="terminal-389321724-r3" x="1171.2" y="874" textLength="12.2" clip-path="url(#terminal-389321724-line-35)">
-</text><text class="terminal-389321724-r6" x="0" y="898.4" textLength="12.2" clip-path="url(#terminal-389321724-line-36)">✓</text><text class="terminal-389321724-r5" x="24.4" y="898.4" textLength="36.6" clip-path="url(#terminal-389321724-line-36)">228</text><text class="terminal-389321724-r3" x="61" y="898.4" textLength="12.2" clip-path="url(#terminal-389321724-line-36)">,</text><text class="terminal-389321724-r5" x="73.2" y="898.4" textLength="36.6" clip-path="url(#terminal-389321724-line-36)">111</text><text class="terminal-389321724-r3" x="109.8" y="898.4" textLength="134.2" clip-path="url(#terminal-389321724-line-36)">&#160;vectors&#160;·&#160;</text><text class="terminal-389321724-r5" x="244" y="898.4" textLength="36.6" clip-path="url(#terminal-389321724-line-36)">512</text><text class="terminal-389321724-r3" x="280.6" y="898.4" textLength="12.2" clip-path="url(#terminal-389321724-line-36)">,</text><text class="terminal-389321724-r5" x="292.8" y="898.4" textLength="36.6" clip-path="url(#terminal-389321724-line-36)">463</text><text class="terminal-389321724-r3" x="329.4" y="898.4" textLength="439.2" clip-path="url(#terminal-389321724-line-36)">&#160;entities&#160;—&#160;she&#x27;s&#160;a&#160;real&#160;graph,&#160;man.</text><text class="terminal-389321724-r3" x="1171.2" y="898.4" textLength="12.2" clip-path="url(#terminal-389321724-line-36)">
+    <g class="terminal-1516338484-matrix">
+    <text class="terminal-1516338484-r1" x="0" y="20" textLength="512.4" clip-path="url(#terminal-1516338484-line-0)">─────────────────────────────────────────&#160;</text><text class="terminal-1516338484-r2" x="512.4" y="20" textLength="134.2" clip-path="url(#terminal-1516338484-line-0)">Local&#160;stack</text><text class="terminal-1516338484-r1" x="646.6" y="20" textLength="524.6" clip-path="url(#terminal-1516338484-line-0)">&#160;──────────────────────────────────────────</text><text class="terminal-1516338484-r3" x="1171.2" y="20" textLength="12.2" clip-path="url(#terminal-1516338484-line-0)">
+</text><text class="terminal-1516338484-r4" x="0" y="44.4" textLength="915" clip-path="url(#terminal-1516338484-line-1)">…&#160;Docker&#x27;s&#160;own&#160;output:&#160;downloads,&#160;the&#160;embedder&#160;build,&#160;containers&#160;starting&#160;…</text><text class="terminal-1516338484-r3" x="1171.2" y="44.4" textLength="12.2" clip-path="url(#terminal-1516338484-line-1)">
+</text><text class="terminal-1516338484-r1" x="0" y="68.8" textLength="488" clip-path="url(#terminal-1516338484-line-2)">───────────────────────────────────────&#160;</text><text class="terminal-1516338484-r2" x="488" y="68.8" textLength="183" clip-path="url(#terminal-1516338484-line-2)">Knowledge&#160;graph</text><text class="terminal-1516338484-r1" x="671" y="68.8" textLength="500.2" clip-path="url(#terminal-1516338484-line-2)">&#160;────────────────────────────────────────</text><text class="terminal-1516338484-r3" x="1171.2" y="68.8" textLength="12.2" clip-path="url(#terminal-1516338484-line-2)">
+</text><text class="terminal-1516338484-r3" x="0" y="93.2" textLength="585.6" clip-path="url(#terminal-1516338484-line-3)">This&#160;install&#160;can&#160;hold&#160;these&#160;ServiceNow&#160;releases:</text><text class="terminal-1516338484-r3" x="1171.2" y="93.2" textLength="12.2" clip-path="url(#terminal-1516338484-line-3)">
+</text><text class="terminal-1516338484-r3" x="0" y="117.6" textLength="841.8" clip-path="url(#terminal-1516338484-line-4)">&#160;&#160;1&#160;&#160;Brazil&#160;&#160;&#160;&#160;&#160;current&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;628&#160;MB&#160;download&#160;&#160;~2.5&#160;GB&#160;disk</text><text class="terminal-1516338484-r3" x="1171.2" y="117.6" textLength="12.2" clip-path="url(#terminal-1516338484-line-4)">
+</text><text class="terminal-1516338484-r3" x="0" y="142" textLength="841.8" clip-path="url(#terminal-1516338484-line-5)">&#160;&#160;2&#160;&#160;Australia&#160;&#160;frozen&#160;since&#160;2026-12-05&#160;609&#160;MB&#160;download&#160;&#160;~2.4&#160;GB&#160;disk</text><text class="terminal-1516338484-r3" x="1171.2" y="142" textLength="12.2" clip-path="url(#terminal-1516338484-line-5)">
+</text><text class="terminal-1516338484-r3" x="0" y="166.4" textLength="841.8" clip-path="url(#terminal-1516338484-line-6)">&#160;&#160;3&#160;&#160;Zurich&#160;&#160;&#160;&#160;&#160;frozen&#160;since&#160;2026-09-27&#160;498&#160;MB&#160;download&#160;&#160;~2.0&#160;GB&#160;disk</text><text class="terminal-1516338484-r3" x="1171.2" y="166.4" textLength="12.2" clip-path="url(#terminal-1516338484-line-6)">
+</text><text class="terminal-1516338484-r3" x="0" y="190.8" textLength="183" clip-path="url(#terminal-1516338484-line-7)">Which&#160;releases?</text><text class="terminal-1516338484-r3" x="1171.2" y="190.8" textLength="12.2" clip-path="url(#terminal-1516338484-line-7)">
+</text><text class="terminal-1516338484-r2" x="24.4" y="215.2" textLength="12.2" clip-path="url(#terminal-1516338484-line-8)">a</text><text class="terminal-1516338484-r3" x="36.6" y="215.2" textLength="158.6" clip-path="url(#terminal-1516338484-line-8)">&#160;&#160;All&#160;three:&#160;</text><text class="terminal-1516338484-r5" x="195.2" y="215.2" textLength="36.6" clip-path="url(#terminal-1516338484-line-8)">1.7</text><text class="terminal-1516338484-r3" x="231.8" y="215.2" textLength="244" clip-path="url(#terminal-1516338484-line-8)">&#160;GB&#160;download,&#160;about&#160;</text><text class="terminal-1516338484-r5" x="475.8" y="215.2" textLength="36.6" clip-path="url(#terminal-1516338484-line-8)">6.9</text><text class="terminal-1516338484-r3" x="512.4" y="215.2" textLength="146.4" clip-path="url(#terminal-1516338484-line-8)">&#160;GB&#160;on&#160;disk&#160;</text><text class="terminal-1516338484-r2" x="658.8" y="215.2" textLength="12.2" clip-path="url(#terminal-1516338484-line-8)">(</text><text class="terminal-1516338484-r3" x="671" y="215.2" textLength="85.4" clip-path="url(#terminal-1516338484-line-8)">default</text><text class="terminal-1516338484-r2" x="756.4" y="215.2" textLength="12.2" clip-path="url(#terminal-1516338484-line-8)">)</text><text class="terminal-1516338484-r3" x="1171.2" y="215.2" textLength="12.2" clip-path="url(#terminal-1516338484-line-8)">
+</text><text class="terminal-1516338484-r2" x="24.4" y="239.6" textLength="12.2" clip-path="url(#terminal-1516338484-line-9)">p</text><text class="terminal-1516338484-r3" x="36.6" y="239.6" textLength="73.2" clip-path="url(#terminal-1516338484-line-9)">&#160;&#160;Pick</text><text class="terminal-1516338484-r3" x="1171.2" y="239.6" textLength="12.2" clip-path="url(#terminal-1516338484-line-9)">
+</text><text class="terminal-1516338484-r3" x="0" y="264" textLength="24.4" clip-path="url(#terminal-1516338484-line-10)">&gt;&#160;</text><text class="terminal-1516338484-r3" x="1171.2" y="264" textLength="12.2" clip-path="url(#terminal-1516338484-line-10)">
+</text><text class="terminal-1516338484-r3" x="0" y="288.4" textLength="1024.8" clip-path="url(#terminal-1516338484-line-11)">Adding&#160;Brazil&#160;(brazil):&#160;628&#160;MB&#160;to&#160;download,&#160;about&#160;5&#160;minutes&#160;in&#160;all&#160;(longer&#160;if&#160;slow).</text><text class="terminal-1516338484-r3" x="1171.2" y="288.4" textLength="12.2" clip-path="url(#terminal-1516338484-line-11)">
+</text><text class="terminal-1516338484-r3" x="0" y="312.8" textLength="524.6" clip-path="url(#terminal-1516338484-line-12)">Downloading&#160;feed-brazil.qdrant.jsonl.zst...</text><text class="terminal-1516338484-r3" x="1171.2" y="312.8" textLength="12.2" clip-path="url(#terminal-1516338484-line-12)">
+</text><text class="terminal-1516338484-r3" x="0" y="337.2" textLength="414.8" clip-path="url(#terminal-1516338484-line-13)">Downloading&#160;arango-dump.tar.zst...</text><text class="terminal-1516338484-r3" x="1171.2" y="337.2" textLength="12.2" clip-path="url(#terminal-1516338484-line-13)">
+</text><text class="terminal-1516338484-r3" x="0" y="361.6" textLength="268.4" clip-path="url(#terminal-1516338484-line-14)">Unpacking&#160;the&#160;graph...</text><text class="terminal-1516338484-r3" x="1171.2" y="361.6" textLength="12.2" clip-path="url(#terminal-1516338484-line-14)">
+</text><text class="terminal-1516338484-r3" x="0" y="386" textLength="756.4" clip-path="url(#terminal-1516338484-line-15)">Restoring&#160;the&#160;graph&#160;into&#160;a&#160;staging&#160;database&#160;and&#160;checking&#160;it...</text><text class="terminal-1516338484-r3" x="1171.2" y="386" textLength="12.2" clip-path="url(#terminal-1516338484-line-15)">
+</text><text class="terminal-1516338484-r3" x="0" y="410.4" textLength="402.6" clip-path="url(#terminal-1516338484-line-16)">Creating&#160;the&#160;graph&#x27;s&#160;structure...</text><text class="terminal-1516338484-r3" x="1171.2" y="410.4" textLength="12.2" clip-path="url(#terminal-1516338484-line-16)">
+</text><text class="terminal-1516338484-r3" x="0" y="434.8" textLength="768.6" clip-path="url(#terminal-1516338484-line-17)">Merging&#160;it&#160;into&#160;your&#160;stores&#160;and&#160;checking&#160;every&#160;other&#160;release...</text><text class="terminal-1516338484-r3" x="1171.2" y="434.8" textLength="12.2" clip-path="url(#terminal-1516338484-line-17)">
+</text><text class="terminal-1516338484-r3" x="0" y="459.2" textLength="597.8" clip-path="url(#terminal-1516338484-line-18)">Recorded.&#160;Making&#160;sure&#160;the&#160;search&#160;indexes&#160;exist...</text><text class="terminal-1516338484-r3" x="1171.2" y="459.2" textLength="12.2" clip-path="url(#terminal-1516338484-line-18)">
+</text><text class="terminal-1516338484-r3" x="0" y="483.6" textLength="414.8" clip-path="url(#terminal-1516338484-line-19)">Filling&#160;the&#160;keyword&#160;search&#160;lane...</text><text class="terminal-1516338484-r3" x="1171.2" y="483.6" textLength="12.2" clip-path="url(#terminal-1516338484-line-19)">
+</text><text class="terminal-1516338484-r3" x="0" y="508" textLength="1098" clip-path="url(#terminal-1516338484-line-20)">Adding&#160;Australia&#160;(australia):&#160;609&#160;MB&#160;to&#160;download,&#160;about&#160;5&#160;minutes&#160;in&#160;all&#160;(longer&#160;if&#160;slow).</text><text class="terminal-1516338484-r3" x="1171.2" y="508" textLength="12.2" clip-path="url(#terminal-1516338484-line-20)">
+</text><text class="terminal-1516338484-r3" x="0" y="532.4" textLength="561.2" clip-path="url(#terminal-1516338484-line-21)">Downloading&#160;feed-australia.qdrant.jsonl.zst...</text><text class="terminal-1516338484-r3" x="1171.2" y="532.4" textLength="12.2" clip-path="url(#terminal-1516338484-line-21)">
+</text><text class="terminal-1516338484-r3" x="0" y="556.8" textLength="414.8" clip-path="url(#terminal-1516338484-line-22)">Downloading&#160;arango-dump.tar.zst...</text><text class="terminal-1516338484-r3" x="1171.2" y="556.8" textLength="12.2" clip-path="url(#terminal-1516338484-line-22)">
+</text><text class="terminal-1516338484-r3" x="0" y="581.2" textLength="268.4" clip-path="url(#terminal-1516338484-line-23)">Unpacking&#160;the&#160;graph...</text><text class="terminal-1516338484-r3" x="1171.2" y="581.2" textLength="12.2" clip-path="url(#terminal-1516338484-line-23)">
+</text><text class="terminal-1516338484-r3" x="0" y="605.6" textLength="756.4" clip-path="url(#terminal-1516338484-line-24)">Restoring&#160;the&#160;graph&#160;into&#160;a&#160;staging&#160;database&#160;and&#160;checking&#160;it...</text><text class="terminal-1516338484-r3" x="1171.2" y="605.6" textLength="12.2" clip-path="url(#terminal-1516338484-line-24)">
+</text><text class="terminal-1516338484-r3" x="0" y="630" textLength="768.6" clip-path="url(#terminal-1516338484-line-25)">Merging&#160;it&#160;into&#160;your&#160;stores&#160;and&#160;checking&#160;every&#160;other&#160;release...</text><text class="terminal-1516338484-r3" x="1171.2" y="630" textLength="12.2" clip-path="url(#terminal-1516338484-line-25)">
+</text><text class="terminal-1516338484-r3" x="0" y="654.4" textLength="597.8" clip-path="url(#terminal-1516338484-line-26)">Recorded.&#160;Making&#160;sure&#160;the&#160;search&#160;indexes&#160;exist...</text><text class="terminal-1516338484-r3" x="1171.2" y="654.4" textLength="12.2" clip-path="url(#terminal-1516338484-line-26)">
+</text><text class="terminal-1516338484-r3" x="0" y="678.8" textLength="414.8" clip-path="url(#terminal-1516338484-line-27)">Filling&#160;the&#160;keyword&#160;search&#160;lane...</text><text class="terminal-1516338484-r3" x="1171.2" y="678.8" textLength="12.2" clip-path="url(#terminal-1516338484-line-27)">
+</text><text class="terminal-1516338484-r3" x="0" y="703.2" textLength="1024.8" clip-path="url(#terminal-1516338484-line-28)">Adding&#160;Zurich&#160;(zurich):&#160;498&#160;MB&#160;to&#160;download,&#160;about&#160;4&#160;minutes&#160;in&#160;all&#160;(longer&#160;if&#160;slow).</text><text class="terminal-1516338484-r3" x="1171.2" y="703.2" textLength="12.2" clip-path="url(#terminal-1516338484-line-28)">
+</text><text class="terminal-1516338484-r3" x="0" y="727.6" textLength="524.6" clip-path="url(#terminal-1516338484-line-29)">Downloading&#160;feed-zurich.qdrant.jsonl.zst...</text><text class="terminal-1516338484-r3" x="1171.2" y="727.6" textLength="12.2" clip-path="url(#terminal-1516338484-line-29)">
+</text><text class="terminal-1516338484-r3" x="0" y="752" textLength="414.8" clip-path="url(#terminal-1516338484-line-30)">Downloading&#160;arango-dump.tar.zst...</text><text class="terminal-1516338484-r3" x="1171.2" y="752" textLength="12.2" clip-path="url(#terminal-1516338484-line-30)">
+</text><text class="terminal-1516338484-r3" x="0" y="776.4" textLength="268.4" clip-path="url(#terminal-1516338484-line-31)">Unpacking&#160;the&#160;graph...</text><text class="terminal-1516338484-r3" x="1171.2" y="776.4" textLength="12.2" clip-path="url(#terminal-1516338484-line-31)">
+</text><text class="terminal-1516338484-r3" x="0" y="800.8" textLength="756.4" clip-path="url(#terminal-1516338484-line-32)">Restoring&#160;the&#160;graph&#160;into&#160;a&#160;staging&#160;database&#160;and&#160;checking&#160;it...</text><text class="terminal-1516338484-r3" x="1171.2" y="800.8" textLength="12.2" clip-path="url(#terminal-1516338484-line-32)">
+</text><text class="terminal-1516338484-r3" x="0" y="825.2" textLength="768.6" clip-path="url(#terminal-1516338484-line-33)">Merging&#160;it&#160;into&#160;your&#160;stores&#160;and&#160;checking&#160;every&#160;other&#160;release...</text><text class="terminal-1516338484-r3" x="1171.2" y="825.2" textLength="12.2" clip-path="url(#terminal-1516338484-line-33)">
+</text><text class="terminal-1516338484-r3" x="0" y="849.6" textLength="597.8" clip-path="url(#terminal-1516338484-line-34)">Recorded.&#160;Making&#160;sure&#160;the&#160;search&#160;indexes&#160;exist...</text><text class="terminal-1516338484-r3" x="1171.2" y="849.6" textLength="12.2" clip-path="url(#terminal-1516338484-line-34)">
+</text><text class="terminal-1516338484-r3" x="0" y="874" textLength="414.8" clip-path="url(#terminal-1516338484-line-35)">Filling&#160;the&#160;keyword&#160;search&#160;lane...</text><text class="terminal-1516338484-r3" x="1171.2" y="874" textLength="12.2" clip-path="url(#terminal-1516338484-line-35)">
+</text><text class="terminal-1516338484-r6" x="0" y="898.4" textLength="12.2" clip-path="url(#terminal-1516338484-line-36)">✓</text><text class="terminal-1516338484-r5" x="24.4" y="898.4" textLength="36.6" clip-path="url(#terminal-1516338484-line-36)">228</text><text class="terminal-1516338484-r3" x="61" y="898.4" textLength="12.2" clip-path="url(#terminal-1516338484-line-36)">,</text><text class="terminal-1516338484-r5" x="73.2" y="898.4" textLength="36.6" clip-path="url(#terminal-1516338484-line-36)">111</text><text class="terminal-1516338484-r3" x="109.8" y="898.4" textLength="134.2" clip-path="url(#terminal-1516338484-line-36)">&#160;vectors&#160;·&#160;</text><text class="terminal-1516338484-r5" x="244" y="898.4" textLength="36.6" clip-path="url(#terminal-1516338484-line-36)">512</text><text class="terminal-1516338484-r3" x="280.6" y="898.4" textLength="12.2" clip-path="url(#terminal-1516338484-line-36)">,</text><text class="terminal-1516338484-r5" x="292.8" y="898.4" textLength="36.6" clip-path="url(#terminal-1516338484-line-36)">463</text><text class="terminal-1516338484-r3" x="329.4" y="898.4" textLength="439.2" clip-path="url(#terminal-1516338484-line-36)">&#160;entities&#160;—&#160;she&#x27;s&#160;a&#160;real&#160;graph,&#160;man.</text><text class="terminal-1516338484-r3" x="1171.2" y="898.4" textLength="12.2" clip-path="url(#terminal-1516338484-line-36)">
 </text>
     </g>
     </g>

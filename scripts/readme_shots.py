@@ -605,6 +605,14 @@ class Stills:
         """
         if not console.export_text(clear=False).strip():
             raise DemoError(f"the {slug} picture would be empty")
+        for line in console.export_text(clear=False).splitlines():
+            if len(line) > WIDTH:
+                # The SVG export crops a soft-wrapped line at the console width, so the
+                # picture would end this line mid-sentence.
+                raise DemoError(
+                    f"the {slug} picture has a line wider than the {WIDTH}-column console "
+                    f"({len(line)} columns): {line!r}"
+                )
         svg = _REMOTE_FONT.sub("", console.export_svg(title=title, clear=True))
         if 'url("http' in svg:
             raise DemoError("Rich's SVG names a remote font this script doesn't strip")
