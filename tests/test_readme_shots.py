@@ -392,3 +392,36 @@ def test_it_runs_with_a_cold_bytecode_cache(tmp_path_factory):
     """Importing writes .pyc files; the guard must not take that for the demo writing."""
     cache = tmp_path_factory.mktemp("pycache")
     _draw(tmp_path_factory, PYTHONPYCACHEPREFIX=str(cache))
+
+
+def test_a_recorded_line_longer_than_the_console_is_an_error_not_a_cropped_picture(shots, tmp_path):
+    """The SVG export crops a soft-wrapped line at the console width, so a picture can end a
+    sentence mid-word. Saving a picture refuses one, and says which line (#195)."""
+    console, _screen = shots._console()
+    console.print("x" * (shots.WIDTH + 1), soft_wrap=True)
+    with pytest.raises(shots.DemoError, match="wider than the 96-column console"):
+        shots.Stills(tmp_path).save(console, "wide", "title")
+
+
+def test_no_add_narration_in_the_pictures_is_cropped():
+    """Every add line the pictures show ends its sentence: none is cut at the console width
+    (#195). The generator's own check covers every line; this reads the committed picture."""
+    graph = visible_text((_COMMITTED / "install-2-graph.svg").read_text(encoding="utf-8"))
+    lines = re.findall(r"Adding [^.]*?to download[^.]*?\.", graph)
+    assert len(lines) == 3, f"expected three add narrations, found {lines}"
+    for line in lines:
+        assert line.endswith(")."), f"cropped or reworded: {line!r}"
+
+
+def test_the_longest_add_narration_fits_the_console_with_room_to_spare(shots):
+    """The narration for every release the pictures add, in both its wordings
+    (a first add, an add again), fits well inside the recording console (#195)."""
+    from installer.engine.release_changes import download_words
+
+    longest = 0
+    for name, entry in shots.INDEX_ENTRIES.items():
+        n = entry["baseline_size_bytes"]
+        label = entry["label"]
+        for lead in (f"Adding {label} ({name})", f"Adding {name} again"):
+            longest = max(longest, len(f"{lead}: {download_words(n)}."))
+    assert longest <= 90, f"the longest add narration is {longest} columns"

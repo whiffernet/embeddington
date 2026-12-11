@@ -956,6 +956,50 @@ def test_a_releases_answer_naming_only_releases_the_install_holds_is_not_called_
     assert not any("releases answer" in line for line in doc["receipt"])
 
 
+def _existing_update_with_an_add():
+    """An unfinished first install's next run: it updated brazil and added australia."""
+    result = _existing_releases_update()
+    result["releases"]["outcomes"][1]["outcome"] = "added"
+    return result
+
+
+def _releases_answer_lines(b, monkeypatch, capsys, answer, result):
+    b.deps["run_import"] = lambda *_a, **_k: result
+    argv = ["install", "--json", "--answer", f"releases={answer}"]
+    for item in ("mode=update", *ASKED):
+        argv += ["--answer", item]
+    answers_main(b, monkeypatch, argv)
+    doc = json.loads(capsys.readouterr().out)
+    return [line for line in doc["receipt"] if "releases answer" in line]
+
+
+def test_releases_all_on_a_run_that_added_a_release_is_not_called_unused(box, monkeypatch, capsys):
+    """#195: "all" can't be filtered against the index, but a run that added a release did
+    what the caller asked, so no line says its answer wasn't used."""
+    lines = _releases_answer_lines(
+        _mac_install(box), monkeypatch, capsys, "all", _existing_update_with_an_add()
+    )
+    assert lines == []
+
+
+def test_releases_all_on_a_run_that_added_nothing_is_still_called_unused(box, monkeypatch, capsys):
+    lines = _releases_answer_lines(
+        _mac_install(box), monkeypatch, capsys, "all", _existing_releases_update()
+    )
+    (line,) = lines
+    assert "wasn't used" in line and "embeddington releases add NAME" in line
+
+
+def test_a_named_answer_still_names_what_wasnt_held_when_the_run_added_a_release(
+    box, monkeypatch, capsys
+):
+    lines = _releases_answer_lines(
+        _mac_install(box), monkeypatch, capsys, "brazil,zurich", _existing_update_with_an_add()
+    )
+    (line,) = lines
+    assert "embeddington releases add zurich" in line and "releases add brazil" not in line
+
+
 def test_an_unused_releases_answer_names_only_the_releases_not_held(box, monkeypatch, capsys):
     b = _mac_install(box)
     b.deps["run_import"] = lambda *_a, **_k: _existing_releases_update()

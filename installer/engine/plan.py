@@ -1010,9 +1010,14 @@ def _unused_releases_answer(job):
     if result.get("mode") == "releases":
         # An install whose first try stopped part way adds what that try recorded, so a
         # release the run updated or added was honoured: only the others go unused.
-        ran = {row.get("release") for row in doc.get("outcomes", [])}
+        rows = doc.get("outcomes", [])
+        ran = {row.get("release") for row in rows}
         names = [n for n in answer.split(",") if n != "all" and n not in ran]
         if answer != "all" and not names:
+            return None
+        # "all" can't be filtered against the index, but a run that added a release did
+        # what it asked for (#195).
+        if answer == "all" and any(row.get("outcome") == "added" for row in rows):
             return None
         adds = ", then ".join(f"embeddington releases add {n}" for n in names or ["NAME"])
         how = f"To add a release to it: {adds} (embeddington releases list shows what is offered)."

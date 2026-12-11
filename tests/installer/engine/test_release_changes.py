@@ -551,9 +551,7 @@ def test_the_add_previews_time_is_for_the_whole_add_never_a_link_speed(
     stack = sized_stack(tmp_path, "a")
     use(monkeypatch, stack)
     text = text_of(changes.REGISTRY[kind].preview(ctx_factory(), {"release": "b"}))
-    assert "609 MB to download, about 5 minutes for the whole add (a slow link takes longer)" in (
-        text
-    )
+    assert "609 MB to download, about 5 minutes in all (longer if slow)" in (text)
     assert "B/s" not in text  # no rate in MB/s, which read as a link speed
 
 
@@ -561,9 +559,7 @@ def test_the_migrate_previews_time_covers_every_add(ctx_factory, tmp_path, monke
     stack, fakes = sized_legacy(tmp_path)
     use(monkeypatch, stack, fakes)
     text = text_of(changes.REGISTRY["release-migrate"].preview(ctx_factory(), {"releases": "all"}))
-    assert "1.2 GB to download, about 10 minutes for all the adds (a slow link takes longer)" in (
-        text
-    )
+    assert "1.2 GB to download, about 10 minutes for all the adds (longer if slow)" in (text)
     assert "B/s" not in text  # no rate in MB/s, which read as a link speed
 
 
