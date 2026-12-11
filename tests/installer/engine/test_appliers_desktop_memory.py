@@ -165,7 +165,7 @@ def test_desktop_is_done_follows_the_entry(ctx_factory):
     assert DesktopConfig().is_done(ctx, {}) is True
 
 
-def _env(ctx, text="ARANGO_PASSWORD=CANARYPASS\nARANGO_MEMORY_CAP=2G\n"):
+def _env(ctx, text="ARANGO_ROOT_PASSWORD=CANARYPASS\nARANGO_MEMORY_CAP=2G\n"):
     path = ctx.repo_root / "consumer" / ".env"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
@@ -188,7 +188,7 @@ def test_memory_cap_preview_apply_and_undo_note(ctx_factory, tmp_path):
     message = change.apply(ctx, {"value": "4G"})
     assert "4G" in message and "2G" in message
     assert "ARANGO_MEMORY_CAP=4G" in env.read_text()
-    assert "ARANGO_PASSWORD=CANARYPASS" in env.read_text()
+    assert "ARANGO_ROOT_PASSWORD=CANARYPASS" in env.read_text()
     assert run.calls[0]["cmd"][:3] == ["docker", "compose", "up"]
     assert run.calls[0]["cwd"] == ctx.repo_root / "consumer"
     assert change.is_done(ctx, {"value": "4G"}) is True
@@ -204,6 +204,19 @@ def test_memory_cap_compose_failure_says_the_key_was_changed(ctx_factory):
     text = exc.value.friendly + " " + exc.value.fix
     assert "already" in text and "2G" in text and "4G" in text
     assert CANARY not in text + str(exc.value.evidence)
+
+
+def test_memory_cap_with_no_usable_password_stops_before_compose(ctx_factory):
+    """compose_up checks the password first (issue 193): an empty one is EMB-33, and
+    compose never runs, so no store is created with an empty root password."""
+    run = FakeRun()
+    ctx = ctx_factory(run=run)
+    env = _env(ctx, "ARANGO_ROOT_PASSWORD=\nARANGO_MEMORY_CAP=2G\n")
+    with pytest.raises(SetupError) as exc:
+        MemoryCap().apply(ctx, {"value": "4G"})
+    assert exc.value.code == "EMB-33" and run.calls == []
+    assert "ARANGO_MEMORY_CAP=4G" in env.read_text()
+    assert "already changed to 4G" in exc.value.friendly
 
 
 def test_memory_cap_unset_key_undo_and_preview(ctx_factory):

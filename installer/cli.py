@@ -1091,6 +1091,29 @@ def _cursor_row(st):
     return ("cursor", True, "every held release has a cursor")
 
 
+def _stores_row(st):
+    """The doctor's ``stores`` row, saying why when Arango refused consumer/.env's password.
+
+    A 401 used to read as "empty". Its likeliest cause is a shell-exported
+    ARANGO_ROOT_PASSWORD that set the store's password when the store was created (issue
+    193); the row names it only when this process exports a different value, and never
+    shows either password: the state carries only whether they differ.
+    """
+    if not st.arango_unauthorized:
+        return ("stores", st.stores_populated, "populated" if st.stores_populated else "empty")
+    refused = "Arango refused consumer/.env's password (HTTP 401)"
+    if not st.exported_password_differs:
+        return ("stores", False, f"{refused}: the store's password doesn't match consumer/.env")
+    return (
+        "stores",
+        False,
+        f"{refused}. This shell exports a different ARANGO_ROOT_PASSWORD, which may have set "
+        "the store's password when the store was first created. Fix: set "
+        "ARANGO_ROOT_PASSWORD in consumer/.env to that same value, or unset the export and "
+        "recreate the store, which deletes its data",
+    )
+
+
 def _feed_row(st, today=None):
     """The doctor's ``feed`` row for a single-release install whose feed names its end, or None.
 
@@ -1344,7 +1367,7 @@ def _doctor_rows(deps):
             if st.embed_running
             else ("down (EMB-32)" if st.docker_reachable else _UNKNOWN_CONTAINERS),
         ),
-        ("stores", st.stores_populated, "populated" if st.stores_populated else "empty"),
+        _stores_row(st),
         cursor_row,
         *([feed_row] if feed_row else []),
         _store_disk_row(st, deps["largest_release_disk"]()),
@@ -1460,7 +1483,8 @@ def _start_flow(console, deps, args, input_fn):
 
     Returns:
         0 when the containers and the embed service are running afterwards, else 1.
-        Docker, compose and readiness failures raise EMB-2x/EMB-31/EMB-32 from the steps.
+        Docker, compose and readiness failures raise EMB-2x/EMB-31/EMB-32 from the steps,
+        and a consumer/.env with no usable password raises EMB-33 before compose runs.
     """
     ui.rule(console, "Local stack")
     deps["ensure_docker"](console, args.yes, input_fn)

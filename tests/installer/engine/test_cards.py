@@ -92,6 +92,7 @@ def test_wizard_failure_is_journaled_as_a_card(tmp_path, capsys):
 
 
 def test_compose_failure_card_has_the_log_tail(tmp_path):
+    (tmp_path / ".env").write_text("ARANGO_ROOT_PASSWORD=CANARY-pw\n")  # compose_up reads it
     logs = "\n".join(f"line {i}" for i in range(60)) + "\n"
     run = FakeRun([RunResult(17, "", ""), RunResult(0, "ps ok", ""), RunResult(0, logs, "")])
     with pytest.raises(SetupError) as exc:

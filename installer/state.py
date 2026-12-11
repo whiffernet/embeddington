@@ -4,13 +4,15 @@ Never mutates anything: pure reads of the filesystem, docker compose ps, and the
 counters the consumer already ships (point_count / entity_count).
 """
 
+import hmac
 import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
 from consumer import state_paths
-from installer import claude_step, mcp_env
+from installer import claude_step, mcp_env, stack
+from installer.errors import SetupError
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,13 @@ class InstallState:
     # when the runtime doesn't say where that is or the folder isn't on this machine (a
     # runtime that keeps its data inside a virtual machine).
     container_free_bytes: int | None = None
+    # Arango answered HTTP 401 to consumer/.env's password when its entities were counted
+    # (issue 193). False when it answered, failed in any other way, or wasn't asked.
+    arango_unauthorized: bool = False
+    # Arango answered 401, and this process's environment exports an ARANGO_ROOT_PASSWORD
+    # that differs from consumer/.env's. The two are compared for equality only; neither
+    # value is kept. Never True without arango_unauthorized.
+    exported_password_differs: bool = False
 
 
 def _has_key(env_file, key):
@@ -71,6 +80,38 @@ def _mcp_password_resolvable(repo_root):
     an explicit one in mcp/.env, else the consumer stack's own credential."""
     return _has_key(repo_root / "mcp" / ".env", "ARANGO_PASSWORD") or _has_key(
         repo_root / "consumer" / ".env", "ARANGO_ROOT_PASSWORD"
+    )
+
+
+def _refused_credentials(exc):
+    """True iff a store error is Arango answering HTTP 401, i.e. rejecting the password.
+
+    python-arango raises one exception class for every failed response and carries the
+    status on ``http_code``; anything without one (a refused connection) is not a 401.
+    """
+    return getattr(exc, "http_code", None) == 401
+
+
+def _exported_password_differs(repo_root, env):
+    """True iff env exports an ARANGO_ROOT_PASSWORD that differs from consumer/.env's.
+
+    Compared for equality only, and neither value leaves this function. A store created
+    while the compose file took the password from the shell holds the exported value, so
+    this is the likely cause of a 401 to consumer/.env's password (issue 193). False when
+    nothing is exported, or consumer/.env holds no usable password (that is EMB-33's case)
+    or can't be read as text.
+    """
+    exported = env.get("ARANGO_ROOT_PASSWORD") or ""
+    if not exported.strip():
+        return False
+    try:
+        in_file = stack.read_password(repo_root / "consumer" / ".env")
+    except (SetupError, ValueError):  # ValueError: a file that isn't valid UTF-8
+        return False
+    # surrogateescape: os.environ keeps bytes that aren't UTF-8 as lone surrogates, and a
+    # strict encode would raise on them instead of comparing.
+    return not hmac.compare_digest(
+        exported.encode("utf-8", "surrogateescape"), in_file.encode("utf-8", "surrogateescape")
     )
 
 
@@ -150,6 +191,10 @@ def detect_state(
         apart from "we could not ask", which routing depends on (issue #87). A per-release
         install has a cursor when its release state is there (``release_install``); the
         state's own fields say which held releases lack one, or that it can't be read.
+        An entity count that Arango refused with HTTP 401 sets ``arango_unauthorized``,
+        and ``exported_password_differs`` when env exports a different password. Arango
+        is counted only when compose says it is running or, when compose couldn't say,
+        after Qdrant answered: a stopped Arango would add python-arango's retries.
     """
     env = os.environ if env is None else env
     home = Path.home() if home is None else Path(home)
@@ -177,13 +222,31 @@ def detect_state(
     containers_running = {"qdrant", "arango"} <= services
     embed_running = "embed" in services
 
+    points = entities = None
+    arango_unauthorized = False
     try:
-        points, entities = point_count(), entity_count()
-        stores_populated = points > 0 and entities > 0
-        stores_read = True
+        points = point_count()
     except Exception:
-        stores_populated = False
-        stores_read = False
+        pass
+    # Arango is asked only when it can answer: python-arango retries a refused connection
+    # with backoff for about 18 s, which a stopped stack would add to every check. When
+    # compose says it is running, it is asked even if Qdrant failed, because its 401 is
+    # the doctor's only evidence that the store's password isn't consumer/.env's. When
+    # compose couldn't say, it is asked only after Qdrant answered, as before; when compose
+    # says it isn't running, it isn't asked at all.
+    if "arango" in services or (not services_known and points is not None):
+        try:
+            entities = entity_count()
+        except Exception as exc:
+            arango_unauthorized = _refused_credentials(exc)
+    stores_read = stores_populated = False
+    if points is not None and entities is not None:
+        try:
+            stores_populated = points > 0 and entities > 0
+            stores_read = True
+        except Exception:  # a count that isn't a number reads as unreadable, as it did
+            stores_populated = False
+    exported_password_differs = arango_unauthorized and _exported_password_differs(repo_root, env)
 
     releases = _release_fields(env, home)
     legacy_cursor = state_paths.default_cursor_path(env, home).exists()
@@ -209,5 +272,7 @@ def detect_state(
         services_known,
         stores_read,
         container_free_bytes=_container_free_bytes(info, disk_usage),
+        arango_unauthorized=arango_unauthorized,
+        exported_password_differs=exported_password_differs,
         **releases,
     )

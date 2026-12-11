@@ -1594,3 +1594,110 @@ def test_the_doctor_reads_its_largest_release_disk_step_like_every_other_step():
     del deps["largest_release_disk"]
     with pytest.raises(KeyError):
         cli._doctor_rows(deps)
+
+
+# --- the doctor on a store that refuses consumer/.env's password (issue 193) -----------
+
+
+def _refused(**fields):
+    """A running install whose Arango answered HTTP 401 to consumer/.env's password."""
+    return replace(ALL_GOOD, stores_populated=False, arango_unauthorized=True, **fields)
+
+
+_FILE_PASSWORD = "CANARY-file-password"
+_EXPORTED_PASSWORD = "CANARY-exported-password"
+
+
+def test_the_doctor_says_a_differing_export_may_have_set_the_stores_password():
+    rows, healthy = _doctor_rows_of(_refused(exported_password_differs=True))
+    ok, detail = rows["stores"]
+    assert ok is False and not healthy
+    assert detail.startswith("Arango refused consumer/.env's password (HTTP 401).")
+    assert "exports a different ARANGO_ROOT_PASSWORD" in detail
+    assert "when the store was first created" in detail
+    assert "set ARANGO_ROOT_PASSWORD in consumer/.env to that same value" in detail
+    assert "unset the export and recreate the store" in detail and "deletes its data" in detail
+
+
+def test_the_doctor_says_a_plain_401_means_the_passwords_dont_match():
+    rows, healthy = _doctor_rows_of(_refused())
+    assert rows["stores"] == (
+        False,
+        "Arango refused consumer/.env's password (HTTP 401): the store's password doesn't "
+        "match consumer/.env",
+    )
+    assert not healthy
+
+
+def test_without_a_401_the_stores_row_is_as_before():
+    rows, _ = _doctor_rows_of(ALL_GOOD)
+    assert rows["stores"] == (True, "populated")
+    rows, _ = _doctor_rows_of(replace(ALL_GOOD, stores_populated=False))
+    assert rows["stores"] == (False, "empty")
+    # Only a 401 brings the export up; detection never reports one without it.
+    rows, _ = _doctor_rows_of(replace(ALL_GOOD, exported_password_differs=True))
+    assert rows["stores"] == (True, "populated")
+
+
+@pytest.mark.parametrize(
+    "exported, refused, expected",
+    [
+        (_EXPORTED_PASSWORD, True, "exports a different ARANGO_ROOT_PASSWORD"),
+        (_FILE_PASSWORD, True, "the store's password doesn't match consumer/.env"),
+        (None, True, "the store's password doesn't match consumer/.env"),
+        (_EXPORTED_PASSWORD, False, "populated"),
+    ],
+    ids=["differing-export", "same-export", "no-export", "no-401"],
+)
+def test_check_explains_a_401_and_never_shows_either_password(
+    tmp_path, capsys, exported, refused, expected
+):
+    """From detection to both doctors' output: the hint shows, and neither value does."""
+    from installer import state
+    from installer.runner import RunResult
+    from tests.installer.conftest import FakeRun, refusing_entity_count
+
+    (tmp_path / "consumer").mkdir()
+    (tmp_path / "consumer" / ".env").write_text(f"ARANGO_ROOT_PASSWORD={_FILE_PASSWORD}\n")
+    env = {"EMBEDDINGTON_HOME": str(tmp_path / "state")}
+    if exported is not None:
+        env["ARANGO_ROOT_PASSWORD"] = exported
+
+    def detect(_console):
+        run = FakeRun([RunResult(0, "", ""), RunResult(0, "qdrant\narango\nembed\n", "")])
+        entities = refusing_entity_count() if refused else (lambda: 1)
+        return state.detect_state(tmp_path, run, lambda: 1, entities, env=env, home=tmp_path)
+
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    deps["detect_state"] = detect
+
+    code = cli.main(["--check", "--json"], console=console(), deps=deps)
+    out, err = capsys.readouterr()
+    rows = {row["name"]: row for row in json.loads(out)["rows"]}
+    assert rows["stores"]["ok"] is (not refused)
+    assert expected in rows["stores"]["detail"]
+    assert "CANARY" not in out + err
+    if refused:
+        assert code == 1
+
+    human = console()
+    cli.main(["--check"], console=human, deps=deps)
+    shown = human.file.getvalue() + "".join(capsys.readouterr())
+    assert expected in " ".join(shown.split())
+    assert "CANARY" not in shown
+
+
+def test_every_flow_that_brings_the_stack_up_refuses_an_empty_password(tmp_path):
+    """install, update and start all call the production compose_up step; with an empty
+    ARANGO_ROOT_PASSWORD it stops with EMB-33 before compose runs (issue 193)."""
+    import types
+
+    from tests.installer.conftest import FakeRun
+
+    (tmp_path / "consumer").mkdir()
+    (tmp_path / "consumer" / ".env").write_text("ARANGO_ROOT_PASSWORD=\nARANGO_MEMORY_CAP=2G\n")
+    run = FakeRun()
+    deps = cli._production_deps(tmp_path, types.SimpleNamespace(), run)
+    with pytest.raises(errors.SetupError) as exc:
+        deps["compose_up"](None)
+    assert exc.value.code == "EMB-33" and run.calls == []
