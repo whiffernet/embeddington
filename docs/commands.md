@@ -156,7 +156,9 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 - `embeddington errors` (`--json`): the most recent error cards, newest first.
 - `embeddington history` (`--limit N`, `--json`): your recent installs and updates, newest
   first: when, which flow, whether it worked (with the error code if not), how long it took,
-  who ran it, and the vector and entity counts when the run proved them. `--json` prints
+  who ran it, the vector and entity counts when the run proved them, and `waiting`: true
+  when the run left a change for you in Pending (so a failed run with `waiting` was
+  paused, not broken). `--json` prints
   `{"schema": 1, "kind": "history", "runs": [...]}`.
 - `embeddington logs` (`--service qdrant|arango|embed`, `--lines N`, `--json`): recent
   container logs with secrets masked. `--lines` takes 1 to 1000 (default 100).

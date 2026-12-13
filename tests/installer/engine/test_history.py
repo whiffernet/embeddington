@@ -46,6 +46,7 @@ def test_record_and_read_newest_first(tmp_path):
         "actor": "you",
         "points": None,
         "entities": None,
+        "waiting": False,
     }
     assert runs[1]["points"] == 10 and runs[1]["entities"] == 3
     assert len(history.read(tmp_path, limit=1)) == 1
@@ -113,3 +114,67 @@ def test_one_entry_per_run_and_output_unchanged(tmp_path):
 def test_history_json_twin_matches_file(tmp_path):
     _rec(tmp_path, 0)
     assert json.loads(json.dumps({"runs": history.read(tmp_path)}))["runs"][0]["flow"] == "update"
+
+
+def _failed_release_import(code="EMB-48"):
+    card = errors.SetupError(code, "release failed", "retry")
+    doc = {"outcomes": [{"outcome": "failed", "card": card, "release": "brazil"}], "proposals": []}
+    return {"mode": "releases", "applied": 0, "cursor": None, "releases": doc}
+
+
+def test_failed_release_run_records_the_releases_code(tmp_path):
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    deps["propose"] = lambda kind, params, why: None
+    deps["run_import"] = lambda *a, **k: _failed_release_import("EMB-46")
+    assert cli.main(["--update"], console=_console(), deps=deps, input_fn=lambda: "") == 1
+    [run] = history.read(tmp_path)
+    assert run["ok"] is False and run["code"] == "EMB-46"
+
+
+def test_failed_release_without_a_card_code_still_has_a_code(tmp_path):
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    doc = {"outcomes": [{"outcome": "failed", "card": None, "release": "brazil"}], "proposals": []}
+    deps["run_import"] = lambda *a, **k: {"mode": "releases", "applied": 0, "releases": doc}
+    assert cli.main(["--update"], console=_console(), deps=deps, input_fn=lambda: "") == 1
+    [run] = history.read(tmp_path)
+    assert run["ok"] is False and run["code"] is not None and run["code"] in errors.CODES
+
+
+def test_run_with_a_waiting_step_is_marked_waiting(tmp_path):
+    deps = make_deps(Recorder(state=FRESH))
+    deps["propose"] = lambda kind, params, why: f"id-{kind}"
+    seen = []
+    cli.main(
+        ["--yes"], console=_console(), deps=deps, input_fn=lambda: "",
+        on_step=lambda s, st, d=None: seen.append(st),
+    )  # fmt: skip
+    assert "waiting" in seen  # the caller's callback still hears every step
+    [run] = history.read(tmp_path)
+    assert run["waiting"] is True
+
+
+def test_plain_ok_run_is_not_waiting(tmp_path):
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    deps["propose"] = lambda kind, params, why: None  # nothing queued: nobody waits
+    assert cli.main(["--update"], console=_console(), deps=deps, input_fn=lambda: "") == 0
+    [run] = history.read(tmp_path)
+    assert run["ok"] is True
+
+
+def test_recording_trouble_never_changes_the_outcome(tmp_path, monkeypatch, capsys):
+    from installer.engine import levels
+
+    def boom(*a, **k):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(levels, "actor", boom)
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    assert cli.main(["--update"], console=_console(), deps=deps, input_fn=lambda: "") == 0
+    assert len(capsys.readouterr().err.strip().splitlines()) == 1
+    deps = make_deps(Recorder(state=ALL_GOOD))
+
+    def stop(_c):
+        raise errors.SetupError("EMB-31", "pull failed", "fix it")
+
+    deps["git_pull"] = stop
+    assert cli.main(["--update"], console=_console(), deps=deps, input_fn=lambda: "") == 1

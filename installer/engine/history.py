@@ -2,6 +2,12 @@
 
 The app's Home and Updates tabs and ``embeddington history`` read it. Recording is
 best effort: history must never break an install.
+
+Each entry is ``{"at", "flow", "ok", "code", "seconds", "actor", "points", "entities",
+"waiting"}``. ``waiting`` is true when a step of the run ended by proposing a change that
+waits for a person: a run with ``ok`` false and ``waiting`` true was paused, not broken. A
+failed run always has a ``code`` (the EMB code that stopped it, or the first failed
+release's).
 """
 
 import json
@@ -26,6 +32,7 @@ def record(
     actor: str,
     points: int | None,
     entities: int | None,
+    waiting: bool = False,
 ) -> None:
     """Append one run to ``<state>/history.jsonl``, keeping the last 200 lines.
 
@@ -41,6 +48,7 @@ def record(
         actor: Who ran it (``levels.actor``).
         points: Vector count from the proof of life, when it ran in this run.
         entities: Entity count from the proof of life, when it ran in this run.
+        waiting: True when a step of the run left a change waiting for a person.
     """
     try:
         entry = {
@@ -52,6 +60,7 @@ def record(
             "actor": actor,
             "points": points,
             "entities": entities,
+            "waiting": waiting,
         }
         path = Path(state_dir) / NAME
         try:

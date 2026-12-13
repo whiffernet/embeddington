@@ -641,6 +641,8 @@ def _after_releases(console, deps, result, *, flow, steps=None):
     failed = [row["card"] for row in doc["outcomes"] if row.get("card") is not None]
     for card in failed:
         journal.record(_state_dir(), card, flow=flow)
+    if failed:
+        _run_notes.setdefault("release_code", getattr(failed[0], "code", None))
     return failed
 
 
@@ -799,16 +801,25 @@ def _import_with_readiness_retry(console, deps, args, password, *, sleep=None, o
             raise
 
 
-def _recorded(flow, deps, run):
-    """Run ``run(deps)`` and add one entry to the run history, whatever way it ends.
+# What the run in progress tells the history recorder (`_recorded` resets it).
+_run_notes = {}
 
-    The proof of life is wrapped so the entry carries the counts when it ran. A
-    SetupError (or any other error) is recorded with ``ok`` false and re-raised.
+
+def _recorded(flow, deps, on_step, run):
+    """Run ``run(deps, on_step)`` and add one entry to the run history, however it ends.
+
+    The proof of life and ``on_step`` are wrapped so the entry carries the counts when the
+    proof ran, and ``waiting`` when any step ended by proposing a change. A SetupError (or
+    any other error) is recorded with ``ok`` false and re-raised. A run that returns
+    non-zero without raising (a failed release) records the first failed release's code,
+    else EMB-48, so only a ``waiting`` run reads as paused for a person. Nothing in the
+    recording can raise into the flow.
 
     Args:
         flow: ``install`` or ``update``.
         deps: the step-function bundle.
-        run: callable(deps) -> exit code, the flow itself.
+        on_step: the caller's step callback, or None.
+        run: callable(deps, on_step) -> exit code, the flow itself.
 
     Returns:
         What ``run`` returns.
@@ -816,6 +827,14 @@ def _recorded(flow, deps, run):
     from installer.engine import history, levels
 
     seen = {}
+    _run_notes.clear()
+
+    def watch(step, state, detail=None):
+        if state == "waiting":
+            seen["waiting"] = True
+        if on_step is not None:
+            on_step(step, state, detail)
+
     if "proof_of_life" in deps:
         real = deps["proof_of_life"]
 
@@ -827,28 +846,32 @@ def _recorded(flow, deps, run):
     started = datetime.now(timezone.utc)
 
     def note(ok, code):
-        counts = seen.get("counts") or (None, None)
-        history.record(
-            _state_dir(),
-            flow=flow,
-            ok=ok,
-            code=code,
-            started=started,
-            finished=datetime.now(timezone.utc),
-            actor=levels.actor(os.environ, interactive=levels.is_interactive()),
-            points=counts[0],
-            entities=counts[1],
-        )
+        try:
+            counts = seen.get("counts") or (None, None)
+            history.record(
+                _state_dir(),
+                flow=flow,
+                ok=ok,
+                code=code,
+                started=started,
+                finished=datetime.now(timezone.utc),
+                actor=levels.actor(os.environ, interactive=levels.is_interactive()),
+                points=counts[0],
+                entities=counts[1],
+                waiting=bool(seen.get("waiting")),
+            )
+        except Exception as exc:  # noqa: BLE001 - history must never break a run
+            print(f"couldn't record run history ({type(exc).__name__})", file=sys.stderr)
 
     try:
-        rc = run(deps)
+        rc = run(deps, watch)
     except errors.SetupError as exc:
         note(False, exc.code)
         raise
     except Exception:
         note(False, "EMB-99")
         raise
-    note(rc == 0, None)
+    note(rc == 0, None if rc == 0 else _run_notes.get("release_code") or "EMB-48")
     return rc
 
 
@@ -880,7 +903,8 @@ def _update_flow(console, deps, args, input_fn, on_step=None):
     return _recorded(
         "update",
         deps,
-        lambda deps: _with_release_cards(
+        on_step,
+        lambda deps, on_step: _with_release_cards(
             console,
             "update",
             lambda cards: _update_steps(console, deps, args, input_fn, cards, on_step),
@@ -1670,7 +1694,8 @@ def _install_flow(console, deps, st, args, input_fn, on_step=None):
     return _recorded(
         "install",
         deps,
-        lambda deps: _with_release_cards(
+        on_step,
+        lambda deps, on_step: _with_release_cards(
             console,
             flow,
             lambda cards: _install_steps(console, deps, st, args, input_fn, cards, on_step),
