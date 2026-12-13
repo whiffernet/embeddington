@@ -243,3 +243,44 @@ def test_production_deps_carry_the_runs_unattended_flag(monkeypatch, capfd):
     monkeypatch.setattr(cli, "main", lambda *a, **k: 0)
     command.main(["update", "--yes", "--json"], console=console())
     assert [a.yes for a in seen] == [True]
+
+
+def test_history_json_is_one_document(capsys, tmp_path):
+    from datetime import datetime, timezone
+
+    from installer.engine import history
+
+    now = datetime(2026, 12, 12, tzinfo=timezone.utc)
+    state = tmp_path / "state"
+    for flow in ("install", "update"):
+        history.record(
+            state, flow=flow, ok=True, code=None, started=now, finished=now,
+            actor="you", points=1, entities=2,
+        )  # fmt: skip
+    assert run(["history", "--json", "--limit", "1"], Recorder(state=ALL_GOOD)) == 0
+    doc = json.loads(capsys.readouterr().out)  # the whole of stdout is one document
+    assert doc["schema"] == 1 and doc["kind"] == "history"
+    assert [r["flow"] for r in doc["runs"]] == ["update"]
+
+
+def test_history_table_says_when_empty_and_lists_runs(capsys):
+    from datetime import datetime, timezone
+
+    from installer.engine import history
+
+    assert run(["history"], Recorder(state=ALL_GOOD)) == 0
+    assert "No runs recorded." in capsys.readouterr().out
+    now = datetime(2026, 12, 12, tzinfo=timezone.utc)
+    history.record(
+        tmp_state(), flow="update", ok=False, code="EMB-30", started=now, finished=now,
+        actor="you", points=None, entities=None,
+    )  # fmt: skip
+    assert run(["history"], Recorder(state=ALL_GOOD)) == 0
+    assert "EMB-30" in capsys.readouterr().out
+
+
+def tmp_state():
+    import os
+    from pathlib import Path
+
+    return Path(os.environ["EMBEDDINGTON_HOME"])

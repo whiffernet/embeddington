@@ -6,7 +6,17 @@ from dataclasses import asdict
 from pathlib import Path
 
 from installer import ui
-from installer.engine import bundle, cards, display, jsonout, pending, plan, progress, settings
+from installer.engine import (
+    bundle,
+    cards,
+    display,
+    history,
+    jsonout,
+    pending,
+    plan,
+    progress,
+    settings,
+)
 from installer.engine.levels import Route
 from installer.errors import Evidence, SetupError
 
@@ -92,6 +102,48 @@ def errors_verb(args, ctx):
     for c in found:
         when = c["at"] or "unknown time"
         _say(ctx, f"{c['code']}  {when}  {c['summary']}")
+    return jsonout.EXIT_OK
+
+
+def _cell(value):
+    """A history field as safe one-line table text (the file is hand-editable)."""
+    return display.escaped(display.one_line(value, limit=40))
+
+
+def history_verb(args, ctx):
+    """Show recent installs and updates, newest first.
+
+    Args:
+        args: Parsed arguments: ``limit`` (most runs), ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        Exit code 0.
+    """
+    runs = history.read(ctx.state_dir(), limit=max(args.limit, 0))
+    if args.json:
+        jsonout.emit({"schema": 1, "kind": "history", "runs": runs})
+        return jsonout.EXIT_OK
+    if not runs:
+        _say(ctx, "No runs recorded.")
+        return jsonout.EXIT_OK
+    from rich.table import Table
+
+    table = Table(show_header=True, header_style="bold")
+    for col in ("When", "Flow", "Result", "Seconds", "Who", "Vectors", "Entities"):
+        table.add_column(col)
+    for r in runs:
+        result = "OK" if r.get("ok") else f"FAILED {r.get('code') or ''}".strip()
+        table.add_row(
+            _cell(r.get("at", "")),
+            _cell(r.get("flow", "")),
+            _cell(result),
+            _cell(r.get("seconds", "")),
+            _cell(r.get("actor", "")),
+            "" if r.get("points") is None else _cell(r["points"]),
+            "" if r.get("entities") is None else _cell(r["entities"]),
+        )
+    ctx.console.print(table)
     return jsonout.EXIT_OK
 
 

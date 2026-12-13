@@ -32,6 +32,7 @@ original shape with no `kind`:
 | `embeddington propose`         | `propose`                               |
 | `embeddington reject`          | `reject`                                |
 | `embeddington errors`          | `errors`                                |
+| `embeddington history`         | `history`                               |
 | `embeddington logs`            | `logs`                                  |
 | `embeddington bundle`          | `bundle`                                |
 
@@ -153,6 +154,10 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   proposed is [EMB-81](troubleshooting.md#emb-81).
 - `embeddington reject ID` (`--json`): drop a waiting change without applying it.
 - `embeddington errors` (`--json`): the most recent error cards, newest first.
+- `embeddington history` (`--limit N`, `--json`): your recent installs and updates, newest
+  first: when, which flow, whether it worked (with the error code if not), how long it took,
+  who ran it, and the vector and entity counts when the run proved them. `--json` prints
+  `{"schema": 1, "kind": "history", "runs": [...]}`.
 - `embeddington logs` (`--service qdrant|arango|embed`, `--lines N`, `--json`): recent
   container logs with secrets masked. `--lines` takes 1 to 1000 (default 100).
 - `embeddington bundle` (`--no-copy`, `--json`): write one Markdown file with versions,

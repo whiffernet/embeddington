@@ -83,6 +83,9 @@ def _build_parser():
     )
     p = sub.add_parser("errors", help="show the most recent errors, newest first")
     p.add_argument("--json", action="store_true", help="print one JSON document")
+    p = sub.add_parser("history", help="show recent installs and updates, newest first")
+    p.add_argument("--limit", type=int, default=30, help="most runs to show (default 30)")
+    p.add_argument("--json", action="store_true", help="print one JSON document")
     p = sub.add_parser("propose", help="put a change in Pending for a person to approve")
     p.add_argument("kind", help="the change, e.g. path-entry")
     p.add_argument("params", nargs="*", metavar="key=value", help="the change's settings")
@@ -182,6 +185,7 @@ def _parse(argv):
 ENGINE_VERBS = {
     "stop": "stop_verb",
     "errors": "errors_verb",
+    "history": "history_verb",
     "propose": "propose_verb",
     "pending": "pending_verb",
     "approve": "approve_verb",

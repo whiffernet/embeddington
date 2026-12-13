@@ -799,6 +799,59 @@ def _import_with_readiness_retry(console, deps, args, password, *, sleep=None, o
             raise
 
 
+def _recorded(flow, deps, run):
+    """Run ``run(deps)`` and add one entry to the run history, whatever way it ends.
+
+    The proof of life is wrapped so the entry carries the counts when it ran. A
+    SetupError (or any other error) is recorded with ``ok`` false and re-raised.
+
+    Args:
+        flow: ``install`` or ``update``.
+        deps: the step-function bundle.
+        run: callable(deps) -> exit code, the flow itself.
+
+    Returns:
+        What ``run`` returns.
+    """
+    from installer.engine import history, levels
+
+    seen = {}
+    if "proof_of_life" in deps:
+        real = deps["proof_of_life"]
+
+        def proof(console):
+            seen["counts"] = real(console)
+            return seen["counts"]
+
+        deps = {**deps, "proof_of_life": proof}
+    started = datetime.now(timezone.utc)
+
+    def note(ok, code):
+        counts = seen.get("counts") or (None, None)
+        history.record(
+            _state_dir(),
+            flow=flow,
+            ok=ok,
+            code=code,
+            started=started,
+            finished=datetime.now(timezone.utc),
+            actor=levels.actor(os.environ, interactive=levels.is_interactive()),
+            points=counts[0],
+            entities=counts[1],
+        )
+
+    try:
+        rc = run(deps)
+    except errors.SetupError as exc:
+        note(False, exc.code)
+        raise
+    except Exception:
+        note(False, "EMB-99")
+        raise
+    note(rc == 0, None)
+    return rc
+
+
 def _update_flow(console, deps, args, input_fn, on_step=None):
     """Fast, idempotent Update: apply every cheap delta (data, container config, .env,
     conditional venv), then a two-shape receipt. Each step no-ops when already current.
@@ -824,10 +877,14 @@ def _update_flow(console, deps, args, input_fn, on_step=None):
         steps it calls, or via the `merge_env` OSError wrap below; a SetupError propagates
         to `main`'s handler, after the release cards gathered so far (R83).
     """
-    return _with_release_cards(
-        console,
+    return _recorded(
         "update",
-        lambda cards: _update_steps(console, deps, args, input_fn, cards, on_step),
+        deps,
+        lambda deps: _with_release_cards(
+            console,
+            "update",
+            lambda cards: _update_steps(console, deps, args, input_fn, cards, on_step),
+        ),
     )
 
 
@@ -1610,10 +1667,14 @@ def _install_flow(console, deps, st, args, input_fn, on_step=None):
         propagates to `main`'s handler, after the release cards gathered so far (R83).
     """
     flow = "repair" if args.repair else "install"
-    return _with_release_cards(
-        console,
-        flow,
-        lambda cards: _install_steps(console, deps, st, args, input_fn, cards, on_step),
+    return _recorded(
+        "install",
+        deps,
+        lambda deps: _with_release_cards(
+            console,
+            flow,
+            lambda cards: _install_steps(console, deps, st, args, input_fn, cards, on_step),
+        ),
     )
 
 

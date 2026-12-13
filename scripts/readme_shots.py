@@ -74,6 +74,7 @@ from installer import (  # noqa: E402
     status,
     update_record,
 )
+from installer.engine import history  # noqa: E402
 from installer.engine.release_changes import Wiring  # noqa: E402
 from installer.runner import RunResult  # noqa: E402
 from installer.state import InstallState  # noqa: E402
@@ -537,7 +538,8 @@ def demo_machine(machine):
     - consumer.releases.add.add_release: each add only says its phases (`add_release`);
     - the files a release add records (the releases still to add, the KG schema, and that
       releases are held), which print nothing: not written;
-    - installer.status's release state: the releases this run added are held.
+    - installer.status's release state: the releases this run added are held;
+    - the run history: not written.
 
     Args:
         machine: the DemoMachine whose answers to give.
@@ -569,6 +571,7 @@ def demo_machine(machine):
         patches.enter_context(mock.patch.object(status, "Path", DemoPath))
         patches.enter_context(mock.patch.object(release_add, "add_release", machine.add_release))
         patches.enter_context(mock.patch.object(pending_adds, "write", lambda *_args: None))
+        patches.enter_context(mock.patch.object(history, "record", lambda *_a, **_k: None))
         patches.enter_context(
             mock.patch.object(import_step, "_persist_kg_schema", lambda *_args: None)
         )
