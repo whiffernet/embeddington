@@ -182,7 +182,7 @@ def history_glyph(run: dict) -> str:
     Returns:
         One character.
     """
-    if not run.get("ok"):
+    if run.get("ok") is not True:
         return "✕"
     return "◆" if run.get("waiting") else "■"
 

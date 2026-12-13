@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 from rich.text import Text
@@ -57,6 +57,7 @@ GROWTH_BAR = 30
 HISTORY_READ = 30
 NAME_WIDTH = 18
 RETIRES_TEXT = "This install's release feed retires on {date}. Move to all releases…"
+RETIRED_TEXT = "This install's release feed retired on {date}. Move to all releases…"
 STOP_RUN_QUESTION = "A run is still going. Stop it?"
 SOURCES = ("status", "metrics", "history", "pending", "cards")
 # Each panel and the reads it is drawn from.
@@ -72,6 +73,36 @@ PANELS = {
 }
 READING = "Reading…"
 TIER_CLASSES = {"fresh": "ok", "stale": "warn", "very-stale": "bad", "unknown": "info"}
+
+
+def today() -> date:
+    """Today's date; tests replace it with a fixed one.
+
+    Returns:
+        The current UTC date.
+    """
+    return now().date()
+
+
+def retire_notice(value: Any, *, today: date | None = None) -> str | None:
+    """The retiring-feed sentence for a saved end date, or None when it isn't a real date.
+
+    Args:
+        value: What the bridge read (any type: it comes from a file).
+        today: The date to compare with (default: today).
+
+    Returns:
+        ``retires on`` for today or later, ``retired on`` for a past date, with the date
+        as ``YYYY-MM-DD``; None for a non-string or text that isn't an ISO date.
+    """
+    if not isinstance(value, str):
+        return None
+    try:
+        when = date.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    text = RETIRES_TEXT if when >= (today or globals()["today"]()) else RETIRED_TEXT
+    return text.format(date=when.isoformat())
 
 
 def now() -> datetime:
@@ -573,11 +604,11 @@ class HomeTab(VerticalScroll):
         ]
         releases = status.get("releases")
         single = not (isinstance(releases, dict) and releases.get("install") == "releases")
-        if single and self._retires_on:
-            date = one_line(self._retires_on, limit=30)
+        notice = retire_notice(self._retires_on) if single else None
+        if notice:
             out.append(
                 Horizontal(
-                    Static(RETIRES_TEXT.format(date=date), markup=False),
+                    Static(notice, markup=False),
                     Button("Open Releases", id="retire-open"),
                     classes="retire-row",
                 )
@@ -754,11 +785,20 @@ class HomeTab(VerticalScroll):
         try:
             path, text = self.bridge.bundle()
         except BridgeError as err:
+            card = err.card
+        except Exception as exc:  # noqa: BLE001 - the bridge only raises BridgeError; be sure
+            card = make_card(
+                "EMB-99",
+                f"Something unexpected went wrong ({type(exc).__name__}).",
+                UNEXPECTED_FIX,
+                fix_command="embeddington bundle",
+            )
+        else:
             with contextlib.suppress(RuntimeError):
-                self.app.call_from_thread(self._bundle_failed, err.card)
+                self.app.call_from_thread(self._bundle_ready, path, text)
             return
         with contextlib.suppress(RuntimeError):
-            self.app.call_from_thread(self._bundle_ready, path, text)
+            self.app.call_from_thread(self._bundle_failed, card)
 
     def _bundle_ready(self, path, text: str) -> None:
         if not self.is_attached:

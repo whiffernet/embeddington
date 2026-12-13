@@ -700,3 +700,97 @@ def test_home_fits_the_smallest_window_and_scrolls():
             await press_within(pilot, key)
 
     run_app(app, scenario, size=(80, 24))
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("2020-01-01 [bold]soon", None),
+        ("soon", None),
+        ("", None),
+        (20270301, None),
+        (["2027-03-01"], None),
+        ("2026-12-11", "This install's release feed retired on 2026-12-11. Move to all releases…"),
+        ("2026-12-12", "This install's release feed retires on 2026-12-12. Move to all releases…"),
+        (
+            " 2027-03-01\n",
+            "This install's release feed retires on 2027-03-01. Move to all releases…",
+        ),
+    ],
+)
+def test_retire_notice_only_for_a_real_date(value, expected):
+    assert home_module.retire_notice(value, today=datetime(2026, 12, 12).date()) == expected
+
+
+def test_malformed_retire_date_shows_no_notice_and_a_past_one_says_retired(monkeypatch):
+    bridge = FakeBridge()
+    bridge.status_data["releases"]["install"] = "single-release"
+    bridge.retires_on_value = "2020-01-01 [bold]soon"
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        assert "retire" not in texts(home.query_one("#notices"))
+        assert not home.query("#retire-open")
+
+    run_app(app, scenario)
+
+    bridge = FakeBridge()
+    bridge.status_data["releases"]["install"] = "single-release"
+    bridge.retires_on_value = "2026-01-01"
+    app, _, _ = make_app(bridge)
+
+    async def past(pilot):
+        home = await loaded(pilot, app)
+        assert "feed retired on 2026-01-01. Move" in texts(home.query_one("#notices"))
+        assert home.query("#retire-open")
+
+    run_app(app, past)
+
+
+def test_a_retires_on_failure_hides_the_notice_quietly():
+    bridge = FakeBridge(fail={"retires_on": "EMB-21"})
+    bridge.status_data["releases"]["install"] = "single-release"
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        assert "retire" not in texts(home.query_one("#notices"))
+        assert "EMB-21" not in texts(home)
+
+    run_app(app, scenario)
+
+
+def test_odd_history_entries_never_read_as_ok():
+    bridge = FakeBridge()
+    bridge.history_data = [
+        {"ok": "false"},
+        {},
+        {"started": None},
+        {"ok": None},
+        {"ok": True},
+        {"ok": True, "waiting": True},
+    ]
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        assert home.query_one("#panel-runs").query_one(HistorySquares).text == "◆■✕✕✕✕"
+
+    run_app(app, scenario)
+
+
+def test_b_with_a_plain_exception_is_a_card_notice(monkeypatch):
+    class Broken(FakeBridge):
+        def bundle(self):
+            raise RuntimeError("CANARY boom")
+
+    app, _, _ = make_app(Broken())
+
+    async def scenario(pilot):
+        await loaded(pilot, app)
+        await press_within(pilot, "b")
+        await wait_until(pilot, lambda: any("EMB-99" in n.message for n in app._notifications))
+        assert not any("CANARY" in n.message for n in app._notifications)
+
+    run_app(app, scenario)
