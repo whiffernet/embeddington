@@ -240,17 +240,18 @@ def relative_time(value: Any, *, now: datetime | None = None) -> str | None:
 
 
 BUSY_TEXT = "Another update or check is running."
+DESKTOP_WHY = "Connect Claude Desktop to embeddington (asked for in the app)."
 FLOW_ARGS = {
     "update": ["update", "--yes", "--json"],
     "check": ["check", "--json"],
-    # Run on the second runner (the installer's own CLI): no JSON document comes back.
-    "desktop": ["--desktop", "--yes"],
+    # Queue the change that connects Claude Desktop; the person reviews it in the app.
+    "desktop": ["propose", "desktop-config", "--why", DESKTOP_WHY, "--json"],
 }
 # verb -> (the run panel's border title, the title while it runs)
 FLOW_TITLES = {
     "update": ("Update", "Updating…"),
     "check": ("Health check", "Checking…"),
-    "desktop": ("Claude Desktop", "Connecting…"),
+    "desktop": ("Claude Desktop", "Preparing the change…"),
 }
 
 
@@ -260,10 +261,10 @@ class FlowRunMixin:
     A tab mixes this into a widget that has ``flows`` and the run panel's ids
     (``#run-panel``, ``#run-title``, ``#run-steps``, ``#run-result``), calls `init_run`
     in ``__init__`` and may define `flow_started`, `flow_ended` and (for ``check``)
-    ``_check_widgets(code, doc)`` (or, for ``desktop``, ``_desktop_widgets(code, doc)``)
-    and `runner` (which runner runs a verb). A run starts one at a time across all tabs; a
-    start that is refused says so. Stopping runs the runner's ``stop()`` as an event-loop task
-    the run worker awaits, so leaving the tab can never cancel the stop half-way.
+    ``_check_widgets(code, doc)`` (or, for ``desktop``, ``_desktop_widgets(code, doc)``).
+    A run starts one at a time across all tabs; a start that is refused says so. Stopping
+    runs ``flows.stop()`` as an event-loop task the run worker awaits, so leaving the tab
+    can never cancel the stop half-way.
     """
 
     flows: Any
@@ -275,17 +276,6 @@ class FlowRunMixin:
         self._stop_task: asyncio.Future | None = None
         self._question: ModalScreen | None = None
         self._states: dict[str, str] = {}
-
-    def runner(self, verb: str) -> Any:
-        """The flow runner that runs ``verb`` (``desktop`` has its own; the rest use ``flows``).
-
-        Args:
-            verb: ``update``, ``check`` or ``desktop``.
-
-        Returns:
-            The runner whose ``run`` and ``stop`` carry out the verb.
-        """
-        return self.flows
 
     def flow_started(self) -> None:
         """Hook: a run just started (a tab may disable its own buttons)."""
@@ -339,7 +329,7 @@ class FlowRunMixin:
         outcome = None
         card = None
         try:
-            outcome = await self.runner(verb).run(
+            outcome = await self.flows.run(
                 FLOW_ARGS[verb], on_line=self._on_line, on_step=self._on_step
             )
         except Exception as exc:  # noqa: BLE001 - shown as a card, never a traceback
@@ -420,4 +410,4 @@ class FlowRunMixin:
         self._stopping = True
         for title in self.query("#run-title"):
             title.update(Text("Stopping…"))
-        self._stop_task = asyncio.ensure_future(self.runner(self._verb).stop())
+        self._stop_task = asyncio.ensure_future(self.flows.stop())

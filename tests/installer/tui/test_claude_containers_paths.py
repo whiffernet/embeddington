@@ -1,12 +1,8 @@
 """The Claude, Containers and Paths tabs: words, the check child, Desktop, logs, folders, cards."""
 
-import io
-
 import pytest
-from rich.console import Console
 from textual.widgets import Button, Input, Log, Select, Static
 
-from installer import cli
 from installer.tui.app import EmbeddingtonApp
 from installer.tui.bridge import make_card
 from installer.tui.control import TAB_BUILDERS, ControlCenter
@@ -16,7 +12,6 @@ from installer.tui.control.common import StopRunConfirm
 from installer.tui.control.containers import ContainersTab
 from installer.tui.control.paths import PathsTab
 from installer.tui.demo import DEMO_NOW, FakeBridge, FakeFlowRunner, block, result
-from installer.tui.flows import CLI_COMMAND, FlowRunner
 from installer.tui.review import ReviewModal
 from installer.tui.widgets import CardView
 from tests.installer.tui.conftest import (
@@ -77,7 +72,7 @@ async def open_tab(pilot, app, key, kind, sources):
 
 
 async def open_claude(pilot, app):
-    return await open_tab(pilot, app, "4", ClaudeTab, ("status", "pending"))
+    return await open_tab(pilot, app, "4", ClaudeTab, ("status",))
 
 
 async def open_containers(pilot, app):
@@ -97,35 +92,72 @@ def test_tabs_are_plugged_in():
 # ---- Claude -----------------------------------------------------------------------------
 
 
-def test_claude_tab_words_and_missing_interpreter():
-    bridge = FakeBridge()
-    app, bridge, _ = make_app(bridge)
+def test_claude_tab_words_and_mode_only_when_wired():
+    app, bridge, _ = make_app()
 
     async def scenario(pilot):
         tab = await open_claude(pilot, app)
         code = texts(tab.query_one("#panel-code"))
         assert "registered" in code
         assert "~/embeddington/.venv/bin/python" in code and "exists" in code
-        assert "stdio" in code
-        assert "1 hour ago" in code
+        assert "stdio" in code  # Code is registered: there is a mode to name
+        assert "last seen by any Claude app" in code and "1 hour ago" in code
         desktop = texts(tab.query_one("#panel-desktop"))
-        assert "not wired" in desktop
+        assert "not wired" in desktop and "stdio" not in desktop
+        assert "exists" not in desktop and "missing" not in desktop  # not Desktop's check
 
     run_app(app, scenario)
 
-    broken = FakeBridge()
-    broken.status_data["claude"].update(
-        code="not registered", mcp_python_ok=False, desktop="wired, never connected"
+    other = FakeBridge()
+    other.status_data["claude"].update(
+        code="not registered", mcp_python_ok=None, desktop="wired, never connected"
     )
-    app, _, _ = make_app(broken)
+    app, _, _ = make_app(other)
 
     async def scenario2(pilot):
         tab = await open_claude(pilot, app)
         code = texts(tab.query_one("#panel-code"))
-        assert "not registered" in code and "missing" in code and "exists" not in code
-        assert "wired, never connected" in texts(tab.query_one("#panel-desktop"))
+        assert "not registered" in code and "stdio" not in code and "not checked" in code
+        desktop = texts(tab.query_one("#panel-desktop"))
+        assert "wired, never connected" in desktop and "stdio" in desktop
 
     run_app(app, scenario2)
+
+    connected = FakeBridge()
+    connected.status_data["claude"]["desktop"] = "connected 2026-12-12T07:30:00+00:00"
+    app, _, _ = make_app(connected)
+
+    async def scenario3(pilot):
+        tab = await open_claude(pilot, app)
+        assert "stdio" in texts(tab.query_one("#panel-desktop"))
+
+    run_app(app, scenario3)
+
+    absent = FakeBridge()
+    absent.status_data["claude"].update(code="not installed", desktop="not installed")
+    app, _, _ = make_app(absent)
+
+    async def scenario4(pilot):
+        tab = await open_claude(pilot, app)
+        assert "stdio" not in texts(tab)
+
+    run_app(app, scenario4)
+
+
+def test_claude_interpreter_wired_elsewhere_or_gone_says_both_causes():
+    """`mcp_python_ok` is False for a missing file and for a registration on another clone."""
+    bridge = FakeBridge()
+    bridge.status_data["claude"]["mcp_python_ok"] = False
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_claude(pilot, app)
+        code = texts(tab.query_one("#panel-code"))
+        assert "not the one Claude uses, or missing" in code and "exists" not in code
+        desktop = texts(tab.query_one("#panel-desktop"))
+        assert "missing" not in desktop and "not the one Claude uses" not in desktop
+
+    run_app(app, scenario)
 
 
 def test_claude_tab_untrusted_path_and_unknown_interpreter_show_literally():
@@ -257,96 +289,131 @@ def desktop_proposal(bridge):
     )
 
 
-def test_connect_desktop_shows_review_when_proposed():
-    runner = FakeFlowRunner()
-    second = runner.desktop_runner().script(block(), result(0, None))
+PROPOSE_ARGV = [
+    "propose",
+    "desktop-config",
+    "--why",
+    "Connect Claude Desktop to embeddington (asked for in the app).",
+    "--json",
+]
+PID = "desktop-config-5d2e90"
+
+
+def proposed_doc(status="pending"):
+    return {
+        "schema": 1,
+        "kind": "propose",
+        "proposal": {"id": PID, "kind": "desktop-config", "status": status},
+    }
+
+
+def test_connect_desktop_proposes_then_reviews_on_not_now_and_never_approves():
+    runner = FakeFlowRunner([[block(), result(3, proposed_doc())]])
     app, bridge, _ = make_app(flows=runner)
 
     async def scenario(pilot):
         tab = await open_claude(pilot, app)
         tab.query_one("#connect-desktop", Button).press()
-        await wait_until(pilot, lambda: second.blocked)
-        assert second.runs == [["--desktop", "--yes"]]
-        assert runner.runs == []  # the main runner never ran it
+        await wait_until(pilot, lambda: runner.blocked)
+        assert runner.runs == [PROPOSE_ARGV]  # on the one runner, the engine's own verb
         assert tab.flow_running and tab.query_one("#connect-desktop", Button).disabled
-        desktop_proposal(bridge)  # the child queued it
-        second.release()
+        desktop_proposal(bridge)  # the engine queued it
+        runner.release()
         await wait_until(pilot, lambda: on_top(app, ReviewModal))
-        assert app.screen.proposal_id == "desktop-config-5d2e90"
+        assert app.screen.proposal_id == PID
         assert isinstance(app.focused, Button) and app.focused.id == "not-now"
+        assert not any(c[0] == "approve" for c in bridge.calls)  # the press never applied it
         await press_within(pilot, "escape")
         await wait_until(pilot, lambda: on_top(app, ControlCenter))
-        assert not any(c[0] == "approve" for c in bridge.calls)  # nothing applied
+        assert not any(c[0] == "approve" for c in bridge.calls)
         await wait_until(pilot, lambda: not reads_in_flight(app) and not tab.flow_running)
 
     run_app(app, scenario)
 
 
-def test_connect_desktop_without_a_proposal_says_what_to_do_and_opens_nothing():
-    runner = FakeFlowRunner()
-    runner.desktop_runner().script(result(0, None))
-    app, bridge, _ = make_app(flows=runner)
-
-    async def scenario(pilot):
-        tab = await open_claude(pilot, app)
-        tab.query_one("#connect-desktop", Button).press()
-        panel = tab.query_one("#run-panel")
-        await wait_until(pilot, lambda: "Nothing was queued" in texts(panel))
-        assert "embeddington-setup --desktop" in texts(panel)
-        assert not isinstance(app.screen, ReviewModal)
-        await wait_until(pilot, lambda: not reads_in_flight(app) and not tab.flow_running)
-
-    run_app(app, scenario)
-
-
-def test_connect_desktop_ignores_a_change_that_was_already_waiting():
+def test_connect_desktop_already_waiting_points_to_pending_and_does_not_propose():
     bridge = FakeBridge()
-    desktop_proposal(bridge)  # waiting before the run
     runner = FakeFlowRunner()
-    runner.desktop_runner().script(result(0, None))
     app, _, _ = make_app(bridge, runner)
 
     async def scenario(pilot):
         tab = await open_claude(pilot, app)
+        desktop_proposal(bridge)  # queued after the tab opened: only a fresh read sees it
         tab.query_one("#connect-desktop", Button).press()
-        await wait_until(pilot, lambda: "Nothing was queued" in texts(tab.query_one("#run-panel")))
+        panel = tab.query_one("#run-panel")
+        await wait_until(pilot, lambda: "Press p to open Pending" in texts(panel))
+        assert runner.runs == []
         assert not isinstance(app.screen, ReviewModal)
-        await wait_until(pilot, lambda: not reads_in_flight(app) and not tab.flow_running)
+        assert not tab.query_one("#connect-desktop", Button).disabled
 
     run_app(app, scenario)
 
 
-def test_connect_desktop_failed_child_shows_a_card():
-    runner = FakeFlowRunner()
-    runner.desktop_runner().script(result(1, None))
+def test_connect_desktop_failed_propose_shows_the_engines_card_not_a_generic_line():
+    card = make_card("EMB-72", "Claude Desktop isn't on this machine.", "Nothing to do here.")
+    runner = FakeFlowRunner([[result(1, {"schema": 1, "kind": "propose", "error": card})]])
     app, _, _ = make_app(flows=runner)
 
     async def scenario(pilot):
         tab = await open_claude(pilot, app)
         tab.query_one("#connect-desktop", Button).press()
         panel = tab.query_one("#run-panel")
-        await wait_until(pilot, lambda: bool(panel.query(CardView)))
-        assert "Nothing was queued" not in texts(panel)
+        await wait_until(pilot, lambda: "EMB-72" in texts(panel))
+        shown = texts(panel)
+        assert "Claude Desktop isn't on this machine." in shown
+        assert "stopped before it finished" not in shown
+        assert runner.runs == [PROPOSE_ARGV]
         await wait_until(pilot, lambda: not reads_in_flight(app) and not tab.flow_running)
 
     run_app(app, scenario)
 
 
-def test_q_during_connect_desktop_asks_and_stops_the_second_runner():
+def test_connect_desktop_already_done_says_no_change_and_opens_nothing():
+    runner = FakeFlowRunner([[result(0, proposed_doc("applied"))]])
+    app, _, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        tab = await open_claude(pilot, app)
+        tab.query_one("#connect-desktop", Button).press()
+        await wait_until(pilot, lambda: "needs no change" in texts(tab.query_one("#run-panel")))
+        assert not isinstance(app.screen, ReviewModal)
+        await wait_until(pilot, lambda: not reads_in_flight(app) and not tab.flow_running)
+
+    run_app(app, scenario)
+
+
+def test_connect_desktop_pending_read_failure_shows_a_card_and_proposes_nothing():
+    bridge = FakeBridge()
+    bridge.queue("pending", None, None, "EMB-31")  # the tab's reads first, then the press
     runner = FakeFlowRunner()
-    second = runner.desktop_runner().script(block(), result(0, None))
+    app, _, _ = make_app(bridge, runner)
+
+    async def scenario(pilot):
+        tab = await open_claude(pilot, app)
+        before = len(calls(bridge, "pending"))
+        bridge.fail["pending"] = "EMB-31"
+        tab.query_one("#connect-desktop", Button).press()
+        await wait_until(pilot, lambda: "EMB-31" in texts(tab.query_one("#run-panel")))
+        assert runner.runs == [] and len(calls(bridge, "pending")) > before
+
+    run_app(app, scenario)
+
+
+def test_q_during_connect_desktop_asks_and_stops_the_run():
+    runner = FakeFlowRunner([[block(), result(3, proposed_doc())]])
     app, bridge, _ = make_app(flows=runner)
 
     async def scenario(pilot):
         tab = await open_claude(pilot, app)
         tab.query_one("#connect-desktop", Button).press()
-        await wait_until(pilot, lambda: second.blocked)
+        await wait_until(pilot, lambda: runner.blocked)
         await press_within(pilot, "q")
         await wait_until(pilot, lambda: on_top(app, StopRunConfirm))
         app.screen.query_one("#yes", Button).press()
-        await wait_until(pilot, lambda: not second.running)
-        assert second.stops == 1 and runner.stops == 0
+        await wait_until(pilot, lambda: not runner.running)
+        assert runner.stops == 1
         await wait_until(pilot, lambda: "stopped" in texts(tab.query_one("#run-panel")))
+        assert not isinstance(app.screen, ReviewModal)
         await wait_until(pilot, lambda: not reads_in_flight(app) and not tab.flow_running)
 
     run_app(app, scenario)
@@ -354,7 +421,6 @@ def test_q_during_connect_desktop_asks_and_stops_the_second_runner():
 
 def test_one_run_at_a_time_across_tabs_for_the_claude_buttons():
     runner = FakeFlowRunner([[block(), result(0, CHECK_DOC)]])
-    runner.desktop_runner().script(result(0, None))
     app, _, _ = make_app(flows=runner)
 
     async def scenario(pilot):
@@ -367,7 +433,7 @@ def test_one_run_at_a_time_across_tabs_for_the_claude_buttons():
         await wait_until(
             pilot, lambda: any("Another update or check" in n.message for n in notes(app))
         )
-        assert len(runner.runs) == 1 and runner.desktop_runner().runs == []
+        assert len(runner.runs) == 1
         runner.release()
         await wait_until(pilot, lambda: not runner.running)
         await wait_until(pilot, lambda: not reads_in_flight(app))
@@ -375,24 +441,13 @@ def test_one_run_at_a_time_across_tabs_for_the_claude_buttons():
     run_app(app, scenario)
 
 
-def test_unattended_desktop_route_queues_nothing_and_says_how(tmp_path):
-    """What `--desktop --yes` really does: it is the CLI's own route, run on fake deps."""
-    from tests.installer.test_cli import ALL_GOOD, Recorder, make_deps
+def test_the_propose_verb_is_the_engines_and_takes_a_why():
+    """The argv the tab runs parses under the real `embeddington` parser."""
+    from installer import command
 
-    rec = Recorder(state=ALL_GOOD)
-    out = Console(file=io.StringIO(), force_terminal=False, width=200, record=True)
-    assert cli.main(["--desktop", "--yes"], console=out, deps=make_deps(rec)) == 0
-    assert rec.desktop_calls == [] and rec.proposed == []
-    assert "embeddington-setup --desktop" in out.export_text()
-
-
-def test_the_second_runner_runs_the_installers_own_cli():
-    first = FlowRunner(env={"EMBEDDINGTON_HOME": "/nowhere/yet"}, state_dir="/nowhere/yet")
-    second = first.desktop_runner()
-    assert second is not first
-    assert tuple(second.command) == CLI_COMMAND
-    assert "from installer.cli import main" in second.command[-1]
-    assert second.env == first.env and second.state_dir == first.state_dir
+    args = command._build_parser().parse_args(PROPOSE_ARGV)
+    assert (args.kind, args.params, args.json) == ("desktop-config", [], True)
+    assert args.why.startswith("Connect Claude Desktop")
 
 
 def test_a_late_status_after_leaving_claude_changes_nothing():

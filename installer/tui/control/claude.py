@@ -1,16 +1,17 @@
 """The control center's Claude tab: how Claude Code and Claude Desktop reach the server.
 
 Two panels drawn from ``bridge.status()["claude"]``: Claude Code and Claude Desktop, each
-with its state word, the interpreter Claude is wired to (and whether it exists), the MCP
-mode and when Claude last connected. Two actions:
+with its state word. Claude Code also shows the interpreter this clone expects (and whether
+Claude's registration points at it), when any Claude app last connected; the MCP mode is
+shown only for a wired client. Two actions:
 
 - **Test the tools** runs the health check child (``check --json``) and shows only its Claude
   rows, above all the server's smoke test (``mcp tools``).
-- **Connect Claude Desktop** (shown when Desktop is installed and not wired) runs
-  ``--desktop --yes`` on the second runner, the installer's own CLI. Desktop is wired only
-  with a person at the keyboard, so that unattended run queues no change of its own; the tab
-  still looks in Pending afterwards, opens the review of a ``desktop-config`` change that
-  appeared during the run, and otherwise says plainly what to run in a terminal.
+- **Review connecting Claude Desktop** (shown when Desktop is installed and not wired) first
+  reads Pending; when a ``desktop-config`` change already waits it says so and points to
+  Pending. Otherwise it runs ``propose desktop-config --json`` through the flow runner
+  (the engine's own queueing verb) and opens the review of the change it returns, on Not now.
+  The person approves in the review; pressing the button never applies anything.
 
 Nothing here writes a Claude config: a change goes through the engine's proposal path and the
 review modal. Every worker result and callback first checks the tab is still attached. All
@@ -44,14 +45,13 @@ from installer.tui.review import ReviewModal
 from installer.tui.widgets import CardView, StateWord, state_class
 
 READING = "Reading…"
-SOURCES = ("status", "pending")
+SOURCES = ("status",)
 PANEL_IDS = {"code": "#panel-code", "desktop": "#panel-desktop"}
 PANELS = {"code": ("status",), "desktop": ("status",)}
 MCP_MODE = "stdio — Claude starts the server when it needs it"
-NOT_QUEUED = (
-    "Nothing was queued. Claude Desktop is set up only with someone at the keyboard. "
-    "In a terminal, run: embeddington-setup --desktop"
-)
+ALREADY_WAITING = "A change to connect Claude Desktop is already waiting. Press p to open Pending."
+NO_CHANGE = "Claude Desktop needs no change."
+CONNECT_LABEL = "Review connecting Claude Desktop"
 NO_TOOLS_ROW = "The check didn't report on the tools."
 UNAVAILABLE = {
     "not installed": "Claude Desktop isn't installed on this computer.",
@@ -59,12 +59,19 @@ UNAVAILABLE = {
 }
 # The check rows this tab shows, in order; "mcp tools" is the server's smoke test.
 CLAUDE_ROWS = ("mcp python", "mcp tools")
-# interpreter flag -> (the word, its colour class)
+# registration check -> (the words, their colour class). False covers two causes the engine
+# does not tell apart: the interpreter is gone, or Claude is wired to another one.
 INTERPRETER_WORDS = {
     True: ("exists", "ok"),
-    False: ("missing", "bad"),
+    False: ("not the one Claude uses, or missing", "bad"),
     None: ("not checked", "info"),
 }
+WIRED_CODE = ("registered",)
+
+
+def _wired_desktop(state: str) -> bool:
+    """Whether Desktop's state word means it is wired (an entry or a connection exists)."""
+    return state.startswith("connected") or state == "wired, never connected"
 
 
 def _when(seen: Any) -> str:
@@ -116,9 +123,8 @@ class ClaudeTab(FlowRunMixin, VerticalScroll):
         self.data: dict[str, Any] = {}
         self._inflight: set[str] = set()
         self._again: set[str] = set()
-        self._connecting = False  # a Connect Claude Desktop run is going (or just ended)
-        self._connect_ok = False  # that run ended without a failure card
-        self._waiting_before: set[str] | None = None  # Pending's ids when the run started
+        self._looking = False  # Pending is being read for the connect button
+        self._proposal_id: str | None = None  # the change the propose run returned
         self.init_run()
 
     # ---- layout -------------------------------------------------------------------
@@ -135,7 +141,7 @@ class ClaudeTab(FlowRunMixin, VerticalScroll):
             yield panel
         with Horizontal(id="claude-buttons"):
             yield Button("Test the tools", id="test-tools", variant="primary")
-            connect = Button("Connect Claude Desktop", id="connect-desktop")
+            connect = Button(CONNECT_LABEL, id="connect-desktop")
             connect.display = False
             yield connect
         run = Vertical(id="run-panel", classes="panel")
@@ -220,21 +226,20 @@ class ClaudeTab(FlowRunMixin, VerticalScroll):
             return self._code(claude)
         return self._desktop(claude)
 
-    def _wiring(self, claude: dict) -> list[Widget]:
-        """The interpreter and the MCP mode: the same for Code and Desktop."""
-        word, css = INTERPRETER_WORDS.get(claude.get("mcp_python_ok"), INTERPRETER_WORDS[None])
-        path = one_line(claude.get("mcp_python") or "", limit=50)
-        return [
-            line("interpreter", f"{path}  {word}".strip(), css),
-            line("MCP mode", MCP_MODE),
-        ]
+    @staticmethod
+    def _mode(wired: bool) -> list[Widget]:
+        """The MCP mode, only for a client that is wired: otherwise there is no mode to name."""
+        return [line("MCP mode", MCP_MODE)] if wired else []
 
     def _code(self, claude: dict) -> list[Widget]:
         word = one_line(claude.get("code") or "unknown", limit=30)
+        shown, css = INTERPRETER_WORDS.get(claude.get("mcp_python_ok"), INTERPRETER_WORDS[None])
+        path = one_line(claude.get("mcp_python") or "", limit=40)
         return [
             line("state", word, state_class(word)),
-            *self._wiring(claude),
-            line("last connected", _when(claude.get("last_connected"))),
+            line("expected python", f"{path}  {shown}".strip(), css),
+            *self._mode(word in WIRED_CODE),
+            line("last seen by any Claude app", _when(claude.get("last_connected"))),
         ]
 
     def _desktop(self, claude: dict) -> list[Widget]:
@@ -250,7 +255,7 @@ class ClaudeTab(FlowRunMixin, VerticalScroll):
         seen = state.removeprefix("connected ") if connected else None
         return [
             line("state", word, "ok" if connected else state_class(word)),
-            *self._wiring(claude),
+            *self._mode(_wired_desktop(state)),
             line("last connected", _when(seen)),
         ]
 
@@ -266,13 +271,12 @@ class ClaudeTab(FlowRunMixin, VerticalScroll):
             button.disabled = True
 
     def flow_ended(self) -> None:
-        """The buttons are back; after a connect run, look for the change it queued."""
+        """The buttons are back; a propose run that returned a change opens its review."""
         for button in self.query("#test-tools, #connect-desktop"):
             button.disabled = False
-        if self._connecting:
-            self._connecting = False
-            if self._connect_ok:
-                self._look_for_change()
+        waiting, self._proposal_id = self._proposal_id, None
+        if waiting is not None:
+            self.app.push_screen(ReviewModal(self.bridge, waiting), self._review_closed)
 
     def _check_widgets(self, code: int | None, doc: dict) -> list[Widget]:
         """The Claude rows of the check: each with its word and detail."""
@@ -303,46 +307,18 @@ class ClaudeTab(FlowRunMixin, VerticalScroll):
 
     # ---- Connect Claude Desktop ---------------------------------------------------
 
-    def runner(self, verb: str) -> Any:
-        """``desktop`` runs on the second runner the control center holds; the rest on ``flows``.
-
-        Args:
-            verb: ``check`` or ``desktop``.
-
-        Returns:
-            The flow runner for the verb.
-        """
-        if verb == "desktop":
-            return getattr(self.screen, "desktop_flows", self.flows)
-        return self.flows
-
     def connect_desktop(self) -> None:
-        """Run ``--desktop --yes`` on the second runner, then look in Pending."""
-        if self.flow_running:
+        """Read Pending now; propose the Desktop change unless one already waits."""
+        if self.flow_running or self._looking:
             return
-        waiting = self.data.get("pending")
-        self._waiting_before = (
-            {p.id for p in waiting} if isinstance(waiting, list) else None
-        )  # unknown: any waiting desktop change is shown
-        self._connecting = True
-        self._connect_ok = False
-        self.start_flow("desktop")
-        if not self.flow_running:  # refused (another run is going)
-            self._connecting = False
-
-    def _desktop_widgets(self, code: int | None, doc: dict) -> list[Widget]:
-        """The run's end: a card when the child failed; else nothing yet (Pending decides)."""
-        if code == 0:
-            self._connect_ok = True
-            return []
-        return [CardView(flow_card("desktop", code, doc))]
-
-    def _look_for_change(self) -> None:
+        self._looking = True
+        for button in self.query("#connect-desktop"):
+            button.disabled = True
         self._read_waiting()
 
     @work(thread=True, group="claude-proposal")
     def _read_waiting(self) -> None:
-        """Read Pending off the event loop after the connect run."""
+        """Read Pending off the event loop (fresh, not the tab's last read)."""
         try:
             value: Any = self.bridge.pending()
         except BridgeError as err:
@@ -353,26 +329,44 @@ class ClaudeTab(FlowRunMixin, VerticalScroll):
             self.app.call_from_thread(self._waiting_arrived, value)
 
     def _waiting_arrived(self, value: Any) -> None:
-        """Open the review of a change the run queued, or say nothing was queued."""
+        """Say a change already waits, show a card, or start the propose run."""
+        self._looking = False
         if not self.is_attached:
             return
-        before = self._waiting_before
+        for button in self.query("#connect-desktop"):
+            button.disabled = self.flow_running
         if isinstance(value, BridgeError):
-            widgets: list[Widget] = [CardView(value.card)]
+            self._say([CardView(value.card)])
+        elif any(getattr(p, "kind", None) == "desktop-config" for p in value):
+            self._say([Static(ALREADY_WAITING, classes="line w-warn", markup=False)])
         else:
-            self.data["pending"] = value
-            fresh = [
-                p
-                for p in value
-                if getattr(p, "kind", None) == "desktop-config"
-                and (before is None or p.id not in before)
-            ]
-            if fresh:
-                self.app.push_screen(ReviewModal(self.bridge, fresh[0].id), self._review_closed)
-                return
-            widgets = [Static(NOT_QUEUED, classes="line w-warn", markup=False)]
+            self.start_flow("desktop")
+
+    def _say(self, widgets: list[Widget]) -> None:
+        """Show ``widgets`` in the run panel's result area (opening the panel)."""
+        for panel in self.query("#run-panel"):
+            panel.border_title = "Claude Desktop"
+            panel.add_class("shown")
+        for title in self.query("#run-title"):
+            title.update("")
+        for steps in self.query("#run-steps"):
+            steps.display = False
         for result in self.query("#run-result"):
+            result.remove_children()
             result.mount(*widgets)
+
+    def _desktop_widgets(self, code: int | None, doc: dict) -> list[Widget]:
+        """The propose run's end: the change to review, nothing to do, or the engine's card."""
+        proposal = doc.get("proposal") if isinstance(doc.get("proposal"), dict) else {}
+        pid = proposal.get("id")
+        if code == 3 and isinstance(pid, str) and proposal.get("status") == "pending":
+            self._proposal_id = pid
+            return [
+                Static("Review the change in the window that opened.", classes="line", markup=False)
+            ]
+        if code == 0:
+            return [Static(NO_CHANGE, classes="line w-ok", markup=False)]
+        return [CardView(flow_card("desktop", code, doc))]
 
     def _review_closed(self, result: str | None) -> None:
         """The review closed: read again, and tell the other tabs when something was decided."""
@@ -385,7 +379,7 @@ class ClaudeTab(FlowRunMixin, VerticalScroll):
     # ---- buttons ------------------------------------------------------------------
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        """Test the tools, or Connect Claude Desktop."""
+        """Test the tools, or review connecting Claude Desktop."""
         event.stop()
         if event.button.id == "test-tools":
             self.start_flow("check")

@@ -64,7 +64,6 @@ class ControlCenter(Screen):
     Attributes:
         bridge: The engine bridge (or the demo's double).
         flows: The flow runner (or the demo's double).
-        desktop_flows: The second runner, for Claude Desktop's connect run.
     """
 
     BINDINGS = [
@@ -89,9 +88,6 @@ class ControlCenter(Screen):
         super().__init__()
         self.bridge = bridge
         self.flows = flows
-        # `--desktop --yes` runs on the installer's own CLI: a second runner beside the main one.
-        make = getattr(flows, "desktop_runner", None)
-        self.desktop_flows = make() if callable(make) else flows
 
     def compose(self) -> ComposeResult:
         """The title, one pane per nav entry, and the key bar."""

@@ -831,19 +831,6 @@ class FakeFlowRunner:
         self._released = False
         self._gate: asyncio.Event | None = None
         self._stop: asyncio.Event | None = None
-        self.desktop: FakeFlowRunner | None = None
-
-    def desktop_runner(self) -> FakeFlowRunner:
-        """The second runner (as `FlowRunner.desktop_runner`): one double, made once.
-
-        Tests script it (``runner.desktop_runner().script(...)``) and read its ``runs``.
-
-        Returns:
-            A `FakeFlowRunner` of its own, sharing this one's delay and state folder.
-        """
-        if self.desktop is None:
-            self.desktop = FakeFlowRunner(delay=self.delay, state_dir=self.state_dir)
-        return self.desktop
 
     @property
     def state_dir(self) -> Path:
