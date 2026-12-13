@@ -1013,3 +1013,14 @@ def test_an_unused_releases_answer_names_only_the_releases_not_held(box, monkeyp
     (line,) = [line for line in doc["receipt"] if "releases answer" in line]
     assert "embeddington releases add zurich" in line
     assert "releases add brazil" not in line
+
+
+def test_answers_json_writes_progress_when_env_set(box, monkeypatch, capsys, tmp_path):
+    b = box()
+    path = tmp_path / "p.jsonl"
+    b.ctx = dataclasses.replace(b.ctx, env={**b.ctx.env, "EMBEDDINGTON_PROGRESS_FILE": str(path)})
+    code = answers_main(b, monkeypatch, ["install", "--json", "--answer", "updates=off"])
+    capsys.readouterr()
+    assert code in (0, 3)
+    first = json.loads(path.read_text().splitlines()[0])
+    assert (first["step"], first["state"]) == ("check", "start")

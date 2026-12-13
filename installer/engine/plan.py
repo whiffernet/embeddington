@@ -930,7 +930,7 @@ def _for_this_run(ctx, answers, steps, run, job):
     return inner
 
 
-def _run_wizard(ctx, job, argv, steps, mode, log):
+def _run_wizard(ctx, job, argv, steps, mode, log, on_step=None):
     """Run the wizard unattended; True when it finished without an error.
 
     A run that finished with failed releases counts as finished (R79, R81): its exit is 1,
@@ -941,7 +941,12 @@ def _run_wizard(ctx, job, argv, steps, mode, log):
 
     raised = []
     code = cli.main(
-        argv, console=ctx.console, deps=steps, input_fn=_no_answer, on_error=raised.append
+        argv,
+        console=ctx.console,
+        deps=steps,
+        input_fn=_no_answer,
+        on_error=raised.append,
+        on_step=on_step,
     )
     for err in raised:  # the wizard already put its card in the errors journal
         runlog.note(log, f"{err.code} {err.friendly}")
@@ -1207,7 +1212,7 @@ def _status(ctx, steps, run, job):
         return None
 
 
-def apply_install(ctx, plan, answers, *, deps=None):
+def apply_install(ctx, plan, answers, *, deps=None, on_step=None):
     """Carry out a set of answers: just-do-it work runs, the rest waits for a person.
 
     The wizard runs unattended (``embeddington-setup --yes``): ``--update`` for
@@ -1242,6 +1247,8 @@ def apply_install(ctx, plan, answers, *, deps=None):
         answers: From `parse_answers` (a plain dict counts every answer as given).
         deps: The wizard's step functions (default: the production ones, journaled).
             Tests inject stubs here.
+        on_step: Optional callable(step, state, detail) told as each wizard step starts
+            and ends (see `installer.engine.progress`); passed to ``cli.main``.
 
     Returns:
         The ``install-result`` document: ``schema``, ``kind``, ``ok``, ``exit_code`` (0
@@ -1261,7 +1268,7 @@ def apply_install(ctx, plan, answers, *, deps=None):
     try:
         if not _runtime_holds(job, answers.get("runtime", "use")):
             inner = _for_this_run(ctx, answers, steps, run, job)
-            if _run_wizard(ctx, job, argv, inner, mode, log):
+            if _run_wizard(ctx, job, argv, inner, mode, log, on_step):
                 _after_the_run(ctx, plan, answers, inner, run, job)
         status_doc = _status(ctx, steps, run, job)
     finally:

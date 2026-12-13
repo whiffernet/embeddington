@@ -6,7 +6,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from installer import ui
-from installer.engine import bundle, cards, display, jsonout, pending, plan, settings
+from installer.engine import bundle, cards, display, jsonout, pending, plan, progress, settings
 from installer.engine.levels import Route
 from installer.errors import Evidence, SetupError
 
@@ -300,7 +300,9 @@ def install_answers_verb(args, ctx, *, deps=None):
             doc = plan.build_install_plan(ctx, launcher=False)
             path = Path(args.answers) if args.answers else None
             answers = plan.parse_answers(doc, args.answer, path)
-            result = plan.apply_install(ctx, doc, answers, deps=deps)
+            result = plan.apply_install(
+                ctx, doc, answers, deps=deps, on_step=progress.from_env(ctx.env, now=ctx.now)
+            )
         except SetupError as err:
             failure = err
         else:
@@ -444,7 +446,13 @@ def flow_json_verb(args, ctx, *, kind, argv, deps, get_deps, input_fn):
 
     started = ctx.now().isoformat(timespec="seconds")
     with jsonout.stdout_to_stderr():
-        code = cli.main(argv, console=ctx.console, deps=deps, input_fn=input_fn)
+        code = cli.main(
+            argv,
+            console=ctx.console,
+            deps=deps,
+            input_fn=input_fn,
+            on_step=progress.from_env(ctx.env, now=ctx.now),
+        )
         report = _status_document(ctx, get_deps)
     raised = [
         c
