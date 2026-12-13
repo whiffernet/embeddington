@@ -321,6 +321,8 @@ def test_connect_desktop_proposes_then_reviews_on_not_now_and_never_approves():
         runner.release()
         await wait_until(pilot, lambda: on_top(app, ReviewModal))
         assert app.screen.proposal_id == PID
+        # the preview moves the focus to Not now when it arrives: wait for it (R18)
+        await wait_until(pilot, lambda: not app.screen.query_one("#approve", Button).disabled)
         assert isinstance(app.focused, Button) and app.focused.id == "not-now"
         assert not any(c[0] == "approve" for c in bridge.calls)  # the press never applied it
         await press_within(pilot, "escape")

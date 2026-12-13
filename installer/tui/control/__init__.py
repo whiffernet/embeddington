@@ -8,7 +8,8 @@ widget may define ``refresh_data()`` and may post `CountsChanged`. Reads refresh
 on ``r`` and whenever a tab posts `FlowFinished`.
 
 Home keys: ``u`` update now, ``c`` health check, ``b`` copy for Claude (they work only
-while Home is the open tab), ``r`` read everything again, ``p`` the Pending tab.
+while Home is the open tab; ``u`` also on Updates and ``b`` on Errors), ``r`` read
+everything again, ``p`` the Pending tab.
 """
 
 from __future__ import annotations
@@ -31,8 +32,10 @@ from installer.tui.control.common import (
 )
 from installer.tui.control.containers import ContainersTab
 from installer.tui.control.data import DataTab
+from installer.tui.control.errors import ErrorsTab
 from installer.tui.control.home import HomeTab
 from installer.tui.control.paths import PathsTab
+from installer.tui.control.pending import PendingTab
 from installer.tui.control.updates import UpdatesTab
 
 __all__ = [
@@ -53,6 +56,8 @@ TAB_BUILDERS: dict[str, Callable[[ControlCenter], Widget]] = {
     "claude": lambda cc: ClaudeTab(cc.bridge, cc.flows),
     "containers": lambda cc: ContainersTab(cc.bridge, cc.flows),
     "paths": lambda cc: PathsTab(cc.bridge, cc.flows),
+    "errors": lambda cc: ErrorsTab(cc.bridge, cc.flows),
+    "pending": lambda cc: PendingTab(cc.bridge, cc.flows),
 }
 
 HOME_ONLY = ("update_now", "health_check")
@@ -140,14 +145,18 @@ class ControlCenter(Screen):
     def _home_is_open(self) -> bool:
         return self.query_one(TabbedContent).active == "tab-home" and self.home is not None
 
+    def _errors_is_open(self) -> bool:
+        return self.query_one(TabbedContent).active == "tab-errors" and bool(self.query(ErrorsTab))
+
     def _updates_is_open(self) -> bool:
         return self.query_one(TabbedContent).active == "tab-updates" and self.updates is not None
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        """Home's keys work only on Home (``u`` also on Updates), and ``u`` and ``c`` only
-        while no child runs."""
+        """Home's keys work only on Home (``u`` also on Updates, ``b`` also on Errors), and
+        ``u`` and ``c`` only while no child runs."""
         if action in ("update_now", "health_check", "copy_for_claude"):
             opened = self._home_is_open() or (action == "update_now" and self._updates_is_open())
+            opened = opened or (action == "copy_for_claude" and self._errors_is_open())
             if not opened:
                 return False
             if action != "copy_for_claude" and self.flow_running:
@@ -173,9 +182,11 @@ class ControlCenter(Screen):
             self.home.start_flow("check")
 
     def action_copy_for_claude(self) -> None:
-        """Write the debug bundle and copy it."""
+        """Write the debug bundle and copy it, from Home or from the Errors tab."""
         if self._home_is_open():
             self.home.copy_for_claude()
+        elif self._errors_is_open():
+            self.query_one(ErrorsTab).copy_for_claude()
 
     # ---- reading ------------------------------------------------------------------
 
