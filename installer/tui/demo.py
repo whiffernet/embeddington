@@ -462,6 +462,7 @@ class FakeBridge:
         offered_data, logs_data: The canned answers (tests may replace them).
         dir_checks: Path as typed -> its checks; unlisted paths get `ok_checks`.
         scripted: Method name -> outcomes still to play, one per call (see `queue`).
+        setting_evidence: Setting key -> the note that explains a detected value.
     """
 
     def __init__(
@@ -483,6 +484,11 @@ class FakeBridge:
         self.setting_values = {key: default for key, _l, default, *_ in _SETTINGS}
         self.setting_values.update(setting_values or {})
         self.setting_sources: dict[str, str] = {key: "default" for key in self.setting_values}
+        self.setting_evidence: dict[str, str | None] = {
+            "state.dir": "the default location",
+            "runtime.active": "default, answered in 41 ms",
+        }
+        self.setting_sources.update({key: "detected" for key in self.setting_evidence})
         self.proposals: list[Proposal] = [
             _proposal(
                 "updates-schedule-3f9a1c",
@@ -604,7 +610,7 @@ class FakeBridge:
                 label,
                 self.setting_values[key],
                 self.setting_sources[key],
-                None,
+                self.setting_evidence.get(key),
                 level,
                 changeable,
                 help_text,
@@ -825,6 +831,19 @@ class FakeFlowRunner:
         self._released = False
         self._gate: asyncio.Event | None = None
         self._stop: asyncio.Event | None = None
+        self.desktop: FakeFlowRunner | None = None
+
+    def desktop_runner(self) -> FakeFlowRunner:
+        """The second runner (as `FlowRunner.desktop_runner`): one double, made once.
+
+        Tests script it (``runner.desktop_runner().script(...)``) and read its ``runs``.
+
+        Returns:
+            A `FakeFlowRunner` of its own, sharing this one's delay and state folder.
+        """
+        if self.desktop is None:
+            self.desktop = FakeFlowRunner(delay=self.delay, state_dir=self.state_dir)
+        return self.desktop
 
     @property
     def state_dir(self) -> Path:

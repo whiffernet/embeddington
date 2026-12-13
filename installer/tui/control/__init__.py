@@ -21,6 +21,7 @@ from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import Footer, Static, TabbedContent, TabPane
 
+from installer.tui.control.claude import ClaudeTab
 from installer.tui.control.common import (
     NAV,
     CountsChanged,
@@ -28,8 +29,10 @@ from installer.tui.control.common import (
     NavEntry,
     TabPlaceholder,
 )
+from installer.tui.control.containers import ContainersTab
 from installer.tui.control.data import DataTab
 from installer.tui.control.home import HomeTab
+from installer.tui.control.paths import PathsTab
 from installer.tui.control.updates import UpdatesTab
 
 __all__ = [
@@ -47,6 +50,9 @@ TAB_BUILDERS: dict[str, Callable[[ControlCenter], Widget]] = {
     "home": lambda cc: HomeTab(cc.bridge, cc.flows),
     "data": lambda cc: DataTab(cc.bridge, cc.flows),
     "updates": lambda cc: UpdatesTab(cc.bridge, cc.flows),
+    "claude": lambda cc: ClaudeTab(cc.bridge, cc.flows),
+    "containers": lambda cc: ContainersTab(cc.bridge, cc.flows),
+    "paths": lambda cc: PathsTab(cc.bridge, cc.flows),
 }
 
 HOME_ONLY = ("update_now", "health_check")
@@ -58,6 +64,7 @@ class ControlCenter(Screen):
     Attributes:
         bridge: The engine bridge (or the demo's double).
         flows: The flow runner (or the demo's double).
+        desktop_flows: The second runner, for Claude Desktop's connect run.
     """
 
     BINDINGS = [
@@ -82,6 +89,9 @@ class ControlCenter(Screen):
         super().__init__()
         self.bridge = bridge
         self.flows = flows
+        # `--desktop --yes` runs on the installer's own CLI: a second runner beside the main one.
+        make = getattr(flows, "desktop_runner", None)
+        self.desktop_flows = make() if callable(make) else flows
 
     def compose(self) -> ComposeResult:
         """The title, one pane per nav entry, and the key bar."""

@@ -33,6 +33,12 @@ DEFAULT_COMMAND = (
     "-c",
     "from installer.command import main; raise SystemExit(main())",
 )
+# The installer's own CLI entry (``embeddington-setup``): the one that takes ``--desktop``.
+CLI_COMMAND = (
+    sys.executable,
+    "-c",
+    "from installer.cli import main; raise SystemExit(main())",
+)
 POLL_SECONDS = 0.25
 # Seconds `FlowRunner.stop` waits after SIGTERM before it sends SIGKILL.
 STOP_GRACE = 5.0
@@ -84,6 +90,17 @@ class FlowRunner:
             Path(state_dir) if state_dir is not None else resolve_state_dir(self.env, Path.home())
         )
         self._proc: asyncio.subprocess.Process | None = None
+
+    def desktop_runner(self) -> FlowRunner:
+        """A second runner on the installer's own CLI, for ``--desktop --yes``.
+
+        It shares this runner's environment and state folder; it runs its own child, so
+        stopping it never touches this runner's.
+
+        Returns:
+            A new `FlowRunner` whose command is `CLI_COMMAND`.
+        """
+        return FlowRunner(list(CLI_COMMAND), self.env, self.state_dir)
 
     @property
     def running(self) -> bool:

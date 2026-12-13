@@ -1,0 +1,684 @@
+"""The Claude, Containers and Paths tabs: words, the check child, Desktop, logs, folders, cards."""
+
+import io
+
+import pytest
+from rich.console import Console
+from textual.widgets import Button, Input, Log, Select, Static
+
+from installer import cli
+from installer.tui.app import EmbeddingtonApp
+from installer.tui.bridge import make_card
+from installer.tui.control import TAB_BUILDERS, ControlCenter
+from installer.tui.control import common as common_module
+from installer.tui.control.claude import ClaudeTab
+from installer.tui.control.common import StopRunConfirm
+from installer.tui.control.containers import ContainersTab
+from installer.tui.control.paths import PathsTab
+from installer.tui.demo import DEMO_NOW, FakeBridge, FakeFlowRunner, block, result
+from installer.tui.flows import CLI_COMMAND, FlowRunner
+from installer.tui.review import ReviewModal
+from installer.tui.widgets import CardView
+from tests.installer.tui.conftest import (
+    mounted,
+    on_top,
+    press_within,
+    reads_in_flight,
+    ready,
+    run_app,
+    wait_until,
+)
+
+SWITCH_LINE = (
+    "To switch container apps, run the installer again and pick another — "
+    "the data is restored fresh on the new one."
+)
+MOVE_LINE = "Moving the install folder isn't in the app yet — see docs/app.md."
+
+
+@pytest.fixture(autouse=True)
+def demo_clock(monkeypatch):
+    """Relative times read the demo's fixed clock."""
+    monkeypatch.setattr(common_module, "now", lambda: DEMO_NOW)
+
+
+def make_app(bridge=None, flows=None):
+    bridge = bridge if bridge is not None else FakeBridge()
+    flows = flows if flows is not None else FakeFlowRunner()
+    return EmbeddingtonApp(bridge, flows, start="control"), bridge, flows
+
+
+def texts(node):
+    parts = []
+    for w in node.query("*"):
+        if isinstance(w, Static):
+            parts.append(str(w.render()))
+        if isinstance(w, Button):
+            parts.append(str(w.label))
+    return "\n".join(parts)
+
+
+def calls(bridge, name):
+    return [c for c in bridge.calls if c[0] == name]
+
+
+def notes(app):
+    return list(app._notifications)
+
+
+async def open_tab(pilot, app, key, kind, sources):
+    """Open the tab on its digit and wait until every read has landed and it has drawn."""
+    await wait_until(pilot, lambda: on_top(app, ControlCenter))
+    await press_within(pilot, key)
+    tab = app.screen.query_one(kind)
+    await wait_until(pilot, lambda: set(sources) <= set(tab.data) and not tab._inflight)
+    await wait_until(pilot, lambda: ready(tab))
+    return tab
+
+
+async def open_claude(pilot, app):
+    return await open_tab(pilot, app, "4", ClaudeTab, ("status", "pending"))
+
+
+async def open_containers(pilot, app):
+    tab = await open_tab(pilot, app, "5", ContainersTab, ("findings", "settings", "metrics"))
+    await wait_until(pilot, lambda: "logs" in tab.data and not tab._inflight)
+    return tab
+
+
+async def open_paths(pilot, app):
+    return await open_tab(pilot, app, "6", PathsTab, ("settings", "metrics", "checks"))
+
+
+def test_tabs_are_plugged_in():
+    assert {"claude", "containers", "paths"} <= set(TAB_BUILDERS)
+
+
+# ---- Claude -----------------------------------------------------------------------------
+
+
+def test_claude_tab_words_and_missing_interpreter():
+    bridge = FakeBridge()
+    app, bridge, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_claude(pilot, app)
+        code = texts(tab.query_one("#panel-code"))
+        assert "registered" in code
+        assert "~/embeddington/.venv/bin/python" in code and "exists" in code
+        assert "stdio" in code
+        assert "1 hour ago" in code
+        desktop = texts(tab.query_one("#panel-desktop"))
+        assert "not wired" in desktop
+
+    run_app(app, scenario)
+
+    broken = FakeBridge()
+    broken.status_data["claude"].update(
+        code="not registered", mcp_python_ok=False, desktop="wired, never connected"
+    )
+    app, _, _ = make_app(broken)
+
+    async def scenario2(pilot):
+        tab = await open_claude(pilot, app)
+        code = texts(tab.query_one("#panel-code"))
+        assert "not registered" in code and "missing" in code and "exists" not in code
+        assert "wired, never connected" in texts(tab.query_one("#panel-desktop"))
+
+    run_app(app, scenario2)
+
+
+def test_claude_tab_untrusted_path_and_unknown_interpreter_show_literally():
+    bridge = FakeBridge()
+    bridge.status_data["claude"].update(mcp_python="[bold]x[/]\n[link=y]z", mcp_python_ok=None)
+    bridge.status_data["claude"]["last_connected"] = None
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_claude(pilot, app)
+        code = texts(tab.query_one("#panel-code"))
+        assert "[bold]x[/]" in code and "[link=y]z" in code
+        assert "not checked" in code and "never" in code
+
+    run_app(app, scenario)
+
+
+def test_claude_desktop_connected_says_when():
+    bridge = FakeBridge()
+    bridge.status_data["claude"]["desktop"] = "connected 2026-12-12T07:30:00+00:00"
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_claude(pilot, app)
+        desktop = texts(tab.query_one("#panel-desktop"))
+        assert "connected" in desktop and "2 hours ago" in desktop
+        assert not tab.query_one("#connect-desktop", Button).display
+
+    run_app(app, scenario)
+
+
+@pytest.mark.parametrize("state", ["not installed", "unsupported", "wired, never connected"])
+def test_connect_desktop_button_only_when_present_and_not_wired(state):
+    bridge = FakeBridge()
+    bridge.status_data["claude"]["desktop"] = state
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_claude(pilot, app)
+        assert not tab.query_one("#connect-desktop", Button).display
+
+    run_app(app, scenario)
+
+    app, _, _ = make_app()  # the demo's Desktop is "not wired"
+
+    async def scenario2(pilot):
+        tab = await open_claude(pilot, app)
+        assert tab.query_one("#connect-desktop", Button).display
+
+    run_app(app, scenario2)
+
+
+CHECK_DOC = {
+    "schema": 1,
+    "healthy": True,
+    "preflight": [{"name": "Python", "ok": True, "detail": "3.12"}],
+    "rows": [
+        {"name": "containers", "ok": True, "detail": "qdrant+arango running"},
+        {"name": "mcp python", "ok": True, "detail": "Claude is wired to ~/e/.venv/bin/python"},
+        {"name": "mcp tools", "ok": True, "detail": "server answered and lists every tool"},
+    ],
+}
+
+
+def test_test_tools_runs_check_child():
+    runner = FakeFlowRunner([[result(0, CHECK_DOC)]])
+    app, bridge, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        tab = await open_claude(pilot, app)
+        await press_within(pilot, "tab")  # keyboard: the first button is Test the tools
+        tab.query_one("#test-tools", Button).press()
+        await wait_until(pilot, lambda: runner.runs)
+        assert runner.runs == [["check", "--json"]]
+        panel = tab.query_one("#run-panel")
+        await wait_until(pilot, lambda: "mcp tools" in texts(panel))
+        shown = texts(panel)
+        assert "server answered and lists every tool" in shown and "OK" in shown
+        assert "containers" not in shown  # only the Claude rows
+        await wait_until(pilot, lambda: not reads_in_flight(app) and not tab.flow_running)
+
+    run_app(app, scenario)
+
+
+def test_test_tools_failing_row_says_failed_not_colour_alone():
+    doc = {
+        **CHECK_DOC,
+        "healthy": False,
+        "rows": [
+            {"name": "mcp tools", "ok": False, "detail": "failed: timed out"},
+        ],
+    }
+    runner = FakeFlowRunner([[result(1, doc)]])
+    app, _, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        tab = await open_claude(pilot, app)
+        tab.query_one("#test-tools", Button).press()
+        panel = tab.query_one("#run-panel")
+        await wait_until(pilot, lambda: "timed out" in texts(panel))
+        assert "failed" in texts(panel)
+        await wait_until(pilot, lambda: not reads_in_flight(app) and not tab.flow_running)
+
+    run_app(app, scenario)
+
+
+def test_test_tools_with_no_tools_row_says_so_and_a_broken_check_shows_a_card():
+    runner = FakeFlowRunner(
+        [[result(0, {"schema": 1, "healthy": True, "preflight": [], "rows": []})], [result(1, {})]]
+    )
+    app, _, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        tab = await open_claude(pilot, app)
+        panel = tab.query_one("#run-panel")
+        tab.query_one("#test-tools", Button).press()
+        await wait_until(pilot, lambda: "didn't report" in texts(panel))
+        await wait_until(pilot, lambda: not reads_in_flight(app) and not tab.flow_running)
+        tab.query_one("#test-tools", Button).press()
+        await wait_until(pilot, lambda: bool(panel.query(CardView)))
+        await wait_until(pilot, lambda: not reads_in_flight(app) and not tab.flow_running)
+
+    run_app(app, scenario)
+
+
+def desktop_proposal(bridge):
+    return bridge.add_proposal(
+        "desktop-config-5d2e90", "desktop-config", "Connect Claude Desktop to embeddington"
+    )
+
+
+def test_connect_desktop_shows_review_when_proposed():
+    runner = FakeFlowRunner()
+    second = runner.desktop_runner().script(block(), result(0, None))
+    app, bridge, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        tab = await open_claude(pilot, app)
+        tab.query_one("#connect-desktop", Button).press()
+        await wait_until(pilot, lambda: second.blocked)
+        assert second.runs == [["--desktop", "--yes"]]
+        assert runner.runs == []  # the main runner never ran it
+        assert tab.flow_running and tab.query_one("#connect-desktop", Button).disabled
+        desktop_proposal(bridge)  # the child queued it
+        second.release()
+        await wait_until(pilot, lambda: on_top(app, ReviewModal))
+        assert app.screen.proposal_id == "desktop-config-5d2e90"
+        assert isinstance(app.focused, Button) and app.focused.id == "not-now"
+        await press_within(pilot, "escape")
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
+        assert not any(c[0] == "approve" for c in bridge.calls)  # nothing applied
+        await wait_until(pilot, lambda: not reads_in_flight(app) and not tab.flow_running)
+
+    run_app(app, scenario)
+
+
+def test_connect_desktop_without_a_proposal_says_what_to_do_and_opens_nothing():
+    runner = FakeFlowRunner()
+    runner.desktop_runner().script(result(0, None))
+    app, bridge, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        tab = await open_claude(pilot, app)
+        tab.query_one("#connect-desktop", Button).press()
+        panel = tab.query_one("#run-panel")
+        await wait_until(pilot, lambda: "Nothing was queued" in texts(panel))
+        assert "embeddington-setup --desktop" in texts(panel)
+        assert not isinstance(app.screen, ReviewModal)
+        await wait_until(pilot, lambda: not reads_in_flight(app) and not tab.flow_running)
+
+    run_app(app, scenario)
+
+
+def test_connect_desktop_ignores_a_change_that_was_already_waiting():
+    bridge = FakeBridge()
+    desktop_proposal(bridge)  # waiting before the run
+    runner = FakeFlowRunner()
+    runner.desktop_runner().script(result(0, None))
+    app, _, _ = make_app(bridge, runner)
+
+    async def scenario(pilot):
+        tab = await open_claude(pilot, app)
+        tab.query_one("#connect-desktop", Button).press()
+        await wait_until(pilot, lambda: "Nothing was queued" in texts(tab.query_one("#run-panel")))
+        assert not isinstance(app.screen, ReviewModal)
+        await wait_until(pilot, lambda: not reads_in_flight(app) and not tab.flow_running)
+
+    run_app(app, scenario)
+
+
+def test_connect_desktop_failed_child_shows_a_card():
+    runner = FakeFlowRunner()
+    runner.desktop_runner().script(result(1, None))
+    app, _, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        tab = await open_claude(pilot, app)
+        tab.query_one("#connect-desktop", Button).press()
+        panel = tab.query_one("#run-panel")
+        await wait_until(pilot, lambda: bool(panel.query(CardView)))
+        assert "Nothing was queued" not in texts(panel)
+        await wait_until(pilot, lambda: not reads_in_flight(app) and not tab.flow_running)
+
+    run_app(app, scenario)
+
+
+def test_q_during_connect_desktop_asks_and_stops_the_second_runner():
+    runner = FakeFlowRunner()
+    second = runner.desktop_runner().script(block(), result(0, None))
+    app, bridge, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        tab = await open_claude(pilot, app)
+        tab.query_one("#connect-desktop", Button).press()
+        await wait_until(pilot, lambda: second.blocked)
+        await press_within(pilot, "q")
+        await wait_until(pilot, lambda: on_top(app, StopRunConfirm))
+        app.screen.query_one("#yes", Button).press()
+        await wait_until(pilot, lambda: not second.running)
+        assert second.stops == 1 and runner.stops == 0
+        await wait_until(pilot, lambda: "stopped" in texts(tab.query_one("#run-panel")))
+        await wait_until(pilot, lambda: not reads_in_flight(app) and not tab.flow_running)
+
+    run_app(app, scenario)
+
+
+def test_one_run_at_a_time_across_tabs_for_the_claude_buttons():
+    runner = FakeFlowRunner([[block(), result(0, CHECK_DOC)]])
+    runner.desktop_runner().script(result(0, None))
+    app, _, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        tab = await open_claude(pilot, app)
+        await press_within(pilot, "1", "c")  # a health check on Home
+        await wait_until(pilot, lambda: runner.blocked)
+        await press_within(pilot, "4")
+        tab.query_one("#test-tools", Button).press()
+        tab.query_one("#connect-desktop", Button).press()
+        await wait_until(
+            pilot, lambda: any("Another update or check" in n.message for n in notes(app))
+        )
+        assert len(runner.runs) == 1 and runner.desktop_runner().runs == []
+        runner.release()
+        await wait_until(pilot, lambda: not runner.running)
+        await wait_until(pilot, lambda: not reads_in_flight(app))
+
+    run_app(app, scenario)
+
+
+def test_unattended_desktop_route_queues_nothing_and_says_how(tmp_path):
+    """What `--desktop --yes` really does: it is the CLI's own route, run on fake deps."""
+    from tests.installer.test_cli import ALL_GOOD, Recorder, make_deps
+
+    rec = Recorder(state=ALL_GOOD)
+    out = Console(file=io.StringIO(), force_terminal=False, width=200, record=True)
+    assert cli.main(["--desktop", "--yes"], console=out, deps=make_deps(rec)) == 0
+    assert rec.desktop_calls == [] and rec.proposed == []
+    assert "embeddington-setup --desktop" in out.export_text()
+
+
+def test_the_second_runner_runs_the_installers_own_cli():
+    first = FlowRunner(env={"EMBEDDINGTON_HOME": "/nowhere/yet"}, state_dir="/nowhere/yet")
+    second = first.desktop_runner()
+    assert second is not first
+    assert tuple(second.command) == CLI_COMMAND
+    assert "from installer.cli import main" in second.command[-1]
+    assert second.env == first.env and second.state_dir == first.state_dir
+
+
+def test_a_late_status_after_leaving_claude_changes_nothing():
+    import threading
+
+    class Slow(FakeBridge):
+        def __init__(self):
+            super().__init__()
+            self.gate = threading.Event()
+            self.started = threading.Event()
+
+        def status(self):
+            self.started.set()
+            self.gate.wait(5)
+            return super().status()
+
+    bridge = Slow()
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
+        await wait_until(pilot, lambda: bridge.started.is_set())
+        tab = app.screen.query_one(ClaudeTab)
+        await tab.remove()
+        bridge.gate.set()
+        await wait_until(pilot, lambda: not [w for w in app.workers if not w.is_finished])
+        assert not [w for w in app.workers if w.state.name == "ERROR"]
+
+    run_app(app, scenario)
+
+
+# ---- Containers -------------------------------------------------------------------------
+
+
+def test_containers_shows_runtimes_active_services_and_the_switch_line():
+    app, bridge, _ = make_app()
+
+    async def scenario(pilot):
+        tab = await open_containers(pilot, app)
+        runtimes = texts(tab.query_one("#panel-runtimes"))
+        for word in ("OK", "NOT RUNNING", "MISSING", "NOT SUPPORTED"):
+            assert word in runtimes
+        assert "OrbStack" in runtimes and "Docker Desktop" in runtimes
+        assert "server 27.3.1" in runtimes  # evidence
+        assert "orbstack" in runtimes  # the active one, from settings
+        assert "detected" in runtimes and "answered in 41 ms" in runtimes
+        services = texts(tab.query_one("#panel-services"))
+        for name in ("qdrant", "arango", "embed"):
+            assert name in services
+        assert "running" in services and "cpu 3.2%" in services
+        assert "1.7G/2G HIGH" in services and "640M/— —" in services
+        assert SWITCH_LINE in texts(tab)
+
+    run_app(app, scenario)
+
+
+def test_containers_logs_switch_service():
+    app, bridge, _ = make_app()
+
+    async def scenario(pilot):
+        tab = await open_containers(pilot, app)
+        assert calls(bridge, "logs") == [("logs", ("qdrant", 100))]
+        log = tab.query_one("#service-log", Log)
+        assert "collection ready" in "\n".join(log.lines)
+        select = tab.query_one("#log-service", Select)
+        assert [v for _label, v in select._options if v is not Select.BLANK] == [
+            "qdrant",
+            "arango",
+            "embed",
+        ]
+        select.value = "arango"
+        await wait_until(pilot, lambda: ("logs", ("arango", 100)) in bridge.calls)
+        await wait_until(pilot, lambda: "ready for business" in "\n".join(log.lines))
+        assert "collection ready" not in "\n".join(log.lines)
+        await wait_until(pilot, lambda: not reads_in_flight(app))
+
+    run_app(app, scenario)
+
+
+def test_containers_log_lines_are_shown_literally():
+    bridge = FakeBridge()
+    bridge.logs_data["qdrant"] = "== qdrant ==\n[bold]x[/] [link=y]z\x1b[31m red"
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_containers(pilot, app)
+        shown = "\n".join(tab.query_one("#service-log", Log).lines)
+        assert "[bold]x[/] [link=y]z" in shown and "\x1b" not in shown
+
+    run_app(app, scenario)
+
+
+def test_containers_unreadable_logs_say_so():
+    bridge = FakeBridge()
+    bridge.logs = lambda service, lines: (
+        bridge.calls.append(("logs", (service, lines))) or ("== qdrant ==\nnot answering", False)
+    )
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_containers(pilot, app)
+        assert "couldn't be read" in texts(tab)
+
+    run_app(app, scenario)
+
+
+def test_containers_odd_service_rows_do_not_crash():
+    bridge = FakeBridge()
+    bridge.metrics_data["services"] = [
+        {"name": "[bold]q", "state": "running", "mem_used_bytes": "x", "cpu_percent": True},
+        "junk",
+        {"name": "embed", "state": "down", "mem_used_bytes": None, "mem_limit_bytes": None},
+    ]
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_containers(pilot, app)
+        services = texts(tab.query_one("#panel-services"))
+        assert "[bold]q" in services and "down" in services and "cpu —" in services
+
+    run_app(app, scenario)
+
+
+def test_containers_refresh_never_piles_up_reads():
+    app, bridge, _ = make_app()
+
+    async def scenario(pilot):
+        tab = await open_containers(pilot, app)
+        before = len(calls(bridge, "metrics"))
+        for _ in range(4):
+            tab.refresh_data()
+        await wait_until(pilot, lambda: not tab._inflight)
+        assert len(calls(bridge, "metrics")) - before <= 2
+
+    run_app(app, scenario)
+
+
+# ---- Paths ------------------------------------------------------------------------------
+
+
+def test_paths_state_folder_read_only_with_origin():
+    bridge = FakeBridge()
+    bridge.setting_values["state.dir"] = "/data/embeddington"
+    bridge.setting_evidence["state.dir"] = "set by XDG_DATA_HOME"
+    app, bridge, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_paths(pilot, app)
+        state = tab.query_one("#panel-state")
+        shown = texts(state)
+        assert "/data/embeddington" in shown and "set by XDG_DATA_HOME" in shown
+        assert "read-only" in shown.lower()
+        assert not state.query(Input) and not state.query(Button)
+        install = texts(tab.query_one("#panel-install"))
+        assert "~/embeddington" in install
+        assert "OK" in install and "You can write here." in install
+        assert ("check_dir", ("~/embeddington",)) in bridge.calls
+        volumes = texts(tab.query_one("#panel-volumes"))
+        assert "embeddington_qdrant_data" in volumes and "embeddington_arango_data" in volumes
+        assert MOVE_LINE in texts(tab)
+        assert not [b for b in tab.query(Button)]  # no move button this stage
+
+    run_app(app, scenario)
+
+
+@pytest.mark.parametrize(
+    ("origin", "word"),
+    [
+        ("set by EMBEDDINGTON_HOME", "EMBEDDINGTON_HOME"),
+        ("the default location", "default"),
+    ],
+)
+def test_paths_state_folder_says_how_it_was_found(origin, word):
+    bridge = FakeBridge()
+    bridge.setting_evidence["state.dir"] = origin
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_paths(pilot, app)
+        assert origin in texts(tab.query_one("#panel-state"))
+
+    run_app(app, scenario)
+
+
+def test_paths_install_checks_show_their_words():
+    from installer.tui.bridge import PathCheck
+
+    bridge = FakeBridge()
+    bridge.dir_checks["~/embeddington"] = [
+        PathCheck("writable", "refuse", "You can't write here."),
+        PathCheck("disk", "warn", "12 GB free, tight."),
+    ]
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_paths(pilot, app)
+        install = texts(tab.query_one("#panel-install"))
+        assert "REFUSE" in install and "You can't write here." in install
+        assert "WARN" in install and "12 GB free, tight." in install
+
+    run_app(app, scenario)
+
+
+def test_paths_untrusted_text_shows_literally():
+    bridge = FakeBridge()
+    bridge.setting_values["install.path"] = "[bold]~/e[/]"
+    bridge.setting_values["state.dir"] = "[link=x]/d[/]"
+    bridge.metrics_data["volumes"] = [{"name": "[red]v[/]", "bytes": 1}, "junk"]
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_paths(pilot, app)
+        shown = texts(tab)
+        assert "[bold]~/e[/]" in shown and "[link=x]/d[/]" in shown and "[red]v[/]" in shown
+
+    run_app(app, scenario)
+
+
+def test_paths_install_folder_change_reads_the_checks_again():
+    app, bridge, _ = make_app()
+
+    async def scenario(pilot):
+        tab = await open_paths(pilot, app)
+        bridge.setting_values["install.path"] = "~/elsewhere"
+        tab.refresh_data()
+        await wait_until(pilot, lambda: ("check_dir", ("~/elsewhere",)) in bridge.calls)
+        await wait_until(pilot, lambda: not tab._inflight)
+
+    run_app(app, scenario)
+
+
+# ---- every tab: a failing read shows a card ----------------------------------------------
+
+FAILURES = [
+    ("4", ClaudeTab, "status", ("status",)),
+    ("5", ContainersTab, "findings", ("findings",)),
+    ("5", ContainersTab, "settings", ("settings",)),
+    ("5", ContainersTab, "metrics", ("metrics",)),
+    ("5", ContainersTab, "logs", ("findings",)),
+    ("6", PathsTab, "settings", ("settings",)),
+    ("6", PathsTab, "metrics", ("metrics",)),
+    ("6", PathsTab, "check_dir", ("settings", "metrics")),
+]
+
+
+@pytest.mark.parametrize("failing", ["EMB-31", "EMB-33", "RuntimeError"])
+@pytest.mark.parametrize(("key", "kind", "method", "sources"), FAILURES)
+def test_tabs_show_card_when_read_fails(key, kind, method, sources, failing):
+    if failing == "RuntimeError":
+        fail = make_card("EMB-99", "Something unexpected went wrong (RuntimeError).", "Report it.")
+        code = "EMB-99"
+    else:
+        fail = failing
+        code = failing
+    bridge = FakeBridge(fail={method: fail})
+    app, bridge, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
+        await press_within(pilot, key)
+        tab = app.screen.query_one(kind)
+        await wait_until(pilot, lambda: ready(tab) and not tab._inflight)
+        await wait_until(pilot, lambda: mounted(tab, "CardView") and code in texts(tab))
+        assert "Traceback" not in texts(tab)
+        # the other tabs keep working
+        await press_within(pilot, "1")
+        assert app.screen.query_one("#tabs").active == "tab-home"
+        await wait_until(pilot, lambda: not reads_in_flight(app))
+
+    run_app(app, scenario)
+
+
+def test_a_plain_exception_in_a_bridge_read_is_an_emb99_card():
+    class Broken(FakeBridge):
+        def metrics(self):
+            raise RuntimeError("boom CANARY")
+
+    app, _, _ = make_app(Broken())
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
+        await press_within(pilot, "6")
+        tab = app.screen.query_one(PathsTab)
+        await wait_until(pilot, lambda: ready(tab) and bool(tab.query(CardView)))
+        assert "EMB-99" in texts(tab) and "RuntimeError" in texts(tab)
+        assert "CANARY" not in texts(tab)
+        await wait_until(pilot, lambda: not reads_in_flight(app))
+
+    run_app(app, scenario)
