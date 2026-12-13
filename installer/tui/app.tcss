@@ -1,0 +1,44 @@
+/* The app's one layout. Themes change colours only, through the theme variables. */
+
+.header {
+    padding: 0 1;
+    color: $primary;
+    text-style: bold;
+}
+
+/* Below 80×24: one centred line over the whole screen, on top of everything on it. */
+SizeNotice {
+    overlay: screen;
+    position: absolute;
+    offset: 0 0;
+    width: 100%;
+    height: 100%;
+    content-align: center middle;
+    text-align: center;
+    background: $background;
+    color: $foreground;
+    text-style: bold;
+}
+
+ThemePicker {
+    align: center middle;
+}
+
+#theme-picker {
+    width: 36;
+    height: auto;
+    border: round $primary;
+    background: $surface;
+    padding: 0 1;
+}
+
+#theme-picker .picker-title {
+    color: $primary;
+    text-style: bold;
+    padding-bottom: 1;
+}
+
+#theme-list {
+    height: auto;
+    border: none;
+}

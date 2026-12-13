@@ -1,0 +1,204 @@
+"""The terminal app's shell: themes, global keys, the size notice and the first screen.
+
+`EmbeddingtonApp` starts on the install flow or the control center. It registers the five
+themes, applies the saved ``ui.theme`` once a thread worker has read it (anything that
+isn't one of the five falls back to ``lane-oil``), and binds the keys that work everywhere:
+``t`` for themes and ``q`` to quit. Ctrl+P opens Textual's command palette; a built-in
+theme picked there lasts for this session only and is never saved.
+
+Below 80×24 a notice covers the current screen, as a layer on it: the screen underneath
+stays mounted and keeps working, and comes back as it was when the window grows.
+
+No freezes: engine reads run in ``@work(thread=True)`` workers and post back with
+``call_from_thread``; nothing here changes screens from a timer.
+"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from textual import work
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Vertical
+from textual.geometry import Size
+from textual.screen import ModalScreen, Screen
+from textual.widgets import OptionList, Static
+from textual.widgets.option_list import Option
+
+from installer.tui.bridge import BridgeError
+from installer.tui.control import ControlCenter
+from installer.tui.install import InstallFlow
+from installer.tui.themes import DEFAULT_THEME, THEMES
+
+MIN_WIDTH, MIN_HEIGHT = 80, 24
+SIZE_NOTICE = "Make the window at least 80×24 — it's {width}×{height} now."
+
+
+class SizeNotice(Static):
+    """The one centred line shown over the screen while the window is too small."""
+
+
+class ThemePicker(ModalScreen[str | None]):
+    """A list of the five themes; dismisses with the picked name, or None on Escape."""
+
+    BINDINGS = [Binding("escape", "close", "Close")]
+
+    def __init__(self, current: str) -> None:
+        """Start with ``current`` highlighted.
+
+        Args:
+            current: The theme in use (one of the five).
+        """
+        super().__init__()
+        self.current = current
+
+    def compose(self) -> ComposeResult:
+        """The title and the list."""
+        with Vertical(id="theme-picker"):
+            yield Static("Pick a theme", classes="picker-title", markup=False)
+            yield OptionList(*(Option(name, id=name) for name in THEMES), id="theme-list")
+
+    def on_mount(self) -> None:
+        """Highlight the theme in use and give the list the keyboard."""
+        options = self.query_one(OptionList)
+        options.highlighted = list(THEMES).index(self.current)
+        options.focus()
+
+    def theme_names(self) -> list[str]:
+        """The names listed, in order.
+
+        Returns:
+            The theme names.
+        """
+        options = self.query_one(OptionList)
+        return [options.get_option_at_index(i).id for i in range(options.option_count)]
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        """Enter on a theme picks it."""
+        event.stop()
+        self.dismiss(event.option.id)
+
+    def action_close(self) -> None:
+        """Escape closes the list and changes nothing."""
+        self.dismiss(None)
+
+
+class EmbeddingtonApp(App[None]):
+    """The embeddington terminal app.
+
+    Attributes:
+        bridge: The engine bridge (or the demo's `FakeBridge`).
+        flows: The child-process flow runner (or the demo's `FakeFlowRunner`).
+        start: ``"install"`` or ``"control"``: the screen the app opens on.
+    """
+
+    CSS_PATH = "app.tcss"
+    TITLE = "embeddington"
+    BINDINGS = [
+        Binding("q", "quit", "Quit"),
+        Binding("t", "pick_theme", "Themes"),
+    ]
+
+    def __init__(self, bridge, flows, *, start: Literal["install", "control"] = "control"):
+        """Build the app; nothing is read until it mounts.
+
+        Args:
+            bridge: The engine bridge.
+            flows: The flow runner.
+            start: The screen to open on.
+        """
+        super().__init__()
+        self.bridge = bridge
+        self.flows = flows
+        self.start = start
+        self._theme_picked_here = False
+        for theme in THEMES.values():
+            self.register_theme(theme)
+        self.theme = DEFAULT_THEME
+
+    def get_default_screen(self) -> Screen:
+        """The screen the app opens on, at the bottom of the stack.
+
+        Returns:
+            The control center or the install flow.
+        """
+        if self.start == "install":
+            return InstallFlow(self.bridge, self.flows)
+        return ControlCenter(self.bridge, self.flows)
+
+    def on_mount(self) -> None:
+        """Follow screen changes for the size notice, and read the saved theme."""
+        self.screen_change_signal.subscribe(self, self._on_screen_change)
+        self._sync_size_notice()
+        self._load_saved_theme()
+
+    # ---- themes -------------------------------------------------------------------
+
+    @work(thread=True, group="theme-load")
+    def _load_saved_theme(self) -> None:
+        """Read ``ui.theme`` from the settings, off the event loop."""
+        try:
+            views = self.bridge.settings()
+        except BridgeError:
+            return  # the default theme stays; the Settings readers show the card
+        saved = next((v.value for v in views if v.key == "ui.theme"), None)
+        self.call_from_thread(self._apply_saved_theme, saved)
+
+    def _apply_saved_theme(self, saved: str | None) -> None:
+        if self._theme_picked_here:
+            return  # the person already chose one while the settings were read
+        self.theme = saved if saved in THEMES else DEFAULT_THEME
+
+    def action_pick_theme(self) -> None:
+        """Open the list of the five themes; the one picked is applied and saved."""
+        if isinstance(self.screen, ThemePicker):
+            return
+        current = self.theme if self.theme in THEMES else DEFAULT_THEME
+        self.push_screen(ThemePicker(current), self._on_theme_picked)
+
+    def _on_theme_picked(self, name: str | None) -> None:
+        if name not in THEMES:
+            return
+        self._theme_picked_here = True
+        self.theme = name
+        self._save_theme(name)
+
+    @work(thread=True, group="theme-save")
+    def _save_theme(self, name: str) -> None:
+        """Save ``ui.theme`` through the engine, off the event loop."""
+        try:
+            self.bridge.set_setting("ui.theme", name)
+        except BridgeError as err:
+            summary = str(err.card.get("summary", ""))
+            self.call_from_thread(
+                self.notify,
+                f"The theme is on for now, but it couldn't be saved: {summary}",
+                severity="warning",
+                markup=False,
+            )
+
+    # ---- the size notice ----------------------------------------------------------
+
+    def on_resize(self, event) -> None:
+        """Show, update or remove the size notice for the new size."""
+        self._sync_size_notice(event.size)
+
+    def _on_screen_change(self, _screen: Screen) -> None:
+        # The new screen may still be mounting: put the notice on it once it has drawn.
+        self.call_after_refresh(self._sync_size_notice)
+
+    def _sync_size_notice(self, size: Size | None = None) -> None:
+        if not self.screen_stack:
+            return
+        size = self.size if size is None else size
+        screen = self.screen
+        found = screen.query(SizeNotice)
+        if size.width >= MIN_WIDTH and size.height >= MIN_HEIGHT:
+            found.remove()
+            return
+        text = SIZE_NOTICE.format(width=size.width, height=size.height)
+        if found:
+            found.first().update(text)
+        else:
+            screen.mount(SizeNotice(text, markup=False))

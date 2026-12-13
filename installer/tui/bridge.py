@@ -1,0 +1,427 @@
+"""The one door between the terminal app and the installer engine.
+
+Screens never import the engine. They call a `Bridge` from a thread worker, and they get
+the engine's names (dataclasses, step lists, the text cleaners) from the re-exports here
+(ruling R2). Every bridge method turns a failure into a `BridgeError` carrying the error
+card a person reads: a `SetupError` keeps its code, anything else becomes EMB-99 naming
+only the exception's type. Screens catch `BridgeError` and nothing else.
+
+Writes that could otherwise reach the terminal run on `quiet_context`: no streamed child
+output, no console, and any prompt raises, because the app has already shown the person
+what will happen and taken their yes.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import functools
+import io
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from rich.console import Console
+
+from installer import install_record, release_choice
+from installer.engine import (
+    bundle,
+    cards,
+    findings,
+    history,
+    metrics,
+    paths,
+    pending,
+    plan,
+    settings,
+)
+from installer.engine.changes import Preview
+from installer.engine.context import EngineContext
+from installer.engine.display import clean, one_line
+from installer.engine.files import write_private
+from installer.engine.findings import Finding
+from installer.engine.levels import Level, Route
+from installer.engine.paths import PathCheck
+from installer.engine.pending import PreparedApproval, Proposal
+from installer.engine.progress import INSTALL_STEPS, STATES, UPDATE_STEPS
+from installer.engine.settings import SetOutcome, SettingView
+from installer.errors import Evidence, SetupError
+from installer.release_choice import Offered
+
+THEME_NAMES = settings.THEMES
+
+__all__ = [
+    "INSTALL_STEPS",
+    "STATES",
+    "THEME_NAMES",
+    "UPDATE_STEPS",
+    "Bridge",
+    "BridgeError",
+    "Finding",
+    "Level",
+    "LineSink",
+    "Offered",
+    "PathCheck",
+    "PreparedApproval",
+    "Preview",
+    "Proposal",
+    "Route",
+    "SetOutcome",
+    "SettingView",
+    "clean",
+    "make_card",
+    "one_line",
+    "quiet_context",
+    "write_private",
+]
+
+
+class BridgeError(Exception):
+    """An engine call failed; ``card`` is what to show in place of its data.
+
+    Attributes:
+        card: The error card: ``code``, ``summary``, ``fix``, ``fix_command``,
+            ``evidence`` and ``anchor`` (see `installer.engine.cards.card`).
+    """
+
+    def __init__(self, card: dict):
+        super().__init__(f"{card.get('code')}: {card.get('summary')}")
+        self.card = card
+
+
+class LineSink(io.TextIOBase):
+    """A text file that hands each complete line written to it to a callback.
+
+    Rich writes a console's output here, so engine messages reach the app's log one line
+    at a time instead of the terminal the app is drawing on.
+    """
+
+    def __init__(self, on_line: Callable[[str], None]):
+        super().__init__()
+        self._on_line = on_line
+        self._partial = ""
+
+    def write(self, text: str) -> int:
+        """Buffer ``text`` and pass on every line it completes.
+
+        Args:
+            text: Text written by the console.
+
+        Returns:
+            The number of characters taken.
+        """
+        self._partial += text
+        *done, self._partial = self._partial.split("\n")
+        for line in done:
+            self._on_line(line)
+        return len(text)
+
+    def writable(self) -> bool:
+        """Always true: this is an output stream."""
+        return True
+
+    def isatty(self) -> bool:
+        """Never a terminal, so Rich writes plain text."""
+        return False
+
+
+def _refuse(prompt: str = "") -> str:
+    """The quiet context's input: the app already showed the change, so nothing may ask."""
+    raise RuntimeError("the app already reviewed this change; nothing may prompt here")
+
+
+def _drop(_line: str) -> None:
+    """An ``on_line`` that discards the line."""
+
+
+def quiet_context(ctx: EngineContext, on_line: Callable[[str], None]) -> EngineContext:
+    """``ctx`` made safe to run while the app owns the terminal.
+
+    Every command runs with ``stream=False``. What a command would have streamed to the
+    terminal (its stdout and stderr) is passed to ``on_line`` a line at a time; the output
+    of a command the engine captures to read itself is not, because it can be config text
+    with values in it. The console writes to ``on_line`` as plain text. The context is
+    interactive (the person approved in the app) and any prompt raises.
+
+    Args:
+        ctx: The EngineContext.
+        on_line: Called with each line of output, without its newline.
+
+    Returns:
+        A new EngineContext.
+    """
+    base_run = ctx.run
+
+    def run(cmd, **kwargs):
+        streamed = bool(kwargs.get("stream"))
+        kwargs["stream"] = False
+        result = base_run(cmd, **kwargs)
+        if streamed:
+            for text in (getattr(result, "out", ""), getattr(result, "err", "")):
+                for line in (text or "").splitlines():
+                    on_line(line)
+        return result
+
+    console = Console(file=LineSink(on_line), width=100, color_system=None, force_terminal=False)
+    return dataclasses.replace(ctx, run=run, console=console, interactive=True, input_fn=_refuse)
+
+
+def make_card(
+    code: str,
+    summary: str,
+    fix: str,
+    *,
+    fix_command: str | None = None,
+    evidence: tuple[str, int | None, str] | None = None,
+) -> dict:
+    """An error card built the engine's way, for the demo and the test doubles.
+
+    Args:
+        code: The EMB code.
+        summary: What went wrong, in plain words.
+        fix: What to do about it.
+        fix_command: A command that fixes it, if there is one.
+        evidence: ``(command, exit_code, output_tail)``, or None.
+
+    Returns:
+        The card, with the same keys `BridgeError.card` has.
+    """
+    ev = Evidence(*evidence) if evidence is not None else None
+    return cards.card(SetupError(code, summary, fix, fix_command=fix_command, evidence=ev))
+
+
+def _guarded(method: Callable[..., Any]) -> Callable[..., Any]:
+    """Wrap a bridge method so every failure leaves it as a `BridgeError`."""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        except BridgeError:
+            raise
+        except SetupError as err:
+            raise BridgeError(cards.card(err)) from err
+        except Exception as exc:  # noqa: BLE001 - every failure becomes a card on screen
+            raise BridgeError(cards.card(cards.unexpected_error(exc))) from exc
+
+    return wrapper
+
+
+class Bridge:
+    """The engine reads and writes the app uses.
+
+    Every method is synchronous and may be slow (it can ask the container runtime or the
+    stores), so screens call it from a thread worker. Every method raises only
+    `BridgeError`.
+
+    Attributes:
+        ctx: The EngineContext the engine runs on.
+    """
+
+    def __init__(self, ctx: EngineContext, *, deps: dict | None = None):
+        """Wrap an engine context.
+
+        Args:
+            ctx: The EngineContext (production, or one built on fakes in tests).
+            deps: The step-function bundle the status document needs; None for the
+                production one (built by the engine when status is read).
+        """
+        self.ctx = ctx
+        self._deps = deps
+
+    @_guarded
+    def findings(self) -> list[Finding]:
+        """What the installer found on this machine.
+
+        Returns:
+            The findings, in the engine's order.
+        """
+        return findings.collect_findings(self.ctx)
+
+    @_guarded
+    def plan(self) -> dict:
+        """The read-only install plan for this clone.
+
+        Returns:
+            The ``install-plan`` document (questions with the recommended option first).
+        """
+        return plan.build_install_plan(self.ctx, launcher=False)
+
+    @_guarded
+    def check_dir(self, path: str) -> list[PathCheck]:
+        """Check a folder as a place to install embeddington. Changes nothing.
+
+        Args:
+            path: The folder as typed.
+
+        Returns:
+            One `PathCheck` per check.
+        """
+        return paths.check_install_dir(path, home=self.ctx.home, platform=self.ctx.platform)
+
+    @_guarded
+    def status(self) -> dict:
+        """The ``status --json`` document.
+
+        Returns:
+            The status document.
+        """
+        return bundle.status_document(self.ctx, deps=self._deps)
+
+    @_guarded
+    def metrics(self) -> dict:
+        """Graph, container and volume numbers; an unreadable section carries its card.
+
+        Returns:
+            The ``metrics`` document.
+        """
+        return metrics.collect(self.ctx)
+
+    @_guarded
+    def history(self, limit: int = 30) -> list[dict]:
+        """Recorded install and update runs, newest first.
+
+        Args:
+            limit: Most runs to return.
+
+        Returns:
+            The run entries.
+        """
+        return history.read(self.ctx.state_dir(), limit)
+
+    @_guarded
+    def settings(self) -> list[SettingView]:
+        """Every setting with its value and where the value came from.
+
+        Returns:
+            The settings, in registry order.
+        """
+        return settings.view(self.ctx)
+
+    @_guarded
+    def set_setting(self, key: str, raw: str) -> SetOutcome:
+        """Change one setting without ever prompting.
+
+        It runs non-interactively, so a preview-first setting is queued in Pending (the
+        app then opens its own review) and a just-do-it one is saved at once.
+
+        Args:
+            key: The setting's key.
+            raw: The new value as typed.
+
+        Returns:
+            The `SetOutcome`.
+        """
+        quiet = dataclasses.replace(quiet_context(self.ctx, _drop), interactive=False)
+        return settings.set_value(quiet, key, raw)
+
+    @_guarded
+    def pending(self, include_resolved: bool = False) -> list[Proposal]:
+        """The changes waiting for a person, oldest first.
+
+        Args:
+            include_resolved: Also list applied, rejected, failed and withdrawn ones.
+
+        Returns:
+            The proposals.
+        """
+        return pending.list_proposals(self.ctx, include_resolved=include_resolved)
+
+    @_guarded
+    def prepare(self, id: str) -> PreparedApproval:
+        """Build the review of a waiting change, applying nothing.
+
+        Args:
+            id: The proposal's id.
+
+        Returns:
+            The `PreparedApproval` to show and later pass to `approve`.
+        """
+        return pending.prepare_approval(self.ctx, id)
+
+    @_guarded
+    def approve(
+        self, prepared: PreparedApproval, *, on_line: Callable[[str], None] | None = None
+    ) -> Proposal:
+        """Apply a reviewed change: the person pressed Approve in the app.
+
+        Args:
+            prepared: What `prepare` returned.
+            on_line: Called with each line the change prints or streams.
+
+        Returns:
+            The Proposal, applied.
+        """
+        quiet = quiet_context(self.ctx, on_line or _drop)
+        return pending.apply_prepared(quiet, prepared)
+
+    @_guarded
+    def reject(self, id: str) -> Proposal:
+        """Drop a waiting change without applying it.
+
+        Args:
+            id: The proposal's id.
+
+        Returns:
+            The Proposal, rejected.
+        """
+        return pending.reject(self.ctx, id)
+
+    @_guarded
+    def cards(self, limit: int = 20) -> list[dict]:
+        """Recent error cards, newest first, each with ``at`` and ``flow``.
+
+        Args:
+            limit: Most cards to return.
+
+        Returns:
+            The cards.
+        """
+        return cards.recent_cards(self.ctx.state_dir(), limit)
+
+    @_guarded
+    def bundle(self) -> tuple[Path, str]:
+        """Write the debug bundle (mode 0600) and return where it went and its text.
+
+        Returns:
+            ``(path, text)``.
+        """
+        text = bundle.build_bundle(self.ctx, deps=self._deps)
+        return bundle.write_bundle(self.ctx, text), text
+
+    @_guarded
+    def logs(self, service: str | None, lines: int) -> tuple[str, bool]:
+        """Recent container logs, with secrets masked.
+
+        Args:
+            service: ``qdrant``, ``arango`` or ``embed``, or None for all three.
+            lines: How many trailing lines per service.
+
+        Returns:
+            ``(text, any_readable)``.
+        """
+        return bundle.logs_report(self.ctx, service=service, lines=lines)
+
+    @_guarded
+    def offered_releases(self) -> list[Offered]:
+        """The releases the release index offers.
+
+        Returns:
+            One `Offered` per release.
+        """
+        return release_choice.read_offered(self.ctx.http_get)
+
+    @_guarded
+    def installed(self) -> bool:
+        """Whether the install breadcrumb names this clone.
+
+        Returns:
+            True when ``<state>/install_path`` holds this clone's folder.
+        """
+        pointer = install_record.pointer_path(env=self.ctx.env, home=self.ctx.home)
+        try:
+            recorded = pointer.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            return False
+        if not recorded:
+            return False
+        return Path(recorded).resolve() == Path(self.ctx.repo_root).resolve()

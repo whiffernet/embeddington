@@ -30,6 +30,10 @@ dev = ["pytest>=8.0", "pytest-cov>=5", "mypy>=1.0", "rich>=13", "textual>=8.2,<9
 where = ["src", "."]
 include = ["embeddington*", "consumer*", "installer*"]
 
+[tool.setuptools.package-data]
+# The terminal app's stylesheet (installer/tui/app.tcss) ships with the package.
+installer = ["tui/*.tcss"]
+
 [project.scripts]
 embeddington = "installer.command:main"
 embeddington-consume = "consumer.cli:main"
