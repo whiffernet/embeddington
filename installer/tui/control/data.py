@@ -29,6 +29,7 @@ from installer.tui.widgets import BarChart, CardView
 CHART_WIDTH = 30
 NAME_LIMIT = 40
 READING = "Reading…"
+MAX_CHART_ROWS = 12  # the engine keeps its top 12; a longer list is cut here too
 TYPES_TITLE = "Entity types"
 PREDICATES_TITLE = "Relationships"
 
@@ -46,7 +47,7 @@ def chart_rows(raw: Any) -> list[tuple[str, int]]:
     for entry in raw if isinstance(raw, list | tuple) else []:
         if isinstance(entry, list | tuple) and len(entry) == 2 and count(entry[1]) is not None:
             rows.append((str(entry[0]), entry[1]))
-    return rows
+    return rows[:MAX_CHART_ROWS]
 
 
 class DataTab(VerticalScroll):

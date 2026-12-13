@@ -8,20 +8,25 @@ tab labels.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
 from rich.text import Text
+from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
 from textual.screen import ModalScreen
+from textual.widget import Widget
 from textual.widgets import Button, Static
 
-from installer.tui.bridge import BridgeError, clean, make_card, one_line
-from installer.tui.install.run import UNEXPECTED_FIX
-from installer.tui.widgets import CardView
+from installer.tui.bridge import UPDATE_STEPS, BridgeError, clean, make_card, one_line
+from installer.tui.install.run import UNEXPECTED_FIX, receipt_lines
+from installer.tui.widgets import STEP_MARKS, CardView
 
 NAME_WIDTH = 18
 STOP_RUN_QUESTION = "A run is still going. Stop it?"
@@ -195,3 +200,197 @@ class StopRunConfirm(ModalScreen[bool]):
     def action_no(self) -> None:
         """Escape is No."""
         self.dismiss(False)
+
+
+def now() -> datetime:
+    """The current time; tests replace it with a fixed one.
+
+    Returns:
+        A timezone-aware UTC datetime.
+    """
+    return datetime.now(timezone.utc)
+
+
+def relative_time(value: Any, *, now: datetime | None = None) -> str | None:
+    """Say how long ago an ISO time was, in words.
+
+    Args:
+        value: An ISO 8601 time as text (``Z`` or an offset; naive reads as UTC).
+        now: The time to measure from (default: the current time).
+
+    Returns:
+        ``just now``, ``3 minutes ago``, ``1 hour ago``, ``2 days ago``; ``just now`` too
+        for a time slightly ahead. None when ``value`` isn't a time.
+    """
+    try:
+        at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    # `now` the parameter hides the module's clock, which tests replace.
+    seconds = ((now or globals()["now"]()) - at).total_seconds()
+    if seconds < 60:
+        return "just now"
+    for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if seconds >= size:
+            count = int(seconds // size)
+            return f"{count} {unit}{'' if count == 1 else 's'} ago"
+    return None  # unreachable
+
+
+BUSY_TEXT = "Another update or check is running."
+FLOW_ARGS = {"update": ["update", "--yes", "--json"], "check": ["check", "--json"]}
+# verb -> (the run panel's border title, the title while it runs)
+FLOW_TITLES = {"update": ("Update", "Updating…"), "check": ("Health check", "Checking…")}
+
+
+class FlowRunMixin:
+    """The one lifecycle of a child run (update or check) for every tab that starts one.
+
+    A tab mixes this into a widget that has ``flows`` and the run panel's ids
+    (``#run-panel``, ``#run-title``, ``#run-steps``, ``#run-result``), calls `init_run`
+    in ``__init__`` and may define `flow_started`, `flow_ended` and (for ``check``)
+    ``_check_widgets(code, doc)``. A run starts one at a time across all tabs; a start that
+    is refused says so. Stopping runs ``flows.stop()`` as an event-loop task the run worker
+    awaits, so leaving the tab can never cancel the stop half-way.
+    """
+
+    flows: Any
+
+    def init_run(self) -> None:
+        """Set the run state; call from ``__init__``."""
+        self._verb: str | None = None
+        self._stopping = False
+        self._stop_task: asyncio.Future | None = None
+        self._question: ModalScreen | None = None
+        self._states: dict[str, str] = {}
+
+    def flow_started(self) -> None:
+        """Hook: a run just started (a tab may disable its own buttons)."""
+
+    def flow_ended(self) -> None:
+        """Hook: a run just ended (a tab may enable its own buttons)."""
+
+    @property
+    def flow_running(self) -> bool:
+        """True while this tab's child runs."""
+        return self._verb is not None
+
+    def start_flow(self, verb: str) -> None:
+        """Run ``update`` or ``check`` as a child flow, unless one already runs anywhere.
+
+        Args:
+            verb: ``update`` or ``check``.
+        """
+        if self._verb is not None or not self.is_attached:
+            return
+        elsewhere = getattr(self.screen, "other_flow_running", None)
+        if callable(elsewhere) and elsewhere(self):
+            self.app.notify(BUSY_TEXT, markup=False)
+            return
+        self._verb = verb
+        self._stopping = False
+        self._states = {}
+        border, title = FLOW_TITLES[verb]
+        self.query_one("#run-panel").border_title = border
+        self.query_one("#run-title", Static).update(Text(title))
+        self.query_one("#run-steps", Static).display = verb == "update"
+        self._draw_steps()
+        self.query_one("#run-result").remove_children()
+        self.query_one("#run-panel").add_class("shown")
+        self.flow_started()
+        self.screen.refresh_bindings()
+        self._run_flow(verb)
+
+    def _draw_steps(self) -> None:
+        lines = []
+        for name in UPDATE_STEPS:
+            mark, word = STEP_MARKS[self._states.get(name)]
+            lines.append(f"{mark} {name:<8} {word}".rstrip())
+        self.query_one("#run-steps", Static).update(Text("\n".join(lines)))
+
+    @work(exclusive=True, group="flow-run")
+    async def _run_flow(self, verb: str) -> None:
+        outcome = None
+        card = None
+        try:
+            outcome = await self.flows.run(
+                FLOW_ARGS[verb], on_line=self._on_line, on_step=self._on_step
+            )
+        except Exception as exc:  # noqa: BLE001 - shown as a card, never a traceback
+            card = unexpected_card(exc)
+        stop, self._stop_task = self._stop_task, None
+        if stop is not None:
+            with contextlib.suppress(Exception):
+                await stop
+        self._finished(verb, outcome, card)
+
+    def _on_line(self, text: str) -> None:
+        """The child's stderr lines aren't shown (the receipt and cards say it)."""
+
+    def _on_step(self, event: dict) -> None:
+        if not self.is_attached or not isinstance(event, dict) or self._verb != "update":
+            return
+        step, state = event.get("step"), event.get("state")
+        if not isinstance(step, str) or not isinstance(state, str):
+            return  # a malformed event never ends the run
+        if step not in UPDATE_STEPS or state not in STEP_MARKS:
+            return
+        self._states[step] = state
+        self._draw_steps()
+
+    def _finished(self, verb: str, outcome, card: dict | None) -> None:
+        """Show how the child ended, then let every tab read again."""
+        stopped = self._stopping
+        self._verb = None
+        self._stopping = False
+        if not self.is_attached:
+            return
+        result = self.query_one("#run-result")
+        result.remove_children()
+        code = outcome.exit_code if outcome is not None else None
+        doc = outcome.doc if outcome is not None and isinstance(outcome.doc, dict) else {}
+        self.query_one("#run-title", Static).update(Text(FLOW_TITLES[verb][0]))
+        widgets: list[Widget] = []
+        if stopped and (outcome is None or code not in (0, 3)):
+            widgets.append(Static(f"The {verb} was stopped.", classes="line", markup=False))
+        elif card is not None:
+            widgets.append(CardView(card))
+        elif verb == "check":
+            widgets.extend(self._check_widgets(code, doc))
+        else:
+            widgets.extend(self._update_widgets(code, doc))
+        result.mount(*widgets)
+        self.flow_ended()
+        self.screen.refresh_bindings()
+        self.post_message(FlowFinished(verb))
+
+    def _update_widgets(self, code: int | None, doc: dict) -> list[Widget]:
+        receipt = [Static(Text(text), classes="line", markup=False) for text in receipt_lines(doc)]
+        if code == 0:
+            head = Static("The update finished.", classes="line w-ok", markup=False)
+            return [head, *receipt]
+        if code == 3:
+            head = Static(
+                "The update paused: a change is waiting for you. Press p to open Pending.",
+                classes="line w-warn",
+                markup=False,
+            )
+            return [head, *receipt]
+        return [*receipt, CardView(flow_card("update", code, doc))]
+
+    def ask_to_stop(self) -> None:
+        """Ask `STOP_RUN_QUESTION` (once at a time) while the child runs."""
+        if self._verb is None or self._stopping or self._question is not None:
+            return
+        self._question = StopRunConfirm()
+        self.app.push_screen(self._question, self._stop_answered)
+
+    def _stop_answered(self, yes: bool | None) -> None:
+        self._question = None
+        if not yes or self._verb is None or self._stopping or not self.is_attached:
+            return
+        self._stopping = True
+        self.query_one("#run-title", Static).update(Text("Stopping…"))
+        self._stop_task = asyncio.ensure_future(self.flows.stop())

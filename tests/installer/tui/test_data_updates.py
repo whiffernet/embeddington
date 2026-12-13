@@ -6,9 +6,9 @@ import pytest
 from textual.widgets import Button, DataTable, Input, Static, Switch
 
 from installer.tui.app import EmbeddingtonApp
-from installer.tui.bridge import UPDATE_STEPS, make_card
+from installer.tui.bridge import UPDATE_STEPS, Route, SetOutcome, make_card
 from installer.tui.control import TAB_BUILDERS, ControlCenter
-from installer.tui.control import home as home_module
+from installer.tui.control import common as common_module
 from installer.tui.control.data import DataTab
 from installer.tui.control.updates import UpdatesTab
 from installer.tui.demo import DEMO_NOW, FakeBridge, FakeFlowRunner, block, line, result, step
@@ -22,7 +22,7 @@ TIME_MESSAGE = "Use a time like 06:00 (24-hour)."
 @pytest.fixture(autouse=True)
 def demo_clock(monkeypatch):
     """Relative times read the demo's fixed clock."""
-    monkeypatch.setattr(home_module, "now", lambda: DEMO_NOW)
+    monkeypatch.setattr(common_module, "now", lambda: DEMO_NOW)
 
 
 def make_app(bridge=None, flows=None):
@@ -564,5 +564,87 @@ def test_a_late_set_setting_result_after_leaving_does_nothing():
         await app.workers.wait_for_complete()
         await pilot.pause()
         assert app.is_running and not isinstance(app.screen, ReviewModal)
+
+    run_app(app, scenario)
+
+
+def test_data_chart_rows_are_capped_at_twelve():
+    bridge = FakeBridge()
+    bridge.metrics_data["graph"][0]["types"] = [[f"T{i}", 100 - i] for i in range(50)]
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_data(pilot, app)
+        first = tab.query(".release").first()
+        chart = first.query(BarChart).first()
+        assert len(chart.lines) == 12 and "T0" in chart.lines[0]
+
+    run_app(app, scenario)
+
+
+def test_a_queued_change_without_an_id_says_waiting_not_saved():
+    class NoId(FakeBridge):
+        def set_setting(self, key, raw):
+            self.calls.append(("set_setting", (key, raw)))
+            return SetOutcome(key, raw, Route.QUEUE, None)
+
+    app, bridge, _ = make_app(NoId(setting_values={"updates.enabled": "off"}))
+
+    async def scenario(pilot):
+        tab = await open_updates(pilot, app)
+        tab.query_one("#enabled", Switch).focus()
+        await press_within(pilot, "enter")
+        await wait_until(pilot, lambda: calls(bridge, "set_setting"))
+        await wait_until(pilot, lambda: any("waiting in Pending" in n.message for n in notes(app)))
+        assert not any(n.message == "Saved." for n in notes(app))
+        assert not isinstance(app.screen, ReviewModal)
+
+    run_app(app, scenario)
+
+
+def notes(app):
+    return list(app._notifications)
+
+
+def test_update_now_button_on_updates_while_home_runs_says_busy_and_starts_nothing():
+    runner = FakeFlowRunner([scripted_update()])
+    app, _, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        await open_updates(pilot, app)
+        await press_within(pilot, "1", "u")
+        await wait_until(pilot, lambda: runner.blocked)
+        await press_within(pilot, "3")
+        app.screen.query_one(UpdatesTab).query_one("#update", Button).press()
+        await wait_until(
+            pilot, lambda: any("Another update or check" in n.message for n in notes(app))
+        )
+        await pilot.pause(0.1)
+        assert len(runner.runs) == 1
+        runner.release()
+        await wait_until(pilot, lambda: not runner.running)
+
+    run_app(app, scenario)
+
+
+def test_update_button_on_home_while_updates_runs_says_busy_and_starts_nothing():
+    from installer.tui.control.home import HomeTab
+
+    runner = FakeFlowRunner([scripted_update()])
+    app, _, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        await open_updates(pilot, app)
+        await press_within(pilot, "u")
+        await wait_until(pilot, lambda: runner.blocked)
+        await press_within(pilot, "1")
+        app.screen.query_one(HomeTab).query_one("#update", Button).press()
+        await wait_until(
+            pilot, lambda: any("Another update or check" in n.message for n in notes(app))
+        )
+        await pilot.pause(0.1)
+        assert len(runner.runs) == 1
+        runner.release()
+        await wait_until(pilot, lambda: not runner.running)
 
     run_app(app, scenario)
