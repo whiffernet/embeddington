@@ -709,3 +709,38 @@ def test_a_late_data_read_lands_quietly_when_its_body_is_gone():
         assert app.is_running and not _failed_workers(app)
 
     run_app(app, scenario)
+
+
+def test_a_missing_widget_while_drawing_shows_the_error_card(monkeypatch):
+    from textual.css.query import NoMatches
+
+    def broken(self):
+        raise NoMatches("CANARY selector")
+
+    monkeypatch.setattr(UpdatesTab, "_build_last", broken)
+    app, _, _ = make_app()
+
+    async def scenario(pilot):
+        tab = await open_updates(pilot, app)
+        shown = texts(tab.query_one("#panel-last"))
+        assert "EMB-99" in shown and "NoMatches" in shown and "CANARY" not in shown
+
+    run_app(app, scenario)
+
+
+def test_a_run_ending_after_its_panel_is_gone_lands_quietly():
+    runner = FakeFlowRunner([scripted_update()])
+    app, _, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        tab = await open_updates(pilot, app)
+        await press_within(pilot, "u")
+        await wait_until(pilot, lambda: runner.blocked)
+        await tab.query_one("#run-panel").remove()
+        runner.release()
+        await wait_until(pilot, lambda: not runner.running)
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert app.is_running and not _failed_workers(app) and not tab.flow_running
+
+    run_app(app, scenario)

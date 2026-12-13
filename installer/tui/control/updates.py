@@ -26,7 +26,6 @@ from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.css.query import NoMatches
 from textual.widget import Widget
 from textual.widgets import Button, DataTable, Input, Static, Switch
 
@@ -60,6 +59,7 @@ ENABLED_KEY = "updates.enabled"
 TIME_KEY = "updates.time"
 SOURCES = ("status", "history", "settings")
 # Each panel and the reads it is drawn from.
+PANEL_IDS = {"last": "#panel-last", "schedule": "#panel-schedule", "history": "#panel-history"}
 PANELS = {"last": ("status", "history"), "schedule": ("settings",), "history": ("history",)}
 COLUMNS = ("When", "Flow", "Result", "Code", "Duration", "Actor")
 RESULT_WORDS = {"■": ("ok", "ok"), "✕": ("failed", "bad"), "◆": ("paused for you", "warn")}
@@ -250,26 +250,25 @@ class UpdatesTab(FlowRunMixin, VerticalScroll):
     # ---- drawing ------------------------------------------------------------------
 
     def _draw(self, name: str) -> None:
-        # A read can land while the app closes and its panels are already gone: that is
-        # not an error, there is just nothing left to draw on.
-        with contextlib.suppress(NoMatches):
-            try:
-                if name == "last":
-                    self._replace("#last-body", self._build_last())
-                elif name == "schedule":
-                    self._draw_schedule()
-                else:
-                    self._draw_history()
-            except NoMatches:
-                raise
-            except Exception as exc:  # noqa: BLE001 - odd data shows a card, never a traceback
-                card = broken_panel(exc)
-                if name == "last":
-                    self._replace("#last-body", [card])
-                elif name == "schedule":
-                    self._show_schedule_card(card.card)
-                else:
-                    self._replace("#history-card", [card])
+        # A read can land while the app closes and its panel is already gone: then there
+        # is nothing to draw on. Any other missing widget is a bug and must show.
+        if not self.query(PANEL_IDS[name]):
+            return
+        try:
+            if name == "last":
+                self._replace("#last-body", self._build_last())
+            elif name == "schedule":
+                self._draw_schedule()
+            else:
+                self._draw_history()
+        except Exception as exc:  # noqa: BLE001 - odd data shows a card, never a traceback
+            card = broken_panel(exc)
+            if name == "last":
+                self._replace("#last-body", [card])
+            elif name == "schedule":
+                self._show_schedule_card(card.card)
+            else:
+                self._replace("#history-card", [card])
 
     def _replace(self, selector: str, widgets: list[Widget]) -> None:
         container = self.query_one(selector)
@@ -403,7 +402,7 @@ class UpdatesTab(FlowRunMixin, VerticalScroll):
             return
         self._saving = False
         if isinstance(outcome, BridgeError):
-            with contextlib.suppress(NoMatches):  # the panel may be gone as the app closes
+            if self.query("#panel-schedule"):  # gone as the app closes: nowhere to show it
                 self._show_schedule_card(outcome.card)
         elif outcome.route is Route.QUEUE and outcome.proposal_id:
             self.app.push_screen(ReviewModal(self.bridge, outcome.proposal_id), self._review_closed)
