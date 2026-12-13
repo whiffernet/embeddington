@@ -652,3 +652,60 @@ def test_update_button_on_home_while_updates_runs_says_busy_and_starts_nothing()
         await wait_until(pilot, lambda: not runner.running)
 
     run_app(app, scenario)
+
+
+def _held(base, method):
+    """A bridge whose ``method`` waits on a thread event until the test releases it."""
+    import threading
+
+    class Held(base):
+        def __init__(self):
+            super().__init__()
+            self.gate = threading.Event()
+            self.started = threading.Event()
+
+    def slow(self, *args):
+        self.started.set()
+        self.gate.wait(5)
+        return getattr(base, method)(self, *args)
+
+    setattr(Held, method, slow)
+    return Held()
+
+
+def _failed_workers(app):
+    return [w for w in app.workers if w.state.name == "ERROR"]
+
+
+def test_a_late_updates_read_lands_quietly_when_its_panels_are_gone():
+    bridge = _held(FakeBridge, "history")
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
+        await wait_until(pilot, bridge.started.is_set)
+        tab = app.screen.query_one(UpdatesTab)
+        for panel in ("#panel-last", "#panel-schedule", "#panel-history"):
+            await tab.query_one(panel).remove()
+        bridge.gate.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert app.is_running and not _failed_workers(app)
+
+    run_app(app, scenario)
+
+
+def test_a_late_data_read_lands_quietly_when_its_body_is_gone():
+    bridge = _held(FakeBridge, "metrics")
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
+        await wait_until(pilot, bridge.started.is_set)
+        await app.screen.query_one(DataTab).query_one("#data-body").remove()
+        bridge.gate.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert app.is_running and not _failed_workers(app)
+
+    run_app(app, scenario)

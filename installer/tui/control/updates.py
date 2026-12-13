@@ -26,6 +26,7 @@ from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.css.query import NoMatches
 from textual.widget import Widget
 from textual.widgets import Button, DataTable, Input, Static, Switch
 
@@ -249,21 +250,26 @@ class UpdatesTab(FlowRunMixin, VerticalScroll):
     # ---- drawing ------------------------------------------------------------------
 
     def _draw(self, name: str) -> None:
-        try:
-            if name == "last":
-                self._replace("#last-body", self._build_last())
-            elif name == "schedule":
-                self._draw_schedule()
-            else:
-                self._draw_history()
-        except Exception as exc:  # noqa: BLE001 - odd data shows a card, never a traceback
-            card = broken_panel(exc)
-            if name == "last":
-                self._replace("#last-body", [card])
-            elif name == "schedule":
-                self._show_schedule_card(card.card)
-            else:
-                self._replace("#history-card", [card])
+        # A read can land while the app closes and its panels are already gone: that is
+        # not an error, there is just nothing left to draw on.
+        with contextlib.suppress(NoMatches):
+            try:
+                if name == "last":
+                    self._replace("#last-body", self._build_last())
+                elif name == "schedule":
+                    self._draw_schedule()
+                else:
+                    self._draw_history()
+            except NoMatches:
+                raise
+            except Exception as exc:  # noqa: BLE001 - odd data shows a card, never a traceback
+                card = broken_panel(exc)
+                if name == "last":
+                    self._replace("#last-body", [card])
+                elif name == "schedule":
+                    self._show_schedule_card(card.card)
+                else:
+                    self._replace("#history-card", [card])
 
     def _replace(self, selector: str, widgets: list[Widget]) -> None:
         container = self.query_one(selector)
@@ -397,7 +403,8 @@ class UpdatesTab(FlowRunMixin, VerticalScroll):
             return
         self._saving = False
         if isinstance(outcome, BridgeError):
-            self._show_schedule_card(outcome.card)
+            with contextlib.suppress(NoMatches):  # the panel may be gone as the app closes
+                self._show_schedule_card(outcome.card)
         elif outcome.route is Route.QUEUE and outcome.proposal_id:
             self.app.push_screen(ReviewModal(self.bridge, outcome.proposal_id), self._review_closed)
         elif outcome.route is Route.QUEUE:
@@ -448,11 +455,13 @@ class UpdatesTab(FlowRunMixin, VerticalScroll):
 
     def flow_started(self) -> None:
         """Update now stays off while a run goes."""
-        self.query_one("#update", Button).disabled = True
+        for button in self.query("#update"):
+            button.disabled = True
 
     def flow_ended(self) -> None:
         """Update now is back."""
-        self.query_one("#update", Button).disabled = False
+        for button in self.query("#update"):
+            button.disabled = False
 
     # ---- buttons ------------------------------------------------------------------
 

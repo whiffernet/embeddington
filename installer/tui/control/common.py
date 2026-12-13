@@ -304,11 +304,14 @@ class FlowRunMixin:
         self._run_flow(verb)
 
     def _draw_steps(self) -> None:
+        lane = self.query("#run-steps")
+        if not lane:
+            return
         lines = []
         for name in UPDATE_STEPS:
             mark, word = STEP_MARKS[self._states.get(name)]
             lines.append(f"{mark} {name:<8} {word}".rstrip())
-        self.query_one("#run-steps", Static).update(Text("\n".join(lines)))
+        lane.first(Static).update(Text("\n".join(lines)))
 
     @work(exclusive=True, group="flow-run")
     async def _run_flow(self, verb: str) -> None:
@@ -345,8 +348,8 @@ class FlowRunMixin:
         stopped = self._stopping
         self._verb = None
         self._stopping = False
-        if not self.is_attached:
-            return
+        if not self.is_attached or not self.query("#run-result"):
+            return  # the tab is leaving: no panel left to show the end on
         result = self.query_one("#run-result")
         result.remove_children()
         code = outcome.exit_code if outcome is not None else None
@@ -392,5 +395,6 @@ class FlowRunMixin:
         if not yes or self._verb is None or self._stopping or not self.is_attached:
             return
         self._stopping = True
-        self.query_one("#run-title", Static).update(Text("Stopping…"))
+        for title in self.query("#run-title"):
+            title.update(Text("Stopping…"))
         self._stop_task = asyncio.ensure_future(self.flows.stop())

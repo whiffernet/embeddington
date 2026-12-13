@@ -129,9 +129,12 @@ class DataTab(VerticalScroll):
             widgets = self._build()
         except Exception as exc:  # noqa: BLE001 - odd data shows a card, never a traceback
             widgets = [broken_panel(exc)]
-        body = self.query_one("#data-body")
-        body.remove_children()
-        body.mount(*widgets)
+        body = self.query("#data-body")
+        if not body:  # the app is closing: nothing left to draw on
+            return
+        container = body.first()
+        container.remove_children()
+        container.mount(*widgets)
 
     def _build(self) -> list[Widget]:
         metrics = self.data.get("metrics")
