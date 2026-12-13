@@ -1,7 +1,6 @@
 """The control center shell and its Home tab: panels, failing reads, keys, update and bundle."""
 
 import threading
-import time
 from datetime import datetime, timezone
 
 import pytest
@@ -11,10 +10,18 @@ from installer.tui.app import EmbeddingtonApp
 from installer.tui.bridge import UPDATE_STEPS
 from installer.tui.control import NAV, TAB_BUILDERS, ControlCenter
 from installer.tui.control import home as home_module
+from installer.tui.control.common import StopRunConfirm
 from installer.tui.control.home import HomeTab, relative_time
 from installer.tui.demo import DEMO_NOW, FakeBridge, FakeFlowRunner, block, line, result, step
 from installer.tui.widgets import HistorySquares
-from tests.installer.tui.conftest import press_within, run_app
+from tests.installer.tui.conftest import (
+    on_top,
+    press_within,
+    reads_in_flight,
+    ready,
+    run_app,
+    wait_until,
+)
 
 NAV_IDS = [
     "home",
@@ -41,21 +48,14 @@ def make_app(bridge=None, flows=None):
     return EmbeddingtonApp(bridge, flows, start="control"), bridge, flows
 
 
-async def wait_until(pilot, condition, seconds=5.0):
-    deadline = time.monotonic() + seconds
-    while not condition():
-        if time.monotonic() > deadline:
-            pytest.fail(f"condition not met within {seconds}s")
-        await pilot.pause(0.02)
-
-
 async def loaded(pilot, app):
-    """Wait until every Home read has arrived."""
+    """Wait until every Home read has arrived and what it drew is mounted."""
+    await wait_until(pilot, lambda: on_top(app, ControlCenter))
     home = app.screen.query_one(HomeTab)
     await wait_until(
         pilot, lambda: set(home.data) >= {"status", "metrics", "history", "pending", "cards"}
     )
-    await pilot.pause()
+    await wait_until(pilot, lambda: ready(home))
     return home
 
 
@@ -87,6 +87,7 @@ def test_unbuilt_tabs_are_labelled_placeholders():
     app, _, _ = make_app()
 
     async def scenario(pilot):
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
         screen = app.screen
         assert isinstance(screen, ControlCenter)
         pane = screen.query_one("#tab-claude")
@@ -279,8 +280,8 @@ def test_retires_notice_only_on_single_release_with_date(install, retires, shown
         if shown:
             await press_within(pilot, "tab")  # keyboard path: focus is reachable
             home.query_one("#retire-open", Button).press()
-            await pilot.pause()
-            assert app.screen.query_one(TabbedContent).active == "tab-releases"
+            tabs = app.screen.query_one(TabbedContent)
+            await wait_until(pilot, lambda: tabs.active == "tab-releases")
 
     run_app(app, scenario)
 
@@ -359,6 +360,7 @@ def test_refresh_never_piles_up_reads():
         await wait_until(pilot, bridge.status_started.is_set)
         for _ in range(5):
             await press_within(pilot, "r")
+        # Nothing more may start: a time window on purpose, not a wait for an event.
         await pilot.pause(0.1)
         # Home's and the Updates tab's first reads are in flight: nothing else started
         assert bridge.status_reads == 2
@@ -566,24 +568,28 @@ def test_default_demo_check_run_is_healthy():
 
 def test_q_during_an_update_asks_and_yes_stops_it():
     runner = FakeFlowRunner([scripted_update(pause=True)])
-    app, _, _ = make_app(flows=runner)
+    app, bridge, _ = make_app(flows=runner)
 
     async def scenario(pilot):
         home = await loaded(pilot, app)
         await press_within(pilot, "u")
         await wait_until(pilot, lambda: runner.blocked)
         await press_within(pilot, "q")
-        await pilot.pause()
+        await wait_until(pilot, lambda: on_top(app, StopRunConfirm))
         assert app.is_running and app.screen.__class__.__name__ == "StopRunConfirm"
         await press_within(pilot, "escape")  # No
-        await pilot.pause()
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
         assert runner.running and runner.stops == 0
         await press_within(pilot, "q")
-        await pilot.pause()
+        await wait_until(pilot, lambda: on_top(app, StopRunConfirm))
+        before = len(bridge.calls)
         app.screen.query_one("#yes", Button).press()
         await wait_until(pilot, lambda: not runner.running)
         assert runner.stops == 1
         await wait_until(pilot, lambda: "stopped" in texts(home.query_one("#run-panel")))
+        # The run's end makes every tab read again; let those reads land before the app
+        # closes (a read landing mid-teardown trips a NoMatches in the Data and Updates tabs).
+        await wait_until(pilot, lambda: len(bridge.calls) > before and not reads_in_flight(app))
 
     run_app(app, scenario)
 
@@ -627,6 +633,7 @@ def test_the_run_keys_only_work_on_home():
         await loaded(pilot, app)
         await press_within(pilot, "2")
         await press_within(pilot, "u", "c", "b")
+        # Nothing may start: a time window on purpose, not a wait for an event.
         await pilot.pause(0.1)
         assert runner.runs == [] and ("bundle", ()) not in bridge.calls
 

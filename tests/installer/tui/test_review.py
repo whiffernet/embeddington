@@ -11,7 +11,7 @@ from installer.tui.bridge import PreparedApproval, Preview, make_card
 from installer.tui.demo import DEMO_NOW, FakeBridge
 from installer.tui.review import ReviewModal
 from installer.tui.widgets import CardView
-from tests.installer.tui.conftest import press_within, run_app
+from tests.installer.tui.conftest import focus_and_press, on_top, press_within, run_app, wait_until
 
 PID = "updates-schedule-3f9a1c"
 
@@ -28,18 +28,28 @@ class Host(App):
         self.push_screen(ReviewModal(self.bridge, self.pid), self.results.append)
 
 
+def open_or_closed(app):
+    """True once the modal is up and ready (its worker started), or it has closed."""
+    if app.results:
+        return True
+    return on_top(app, ReviewModal) and not app.screen.closed
+
+
 async def settle(pilot):
+    """Wait for the modal's worker, then for what it drew (or for its close) to land."""
+    app = pilot.app
+    await wait_until(pilot, lambda: open_or_closed(app))
     try:
-        await pilot.app.workers.wait_for_complete()
+        await app.workers.wait_for_complete()
     except WorkerCancelled:
         pass  # the modal closed while its worker was returning: the work is done
+    await wait_until(pilot, lambda: open_or_closed(app))
     await pilot.pause()
 
 
 async def approve_with_keys(pilot, app):
     """Move focus to Approve on purpose (it never starts there), then press Enter."""
-    app.screen.query_one("#approve").focus()
-    await press_within(pilot, "enter")
+    await focus_and_press(pilot, app.screen.query_one("#approve"), "enter")
 
 
 def texts(app):
@@ -347,7 +357,7 @@ def test_double_approve_calls_approve_once():
         modal = app.screen
         modal._approve_pressed()  # a second press while the worker runs
         await press_within(pilot, "enter")
-        await pilot.pause()
+        await wait_until(pilot, lambda: started)
         assert started == [PID]
         release.set()
         await settle(pilot)
@@ -372,8 +382,9 @@ def test_escape_closes_while_prepare_hangs_and_a_late_result_is_dropped():
     app = Host(bridge)
 
     async def scenario(pilot):
-        await pilot.pause()
+        await wait_until(pilot, lambda: on_top(app, ReviewModal))
         await press_within(pilot, "escape")
+        await wait_until(pilot, lambda: app.results)
         assert app.results == [None]
         release.set()
         await settle(pilot)  # the late prepare result lands on a closed modal: no crash

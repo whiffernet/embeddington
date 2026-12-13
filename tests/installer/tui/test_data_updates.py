@@ -1,7 +1,5 @@
 """The Data and Updates tabs: charts and volumes, the schedule, the history table, update now."""
 
-import time
-
 import pytest
 from textual.widgets import Button, DataTable, Input, Static, Switch
 
@@ -9,12 +7,21 @@ from installer.tui.app import EmbeddingtonApp
 from installer.tui.bridge import UPDATE_STEPS, Route, SetOutcome, make_card
 from installer.tui.control import TAB_BUILDERS, ControlCenter
 from installer.tui.control import common as common_module
+from installer.tui.control.common import StopRunConfirm
 from installer.tui.control.data import DataTab
 from installer.tui.control.updates import UpdatesTab
 from installer.tui.demo import DEMO_NOW, FakeBridge, FakeFlowRunner, block, line, result, step
 from installer.tui.review import ReviewModal
 from installer.tui.widgets import BarChart, CardView
-from tests.installer.tui.conftest import press_within, run_app
+from tests.installer.tui.conftest import (
+    focus_and_press,
+    on_top,
+    press_within,
+    reads_in_flight,
+    ready,
+    run_app,
+    wait_until,
+)
 
 TIME_MESSAGE = "Use a time like 06:00 (24-hour)."
 
@@ -31,14 +38,6 @@ def make_app(bridge=None, flows=None):
     return EmbeddingtonApp(bridge, flows, start="control"), bridge, flows
 
 
-async def wait_until(pilot, condition, seconds=5.0):
-    deadline = time.monotonic() + seconds
-    while not condition():
-        if time.monotonic() > deadline:
-            pytest.fail(f"condition not met within {seconds}s")
-        await pilot.pause(0.02)
-
-
 def texts(node):
     parts = []
     for w in node.query("*"):
@@ -50,20 +49,22 @@ def texts(node):
 
 
 async def open_data(pilot, app):
+    await wait_until(pilot, lambda: on_top(app, ControlCenter))
     await press_within(pilot, "2")
     tab = app.screen.query_one(DataTab)
     await wait_until(pilot, lambda: "metrics" in tab.data and not tab._inflight)
-    await pilot.pause()
+    await wait_until(pilot, lambda: ready(tab))
     return tab
 
 
 async def open_updates(pilot, app):
+    await wait_until(pilot, lambda: on_top(app, ControlCenter))
     await press_within(pilot, "3")
     tab = app.screen.query_one(UpdatesTab)
     await wait_until(
         pilot, lambda: {"status", "history", "settings"} <= set(tab.data) and not tab._inflight
     )
-    await pilot.pause()
+    await wait_until(pilot, lambda: ready(tab))
     return tab
 
 
@@ -256,9 +257,8 @@ def test_updates_time_change_just_do_it_calls_set_setting():
     async def scenario(pilot):
         tab = await open_updates(pilot, app)
         field = tab.query_one("#time", Input)
-        field.focus()
         field.value = ""
-        await press_within(pilot, "0", "7", "colon", "3", "0", "enter")
+        await focus_and_press(pilot, field, "0", "7", "colon", "3", "0", "enter")
         await wait_until(pilot, lambda: calls(bridge, "set_setting"))
         assert calls(bridge, "set_setting") == [("set_setting", ("updates.time", "07:30"))]
         assert not isinstance(app.screen, ReviewModal)
@@ -274,10 +274,9 @@ def test_updates_bad_time_says_so_and_calls_nothing():
     async def scenario(pilot):
         tab = await open_updates(pilot, app)
         field = tab.query_one("#time", Input)
-        field.focus()
         field.value = ""
-        await press_within(pilot, "2", "5", "colon", "9", "9", "enter")
-        await pilot.pause()
+        await focus_and_press(pilot, field, "2", "5", "colon", "9", "9", "enter")
+        await wait_until(pilot, lambda: TIME_MESSAGE in texts(tab.query_one("#panel-schedule")))
         assert TIME_MESSAGE in texts(tab.query_one("#panel-schedule"))
         assert not calls(bridge, "set_setting")
 
@@ -292,16 +291,17 @@ def test_updates_enable_queues_and_opens_review():
         tab = await open_updates(pilot, app)
         switch = tab.query_one("#enabled", Switch)
         assert switch.value is False
-        switch.focus()
-        await press_within(pilot, "enter")
-        await wait_until(pilot, lambda: isinstance(app.screen, ReviewModal))
+        await focus_and_press(pilot, switch, "enter")
+        await wait_until(pilot, lambda: on_top(app, ReviewModal))
+        modal = app.screen
+        await wait_until(pilot, lambda: not modal.query_one("#approve", Button).disabled)
         assert calls(bridge, "set_setting") == [("set_setting", ("updates.enabled", "on"))]
         pid = calls(bridge, "set_setting") and bridge.proposals[-1].id
         assert app.screen.proposal_id == pid
         assert app.screen.query_one("#not-now", Button).has_focus
         # opens on Not now (R10): leaving changes nothing and the switch goes back
         await press_within(pilot, "escape")
-        await wait_until(pilot, lambda: isinstance(app.screen, ControlCenter))
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
         await wait_until(pilot, lambda: not tab._inflight)
         assert switch.value is False
         assert len(calls(bridge, "set_setting")) == 1  # the read-back did not set anything
@@ -317,9 +317,8 @@ def test_updates_set_setting_failure_shows_a_card_and_keeps_value():
     async def scenario(pilot):
         tab = await open_updates(pilot, app)
         field = tab.query_one("#time", Input)
-        field.focus()
         field.value = "07:30"
-        await press_within(pilot, "enter")
+        await focus_and_press(pilot, field, "enter")
         await wait_until(pilot, lambda: "EMB-72" in texts(tab))
         assert len(tab.query("#panel-schedule CardView")) == 1
 
@@ -470,24 +469,28 @@ def test_a_failed_update_shows_its_card():
 
 def test_q_during_an_update_asks_and_yes_stops_it():
     runner = FakeFlowRunner([scripted_update()])
-    app, _, _ = make_app(flows=runner)
+    app, bridge, _ = make_app(flows=runner)
 
     async def scenario(pilot):
         tab = await open_updates(pilot, app)
         await press_within(pilot, "u")
         await wait_until(pilot, lambda: runner.blocked)
         await press_within(pilot, "q")
-        await pilot.pause()
+        await wait_until(pilot, lambda: on_top(app, StopRunConfirm))
         assert app.is_running and app.screen.__class__.__name__ == "StopRunConfirm"
         await press_within(pilot, "escape")  # No
-        await pilot.pause()
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
         assert runner.running and runner.stops == 0
         await press_within(pilot, "q")
-        await pilot.pause()
+        await wait_until(pilot, lambda: on_top(app, StopRunConfirm))
+        before = len(bridge.calls)
         app.screen.query_one("#yes", Button).press()
         await wait_until(pilot, lambda: not runner.running)
         assert runner.stops == 1
         await wait_until(pilot, lambda: "stopped" in texts(tab.query_one("#run-panel")))
+        # The run's end makes every tab read again; let those reads land before the app
+        # closes (a read landing mid-teardown trips a NoMatches in UpdatesTab._replace).
+        await wait_until(pilot, lambda: len(bridge.calls) > before and not reads_in_flight(app))
 
     run_app(app, scenario)
 
@@ -526,6 +529,7 @@ def test_a_late_read_after_updates_is_gone_does_nothing():
     app, _, _ = make_app(bridge)
 
     async def scenario(pilot):
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
         await press_within(pilot, "3")
         await wait_until(pilot, bridge.started.is_set)
         await app.screen.query_one(UpdatesTab).remove()
@@ -556,8 +560,7 @@ def test_a_late_set_setting_result_after_leaving_does_nothing():
 
     async def scenario(pilot):
         tab = await open_updates(pilot, app)
-        tab.query_one("#enabled", Switch).focus()
-        await press_within(pilot, "enter")
+        await focus_and_press(pilot, tab.query_one("#enabled", Switch), "enter")
         await wait_until(pilot, bridge.started.is_set)
         await tab.remove()
         bridge.gate.set()
@@ -592,8 +595,7 @@ def test_a_queued_change_without_an_id_says_waiting_not_saved():
 
     async def scenario(pilot):
         tab = await open_updates(pilot, app)
-        tab.query_one("#enabled", Switch).focus()
-        await press_within(pilot, "enter")
+        await focus_and_press(pilot, tab.query_one("#enabled", Switch), "enter")
         await wait_until(pilot, lambda: calls(bridge, "set_setting"))
         await wait_until(pilot, lambda: any("waiting in Pending" in n.message for n in notes(app)))
         assert not any(n.message == "Saved." for n in notes(app))
@@ -619,6 +621,7 @@ def test_update_now_button_on_updates_while_home_runs_says_busy_and_starts_nothi
         await wait_until(
             pilot, lambda: any("Another update or check" in n.message for n in notes(app))
         )
+        # Nothing more may start: a time window on purpose, not a wait for an event.
         await pilot.pause(0.1)
         assert len(runner.runs) == 1
         runner.release()
@@ -642,6 +645,7 @@ def test_update_button_on_home_while_updates_runs_says_busy_and_starts_nothing()
         await wait_until(
             pilot, lambda: any("Another update or check" in n.message for n in notes(app))
         )
+        # Nothing more may start: a time window on purpose, not a wait for an event.
         await pilot.pause(0.1)
         assert len(runner.runs) == 1
         runner.release()

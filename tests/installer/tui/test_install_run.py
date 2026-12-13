@@ -31,7 +31,14 @@ from installer.tui.install.run import (
 )
 from installer.tui.review import ReviewModal
 from installer.tui.widgets import CardView
-from tests.installer.tui.conftest import press_within, run_app
+from tests.installer.tui.conftest import (
+    focus_and_press,
+    mounted,
+    on_top,
+    press_within,
+    run_app,
+    wait_until,
+)
 
 FAKE = Path(__file__).with_name("fake_flow.py")
 RUNTIME_ID = "runtime-install-ab12cd"
@@ -61,38 +68,6 @@ def run_host(runner, answers=None, size_bytes=None, bridge=None):
     return Host(lambda _app: RunScreen(runner, answers, size_bytes, bridge=bridge), bridge)
 
 
-async def wait_until(pilot, condition, seconds=5.0):
-    """Pause until ``condition()`` is true; fail the test when it isn't within ``seconds``."""
-    deadline = time.monotonic() + seconds
-    while not condition():
-        if time.monotonic() > deadline:
-            pytest.fail(f"condition not met within {seconds}s")
-        await pilot.pause(0.02)
-
-
-def on_top(app, kind) -> bool:
-    """True once a ``kind`` screen is on top *and mounted*.
-
-    ``push_screen`` puts a screen on the stack at once; its ``compose`` and ``on_mount``
-    (which can move focus, as the receipt's and the stop question's do) run later on the
-    message loop. A key pressed in between lands wherever ``on_mount`` then puts focus.
-    ``is_mounted`` is set only after ``on_mount`` has run and every composed child is
-    mounted, so it is the event to wait for.
-    """
-    screen = app.screen
-    return isinstance(screen, kind) and screen.is_mounted
-
-
-def mounted(screen, selector) -> bool:
-    """True once ``selector`` matches and every match is mounted (composed, on_mount run).
-
-    ``mount`` adds a widget to the DOM at once, before its ``compose`` has run: a card
-    found by ``query`` can still be empty.
-    """
-    found = screen.query(selector)
-    return bool(found) and all(node.is_mounted for node in found)
-
-
 def texts(screen):
     return "\n".join(str(s.render()) for s in screen.query(Static))
 
@@ -116,9 +91,8 @@ def done_doc(**extra):
 
 
 async def press_button(pilot, screen, selector):
-    screen.query_one(selector, Button).focus()
-    await press_within(pilot, "enter")
-    await pilot.pause()
+    """Press Enter on a button once its screen is ready and the button has the focus."""
+    await focus_and_press(pilot, screen.query_one(selector, Button), "enter")
 
 
 async def walk_to_run(pilot, app):
@@ -291,8 +265,7 @@ def test_answers_file_is_private_and_removed_after(tmp_path):
         assert json.loads(path.read_text()) == {"updates": "on"}
         runner.release()
         await wait_until(pilot, lambda: not runner.running)
-        await pilot.pause()
-        assert list(tmp_path.glob("answers-*.json")) == []
+        await wait_until(pilot, lambda: list(tmp_path.glob("answers-*.json")) == [])
 
     run_app(app, scenario)
 
@@ -699,15 +672,14 @@ def test_install_survives_resize(tmp_path):
         await wait_until(pilot, lambda: runner.blocked)
         run = app.screen
         await pilot.resize_terminal(70, 20)
-        await pilot.pause()
+        await wait_until(pilot, lambda: mounted(run, "SizeNotice"))
         assert "70×20" in texts(run)  # the size notice is up, over the scoreboard
         runner.release()
         await wait_until(pilot, lambda: frame(run, 2).word == "rolling")
         assert frame(run, 1).word == "strike"
         assert runner.running
         await pilot.resize_terminal(100, 32)
-        await pilot.pause()
-        assert not run.query("SizeNotice")
+        await wait_until(pilot, lambda: not run.query("SizeNotice"))
         runner.release()
         await wait_until(pilot, lambda: on_top(app, DoneScreen))
         assert frame(run, 2).word == "strike"
@@ -723,7 +695,7 @@ def test_done_shows_the_receipt_verbatim():
     app = Host(lambda _app: DoneScreen(doc))
 
     async def scenario(pilot):
-        await pilot.pause()
+        await wait_until(pilot, lambda: on_top(app, DoneScreen))
         shown = texts(app.screen)
         assert DONE_HEADER == "She's a real graph, man."
         assert DONE_HEADER in shown

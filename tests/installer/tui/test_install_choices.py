@@ -14,7 +14,14 @@ from installer.tui.install.pickers import RuntimePicker
 from installer.tui.install.run import RunScreen
 from installer.tui.install.welcome import NOTE, WelcomeScreen
 from installer.tui.widgets import CardView
-from tests.installer.tui.conftest import press_within, run_app
+from tests.installer.tui.conftest import (
+    focus_and_press,
+    on_top,
+    press_within,
+    ready,
+    run_app,
+    wait_until,
+)
 
 TIME_MESSAGE = "Use a time like 06:00 (24-hour)."
 
@@ -31,7 +38,10 @@ class Host(App):
 
 
 async def settle(pilot):
+    """Wait for the top screen to be ready, its workers to finish, and what they drew."""
+    await wait_until(pilot, lambda: ready(pilot.app.screen))
     await pilot.app.workers.wait_for_complete()
+    await wait_until(pilot, lambda: ready(pilot.app.screen))
     await pilot.pause()
 
 
@@ -45,9 +55,13 @@ def choices_host(bridge=None):
 
 
 async def press_install(pilot, app):
-    app.screen.query_one("#install").focus()
-    await press_within(pilot, "enter")
-    await pilot.pause()
+    """Press Install, then wait for the screen's answer (a Host's) or for it to close."""
+    screen = app.screen
+    await focus_and_press(pilot, screen.query_one("#install"), "enter")
+    if isinstance(app, Host):
+        await wait_until(pilot, lambda: app.results)
+    else:
+        await wait_until(pilot, lambda: app.screen is not screen and ready(app.screen))
 
 
 def test_welcome_shows_each_finding_with_word_and_note():
@@ -169,7 +183,7 @@ def test_unknown_question_renders_as_select():
         select = app.screen.query_one("#answer-brand_new", Select)
         assert select.value == "a"
         select.value = "b"
-        await pilot.pause()
+        await wait_until(pilot, lambda: "brand_new" in app.screen.given)
         await press_install(pilot, app)
         assert app.results[0]["brand_new"] == "b"
         assert "brand_new" in app.results[0].given
@@ -185,11 +199,11 @@ def test_bad_time_disables_install_with_message():
         field = app.screen.query_one("#answer-updates_time", Input)
         assert field.value == "06:00"
         field.value = "25:00"
-        await pilot.pause()
+        await wait_until(pilot, lambda: app.screen.query_one("#install", Button).disabled)
         assert app.screen.query_one("#install", Button).disabled
         assert TIME_MESSAGE in texts(app)
         field.value = "7:30"
-        await pilot.pause()
+        await wait_until(pilot, lambda: not app.screen.query_one("#install", Button).disabled)
         assert not app.screen.query_one("#install", Button).disabled
         assert TIME_MESSAGE not in texts(app)
         await press_install(pilot, app)
@@ -207,7 +221,7 @@ def test_changed_answers_are_marked_given():
         app.screen.query_one("#answer-claude_code", Select).value = "no"
         # picking the value it already has is not a change
         app.screen.query_one("#answer-updates", Select).value = "on"
-        await pilot.pause()
+        await wait_until(pilot, lambda: "claude_code" in app.screen.given)
         await press_install(pilot, app)
         answers = app.results[0]
         assert answers["claude_code"] == "no"
@@ -223,12 +237,13 @@ def test_change_button_opens_runtime_picker_and_records_the_pick():
         await settle(pilot)
         for qid in ("install_dir", "runtime", "releases"):
             assert app.screen.query_one(f"#change-{qid}", Button)
-        app.screen.query_one("#change-runtime").focus()
-        await press_within(pilot, "enter")
-        await pilot.pause()
+        await focus_and_press(pilot, app.screen.query_one("#change-runtime"), "enter")
+        await wait_until(pilot, lambda: on_top(app, RuntimePicker))
         assert isinstance(app.screen, RuntimePicker)
         await press_within(pilot, "down", "enter")
-        await pilot.pause()
+        await wait_until(
+            pilot, lambda: on_top(app, ChoicesScreen) and "runtime" in app.screen.given
+        )
         assert isinstance(app.screen, ChoicesScreen)
         assert "Install Colima" in texts(app)
         await press_install(pilot, app)
@@ -243,11 +258,10 @@ def test_picker_modal_escape_changes_nothing():
 
     async def scenario(pilot):
         await settle(pilot)
-        app.screen.query_one("#change-runtime").focus()
-        await press_within(pilot, "enter")
-        await pilot.pause()
+        await focus_and_press(pilot, app.screen.query_one("#change-runtime"), "enter")
+        await wait_until(pilot, lambda: on_top(app, RuntimePicker))
         await press_within(pilot, "escape")
-        await pilot.pause()
+        await wait_until(pilot, lambda: on_top(app, ChoicesScreen))
         assert isinstance(app.screen, ChoicesScreen)
         await press_install(pilot, app)
         assert app.results[0].given == set()
@@ -290,18 +304,19 @@ def test_next_and_back_navigation_under_timeout():
     app = EmbeddingtonApp(bridge, FakeFlowRunner(), start="install")
 
     async def scenario(pilot):
+        await wait_until(pilot, lambda: on_top(app, WelcomeScreen))
         await settle(pilot)
         assert isinstance(app.screen, WelcomeScreen)
         assert isinstance(app.screen_stack[0], InstallFlow)
-        app.screen.query_one("#next").focus()
-        await press_within(pilot, "enter")
+        await focus_and_press(pilot, app.screen.query_one("#next"), "enter")
+        await wait_until(pilot, lambda: on_top(app, ChoicesScreen))
         await settle(pilot)
         assert isinstance(app.screen, ChoicesScreen)
         await press_within(pilot, "escape")
-        await pilot.pause()
+        await wait_until(pilot, lambda: on_top(app, WelcomeScreen))
         assert isinstance(app.screen, WelcomeScreen)
-        app.screen.query_one("#next").focus()
-        await press_within(pilot, "enter")
+        await focus_and_press(pilot, app.screen.query_one("#next"), "enter")
+        await wait_until(pilot, lambda: on_top(app, ChoicesScreen))
         await settle(pilot)
         await press_install(pilot, app)
         flow = app.screen_stack[0]
@@ -317,9 +332,9 @@ def test_quit_button_exits():
     app = EmbeddingtonApp(FakeBridge(), FakeFlowRunner(), start="install")
 
     async def scenario(pilot):
+        await wait_until(pilot, lambda: on_top(app, WelcomeScreen))
         await settle(pilot)
-        app.screen.query_one("#quit").focus()
-        await press_within(pilot, "enter")
+        await focus_and_press(pilot, app.screen.query_one("#quit"), "enter")
 
     run_app(app, scenario)
     assert app.return_code == 0
@@ -369,7 +384,7 @@ def test_odd_questions_never_break_the_screen():
         # the odd-id question is a working select
         odd = app.screen.query_one("#answer-has_space_and_dot", Select)
         odd.value = "b"
-        await pilot.pause()
+        await wait_until(pilot, lambda: "has space.and dot" in app.screen.given)
         await press_install(pilot, app)
         answers = app.results[0]
         assert answers["has space.and dot"] == "b"
@@ -389,12 +404,11 @@ def test_picker_with_odd_options_opens_without_crashing():
 
     async def scenario(pilot):
         await settle(pilot)
-        app.screen.query_one("#change-runtime").focus()
-        await press_within(pilot, "enter")
-        await pilot.pause()
+        await focus_and_press(pilot, app.screen.query_one("#change-runtime"), "enter")
+        await wait_until(pilot, lambda: on_top(app, RuntimePicker))
         assert isinstance(app.screen, RuntimePicker)
         await press_within(pilot, "escape")
-        await pilot.pause()
+        await wait_until(pilot, lambda: on_top(app, ChoicesScreen))
         assert isinstance(app.screen, ChoicesScreen)
 
     run_app(app, scenario)
@@ -435,9 +449,9 @@ def test_late_state_folder_read_after_escape_is_harmless():
         app = Host(lambda: ChoicesScreen(bridge, plan))
 
         async def scenario(pilot):
-            await pilot.pause()
+            await wait_until(pilot, lambda: on_top(app, ChoicesScreen))
             await press_within(pilot, "escape")
-            await pilot.pause()
+            await wait_until(pilot, lambda: app.results)
             assert app.results == [None]
             bridge.gate.set()
             await settle(pilot)
@@ -451,7 +465,7 @@ def test_late_welcome_reads_after_escape_are_harmless():
         app = Host(lambda: WelcomeScreen(bridge))
 
         async def scenario(pilot):
-            await pilot.pause()
+            await wait_until(pilot, lambda: on_top(app, WelcomeScreen))
             app.pop_screen()
             await pilot.pause()
             bridge.gate.set()

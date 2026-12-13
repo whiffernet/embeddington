@@ -1,13 +1,14 @@
 """The app shell: five themes, the saved theme, the theme picker, the size notice, quitting."""
 
 import pytest
+from textual.command import CommandList, CommandPalette
 
-from installer.tui.app import EmbeddingtonApp, SizeNotice
+from installer.tui.app import EmbeddingtonApp, SizeNotice, ThemePicker
 from installer.tui.control import ControlCenter
 from installer.tui.demo import FakeBridge, FakeFlowRunner
 from installer.tui.install import InstallFlow, WelcomeScreen
 from installer.tui.themes import DEFAULT_THEME, THEMES
-from tests.installer.tui.conftest import press_within, run_app
+from tests.installer.tui.conftest import mounted, on_top, press_within, ready, run_app, wait_until
 
 FIELDS = (
     "primary",
@@ -33,14 +34,25 @@ PALETTES = {
 }
 
 
+LINE = "Make the window at least 80×24 — it's {} now."
+
+
 def make_app(start="control", **bridge_kwargs):
     bridge = FakeBridge(**bridge_kwargs)
     return EmbeddingtonApp(bridge, FakeFlowRunner(), start=start), bridge
 
 
 async def settle(pilot):
+    """Wait for the top screen to be ready and every worker to finish."""
+    await wait_until(pilot, lambda: ready(pilot.app.screen))
     await pilot.app.workers.wait_for_complete()
+    await wait_until(pilot, lambda: ready(pilot.app.screen))
     await pilot.pause()
+
+
+async def open_theme_picker(pilot):
+    await press_within(pilot, "t")
+    await wait_until(pilot, lambda: on_top(pilot.app, ThemePicker))
 
 
 def theme_saves(bridge):
@@ -70,6 +82,7 @@ def test_app_starts_on_the_asked_for_screen(start, screen):
         await settle(pilot)
         assert isinstance(app.screen_stack[0], screen)
         if start == "install":  # the install flow opens on what I found
+            await wait_until(pilot, lambda: on_top(app, WelcomeScreen))
             assert isinstance(app.screen, WelcomeScreen)
 
     run_app(app, scenario)
@@ -112,7 +125,10 @@ def test_pick_theme_saves_setting():
 
     async def scenario(pilot):
         await settle(pilot)
-        await press_within(pilot, "t", "down", "enter")
+        await open_theme_picker(pilot)
+        await press_within(pilot, "down", "enter")
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
+        await wait_until(pilot, lambda: theme_saves(bridge))
         await settle(pilot)
         assert app.theme == "synthwave"
         assert theme_saves(bridge) == [("ui.theme", "synthwave")]
@@ -126,7 +142,9 @@ def test_pick_theme_escape_changes_nothing():
 
     async def scenario(pilot):
         await settle(pilot)
-        await press_within(pilot, "t", "down", "escape")
+        await open_theme_picker(pilot)
+        await press_within(pilot, "down", "escape")
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
         await settle(pilot)
         assert app.theme == "lane-oil"
         assert theme_saves(bridge) == []
@@ -140,8 +158,7 @@ def test_pick_theme_lists_only_the_five():
 
     async def scenario(pilot):
         await settle(pilot)
-        await press_within(pilot, "t")
-        await pilot.pause()
+        await open_theme_picker(pilot)
         assert app.screen.theme_names() == list(PALETTES)
 
     run_app(app, scenario)
@@ -153,8 +170,12 @@ def test_builtin_palette_theme_is_not_saved():
     async def scenario(pilot):
         await settle(pilot)
         app.action_change_theme()  # the command palette's theme search (Ctrl+P → Theme)
-        await pilot.pause()
-        await press_within(pilot, *"nord", "enter")
+        await wait_until(pilot, lambda: on_top(app, CommandPalette))
+        await press_within(pilot, *"nord")
+        palette = app.screen
+        await wait_until(pilot, lambda: picked(palette) == "nord")
+        await press_within(pilot, "enter")
+        await wait_until(pilot, lambda: app.theme == "nord")
         await settle(pilot)
         assert app.theme == "nord"
         assert theme_saves(bridge) == []
@@ -162,8 +183,21 @@ def test_builtin_palette_theme_is_not_saved():
     run_app(app, scenario)
 
 
+def picked(palette):
+    """The theme the command palette would pick on Enter, or None while it is searching."""
+    commands = palette.query_one(CommandList)
+    if commands.highlighted is None:
+        return None
+    return str(commands.get_option_at_index(commands.highlighted).prompt)
+
+
 def notice_text(app):
     return str(app.screen.query_one(SizeNotice).content)
+
+
+def notice_says(app, text):
+    """True once the size notice is up and reads ``text``."""
+    return mounted(app.screen, "SizeNotice") and notice_text(app) == text
 
 
 def test_small_terminal_notice_and_recovery():
@@ -173,15 +207,14 @@ def test_small_terminal_notice_and_recovery():
         await settle(pilot)
         before = app.screen
         await pilot.resize_terminal(72, 20)
-        await pilot.pause()
+        await wait_until(pilot, lambda: notice_says(app, LINE.format("72×20")))
         assert notice_text(app) == "Make the window at least 80×24 — it's 72×20 now."
         assert app.screen is before  # a layer over the screen, not a screen switch
         await pilot.resize_terminal(79, 30)
-        await pilot.pause()
+        await wait_until(pilot, lambda: notice_says(app, LINE.format("79×30")))
         assert notice_text(app) == "Make the window at least 80×24 — it's 79×30 now."
         await pilot.resize_terminal(100, 32)
-        await pilot.pause()
-        assert not app.screen.query(SizeNotice)
+        await wait_until(pilot, lambda: not app.screen.query(SizeNotice))
         assert app.screen is before
 
     run_app(app, scenario)
@@ -191,6 +224,7 @@ def test_small_terminal_at_start_shows_the_notice():
     app, _ = make_app(start="install")
 
     async def scenario(pilot):
+        await wait_until(pilot, lambda: on_top(app, WelcomeScreen))
         await settle(pilot)
         assert isinstance(app.screen, WelcomeScreen)
         assert notice_text(app) == "Make the window at least 80×24 — it's 72×20 now."
@@ -205,16 +239,15 @@ def test_size_notice_follows_screen_changes():
         await settle(pilot)
         base = app.screen
         await pilot.resize_terminal(80, 23)
-        await pilot.pause()
-        await press_within(pilot, "t")
-        await pilot.pause()
+        await wait_until(pilot, lambda: notice_says(app, LINE.format("80×23")))
+        await open_theme_picker(pilot)
+        await wait_until(pilot, lambda: notice_says(app, LINE.format("80×23")))
         assert app.screen is not base
         assert notice_text(app) == "Make the window at least 80×24 — it's 80×23 now."
         await pilot.resize_terminal(80, 24)
-        await pilot.pause()
-        assert not app.screen.query(SizeNotice)
+        await wait_until(pilot, lambda: not app.screen.query(SizeNotice))
         await press_within(pilot, "escape")
-        await pilot.pause()
+        await wait_until(pilot, lambda: app.screen is base and ready(base))
         assert app.screen is base and not base.query(SizeNotice)
 
     run_app(app, scenario, size=(100, 32))
@@ -234,8 +267,7 @@ def test_q_quits_from_control():
     async def scenario(pilot):
         await settle(pilot)
         await press_within(pilot, "q")
-        await pilot.pause()
-        assert not app.is_running
+        await wait_until(pilot, lambda: not app.is_running)
 
     run_app(app, scenario)
     assert app.return_code == 0
