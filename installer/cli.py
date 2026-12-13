@@ -434,7 +434,7 @@ _COMMAND_NOT_ON_PATH = (
 _COMMAND_READY = "[green]✓[/green] embeddington command ready — try embeddington status"
 
 
-def _command_step(console, deps, args, input_fn):
+def _command_step(console, deps, args, input_fn, steps=None):
     """Put the ``embeddington`` command in place and say how it went.
 
     The shim is idempotent and silent; the PATH question is only asked when the shim is
@@ -451,6 +451,7 @@ def _command_step(console, deps, args, input_fn):
             "command_target_present" and "resync_venv").
         args: parsed CLI args (needs .yes).
         input_fn: prompt reader.
+        steps: the `_Steps` tracker, told when the PATH entry was proposed, or None.
 
     Returns:
         A ready-to-print receipt line.
@@ -473,7 +474,9 @@ def _command_step(console, deps, args, input_fn):
     outcome = deps["offer_path_entry"](console, args.yes, input_fn)
     if outcome == "pending-unattended":
         try:
-            deps["propose"]("path-entry", {}, "Put the embeddington command on your PATH.")
+            queued = deps["propose"]("path-entry", {}, "Put the embeddington command on your PATH.")
+            if steps is not None:
+                steps.proposed("path-entry", queued)
         except errors.SetupError as exc:
             # Cron runs with SHELL=/bin/sh, and fish has no profile we edit: there is
             # nothing to propose, so the one-line manual note below stands.
@@ -601,7 +604,7 @@ def _release_lines(doc, label):
     return [escape(line) for line in lines]
 
 
-def _after_releases(console, deps, result, *, flow):
+def _after_releases(console, deps, result, *, flow, steps=None):
     """Queue a release run's proposals; journal its failed releases' cards and return them.
 
     A proposal that can't be queued is said, and the run still finishes: the update did
@@ -614,6 +617,7 @@ def _after_releases(console, deps, result, *, flow):
         deps: the step-function bundle (``propose``).
         result: ``run_import``'s result.
         flow: The flow the journal records ("install", "repair", "update").
+        steps: The `_Steps` tracker, told when a proposal was queued, or None.
 
     Returns:
         The failed releases' cards, to show after the receipt.
@@ -626,7 +630,9 @@ def _after_releases(console, deps, result, *, flow):
     for proposal in doc.get("proposals", []):
         kind, name = proposal["kind"], proposal["release"]
         try:
-            deps["propose"](kind, {"release": name}, proposal["why"])
+            queued = deps["propose"](kind, {"release": name}, proposal["why"])
+            if steps is not None:
+                steps.proposed(kind, queued)
         except errors.SetupError as exc:
             console.print(
                 f"[yellow]Couldn't queue {escape(kind)} of {escape(name)}: "
@@ -914,11 +920,13 @@ def _update_body(console, deps, args, input_fn, cards, steps):
         deps,
         args,
         password,
-        on_stop=lambda last: cards.extend(_after_releases(console, deps, last, flow="update")),
+        on_stop=lambda last: cards.extend(
+            _after_releases(console, deps, last, flow="update", steps=steps)
+        ),
     )
     did["data_mode"], did["applied"] = result.get("mode"), result.get("applied", 0)
     did["releases"], did["retiring"] = result.get("releases"), _retiring_line(result)
-    cards.extend(_after_releases(console, deps, result, flow="update"))
+    cards.extend(_after_releases(console, deps, result, flow="update", steps=steps))
     deps["record_update"](did["data_mode"], pull_ok=(pull.rc == 0))
 
     # Prompt-free, and idempotent: this is the line that repairs an install wired by an
@@ -954,7 +962,7 @@ def _update_body(console, deps, args, input_fn, cards, steps):
     deps["record_install_path"]()  # keeps the breadcrumb fresh if the clone ever moves
 
     ui.rule(console, "Command")
-    command_line = _command_step(console, deps, args, input_fn)
+    command_line = _command_step(console, deps, args, input_fn, steps)
 
     steps.begin("receipt")
     ui.rule(console, "Receipt")
@@ -1571,6 +1579,13 @@ class _Steps:
         """End the open step as ``state`` instead of done (``skipped``, ``waiting``)."""
         self._end = (state, detail)
 
+    def proposed(self, kind, queued):
+        """Note a proposal made in the open step: ``queued`` (the id propose returned) is
+        None when the change was already in place or refused, which waits for no one.
+        The first kind is the detail."""
+        if queued and self._end[0] != "waiting":
+            self.mark("waiting", kind)
+
     def finish(self):
         """Close the open step, if any."""
         if self._open is not None:
@@ -1646,7 +1661,9 @@ def _install_body(console, deps, st, args, input_fn, cards, steps):
         ),
     )
     cards.extend(
-        _after_releases(console, deps, result, flow="repair" if args.repair else "install")
+        _after_releases(
+            console, deps, result, flow="repair" if args.repair else "install", steps=steps
+        )
     )
     steps.begin("prove")
     points, entities = deps["proof_of_life"](console)
@@ -1678,7 +1695,7 @@ def _install_body(console, deps, st, args, input_fn, cards, steps):
         )
 
     ui.rule(console, "Command")
-    command_line = _command_step(console, deps, args, input_fn)
+    command_line = _command_step(console, deps, args, input_fn, steps)
 
     steps.begin("receipt")
     ui.rule(console, "Receipt")
