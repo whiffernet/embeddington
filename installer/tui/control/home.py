@@ -36,6 +36,7 @@ from installer.tui.bridge import (
 )
 from installer.tui.control.common import (
     TIER_CLASSES,
+    BundleCopyMixin,
     CountsChanged,
     FlowRunMixin,
     now,
@@ -107,7 +108,7 @@ def retire_notice(value: Any, *, today: date | None = None) -> str | None:
     return text.format(date=when.isoformat())
 
 
-class HomeTab(FlowRunMixin, VerticalScroll):
+class HomeTab(BundleCopyMixin, FlowRunMixin, VerticalScroll):
     """Home: notices, the three actions, and the panels.
 
     Attributes:
@@ -527,43 +528,6 @@ class HomeTab(FlowRunMixin, VerticalScroll):
             noun = "check needs" if bad == 1 else "checks need"
             head = Static(f"{bad} {noun} attention.", classes="line w-warn", markup=False)
         return [head, *out]
-
-    # ---- copy for Claude ----------------------------------------------------------
-
-    def copy_for_claude(self) -> None:
-        """Write the debug bundle off the event loop, then copy its text."""
-        self._copy_bundle()
-
-    @work(thread=True, exclusive=True, group="home-bundle")
-    def _copy_bundle(self) -> None:
-        try:
-            path, text = self.bridge.bundle()
-        except BridgeError as err:
-            card = err.card
-        except Exception as exc:  # noqa: BLE001 - the bridge only raises BridgeError; be sure
-            card = unexpected_card(exc)
-        else:
-            with contextlib.suppress(RuntimeError):
-                self.app.call_from_thread(self._bundle_ready, path, text)
-            return
-        with contextlib.suppress(RuntimeError):
-            self.app.call_from_thread(self._bundle_failed, card)
-
-    def _bundle_ready(self, path, text: str) -> None:
-        if not self.is_attached:
-            return
-        self.app.copy_to_clipboard(text)
-        self.app.notify(
-            f"Debug bundle saved to {clean(str(path))} and copied for Claude.", markup=False
-        )
-
-    def _bundle_failed(self, card: dict) -> None:
-        if not self.is_attached:
-            return
-        code, summary = clean(card.get("code") or ""), clean(card.get("summary") or "")
-        self.app.notify(
-            f"The debug bundle couldn't be made: {code} {summary}", severity="error", markup=False
-        )
 
     # ---- buttons ------------------------------------------------------------------
 

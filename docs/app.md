@@ -30,12 +30,12 @@ the command palette, `Escape` closes a window, `q` quits. The window needs to be
   apps, run the installer again and pick another.
 - **Paths**: the install folder and its checks, the state folder (read-only, with how it
   was found) and the data volumes. Moving the install folder isn't in the app yet.
-
 - **Errors**: the recent error cards, newest first, with the one you pick shown in full.
   **Copy for Claude** (or `b`) copies a debug bundle.
 - **Pending**: the changes waiting for you. **Review** (or Enter) shows what a change will
-  do and lets you approve it, reject it or leave it for later. **Reject** drops it without
-  the preview. **Show resolved** also lists the ones already decided.
+  do and lets you approve it, reject it or leave it for later. **Reject** opens the same
+  review, so you see the change before you reject it. **Show resolved** also lists the
+  ones already decided.
 
 The Releases tab is on the way.
 

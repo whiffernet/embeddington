@@ -159,6 +159,8 @@ class ControlCenter(Screen):
             opened = opened or (action == "copy_for_claude" and self._errors_is_open())
             if not opened:
                 return False
+            # ``b`` stays allowed while another flow runs, on purpose: the bundle is read-only
+            # and most useful exactly when a run is stuck. Only u and c wait for the run.
             if action != "copy_for_claude" and self.flow_running:
                 return False
         return True

@@ -22,9 +22,10 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, DataTable, Static
 
-from installer.tui.bridge import BridgeError, clean, one_line
+from installer.tui.bridge import BridgeError, one_line
 from installer.tui.control import common
 from installer.tui.control.common import (
+    BundleCopyMixin,
     CountsChanged,
     broken_panel,
     relative_time,
@@ -39,7 +40,7 @@ SUMMARY_LIMIT = 100
 CODE_LIMIT = 10
 
 
-class ErrorsTab(Vertical):
+class ErrorsTab(BundleCopyMixin, Vertical):
     """Errors: the recent error cards and the selected one in full.
 
     Attributes:
@@ -198,43 +199,6 @@ class ErrorsTab(Vertical):
         event.stop()
         if self.is_attached:
             self._show_detail(event.cursor_row)
-
-    # ---- copy for Claude ----------------------------------------------------------
-
-    def copy_for_claude(self) -> None:
-        """Write the debug bundle off the event loop, then copy its text."""
-        self._copy_bundle()
-
-    @work(thread=True, exclusive=True, group="errors-bundle")
-    def _copy_bundle(self) -> None:
-        try:
-            path, text = self.bridge.bundle()
-        except BridgeError as err:
-            card = err.card
-        except Exception as exc:  # noqa: BLE001 - the bridge only raises BridgeError; be sure
-            card = unexpected_card(exc)
-        else:
-            with contextlib.suppress(RuntimeError):
-                self.app.call_from_thread(self._bundle_ready, path, text)
-            return
-        with contextlib.suppress(RuntimeError):
-            self.app.call_from_thread(self._bundle_failed, card)
-
-    def _bundle_ready(self, path, text: str) -> None:
-        if not self.is_attached:
-            return
-        self.app.copy_to_clipboard(text)
-        self.app.notify(
-            f"Debug bundle saved to {clean(str(path))} and copied for Claude.", markup=False
-        )
-
-    def _bundle_failed(self, card: dict) -> None:
-        if not self.is_attached:
-            return
-        code, summary = clean(card.get("code") or ""), clean(card.get("summary") or "")
-        self.app.notify(
-            f"The debug bundle couldn't be made: {code} {summary}", severity="error", markup=False
-        )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         """Copy for Claude."""

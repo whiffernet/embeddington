@@ -7,9 +7,10 @@ cursor is shown in full below, in a scrolling area, so a long list or a long rea
 pushes the buttons off a small screen.
 
 **Review** (or Enter on a row) opens the `ReviewModal`, which is the only way a change is
-approved: this tab never approves anything itself. **Reject** drops the waiting change
-through ``bridge.reject``. After a review closes, or a reject ends, the list and every
-tab's counts are read again (the nav label reads ``Pending (N)`` while N changes wait).
+approved or rejected: this tab never approves or rejects anything itself. **Reject** opens
+the same review (on Not now), so the person sees the change first and rejects it there.
+After a review closes the list and every tab's counts are read again (the nav label
+reads ``Pending (N)`` while N changes wait).
 
 A failed read shows its own error card in place of the list. Proposal text (titles, who,
 why, results) is untrusted: it is cleaned, shown as plain `Text` and never read as markup.
@@ -78,7 +79,6 @@ class PendingTab(Vertical):
     PendingTab #resolved-label { padding: 1 1 0 2; }
     PendingTab #pending-table { height: auto; max-height: 8; }
     PendingTab #pending-detail { height: 1fr; min-height: 3; padding-top: 1; }
-    PendingTab #pending-action-card { height: auto; max-height: 8; }
     PendingTab .note { color: $text-muted; }
     PendingTab .line { height: auto; }
     """
@@ -99,7 +99,6 @@ class PendingTab(Vertical):
         self._rows: list[Any] = []
         self._resolved = False  # what the last answer was read with
         self._reviewing = False
-        self._busy = False  # a reject is running
         self._shown: str | None = None  # the proposal whose detail is drawn
 
     def compose(self) -> ComposeResult:
@@ -109,7 +108,6 @@ class PendingTab(Vertical):
             yield Button("Reject", id="reject", variant="error", disabled=True)
             yield Static("Show resolved", id="resolved-label", markup=False)
             yield Switch(False, id="show-resolved", animate=False)
-        yield Vertical(id="pending-action-card")
         yield Static(READING, id="pending-note", classes="note", markup=False)
         yield DataTable(id="pending-table", cursor_type="row", zebra_stripes=True)
         yield VerticalScroll(id="pending-detail")
@@ -259,8 +257,8 @@ class PendingTab(Vertical):
         box.mount(Static(Text("\n".join(lines)), classes="line", markup=False))
 
     def _buttons(self) -> None:
-        """Review and Reject work on a waiting change, and not while a reject runs."""
-        waiting = self._selected_waiting() is not None and not self._busy
+        """Review and Reject work on a waiting change."""
+        waiting = self._selected_waiting() is not None
         for button in self.query("#review, #reject"):
             button.disabled = not waiting
 
@@ -295,20 +293,18 @@ class PendingTab(Vertical):
     # ---- review and reject --------------------------------------------------------
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        """Review opens the modal; Reject drops the waiting change."""
+        """Review and Reject both open the review: a change is only rejected after the
+        person has seen it, and the rejecting happens inside the modal."""
         event.stop()
-        if event.button.id == "review":
+        if event.button.id in ("review", "reject"):
             self._review()
-        elif event.button.id == "reject":
-            self._reject()
 
     def _review(self) -> None:
         """Open the review modal for the selected waiting change (on Not now, R10)."""
         proposal = self._selected_waiting()
-        if proposal is None or self._reviewing or self._busy or not self.is_attached:
+        if proposal is None or self._reviewing or not self.is_attached:
             return
         self._reviewing = True
-        self.query_one("#pending-action-card").remove_children()
         self.app.push_screen(ReviewModal(self.bridge, proposal.id), self._review_closed)
 
     def _review_closed(self, result: str | None) -> None:
@@ -319,39 +315,3 @@ class PendingTab(Vertical):
         self.refresh_data()
         if result is not None:
             self.post_message(FlowFinished("review"))
-
-    def _reject(self) -> None:
-        proposal = self._selected_waiting()
-        if proposal is None or self._busy or self._reviewing or not self.is_attached:
-            return
-        self._busy = True
-        self.query_one("#pending-action-card").remove_children()
-        self._buttons()
-        self._do_reject(proposal.id)
-
-    @work(thread=True, group="pending-reject")
-    def _do_reject(self, proposal_id: str) -> None:
-        """Make the engine write off the event loop and hand the outcome back."""
-        try:
-            self.bridge.reject(proposal_id)
-            outcome: BridgeError | None = None
-        except BridgeError as err:
-            outcome = err
-        except Exception as exc:  # noqa: BLE001 - the bridge only raises BridgeError; be sure
-            outcome = BridgeError(unexpected_card(exc))
-        with contextlib.suppress(RuntimeError):
-            self.app.call_from_thread(self._rejected, outcome)
-
-    def _rejected(self, outcome: BridgeError | None) -> None:
-        """The engine answered: show a card, or read again and tell the other tabs."""
-        self._busy = False
-        if not self.is_attached:
-            return
-        if outcome is not None:
-            slot = self.query("#pending-action-card")
-            if slot:
-                slot.first().mount(CardView(outcome.card))
-        else:
-            self.post_message(FlowFinished("review"))
-        self.refresh_data()
-        self._buttons()

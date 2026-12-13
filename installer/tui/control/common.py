@@ -411,3 +411,57 @@ class FlowRunMixin:
         for title in self.query("#run-title"):
             title.update(Text("Stopping…"))
         self._stop_task = asyncio.ensure_future(self.flows.stop())
+
+
+BUNDLE_BUSY_TEXT = "Already copying the bundle."
+
+
+class BundleCopyMixin:
+    """Copy for Claude: write the debug bundle off the event loop, then copy its text.
+
+    Mixed into a tab widget (Home, Errors). A second request while one bundle is being
+    written only says so; it never starts another thread.
+    """
+
+    _bundle_busy = False
+
+    def copy_for_claude(self) -> None:
+        """Write the debug bundle in a worker and copy it (one at a time)."""
+        if self._bundle_busy:
+            self.app.notify(BUNDLE_BUSY_TEXT, markup=False)
+            return
+        self._bundle_busy = True
+        self._copy_bundle()
+
+    @work(thread=True, exclusive=True, group="bundle-copy")
+    def _copy_bundle(self) -> None:
+        try:
+            path, text = self.bridge.bundle()
+        except BridgeError as err:
+            card = err.card
+        except Exception as exc:  # noqa: BLE001 - the bridge only raises BridgeError; be sure
+            card = unexpected_card(exc)
+        else:
+            with contextlib.suppress(RuntimeError):  # the app is closing
+                self.app.call_from_thread(self._bundle_ready, path, text)
+            return
+        with contextlib.suppress(RuntimeError):
+            self.app.call_from_thread(self._bundle_failed, card)
+
+    def _bundle_ready(self, path, text: str) -> None:
+        self._bundle_busy = False
+        if not self.is_attached:
+            return
+        self.app.copy_to_clipboard(text)
+        self.app.notify(
+            f"Debug bundle saved to {clean(str(path))} and copied for Claude.", markup=False
+        )
+
+    def _bundle_failed(self, card: dict) -> None:
+        self._bundle_busy = False
+        if not self.is_attached:
+            return
+        code, summary = clean(card.get("code") or ""), clean(card.get("summary") or "")
+        self.app.notify(
+            f"The debug bundle couldn't be made: {code} {summary}", severity="error", markup=False
+        )

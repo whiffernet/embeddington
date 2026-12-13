@@ -13,7 +13,7 @@ from installer.tui.control.errors import EMPTY_TEXT as ERRORS_EMPTY
 from installer.tui.control.errors import ErrorsTab
 from installer.tui.control.pending import EMPTY_TEXT as PENDING_EMPTY
 from installer.tui.control.pending import PendingTab
-from installer.tui.demo import DEMO_NOW, FakeBridge, FakeFlowRunner
+from installer.tui.demo import DEMO_NOW, FakeBridge, FakeFlowRunner, block, result
 from installer.tui.review import ReviewModal
 from tests.installer.tui.conftest import (
     focus_and_press,
@@ -273,7 +273,7 @@ def test_pending_enter_on_the_row_opens_the_review():
     run_app(app, scenario)
 
 
-def test_pending_reject():
+def test_pending_reject_opens_the_review_and_rejects_only_from_the_modal():
     app, bridge = make_app()
 
     async def scenario(pilot):
@@ -282,7 +282,15 @@ def test_pending_reject():
         tab = await open_pending(pilot, app)
         pid = bridge.proposals[0].id
         await focus_and_press(pilot, tab.query_one("#reject", Button), "enter")
-        await wait_until(pilot, lambda: calls(bridge, "reject") == [("reject", (pid,))])
+        await wait_until(pilot, lambda: on_top(app, ReviewModal))
+        modal = app.screen
+        assert modal.proposal_id == pid
+        await wait_until(pilot, lambda: not modal.query_one("#reject", Button).disabled)
+        assert modal.query_one("#not-now", Button).has_focus  # R10
+        assert calls(bridge, "reject") == []  # the list never rejects
+        await focus_and_press(pilot, modal.query_one("#reject", Button), "enter")
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
+        assert calls(bridge, "reject") == [("reject", (pid,))]
         await wait_until(pilot, lambda: PENDING_EMPTY in texts(tab))
         await wait_until(pilot, lambda: labels(app.screen)["pending"] == "Pending")
         assert bridge.proposals[0].status == "rejected"
@@ -292,17 +300,20 @@ def test_pending_reject():
     run_app(app, scenario)
 
 
-def test_pending_reject_failure_shows_card_and_keeps_the_list():
-    bridge = FakeBridge(fail={"reject": "EMB-81"})
-    app, bridge = make_app(bridge)
+def test_a_stray_enter_on_the_lists_reject_never_rejects():
+    app, bridge = make_app()
 
     async def scenario(pilot):
         tab = await open_pending(pilot, app)
         await focus_and_press(pilot, tab.query_one("#reject", Button), "enter")
-        await wait_until(pilot, lambda: mounted(tab, "CardView") and "EMB-81" in texts(tab))
-        assert "Turn on nightly updates" in texts(tab)
-        assert not tab.query_one("#reject", Button).disabled
+        await wait_until(pilot, lambda: on_top(app, ReviewModal))
+        await wait_until(pilot, lambda: not app.screen.query_one("#approve", Button).disabled)
+        await press_within(pilot, "enter")  # a second stray Enter lands on Not now
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
         await wait_until(pilot, lambda: not reads_in_flight(app))
+        assert calls(bridge, "reject") == [] and calls(bridge, "approve") == []
+        assert bridge.proposals[0].status == "pending"
+        assert labels(app.screen)["pending"] == "Pending (1)"
 
     run_app(app, scenario)
 
@@ -446,6 +457,47 @@ def test_a_late_read_after_the_tab_is_gone_is_harmless():
         tab = await open_pending(pilot, app)
         await tab.remove()
         tab._arrived([], False)  # a late answer must not raise
+        await wait_until(pilot, lambda: not reads_in_flight(app))
+
+    run_app(app, scenario)
+
+
+def test_b_on_errors_works_during_another_flow_and_a_second_press_says_so():
+    import threading
+
+    gate = threading.Event()
+
+    class Slow(FakeBridge):
+        def bundle(self):
+            gate.wait(5)
+            return super().bundle()
+
+    flows = FakeFlowRunner([[block(), result(0, {})]])
+    app = EmbeddingtonApp(Slow(), flows, start="control")
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
+        home = app.screen.home
+        await wait_until(pilot, lambda: ready(home))
+        home.start_flow("check")  # another tab's flow now runs
+        await wait_until(pilot, lambda: flows.blocked)
+        assert app.screen.flow_running
+        await press_within(pilot, "8")
+        tab = app.screen.query_one(ErrorsTab)
+        await wait_until(pilot, lambda: "cards" in tab.data and ready(tab))
+        notes = []
+        app.notify = lambda text, **kw: notes.append(text)
+        copied = []
+        app.copy_to_clipboard = copied.append
+        await press_within(pilot, "b")
+        await wait_until(pilot, lambda: tab._bundle_busy)
+        await press_within(pilot, "b")  # while copying: says so, starts nothing
+        assert notes == ["Already copying the bundle."]
+        gate.set()
+        await wait_until(pilot, lambda: len(copied) == 1 and not tab._bundle_busy)
+        assert len([n for n in notes if "copied for Claude" in n]) == 1
+        flows.release()
+        await wait_until(pilot, lambda: not app.screen.flow_running)
         await wait_until(pilot, lambda: not reads_in_flight(app))
 
     run_app(app, scenario)
