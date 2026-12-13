@@ -21,6 +21,12 @@ from textual.widget import Widget
 
 from tests.installer.engine.conftest import ctx_factory, fake  # noqa: F401 - shared fixtures
 
+HARNESS_CLOSE = -1
+"""The return code ``run_app`` closes an app with when the test left it running.
+
+No real app exits with it, so a test that asserts its app quit (code 0) still has to quit it.
+"""
+
 
 def run_app(
     app: App,
@@ -30,6 +36,13 @@ def run_app(
     timeout: float = 20,
 ) -> None:
     """Run ``scenario`` against ``app`` headless, failing if it takes over ``timeout`` s.
+
+    When the scenario ends with the app still running, the app is closed the way a person
+    closes it, through ``App.exit`` (with :data:`HARNESS_CLOSE`). Textual's ``run_test``
+    would otherwise take the screens down without it: ``is_attached`` then stays True while
+    a screen's widgets are removed children first, so a worker result landing in that
+    window passes its ``is_attached`` guard and looks for a panel that is already gone, a
+    state the real app never reaches.
 
     Args:
         app: The Textual app.
@@ -41,6 +54,8 @@ def run_app(
     async def go() -> None:
         async with app.run_test(size=size) as pilot:
             await scenario(pilot)
+            if app.return_code is None:  # the test left it running: quit as a person would
+                app.exit(return_code=HARNESS_CLOSE)
 
     asyncio.run(asyncio.wait_for(go(), timeout))
 
