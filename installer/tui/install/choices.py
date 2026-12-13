@@ -112,14 +112,16 @@ class SelectModal(ModalScreen["str | None"]):
 
     BINDINGS = [Binding("escape", "close", "Close")]
 
-    def __init__(self, question: dict, current: str) -> None:
+    def __init__(self, question: dict, current: str, card: dict | None = None) -> None:
         """Start with ``current`` highlighted.
 
         Args:
             question: The plan question.
             current: The answer now.
+            card: An error card to show above the list (why a better picker wasn't used).
         """
         super().__init__()
+        self.card = card
         self.question = question
         self.values = [str(o.get("value", "")) for o in question.get("options") or []]
         self.current = current
@@ -127,6 +129,8 @@ class SelectModal(ModalScreen["str | None"]):
     def compose(self) -> ComposeResult:
         """The prompt and the options."""
         with Vertical(id="select-modal"):
+            if self.card is not None:
+                yield CardView(self.card)
             yield Static(
                 one_line(self.question.get("prompt") or "", limit=120),
                 classes="picker-title",
@@ -199,6 +203,7 @@ class ChoicesScreen(Screen[Answers]):
             "releases": self.open_release_picker,
         }
         self._time_ok = True
+        self._reading_offered = False
 
     # ---- layout -------------------------------------------------------------------
 
@@ -338,11 +343,12 @@ class ChoicesScreen(Screen[Answers]):
             self.set_answer(TIME_QUESTION, time)
         self.query_one("#install", Button).disabled = not self._time_ok
 
-    def open_generic_select(self, question: dict) -> None:
-        """Open a list of the question's options (stands in for the real pickers).
+    def open_generic_select(self, question: dict, card: dict | None = None) -> None:
+        """Open a list of the question's options (the fallback when a real picker can't open).
 
         Args:
             question: The plan question.
+            card: An error card to show with the list, saying why this fallback was used.
         """
         qid = question["id"]
 
@@ -350,7 +356,7 @@ class ChoicesScreen(Screen[Answers]):
             if value is not None:
                 self.set_answer(qid, value)
 
-        self.app.push_screen(SelectModal(question, self.answers[qid]), picked)
+        self.app.push_screen(SelectModal(question, self.answers[qid], card), picked)
 
     def _picked(self, qid: str):
         """A picker callback that records the answer unless the picker was left."""
@@ -386,22 +392,27 @@ class ChoicesScreen(Screen[Answers]):
         Args:
             question: The ``releases`` question.
         """
+        if self._reading_offered:
+            return  # a second press while the list is being read
+        self._reading_offered = True
         self._read_offered(question)
 
-    @work(thread=True, group="choices-offered")
+    @work(thread=True, exclusive=True, group="choices-offered")
     def _read_offered(self, question: dict) -> None:
-        """Read what is offered off the event loop; fall back to a plain list on failure."""
+        """Read what is offered off the event loop; on failure pass its card on."""
         try:
             offered = self.bridge.offered_releases()
-        except BridgeError:
-            offered = []
-        self.app.call_from_thread(self._push_release_picker, question, offered)
+        except BridgeError as err:
+            self.app.call_from_thread(self._push_release_picker, question, [], err.card)
+            return
+        self.app.call_from_thread(self._push_release_picker, question, offered, None)
 
-    def _push_release_picker(self, question: dict, offered: list) -> None:
+    def _push_release_picker(self, question: dict, offered: list, card: dict | None) -> None:
+        self._reading_offered = False
         if not self.is_attached:
             return  # the person left before the list came back
         if not offered:
-            self.open_generic_select(question)
+            self.open_generic_select(question, card)
             return
         qid = question["id"]
         picker = ReleasePicker(question["options"], offered)

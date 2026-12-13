@@ -140,7 +140,23 @@ def test_folder_typing_is_debounced():
         await after_debounce(pilot)
         calls = checks_calls(bridge)
         assert len(calls) == before + 1
-        assert calls[-1][1] == ("bcdef",)  # focus selects the old text; typing replaces it
+        assert calls[-1][1] == ("/abcdef",)  # typing appends to the start path
+
+    run_app(app, scenario)
+
+
+def test_folder_refocus_keeps_the_typed_path():
+    bridge = FakeBridge()
+    app = folder_host(bridge, start="~/embeddington")
+
+    async def scenario(pilot):
+        await settle(pilot)
+        field = app.screen.query_one(Input)
+        app.screen.query_one("#cancel-folder").focus()
+        field.focus()
+        await press_within(pilot, "x")
+        await pilot.pause()
+        assert field.value == "~/embeddingtonx"  # appended; nothing was wiped
 
     run_app(app, scenario)
 
@@ -556,6 +572,7 @@ def test_release_change_falls_back_when_the_list_cannot_be_read():
         await press_within(pilot, "enter")
         await settle(pilot)
         assert not isinstance(app.screen, ChoicesScreen)  # a list of the plan's own options
+        assert "EMB-41" in "".join(str(s.render()) for s in app.screen.query(Static))
         await press_within(pilot, "escape")
         await pilot.pause()
         assert isinstance(app.screen, ChoicesScreen)
@@ -571,5 +588,24 @@ def test_folder_picker_is_never_given_unchecked_dir_to_use_without_a_word():
     async def scenario(pilot):
         await settle(pilot)
         assert checks_calls(bridge)[0][1] == ("~/x",)
+
+    run_app(app, scenario)
+
+
+def test_double_press_on_releases_change_opens_one_picker():
+    bridge = FakeBridge()
+    app, _ = choices_host(bridge)
+
+    async def scenario(pilot):
+        await settle(pilot)
+        screen = app.screen
+        screen.open_release_picker(screen.questions[2])
+        screen.open_release_picker(screen.questions[2])
+        await settle(pilot)
+        assert isinstance(app.screen, ReleasePicker)
+        await press_within(pilot, "escape")
+        await pilot.pause()
+        assert isinstance(app.screen, ChoicesScreen)  # no second picker underneath
+        assert [c for c in bridge.calls if c[0] == "offered_releases"] == [("offered_releases", ())]
 
     run_app(app, scenario)

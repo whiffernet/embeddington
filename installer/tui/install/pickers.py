@@ -122,7 +122,7 @@ class FolderPicker(ModalScreen["str | None"]):
         """The typed path, the tree, the checks and the buttons."""
         with Vertical(id="folder-picker", classes="picker-box"):
             yield Static("Where should embeddington live?", classes="picker-title", markup=False)
-            yield Input(value=self.start, id="folder-input")
+            yield Input(value=self.start, id="folder-input", select_on_focus=False)
             yield SafeDirectoryTree(self.tree_root, id="folder-tree")
             yield Vertical(id="folder-checks")
             with Horizontal(classes="picker-buttons"):
