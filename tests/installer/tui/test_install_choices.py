@@ -1,0 +1,321 @@
+"""The install flow's first two screens: what I found, and review your choices."""
+
+import copy
+
+from textual.app import App
+from textual.widgets import Button, Collapsible, DataTable, Input, Select, Static
+
+from installer.tui.app import EmbeddingtonApp
+from installer.tui.demo import FakeBridge, FakeFlowRunner
+from installer.tui.install import Answers, InstallFlow
+from installer.tui.install.choices import ChoicesScreen, SelectModal
+from installer.tui.install.welcome import NOTE, WelcomeScreen
+from installer.tui.widgets import CardView
+from tests.installer.tui.conftest import press_within, run_app
+
+TIME_MESSAGE = "Use a time like 06:00 (24-hour)."
+
+
+class Host(App):
+    """Opens one screen and records what it dismissed with."""
+
+    def __init__(self, make):
+        super().__init__()
+        self.make, self.results = make, []
+
+    def on_mount(self):
+        self.push_screen(self.make(), self.results.append)
+
+
+async def settle(pilot):
+    await pilot.app.workers.wait_for_complete()
+    await pilot.pause()
+
+
+def texts(app):
+    return "\n".join(str(s.render()) for s in app.screen.query(Static))
+
+
+def choices_host(bridge=None):
+    bridge = bridge or FakeBridge()
+    return Host(lambda: ChoicesScreen(bridge, bridge.plan())), bridge
+
+
+async def press_install(pilot, app):
+    app.screen.query_one("#install").focus()
+    await press_within(pilot, "enter")
+    await pilot.pause()
+
+
+def test_welcome_shows_each_finding_with_word_and_note():
+    bridge = FakeBridge()
+    app = Host(lambda: WelcomeScreen(bridge))
+
+    async def scenario(pilot):
+        await settle(pilot)
+        table = app.screen.query_one(DataTable)
+        assert [str(c.label) for c in table.columns.values()] == [
+            "What",
+            "State",
+            "Found",
+            "Evidence",
+        ]
+        rows = [[str(c) for c in table.get_row_at(i)] for i in range(table.row_count)]
+        assert len(rows) == len(bridge.findings_data)
+        for finding, row in zip(bridge.findings_data, rows, strict=True):
+            assert row[0] == finding.label
+            assert row[1] == finding.state  # the engine's word, verbatim
+            assert row[2] == finding.value
+        assert rows[3][3] == "context: orbstack, server: 27.3.1"
+        assert NOTE == "Nothing has changed yet. This is only what I found."
+        assert NOTE in texts(app)
+        assert {b.id for b in app.screen.query(Button)} == {"next", "quit"}
+
+    run_app(app, scenario)
+
+
+def test_welcome_untrusted_text_is_not_markup():
+    bridge = FakeBridge()
+    bridge.findings_data[0] = bridge.findings_data[0].__class__(
+        "os", "[bold]Op[/] [link=x]sys\n", "OK", "[/]", True, {"k": "[red]v"}
+    )
+    app = Host(lambda: WelcomeScreen(bridge))
+
+    async def scenario(pilot):
+        await settle(pilot)
+        table = app.screen.query_one(DataTable)
+        assert str(table.get_row_at(0)[0]) == "[bold]Op[/] [link=x]sys"
+        assert str(table.get_row_at(0)[3]) == "k: [red]v"
+
+    run_app(app, scenario)
+
+
+def test_welcome_read_failure_shows_card_not_table():
+    bridge = FakeBridge(fail={"findings": "EMB-99"})
+    app = Host(lambda: WelcomeScreen(bridge))
+
+    async def scenario(pilot):
+        await settle(pilot)
+        assert app.screen.query(CardView)
+        assert not app.screen.query(DataTable)
+        assert app.screen.query_one("#quit")
+
+    run_app(app, scenario)
+
+
+def test_plan_failure_shows_card_and_disables_next():
+    bridge = FakeBridge(fail={"plan": "EMB-99"})
+    app = Host(lambda: WelcomeScreen(bridge))
+
+    async def scenario(pilot):
+        await settle(pilot)
+        assert app.screen.query(CardView)
+        assert app.screen.query_one("#next", Button).disabled
+        assert app.screen.query(DataTable)  # findings still read fine
+
+    run_app(app, scenario)
+
+
+def test_choices_defaults_are_recommended_options():
+    app, bridge = choices_host()
+
+    async def scenario(pilot):
+        await settle(pilot)
+        await press_install(pilot, app)
+        (answers,) = app.results
+        assert isinstance(answers, Answers)
+        assert dict(answers) == {q["id"]: q["default"] for q in bridge.plan()["questions"]}
+        assert answers.given == set()
+
+    run_app(app, scenario)
+
+
+def test_choices_rows_follow_plan_order_with_prompt_value_and_reason():
+    app, bridge = choices_host()
+
+    async def scenario(pilot):
+        await settle(pilot)
+        ids = [r.question_id for r in app.screen.query(".choice-row")]
+        assert ids == [q["id"] for q in bridge.plan()["questions"]]
+        shown = texts(app)
+        assert "Which container runtime should run the stack?" in shown
+        assert "Use OrbStack" in shown
+        assert "it's running and answered in 41 ms" in shown
+
+    run_app(app, scenario)
+
+
+def test_unknown_question_renders_as_select():
+    bridge = FakeBridge()
+    plan = copy.deepcopy(bridge.plan())
+    plan["questions"].append(
+        {
+            "id": "brand_new",
+            "prompt": "A new thing?",
+            "options": [
+                {"value": "a", "label": "Option A", "recommended": True, "reason": "r1"},
+                {"value": "b", "label": "Option B", "recommended": False, "reason": "r2"},
+            ],
+            "default": "a",
+        }
+    )
+    app = Host(lambda: ChoicesScreen(bridge, plan))
+
+    async def scenario(pilot):
+        await settle(pilot)
+        select = app.screen.query_one("#answer-brand_new", Select)
+        assert select.value == "a"
+        select.value = "b"
+        await pilot.pause()
+        await press_install(pilot, app)
+        assert app.results[0]["brand_new"] == "b"
+        assert "brand_new" in app.results[0].given
+
+    run_app(app, scenario)
+
+
+def test_bad_time_disables_install_with_message():
+    app, _ = choices_host()
+
+    async def scenario(pilot):
+        await settle(pilot)
+        field = app.screen.query_one("#answer-updates_time", Input)
+        assert field.value == "06:00"
+        field.value = "25:00"
+        await pilot.pause()
+        assert app.screen.query_one("#install", Button).disabled
+        assert TIME_MESSAGE in texts(app)
+        field.value = "7:30"
+        await pilot.pause()
+        assert not app.screen.query_one("#install", Button).disabled
+        assert TIME_MESSAGE not in texts(app)
+        await press_install(pilot, app)
+        assert app.results[0]["updates_time"] == "07:30"
+        assert "updates_time" in app.results[0].given
+
+    run_app(app, scenario)
+
+
+def test_changed_answers_are_marked_given():
+    app, _ = choices_host()
+
+    async def scenario(pilot):
+        await settle(pilot)
+        app.screen.query_one("#answer-claude_code", Select).value = "no"
+        # picking the value it already has is not a change
+        app.screen.query_one("#answer-updates", Select).value = "on"
+        await pilot.pause()
+        await press_install(pilot, app)
+        answers = app.results[0]
+        assert answers["claude_code"] == "no"
+        assert answers.given == {"claude_code"}
+
+    run_app(app, scenario)
+
+
+def test_change_button_opens_generic_select_for_picker_questions():
+    app, bridge = choices_host()
+
+    async def scenario(pilot):
+        await settle(pilot)
+        for qid in ("install_dir", "runtime", "releases"):
+            assert app.screen.query_one(f"#change-{qid}", Button)
+        app.screen.query_one("#change-runtime").focus()
+        await press_within(pilot, "enter")
+        await pilot.pause()
+        assert isinstance(app.screen, SelectModal)
+        await press_within(pilot, "down", "enter")
+        await pilot.pause()
+        assert isinstance(app.screen, ChoicesScreen)
+        assert "Install Colima" in texts(app)
+        await press_install(pilot, app)
+        assert app.results[0]["runtime"] == "install:colima"
+        assert app.results[0].given == {"runtime"}
+
+    run_app(app, scenario)
+
+
+def test_picker_modal_escape_changes_nothing():
+    app, _ = choices_host()
+
+    async def scenario(pilot):
+        await settle(pilot)
+        app.screen.query_one("#change-runtime").focus()
+        await press_within(pilot, "enter")
+        await pilot.pause()
+        await press_within(pilot, "escape")
+        await pilot.pause()
+        assert isinstance(app.screen, ChoicesScreen)
+        await press_install(pilot, app)
+        assert app.results[0].given == set()
+
+    run_app(app, scenario)
+
+
+def test_advanced_shows_actions_with_levels_and_state_folder():
+    app, bridge = choices_host()
+
+    async def scenario(pilot):
+        await settle(pilot)
+        box = app.screen.query_one(Collapsible)
+        assert box.collapsed
+        shown = texts(app)
+        for action in bridge.plan()["actions"]:
+            assert action["label"] in shown
+            assert action["level"] in shown
+        assert "~/.local/share/embeddington" in shown
+        assert "default" in shown  # how it was found
+
+    run_app(app, scenario)
+
+
+def test_state_folder_read_failure_shows_card():
+    bridge = FakeBridge(fail={"settings": "EMB-99"})
+    app = Host(lambda: ChoicesScreen(bridge, bridge.plan()))
+
+    async def scenario(pilot):
+        await settle(pilot)
+        assert app.screen.query_one(Collapsible).query(CardView)
+        await press_install(pilot, app)
+        assert app.results  # the failure never blocks the install
+
+    run_app(app, scenario)
+
+
+def test_next_and_back_navigation_under_timeout():
+    bridge = FakeBridge()
+    app = EmbeddingtonApp(bridge, FakeFlowRunner(), start="install")
+
+    async def scenario(pilot):
+        await settle(pilot)
+        assert isinstance(app.screen, WelcomeScreen)
+        assert isinstance(app.screen_stack[0], InstallFlow)
+        app.screen.query_one("#next").focus()
+        await press_within(pilot, "enter")
+        await settle(pilot)
+        assert isinstance(app.screen, ChoicesScreen)
+        await press_within(pilot, "escape")
+        await pilot.pause()
+        assert isinstance(app.screen, WelcomeScreen)
+        app.screen.query_one("#next").focus()
+        await press_within(pilot, "enter")
+        await settle(pilot)
+        await press_install(pilot, app)
+        flow = app.screen_stack[0]
+        assert isinstance(app.screen, InstallFlow)
+        assert flow.answers == {q["id"]: q["default"] for q in bridge.plan()["questions"]}
+        assert flow.answers.given == set()
+
+    run_app(app, scenario)
+
+
+def test_quit_button_exits():
+    app = EmbeddingtonApp(FakeBridge(), FakeFlowRunner(), start="install")
+
+    async def scenario(pilot):
+        await settle(pilot)
+        app.screen.query_one("#quit").focus()
+        await press_within(pilot, "enter")
+
+    run_app(app, scenario)
+    assert app.return_code == 0

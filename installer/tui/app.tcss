@@ -42,3 +42,73 @@ ThemePicker {
     height: auto;
     border: none;
 }
+
+/* Install flow: what I found, review your choices. */
+#found-body {
+    height: 1fr;
+    padding: 0 1;
+}
+
+#found-table {
+    height: 1fr;
+}
+
+#found-note {
+    padding: 0 1;
+    color: $text-muted;
+}
+
+#found-buttons, #choices-buttons {
+    height: auto;
+    padding: 0 1;
+}
+
+#found-buttons Button, #choices-buttons Button {
+    margin-right: 2;
+}
+
+#choices-scroll {
+    height: 1fr;
+    padding: 0 1;
+}
+
+.choice-row {
+    height: auto;
+    margin-bottom: 1;
+}
+
+.choice-prompt {
+    text-style: bold;
+}
+
+.choice-reason {
+    color: $text-muted;
+}
+
+.choice-line {
+    height: auto;
+}
+
+.choice-value {
+    width: 1fr;
+    height: 3;
+    content-align: left middle;
+}
+
+#time-error {
+    color: $error;
+    padding: 0 2;
+}
+
+SelectModal {
+    align: center middle;
+}
+
+#select-modal {
+    width: 64;
+    height: auto;
+    max-height: 80%;
+    border: round $primary;
+    background: $surface;
+    padding: 0 1;
+}

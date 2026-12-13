@@ -23,6 +23,7 @@ from typing import Any
 from rich.console import Console
 
 from installer import install_record, release_choice
+from installer.cron import normalize_time
 from installer.engine import (
     bundle,
     cards,
@@ -70,6 +71,7 @@ __all__ = [
     "SettingView",
     "clean",
     "make_card",
+    "normalize_time",
     "one_line",
     "quiet_context",
     "write_private",

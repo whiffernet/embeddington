@@ -5,7 +5,7 @@ import pytest
 from installer.tui.app import EmbeddingtonApp, SizeNotice
 from installer.tui.control import ControlCenter
 from installer.tui.demo import FakeBridge, FakeFlowRunner
-from installer.tui.install import InstallFlow
+from installer.tui.install import InstallFlow, WelcomeScreen
 from installer.tui.themes import DEFAULT_THEME, THEMES
 from tests.installer.tui.conftest import press_within, run_app
 
@@ -68,7 +68,9 @@ def test_app_starts_on_the_asked_for_screen(start, screen):
 
     async def scenario(pilot):
         await settle(pilot)
-        assert isinstance(app.screen, screen)
+        assert isinstance(app.screen_stack[0], screen)
+        if start == "install":  # the install flow opens on what I found
+            assert isinstance(app.screen, WelcomeScreen)
 
     run_app(app, scenario)
 
@@ -190,7 +192,7 @@ def test_small_terminal_at_start_shows_the_notice():
 
     async def scenario(pilot):
         await settle(pilot)
-        assert isinstance(app.screen, InstallFlow)
+        assert isinstance(app.screen, WelcomeScreen)
         assert notice_text(app) == "Make the window at least 80×24 — it's 72×20 now."
 
     run_app(app, scenario, size=(72, 20))
