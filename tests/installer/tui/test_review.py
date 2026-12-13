@@ -1,9 +1,11 @@
 """The review modal: preview, approve, reject, not now, and a change that moved underneath."""
 
 import dataclasses
+import threading
 
 from textual.app import App
 from textual.widgets import Button, Log, Static
+from textual.worker import WorkerCancelled
 
 from installer.tui.bridge import PreparedApproval, Preview, make_card
 from installer.tui.demo import DEMO_NOW, FakeBridge
@@ -27,8 +29,17 @@ class Host(App):
 
 
 async def settle(pilot):
-    await pilot.app.workers.wait_for_complete()
+    try:
+        await pilot.app.workers.wait_for_complete()
+    except WorkerCancelled:
+        pass  # the modal closed while its worker was returning: the work is done
     await pilot.pause()
+
+
+async def approve_with_keys(pilot, app):
+    """Move focus to Approve on purpose (it never starts there), then press Enter."""
+    app.screen.query_one("#approve").focus()
+    await press_within(pilot, "enter")
 
 
 def texts(app):
@@ -89,7 +100,7 @@ def test_review_modal_approve_applies_and_dismisses():
 
     async def scenario(pilot):
         await settle(pilot)
-        await press_within(pilot, "enter")  # Approve has focus
+        await approve_with_keys(pilot, app)
         await settle(pilot)
         assert calls(bridge, "approve") == [("approve", (PID,))]
         assert app.results == ["applied"]
@@ -113,7 +124,7 @@ def test_review_modal_streams_lines_into_the_log_literally(monkeypatch):
 
     async def scenario(pilot):
         await settle(pilot)
-        await press_within(pilot, "enter")
+        await approve_with_keys(pilot, app)
         await settle(pilot)
 
     run_app(app, scenario)
@@ -144,7 +155,7 @@ def test_review_modal_handles_resolved_and_changed():
 
     async def scenario(pilot):
         await settle(pilot)
-        await press_within(pilot, "enter")
+        await approve_with_keys(pilot, app)
         await settle(pilot)
         card = app.screen.query_one(CardView)
         assert card.card["code"] == "EMB-82"
@@ -166,7 +177,7 @@ def test_review_modal_handles_resolved_and_changed():
 
     async def scenario81(pilot):
         await settle(pilot)
-        await press_within(pilot, "enter")
+        await approve_with_keys(pilot, app)
         await settle(pilot)
         assert app.screen.query_one(CardView).card["code"] == "EMB-81"
         assert not app.screen.query_one("#new-preview", Button).display
@@ -185,7 +196,7 @@ def test_review_modal_handles_resolved_and_changed():
 
     async def scenario72(pilot):
         await settle(pilot)
-        await press_within(pilot, "enter")
+        await approve_with_keys(pilot, app)
         await settle(pilot)
         button = app.screen.query_one("#new-preview", Button)
         assert button.display and not button.disabled
@@ -198,7 +209,7 @@ def test_review_modal_handles_resolved_and_changed():
         assert not app.screen.query(CardView)
         assert not app.screen.query_one("#new-preview", Button).display
         assert not app.screen.query_one("#approve", Button).disabled
-        await press_within(pilot, "enter")  # approve the new preview
+        await approve_with_keys(pilot, app)
         await settle(pilot)
         assert app.results == ["applied"] and len(calls(bridge, "approve")) == 2
 
@@ -213,7 +224,7 @@ def test_review_modal_repeated_changed_cards_do_not_collide():
     async def scenario(pilot):
         await settle(pilot)
         for _ in range(2):
-            await press_within(pilot, "enter")
+            await approve_with_keys(pilot, app)
             await settle(pilot)
             assert app.screen.query_one("#new-preview", Button).display
             await pilot.click("#new-preview")
@@ -299,3 +310,76 @@ def test_review_modal_fits_80_by_24():
             assert region.bottom <= 24 and region.right <= 80, ident
 
     run_app(app, scenario, size=(80, 24))
+
+
+def test_enter_right_after_the_preview_does_not_approve():
+    bridge = FakeBridge()
+    app = Host(bridge)
+
+    async def scenario(pilot):
+        await settle(pilot)
+        assert app.screen.focused is app.screen.query_one("#not-now")
+        await press_within(pilot, "enter")
+        await settle(pilot)
+        assert app.results == [None]
+        assert not calls(bridge, "approve") and not calls(bridge, "reject")
+
+    run_app(app, scenario)
+
+
+def test_double_approve_calls_approve_once():
+    release = threading.Event()
+    bridge = FakeBridge()
+    original = bridge.approve
+    started = []
+
+    def slow(prepared, *, on_line=None):
+        started.append(prepared.proposal.id)
+        assert release.wait(5)
+        return original(prepared, on_line=on_line)
+
+    bridge.approve = slow
+    app = Host(bridge)
+
+    async def scenario(pilot):
+        await settle(pilot)
+        await approve_with_keys(pilot, app)
+        modal = app.screen
+        modal._approve_pressed()  # a second press while the worker runs
+        await press_within(pilot, "enter")
+        await pilot.pause()
+        assert started == [PID]
+        release.set()
+        await settle(pilot)
+        assert app.results == ["applied"] and len(calls(bridge, "approve")) == 1
+
+    try:
+        run_app(app, scenario)
+    finally:
+        release.set()
+
+
+def test_escape_closes_while_prepare_hangs_and_a_late_result_is_dropped():
+    release = threading.Event()
+    bridge = FakeBridge()
+    original = bridge.prepare
+
+    def hang(id):
+        assert release.wait(5)
+        return original(id)
+
+    bridge.prepare = hang
+    app = Host(bridge)
+
+    async def scenario(pilot):
+        await pilot.pause()
+        await press_within(pilot, "escape")
+        assert app.results == [None]
+        release.set()
+        await settle(pilot)  # the late prepare result lands on a closed modal: no crash
+        assert app.results == [None]
+
+    try:
+        run_app(app, scenario)
+    finally:
+        release.set()

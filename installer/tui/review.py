@@ -68,7 +68,8 @@ class ReviewModal(ModalScreen["str | None"]):
         self.bridge = bridge
         self.proposal_id = proposal_id
         self.prepared: PreparedApproval | None = None
-        self.working = False
+        self.working = False  # True only while approve or reject runs: then closing is blocked
+        self.closed = False  # set once dismissed, so a late worker result is dropped
 
     def compose(self) -> ComposeResult:
         """The preview, the log, the card slot and the buttons."""
@@ -96,7 +97,6 @@ class ReviewModal(ModalScreen["str | None"]):
 
     def on_mount(self) -> None:
         """Ask the bridge for the preview."""
-        self.working = True
         self._prepare()
 
     # ---- workers: engine calls on a thread, results back on the app's thread -------
@@ -134,10 +134,15 @@ class ReviewModal(ModalScreen["str | None"]):
     # ---- results (always on the app's thread) --------------------------------------
 
     def _finish(self, result: str) -> None:
+        if self.closed:
+            return
         self.working = False
+        self.closed = True
         self.dismiss(result)
 
     def _log_line(self, line: str) -> None:
+        if self.closed:
+            return
         self.query_one("#review-log", Log).write_line(clean(line))
 
     def _clear_card(self) -> None:
@@ -146,6 +151,8 @@ class ReviewModal(ModalScreen["str | None"]):
 
     def _show_preview(self, prepared: PreparedApproval) -> None:
         """Fill the modal from a fresh preview and let the person decide."""
+        if self.closed:
+            return
         self.prepared = prepared
         self.working = False
         preview = prepared.preview
@@ -161,10 +168,13 @@ class ReviewModal(ModalScreen["str | None"]):
         self.query_one("#review-undo", Static).update(f"Undo: {clean(preview.undo)}")
         self.query_one("#approve", Button).disabled = False
         self.query_one("#reject", Button).disabled = False
-        self.query_one("#approve", Button).focus()
+        # Focus stays on Not now: a stray Enter must never approve.
+        self.query_one("#not-now", Button).focus()
 
     def _show_error(self, card: dict) -> None:
         """Show the card in place of the preview's buttons; only EMB-72 can go on."""
+        if self.closed:
+            return
         self.working = False
         self.prepared = None
         self._clear_card()
@@ -183,7 +193,8 @@ class ReviewModal(ModalScreen["str | None"]):
 
     def action_not_now(self) -> None:
         """Leave the change waiting and close (not while it is being applied)."""
-        if not self.working:
+        if not self.working and not self.closed:
+            self.closed = True
             self.dismiss(None)
 
     @on(Button.Pressed, "#not-now")
@@ -211,8 +222,5 @@ class ReviewModal(ModalScreen["str | None"]):
 
     @on(Button.Pressed, "#new-preview")
     def _new_preview_pressed(self) -> None:
-        if self.working:
-            return
-        self.working = True
         self.query_one("#new-preview", Button).disabled = True
         self._prepare()
