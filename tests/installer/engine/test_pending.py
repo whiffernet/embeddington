@@ -637,3 +637,68 @@ def test_save_refuses_an_id_that_is_not_one(ctx_factory, tmp_path):
     with pytest.raises(ValueError):
         pending._save(ctx, dataclasses.replace(p, id="../../outside"))
     assert not (tmp_path / "outside.json").exists()
+
+
+# --- prepare / apply -------------------------------------------------------------------
+
+
+def _fake_proposal(ctx_factory):
+    ctx = ctx_factory()
+    return ctx, pending.propose(ctx, "fake-thing", {"a": "1"}, why="w")
+
+
+def test_prepare_applies_nothing(ctx_factory, fake):
+    ctx, p = _fake_proposal(ctx_factory)
+    prepared = pending.prepare_approval(ctx_factory(), p.id)
+    assert fake.applied == []
+    assert pending.get(ctx, p.id).status == "pending"
+    assert prepared.proposal.id == p.id
+    assert prepared.fingerprint == p.fingerprint
+    assert prepared.pinned_now == FIXED_NOW
+    assert prepared.preview.title == "Fake {'a': '1'}"
+
+
+def test_prepare_when_already_done_is_emb82(ctx_factory, fake):
+    ctx, p = _fake_proposal(ctx_factory)
+    fake.done = True
+    with pytest.raises(SetupError) as err:
+        pending.prepare_approval(ctx, p.id)
+    assert err.value.code == "EMB-82"
+    assert fake.applied == []
+
+
+def test_apply_prepared_refuses_without_terminal(ctx_factory, fake):
+    ctx, p = _fake_proposal(ctx_factory)
+    prepared = pending.prepare_approval(ctx, p.id)
+    with pytest.raises(pending.NeedsPerson):
+        pending.apply_prepared(ctx, prepared)
+    assert fake.applied == []
+
+
+def test_apply_prepared_refuses_when_preview_changed(ctx_factory, fake, monkeypatch):
+    ctx, p = _fake_proposal(ctx_factory)
+    prepared = pending.prepare_approval(ctx, p.id)
+    monkeypatch.setattr(
+        type(fake),
+        "preview",
+        lambda self, c, params: changes.Preview("Moved", ["b"], ["a"], ["s"], None, "u"),
+    )
+    with pytest.raises(SetupError) as err:
+        pending.apply_prepared(ctx_factory(interactive=True), prepared)
+    assert err.value.code == "EMB-72"
+    assert fake.applied == []
+    assert pending.get(ctx, p.id).status == "pending"
+
+
+def test_apply_prepared_applies_and_resolves(ctx_factory, fake, monkeypatch):
+    monkeypatch.setattr(type(fake), "rivals", ("fake-rival",), raising=False)
+    rival = type(fake)()
+    rival.kind = "fake-rival"
+    monkeypatch.setitem(changes.REGISTRY, "fake-rival", rival)
+    ctx, p = _fake_proposal(ctx_factory)
+    other = pending.propose(ctx, "fake-rival", {"a": "1"}, why="w")
+    prepared = pending.prepare_approval(ctx, p.id)
+    got = pending.apply_prepared(ctx_factory(interactive=True), prepared)
+    assert (got.status, got.result) == ("applied", "did it")
+    assert fake.applied == [{"a": "1"}]
+    assert pending.get(ctx, other.id).status == "withdrawn"
