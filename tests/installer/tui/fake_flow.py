@@ -8,6 +8,9 @@ Usage: ``fake_flow.py MODE [EXIT_CODE]``.
 - ``garbage``: prints text that isn't JSON to stdout, exits 0.
 - ``sleep``: starts a grandchild, names both pids on stderr, then sleeps 60 s.
 - ``stubborn``: ignores SIGTERM, says so on stderr, then sleeps 60 s.
+- ``orphan``: starts a 6 s grandchild that keeps stderr open, names it, exits 0 at once.
+- ``detached``: starts a 6 s grandchild in its own session that keeps stderr open, names
+  both pids, then sleeps 60 s.
 """
 
 import json
@@ -62,6 +65,18 @@ def main(argv):
         grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         say(f"child {os.getpid()}")
         say(f"grandchild {grandchild.pid}")
+        time.sleep(60)
+        return 0
+    if mode in ("orphan", "detached"):
+        grandchild = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(6)"],
+            start_new_session=mode == "detached",
+        )
+        say(f"grandchild {grandchild.pid}")
+        if mode == "orphan":
+            print(json.dumps({"schema": 1, "kind": "fake", "orphan": True}), flush=True)
+            return 0
+        say(f"child {os.getpid()}")
         time.sleep(60)
         return 0
     if mode == "stubborn":

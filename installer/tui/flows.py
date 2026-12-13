@@ -106,7 +106,12 @@ class FlowRunner:
                 ``at``), in order.
 
         Returns:
-            The `FlowResult`.
+            The `FlowResult`, as soon as the child itself has exited (its pipes are read
+            for at most `DRAIN_SECONDS` more).
+
+        Raises:
+            Exception: The first exception ``on_line`` raised, once the child is done; the
+                remaining lines were still read and handed to it.
         """
         folder = self.state_dir / "progress"
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -133,25 +138,32 @@ class FlowRunner:
         )
         self._proc = proc
         out = bytearray()
+        line_errors: list[Exception] = []
         out_task = asyncio.ensure_future(_collect(proc.stdout, out))
-        err_task = asyncio.ensure_future(_pump_lines(proc.stderr, on_line))
-        exit_task = asyncio.ensure_future(proc.wait())
+        err_task = asyncio.ensure_future(_pump_lines(proc.stderr, on_line, line_errors))
         try:
-            while not exit_task.done():
-                await asyncio.wait({exit_task}, timeout=POLL_SECONDS)
+            # ``returncode`` is set the moment the child exits. ``proc.wait()`` is not enough:
+            # asyncio resolves it only once every pipe is closed too, and something the child
+            # started can hold a pipe open for as long as it lives.
+            while proc.returncode is None:
+                await asyncio.sleep(POLL_SECONDS)
                 poll()
             # Something the child started may hold its pipes open: wait a moment, not forever.
             await asyncio.wait({out_task, err_task}, timeout=DRAIN_SECONDS)
             poll()
         finally:
-            for task in (out_task, err_task, exit_task):
+            for task in (out_task, err_task):
                 task.cancel()
             if proc.returncode is None:  # cancelled mid-run: the child must not outlive us
                 _signal_group(proc.pid, signal.SIGTERM)
                 loop = asyncio.get_running_loop()
                 loop.call_later(STOP_GRACE, _signal_group, proc.pid, signal.SIGKILL)
+            else:
+                _close_pipes(proc)
             with contextlib.suppress(OSError):
                 progress.path.unlink()
+        if line_errors:  # a bug in the caller's on_line: raised now the child is done
+            raise line_errors[0]
         return FlowResult(proc.returncode, _parse(bytes(out)))
 
     async def stop(self) -> None:
@@ -163,13 +175,37 @@ class FlowRunner:
         if proc is None or proc.returncode is not None:
             return
         _signal_group(proc.pid, signal.SIGTERM)
-        try:
-            await asyncio.wait_for(proc.wait(), STOP_GRACE)
-        except TimeoutError:
+        if not await _exited(proc, STOP_GRACE):
             _signal_group(proc.pid, signal.SIGKILL)
-            await proc.wait()
+            await _exited(proc, STOP_GRACE)
         # Whatever the child started and left behind goes too.
         _signal_group(proc.pid, signal.SIGKILL)
+
+
+async def _exited(proc: asyncio.subprocess.Process, timeout: float) -> bool:
+    """Wait up to ``timeout`` s for the child itself to exit; True once it has.
+
+    Polls ``returncode``, which is set when the child exits, rather than awaiting
+    ``proc.wait()``, which also waits for pipes a process in another session may hold.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while proc.returncode is None:
+        if loop.time() >= deadline:
+            return False
+        await asyncio.sleep(0.05)
+    return True
+
+
+def _close_pipes(proc: asyncio.subprocess.Process) -> None:
+    """Close our ends of an exited child's pipes, which a process it started may hold.
+
+    The transport is asyncio's own; closing it after the child has exited closes the pipe
+    transports only (it signals the child only while ``returncode`` is None).
+    """
+    transport = getattr(proc, "_transport", None)
+    if transport is not None and proc.returncode is not None:
+        transport.close()
 
 
 def _signal_group(pid: int, sig: int) -> None:
@@ -178,17 +214,30 @@ def _signal_group(pid: int, sig: int) -> None:
         os.killpg(pid, sig)
 
 
-async def _pump_lines(stream: asyncio.StreamReader, on_line: Callable[[str], None]) -> None:
-    """Pass each line of ``stream`` to ``on_line`` until it closes."""
+async def _pump_lines(
+    stream: asyncio.StreamReader, on_line: Callable[[str], None], errors: list[Exception]
+) -> None:
+    """Pass each line of ``stream`` to ``on_line`` until it closes.
+
+    A callback that raises doesn't stop the reading (a child writing to a full pipe would
+    block): the error is kept in ``errors`` and the rest of the lines still go to it.
+    """
+
+    def hand_on(text: str) -> None:
+        try:
+            on_line(text)
+        except Exception as exc:  # noqa: BLE001 - re-raised by FlowRunner.run at the end
+            errors.append(exc)
+
     while True:
         try:
             raw = await stream.readline()
         except ValueError:  # over the limit: asyncio has already dropped the line
-            on_line("(a line too long to show was left out)")
+            hand_on("(a line too long to show was left out)")
             continue
         if not raw:
             return
-        on_line(raw.decode("utf-8", "replace").rstrip("\r\n"))
+        hand_on(raw.decode("utf-8", "replace").rstrip("\r\n"))
 
 
 async def _collect(stream: asyncio.StreamReader, into: bytearray) -> None:

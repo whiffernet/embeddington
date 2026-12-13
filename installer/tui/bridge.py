@@ -32,6 +32,7 @@ from installer.engine import (
     paths,
     pending,
     plan,
+    release_cards,
     settings,
 )
 from installer.engine.changes import Preview
@@ -407,8 +408,15 @@ class Bridge:
 
         Returns:
             One `Offered` per release.
+
+        A failure gets the release feed's card: offline is EMB-41, with its network fix.
         """
-        return release_choice.read_offered(self.ctx.http_get)
+        try:
+            return release_choice.read_offered(self.ctx.http_get)
+        except SetupError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the release cards' table picks the card
+            raise release_cards.release_error(exc) from exc
 
     @_guarded
     def installed(self) -> bool:

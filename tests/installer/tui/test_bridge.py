@@ -1,5 +1,7 @@
 """The bridge: engine reads and writes for the app, with every failure turned into a card."""
 
+import dataclasses
+
 import pytest
 
 from installer.engine import changes, history, pending, settings
@@ -222,3 +224,17 @@ def test_engine_names_are_reexported():
         assert name in bridge.__all__ and hasattr(bridge, name), name
     assert bridge.Preview is changes.Preview
     assert bridge.THEME_NAMES == settings.THEMES
+
+
+def test_offline_release_index_is_a_download_card(ctx_factory):
+    import urllib.error
+
+    def offline(url, timeout=5):
+        raise urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+
+    ctx = dataclasses.replace(ctx_factory(), http_get=offline)
+    with pytest.raises(BridgeError) as info:
+        Bridge(ctx).offered_releases()
+    card = info.value.card
+    assert card["code"] == "EMB-41"
+    assert "internet connection" in card["fix"]

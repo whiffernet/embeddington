@@ -2,9 +2,12 @@
 
 import asyncio
 import os
+import signal
 import sys
 import time
 from pathlib import Path
+
+import pytest
 
 from installer.tui import flows
 from installer.tui.flows import FlowResult, FlowRunner
@@ -137,3 +140,81 @@ def test_stop_kills_a_child_that_ignores_sigterm(tmp_path, monkeypatch):
 
 def test_stop_without_a_run_is_a_no_op(tmp_path):
     _run(_runner(tmp_path).stop())
+
+
+def _kill(pid):
+    """Make sure a test's grandchild never outlives the test."""
+    for kill in (os.killpg, os.kill):
+        try:
+            kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def test_run_ends_when_the_child_exits_though_a_grandchild_holds_its_pipes(tmp_path, monkeypatch):
+    monkeypatch.setattr(flows, "DRAIN_SECONDS", 0.5)
+    pids = {}
+
+    def on_line(line):
+        name, _, pid = line.partition(" ")
+        pids[name] = int(pid)
+
+    started = time.monotonic()
+    try:
+        result = _run(_runner(tmp_path).run(["orphan"], on_line=on_line, on_step=print))
+        elapsed = time.monotonic() - started
+    finally:
+        if "grandchild" in pids:
+            _kill(pids["grandchild"])
+    # The grandchild sleeps 6 s holding stderr open; the run must not wait for it.
+    assert elapsed < 3, elapsed
+    assert result == FlowResult(0, {"schema": 1, "kind": "fake", "orphan": True})
+    assert _gone(pids["grandchild"])
+
+
+def test_stop_returns_when_the_child_dies_though_another_session_holds_its_pipes(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(flows, "DRAIN_SECONDS", 0.5)
+    runner = _runner(tmp_path)
+    pids = {}
+
+    async def scenario():
+        ready = asyncio.Event()
+
+        def on_line(line):
+            name, _, pid = line.partition(" ")
+            pids[name] = int(pid)
+            if name == "child":
+                ready.set()
+
+        task = asyncio.create_task(runner.run(["detached"], on_line=on_line, on_step=print))
+        await asyncio.wait_for(ready.wait(), 10)
+        started = time.monotonic()
+        await runner.stop()
+        elapsed = time.monotonic() - started
+        return elapsed, await asyncio.wait_for(task, 5)
+
+    try:
+        elapsed, result = _run(scenario())
+    finally:
+        if "grandchild" in pids:
+            _kill(pids["grandchild"])
+    assert elapsed < 2, elapsed  # not the full STOP_GRACE: the child died on SIGTERM
+    assert result.exit_code == -signal.SIGTERM
+    assert _gone(pids["child"]) and _gone(pids["grandchild"])
+
+
+def test_a_failing_line_callback_does_not_stop_the_drain(tmp_path):
+    seen = []
+
+    def on_line(line):
+        seen.append(line)
+        if len(seen) == 1:
+            raise RuntimeError("a screen bug")
+
+    with pytest.raises(RuntimeError, match="a screen bug"):
+        _run(_runner(tmp_path).run(["ok", "0"], on_line=on_line, on_step=lambda _e: None))
+    # Every line was still read and handed on, and the run ended with the child.
+    assert seen == ["Checking this computer", "[bold]x[/] [link=y]z", "Done"]
+    assert list((tmp_path / "state" / "progress").iterdir()) == []
