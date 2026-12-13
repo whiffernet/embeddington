@@ -80,10 +80,11 @@ def tab_labels(screen):
 
 def test_nav_order_and_plug_in_points():
     assert [n.id for n in NAV] == NAV_IDS
-    assert "home" in TAB_BUILDERS and "releases" not in TAB_BUILDERS
+    assert "home" in TAB_BUILDERS and "releases" in TAB_BUILDERS
 
 
-def test_unbuilt_tabs_are_labelled_placeholders():
+def test_unbuilt_tabs_are_labelled_placeholders(monkeypatch):
+    monkeypatch.delitem(TAB_BUILDERS, "releases")  # every tab is built now: pretend one is not
     app, _, _ = make_app()
 
     async def scenario(pilot):
@@ -362,13 +363,13 @@ def test_refresh_never_piles_up_reads():
             await press_within(pilot, "r")
         # Nothing more may start: a time window on purpose, not a wait for an event.
         await pilot.pause(0.1)
-        # Home's, Updates' and Claude's first reads are in flight: nothing else started
-        assert bridge.status_reads == 3
+        # Home's, Updates', Claude's and Releases' first reads are in flight: nothing else started
+        assert bridge.status_reads == 4
         bridge.gate.set()
         home = await loaded(pilot, app)
         await wait_until(pilot, lambda: not home._inflight)
         # five presses while reading collapse to one more read per tab
-        assert bridge.status_reads == 6
+        assert bridge.status_reads == 8
 
     run_app(app, scenario)
 

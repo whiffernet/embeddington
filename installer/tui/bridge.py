@@ -22,6 +22,7 @@ from typing import Any
 
 from rich.console import Console
 
+from consumer.releases import state as release_state_mod
 from consumer.releases.sizes import human_size
 from installer import import_step, install_record, release_choice
 from installer.cron import normalize_time
@@ -422,6 +423,27 @@ class Bridge:
             raise
         except Exception as exc:  # noqa: BLE001 - the release cards' table picks the card
             raise release_cards.release_error(exc) from exc
+
+    @_guarded
+    def release_state(self) -> dict | None:
+        """What the install's release record says about each held release.
+
+        Returns:
+            ``{"default": "current" or a release, "held": {name: {"mode": "follow-current"
+            or "pinned", "last_update": {...} or None}}}``; None when the install has no
+            release record (a single-release install). A damaged record is the engine's card.
+        """
+        with release_cards.as_cards():
+            current = release_state_mod.load(self.ctx.state_dir())
+        if current is None:
+            return None
+        return {
+            "default": current.default_release,
+            "held": {
+                name: {"mode": held.mode, "last_update": held.last_update}
+                for name, held in sorted(current.held.items())
+            },
+        }
 
     @_guarded
     def retires_on(self) -> str | None:

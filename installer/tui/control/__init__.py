@@ -36,6 +36,7 @@ from installer.tui.control.errors import ErrorsTab
 from installer.tui.control.home import HomeTab
 from installer.tui.control.paths import PathsTab
 from installer.tui.control.pending import PendingTab
+from installer.tui.control.releases import ReleasesTab
 from installer.tui.control.updates import UpdatesTab
 
 __all__ = [
@@ -56,6 +57,7 @@ TAB_BUILDERS: dict[str, Callable[[ControlCenter], Widget]] = {
     "claude": lambda cc: ClaudeTab(cc.bridge, cc.flows),
     "containers": lambda cc: ContainersTab(cc.bridge, cc.flows),
     "paths": lambda cc: PathsTab(cc.bridge, cc.flows),
+    "releases": lambda cc: ReleasesTab(cc.bridge, cc.flows),
     "errors": lambda cc: ErrorsTab(cc.bridge, cc.flows),
     "pending": lambda cc: PendingTab(cc.bridge, cc.flows),
 }

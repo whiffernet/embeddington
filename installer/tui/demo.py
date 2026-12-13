@@ -364,6 +364,25 @@ OFFERED = [
     Offered("australia", "Australia", "current", 650_000_000, 2_600_000_000, None),
 ]
 
+# What `Bridge.release_state` says about the three held releases: their modes and last updates.
+RELEASE_STATE = {
+    "default": "current",
+    "held": {
+        "australia": {
+            "mode": "follow-current",
+            "last_update": {"at": "2026-12-12T06:00:41+00:00", "outcome": "updated", "applied": 3},
+        },
+        "yokohama": {
+            "mode": "pinned",
+            "last_update": {"at": "2026-12-09T06:00:12+00:00", "outcome": "up-to-date"},
+        },
+        "zurich": {
+            "mode": "pinned",
+            "last_update": {"at": "2026-12-10T06:00:30+00:00", "outcome": "up-to-date"},
+        },
+    },
+}
+
 LOGS = {
     "qdrant": "== qdrant ==\nqdrant: HTTP listening on 6333\nqdrant: collection ready\n",
     "arango": "== arango ==\narangod: ready for business\n",
@@ -506,6 +525,7 @@ class FakeBridge:
         self.history_data = _history()
         self.cards_data = copy.deepcopy(CARDS)
         self.offered_data = list(OFFERED)
+        self.release_state_data: dict | None = copy.deepcopy(RELEASE_STATE)
         self.logs_data = dict(LOGS)
         self.dir_checks: dict[str, list[PathCheck]] = {}
         self.ok_checks = [
@@ -709,6 +729,11 @@ class FakeBridge:
         self._call("offered_releases")
         return list(self.offered_data)
 
+    def release_state(self) -> dict | None:
+        """The canned release record (modes and last updates), None for a single-release one."""
+        self._call("release_state")
+        return copy.deepcopy(self.release_state_data)
+
     def retires_on(self) -> str | None:
         """The canned end date of a single-release feed (None unless a test sets one)."""
         self._call("retires_on")
@@ -785,6 +810,59 @@ def _default_script(args: list[str], delay: float) -> list[tuple[str, Any]]:
     return events + [result(0, doc)]
 
 
+def _release_script(args: list[str], bridge: FakeBridge | None) -> list[tuple[str, Any]]:
+    """What ``embeddington releases ... --json`` would answer on the demo's made-up install.
+
+    A ``--dry-run`` previews; add, drop and migrate with ``--yes`` queue a change in the
+    bridge (exit 3, its id in ``proposal_id``); default and pin just happen (exit 0) and
+    change what the bridge reports.
+
+    Args:
+        args: The child's arguments, ``["releases", action, ...]``.
+        bridge: The demo's bridge, to queue changes in and change; None only previews.
+
+    Returns:
+        The script of one run.
+    """
+    action = args[1] if len(args) > 1 else "list"
+    name = args[2] if len(args) > 2 and not args[2].startswith("-") else None
+    doc: dict[str, Any] = {
+        "schema": 1,
+        "kind": "release-change",
+        "action": action,
+        "change": f"release-{action}",
+        "params": {"release": name} if name else {},
+        "route": None,
+        "status": None,
+        "proposal_id": None,
+        "preview": None,
+        "result": None,
+        "warnings": [],
+    }
+    if "--dry-run" in args:
+        title = f"{action.capitalize()} release {name}"
+        preview = Preview(title, [f"{name} is held."], [f"{name} is gone."], [], None, "an add")
+        doc.update(route="dry-run", status="previewed", preview=preview.to_dict())
+        return [sleep(0.2), result(0, doc)]
+    if action in ("add", "drop", "migrate") and bridge is not None:
+        pid = f"release-{action}-{len(bridge.proposals) + 1:04d}"
+        title = f"{action.capitalize()} release {name}" if name else "Migrate this install"
+        bridge.add_proposal(pid, f"release-{action}", title, params={"release": name})
+        doc.update(route="queue", status="pending", proposal_id=pid)
+        return [sleep(0.2), result(3, doc)]
+    if action == "default" and bridge is not None and name:
+        bridge.status_data["releases"]["default"] = name
+        doc["result"] = f"Searches now default to {name}."
+    elif action == "pin" and bridge is not None and name:
+        off = "--off" in args
+        held = (bridge.release_state_data or {}).get("held", {})
+        if name in held:
+            held[name]["mode"] = "follow-current" if off else "pinned"
+        doc["result"] = f"{name} follows the current release." if off else f"{name} is pinned."
+    doc.update(route="apply", status="applied")
+    return [sleep(0.2), result(0, doc)]
+
+
 class FakeFlowRunner:
     """Plays scripted child runs in place of `installer.tui.flows.FlowRunner`.
 
@@ -809,6 +887,7 @@ class FakeFlowRunner:
         *,
         delay: float = 0.0,
         state_dir: Path | None = None,
+        bridge: FakeBridge | None = None,
     ):
         """Queue the scripts.
 
@@ -819,7 +898,10 @@ class FakeFlowRunner:
             state_dir: Where the install screen writes its answers file; by default a
                 temporary folder of this runner's own, made when first asked for and
                 removed with the runner. Never the real state folder.
+            bridge: The demo's bridge: ``releases`` runs with no script queue a change in it
+                and change what it reports, as the real child would on the real install.
         """
+        self.bridge = bridge
         self._state_dir = Path(state_dir) if state_dir is not None else None
         self._scratch: tempfile.TemporaryDirectory | None = None
         self.scripts: list[list] = [list(s) for s in scripts or []]
@@ -887,7 +969,12 @@ class FakeFlowRunner:
             ``FlowResult(0, None)`` for a script with no ``result`` event.
         """
         self.runs.append(list(args))
-        events = self.scripts.pop(0) if self.scripts else _default_script(args, self.delay)
+        if self.scripts:
+            events = self.scripts.pop(0)
+        elif args[:1] == ["releases"]:
+            events = _release_script(args, self.bridge)
+        else:
+            events = _default_script(args, self.delay)
         self._stop = asyncio.Event()
         self.running = True
         try:
@@ -954,7 +1041,11 @@ def build_app(argv: list[str] | None = None):
     args = parser.parse_args(argv)
     values = {"ui.theme": args.theme} if args.theme else None
     bridge = FakeBridge(setting_values=values, installed=args.start == "control")
-    return EmbeddingtonApp(bridge, FakeFlowRunner(delay=0.4), start=args.start)
+    # One offered release the demo install doesn't hold, so the Releases tab has something to add.
+    bridge.offered_data.append(
+        Offered("brazil", "Brazil", "updated", 580_000_000, 2_300_000_000, None)
+    )
+    return EmbeddingtonApp(bridge, FakeFlowRunner(delay=0.4, bridge=bridge), start=args.start)
 
 
 def main(argv: list[str] | None = None) -> int:

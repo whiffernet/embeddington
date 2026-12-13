@@ -252,6 +252,7 @@ FLOW_TITLES = {
     "update": ("Update", "Updating…"),
     "check": ("Health check", "Checking…"),
     "desktop": ("Claude Desktop", "Preparing the change…"),
+    "release": ("Releases", "Working…"),
 }
 
 
@@ -261,7 +262,8 @@ class FlowRunMixin:
     A tab mixes this into a widget that has ``flows`` and the run panel's ids
     (``#run-panel``, ``#run-title``, ``#run-steps``, ``#run-result``), calls `init_run`
     in ``__init__`` and may define `flow_started`, `flow_ended` and (for ``check``)
-    ``_check_widgets(code, doc)`` (or, for ``desktop``, ``_desktop_widgets(code, doc)``).
+    ``_check_widgets(code, doc)`` (or, for ``desktop``, ``_desktop_widgets(code, doc)``, for
+    ``release``, ``_release_widgets(code, doc)`` with the argv `start_flow` was given).
     A run starts one at a time across all tabs; a start that is refused says so. Stopping
     runs ``flows.stop()`` as an event-loop task the run worker awaits, so leaving the tab
     can never cancel the stop half-way.
@@ -272,6 +274,7 @@ class FlowRunMixin:
     def init_run(self) -> None:
         """Set the run state; call from ``__init__``."""
         self._verb: str | None = None
+        self._argv: list[str] | None = None
         self._stopping = False
         self._stop_task: asyncio.Future | None = None
         self._question: ModalScreen | None = None
@@ -288,11 +291,13 @@ class FlowRunMixin:
         """True while this tab's child runs."""
         return self._verb is not None
 
-    def start_flow(self, verb: str) -> None:
-        """Run ``update`` or ``check`` as a child flow, unless one already runs anywhere.
+    def start_flow(self, verb: str, argv: list[str] | None = None) -> None:
+        """Run a child flow (``update``, ``check``, ...), unless one already runs anywhere.
 
         Args:
-            verb: ``update`` or ``check``.
+            verb: ``update``, ``check``, ``desktop`` or ``release``.
+            argv: The child's arguments; the verb's own in `FLOW_ARGS` when None (the
+                ``release`` verb always brings its own).
         """
         if self._verb is not None or not self.is_attached:
             return
@@ -301,6 +306,7 @@ class FlowRunMixin:
             self.app.notify(BUSY_TEXT, markup=False)
             return
         self._verb = verb
+        self._argv = argv
         self._stopping = False
         self._states = {}
         border, title = FLOW_TITLES[verb]
@@ -330,7 +336,7 @@ class FlowRunMixin:
         card = None
         try:
             outcome = await self.flows.run(
-                FLOW_ARGS[verb], on_line=self._on_line, on_step=self._on_step
+                self._argv or FLOW_ARGS[verb], on_line=self._on_line, on_step=self._on_step
             )
         except Exception as exc:  # noqa: BLE001 - shown as a card, never a traceback
             card = unexpected_card(exc)
@@ -375,6 +381,8 @@ class FlowRunMixin:
             widgets.extend(self._check_widgets(code, doc))
         elif verb == "desktop":
             widgets.extend(self._desktop_widgets(code, doc))
+        elif verb == "release":
+            widgets.extend(self._release_widgets(code, doc))
         else:
             widgets.extend(self._update_widgets(code, doc))
         result.mount(*widgets)

@@ -37,7 +37,7 @@ the command palette, `Escape` closes a window, `q` quits. The window needs to be
   review, so you see the change before you reject it. **Show resolved** also lists the
   ones already decided.
 
-The Releases tab is on the way.
+The **Releases** tab lists the releases this install holds and the ones you could add. **Add…**, **Drop…**, **Set default**, **Pin** and **Migrate** run the same `embeddington releases` commands; a change that needs your yes opens the review.
 
 ## Getting help
 
