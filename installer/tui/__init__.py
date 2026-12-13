@@ -21,8 +21,9 @@ def textual_available() -> bool:
         True when ``import textual`` works and its version is >= 8.2.
     """
     try:
-        import textual  # noqa: F401
         from importlib.metadata import version
+
+        import textual  # noqa: F401
 
         parts = []
         for piece in version("textual").split(".")[:2]:

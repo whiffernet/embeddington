@@ -17,6 +17,8 @@ def test_mcp_requirements_never_mention_textual():
 
 
 def test_textual_is_in_setup_and_dev_extras():
-    extras = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["optional-dependencies"]
+    extras = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"][
+        "optional-dependencies"
+    ]
     for name in ("setup", "dev"):
         assert "textual>=8.2,<9" in extras[name], name
