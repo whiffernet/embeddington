@@ -1,0 +1,702 @@
+"""The control center shell and its Home tab: panels, failing reads, keys, update and bundle."""
+
+import threading
+import time
+from datetime import datetime, timezone
+
+import pytest
+from textual.widgets import Button, Static, TabbedContent
+
+from installer.tui.app import EmbeddingtonApp
+from installer.tui.bridge import UPDATE_STEPS
+from installer.tui.control import NAV, TAB_BUILDERS, ControlCenter
+from installer.tui.control import home as home_module
+from installer.tui.control.home import HomeTab, relative_time
+from installer.tui.demo import DEMO_NOW, FakeBridge, FakeFlowRunner, block, line, result, step
+from installer.tui.widgets import HistorySquares
+from tests.installer.tui.conftest import press_within, run_app
+
+NAV_IDS = [
+    "home",
+    "data",
+    "updates",
+    "claude",
+    "containers",
+    "paths",
+    "releases",
+    "errors",
+    "pending",
+]
+
+
+@pytest.fixture(autouse=True)
+def demo_clock(monkeypatch):
+    """Home's relative times read the demo's fixed clock, so the words never drift."""
+    monkeypatch.setattr(home_module, "now", lambda: DEMO_NOW)
+
+
+def make_app(bridge=None, flows=None):
+    bridge = bridge if bridge is not None else FakeBridge()
+    flows = flows if flows is not None else FakeFlowRunner()
+    return EmbeddingtonApp(bridge, flows, start="control"), bridge, flows
+
+
+async def wait_until(pilot, condition, seconds=5.0):
+    deadline = time.monotonic() + seconds
+    while not condition():
+        if time.monotonic() > deadline:
+            pytest.fail(f"condition not met within {seconds}s")
+        await pilot.pause(0.02)
+
+
+async def loaded(pilot, app):
+    """Wait until every Home read has arrived."""
+    home = app.screen.query_one(HomeTab)
+    await wait_until(
+        pilot, lambda: set(home.data) >= {"status", "metrics", "history", "pending", "cards"}
+    )
+    await pilot.pause()
+    return home
+
+
+def texts(node):
+    """Every piece of text under ``node``: statics, meters, buttons, plain."""
+    parts = []
+    for w in node.query("*"):
+        if isinstance(w, Static):
+            parts.append(str(w.render()))
+        if isinstance(w, Button):
+            parts.append(str(w.label))
+    return "\n".join(parts)
+
+
+def tab_labels(screen):
+    tabs = screen.query_one(TabbedContent)
+    return {nav.id: tabs.get_tab(f"tab-{nav.id}").label_text for nav in NAV}
+
+
+# ---- the shell ------------------------------------------------------------------------
+
+
+def test_nav_order_and_plug_in_points():
+    assert [n.id for n in NAV] == NAV_IDS
+    assert "home" in TAB_BUILDERS and "data" not in TAB_BUILDERS
+
+
+def test_unbuilt_tabs_are_labelled_placeholders():
+    app, _, _ = make_app()
+
+    async def scenario(pilot):
+        screen = app.screen
+        assert isinstance(screen, ControlCenter)
+        pane = screen.query_one("#tab-data")
+        assert "isn't built yet" in texts(pane)
+
+    run_app(app, scenario)
+
+
+def test_tab_digits_switch_under_timeout():
+    app, _, _ = make_app()
+
+    async def scenario(pilot):
+        await loaded(pilot, app)
+        tabs = app.screen.query_one(TabbedContent)
+        for n, nav_id in enumerate(NAV_IDS, start=1):
+            await press_within(pilot, str(n))
+            assert tabs.active == f"tab-{nav_id}", n
+        await press_within(pilot, "1")
+        assert tabs.active == "tab-home"
+        await press_within(pilot, "p")
+        assert tabs.active == "tab-pending"
+
+    run_app(app, scenario)
+
+
+# ---- Home shows words, meters and counts ----------------------------------------------
+
+
+def test_home_shows_words_meters_and_counts():
+    app, bridge, _ = make_app()
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        stack = texts(home.query_one("#panel-stack"))
+        for word in ("container runtime", "qdrant", "arango", "embed", "running"):
+            assert word in stack
+        assert "memory" in stack and "912M/4G OK" in stack
+        assert "1.7G/2G HIGH" in stack  # 1690 MiB of 2048 MiB is over 80%
+        assert "embeddington_qdrant_data" in stack and "35.4G" in stack
+        kg = texts(home.query_one("#panel-kg"))
+        assert "1,216,359" in kg and "281,756" in kg and "885,303" in kg  # summed over three
+        for name in ("australia", "yokohama", "zurich"):
+            assert name in kg
+        claude = texts(home.query_one("#panel-claude"))
+        assert "registered" in claude and "not wired" in claude
+        assert "OK" in claude and ".venv/bin/python" in claude
+        assert "1 hour ago" in claude  # 08:12 against the 09:30 demo clock
+        updates = texts(home.query_one("#panel-updates"))
+        assert "3 hours ago" in updates and "fresh" in updates
+        assert "every night at 06:00" in updates
+        runs = home.query_one("#panel-runs").query_one(HistorySquares)
+        assert runs.text.count("✕") == 1 and runs.text.count("◆") == 1
+        assert runs.text.endswith("■") is True and len(runs.text) == 12
+        growth = texts(home.query_one("#panel-growth"))
+        assert "█" in growth and "281,756" in growth
+        notices = texts(home.query_one("#notices"))
+        assert "1 errors · 1 waiting for you" in notices
+        assert "embeddington --desktop" in notices
+        assert tab_labels(app.screen)["errors"] == "Errors (1)"
+        assert tab_labels(app.screen)["pending"] == "Pending (1)"
+        assert tab_labels(app.screen)["home"] == "Home"
+
+    run_app(app, scenario)
+
+
+def test_empty_counts_leave_the_tab_labels_plain():
+    bridge = FakeBridge()
+    bridge.proposals = []
+    bridge.cards_data = []
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        assert tab_labels(app.screen)["errors"] == "Errors"
+        assert tab_labels(app.screen)["pending"] == "Pending"
+        assert "0 errors · 0 waiting for you" in texts(home.query_one("#notices"))
+
+    run_app(app, scenario)
+
+
+def test_a_down_service_and_an_unknown_volume_say_so():
+    bridge = FakeBridge()
+    bridge.status_data["stack"]["arango"] = "down"
+    bridge.metrics_data["services"][1] = {
+        "name": "arango",
+        "state": "down",
+        "mem_used_bytes": None,
+        "mem_limit_bytes": None,
+        "cpu_percent": None,
+    }
+    bridge.metrics_data["volumes"][0]["bytes"] = None
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        stack = texts(home.query_one("#panel-stack"))
+        assert "down" in stack
+        assert "embeddington_qdrant_data —" in stack
+
+    run_app(app, scenario)
+
+
+def test_arango_401_in_metrics_shows_the_emb_33_card():
+    bridge = FakeBridge()
+    bridge.metrics_data["graph"] = None
+    bridge.metrics_data["unavailable"] = {
+        "graph": {
+            "code": "EMB-33",
+            "summary": "The graph store refused the password.",
+            "fix": "Set ARANGO_ROOT_PASSWORD in consumer/.env.",
+            "fix_command": "embeddington check",
+            "evidence": None,
+        }
+    }
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        kg = texts(home.query_one("#panel-kg"))
+        assert "EMB-33" in kg and "refused the password" in kg
+        assert "running" in texts(home.query_one("#panel-stack"))
+
+    run_app(app, scenario)
+
+
+CASES = [
+    # failing read, panel that shows its card, text that must still render elsewhere
+    ("status", "#panel-stack", {"#panel-kg": "1,216,359", "#panel-runs": "■"}),
+    ("metrics", "#panel-kg", {"#panel-stack": "qdrant", "#panel-claude": "registered"}),
+    ("history", "#panel-runs", {"#panel-kg": "1,216,359", "#panel-updates": "fresh"}),
+    ("pending", "#notes-counts", {"#panel-kg": "1,216,359", "#panel-claude": "registered"}),
+    ("cards", "#notes-counts", {"#panel-kg": "1,216,359", "#panel-runs": "■"}),
+]
+
+
+@pytest.mark.parametrize("method,panel,others", CASES, ids=[c[0] for c in CASES])
+def test_home_survives_each_failing_read(method, panel, others):
+    app, bridge, _ = make_app(FakeBridge(fail={"status": None}))
+    bridge.fail[method] = "EMB-21"
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        assert "EMB-21" in texts(home.query_one(panel))
+        for other, expected in others.items():
+            assert expected in texts(home.query_one(other)), (method, other)
+        assert "Traceback" not in texts(home)
+
+    run_app(app, scenario)
+
+
+def test_a_plain_runtime_error_is_a_card_not_a_traceback():
+    class Broken(FakeBridge):
+        def metrics(self):
+            raise RuntimeError("CANARY boom")
+
+    app, _, _ = make_app(Broken())
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        kg = texts(home.query_one("#panel-kg"))
+        assert "EMB-99" in kg and "RuntimeError" in kg
+        assert "CANARY" not in texts(home)
+
+    run_app(app, scenario)
+
+
+# ---- the retiring-feed notice ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "install,retires,shown",
+    [
+        ("single-release", "2027-03-01", True),
+        ("single-release", None, False),
+        ("releases", "2027-03-01", False),
+    ],
+)
+def test_retires_notice_only_on_single_release_with_date(install, retires, shown):
+    bridge = FakeBridge()
+    bridge.status_data["releases"]["install"] = install
+    bridge.retires_on_value = retires
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        notices = texts(home.query_one("#notices"))
+        text = "This install's release feed retires on 2027-03-01. Move to all releases…"
+        assert (text in notices) is shown
+        assert bool(home.query("#retire-open")) is shown
+        if shown:
+            await press_within(pilot, "tab")  # keyboard path: focus is reachable
+            home.query_one("#retire-open", Button).press()
+            await pilot.pause()
+            assert app.screen.query_one(TabbedContent).active == "tab-releases"
+
+    run_app(app, scenario)
+
+
+def test_no_releases_block_counts_as_single_release():
+    bridge = FakeBridge()
+    del bridge.status_data["releases"]
+    bridge.retires_on_value = "2027-03-01"
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        assert "retires on 2027-03-01" in texts(home.query_one("#notices"))
+
+    run_app(app, scenario)
+
+
+# ---- text from files is never markup --------------------------------------------------
+
+
+def test_untrusted_text_shows_literally():
+    bridge = FakeBridge()
+    bridge.status_data["fix"] = ["Run [bold]this[/] and [link=x]that[/link]"]
+    bridge.status_data["releases"]["held"] = ["[red]zurich[/]"]
+    bridge.metrics_data["graph"][0]["release"] = "[/]boom"
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        notices = texts(home.query_one("#notices"))
+        assert "Run [bold]this[/] and [link=x]that[/link]" in notices
+        assert "[/]boom" in texts(home.query_one("#panel-kg"))
+
+    run_app(app, scenario)
+
+
+# ---- relative time --------------------------------------------------------------------
+
+
+def test_relative_time_words():
+    now = datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc)
+    assert relative_time("2026-12-12T11:59:40+00:00", now=now) == "just now"
+    assert relative_time("2026-12-12T11:59:00+00:00", now=now) == "1 minute ago"
+    assert relative_time("2026-12-12T11:00:00+00:00", now=now) == "1 hour ago"
+    assert relative_time("2026-12-12T07:00:00Z", now=now) == "5 hours ago"
+    assert relative_time("2026-12-10T12:00:00+00:00", now=now) == "2 days ago"
+    assert relative_time("2026-12-13T12:00:00+00:00", now=now) == "just now"
+    assert relative_time("not a time", now=now) is None
+    assert relative_time(None, now=now) is None
+
+
+# ---- refresh: r, no pile-up, late results ---------------------------------------------
+
+
+class SlowStatus(FakeBridge):
+    """A bridge whose status read waits for ``gate``."""
+
+    def __init__(self):
+        super().__init__()
+        self.gate = threading.Event()
+        self.status_started = threading.Event()
+        self.status_reads = 0
+
+    def status(self):
+        self.status_reads += 1
+        self.status_started.set()
+        self.gate.wait(5)
+        return super().status()
+
+
+def test_refresh_never_piles_up_reads():
+    bridge = SlowStatus()
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        await wait_until(pilot, bridge.status_started.is_set)
+        for _ in range(5):
+            await press_within(pilot, "r")
+        await pilot.pause(0.1)
+        assert bridge.status_reads == 1  # the first read is still in flight: nothing else started
+        bridge.gate.set()
+        home = await loaded(pilot, app)
+        await wait_until(pilot, lambda: not home._inflight)
+        assert bridge.status_reads == 2  # five presses while reading collapse to one more read
+
+    run_app(app, scenario)
+
+
+def test_r_reads_everything_again():
+    app, bridge, _ = make_app()
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        await wait_until(pilot, lambda: not home._inflight)
+        before = len(bridge.calls)
+        await press_within(pilot, "r")
+        await wait_until(pilot, lambda: len(bridge.calls) >= before + 5)
+        await wait_until(pilot, lambda: not home._inflight)
+        names = [n for n, _ in bridge.calls[before:]]
+        for name in ("status", "metrics", "history", "pending", "cards"):
+            assert name in names
+
+    run_app(app, scenario)
+
+
+def test_a_late_read_after_home_is_gone_does_nothing():
+    bridge = SlowStatus()
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        await wait_until(pilot, bridge.status_started.is_set)
+        home = app.screen.query_one(HomeTab)
+        await home.remove()
+        bridge.gate.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert app.is_running  # nothing raised
+
+    run_app(app, scenario)
+
+
+# ---- update now (u), health check (c), copy for Claude (b) -----------------------------
+
+
+def scripted_update(pause):
+    events = []
+    for name in UPDATE_STEPS:
+        events += [step(name, "start"), line(f"{name}: working")]
+        if name == "stack":
+            events += [block()] if pause else []
+        events += [step(name, "done")]
+    doc = {
+        "schema": 1,
+        "kind": "update-result",
+        "ok": True,
+        "exit_code": 0,
+        "receipt": ["Everything is up to date."],
+        "errors": [],
+    }
+    return events + [result(0, doc)]
+
+
+def test_u_runs_update_child_and_refreshes():
+    runner = FakeFlowRunner([scripted_update(pause=True)])
+    app, bridge, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        await wait_until(pilot, lambda: not home._inflight)
+        await press_within(pilot, "u")
+        await wait_until(pilot, lambda: runner.blocked)
+        assert runner.runs == [["update", "--yes", "--json"]]
+        panel = texts(home.query_one("#run-panel"))
+        for name in UPDATE_STEPS:
+            assert name in panel
+        assert "╳ code" in panel and "● stack" in panel and "· graph" in panel
+        statuses = sum(1 for n, _ in bridge.calls if n == "status")
+        await press_within(pilot, "u")  # one child at a time: a second u does nothing
+        assert runner.runs == [["update", "--yes", "--json"]]
+        runner.release()
+        await wait_until(pilot, lambda: not runner.running)
+        await wait_until(pilot, lambda: sum(1 for n, _ in bridge.calls if n == "status") > statuses)
+        panel = texts(home.query_one("#run-panel"))
+        assert "╳ receipt" in panel and "Everything is up to date." in panel
+
+    run_app(app, scenario)
+
+
+def test_a_failed_update_shows_its_card():
+    card = {
+        "code": "EMB-41",
+        "summary": "The graph download stopped part way.",
+        "fix": "Check your internet connection.",
+        "fix_command": "embeddington update",
+        "evidence": None,
+    }
+    doc = {"ok": False, "errors": [card], "receipt": []}
+    runner = FakeFlowRunner(
+        [[step("code", "start"), step("code", "failed", "EMB-41"), result(1, doc)]]
+    )
+    app, _, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        await press_within(pilot, "u")
+        await wait_until(pilot, lambda: "EMB-41" in texts(home.query_one("#run-panel")))
+        assert "✕ code" in texts(home.query_one("#run-panel"))
+
+    run_app(app, scenario)
+
+
+def test_a_paused_update_points_at_pending():
+    doc = {"ok": False, "waiting": True, "errors": [], "receipt": ["A change is waiting."]}
+    runner = FakeFlowRunner([[step("updates", "waiting"), result(3, doc)]])
+    app, _, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        await press_within(pilot, "u")
+        await wait_until(pilot, lambda: "waiting for you" in texts(home.query_one("#run-panel")))
+        assert "◆ updates" in texts(home.query_one("#run-panel"))
+
+    run_app(app, scenario)
+
+
+def test_a_bad_step_event_does_not_end_the_run():
+    script = [
+        ("step", {"step": ["x"], "state": "done"}),
+        ("step", {"step": "code", "state": {"a": 1}}),
+        ("step", {"step": "code", "state": "melted"}),
+        step("code", "done"),
+        result(0, {"ok": True, "errors": [], "receipt": ["done."]}),
+    ]
+    runner = FakeFlowRunner([script])
+    app, _, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        await press_within(pilot, "u")
+        await wait_until(pilot, lambda: "done." in texts(home.query_one("#run-panel")))
+        assert "╳ code" in texts(home.query_one("#run-panel"))
+
+    run_app(app, scenario)
+
+
+def test_c_runs_check_and_shows_rows_with_words():
+    doc = {
+        "schema": 1,
+        "healthy": False,
+        "preflight": [{"name": "Python", "ok": True, "detail": "3.12"}],
+        "rows": [
+            {"name": "Stack", "ok": False, "detail": "arango is down"},
+            {"name": "Cron", "ok": False, "detail": "couldn't check", "unknown": True},
+            {"name": "[bold]Claude[/]", "ok": True, "detail": "registered"},
+        ],
+    }
+    runner = FakeFlowRunner([[result(1, doc)]])
+    app, _, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        await press_within(pilot, "c")
+        await wait_until(pilot, lambda: "arango is down" in texts(home.query_one("#run-panel")))
+        assert runner.runs == [["check", "--json"]]
+        panel = texts(home.query_one("#run-panel"))
+        assert "OK" in panel and "WARN" in panel and "failed" in panel
+        assert "[bold]Claude[/]" in panel
+        assert "checks need attention" in panel
+
+    run_app(app, scenario)
+
+
+def test_a_healthy_check_says_so():
+    doc = {
+        "schema": 1,
+        "healthy": True,
+        "preflight": [],
+        "rows": [{"name": "A", "ok": True, "detail": "fine"}],
+    }
+    runner = FakeFlowRunner([[result(0, doc)]])
+    app, _, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        await press_within(pilot, "c")
+        await wait_until(pilot, lambda: "All checks passed" in texts(home.query_one("#run-panel")))
+
+    run_app(app, scenario)
+
+
+def test_default_demo_check_run_is_healthy():
+    app, _, runner = make_app()
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        await press_within(pilot, "c")
+        await wait_until(pilot, lambda: "All checks passed" in texts(home.query_one("#run-panel")))
+
+    run_app(app, scenario)
+
+
+def test_q_during_an_update_asks_and_yes_stops_it():
+    runner = FakeFlowRunner([scripted_update(pause=True)])
+    app, _, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        await press_within(pilot, "u")
+        await wait_until(pilot, lambda: runner.blocked)
+        await press_within(pilot, "q")
+        await pilot.pause()
+        assert app.is_running and app.screen.__class__.__name__ == "StopRunConfirm"
+        await press_within(pilot, "escape")  # No
+        await pilot.pause()
+        assert runner.running and runner.stops == 0
+        await press_within(pilot, "q")
+        await pilot.pause()
+        app.screen.query_one("#yes", Button).press()
+        await wait_until(pilot, lambda: not runner.running)
+        assert runner.stops == 1
+        await wait_until(pilot, lambda: "stopped" in texts(home.query_one("#run-panel")))
+
+    run_app(app, scenario)
+
+
+def test_b_writes_and_copies_bundle(monkeypatch):
+    app, bridge, _ = make_app()
+    copied = []
+    monkeypatch.setattr(app, "copy_to_clipboard", lambda text: copied.append(text))
+
+    async def scenario(pilot):
+        await loaded(pilot, app)
+        await press_within(pilot, "b")
+        await wait_until(pilot, lambda: copied)
+        assert ("bundle", ()) in bridge.calls
+        assert "embeddington debug bundle" in copied[0]
+        messages = [n.message for n in app._notifications]
+        path = "~/.local/share/embeddington/bundles/embeddington-debug-demo.md"
+        assert f"Debug bundle saved to {path} and copied for Claude." in messages
+
+    run_app(app, scenario)
+
+
+def test_b_failure_is_a_card_notice_not_a_crash(monkeypatch):
+    app, bridge, _ = make_app(FakeBridge(fail={"bundle": "EMB-21"}))
+    copied = []
+    monkeypatch.setattr(app, "copy_to_clipboard", lambda text: copied.append(text))
+
+    async def scenario(pilot):
+        await loaded(pilot, app)
+        await press_within(pilot, "b")
+        await wait_until(pilot, lambda: any("EMB-21" in n.message for n in app._notifications))
+        assert copied == []
+
+    run_app(app, scenario)
+
+
+def test_the_run_keys_only_work_on_home():
+    app, bridge, runner = make_app()
+
+    async def scenario(pilot):
+        await loaded(pilot, app)
+        await press_within(pilot, "2")
+        await press_within(pilot, "u", "c", "b")
+        await pilot.pause(0.1)
+        assert runner.runs == [] and ("bundle", ()) not in bridge.calls
+
+    run_app(app, scenario)
+
+
+def test_buttons_do_what_the_keys_do():
+    app, bridge, runner = make_app()
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        labels = [str(b.label) for b in home.query("#home-buttons Button")]
+        assert labels == ["Update now", "Health check", "Copy for Claude"]
+        home.query_one("#check", Button).press()
+        await wait_until(pilot, lambda: runner.runs == [["check", "--json"]])
+
+    run_app(app, scenario)
+
+
+def test_flow_finishing_refreshes_other_tabs_too():
+    seen = []
+
+    class Tab(Static):
+        def refresh_data(self):
+            seen.append("refreshed")
+
+    TAB_BUILDERS["data"] = lambda cc: Tab("data")
+    try:
+        app, _, runner = make_app()
+
+        async def scenario(pilot):
+            await loaded(pilot, app)
+            await wait_until(pilot, lambda: len(seen) >= 1)  # the first read on mount
+            before = len(seen)
+            await press_within(pilot, "c")
+            await wait_until(pilot, lambda: len(seen) > before)  # and again once the flow ends
+
+        run_app(app, scenario)
+    finally:
+        del TAB_BUILDERS["data"]
+
+
+def test_a_plugged_in_tab_replaces_its_placeholder_and_counts_reach_the_labels():
+    from installer.tui.control import CountsChanged
+
+    TAB_BUILDERS["errors"] = lambda cc: Static("the errors tab")
+    try:
+        app, _, _ = make_app()
+
+        async def scenario(pilot):
+            await loaded(pilot, app)
+            assert "isn't built yet" not in texts(app.screen.query_one("#tab-errors"))
+            app.screen.post_message(CountsChanged(errors=7, pending=None))
+            await wait_until(pilot, lambda: tab_labels(app.screen)["errors"] == "Errors (7)")
+            assert tab_labels(app.screen)["pending"] == "Pending (1)"  # None leaves it alone
+            app.screen.post_message(CountsChanged(errors=0, pending=0))
+            await wait_until(pilot, lambda: tab_labels(app.screen)["errors"] == "Errors")
+            assert tab_labels(app.screen)["pending"] == "Pending"
+
+        run_app(app, scenario)
+    finally:
+        del TAB_BUILDERS["errors"]
+
+
+def test_home_fits_the_smallest_window_and_scrolls():
+    app, _, _ = make_app()
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        assert not app.screen.query("SizeNotice")
+        assert home.virtual_size.width <= 80
+        for key in ("pagedown", "end", "home"):
+            await press_within(pilot, key)
+
+    run_app(app, scenario, size=(80, 24))

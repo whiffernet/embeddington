@@ -457,6 +457,7 @@ class FakeBridge:
         setting_values: The current value of each setting.
         proposals: Every proposal, resolved ones included.
         installed_value: What `installed` answers.
+        retires_on_value: What `retires_on` answers (None: the feed has no end date).
         findings_data, plan_data, status_data, metrics_data, history_data, cards_data,
         offered_data, logs_data: The canned answers (tests may replace them).
         dir_checks: Path as typed -> its checks; unlisted paths get `ok_checks`.
@@ -491,6 +492,7 @@ class FakeBridge:
             )
         ]
         self.installed_value = installed
+        self.retires_on_value: str | None = None
         self.findings_data = list(FINDINGS)
         self.plan_data = copy.deepcopy(PLAN)
         self.status_data = copy.deepcopy(STATUS)
@@ -701,6 +703,11 @@ class FakeBridge:
         self._call("offered_releases")
         return list(self.offered_data)
 
+    def retires_on(self) -> str | None:
+        """The canned end date of a single-release feed (None unless a test sets one)."""
+        self._call("retires_on")
+        return self.retires_on_value
+
     def installed(self) -> bool:
         """Whether this clone counts as installed."""
         self._call("installed")
@@ -735,9 +742,26 @@ def result(exit_code: int, doc: dict | None = None) -> tuple[str, Any]:
     return ("result", FlowResult(exit_code, doc))
 
 
+CHECK_DOC = {
+    "schema": 1,
+    "healthy": True,
+    "preflight": [
+        {"name": "Python", "ok": True, "detail": "3.12"},
+        {"name": "Container runtime", "ok": True, "detail": "answering"},
+    ],
+    "rows": [
+        {"name": "Local stack", "ok": True, "detail": "qdrant, arango and embed are running"},
+        {"name": "Claude Code", "ok": True, "detail": "registered"},
+        {"name": "Updates", "ok": True, "detail": "every night at 06:00"},
+    ],
+}
+
+
 def _default_script(args: list[str], delay: float) -> list[tuple[str, Any]]:
     """A run that walks every step to done and succeeds."""
     verb = args[0] if args else ""
+    if verb == "check":
+        return [result(0, CHECK_DOC)]
     names = UPDATE_STEPS if verb == "update" else INSTALL_STEPS
     events: list[tuple[str, Any]] = []
     for name in names:

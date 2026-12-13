@@ -23,7 +23,7 @@ from typing import Any
 from rich.console import Console
 
 from consumer.releases.sizes import human_size
-from installer import install_record, release_choice
+from installer import import_step, install_record, release_choice
 from installer.cron import normalize_time
 from installer.engine import (
     bundle,
@@ -422,6 +422,15 @@ class Bridge:
             raise
         except Exception as exc:  # noqa: BLE001 - the release cards' table picks the card
             raise release_cards.release_error(exc) from exc
+
+    @_guarded
+    def retires_on(self) -> str | None:
+        """The date a single-release install's feed stops updating, as its manifest said.
+
+        Returns:
+            ``"YYYY-MM-DD"``, or None when the feed has no end date on record.
+        """
+        return import_step.legacy_retires_on(self.ctx.env, self.ctx.home)
 
     @_guarded
     def installed(self) -> bool:

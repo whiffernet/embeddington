@@ -241,3 +241,22 @@ def test_offline_release_index_is_a_download_card(ctx_factory):
     card = info.value.card
     assert card["code"] == "EMB-41"
     assert "internet connection" in card["fix"]
+
+
+def test_retires_on_reads_the_saved_feed_end_date(ctx_factory):
+    ctx = ctx_factory()
+    b = Bridge(ctx)
+    assert b.retires_on() is None
+    marker = ctx.state_dir() / "legacy_retires_on"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("2027-03-01\n")
+    assert b.retires_on() == "2027-03-01"
+
+
+def test_retires_on_failure_is_a_bridge_error(ctx_factory, monkeypatch):
+    def explode(*_a, **_kw):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("installer.import_step.legacy_retires_on", explode)
+    with pytest.raises(BridgeError):
+        Bridge(ctx_factory()).retires_on()
