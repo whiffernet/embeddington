@@ -70,6 +70,29 @@ async def wait_until(pilot, condition, seconds=5.0):
         await pilot.pause(0.02)
 
 
+def on_top(app, kind) -> bool:
+    """True once a ``kind`` screen is on top *and mounted*.
+
+    ``push_screen`` puts a screen on the stack at once; its ``compose`` and ``on_mount``
+    (which can move focus, as the receipt's and the stop question's do) run later on the
+    message loop. A key pressed in between lands wherever ``on_mount`` then puts focus.
+    ``is_mounted`` is set only after ``on_mount`` has run and every composed child is
+    mounted, so it is the event to wait for.
+    """
+    screen = app.screen
+    return isinstance(screen, kind) and screen.is_mounted
+
+
+def mounted(screen, selector) -> bool:
+    """True once ``selector`` matches and every match is mounted (composed, on_mount run).
+
+    ``mount`` adds a widget to the DOM at once, before its ``compose`` has run: a card
+    found by ``query`` can still be empty.
+    """
+    found = screen.query(selector)
+    return bool(found) and all(node.is_mounted for node in found)
+
+
 def texts(screen):
     return "\n".join(str(s.render()) for s in screen.query(Static))
 
@@ -102,10 +125,10 @@ async def walk_to_run(pilot, app):
     """Welcome → Next → Install on the full app; returns once the run screen is up."""
     await wait_until(
         pilot,
-        lambda: bool(app.screen.query("#next")) and not app.screen.query_one("#next").disabled,
+        lambda: mounted(app.screen, "#next") and not app.screen.query_one("#next").disabled,
     )
     await press_button(pilot, app.screen, "#next")
-    await wait_until(pilot, lambda: isinstance(app.screen, ChoicesScreen))
+    await wait_until(pilot, lambda: on_top(app, ChoicesScreen))
     await press_button(pilot, app.screen, "#install")
     await wait_until(pilot, lambda: any(isinstance(s, RunScreen) for s in app.screen_stack))
 
@@ -326,7 +349,7 @@ def test_failure_shows_card_and_retry_reruns(tmp_path):
     app = run_host(runner, answers=answers, bridge=bridge)
 
     async def scenario(pilot):
-        await wait_until(pilot, lambda: bool(app.screen.query(CardView)))
+        await wait_until(pilot, lambda: mounted(app.screen, CardView))
         screen = app.screen
         card = screen.query_one(CardView)
         assert card.card["code"] == "EMB-21"
@@ -358,7 +381,7 @@ def test_failure_without_a_card_still_shows_one(tmp_path):
     app = run_host(runner)
 
     async def scenario(pilot):
-        await wait_until(pilot, lambda: bool(app.screen.query(CardView)))
+        await wait_until(pilot, lambda: mounted(app.screen, CardView))
         assert app.screen.query_one(CardView).card["code"] == "EMB-99"
         assert app.screen.query_one("#retry", Button).display
 
@@ -371,7 +394,7 @@ def test_error_document_card_is_shown(tmp_path):
     app = run_host(runner)
 
     async def scenario(pilot):
-        await wait_until(pilot, lambda: bool(app.screen.query(CardView)))
+        await wait_until(pilot, lambda: mounted(app.screen, CardView))
         assert app.screen.query_one(CardView).card["code"] == "EMB-21"
 
     run_app(app, scenario)
@@ -398,14 +421,14 @@ def test_paused_for_runtime_install_review_then_continue(tmp_path):
     app = run_host(runner, bridge=bridge)
 
     async def scenario(pilot):
-        await wait_until(pilot, lambda: bool(app.screen.query("#review-0")))
+        await wait_until(pilot, lambda: mounted(app.screen, "#review-0"))
         screen = app.screen
         assert "Your turn: Install Colima" in texts(screen)
         assert not screen.query_one("#continue", Button).display
         assert not screen.query(CardView)
 
         await press_button(pilot, screen, "#review-0")
-        await wait_until(pilot, lambda: isinstance(app.screen, ReviewModal))
+        await wait_until(pilot, lambda: on_top(app, ReviewModal))
         modal = app.screen
         await wait_until(pilot, lambda: not modal.query_one("#approve", Button).disabled)
         await press_button(pilot, modal, "#approve")
@@ -415,7 +438,7 @@ def test_paused_for_runtime_install_review_then_continue(tmp_path):
         assert any(c == ("approve", (RUNTIME_ID,)) for c in bridge.calls)
 
         await press_button(pilot, screen, "#continue")
-        await wait_until(pilot, lambda: isinstance(app.screen, DoneScreen))
+        await wait_until(pilot, lambda: on_top(app, DoneScreen))
         assert len(runner.runs) == 2
 
     run_app(app, scenario)
@@ -428,10 +451,10 @@ def test_paused_item_left_waiting_keeps_continue_hidden(tmp_path):
     app = run_host(runner, bridge=bridge)
 
     async def scenario(pilot):
-        await wait_until(pilot, lambda: bool(app.screen.query("#review-0")))
+        await wait_until(pilot, lambda: mounted(app.screen, "#review-0"))
         screen = app.screen
         await press_button(pilot, screen, "#review-0")
-        await wait_until(pilot, lambda: isinstance(app.screen, ReviewModal))
+        await wait_until(pilot, lambda: on_top(app, ReviewModal))
         await press_within(pilot, "escape")  # Not now
         await wait_until(pilot, lambda: app.screen is screen)
         await pilot.app.workers.wait_for_complete()
@@ -462,12 +485,12 @@ def test_finished_run_with_pending_lands_on_done_with_review(tmp_path):
     app = run_host(runner, bridge=bridge)
 
     async def scenario(pilot):
-        await wait_until(pilot, lambda: isinstance(app.screen, DoneScreen))
+        await wait_until(pilot, lambda: on_top(app, DoneScreen))
         done = app.screen
         assert "Waiting for you" in texts(done)
         assert "Turn on nightly updates" in texts(done)
         await press_button(pilot, done, "#review-0")
-        await wait_until(pilot, lambda: isinstance(app.screen, ReviewModal))
+        await wait_until(pilot, lambda: on_top(app, ReviewModal))
         modal = app.screen
         await wait_until(pilot, lambda: not modal.query_one("#approve", Button).disabled)
         await press_button(pilot, modal, "#approve")
@@ -482,7 +505,7 @@ def test_escape_after_a_failure_goes_back(tmp_path):
     app = run_host(runner)
 
     async def scenario(pilot):
-        await wait_until(pilot, lambda: bool(app.screen.query(CardView)))
+        await wait_until(pilot, lambda: mounted(app.screen, CardView))
         await press_within(pilot, "escape")
         await wait_until(pilot, lambda: app.results == ["back"])
 
@@ -519,7 +542,7 @@ def test_quit_during_install_asks_and_stops_child(tmp_path):
 
         # q asks; No leaves the install running and the scoreboard up.
         await press_within(pilot, "q")
-        await wait_until(pilot, lambda: isinstance(app.screen, StopConfirm))
+        await wait_until(pilot, lambda: on_top(app, StopConfirm))
         assert STOP_QUESTION == "The install is still running. Stop it?"
         assert STOP_QUESTION in texts(app.screen)
         assert app.screen.focused is app.screen.query_one("#no")  # a stray Enter is No
@@ -529,16 +552,16 @@ def test_quit_during_install_asks_and_stops_child(tmp_path):
 
         # Ctrl+C asks too; Escape is No.
         await press_within(pilot, "ctrl+c")
-        await wait_until(pilot, lambda: isinstance(app.screen, StopConfirm))
+        await wait_until(pilot, lambda: on_top(app, StopConfirm))
         await press_within(pilot, "escape")
         await wait_until(pilot, lambda: app.screen is run)
         assert runner.running and runner.stops == 0
 
         # The app's own quit action (Ctrl+Q, the palette) asks as well; Yes stops it.
         await press_within(pilot, "ctrl+q")
-        await wait_until(pilot, lambda: isinstance(app.screen, StopConfirm))
+        await wait_until(pilot, lambda: on_top(app, StopConfirm))
         await press_button(pilot, app.screen, "#yes")
-        await wait_until(pilot, lambda: isinstance(app.screen, ChoicesScreen))
+        await wait_until(pilot, lambda: on_top(app, ChoicesScreen))
         assert runner.stops == 1 and not runner.running
         assert list(tmp_path.glob("answers-*.json")) == []
         assert app.is_running  # stopping the install doesn't quit the app
@@ -557,22 +580,22 @@ def test_choices_after_stop_keep_the_person_s_answers(tmp_path):
     async def scenario(pilot):
         await wait_until(
             pilot,
-            lambda: bool(app.screen.query("#next")) and not app.screen.query_one("#next").disabled,
+            lambda: mounted(app.screen, "#next") and not app.screen.query_one("#next").disabled,
         )
         await press_button(pilot, app.screen, "#next")
-        await wait_until(pilot, lambda: isinstance(app.screen, ChoicesScreen))
+        await wait_until(pilot, lambda: on_top(app, ChoicesScreen))
         app.screen.set_answer("updates", "off")
         await press_button(pilot, app.screen, "#install")
         await wait_until(pilot, lambda: runner.blocked)
         await press_within(pilot, "q")
-        await wait_until(pilot, lambda: isinstance(app.screen, StopConfirm))
+        await wait_until(pilot, lambda: on_top(app, StopConfirm))
         await press_button(pilot, app.screen, "#yes")
-        await wait_until(pilot, lambda: isinstance(app.screen, ChoicesScreen))
+        await wait_until(pilot, lambda: on_top(app, ChoicesScreen))
         choices = app.screen
         assert choices.answers["updates"] == "off"
         assert "updates" in choices.given
         await press_within(pilot, "escape")  # and Escape still goes back to what I found
-        await wait_until(pilot, lambda: bool(app.screen.query("#next")))
+        await wait_until(pilot, lambda: mounted(app.screen, "#next"))
 
     run_app(app, scenario)
 
@@ -596,12 +619,11 @@ def test_quit_during_install_stops_the_real_child(tmp_path):
         await walk_to_run(pilot, app)
         await wait_until(pilot, read_pids, 10)
         await press_within(pilot, "q")
-        await wait_until(pilot, lambda: isinstance(app.screen, StopConfirm))
+        await wait_until(pilot, lambda: on_top(app, StopConfirm))
         await press_button(pilot, app.screen, "#yes")
-        await wait_until(pilot, lambda: isinstance(app.screen, ChoicesScreen), seconds=10)
+        await wait_until(pilot, lambda: on_top(app, ChoicesScreen), seconds=10)
         assert not runner.running
         assert list((tmp_path / "state").glob("answers-*.json")) == []
-        await pilot.pause(0.1)  # let the choices finish mounting before the app closes
         await press_within(pilot, "q")
 
     run_app(app, scenario, timeout=30)
@@ -625,9 +647,9 @@ def test_run_that_ends_while_asking_closes_the_question(tmp_path):
     async def scenario(pilot):
         await wait_until(pilot, lambda: runner.blocked)
         await press_within(pilot, "ctrl+c")
-        await wait_until(pilot, lambda: isinstance(app.screen, StopConfirm))
+        await wait_until(pilot, lambda: on_top(app, StopConfirm))
         runner.release()
-        await wait_until(pilot, lambda: isinstance(app.screen, DoneScreen))
+        await wait_until(pilot, lambda: on_top(app, DoneScreen))
         assert runner.stops == 0
 
     run_app(app, scenario)
@@ -648,9 +670,9 @@ def test_run_that_finishes_as_it_is_stopped_shows_how_it_ended(tmp_path):
     async def scenario(pilot):
         await wait_until(pilot, lambda: runner.blocked)
         await press_within(pilot, "ctrl+c")
-        await wait_until(pilot, lambda: isinstance(app.screen, StopConfirm))
+        await wait_until(pilot, lambda: on_top(app, StopConfirm))
         await press_button(pilot, app.screen, "#yes")
-        await wait_until(pilot, lambda: isinstance(app.screen, DoneScreen))
+        await wait_until(pilot, lambda: on_top(app, DoneScreen))
         assert runner.stops == 1 and app.results == []
 
     run_app(app, scenario)
@@ -687,7 +709,7 @@ def test_install_survives_resize(tmp_path):
         await pilot.pause()
         assert not run.query("SizeNotice")
         runner.release()
-        await wait_until(pilot, lambda: isinstance(app.screen, DoneScreen))
+        await wait_until(pilot, lambda: on_top(app, DoneScreen))
         assert frame(run, 2).word == "strike"
 
     run_app(app, scenario)
@@ -720,12 +742,12 @@ def test_done_lands_on_control_center(tmp_path):
 
     async def scenario(pilot):
         await walk_to_run(pilot, app)
-        await wait_until(pilot, lambda: isinstance(app.screen, DoneScreen))
+        await wait_until(pilot, lambda: on_top(app, DoneScreen))
         done = app.screen
         assert "embeddington is installed and running." in texts(done)
         assert done.focused is done.query_one("#control-center")
         await press_within(pilot, "enter")
-        await wait_until(pilot, lambda: isinstance(app.screen, ControlCenter))
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
         assert len(app.screen_stack) == 1
 
     run_app(app, scenario)
@@ -767,7 +789,7 @@ def test_a_late_timer_tick_after_leaving_is_harmless(tmp_path):
     app = run_host(runner)
 
     async def scenario(pilot):
-        await wait_until(pilot, lambda: bool(app.screen.query(CardView)))
+        await wait_until(pilot, lambda: mounted(app.screen, CardView))
         run = app.screen
         await press_within(pilot, "escape")
         await wait_until(pilot, lambda: app.results == ["back"])
@@ -821,7 +843,7 @@ def test_failure_with_a_receipt_and_a_card_shows_both(tmp_path):
     app = run_host(runner)
 
     async def scenario(pilot):
-        await wait_until(pilot, lambda: bool(app.screen.query(CardView)))
+        await wait_until(pilot, lambda: mounted(app.screen, CardView))
         assert app.screen.query_one(CardView).card["code"] == "EMB-21"
         assert "To fix it: start it." in texts(app.screen.query_one("#run-outcome"))
 
@@ -833,7 +855,7 @@ def test_failure_with_nothing_to_say_reads_plainly(tmp_path):
     app = run_host(runner)
 
     async def scenario(pilot):
-        await wait_until(pilot, lambda: bool(app.screen.query(CardView)))
+        await wait_until(pilot, lambda: mounted(app.screen, CardView))
         card = app.screen.query_one(CardView).card
         assert card["code"] == "EMB-99"
         assert card["summary"] == "The install stopped before it finished (exit code 1)."
@@ -879,7 +901,7 @@ def test_a_bad_step_event_never_ends_the_run(tmp_path):
     app = run_host(runner)
 
     async def scenario(pilot):
-        await wait_until(pilot, lambda: isinstance(app.screen, DoneScreen))
+        await wait_until(pilot, lambda: on_top(app, DoneScreen))
         assert runner.stops == 0
 
     run_app(app, scenario)
@@ -910,7 +932,7 @@ def test_the_stop_finishes_before_the_screen_leaves(tmp_path):
     async def scenario(pilot):
         await wait_until(pilot, lambda: runner.blocked)
         await press_within(pilot, "ctrl+c")
-        await wait_until(pilot, lambda: isinstance(app.screen, StopConfirm))
+        await wait_until(pilot, lambda: on_top(app, StopConfirm))
         await press_button(pilot, app.screen, "#yes")
         await wait_until(pilot, lambda: app.results == ["stopped"])
         assert runner.stop_finished
@@ -952,6 +974,6 @@ def test_update_mode_scoreboard_uses_the_update_steps(tmp_path):
         assert [f.number for f in frames] == list(range(1, len(UPDATE_STEPS) + 1))
         assert all(f.word == "strike" for f in frames)
         runner.release()
-        await wait_until(pilot, lambda: isinstance(app.screen, DoneScreen))
+        await wait_until(pilot, lambda: on_top(app, DoneScreen))
 
     run_app(app, scenario)
