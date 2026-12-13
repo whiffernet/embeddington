@@ -11,6 +11,7 @@ from installer.tui.demo import FakeBridge, FakeFlowRunner
 from installer.tui.install import Answers, InstallFlow
 from installer.tui.install.choices import ChoicesScreen
 from installer.tui.install.pickers import RuntimePicker
+from installer.tui.install.run import RunScreen
 from installer.tui.install.welcome import NOTE, WelcomeScreen
 from installer.tui.widgets import CardView
 from tests.installer.tui.conftest import press_within, run_app
@@ -304,7 +305,8 @@ def test_next_and_back_navigation_under_timeout():
         await settle(pilot)
         await press_install(pilot, app)
         flow = app.screen_stack[0]
-        assert isinstance(app.screen, InstallFlow)
+        assert isinstance(flow, InstallFlow)
+        assert isinstance(app.screen_stack[1], RunScreen)  # Install opens the scoreboard
         assert flow.answers == {q["id"]: q["default"] for q in bridge.plan()["questions"]}
         assert flow.answers.given == set()
 

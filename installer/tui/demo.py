@@ -17,6 +17,7 @@ import argparse
 import asyncio
 import copy
 import dataclasses
+import tempfile
 from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -506,6 +507,24 @@ class FakeBridge:
         self.scripted: dict[str, list[Any]] = {}
         self._next_id = 0
 
+    def add_proposal(
+        self, pid: str, kind: str, title: str, *, params: dict | None = None
+    ) -> Proposal:
+        """Add one more waiting proposal, as a run that paused for a person would.
+
+        Args:
+            pid: Its id.
+            kind: Its kind, such as ``runtime-install``.
+            title: Its preview's title.
+            params: Its parameters.
+
+        Returns:
+            The new proposal.
+        """
+        proposal = _proposal(pid, kind, title, params=params)
+        self.proposals.append(proposal)
+        return proposal
+
     def queue(self, method: str, *outcomes: Any) -> FakeBridge:
         """Script the next calls of ``method``, one outcome per call, in order.
 
@@ -750,16 +769,29 @@ class FakeFlowRunner:
         running: True while a run is playing.
         blocked: True while a run waits at a `block` event.
         delay: Seconds each step takes in the default script.
+        state_dir: Where the install screen writes its answers file (a temporary folder
+            of the runner's own unless one is given).
     """
 
-    def __init__(self, scripts: Iterable[list] | None = None, *, delay: float = 0.0):
+    def __init__(
+        self,
+        scripts: Iterable[list] | None = None,
+        *,
+        delay: float = 0.0,
+        state_dir: Path | None = None,
+    ):
         """Queue the scripts.
 
         Args:
             scripts: Scripts for the runs to come, in order.
             delay: Seconds each step takes in the default script (the demo uses a few
                 tenths, so the scoreboard can be watched).
+            state_dir: Where the install screen writes its answers file; by default a
+                temporary folder of this runner's own, made when first asked for and
+                removed with the runner. Never the real state folder.
         """
+        self._state_dir = Path(state_dir) if state_dir is not None else None
+        self._scratch: tempfile.TemporaryDirectory | None = None
         self.scripts: list[list] = [list(s) for s in scripts or []]
         self.runs: list[list[str]] = []
         self.stops = 0
@@ -769,6 +801,14 @@ class FakeFlowRunner:
         self._released = False
         self._gate: asyncio.Event | None = None
         self._stop: asyncio.Event | None = None
+
+    @property
+    def state_dir(self) -> Path:
+        """The folder answers files go in (as `FlowRunner.state_dir`)."""
+        if self._state_dir is None:
+            self._scratch = tempfile.TemporaryDirectory(prefix="embeddington-demo-")
+            self._state_dir = Path(self._scratch.name)
+        return self._state_dir
 
     def script(self, *events: tuple[str, Any]) -> FakeFlowRunner:
         """Queue one more script.

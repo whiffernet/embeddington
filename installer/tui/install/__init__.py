@@ -6,22 +6,39 @@ What `InstallFlow` does with them:
 
     * ``flow.answers`` holds the last `Answers` (``{question id: value}`` plus ``given``,
       the ids the person changed), or None before Install is pressed.
-    * It posts `InstallFlow.Confirmed(answers)` to itself and calls ``start_install`` (a
-      no-op until Task 10 fills it in with the scoreboard).
+    * It posts `InstallFlow.Confirmed(answers)` to itself and calls ``start_install``,
+      which opens the scoreboard (`RunScreen`) and, in a worker, reads the offered
+      releases for the size the lane's label shows.
+
+How the scoreboard ends decides what comes next: ``"stopped"`` (the person stopped the
+install) and ``"back"`` (Escape after it ended) reopen the choices with the person's
+answers; ``"control"`` (from the receipt) switches to the control center.
 """
 
 from __future__ import annotations
 
+from textual import work
 from textual.app import ComposeResult
 from textual.message import Message
 from textual.screen import Screen
 from textual.widgets import Footer, Static
 
+from installer.tui.bridge import BridgeError
 from installer.tui.install.answers import Answers
 from installer.tui.install.choices import ChoicesScreen
+from installer.tui.install.done import DoneScreen
+from installer.tui.install.run import RunScreen, download_size
 from installer.tui.install.welcome import INSTALL_HEADER, WelcomeScreen
 
-__all__ = ["INSTALL_HEADER", "Answers", "ChoicesScreen", "InstallFlow", "WelcomeScreen"]
+__all__ = [
+    "INSTALL_HEADER",
+    "Answers",
+    "ChoicesScreen",
+    "DoneScreen",
+    "InstallFlow",
+    "RunScreen",
+    "WelcomeScreen",
+]
 
 
 class InstallFlow(Screen):
@@ -58,6 +75,8 @@ class InstallFlow(Screen):
         self.bridge = bridge
         self.flows = flows
         self.answers: Answers | None = None
+        self.plan: dict | None = None
+        self._welcome: WelcomeScreen | None = None
 
     def compose(self) -> ComposeResult:
         """The header line and the key bar."""
@@ -66,18 +85,65 @@ class InstallFlow(Screen):
 
     def on_mount(self) -> None:
         """Open on what I found."""
-        self.app.push_screen(WelcomeScreen(self.bridge), self._confirmed)
+        self._open_welcome()
+
+    def _open_welcome(self) -> None:
+        self._welcome = WelcomeScreen(self.bridge)
+        self.app.push_screen(self._welcome, self._confirmed)
 
     def _confirmed(self, answers: Answers | None) -> None:
         if answers is None:
             return
+        if self._welcome is not None and self._welcome.plan is not None:
+            self.plan = self._welcome.plan  # kept to reopen the choices after a stop
         self.answers = answers
         self.post_message(self.Confirmed(answers))
         self.start_install(answers)
 
     def start_install(self, answers: Answers) -> None:
-        """Begin the install with the confirmed answers (Task 10 builds this).
+        """Open the scoreboard and start the install with the confirmed answers.
 
         Args:
             answers: The confirmed answers.
         """
+        run = RunScreen(self.flows, answers, None, bridge=self.bridge)
+        self.app.push_screen(run, self._run_ended)
+        self._read_download_size(run, answers.get("releases"))
+
+    @work(thread=True, group="install-download-size")
+    def _read_download_size(self, run: RunScreen, releases: str | None) -> None:
+        """Read the offered releases off the event loop, for the lane's size."""
+        try:
+            offered = self.bridge.offered_releases()
+        except BridgeError:
+            return  # the lane's label leaves the size out
+        size = download_size(offered, releases)
+        self.app.call_from_thread(self._set_download_size, run, size)
+
+    def _set_download_size(self, run: RunScreen, size: int | None) -> None:
+        if run.is_attached:
+            run.download_bytes = size
+
+    def _run_ended(self, outcome: str | None) -> None:
+        if outcome == "control":
+            self.app.show_control_center()
+        elif outcome in ("stopped", "back"):
+            self._open_choices()
+
+    def _open_choices(self) -> None:
+        """Reopen the choices with the person's answers, or what I found without a plan."""
+        if self.plan is None:
+            self._open_welcome()
+            return
+        choices = ChoicesScreen(self.bridge, self.plan)
+        for qid, value in (self.answers or {}).items():
+            if qid in choices.answers:
+                choices.answers[qid] = value
+        choices.given = set(getattr(self.answers, "given", ()))
+        self.app.push_screen(choices, self._choices_done)
+
+    def _choices_done(self, answers: Answers | None) -> None:
+        if answers is None:
+            self._open_welcome()  # Escape on the choices goes back to what I found
+        else:
+            self._confirmed(answers)

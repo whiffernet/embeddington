@@ -294,3 +294,32 @@ class CardView(Vertical):
             ]
             with Collapsible(title="Details", collapsed=True):
                 yield Static(Text("\n".join(lines)), classes="card-evidence", markup=False)
+
+
+# The scoreboard's marks and words for each step state (`installer.engine.progress.STATES`);
+# None is a step that hasn't started. The install's frames and the update panel share them.
+STEP_MARKS: dict[str | None, tuple[str, str]] = {
+    None: ("·", ""),
+    "start": ("●", "rolling"),
+    "done": ("╳", "strike"),
+    "skipped": ("/", "spare"),
+    "failed": ("✕", "gutter"),
+    "waiting": ("◆", "your turn"),
+}
+
+
+def elapsed_text(seconds: float) -> str:
+    """Return a running time the way the scoreboard shows it.
+
+    Args:
+        seconds: Seconds since the step started.
+
+    Returns:
+        ``"42s"``, ``"3m 10s"`` or, from an hour, ``"1h 02m"``.
+    """
+    whole = max(0, int(seconds))
+    if whole < 60:
+        return f"{whole}s"
+    if whole < 3600:
+        return f"{whole // 60}m {whole % 60:02d}s"
+    return f"{whole // 3600}h {whole % 3600 // 60:02d}m"

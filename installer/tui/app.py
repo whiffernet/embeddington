@@ -32,6 +32,7 @@ from installer.tui.install import InstallFlow
 from installer.tui.themes import DEFAULT_THEME, THEMES
 
 MIN_WIDTH, MIN_HEIGHT = 80, 24
+CONTROL_MODE = "control"
 SIZE_NOTICE = "Make the window at least 80×24 — it's {width}×{height} now."
 
 
@@ -132,6 +133,31 @@ class EmbeddingtonApp(App[None]):
         self.screen_change_signal.subscribe(self, self._on_screen_change)
         self._sync_size_notice()
         self._load_saved_theme()
+
+    async def action_quit(self) -> None:
+        """Quit, unless a flow is running: then its screen asks before stopping it.
+
+        A screen that runs a child flow has ``flow_running`` and ``ask_to_stop``; while it
+        runs, ``q``, Ctrl+Q and the palette's Quit ask that screen's question instead of
+        exiting, so the child is always stopped through ``flows.stop()``.
+        """
+        for screen in reversed(self.screen_stack):
+            if getattr(screen, "flow_running", False):
+                screen.ask_to_stop()
+                return
+        self.exit()
+
+    def show_control_center(self) -> None:
+        """Make the control center the app's only screen, after the install's receipt.
+
+        Textual can't replace the first screen of a stack with ``switch_screen`` (it has
+        no result callback to drop), so the control center opens as the base of a mode of
+        its own; the install flow's stack is left behind, idle, and never shown again.
+        """
+        if self.current_mode == CONTROL_MODE:
+            return
+        self.add_mode(CONTROL_MODE, lambda: ControlCenter(self.bridge, self.flows))
+        self.switch_mode(CONTROL_MODE)
 
     # ---- themes -------------------------------------------------------------------
 
