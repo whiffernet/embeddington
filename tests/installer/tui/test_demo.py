@@ -122,3 +122,19 @@ def test_demo_builds_the_app_from_its_arguments():
     assert demo.build_app([]).start == "control"
     with pytest.raises(SystemExit):
         demo.build_app(["--theme", "nord"])
+
+
+def test_queue_scripts_the_next_calls_then_behaves_as_usual():
+    import pytest
+
+    from installer.tui.bridge import BridgeError, Preview
+
+    bridge = FakeBridge().queue("prepare", "EMB-72", None)
+    with pytest.raises(BridgeError) as err:
+        bridge.prepare("updates-schedule-3f9a1c")
+    assert err.value.card["code"] == "EMB-72"
+    assert bridge.prepare("updates-schedule-3f9a1c").preview.title.startswith("Turn on")
+    new = Preview("Other", [], [], [], None, "u")
+    bridge.queue("prepare", new)
+    assert bridge.prepare("updates-schedule-3f9a1c").preview is new
+    assert bridge.scripted["prepare"] == []

@@ -1,0 +1,295 @@
+"""Small widgets every screen shares: state words, meters, history squares, bar charts, cards.
+
+Nothing here decides anything. The engine supplies the words and numbers; a widget only
+lays them out. State is never colour alone: each widget prints a word or a distinct glyph,
+and colours come from theme variables (``$success``, ``$warning``, ``$error``, ``$primary``)
+in the widgets' CSS. All text from the engine is untrusted: it is cleaned with `one_line`
+or `clean` and handed to Rich as plain `Text`, never parsed as markup.
+"""
+
+from __future__ import annotations
+
+from rich.text import Text
+from textual.app import ComposeResult
+from textual.containers import Vertical
+from textual.widgets import Collapsible, Static
+
+from installer.tui.bridge import clean, one_line
+
+STATE_WIDTH = 13  # len("NOT SUPPORTED"), the longest finding word.
+
+# Every word the engine prints, mapped to its class. Unknown words fall back to "info".
+STATE_CLASSES: dict[str, str] = {
+    # findings
+    "OK": "ok",
+    "WARN": "warn",
+    "MISSING": "bad",
+    "NOT RUNNING": "bad",
+    "NOT SUPPORTED": "bad",
+    # meters
+    "HIGH": "warn",
+    "FULL": "bad",
+    # status values
+    "running": "ok",
+    "registered": "ok",
+    "fresh": "ok",
+    "applied": "ok",
+    "done": "ok",
+    "stale": "warn",
+    "not wired": "warn",
+    "held": "warn",
+    "waiting": "warn",
+    "pending": "warn",
+    "down": "bad",
+    "not registered": "bad",
+    "failed": "bad",
+    "overdue": "bad",
+    "rejected": "info",
+}
+STATE_FALLBACK = "info"
+
+METER_BAR = 8
+HISTORY_MAX = 14
+BAR_LABEL_LIMIT = 24
+
+
+def state_class(word: str) -> str:
+    """Return the CSS class for an engine state word.
+
+    Args:
+        word: A finding or status word, as the engine prints it.
+
+    Returns:
+        ``ok``, ``warn``, ``bad`` or ``info`` (for a word not in the table).
+    """
+    return STATE_CLASSES.get(word, STATE_FALLBACK)
+
+
+class StateWord(Static):
+    """An engine state word in a fixed 13-column field, coloured by its class."""
+
+    DEFAULT_CSS = """
+    StateWord { width: 13; height: 1; text-style: bold; }
+    StateWord.ok { color: $success; }
+    StateWord.warn { color: $warning; }
+    StateWord.bad { color: $error; }
+    StateWord.info { color: $primary; }
+    """
+
+    def __init__(self, word: str, **kwargs) -> None:
+        """Show ``word`` left-aligned in a 13-column field.
+
+        Args:
+            word: The engine's word, such as ``OK`` or ``NOT RUNNING``.
+            **kwargs: Passed to `Static` (id, classes...).
+        """
+        shown = one_line(word, limit=STATE_WIDTH).ljust(STATE_WIDTH)
+        super().__init__(Text(shown), markup=False, **kwargs)
+        self.word = word
+        self.add_class(state_class(word))
+
+
+def format_size(count: int) -> str:
+    """Return a byte count as a short size such as ``1.9G`` or ``512M``.
+
+    Args:
+        count: Bytes.
+
+    Returns:
+        The size with one decimal when it isn't whole, in K, M, G or T.
+    """
+    value = float(count)
+    for unit in ("B", "K", "M", "G"):
+        if value < 1024:
+            return f"{value:.1f}".rstrip("0").rstrip(".") + unit
+        value /= 1024
+    return f"{value:.1f}".rstrip("0").rstrip(".") + "T"
+
+
+def meter_word(used: int | None, limit: int | None) -> str:
+    """Return the meter's word: ``OK`` below 80%, ``HIGH`` from 80%, ``FULL`` from 95%.
+
+    Args:
+        used: How much is used, or None when unknown.
+        limit: The limit, or None or 0 when there is none.
+
+    Returns:
+        The word, or ``—`` when the use or the limit is unknown.
+    """
+    if used is None or not limit:
+        return "—"
+    if used * 100 >= limit * 95:
+        return "FULL"
+    if used * 100 >= limit * 80:
+        return "HIGH"
+    return "OK"
+
+
+def meter_text(label: str, used: int | None, limit: int | None) -> str:
+    """Return a meter line such as ``memory ████░░░░ 1.9G/4G OK``.
+
+    Args:
+        label: What is measured.
+        used: Bytes used, or None.
+        limit: The limit in bytes, or None.
+
+    Returns:
+        The line; an unknown use or limit draws an empty bar and ``—``.
+    """
+    name = one_line(label, limit=24)
+    word = meter_word(used, limit)
+    if word == "—":
+        have = format_size(used) if used is not None else "—"
+        want = format_size(limit) if limit else "—"
+        return f"{name} {'░' * METER_BAR} {have}/{want} {word}"
+    filled = min(METER_BAR, round(used * METER_BAR / limit))
+    bar = "█" * filled + "░" * (METER_BAR - filled)
+    return f"{name} {bar} {format_size(used)}/{format_size(limit)} {word}"
+
+
+class Meter(Static):
+    """A labelled bar with the used/limit sizes and a word (OK, HIGH, FULL or —)."""
+
+    DEFAULT_CSS = """
+    Meter { height: 1; }
+    Meter.ok { color: $success; }
+    Meter.warn { color: $warning; }
+    Meter.bad { color: $error; }
+    Meter.info { color: $foreground; }
+    """
+
+    def __init__(self, label: str, used: int | None, limit: int | None, **kwargs) -> None:
+        """Draw the meter.
+
+        Args:
+            label: What is measured.
+            used: Bytes used, or None when unknown.
+            limit: The limit in bytes, or None when there is none.
+            **kwargs: Passed to `Static`.
+        """
+        self.text = meter_text(label, used, limit)
+        super().__init__(Text(self.text), markup=False, **kwargs)
+        self.add_class(state_class(meter_word(used, limit)))
+
+
+def history_glyph(run: dict) -> str:
+    """Return the glyph for one run: ``■`` ok, ``✕`` failed, ``◆`` paused for a person.
+
+    Args:
+        run: A history entry with ``ok`` and, optionally, ``waiting`` (missing reads False).
+
+    Returns:
+        One character.
+    """
+    if not run.get("ok"):
+        return "✕"
+    return "◆" if run.get("waiting") else "■"
+
+
+def history_text(runs: list[dict]) -> str:
+    """Return the squares for ``runs`` (newest first), oldest on the left, at most 14.
+
+    Args:
+        runs: History entries, newest first, as `Bridge.history` returns them.
+
+    Returns:
+        The glyphs with the newest run last (on the right).
+    """
+    return "".join(history_glyph(run) for run in reversed(runs[:HISTORY_MAX]))
+
+
+class HistorySquares(Static):
+    """The last runs as glyphs, newest on the right; a glyph, never colour alone."""
+
+    DEFAULT_CSS = "HistorySquares { height: 1; color: $primary; }"
+
+    def __init__(self, runs: list[dict], **kwargs) -> None:
+        """Draw the squares.
+
+        Args:
+            runs: History entries, newest first.
+            **kwargs: Passed to `Static`.
+        """
+        self.text = history_text(runs)
+        super().__init__(Text(self.text), markup=False, **kwargs)
+
+
+def bar_chart_lines(rows: list[tuple[str, int]], *, width: int) -> list[str]:
+    """Lay out ``rows`` as ``label  ████  1,234`` lines.
+
+    Args:
+        rows: ``(label, count)`` pairs.
+        width: The most columns a bar may take (the largest count gets all of them).
+
+    Returns:
+        One line per row; labels padded to the widest, bars scaled to the largest count
+        (a non-zero count always shows at least one block).
+    """
+    labels = [one_line(label, limit=BAR_LABEL_LIMIT) for label, _ in rows]
+    pad = max((len(label) for label in labels), default=0)
+    top = max((count for _, count in rows), default=0)
+    lines = []
+    for label, (_, count) in zip(labels, rows, strict=True):
+        blocks = 0 if top <= 0 or count <= 0 else max(1, round(count * width / top))
+        lines.append(f"{label.ljust(pad)}  {'█' * blocks}{' ' * (width - blocks)}  {count:,}")
+    return lines
+
+
+class BarChart(Static):
+    """Horizontal bars with the counts printed beside them."""
+
+    DEFAULT_CSS = "BarChart { height: auto; color: $primary; }"
+
+    def __init__(self, rows: list[tuple[str, int]], *, width: int, **kwargs) -> None:
+        """Draw the chart.
+
+        Args:
+            rows: ``(label, count)`` pairs.
+            width: The longest bar's width in columns.
+            **kwargs: Passed to `Static`.
+        """
+        self.lines = bar_chart_lines(rows, width=width)
+        super().__init__(Text("\n".join(self.lines)), markup=False, **kwargs)
+
+
+class CardView(Vertical):
+    """An error card: code, summary, the fix, the command to run, and evidence under Details."""
+
+    DEFAULT_CSS = """
+    CardView { height: auto; border: round $error; padding: 0 1; }
+    CardView .card-code { color: $error; text-style: bold; }
+    CardView .card-fix { color: $foreground; }
+    CardView .card-command { color: $primary; }
+    """
+
+    def __init__(self, card: dict, **kwargs) -> None:
+        """Keep the card to show.
+
+        Args:
+            card: A card dict: ``code``, ``summary``, ``fix``, ``fix_command`` and
+                ``evidence`` (``command``, ``exit_code``, ``output_tail``), as
+                `BridgeError.card` has them.
+            **kwargs: Passed to `Vertical`.
+        """
+        super().__init__(**kwargs)
+        self.card = card
+
+    def compose(self) -> ComposeResult:
+        """The code, summary, fix, command line and collapsed evidence."""
+        card = self.card
+        yield Static(clean(card.get("code") or ""), classes="card-code", markup=False)
+        yield Static(clean(card.get("summary") or ""), classes="card-summary", markup=False)
+        if card.get("fix"):
+            yield Static(f"Fix: {clean(card['fix'])}", classes="card-fix", markup=False)
+        if card.get("fix_command"):
+            yield Static(clean(card["fix_command"]), classes="card-command", markup=False)
+        evidence = card.get("evidence")
+        if evidence:
+            lines = [
+                f"Command: {clean(evidence.get('command') or '')}",
+                f"Exit code: {clean(evidence.get('exit_code'))}",
+                "Output:",
+                *(clean(line) for line in str(evidence.get("output_tail") or "").splitlines()),
+            ]
+            with Collapsible(title="Details", collapsed=True):
+                yield Static(Text("\n".join(lines)), classes="card-evidence", markup=False)

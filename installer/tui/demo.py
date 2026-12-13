@@ -459,6 +459,7 @@ class FakeBridge:
         findings_data, plan_data, status_data, metrics_data, history_data, cards_data,
         offered_data, logs_data: The canned answers (tests may replace them).
         dir_checks: Path as typed -> its checks; unlisted paths get `ok_checks`.
+        scripted: Method name -> outcomes still to play, one per call (see `queue`).
     """
 
     def __init__(
@@ -502,13 +503,35 @@ class FakeBridge:
             PathCheck("writable", "ok", "You can write here."),
             PathCheck("disk", "ok", "38 GB free, enough for every release."),
         ]
+        self.scripted: dict[str, list[Any]] = {}
         self._next_id = 0
 
-    def _call(self, name: str, *args) -> None:
+    def queue(self, method: str, *outcomes: Any) -> FakeBridge:
+        """Script the next calls of ``method``, one outcome per call, in order.
+
+        An outcome is an EMB code, a card dict or a `BridgeError` (the call raises it), a
+        `Preview` or `PreparedApproval` (`prepare` returns it), or None (the call behaves
+        as usual). Once the queue is empty calls behave as usual again. A persistent
+        failure in ``fail`` still applies after that.
+
+        Args:
+            method: The bridge method's name.
+            *outcomes: What each coming call does.
+
+        Returns:
+            The bridge, so calls chain.
+        """
+        self.scripted.setdefault(method, []).extend(outcomes)
+        return self
+
+    def _call(self, name: str, *args) -> Any:
+        """Record the call, raise a scripted or persistent failure, else return the outcome."""
         self.calls.append((name, args))
-        failure = self.fail.get(name)
-        if failure is None:
-            return
+        queued = self.scripted.get(name)
+        outcome = queued.pop(0) if queued else None
+        failure = self.fail.get(name) if outcome is None else outcome
+        if failure is None or not isinstance(failure, str | dict | BridgeError):
+            return outcome
         if isinstance(failure, BridgeError):
             raise failure
         if isinstance(failure, dict):
@@ -607,9 +630,11 @@ class FakeBridge:
 
     def prepare(self, id: str) -> PreparedApproval:
         """The review of a waiting proposal."""
-        self._call("prepare", id)
+        outcome = self._call("prepare", id)
         proposal = self._waiting(id)
-        preview = Preview(**proposal.preview)
+        if isinstance(outcome, PreparedApproval):
+            return outcome
+        preview = outcome if isinstance(outcome, Preview) else Preview(**proposal.preview)
         return PreparedApproval(dataclasses.replace(proposal), preview, "demo", DEMO_NOW)
 
     def approve(
