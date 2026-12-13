@@ -29,6 +29,7 @@ from installer.tui.install.choices import ChoicesScreen
 from installer.tui.install.done import DoneScreen
 from installer.tui.install.run import RunScreen, download_size
 from installer.tui.install.welcome import INSTALL_HEADER, WelcomeScreen
+from installer.tui.lifetime import still_here
 
 __all__ = [
     "INSTALL_HEADER",
@@ -121,7 +122,7 @@ class InstallFlow(Screen):
         self.app.call_from_thread(self._set_download_size, run, size)
 
     def _set_download_size(self, run: RunScreen, size: int | None) -> None:
-        if run.is_attached:
+        if still_here(run):
             run.download_bytes = size
 
     def _run_ended(self, outcome: str | None) -> None:

@@ -41,6 +41,7 @@ from textual.widgets import (
 from textual.widgets.option_list import Option
 
 from installer.tui.bridge import BridgeError, human_size, one_line, status_words
+from installer.tui.lifetime import still_here
 from installer.tui.widgets import CardView, StateWord
 
 DEBOUNCE_SECONDS = 0.3
@@ -149,7 +150,7 @@ class FolderPicker(ModalScreen["str | None"]):
 
     def _start_check(self) -> None:
         """Ask the engine about the path now typed (timer and mount callback; sync)."""
-        if not self.is_attached:
+        if not still_here(self):
             return
         self._check(self.query_one(Input).value)
 
@@ -165,7 +166,7 @@ class FolderPicker(ModalScreen["str | None"]):
 
     def _current(self, path: str) -> bool:
         """Whether an answer for ``path`` is still the one wanted."""
-        return self.is_attached and self.query_one(Input).value == path
+        return still_here(self) and self.query_one(Input).value == path
 
     def _show_card(self, path: str, card: dict) -> None:
         if not self._current(path):

@@ -39,6 +39,7 @@ from textual.widgets.option_list import Option
 from installer.tui.bridge import BridgeError, normalize_time, one_line
 from installer.tui.install.answers import Answers
 from installer.tui.install.pickers import FolderPicker, ReleasePicker, RuntimePicker
+from installer.tui.lifetime import still_here
 from installer.tui.widgets import CardView
 
 TIME_QUESTION = "updates_time"
@@ -291,12 +292,12 @@ class ChoicesScreen(Screen[Answers]):
         self.app.call_from_thread(self._state_folder_ready, text)
 
     def _state_folder_ready(self, text: str) -> None:
-        if not self.is_attached:
+        if not still_here(self):
             return  # the person left before the read came back
         self.query_one("#state-folder", Static).update(Text(text))
 
     def _state_folder_failed(self, card: dict) -> None:
-        if not self.is_attached:
+        if not still_here(self):
             return
         self.query_one("#state-folder").remove()
         self.query_one("#advanced-body").mount(CardView(card))
@@ -362,7 +363,7 @@ class ChoicesScreen(Screen[Answers]):
         """A picker callback that records the answer unless the picker was left."""
 
         def picked(value: str | None) -> None:
-            if value is not None and self.is_attached:
+            if value is not None and still_here(self):
                 self.set_answer(qid, value)
 
         return picked
@@ -409,7 +410,7 @@ class ChoicesScreen(Screen[Answers]):
 
     def _push_release_picker(self, question: dict, offered: list, card: dict | None) -> None:
         self._reading_offered = False
-        if not self.is_attached:
+        if not still_here(self):
             return  # the person left before the list came back
         if not offered:
             self.open_generic_select(question, card)

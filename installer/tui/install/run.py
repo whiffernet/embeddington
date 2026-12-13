@@ -41,7 +41,7 @@ choices. Escape, once nothing runs, dismisses with ``"back"``; the receipt's **O
 control center** dismisses with ``"control"``.
 
 No freezes: the run is an async worker on the event loop; the 0.25 s timer only redraws
-frames and the lane and never changes screens; every late callback checks ``is_attached``.
+frames and the lane and never changes screens; every late callback checks ``still_here``.
 """
 
 from __future__ import annotations
@@ -74,6 +74,7 @@ from installer.tui.bridge import (
 )
 from installer.tui.install.done import DoneScreen, WaitingItems, waiting_items
 from installer.tui.install.welcome import INSTALL_HEADER
+from installer.tui.lifetime import still_here
 from installer.tui.widgets import STEP_MARKS, CardView, elapsed_text
 
 __all__ = [
@@ -520,12 +521,12 @@ class RunScreen(Screen[str]):
         self._finished(outcome, card)
 
     def _on_line(self, text: str) -> None:
-        if not self.is_attached:
+        if not still_here(self):
             return
         self.query_one("#run-log", Log).write_line(clean(text))
 
     def _on_step(self, event: dict) -> None:
-        if not self.is_attached or not isinstance(event, dict):
+        if not still_here(self) or not isinstance(event, dict):
             return
         step, state = event.get("step"), event.get("state")
         if not isinstance(step, str) or not isinstance(state, str) or state not in STEP_MARKS:
@@ -555,7 +556,7 @@ class RunScreen(Screen[str]):
         Widgets are looked up with ``query`` (never ``query_one``): while the app closes,
         the screen can still be attached with its children already gone.
         """
-        if not self.is_attached:
+        if not still_here(self):
             return
         now = time.monotonic()
         for frame in self.query(Frame):
@@ -569,7 +570,7 @@ class RunScreen(Screen[str]):
     # ---- how it ended -------------------------------------------------------------
 
     def _finished(self, outcome, card: dict | None) -> None:
-        if not self.is_attached:
+        if not still_here(self):
             return
         self.refresh_bindings()
         if self._stopping:
@@ -627,7 +628,7 @@ class RunScreen(Screen[str]):
             cont.focus()
 
     def _focus_first_review(self) -> None:
-        if self.is_attached and self.query("#review-0"):
+        if still_here(self) and self.query("#review-0"):
             self.query_one("#review-0", Button).focus()
 
     def on_waiting_items_changed(self, event: WaitingItems.Changed) -> None:
@@ -680,7 +681,7 @@ class RunScreen(Screen[str]):
 
     def _stop_answered(self, yes: bool | None) -> None:
         self._question = None
-        if not yes or not self._running or self._stopping or not self.is_attached:
+        if not yes or not self._running or self._stopping or not still_here(self):
             return
         self._stopping = True
         self.query_one("#run-status", Static).update(STOPPING)
@@ -736,7 +737,7 @@ class RunScreen(Screen[str]):
         self.app.call_from_thread(self._bundle_ready, path, text)
 
     def _bundle_ready(self, path, text: str) -> None:
-        if not self.is_attached:
+        if not still_here(self):
             return
         self.app.copy_to_clipboard(text)
         where = one_line(path, limit=200)
@@ -746,7 +747,7 @@ class RunScreen(Screen[str]):
         )
 
     def _bundle_failed(self, card: dict) -> None:
-        if not self.is_attached:
+        if not still_here(self):
             return
         summary = one_line(card.get("summary") or "", limit=200)
         code = one_line(card.get("code") or "", limit=12)

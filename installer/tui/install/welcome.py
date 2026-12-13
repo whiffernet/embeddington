@@ -19,6 +19,7 @@ from textual.widgets import Button, DataTable, Footer, Static
 from installer.tui.bridge import BridgeError, one_line
 from installer.tui.install.answers import Answers
 from installer.tui.install.choices import ChoicesScreen
+from installer.tui.lifetime import still_here
 from installer.tui.widgets import CardView, state_class
 
 NOTE = "Nothing has changed yet. This is only what I found."
@@ -97,14 +98,14 @@ class WelcomeScreen(Screen[Answers]):
         self.app.call_from_thread(self._plan_ready, plan)
 
     def _show_card(self, card: dict) -> None:
-        if not self.is_attached:
+        if not still_here(self):
             return  # the screen closed before the read came back
         body = self.query_one("#found-body")
         body.remove_children()
         body.mount(CardView(card, classes="found-card"))
 
     def _show_table(self, found: list) -> None:
-        if not self.is_attached:
+        if not still_here(self):
             return  # the screen closed before the read came back
         body = self.query_one("#found-body")
         body.remove_children()
@@ -127,7 +128,7 @@ class WelcomeScreen(Screen[Answers]):
         return f"bold {colour}" if colour else "bold"
 
     def _plan_ready(self, plan: dict) -> None:
-        if not self.is_attached:
+        if not still_here(self):
             return  # the screen closed before the read came back
         self.plan = plan
         button = self.query_one("#next", Button)
@@ -135,7 +136,7 @@ class WelcomeScreen(Screen[Answers]):
         button.focus()
 
     def _plan_failed(self, card: dict) -> None:
-        if not self.is_attached:
+        if not still_here(self):
             return  # the screen closed before the read came back
         self.mount(CardView(card, classes="plan-card"), before="#found-note")
 

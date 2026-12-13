@@ -18,6 +18,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Log, Static
 
 from installer.tui.bridge import BridgeError, PreparedApproval, clean, one_line
+from installer.tui.lifetime import still_here
 from installer.tui.widgets import CardView
 
 CHANGED_CODE = "EMB-72"  # the preview changed: offer a fresh one.
@@ -134,14 +135,14 @@ class ReviewModal(ModalScreen["str | None"]):
     # ---- results (always on the app's thread) --------------------------------------
 
     def _finish(self, result: str) -> None:
-        if self.closed:
+        if self.closed or not still_here(self):
             return
         self.working = False
         self.closed = True
         self.dismiss(result)
 
     def _log_line(self, line: str) -> None:
-        if self.closed:
+        if self.closed or not still_here(self):
             return
         self.query_one("#review-log", Log).write_line(clean(line))
 
@@ -151,7 +152,7 @@ class ReviewModal(ModalScreen["str | None"]):
 
     def _show_preview(self, prepared: PreparedApproval) -> None:
         """Fill the modal from a fresh preview and let the person decide."""
-        if self.closed:
+        if self.closed or not still_here(self):
             return
         self.prepared = prepared
         self.working = False
@@ -173,7 +174,7 @@ class ReviewModal(ModalScreen["str | None"]):
 
     def _show_error(self, card: dict) -> None:
         """Show the card in place of the preview's buttons; only EMB-72 can go on."""
-        if self.closed:
+        if self.closed or not still_here(self):
             return
         self.working = False
         self.prepared = None

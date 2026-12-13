@@ -21,6 +21,7 @@ from textual.screen import Screen
 from textual.widgets import Button, Footer, Static
 
 from installer.tui.bridge import BridgeError, one_line
+from installer.tui.lifetime import still_here
 from installer.tui.review import ReviewModal
 from installer.tui.widgets import state_class
 
@@ -128,7 +129,7 @@ class WaitingItems(Vertical):
         )
 
     def _reviewed(self, index: int, result: str | None) -> None:
-        if not self.is_attached:
+        if not still_here(self):
             return
         if result in _RESOLVED:
             self._set_status(index, result)
@@ -145,7 +146,7 @@ class WaitingItems(Vertical):
         self.app.call_from_thread(self._apply_statuses, statuses)
 
     def _apply_statuses(self, statuses: dict[str, str]) -> None:
-        if not self.is_attached:
+        if not still_here(self):
             return  # the screen closed before the read came back
         for index, item in enumerate(self.items):
             status = statuses.get(item["id"])
