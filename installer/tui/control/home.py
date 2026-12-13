@@ -26,7 +26,6 @@ from typing import Any
 from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
-from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widget import Widget
@@ -36,11 +35,21 @@ from installer.tui.bridge import (
     UPDATE_STEPS,
     BridgeError,
     clean,
-    make_card,
     one_line,
 )
-from installer.tui.control.common import CountsChanged, FlowFinished
-from installer.tui.install.run import UNEXPECTED_FIX, receipt_lines
+from installer.tui.control.common import (
+    TIER_CLASSES,
+    CountsChanged,
+    FlowFinished,
+    StopRunConfirm,
+    unexpected_card,
+)
+from installer.tui.control.common import broken_panel as _broken_panel
+from installer.tui.control.common import card_line as _card_line
+from installer.tui.control.common import count as _count
+from installer.tui.control.common import flow_card as _flow_card
+from installer.tui.control.common import line as _line
+from installer.tui.install.run import receipt_lines
 from installer.tui.widgets import (
     STEP_MARKS,
     BarChart,
@@ -55,10 +64,8 @@ from installer.tui.widgets import (
 GROWTH_RUNS = 12
 GROWTH_BAR = 30
 HISTORY_READ = 30
-NAME_WIDTH = 18
 RETIRES_TEXT = "This install's release feed retires on {date}. Move to all releases…"
 RETIRED_TEXT = "This install's release feed retired on {date}. Move to all releases…"
-STOP_RUN_QUESTION = "A run is still going. Stop it?"
 SOURCES = ("status", "metrics", "history", "pending", "cards")
 # Each panel and the reads it is drawn from.
 PANELS = {
@@ -72,7 +79,6 @@ PANELS = {
     "fix": ("status",),
 }
 READING = "Reading…"
-TIER_CLASSES = {"fresh": "ok", "stale": "warn", "very-stale": "bad", "unknown": "info"}
 
 
 def today() -> date:
@@ -140,84 +146,6 @@ def relative_time(value: Any, *, now: datetime | None = None) -> str | None:
             count = int(seconds // size)
             return f"{count} {unit}{'' if count == 1 else 's'} ago"
     return None  # unreachable
-
-
-def _count(value: Any) -> int | None:
-    """``value`` when it is a real whole number, else None (bool is not a count)."""
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-
-def _total(rows: list, key: str) -> int:
-    """The sum of ``key`` over the rows that carry a whole number for it."""
-    return sum(_count(r.get(key)) or 0 for r in rows if isinstance(r, dict))
-
-
-def _line(label: str, value: str, word_class: str | None = None) -> Static:
-    """One ``label  value`` line, the value's colour set by ``word_class`` (plain text)."""
-    shown = f"{label:<{NAME_WIDTH}}{one_line(value, limit=70)}"
-    return Static(Text(shown), classes=f"line w-{word_class or 'none'}", markup=False)
-
-
-def _card_line(err: BridgeError) -> Static:
-    """A compact stand-in for a card shown in full somewhere else on Home."""
-    code = clean(err.card.get("code") or "")
-    return Static(
-        Text(f"Not available: {code} {clean(err.card.get('summary') or '')}"),
-        classes="line w-bad",
-        markup=False,
-    )
-
-
-def _broken_panel(exc: Exception) -> CardView:
-    """The card for a panel whose data had a shape it couldn't draw."""
-    return CardView(
-        make_card(
-            "EMB-99",
-            f"This panel couldn't be drawn ({type(exc).__name__}).",
-            UNEXPECTED_FIX,
-            fix_command="embeddington bundle",
-        )
-    )
-
-
-class StopRunConfirm(ModalScreen[bool]):
-    """Ask before stopping a running update or check; True for Yes. Starts on No."""
-
-    BINDINGS = [Binding("escape", "no", "No")]
-
-    DEFAULT_CSS = """
-    StopRunConfirm { align: center middle; }
-    #stop-run {
-        width: 50;
-        height: auto;
-        border: round $warning;
-        background: $surface;
-        padding: 0 1;
-    }
-    #stop-run-buttons { height: auto; padding-top: 1; }
-    #stop-run-buttons Button { margin-right: 2; }
-    """
-
-    def compose(self) -> ComposeResult:
-        """The question and Yes / No."""
-        with Vertical(id="stop-run"):
-            yield Static(STOP_RUN_QUESTION, markup=False)
-            with Horizontal(id="stop-run-buttons"):
-                yield Button("Yes", id="yes", variant="error")
-                yield Button("No", id="no", variant="primary")
-
-    def on_mount(self) -> None:
-        """Start on No: a stray Enter must never stop a run."""
-        self.query_one("#no", Button).focus()
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        """Yes stops the run; No leaves it going."""
-        event.stop()
-        self.dismiss(event.button.id == "yes")
-
-    def action_no(self) -> None:
-        """Escape is No."""
-        self.dismiss(False)
 
 
 class HomeTab(VerticalScroll):
@@ -338,14 +266,7 @@ class HomeTab(VerticalScroll):
         except BridgeError as err:
             value = err
         except Exception as exc:  # noqa: BLE001 - the bridge only raises BridgeError; be sure
-            value = BridgeError(
-                make_card(
-                    "EMB-99",
-                    f"Something unexpected went wrong ({type(exc).__name__}).",
-                    UNEXPECTED_FIX,
-                    fix_command="embeddington bundle",
-                )
-            )
+            value = BridgeError(unexpected_card(exc))
         with contextlib.suppress(RuntimeError):  # the app is closing
             self.app.call_from_thread(self._arrived, source, value)
 
@@ -630,6 +551,9 @@ class HomeTab(VerticalScroll):
         """
         if self._verb is not None or not self.is_attached:
             return
+        elsewhere = getattr(self.screen, "other_flow_running", None)
+        if callable(elsewhere) and elsewhere(self):
+            return  # one run at a time, across tabs
         self._verb = verb
         self._stopping = False
         self._states = {}
@@ -658,12 +582,7 @@ class HomeTab(VerticalScroll):
         try:
             outcome = await self.flows.run(args, on_line=self._on_line, on_step=self._on_step)
         except Exception as exc:  # noqa: BLE001 - shown as a card, never a traceback
-            card = make_card(
-                "EMB-99",
-                f"Something unexpected went wrong ({type(exc).__name__}).",
-                UNEXPECTED_FIX,
-                fix_command="embeddington bundle",
-            )
+            card = unexpected_card(exc)
         stop, self._stop_task = self._stop_task, None
         if stop is not None:
             with contextlib.suppress(Exception):
@@ -787,12 +706,7 @@ class HomeTab(VerticalScroll):
         except BridgeError as err:
             card = err.card
         except Exception as exc:  # noqa: BLE001 - the bridge only raises BridgeError; be sure
-            card = make_card(
-                "EMB-99",
-                f"Something unexpected went wrong ({type(exc).__name__}).",
-                UNEXPECTED_FIX,
-                fix_command="embeddington bundle",
-            )
+            card = unexpected_card(exc)
         else:
             with contextlib.suppress(RuntimeError):
                 self.app.call_from_thread(self._bundle_ready, path, text)
@@ -832,28 +746,14 @@ class HomeTab(VerticalScroll):
             self.screen.action_show_tab("releases")
 
 
+def _total(rows: list, key: str) -> int:
+    """The sum of ``key`` over the rows that carry a whole number for it."""
+    return sum(_count(r.get(key)) or 0 for r in rows if isinstance(r, dict))
+
+
 def _run_label(run: dict) -> str:
     """``MM-DD`` for a run's time, or ``?`` when it has none."""
     try:
         return datetime.fromisoformat(str(run.get("at")).replace("Z", "+00:00")).strftime("%m-%d")
     except ValueError:
         return "?"
-
-
-def _flow_card(verb: str, code: int | None, doc: dict) -> dict:
-    """The card for a child that failed: its own first card, else one naming the exit code."""
-    errors = doc.get("errors")
-    if isinstance(errors, list) and errors and isinstance(errors[0], dict):
-        return errors[0]
-    error = doc.get("error")
-    if isinstance(error, dict):
-        return {
-            **error,
-            "summary": error.get("summary") or error.get("friendly") or "",
-        }
-    return make_card(
-        "EMB-99",
-        f"The {verb} stopped before it finished (exit code {code}).",
-        UNEXPECTED_FIX,
-        fix_command="embeddington bundle",
-    )

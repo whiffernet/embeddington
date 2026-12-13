@@ -80,7 +80,7 @@ def tab_labels(screen):
 
 def test_nav_order_and_plug_in_points():
     assert [n.id for n in NAV] == NAV_IDS
-    assert "home" in TAB_BUILDERS and "data" not in TAB_BUILDERS
+    assert "home" in TAB_BUILDERS and "claude" not in TAB_BUILDERS
 
 
 def test_unbuilt_tabs_are_labelled_placeholders():
@@ -89,7 +89,7 @@ def test_unbuilt_tabs_are_labelled_placeholders():
     async def scenario(pilot):
         screen = app.screen
         assert isinstance(screen, ControlCenter)
-        pane = screen.query_one("#tab-data")
+        pane = screen.query_one("#tab-claude")
         assert "isn't built yet" in texts(pane)
 
     run_app(app, scenario)
@@ -360,11 +360,13 @@ def test_refresh_never_piles_up_reads():
         for _ in range(5):
             await press_within(pilot, "r")
         await pilot.pause(0.1)
-        assert bridge.status_reads == 1  # the first read is still in flight: nothing else started
+        # Home's and the Updates tab's first reads are in flight: nothing else started
+        assert bridge.status_reads == 2
         bridge.gate.set()
         home = await loaded(pilot, app)
         await wait_until(pilot, lambda: not home._inflight)
-        assert bridge.status_reads == 2  # five presses while reading collapse to one more read
+        # five presses while reading collapse to one more read per tab
+        assert bridge.status_reads == 4
 
     run_app(app, scenario)
 

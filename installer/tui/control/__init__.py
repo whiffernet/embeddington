@@ -28,7 +28,9 @@ from installer.tui.control.common import (
     NavEntry,
     TabPlaceholder,
 )
+from installer.tui.control.data import DataTab
 from installer.tui.control.home import HomeTab
+from installer.tui.control.updates import UpdatesTab
 
 __all__ = [
     "NAV",
@@ -43,6 +45,8 @@ __all__ = [
 # nav id -> function building that tab's widget. Later tasks add their entry here.
 TAB_BUILDERS: dict[str, Callable[[ControlCenter], Widget]] = {
     "home": lambda cc: HomeTab(cc.bridge, cc.flows),
+    "data": lambda cc: DataTab(cc.bridge, cc.flows),
+    "updates": lambda cc: UpdatesTab(cc.bridge, cc.flows),
 }
 
 HOME_ONLY = ("update_now", "health_check")
@@ -111,6 +115,14 @@ class ControlCenter(Screen):
                 return widget
         return None
 
+    @property
+    def updates(self) -> UpdatesTab | None:
+        """The Updates tab's widget, if it is built and mounted."""
+        for widget in self._tab_widgets():
+            if isinstance(widget, UpdatesTab):
+                return widget
+        return None
+
     def action_show_tab(self, nav_id: str) -> None:
         """Open a tab by its nav id.
 
@@ -122,10 +134,15 @@ class ControlCenter(Screen):
     def _home_is_open(self) -> bool:
         return self.query_one(TabbedContent).active == "tab-home" and self.home is not None
 
+    def _updates_is_open(self) -> bool:
+        return self.query_one(TabbedContent).active == "tab-updates" and self.updates is not None
+
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        """Home's keys work only on Home, and ``u`` and ``c`` only while no child runs."""
+        """Home's keys work only on Home (``u`` also on Updates), and ``u`` and ``c`` only
+        while no child runs."""
         if action in ("update_now", "health_check", "copy_for_claude"):
-            if not self._home_is_open():
+            opened = self._home_is_open() or (action == "update_now" and self._updates_is_open())
+            if not opened:
                 return False
             if action != "copy_for_claude" and self.flow_running:
                 return False
@@ -138,9 +155,11 @@ class ControlCenter(Screen):
     # ---- Home's actions -----------------------------------------------------------
 
     def action_update_now(self) -> None:
-        """Run the update child on Home."""
+        """Run the update child, from Home or from the Updates tab."""
         if self._home_is_open():
             self.home.start_flow("update")
+        elif self._updates_is_open():
+            self.updates.start_flow("update")
 
     def action_health_check(self) -> None:
         """Run the health check child on Home."""
@@ -185,6 +204,17 @@ class ControlCenter(Screen):
     def flow_running(self) -> bool:
         """True while a tab's child flow runs: the app's quit asks before stopping it."""
         return any(getattr(w, "flow_running", False) for w in self._tab_widgets())
+
+    def other_flow_running(self, tab: Widget) -> bool:
+        """True while a tab other than ``tab`` runs a child flow (one run at a time).
+
+        Args:
+            tab: The tab asking.
+
+        Returns:
+            Whether another tab's flow is running.
+        """
+        return any(getattr(w, "flow_running", False) for w in self._tab_widgets() if w is not tab)
 
     def ask_to_stop(self) -> None:
         """Ask the tab whose child runs whether to stop it."""
