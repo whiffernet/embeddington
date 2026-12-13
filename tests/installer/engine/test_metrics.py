@@ -90,6 +90,8 @@ def test_volumes_filtered_to_project(ctx_factory):
     assert metrics.read_volumes(ctx) == [
         metrics.VolumeUsage("consumer_arango_data", 612 * 1000**2),
         metrics.VolumeUsage("consumer_embed_models", int(2.5 * 1024**3)),
+        metrics.VolumeUsage("consumer_na", None),  # the runtime couldn't size it ("N/A")
+        metrics.VolumeUsage("consumer_neg", None),  # ... or said "-1"
         metrics.VolumeUsage("consumer_qdrant_storage", int(1.2 * 1000**3)),
     ]
     assert ctx.run.calls[0]["cmd"] == ["docker", "system", "df", "-v", "--format", "{{json .}}"]
@@ -123,7 +125,8 @@ def test_arango_401_marks_graph_unavailable_with_card(ctx_factory, stores):
     doc = metrics.collect(ctx_factory(run=_stack_run()), disk_usage=_disk)
     assert doc["graph"] is None
     card = doc["unavailable"]["graph"]
-    assert card["code"].startswith("EMB-") and card["summary"] and card["fix"]
+    assert card["code"] == "EMB-33" and "HTTP 401" in card["summary"] and card["fix"]
+    assert "different ARANGO_ROOT_PASSWORD" not in card["summary"]  # nothing exported
     assert "not authorized" not in json.dumps(card)  # an exception's text may carry secrets
     assert doc["services"] and doc["volumes"]
 
@@ -189,3 +192,15 @@ def test_metrics_json_is_one_document(ctx_factory, stores):
 )
 def test_parse_size(text, expected):
     assert metrics.parse_size(text) == expected
+
+
+def test_arango_401_names_a_differing_exported_password(ctx_factory, stores):
+    (ctx_factory().repo_root / "consumer").mkdir(parents=True)
+    (ctx_factory().repo_root / "consumer" / ".env").write_text("ARANGO_ROOT_PASSWORD=CANARYfile\n")
+    stores.server_error = (11, "not authorized to execute this request", 401)
+    ctx = ctx_factory(run=_stack_run(), env={"ARANGO_ROOT_PASSWORD": "CANARYother"})
+    card = metrics.collect(ctx, disk_usage=_disk)["unavailable"]["graph"]
+    assert (
+        card["code"] == "EMB-33" and "exports a different ARANGO_ROOT_PASSWORD" in card["summary"]
+    )
+    assert "CANARY" not in json.dumps(card)

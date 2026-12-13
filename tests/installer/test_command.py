@@ -299,7 +299,10 @@ def test_metrics_table_names_the_unavailable_part(capsys, monkeypatch):
                     "cpu_percent": 1.5,
                 }
             ],  # fmt: skip
-            volumes=[{"name": "consumer_x[bold]", "bytes": 2_000_000_000}],
+            volumes=[
+                {"name": "consumer_x[bold]", "bytes": 2_000_000_000},
+                {"name": "consumer_na", "bytes": None},
+            ],  # fmt: skip
             disk_free_bytes=3_000_000_000,
             unavailable={"graph": {"code": "EMB-33", "summary": "no password", "fix": "fix it"}},
         ),
@@ -307,6 +310,7 @@ def test_metrics_table_names_the_unavailable_part(capsys, monkeypatch):
     assert run(["metrics"], Recorder(state=ALL_GOOD)) == 0
     out = capsys.readouterr().out
     assert "qdrant" in out and "running" in out and "2.0 GB" in out and "consumer_x[bold]" in out
+    assert "consumer_na" in out and "—" in out
     assert "graph: unavailable" in out and "EMB-33" in out
 
 

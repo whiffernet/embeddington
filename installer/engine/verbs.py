@@ -206,7 +206,7 @@ def metrics_verb(args, ctx):
     if doc["volumes"] is not None:
         t = table("Volumes", "Volume", "Size")
         for v in doc["volumes"]:
-            t.add_row(display.escaped(v["name"]), _size(v["bytes"]))
+            t.add_row(display.escaped(v["name"]), "—" if v["bytes"] is None else _size(v["bytes"]))
         ctx.console.print(t)
     if doc["disk_free_bytes"] is not None:
         _say(ctx, f"Free disk: {_size(doc['disk_free_bytes'])}")

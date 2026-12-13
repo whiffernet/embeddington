@@ -1216,17 +1216,7 @@ def _stores_row(st):
     """
     if not st.arango_unauthorized:
         return ("stores", st.stores_populated, "populated" if st.stores_populated else "empty")
-    refused = "Arango refused consumer/.env's password (HTTP 401)"
-    if not st.exported_password_differs:
-        return ("stores", False, f"{refused}: the store's password doesn't match consumer/.env")
-    return (
-        "stores",
-        False,
-        f"{refused}. This shell exports a different ARANGO_ROOT_PASSWORD, which may have set "
-        "the store's password when the store was first created. Fix: set "
-        "ARANGO_ROOT_PASSWORD in consumer/.env to that same value, or unset the export and "
-        "recreate the store, which deletes its data",
-    )
+    return ("stores", False, state.refused_password_text(st.exported_password_differs))
 
 
 def _feed_row(st, today=None):

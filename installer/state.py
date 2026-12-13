@@ -92,6 +92,26 @@ def _refused_credentials(exc):
     return getattr(exc, "http_code", None) == 401
 
 
+def refused_password_text(exported_differs):
+    """The plain-language line for Arango refusing consumer/.env's password (issue 193).
+
+    Args:
+        exported_differs: True when this shell exports a different ARANGO_ROOT_PASSWORD.
+
+    Returns:
+        The sentence the doctor's ``stores`` row and ``embeddington metrics`` both show.
+    """
+    refused = "Arango refused consumer/.env's password (HTTP 401)"
+    if not exported_differs:
+        return f"{refused}: the store's password doesn't match consumer/.env"
+    return (
+        f"{refused}. This shell exports a different ARANGO_ROOT_PASSWORD, which may have set "
+        "the store's password when the store was first created. Fix: set "
+        "ARANGO_ROOT_PASSWORD in consumer/.env to that same value, or unset the export and "
+        "recreate the store, which deletes its data"
+    )
+
+
 def _exported_password_differs(repo_root, env):
     """True iff env exports an ARANGO_ROOT_PASSWORD that differs from consumer/.env's.
 

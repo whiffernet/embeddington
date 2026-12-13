@@ -67,7 +67,7 @@ class VolumeUsage:
     """One of the stack's named volumes and the bytes it holds."""
 
     name: str
-    bytes: int
+    bytes: int | None
 
 
 def parse_size(text) -> int | None:
@@ -173,11 +173,10 @@ def read_volumes(ctx) -> list[VolumeUsage]:
         ctx: The EngineContext.
 
     Returns:
-        One VolumeUsage per volume, by name.
+        One VolumeUsage per volume, by name; ``bytes`` is None when the runtime can't size it.
 
     Raises:
         SetupError: EMB-21 when the container runtime doesn't answer.
-        ValueError: A project volume's size isn't one the runtime's formats give.
     """
     result = ctx.run(["docker", "system", "df", "-v", "--format", "{{json .}}"])
     if result.rc != 0:
@@ -193,9 +192,8 @@ def read_volumes(ctx) -> list[VolumeUsage]:
                 continue
             if wanted not in str(vol.get("Labels", "")).split(","):
                 continue
+            # "N/A" and "-1" are what the runtime says for a volume it can't measure.
             size = parse_size(vol["Size"])
-            if size is None:
-                raise ValueError(f"unreadable volume size for {vol['Name']}")
             volumes.append(VolumeUsage(str(vol["Name"]), size))
     return sorted(volumes, key=lambda v: v.name)
 
@@ -250,6 +248,22 @@ def read_graph(ctx) -> list[GraphCounts]:
     ]
 
 
+def _error(ctx, exc) -> SetupError:
+    """The card for a failed read; Arango's 401 gets the installer's own wording (issue 193)."""
+    from installer import state
+
+    if state._refused_credentials(exc):
+        differs = state._exported_password_differs(Path(ctx.repo_root), ctx.env)
+        return SetupError(
+            "EMB-33",
+            state.refused_password_text(differs),
+            "Set ARANGO_ROOT_PASSWORD in consumer/.env to the password the store was created "
+            "with, then run `embeddington check`.",
+            fix_command="embeddington check",
+        )
+    return release_cards.release_error(exc)
+
+
 def collect(ctx, *, disk_usage=shutil.disk_usage) -> dict:
     """Read every metric; a section that can't be read becomes None with its card.
 
@@ -268,7 +282,7 @@ def collect(ctx, *, disk_usage=shutil.disk_usage) -> dict:
         try:
             return shape(read())
         except Exception as exc:  # noqa: BLE001 - every failure becomes that section's card
-            unavailable[name] = cards.card(release_cards.release_error(exc))
+            unavailable[name] = cards.card(_error(ctx, exc))
             return None
 
     def rows(items):
