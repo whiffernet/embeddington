@@ -9,8 +9,9 @@ only when you press **Approve**.
 
 Run `embeddington` with no arguments in a terminal. If your terminal can't draw the app
 (or Textual isn't installed), you get the plain text version instead. Set
-`EMBEDDINGTON_PLAIN=1` to ask for the plain version on purpose. Without a terminal on both
-sides (a script, a pipe) you get the short status text, as before.
+`EMBEDDINGTON_PLAIN=1`, or run `embeddington --plain` (or `install.sh --plain`), to ask for
+the plain version on purpose. Without a terminal on both sides (a script, a pipe) you get
+the short status text, as before.
 
 Keys that work everywhere: `1` to `9` switch tabs, `t` picks a colour theme, `Ctrl+P` opens
 the command palette, `Escape` closes a window, `q` quits. The window needs to be at least

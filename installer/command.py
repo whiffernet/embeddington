@@ -12,6 +12,12 @@ in Pending; ``--plan`` wins over both). With no subcommand it opens the wizard o
 terminal and prints the status report anywhere else.
 ``update`` and ``start`` with no terminal on stdin run unattended, exactly as with ``--yes``.
 
+Which front end opens (bare ``embeddington``, and ``install`` with no plan or answers flags)
+is `installer.tui.choose_front_end`'s call: the Textual app (on the control center once this
+clone is installed, on the install flow otherwise), the plain wizard, or the status report.
+``--plain`` (or ``EMBEDDINGTON_PLAIN=1``) forces the wizard. Textual is imported only on the
+app's own path, so the command still works where it isn't installed.
+
 ``--json`` output is exactly one JSON document on stdout, with no banner and no markup.
 That holds when a step prints, streams or raises: a SetupError becomes the verb's error
 document, and anything else becomes an EMB-99 one (the traceback goes to stderr).
@@ -23,6 +29,7 @@ import argparse
 import contextlib
 import importlib
 import json
+import os
 import sys
 
 from installer import cli, runner, status, ui
@@ -42,6 +49,9 @@ def _log_lines(text):
 
 def _build_parser():
     parser = argparse.ArgumentParser(prog="embeddington")
+    parser.add_argument(
+        "--plain", action="store_true", help="use the plain text wizard, not the app"
+    )
     sub = parser.add_subparsers(dest="command")
     for name, text in (
         ("status", "show what is running, how fresh it is, and who can reach it"),
@@ -66,6 +76,13 @@ def _build_parser():
         help="with --yes, also delete your data (otherwise a person types a word to confirm)",
     )
     p = sub.add_parser("install", help="install embeddington (or show the plan first)")
+    # SUPPRESS keeps a --plain given before ``install`` from being reset by the subparser.
+    p.add_argument(
+        "--plain",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="use the plain text wizard, not the app",
+    )
     p.add_argument("--yes", action="store_true", help="unattended: defaults everywhere, no prompts")
     p.add_argument("--plan", action="store_true", help="show what would happen; change nothing")
     p.add_argument(
@@ -214,6 +231,55 @@ def _stdin_is_terminal():
     return sys.stdin is not None and sys.stdin.isatty()
 
 
+def _front_end(args):
+    """Which front end this run gets: ``tui``, ``plain`` or ``status``.
+
+    Args:
+        args: The parsed arguments (``plain`` is the ``--plain`` flag).
+
+    Returns:
+        What `installer.tui.choose_front_end` says for this terminal, environment and flag.
+    """
+    from installer import tui
+
+    return tui.choose_front_end(
+        plain_flag=bool(getattr(args, "plain", False)),
+        env=os.environ,
+        stdin_tty=sys.stdin is not None and sys.stdin.isatty(),
+        stdout_tty=sys.stdout is not None and sys.stdout.isatty(),
+        textual_ok=tui.textual_available(),
+    )
+
+
+def _run_app(repo_root, *, start):
+    """Run the Textual app on the real machine and return its exit code.
+
+    Textual is imported here, so only a run that opens the app needs it.
+
+    Args:
+        repo_root: The clone root.
+        start: ``"install"`` to open on the install flow, or None to open on the control
+            center when this clone is installed and on the install flow when it isn't.
+
+    Returns:
+        The app's exit code (0 when it quit the ordinary way).
+    """
+    from installer.engine.context import EngineContext
+    from installer.tui.app import EmbeddingtonApp
+    from installer.tui.bridge import Bridge, BridgeError
+    from installer.tui.flows import FlowRunner
+
+    bridge = Bridge(EngineContext.production(repo_root))
+    if start is None:
+        try:
+            start = "control" if bridge.installed() else "install"
+        except BridgeError:
+            start = "install"
+    app = EmbeddingtonApp(bridge, FlowRunner(), start=start)
+    app.run()
+    return app.return_code or 0
+
+
 def _json_kind(args):
     """The ``kind`` of the document ``args``' verb prints under ``--json``."""
     if args.command == "install":
@@ -285,6 +351,8 @@ def _dispatch(args, console, repo_root, deps, input_fn):
         return verbs.install_answers_verb(args, ctx, deps=deps)
 
     if args.command == "install":
+        if not args.yes and _front_end(args) == "tui":
+            return _run_app(repo_root, start="install")
         return cli.main(
             ["--yes"] if args.yes else [], console=console, deps=deps, input_fn=input_fn
         )
@@ -307,8 +375,12 @@ def _dispatch(args, console, repo_root, deps, input_fn):
         return handler(args, ctx)
 
     if args.command in (None, "status"):
-        if args.command is None and _interactive():
-            return cli.main([], console=console, deps=deps, input_fn=input_fn)
+        if args.command is None:
+            front_end = _front_end(args)
+            if front_end == "tui":
+                return _run_app(repo_root, start=None)
+            if front_end == "plain":
+                return cli.main([], console=console, deps=deps, input_fn=input_fn)
         as_json = getattr(args, "json", False)
         # Steps may print or stream; under --json that must not reach stdout.
         quiet = jsonout.stdout_to_stderr() if as_json else contextlib.nullcontext()

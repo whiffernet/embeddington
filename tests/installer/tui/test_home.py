@@ -654,49 +654,46 @@ def test_buttons_do_what_the_keys_do():
     run_app(app, scenario)
 
 
-def test_flow_finishing_refreshes_other_tabs_too():
+def test_flow_finishing_refreshes_other_tabs_too(monkeypatch):
     seen = []
 
     class Tab(Static):
         def refresh_data(self):
             seen.append("refreshed")
 
-    TAB_BUILDERS["data"] = lambda cc: Tab("data")
-    try:
-        app, _, runner = make_app()
+    # monkeypatch puts the real builder back (a bare assignment and `del` removed it for good).
+    monkeypatch.setitem(TAB_BUILDERS, "data", lambda cc: Tab("data"))
+    app, _, runner = make_app()
 
-        async def scenario(pilot):
-            await loaded(pilot, app)
-            await wait_until(pilot, lambda: len(seen) >= 1)  # the first read on mount
-            before = len(seen)
-            await press_within(pilot, "c")
-            await wait_until(pilot, lambda: len(seen) > before)  # and again once the flow ends
+    async def scenario(pilot):
+        await loaded(pilot, app)
+        await wait_until(pilot, lambda: len(seen) >= 1)  # the first read on mount
+        before = len(seen)
+        await press_within(pilot, "c")
+        await wait_until(pilot, lambda: len(seen) > before)  # and again once the flow ends
 
-        run_app(app, scenario)
-    finally:
-        del TAB_BUILDERS["data"]
+    run_app(app, scenario)
 
 
-def test_a_plugged_in_tab_replaces_its_placeholder_and_counts_reach_the_labels():
+def test_a_plugged_in_tab_replaces_its_placeholder_and_counts_reach_the_labels(monkeypatch):
     from installer.tui.control import CountsChanged
 
-    TAB_BUILDERS["errors"] = lambda cc: Static("the errors tab")
-    try:
-        app, _, _ = make_app()
+    # monkeypatch puts the real builder back: a bare assignment and `del` left the Errors tab
+    # unbuilt for every test that ran after this one in the same process.
+    monkeypatch.setitem(TAB_BUILDERS, "errors", lambda cc: Static("the errors tab"))
+    app, _, _ = make_app()
 
-        async def scenario(pilot):
-            await loaded(pilot, app)
-            assert "isn't built yet" not in texts(app.screen.query_one("#tab-errors"))
-            app.screen.post_message(CountsChanged(errors=7, pending=None))
-            await wait_until(pilot, lambda: tab_labels(app.screen)["errors"] == "Errors (7)")
-            assert tab_labels(app.screen)["pending"] == "Pending (1)"  # None leaves it alone
-            app.screen.post_message(CountsChanged(errors=0, pending=0))
-            await wait_until(pilot, lambda: tab_labels(app.screen)["errors"] == "Errors")
-            assert tab_labels(app.screen)["pending"] == "Pending"
+    async def scenario(pilot):
+        await loaded(pilot, app)
+        assert "isn't built yet" not in texts(app.screen.query_one("#tab-errors"))
+        app.screen.post_message(CountsChanged(errors=7, pending=None))
+        await wait_until(pilot, lambda: tab_labels(app.screen)["errors"] == "Errors (7)")
+        assert tab_labels(app.screen)["pending"] == "Pending (1)"  # None leaves it alone
+        app.screen.post_message(CountsChanged(errors=0, pending=0))
+        await wait_until(pilot, lambda: tab_labels(app.screen)["errors"] == "Errors")
+        assert tab_labels(app.screen)["pending"] == "Pending"
 
-        run_app(app, scenario)
-    finally:
-        del TAB_BUILDERS["errors"]
+    run_app(app, scenario)
 
 
 def test_home_fits_the_smallest_window_and_scrolls():

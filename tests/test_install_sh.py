@@ -1656,6 +1656,41 @@ def test_yes_hands_the_wizard_yes(tmp_path):
     assert _logged(rig, "embeddington-setup") == ["--yes"]
 
 
+@pytest.mark.parametrize("flags, passed", [("--plain", ["--plain"]), ("", [""])])
+def test_install_sh_hand_off_passes_plain(tmp_path, flags, passed):
+    """--plain reaches `embeddington` on the interactive branch; without it nothing extra does.
+
+    The scaffold has no controlling terminal, so the branch's `< /dev/tty` is pointed at a
+    file; the rest of the shipped function runs as it is.
+    """
+    rig = _rig(tmp_path)
+    clone = tmp_path / "clone"
+    _script(
+        clone / ".venv/bin/embeddington",
+        'printf "%s\\n" "$*" >> "$STUB_LOG/embeddington"\n',
+    )
+    tty = tmp_path / "fake-tty"
+    tty.write_text("")
+    body = _extract("hand_off")
+    assert "exec .venv/bin/embeddington ${PLAIN:+--plain} < /dev/tty" in body
+    shipped = body.replace("/dev/tty", str(tty))
+    script = f'parse_flags {flags}\ncd "{clone}"\nINTERACTIVE=1\n{shipped}\nhand_off'
+    proc = _launch(rig, script)
+    assert proc.returncode == 0, proc.stderr
+    assert _logged(rig, "embeddington") == passed
+
+
+def test_install_sh_plain_is_listed_in_the_help():
+    assert "--plain" in _bash(["usage"], "usage", prelude='ONE_LINER="x"')
+
+
+def test_the_unattended_branches_do_not_take_plain():
+    """--yes and --answers stay as they were: neither passes --plain on."""
+    body = _extract("hand_off")
+    assert 'exec .venv/bin/embeddington install --answers "$ANSWERS" --json 1>&3 3>&-' in body
+    assert "exec .venv/bin/embeddington-setup ${YES:+--yes}" in body
+
+
 def _shellcheck():
     """shellcheck on PATH, or beside this interpreter (shellcheck-py in a venv)."""
     found = shutil.which("shellcheck")

@@ -165,3 +165,8 @@ FolderPicker, RuntimePicker, ReleasePicker {
 .picker-buttons Button {
     margin-right: 2;
 }
+
+/* Nine tab labels, two of them with counts, must all fit in 80 columns: one space between. */
+ControlCenter Tab {
+    padding: 0 0 0 1;
+}
