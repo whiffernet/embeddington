@@ -71,8 +71,9 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   touched.
 - `embeddington stop` (`--json`): stop the containers. Your data stays.
 - `embeddington install` (`--yes`, `--plan`, `--answers FILE`, `--answer KEY=VALUE`,
-  `--json`, `--plain`): with no flags it opens the app on the install flow (`--plain`: the wizard). `--plan` prints what an install would do and
-  changes nothing; it wins over the other flags. `--answers FILE` (a JSON object) or
+  `--json`, `--plain`): with no flags it opens the app on the install flow (`--plain`: the
+  wizard). `--plan` prints what an install would do and changes nothing; it wins over the
+  other flags. `--answers FILE` (a JSON object) or
   repeated `--answer KEY=VALUE` installs with your answers to the plan's questions: changes
   that are Just do it run, the rest wait in Pending (exit 3). `--json` goes with `--plan` or
   `--answers`. Answers that don't match the plan are [EMB-73](troubleshooting.md#emb-73).

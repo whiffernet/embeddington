@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/install.sh | bash
 #
 # Deliberately boring: check prerequisites, clone, venv, pip install, then exec the
-# Rich TUI (embeddington-setup), which owns everything interesting. Errors print a
+# app (`embeddington`; --plain: the plain wizard), which owns everything interesting. Errors print a
 # stable EMB-nn code; docs/troubleshooting.md is keyed on them.
 # Options go after `bash -s --` when piped (`--help` lists them): --yes (unattended, the
 # same as EMBEDDINGTON_YES=1), --plan --json (the plan as JSON; changes nothing) and

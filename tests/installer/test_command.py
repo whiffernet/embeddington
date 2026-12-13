@@ -136,7 +136,7 @@ def test_install_yes_and_answers_never_open_the_app(monkeypatch):
     assert calls == [["--yes"]] and _FakeApp.built == []
 
 
-@pytest.mark.parametrize("argv", [["--plain"], ["install", "--plain"]])
+@pytest.mark.parametrize("argv", [["--plain"], ["install", "--plain"], ["--plain", "install"]])
 def test_plain_flag_forces_wizard(monkeypatch, argv):
     """--plain goes to the chooser as its plain flag; the chooser's plain answer is the wizard."""
     seen = []

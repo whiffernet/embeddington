@@ -55,6 +55,9 @@ CLOCK = {"now": 1000.0}
 def frozen(monkeypatch):
     """Fix every clock a screen reads, and keep the scoreboard's timer from ever firing."""
     CLOCK["now"] = 1000.0
+    # The app honours NO_COLOR, and Textual reads FORCE_COLOR: neither may change a snapshot.
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
     monkeypatch.setattr(common, "now", lambda: DEMO_NOW)
     monkeypatch.setattr(home, "now", lambda: DEMO_NOW)
     monkeypatch.setattr(home, "today", lambda: date(2026, 12, 12))

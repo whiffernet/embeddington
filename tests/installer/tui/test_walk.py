@@ -16,7 +16,6 @@ from installer.tui.install import WelcomeScreen
 from installer.tui.install.choices import ChoicesScreen
 from installer.tui.install.done import DoneScreen
 from installer.tui.install.pickers import FolderPicker, ReleasePicker, RuntimePicker
-from installer.tui.install.run import RunScreen
 from installer.tui.review import ReviewModal
 from installer.tui.themes import THEMES
 from tests.installer.tui.conftest import (
@@ -70,7 +69,6 @@ def test_full_walk_never_stalls(tmp_path):
         await focus_and_press(pilot, app.screen.query_one("#install", Button), "enter")
         await wait_until(pilot, lambda: on_top(app, DoneScreen))
         assert runner.runs and runner.runs[0][0] == "install"
-        assert not isinstance(app.screen, RunScreen)
 
         # Receipt -> control center
         await focus_and_press(pilot, app.screen.query_one("#control-center", Button), "enter")

@@ -221,11 +221,6 @@ ENGINE_VERBS = {
 _VERB_MODULES = {"releases": "installer.engine.release_verbs"}
 
 
-def _interactive():
-    """True when both stdin and stdout are a terminal."""
-    return sys.stdin.isatty() and sys.stdout.isatty()
-
-
 def _stdin_is_terminal():
     """True when a person could answer a prompt: stdin is a terminal."""
     return sys.stdin is not None and sys.stdin.isatty()
