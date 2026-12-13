@@ -24,6 +24,7 @@ untrusted and is shown through `one_line` as plain `Text`.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 
 from rich.text import Text
@@ -58,6 +59,53 @@ def option_label(option: dict) -> str:
     return one_line(option.get("label") or option.get("value") or "", limit=_LABEL_LIMIT)
 
 
+def clean_question(raw: dict) -> dict | None:
+    """Make a plan question safe to render, whatever keys it lacks.
+
+    Args:
+        raw: A question dict from the plan.
+
+    Returns:
+        A dict with a text ``id``, ``prompt``, ``options`` (each with a text ``value``) and
+        a text ``default``; or None when it has no usable id.
+    """
+    if not isinstance(raw, dict) or not isinstance(raw.get("id"), str) or not raw["id"]:
+        return None
+    options = [
+        {**o, "value": str(o.get("value", ""))}
+        for o in (raw.get("options") or [])
+        if isinstance(o, dict)
+    ]
+    default = raw.get("default")
+    return {
+        **raw,
+        "options": options,
+        "default": "" if default is None else str(default),
+    }
+
+
+def widget_ids(question_ids: list[str]) -> dict[str, str]:
+    """Map question ids to strings that are valid, unique Textual widget id parts.
+
+    Args:
+        question_ids: The ids as the plan has them (they may hold spaces or dots).
+
+    Returns:
+        ``{question id: safe suffix}``.
+    """
+    taken: set[str] = set()
+    found: dict[str, str] = {}
+    for qid in question_ids:
+        safe = re.sub(r"[^A-Za-z0-9_-]", "_", qid)
+        unique, n = safe, 1
+        while unique in taken:
+            n += 1
+            unique = f"{safe}_{n}"
+        taken.add(unique)
+        found[qid] = unique
+    return found
+
+
 class SelectModal(ModalScreen["str | None"]):
     """A list of a question's options; dismisses with the value picked, or None on Escape."""
 
@@ -72,7 +120,7 @@ class SelectModal(ModalScreen["str | None"]):
         """
         super().__init__()
         self.question = question
-        self.values = [o["value"] for o in question["options"]]
+        self.values = [str(o.get("value", "")) for o in question.get("options") or []]
         self.current = current
 
     def compose(self) -> ComposeResult:
@@ -83,7 +131,8 @@ class SelectModal(ModalScreen["str | None"]):
                 classes="picker-title",
                 markup=False,
             )
-            yield OptionList(*(Option(Text(option_label(o))) for o in self.question["options"]))
+            options = self.question.get("options") or []
+            yield OptionList(*(Option(Text(option_label(o))) for o in options))
 
     def on_mount(self) -> None:
         """Highlight the current answer and give the list the keyboard."""
@@ -138,7 +187,9 @@ class ChoicesScreen(Screen[Answers]):
         super().__init__()
         self.bridge = bridge
         self.plan = plan
-        self.questions: list[dict] = list(plan.get("questions", []))
+        cleaned = (clean_question(q) for q in plan.get("questions") or [])
+        self.questions: list[dict] = [q for q in cleaned if q is not None]
+        self._wid = widget_ids([q["id"] for q in self.questions])
         self.answers: dict[str, str] = {q["id"]: q["default"] for q in self.questions}
         self.given: set[str] = set()
         self.pickers: dict[str, Callable[[dict], None]] = {
@@ -159,7 +210,8 @@ class ChoicesScreen(Screen[Answers]):
                     label = one_line(action.get("label") or "", limit=_LABEL_LIMIT)
                     level = one_line(action.get("level") or "", limit=20)
                     yield Static(f"{label}  ({level})", classes="advanced-line", markup=False)
-                yield Static("Data folder: reading…", id="state-folder", markup=False)
+                with Vertical(id="advanced-body"):
+                    yield Static("Data folder: reading…", id="state-folder", markup=False)
         yield Static("", id="time-error", markup=False)
         with Horizontal(id="choices-buttons"):
             yield Button("Install", id="install", variant="primary")
@@ -167,6 +219,7 @@ class ChoicesScreen(Screen[Answers]):
 
     def _row(self, question: dict) -> ComposeResult:
         qid = question["id"]
+        wid = self._wid[qid]
         current = self.answers[qid]
         recommended = next((o for o in question["options"] if o.get("recommended")), None)
         recommended = recommended or (question["options"][0] if question["options"] else {})
@@ -177,23 +230,23 @@ class ChoicesScreen(Screen[Answers]):
                 markup=False,
             )
             if qid == TIME_QUESTION:
-                yield Input(value=current, id=f"answer-{qid}", classes="choice-control")
+                yield Input(value=current, id=f"answer-{wid}", classes="choice-control")
             elif qid in PICKER_QUESTIONS:
                 with Horizontal(classes="choice-line"):
                     yield Static(
                         self._shown_value(question, current),
-                        id=f"value-{qid}",
+                        id=f"value-{wid}",
                         classes="choice-value",
                         markup=False,
                     )
-                    yield Button("Change…", id=f"change-{qid}", classes="choice-control")
+                    yield Button("Change…", id=f"change-{wid}", classes="choice-control")
             else:
                 values = [o["value"] for o in question["options"]]
                 yield Select(
                     [(Text(option_label(o)), o["value"]) for o in question["options"]],
-                    value=current if current in values else Select.BLANK,
+                    value=current if current in values else Select.NULL,
                     allow_blank=current not in values,
-                    id=f"answer-{qid}",
+                    id=f"answer-{wid}",
                     classes="choice-control",
                 )
             reason = one_line(recommended.get("reason") or "", limit=140)
@@ -227,11 +280,18 @@ class ChoicesScreen(Screen[Answers]):
                 f"Data folder: {one_line(view.value, limit=120)}"
                 f" (how it was found: {one_line(how, limit=60)})"
             )
-        self.app.call_from_thread(self.query_one("#state-folder", Static).update, Text(text))
+        self.app.call_from_thread(self._state_folder_ready, text)
+
+    def _state_folder_ready(self, text: str) -> None:
+        if not self.is_attached:
+            return  # the person left before the read came back
+        self.query_one("#state-folder", Static).update(Text(text))
 
     def _state_folder_failed(self, card: dict) -> None:
+        if not self.is_attached:
+            return
         self.query_one("#state-folder").remove()
-        self.query_one("#advanced").query_one("Contents").mount(CardView(card))
+        self.query_one("#advanced-body").mount(CardView(card))
 
     # ---- answering ----------------------------------------------------------------
 
@@ -248,7 +308,7 @@ class ChoicesScreen(Screen[Answers]):
             return
         self.answers[qid] = value
         self.given.add(qid)
-        shown = self.query(f"#value-{qid}")
+        shown = self.query(f"#value-{self._wid.get(qid, '')}")
         if shown:
             question = next(q for q in self.questions if q["id"] == qid)
             shown.first(Static).update(Text(self._shown_value(question, value)))
@@ -256,7 +316,8 @@ class ChoicesScreen(Screen[Answers]):
     def on_select_changed(self, event: Select.Changed) -> None:
         """A Select row changed (the value it started with is not a change)."""
         event.stop()
-        qid = (event.select.id or "").removeprefix("answer-")
+        wid = (event.select.id or "").removeprefix("answer-")
+        qid = next((q for q, w in self._wid.items() if w == wid), "")
         if isinstance(event.value, str) and qid in self.answers:
             self.set_answer(qid, event.value)
 
@@ -295,9 +356,10 @@ class ChoicesScreen(Screen[Answers]):
         if button == "install" and self._time_ok:
             self.dismiss(Answers(self.answers, self.given))
         elif button.startswith("change-"):
-            qid = button.removeprefix("change-")
-            question = next((q for q in self.questions if q["id"] == qid), None)
+            wid = button.removeprefix("change-")
+            question = next((q for q in self.questions if self._wid[q["id"]] == wid), None)
             if question is not None:
+                qid = question["id"]
                 self.pickers.get(qid, self.open_generic_select)(question)
 
     def action_back(self) -> None:

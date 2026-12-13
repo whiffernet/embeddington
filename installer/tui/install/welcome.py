@@ -97,11 +97,15 @@ class WelcomeScreen(Screen[Answers]):
         self.app.call_from_thread(self._plan_ready, plan)
 
     def _show_card(self, card: dict) -> None:
+        if not self.is_attached:
+            return  # the screen closed before the read came back
         body = self.query_one("#found-body")
         body.remove_children()
         body.mount(CardView(card, classes="found-card"))
 
     def _show_table(self, found: list) -> None:
+        if not self.is_attached:
+            return  # the screen closed before the read came back
         body = self.query_one("#found-body")
         body.remove_children()
         table = DataTable(id="found-table", cursor_type="row", zebra_stripes=True)
@@ -123,12 +127,16 @@ class WelcomeScreen(Screen[Answers]):
         return f"bold {colour}" if colour else "bold"
 
     def _plan_ready(self, plan: dict) -> None:
+        if not self.is_attached:
+            return  # the screen closed before the read came back
         self.plan = plan
         button = self.query_one("#next", Button)
         button.disabled = False
         button.focus()
 
     def _plan_failed(self, card: dict) -> None:
+        if not self.is_attached:
+            return  # the screen closed before the read came back
         self.mount(CardView(card, classes="plan-card"), before="#found-note")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:

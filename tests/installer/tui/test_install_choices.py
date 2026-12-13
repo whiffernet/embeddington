@@ -1,6 +1,7 @@
 """The install flow's first two screens: what I found, and review your choices."""
 
 import copy
+import threading
 
 from textual.app import App
 from textual.widgets import Button, Collapsible, DataTable, Input, Select, Static
@@ -319,3 +320,138 @@ def test_quit_button_exits():
 
     run_app(app, scenario)
     assert app.return_code == 0
+
+
+def odd_plan(bridge):
+    plan = copy.deepcopy(bridge.plan())
+    plan["questions"] += [
+        {"id": "no_options", "prompt": "Nothing to pick?", "default": "x"},
+        {"id": "empty_options", "prompt": "Empty?", "options": [], "default": "y"},
+        {
+            "id": "no_default",
+            "prompt": "No default?",
+            "options": [{"value": "a", "label": "A", "recommended": True, "reason": "r"}],
+        },
+        {
+            "id": "has space.and dot",
+            "prompt": "Odd id?",
+            "options": [
+                {"value": "a", "label": "A", "recommended": True, "reason": "r"},
+                {"value": "b", "label": "B", "recommended": False, "reason": "r"},
+            ],
+            "default": "a",
+        },
+        {"id": "has_space.and_dot", "prompt": "Colliding id?", "options": [], "default": ""},
+        {"prompt": "no id at all"},
+    ]
+    return plan
+
+
+def test_odd_questions_never_break_the_screen():
+    bridge = FakeBridge()
+    plan = odd_plan(bridge)
+    app = Host(lambda: ChoicesScreen(bridge, plan))
+
+    async def scenario(pilot):
+        await settle(pilot)
+        assert isinstance(app.screen, ChoicesScreen)
+        ids = [r.question_id for r in app.screen.query(".choice-row")]
+        assert ids[-5:] == [
+            "no_options",
+            "empty_options",
+            "no_default",
+            "has space.and dot",
+            "has_space.and_dot",
+        ]
+        # the odd-id question is a working select
+        odd = app.screen.query_one("#answer-has_space_and_dot", Select)
+        odd.value = "b"
+        await pilot.pause()
+        await press_install(pilot, app)
+        answers = app.results[0]
+        assert answers["has space.and dot"] == "b"
+        assert answers["no_options"] == "x" and answers["no_default"] == ""
+        assert answers.given == {"has space.and dot"}
+
+    run_app(app, scenario)
+
+
+def test_picker_with_odd_options_opens_without_crashing():
+    bridge = FakeBridge()
+    plan = copy.deepcopy(bridge.plan())
+    for q in plan["questions"]:
+        if q["id"] == "runtime":
+            del q["options"]
+    app = Host(lambda: ChoicesScreen(bridge, plan))
+
+    async def scenario(pilot):
+        await settle(pilot)
+        app.screen.query_one("#change-runtime").focus()
+        await press_within(pilot, "enter")
+        await pilot.pause()
+        assert isinstance(app.screen, SelectModal)
+        await press_within(pilot, "escape")
+        await pilot.pause()
+        assert isinstance(app.screen, ChoicesScreen)
+
+    run_app(app, scenario)
+
+
+class SlowSettings(FakeBridge):
+    """settings() waits until the test lets it go."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.gate = threading.Event()
+
+    def settings(self):
+        self.gate.wait(10)
+        return super().settings()
+
+
+class SlowPlan(FakeBridge):
+    """findings() and plan() wait until the test lets them go."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.gate = threading.Event()
+
+    def findings(self):
+        self.gate.wait(10)
+        return super().findings()
+
+    def plan(self):
+        self.gate.wait(10)
+        return super().plan()
+
+
+def test_late_state_folder_read_after_escape_is_harmless():
+    for failing in (False, True):
+        bridge = SlowSettings(fail={"settings": "EMB-99"} if failing else None)
+        plan = FakeBridge().plan()
+        app = Host(lambda: ChoicesScreen(bridge, plan))
+
+        async def scenario(pilot):
+            await pilot.pause()
+            await press_within(pilot, "escape")
+            await pilot.pause()
+            assert app.results == [None]
+            bridge.gate.set()
+            await settle(pilot)
+
+        run_app(app, scenario)
+
+
+def test_late_welcome_reads_after_escape_are_harmless():
+    for fail in (None, {"findings": "EMB-99", "plan": "EMB-99"}):
+        bridge = SlowPlan(fail=fail)
+        app = Host(lambda: WelcomeScreen(bridge))
+
+        async def scenario(pilot):
+            await pilot.pause()
+            app.pop_screen()
+            await pilot.pause()
+            bridge.gate.set()
+            await settle(pilot)
+
+        run_app(app, scenario)
