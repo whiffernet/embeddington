@@ -366,6 +366,7 @@ OFFERED = [
 
 # What `Bridge.release_state` says about the three held releases: their modes and last updates.
 RELEASE_STATE = {
+    "install": "releases",
     "default": "current",
     "held": {
         "australia": {
@@ -525,7 +526,7 @@ class FakeBridge:
         self.history_data = _history()
         self.cards_data = copy.deepcopy(CARDS)
         self.offered_data = list(OFFERED)
-        self.release_state_data: dict | None = copy.deepcopy(RELEASE_STATE)
+        self.release_state_data: dict = copy.deepcopy(RELEASE_STATE)
         self.logs_data = dict(LOGS)
         self.dir_checks: dict[str, list[PathCheck]] = {}
         self.ok_checks = [
@@ -729,8 +730,8 @@ class FakeBridge:
         self._call("offered_releases")
         return list(self.offered_data)
 
-    def release_state(self) -> dict | None:
-        """The canned release record (modes and last updates), None for a single-release one."""
+    def release_state(self) -> dict:
+        """The canned release record: install kind, default, modes and last updates."""
         self._call("release_state")
         return copy.deepcopy(self.release_state_data)
 

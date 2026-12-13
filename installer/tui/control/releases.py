@@ -97,24 +97,19 @@ HELD_COLUMNS = (
 OFFERED_COLUMNS = (("Release", 12), ("Status", 28), ("Download", 10), ("On disk", 10))
 UNKNOWN = "—"
 SINGLE_RELEASE = "single-release"
+HELD_UNKNOWN = "Which releases are held isn't known, so none are offered to add."
 
 
-def drop_question(name: str, points: int | None, entities: int | None) -> str:
-    """The confirm modal's question for a drop.
+def drop_question(name: str) -> str:
+    """The confirm modal's heading for a drop.
 
     Args:
         name: The release (cleaned here).
-        points: Its vectors in the store, or None when the store didn't say.
-        entities: Its entities in the store, or None when the store didn't say.
 
     Returns:
-        ``Drop NAME? This removes N vectors and M entities from this install.``; with an
-        unknown count, ``its`` stands in for the number.
+        ``Drop NAME?``. What the drop removes is the engine's own preview, shown under it.
     """
-    shown = one_line(name, limit=40)
-    vectors = f"{points:,} vectors" if points is not None else "its vectors"
-    things = f"{entities:,} entities" if entities is not None else "its entities"
-    return f"Drop {shown}? This removes {vectors} and {things} from this install."
+    return f"Drop {one_line(name, limit=40)}?"
 
 
 class DropConfirm(ModalScreen[bool]):
@@ -146,8 +141,9 @@ class DropConfirm(ModalScreen[bool]):
         """Keep what the modal says.
 
         Args:
-            question: The question (`drop_question`).
-            lines: The engine's own lines for what the drop does (already one line each).
+            question: The heading (`drop_question`).
+            lines: The engine's own dry-run preview lines (its ``after``, then its ``before``),
+                one line each and verbatim: no number here is computed by the app.
         """
         super().__init__()
         self._question = question
@@ -233,6 +229,7 @@ class ReleasesTab(FlowRunMixin, VerticalScroll):
         self._review_id: str | None = None  # the change the run queued
         self._confirm: tuple[str, dict] | None = None  # a drop's name and its dry-run document
         self._reviewing = False
+        self._skip_offered = False  # the next refresh leaves the index read alone
         self._asking = False
         self._asked: str | None = None  # the release the open drop question is about
         self.init_run()
@@ -286,7 +283,10 @@ class ReleasesTab(FlowRunMixin, VerticalScroll):
 
     def refresh_data(self) -> None:
         """Read everything again (a read still in flight runs once more when it ends)."""
+        skip, self._skip_offered = self._skip_offered, False
         for source in SOURCES:
+            if source == "offered" and skip:
+                continue  # a pin, a default or a dry run changes nothing the index offers
             self._request(source)
 
     def _request(self, source: str) -> None:
@@ -336,19 +336,22 @@ class ReleasesTab(FlowRunMixin, VerticalScroll):
         rows = [row for row in (graph if isinstance(graph, list) else []) if isinstance(row, dict)]
         return {row.get("release"): row for row in rows}
 
-    def _is_single(self) -> bool:
-        """Whether the engine reports a single-release install (what Migrate is for).
+    def _install(self) -> str | None:
+        """The install kind the engine reports (``releases``, ``single-release``, ``none``).
 
-        It is ``status["releases"]["install"] == "single-release"``; a plain single-release
-        install with no backups has no ``releases`` section at all, and its one graph row
-        has no release name.
+        None until the release-state read answers, and when it failed.
         """
-        section = self._releases()
-        if isinstance(section, dict):
-            return section.get("install") == SINGLE_RELEASE
-        if section is None and "status" in self.data and "metrics" in self.data:
-            return None in self._counts() and len(self._counts()) == 1
-        return False
+        state = _document(self.data.get("state"), "state")
+        kind = state.get("install") if isinstance(state, dict) else None
+        return kind if isinstance(kind, str) else None
+
+    def _is_single(self) -> bool:
+        """Whether the engine says this is a single-release install (what Migrate is for)."""
+        return self._install() == SINGLE_RELEASE
+
+    def _state_known(self) -> bool:
+        """Whether the release-state read answered (modes and last updates can be trusted)."""
+        return isinstance(_document(self.data.get("state"), "state"), dict)
 
     def _held_names(self) -> list[str] | None:
         """The held names, or None when the status doesn't say."""
@@ -425,8 +428,6 @@ class ReleasesTab(FlowRunMixin, VerticalScroll):
                 marks.append("default")
             if self._is_pinned(name):
                 marks.append("pinned")
-            if self._record(name).get("last_update", {}) and self._incomplete(name):
-                marks.append("incomplete")
             offer = self._offer_for(name)
             disk = f"~{human_size(offer.disk_estimate_bytes)}" if offer is not None else UNKNOWN
             last = self._record(name).get("last_update")
@@ -457,16 +458,14 @@ class ReleasesTab(FlowRunMixin, VerticalScroll):
         found = count(value)
         return f"{found:,}" if found is not None else UNKNOWN
 
-    def _incomplete(self, name: str) -> bool:
-        last = self._record(name).get("last_update")
-        return isinstance(last, dict) and bool(last.get("incomplete"))
-
     def _empty_note(self) -> str:
+        """Why no release is listed: say only what the answers say."""
         if self._is_single():
             return SINGLE_NOTE
-        if self._held_names() is None:
-            return "The release record couldn't be read."
-        return NO_HELD
+        section = self._releases()
+        if isinstance(section, dict) and self._held_names() is None:
+            return "The release record couldn't be read."  # the section exists, held is unknown
+        return NO_HELD if self._state_known() else ""
 
     def _held_notes(self, names: list[str], default: str | None) -> list[Static]:
         """Lines under the table: what the default follows, and why counts are missing."""
@@ -483,7 +482,7 @@ class ReleasesTab(FlowRunMixin, VerticalScroll):
                 notes.append(self._unavailable("Counts", card))
         state = self.data.get("state")
         if isinstance(state, BridgeError):
-            notes.append(self._unavailable("Marks and last updates", state.card))
+            notes.append(self._unavailable("Pinned state and last updates", state.card))
         return notes
 
     @staticmethod
@@ -505,6 +504,20 @@ class ReleasesTab(FlowRunMixin, VerticalScroll):
             return
         if not isinstance(offered, list):
             raise TypeError("offered is not a list")
+        releases = self._releases()
+        if "status" not in self.data:
+            return  # which releases are held isn't known yet
+        if isinstance(releases, BridgeError) or (
+            isinstance(releases, dict) and self._held_names() is None
+        ):
+            # Without knowing what is held, a held release would be listed as addable.
+            self._offered = []
+            card = releases.card if isinstance(releases, BridgeError) else None
+            if card is not None:
+                self._show_card_only("offered", CardView(card))
+            else:
+                self._show_card_only("offered", Static(HELD_UNKNOWN, classes="note", markup=False))
+            return
         table = self.query_one("#offered-table", DataTable)
         keep = self._selected_name(table, [o.name for o in self._offered])
         held = set(self._held_names() or [])
@@ -560,8 +573,12 @@ class ReleasesTab(FlowRunMixin, VerticalScroll):
             idle and held and self._default() != held
         )
         pin = self.query_one("#pin", Button)
-        pin.disabled = not (idle and held)
-        pin.label = "Unpin" if held and self._is_pinned(held) else "Pin"
+        known = self._state_known()  # a pinned release must never read "Pin"
+        pin.disabled = not (idle and held and known)
+        if not known:
+            pin.label = "Pin/Unpin"
+        else:
+            pin.label = "Unpin" if held and self._is_pinned(held) else "Pin"
         migrate = self.query_one("#migrate", Button)
         migrate.display = single
         migrate.disabled = not (idle and single)
@@ -583,16 +600,18 @@ class ReleasesTab(FlowRunMixin, VerticalScroll):
             self._asking = True
             name, doc = confirm
             self._asked = name
-            row = self._counts().get(name, {})
-            question = drop_question(name, count(row.get("points")), count(row.get("entities")))
-            self.app.push_screen(DropConfirm(question, self._preview_lines(doc)), self._confirmed)
+            lines = self._preview_lines(doc)
+            self.app.push_screen(DropConfirm(drop_question(name), lines), self._confirmed)
 
     @staticmethod
     def _preview_lines(doc: dict) -> list[str]:
-        """The engine's own lines for what the drop does (its preview's ``after``)."""
+        """The engine's dry-run preview lines, verbatim: its ``after``, then its ``before``."""
         preview = doc.get("preview") if isinstance(doc.get("preview"), dict) else {}
-        after = preview.get("after")
-        return [one_line(t, limit=200) for t in after if isinstance(t, str)] if after else []
+        lines = []
+        for key in ("after", "before"):
+            found = preview.get(key)
+            lines += [one_line(t, limit=1000) for t in found if isinstance(t, str)] if found else []
+        return lines
 
     def on_show(self) -> None:
         """The tab was opened: another tab may have started or ended a run since."""
@@ -633,6 +652,7 @@ class ReleasesTab(FlowRunMixin, VerticalScroll):
         """A run's end: the change to review, the drop to confirm, the engine's line or card."""
         action, name = self._action or ("", None)
         self._action = None
+        self._skip_offered = action in ("pin", "default", "drop-preview")
         pid = doc.get("proposal_id")
         if code == 3 and isinstance(pid, str) and pid:
             self._review_id = pid

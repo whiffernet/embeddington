@@ -260,3 +260,52 @@ def test_retires_on_failure_is_a_bridge_error(ctx_factory, monkeypatch):
     monkeypatch.setattr("installer.import_step.legacy_retires_on", explode)
     with pytest.raises(BridgeError):
         Bridge(ctx_factory()).retires_on()
+
+
+# ---- release_state: the engine's own definition of what the install holds ----------------
+
+
+def test_release_state_reads_modes_and_last_updates(ctx_factory):
+    from consumer.releases import state as release_state
+
+    ctx = ctx_factory()
+    last = {"at": "2026-12-12T06:00:00+00:00", "outcome": "updated", "applied": 2}
+    release_state.save(
+        ctx.state_dir(),
+        release_state.ReleaseState(
+            default_release="b",
+            held={
+                "a": release_state.HeldRelease("a", "follow-current", "c1", last),
+                "b": release_state.HeldRelease("b", "pinned", "c2"),
+            },
+        ),
+    )
+    assert Bridge(ctx).release_state() == {
+        "install": "releases",
+        "default": "b",
+        "held": {
+            "a": {"mode": "follow-current", "last_update": last},
+            "b": {"mode": "pinned", "last_update": None},
+        },
+    }
+
+
+def test_release_state_says_single_release_only_with_the_legacy_cursor(ctx_factory):
+    ctx = ctx_factory()
+    fresh = Bridge(ctx).release_state()
+    assert fresh == {"install": "none", "default": None, "held": {}}  # nothing installed
+    cursor = ctx.state_dir() / ".cursor"
+    cursor.parent.mkdir(parents=True, exist_ok=True)
+    cursor.write_text("abc\n")
+    single = Bridge(ctx).release_state()
+    assert single == {"install": "single-release", "default": None, "held": {}}
+
+
+def test_release_state_of_a_damaged_record_is_the_engines_card(ctx_factory):
+    ctx = ctx_factory()
+    path = ctx.state_dir() / "releases" / "state.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json")
+    with pytest.raises(BridgeError) as caught:
+        Bridge(ctx).release_state()
+    assert caught.value.card["code"] == "EMB-92"
