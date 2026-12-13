@@ -9,23 +9,30 @@ it. A plain dict has no ``given``, and all of it is written.
 
 What the screen shows while the child runs:
 
-    * **Frames**: ten, one per `INSTALL_STEPS` name, numbered 1-10. Each shows the mark and
-      word of its last step event (`STEP_MARKS`): ``·`` not yet, ``● rolling`` with the
-      time so far, ``╳ strike``, ``/ spare``, ``✕ gutter``, ``◆ your turn``.
+    * **Frames**: one per step name, numbered from 1: the ten `INSTALL_STEPS`, or the
+      seven `UPDATE_STEPS` when the answers' ``mode`` is ``update`` (the engine runs the
+      update flow then). The engine has no labels for steps, so each frame shows its step
+      name. Each shows the mark and word of its last step event (`STEP_MARKS`): ``·`` not
+      yet, ``● rolling`` with the time so far, ``╳ strike``, ``/ spare``, ``✕ gutter``,
+      ``◆ your turn``. An event with a step or state that isn't text is ignored.
     * **Lane**: while the ``graph`` frame rolls, a ball runs down a lane toward the pins.
       It shows activity, not progress (the graph updater reports no bytes), under the label
       ``Downloading and restoring the graph · about 1.2 GB · 3m 10s``.
-    * **Log**: every stderr line, through `clean`, in a `Log` (which does no markup).
+    * **Log**: every stderr line, through `clean`, in a `Log` (which does no markup),
+      keeping the last `LOG_LINES`.
 
 How a run ends (exit codes are the engine's: 0 done, 3 waiting for a person, 1 failed):
 
     * 0, or 3 once the last frame has finished: `DoneScreen` with the receipt and what is
       waiting.
     * 3 before the run got to the end (``ok`` false, or the run held before it started,
-      as it does for a container app to install): a ``Your turn: {title}`` row per waiting
+      as it does for a container app to install): the receipt's lines (what the person
+      has to do, such as Colima's steps), then a ``Your turn: {title}`` row per waiting
       change with **Review**; once every one is applied, **Continue install** runs again.
-    * Anything else: the first error card (``errors[0]``, or the document's ``error``)
-      with **Try again** (the same answers) and **Copy for Claude** (the debug bundle).
+    * Anything else: the receipt's lines (the engine's own words for why it stopped) and
+      the first error card (``errors[0]``, or the document's ``error``), with **Try
+      again** (the same answers) and **Copy for Claude** (the debug bundle). An EMB-99
+      card stands in only when the run left neither a receipt nor a card.
 
 While the child runs the person can't leave the screen (ruling R11). ``q``, Ctrl+C and the
 app's quit action ask `STOP_QUESTION`; Yes calls ``flows.stop()`` (SIGTERM, then SIGKILL)
@@ -57,6 +64,7 @@ from textual.widgets import Button, Footer, Log, Static
 
 from installer.tui.bridge import (
     INSTALL_STEPS,
+    UPDATE_STEPS,
     BridgeError,
     clean,
     human_size,
@@ -79,6 +87,8 @@ __all__ = [
     "download_size",
     "elapsed_text",
     "failure_card",
+    "receipt_lines",
+    "run_steps",
 ]
 
 STOP_QUESTION = "The install is still running. Stop it?"
@@ -87,7 +97,8 @@ LANE_LABEL = "Downloading and restoring the graph"
 TURN_PREFIX = "Your turn: "
 TICK_SECONDS = 0.25
 GRAPH_STEP = "graph"
-LAST_STEP = INSTALL_STEPS[-1]
+LOG_LINES = 2000
+RECEIPT_LIMIT = 500
 _FINISHED = ("done", "skipped", "waiting")
 _PINS = ("  ▲  ", " ▲ ▲ ", "▲ ▲ ▲")
 # The engine's EMB-99 fix (`installer.engine.cards.unexpected_error`), for a run that
@@ -135,8 +146,36 @@ def answers_text(answers: dict) -> str:
     return json.dumps(chosen, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
 
 
-def failure_card(exit_code: int | None, doc: dict | None) -> dict:
-    """The card to show for a run that failed.
+def run_steps(answers: dict) -> tuple[str, ...]:
+    """The scoreboard's frames for these answers: the update flow's steps for ``mode=update``.
+
+    Args:
+        answers: The install answers.
+
+    Returns:
+        `UPDATE_STEPS` when the answers say ``mode=update``, else `INSTALL_STEPS`.
+    """
+    return UPDATE_STEPS if answers.get("mode") == "update" else INSTALL_STEPS
+
+
+def receipt_lines(doc: dict | None) -> list[str]:
+    """The receipt's lines of a result document, each cleaned to one line.
+
+    Args:
+        doc: The ``--json`` document, or None.
+
+    Returns:
+        The lines through `one_line`; empty when there are none.
+    """
+    raw = (doc or {}).get("receipt") if isinstance(doc, dict) else None
+    if not isinstance(raw, list):
+        return []
+    lines = (one_line(text, limit=RECEIPT_LIMIT) for text in raw)
+    return [text for text in lines if text]
+
+
+def failure_card(exit_code: int | None, doc: dict | None) -> dict | None:
+    """The card to show for a run that failed, if any.
 
     Args:
         exit_code: The child's exit code.
@@ -144,7 +183,8 @@ def failure_card(exit_code: int | None, doc: dict | None) -> dict:
 
     Returns:
         ``errors[0]`` when the run raised cards, else the document's ``error`` (an error
-        document), else an EMB-99 card naming the exit code.
+        document). With neither, None when the receipt says why in the engine's own
+        words, and an EMB-99 card naming the exit code when it doesn't.
     """
     doc = doc if isinstance(doc, dict) else {}
     errors = doc.get("errors")
@@ -152,9 +192,11 @@ def failure_card(exit_code: int | None, doc: dict | None) -> dict:
         return errors[0]
     if isinstance(doc.get("error"), dict):
         return doc["error"]
+    if receipt_lines(doc):
+        return None
     return make_card(
         "EMB-99",
-        f"The install stopped without an error card (exit code {exit_code}).",
+        f"The install stopped before it finished (exit code {exit_code}).",
         UNEXPECTED_FIX,
         fix_command="embeddington bundle",
     )
@@ -225,7 +267,7 @@ class Frame(Static):
             state: One of `STEP_MARKS`' keys.
             now: ``time.monotonic()`` when it arrived.
         """
-        if state not in STEP_MARKS:
+        if state is not None and (not isinstance(state, str) or state not in STEP_MARKS):
             return
         if self.state is not None:
             self.remove_class(f"-{self.state}")
@@ -356,7 +398,7 @@ class RunScreen(Screen[str]):
     #frames { height: auto; border-top: solid $panel; border-bottom: solid $panel; }
     #run-status { height: auto; padding: 0 1; color: $warning; }
     #run-outcome { height: auto; max-height: 60%; padding: 0 1; }
-    #run-card, #run-turns { height: auto; }
+    #run-receipt, #run-card, #run-turns { height: auto; }
     #run-buttons { height: auto; }
     #run-buttons Button { margin-right: 2; display: none; }
     #run-log { height: 1fr; min-height: 3; border-top: solid $panel; }
@@ -377,12 +419,14 @@ class RunScreen(Screen[str]):
         self.flows = flows
         self.answers = answers
         self.download_bytes = download_bytes
+        self.steps = run_steps(answers)
         self._bridge = bridge
         self._running = False
         self._stopping = False
         self._question: StopConfirm | None = None
         self._done_doc: dict | None = None
         self._leaving: str | None = None
+        self._stop_task: asyncio.Task | None = None
 
     @property
     def bridge(self):
@@ -400,19 +444,20 @@ class RunScreen(Screen[str]):
         """The header, the frames, the lane, the outcome, the log and the key bar."""
         yield Static(INSTALL_HEADER, id="install-header", classes="header", markup=False)
         with Horizontal(id="frames"):
-            for number, name in enumerate(INSTALL_STEPS, start=1):
-                classes = "last" if number == len(INSTALL_STEPS) else ""
+            for number, name in enumerate(self.steps, start=1):
+                classes = "last" if number == len(self.steps) else ""
                 yield Frame(number, name, id=f"frame-{number}", classes=classes)
         yield Lane(id="lane")
         yield Static("", id="run-status", markup=False)
         with VerticalScroll(id="run-outcome"):
+            yield Vertical(id="run-receipt")
             yield Vertical(id="run-card")
             yield Vertical(id="run-turns")
             with Horizontal(id="run-buttons"):
                 yield Button("Try again", id="retry", variant="primary")
                 yield Button("Continue install", id="continue", variant="primary")
                 yield Button("Copy for Claude", id="copy")
-        yield Log(id="run-log", highlight=False)
+        yield Log(id="run-log", highlight=False, max_lines=LOG_LINES)
         yield Footer()
 
     def on_mount(self) -> None:
@@ -422,9 +467,10 @@ class RunScreen(Screen[str]):
 
     def frame(self, step: str) -> Frame | None:
         """The frame of ``step``, or None for a step the scoreboard doesn't have."""
-        if step not in INSTALL_STEPS:
+        if not isinstance(step, str) or step not in self.steps:
             return None
-        return self.query_one(f"#frame-{INSTALL_STEPS.index(step) + 1}", Frame)
+        found = self.query(f"#frame-{self.steps.index(step) + 1}")
+        return found.first(Frame) if found else None  # None while the screen is taken down
 
     # ---- the run ------------------------------------------------------------------
 
@@ -434,8 +480,8 @@ class RunScreen(Screen[str]):
         for frame in self.query(Frame):
             frame.reset()
         self.query_one(Lane).display = False
-        self.query_one("#run-card").remove_children()
-        self.query_one("#run-turns").remove_children()
+        for slot in ("#run-receipt", "#run-card", "#run-turns"):
+            self.query_one(slot).remove_children()
         for button in self.query("#run-buttons Button"):
             button.display = False
         self.refresh_bindings()
@@ -465,6 +511,12 @@ class RunScreen(Screen[str]):
             with contextlib.suppress(OSError):
                 path.unlink()
             self._running = False
+        stop, self._stop_task = self._stop_task, None
+        if stop is not None:
+            # The child can exit before the stop has finished (its last step SIGKILLs the
+            # whole group): let it finish before this screen, and its workers, go away.
+            with contextlib.suppress(Exception):
+                await stop
         self._finished(outcome, card)
 
     def _on_line(self, text: str) -> None:
@@ -476,10 +528,10 @@ class RunScreen(Screen[str]):
         if not self.is_attached or not isinstance(event, dict):
             return
         step, state = event.get("step"), event.get("state")
-        if not isinstance(step, str) or state is None:
-            return
+        if not isinstance(step, str) or not isinstance(state, str) or state not in STEP_MARKS:
+            return  # a malformed event never ends the run
         frame = self.frame(step)
-        if frame is None or state not in STEP_MARKS:
+        if frame is None:
             return
         now = time.monotonic()
         frame.set_state(state, now)
@@ -487,24 +539,31 @@ class RunScreen(Screen[str]):
             self._draw_lane(now)
 
     def _draw_lane(self, now: float) -> None:
+        lanes = self.query(Lane)
+        if not lanes:
+            return  # the screen is being taken down
+        lane = lanes.first()
         graph = self.frame(GRAPH_STEP)
-        lane = self.query_one(Lane)
         rolling = graph is not None and graph.state == "start"
         lane.display = rolling
         if rolling:
             lane.draw(graph.elapsed(now), self.download_bytes)
 
     def _tick(self) -> None:
-        """Redraw the rolling frames' times and roll the ball; never changes screens."""
+        """Redraw the rolling frames' times and roll the ball; never changes screens.
+
+        Widgets are looked up with ``query`` (never ``query_one``): while the app closes,
+        the screen can still be attached with its children already gone.
+        """
         if not self.is_attached:
             return
         now = time.monotonic()
         for frame in self.query(Frame):
             if frame.state == "start":
                 frame.redraw(now)
-        lane = self.query_one(Lane)
-        if lane.display:
-            lane.position += 1
+        for lane in self.query(Lane):
+            if lane.display:
+                lane.position += 1
         self._draw_lane(now)
 
     # ---- how it ended -------------------------------------------------------------
@@ -530,22 +589,33 @@ class RunScreen(Screen[str]):
         elif card is None and code == 3:
             self._show_turn(doc)
         else:
-            self._show_failure(card or failure_card(code, doc))
+            self._show_failure(card if card is not None else failure_card(code, doc), doc)
 
     def _paused(self, doc: dict | None) -> bool:
         """Exit 3 before the end: it held for a person, rather than finished with changes."""
         if doc is not None and doc.get("ok") is False:
             return True
-        last = self.frame(LAST_STEP)
+        last = self.frame(self.steps[-1])
         return last is None or last.state not in _FINISHED
 
-    def _show_failure(self, card: dict) -> None:
-        self.query_one("#run-card").mount(CardView(card))
+    def _show_receipt(self, doc: dict | None) -> None:
+        """The engine's own words for how the run ended, as plain lines."""
+        lines = receipt_lines(doc)
+        if lines:
+            self.query_one("#run-receipt").mount(
+                *(Static(text, classes="receipt-line", markup=False) for text in lines)
+            )
+
+    def _show_failure(self, card: dict | None, doc: dict | None = None) -> None:
+        self._show_receipt(doc)
+        if card is not None:
+            self.query_one("#run-card").mount(CardView(card))
         self.query_one("#retry", Button).display = True
         self.query_one("#copy", Button).display = True
         self.query_one("#retry", Button).focus()
 
     def _show_turn(self, doc: dict | None) -> None:
+        self._show_receipt(doc)
         items = waiting_items(doc)
         waiting = WaitingItems(self.bridge, items, prefix=TURN_PREFIX, id="run-waiting")
         self.query_one("#run-turns").mount(waiting)
@@ -615,12 +685,9 @@ class RunScreen(Screen[str]):
         self._stopping = True
         self.query_one("#run-status", Static).update(STOPPING)
         self.refresh_bindings()
-        self._stop_child()
-
-    @work(group="install-stop")
-    async def _stop_child(self) -> None:
-        """Stop the child; the run worker sees it end and leaves the screen."""
-        await self.flows.stop()
+        # A task of the event loop's, not a worker of this screen's: the run worker awaits
+        # it before the screen leaves, and leaving can never cancel it half-way.
+        self._stop_task = asyncio.ensure_future(self.flows.stop())
 
     def _close_question(self) -> None:
         """The run ended while the question was open: there is nothing left to stop."""

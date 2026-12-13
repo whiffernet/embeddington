@@ -13,7 +13,7 @@ from textual.app import App
 from textual.widgets import Button, Log, Static
 
 from installer.tui.app import EmbeddingtonApp
-from installer.tui.bridge import INSTALL_STEPS, make_card
+from installer.tui.bridge import INSTALL_STEPS, UPDATE_STEPS, make_card
 from installer.tui.control import ControlCenter
 from installer.tui.demo import FakeBridge, FakeFlowRunner, block, line, result, sleep, step
 from installer.tui.flows import FlowRunner
@@ -773,5 +773,185 @@ def test_a_late_timer_tick_after_leaving_is_harmless(tmp_path):
         await wait_until(pilot, lambda: app.results == ["back"])
         run._tick()  # a tick that lands after the screen closed does nothing
         await asyncio.sleep(0.3)
+
+    run_app(app, scenario)
+
+
+# ---- fix round 1 ----------------------------------------------------------------------
+
+REJECTED_RUNTIME = (
+    "A container app is needed, and you said no to installing Colima earlier "
+    "(runtime-install-ab12cd). Start or install one, then run this again. To be asked "
+    "again, answer runtime=install:colima."
+)
+
+
+def test_failure_with_a_receipt_and_no_card_shows_the_engine_s_words(tmp_path):
+    doc = {
+        "schema": 1,
+        "kind": "install-result",
+        "ok": False,
+        "exit_code": 1,
+        "receipt": [REJECTED_RUNTIME, "The run didn't [bold]finish[/]; the output says why."],
+        "pending": [],
+        "errors": [],
+    }
+    runner = FakeFlowRunner(state_dir=tmp_path).script(result(1, doc))
+    app = run_host(runner)
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: app.screen.query_one("#retry", Button).display)
+        outcome = texts(app.screen.query_one("#run-outcome"))
+        assert REJECTED_RUNTIME in outcome
+        assert "The run didn't [bold]finish[/]; the output says why." in outcome
+        assert not app.screen.query(CardView)  # no EMB-99 bug report over the engine's words
+        assert app.screen.query_one("#copy", Button).display
+
+    run_app(app, scenario)
+
+
+def test_failure_with_a_receipt_and_a_card_shows_both(tmp_path):
+    doc = {
+        "ok": False,
+        "exit_code": 1,
+        "receipt": ["To fix it: start it."],
+        "errors": [FAILED_CARD],
+    }
+    runner = FakeFlowRunner(state_dir=tmp_path).script(result(1, doc))
+    app = run_host(runner)
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: bool(app.screen.query(CardView)))
+        assert app.screen.query_one(CardView).card["code"] == "EMB-21"
+        assert "To fix it: start it." in texts(app.screen.query_one("#run-outcome"))
+
+    run_app(app, scenario)
+
+
+def test_failure_with_nothing_to_say_reads_plainly(tmp_path):
+    runner = FakeFlowRunner(state_dir=tmp_path).script(result(1, {"ok": False, "receipt": []}))
+    app = run_host(runner)
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: bool(app.screen.query(CardView)))
+        card = app.screen.query_one(CardView).card
+        assert card["code"] == "EMB-99"
+        assert card["summary"] == "The install stopped before it finished (exit code 1)."
+
+    run_app(app, scenario)
+
+
+def test_hold_with_nothing_to_approve_shows_the_receipt(tmp_path):
+    steps = ["Colima needs a few steps of your own:", "  brew install colima", "  colima start"]
+    doc = {
+        "schema": 1,
+        "kind": "install-result",
+        "ok": True,
+        "exit_code": 3,
+        "receipt": [*steps, "Start or install a container app, then run this again."],
+        "pending": [],
+        "errors": [],
+    }
+    runner = FakeFlowRunner(state_dir=tmp_path).script(result(3, doc))
+    app = run_host(runner)
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: app.screen.query_one("#continue", Button).display)
+        outcome = texts(app.screen.query_one("#run-outcome"))
+        assert "brew install colima" in outcome
+        assert "Start or install a container app, then run this again." in outcome
+        assert not app.screen.query(CardView)
+
+    run_app(app, scenario)
+
+
+def test_a_bad_step_event_never_ends_the_run(tmp_path):
+    runner = FakeFlowRunner(state_dir=tmp_path).script(
+        step("check", "start"),
+        ("step", {"step": "check", "state": []}),
+        ("step", {"step": "check", "state": {"x": 1}}),
+        ("step", {"step": ["check"], "state": "done"}),
+        ("step", {"step": {"a": 1}, "state": "done"}),
+        ("step", {"step": "check"}),
+        step("check", "done"),
+        result(0, done_doc()),
+    )
+    app = run_host(runner)
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: isinstance(app.screen, DoneScreen))
+        assert runner.stops == 0
+
+    run_app(app, scenario)
+
+
+def test_frame_ignores_an_unhashable_state():
+    f = Frame(1, "check")
+    f.set_state([])  # never raises
+    f.set_state({"a": 1})
+    assert f.state is None
+
+
+class SlowStop(FakeFlowRunner):
+    """A stop that ends the run at once but takes a moment to finish its own work."""
+
+    stop_finished = False
+
+    async def stop(self):
+        await super().stop()
+        await asyncio.sleep(0.3)  # the group SIGKILL comes last in FlowRunner.stop
+        self.stop_finished = True
+
+
+def test_the_stop_finishes_before_the_screen_leaves(tmp_path):
+    runner = SlowStop(state_dir=tmp_path).script(step("check", "start"), block())
+    app = run_host(runner)
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: runner.blocked)
+        await press_within(pilot, "ctrl+c")
+        await wait_until(pilot, lambda: isinstance(app.screen, StopConfirm))
+        await press_button(pilot, app.screen, "#yes")
+        await wait_until(pilot, lambda: app.results == ["stopped"])
+        assert runner.stop_finished
+        await asyncio.sleep(0.4)
+        assert runner.stop_finished
+
+    run_app(app, scenario)
+
+
+def test_the_log_is_bounded(tmp_path):
+    runner = FakeFlowRunner(state_dir=tmp_path).script(
+        *[line(f"l{i}") for i in range(2100)], block()
+    )
+    app = run_host(runner)
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: runner.blocked, seconds=10)
+        log = app.screen.query_one("#run-log", Log)
+        assert log.max_lines == 2000
+        assert len(log.lines) <= 2000
+        assert log.lines[-1] == "l2099"
+        runner.release()
+        await wait_until(pilot, lambda: not runner.running)
+
+    run_app(app, scenario)
+
+
+def test_update_mode_scoreboard_uses_the_update_steps(tmp_path):
+    events = []
+    for name in UPDATE_STEPS:
+        events += [step(name, "start"), step(name, "done")]
+    runner = FakeFlowRunner(state_dir=tmp_path).script(*events, block(), result(0, done_doc()))
+    app = run_host(runner, answers=Answers({"mode": "update", "runtime": "use"}))
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: runner.blocked)
+        frames = list(app.screen.query(Frame))
+        assert [f.name for f in frames] == list(UPDATE_STEPS)
+        assert [f.number for f in frames] == list(range(1, len(UPDATE_STEPS) + 1))
+        assert all(f.word == "strike" for f in frames)
+        runner.release()
+        await wait_until(pilot, lambda: isinstance(app.screen, DoneScreen))
 
     run_app(app, scenario)
