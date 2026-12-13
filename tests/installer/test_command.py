@@ -263,6 +263,53 @@ def test_history_json_is_one_document(capsys, tmp_path):
     assert [r["flow"] for r in doc["runs"]] == ["update"]
 
 
+def _metrics_doc(**over):
+    doc = {
+        "schema": 1, "kind": "metrics", "graph": None, "services": None, "volumes": None,
+        "disk_free_bytes": None, "unavailable": {},
+    }  # fmt: skip
+    return {**doc, **over}
+
+
+def test_metrics_json_is_one_document_and_exits_zero_when_unavailable(capsys, monkeypatch):
+    from installer.engine import metrics
+
+    card = {"code": "EMB-21", "summary": "down", "fix": "start it"}
+    monkeypatch.setattr(
+        metrics, "collect", lambda ctx: _metrics_doc(unavailable={"services": card})
+    )
+    assert run(["metrics", "--json"], Recorder(state=ALL_GOOD)) == 0
+    doc = json.loads(capsys.readouterr().out)  # the whole of stdout is one document
+    assert doc["kind"] == "metrics" and doc["unavailable"]["services"]["code"] == "EMB-21"
+
+
+def test_metrics_table_names_the_unavailable_part(capsys, monkeypatch):
+    from installer.engine import metrics
+
+    monkeypatch.setattr(
+        metrics,
+        "collect",
+        lambda ctx: _metrics_doc(
+            services=[
+                {
+                    "name": "qdrant",
+                    "state": "running",
+                    "mem_used_bytes": 5_000_000,
+                    "mem_limit_bytes": None,
+                    "cpu_percent": 1.5,
+                }
+            ],  # fmt: skip
+            volumes=[{"name": "consumer_x[bold]", "bytes": 2_000_000_000}],
+            disk_free_bytes=3_000_000_000,
+            unavailable={"graph": {"code": "EMB-33", "summary": "no password", "fix": "fix it"}},
+        ),
+    )
+    assert run(["metrics"], Recorder(state=ALL_GOOD)) == 0
+    out = capsys.readouterr().out
+    assert "qdrant" in out and "running" in out and "2.0 GB" in out and "consumer_x[bold]" in out
+    assert "graph: unavailable" in out and "EMB-33" in out
+
+
 def test_history_table_says_when_empty_and_lists_runs(capsys):
     from datetime import datetime, timezone
 

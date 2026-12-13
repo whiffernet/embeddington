@@ -1,0 +1,3 @@
+{"BlockIO":"1.2MB / 0B","CPUPerc":"0.45%","Container":"a1b2c3d4e5f6","ID":"a1b2c3d4e5f6","MemPerc":"1.50%","MemUsage":"612MiB / 4GiB","Name":"consumer-arango-1","NetIO":"1kB / 2kB","PIDs":"40"}
+{"BlockIO":"0B / 0B","CPUPerc":"12.00%","Container":"b1b2c3d4e5f6","ID":"b1b2c3d4e5f6","MemPerc":"0.50%","MemUsage":"150.5MiB / 31.3GiB","Name":"consumer-qdrant-1","NetIO":"1kB / 2kB","PIDs":"12"}
+{"BlockIO":"0B / 0B","CPUPerc":"0.00%","Container":"c1b2c3d4e5f6","ID":"c1b2c3d4e5f6","MemPerc":"0.10%","MemUsage":"30MiB / 31.3GiB","Name":"someone-elses-qdrant-1","NetIO":"0B / 0B","PIDs":"3"}

@@ -12,6 +12,7 @@ from installer.engine import (
     display,
     history,
     jsonout,
+    metrics,
     pending,
     plan,
     progress,
@@ -144,6 +145,73 @@ def history_verb(args, ctx):
             "" if r.get("entities") is None else _cell(r["entities"]),
         )
     ctx.console.print(table)
+    return jsonout.EXIT_OK
+
+
+def _size(n):
+    """Bytes as a short human string, or ``unknown`` when the runtime gave none."""
+    if n is None:
+        return "unknown"
+    value = float(n)
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1000 or unit == "GB":
+            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1000
+    return "unknown"  # unreachable
+
+
+def metrics_verb(args, ctx):
+    """Show graph, container and volume numbers; an unreadable section says why.
+
+    Args:
+        args: Parsed arguments: ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        Exit code 0, even when some sections are unavailable.
+    """
+    quiet = jsonout.stdout_to_stderr() if args.json else contextlib.nullcontext()
+    with quiet:
+        doc = metrics.collect(ctx)
+    if args.json:
+        jsonout.emit(doc)
+        return jsonout.EXIT_OK
+    from rich.table import Table
+
+    def table(title, *cols):
+        t = Table(title=title, show_header=True, header_style="bold")
+        for col in cols:
+            t.add_column(col)
+        return t
+
+    if doc["graph"] is not None:
+        t = table("Graph", "Release", "Vectors", "Entities", "Edges", "Top entity types")
+        for g in doc["graph"]:
+            top = ", ".join(f"{display.one_line(k, limit=30)} {n}" for k, n in g["types"][:3])
+            t.add_row(
+                display.escaped(g["release"] or "(single release)"),
+                str(g["points"]),
+                str(g["entities"]),
+                str(g["edges"]),
+                display.escaped(top),
+            )
+        ctx.console.print(t)
+    if doc["services"] is not None:
+        t = table("Containers", "Service", "State", "Memory", "CPU")
+        for s in doc["services"]:
+            mem = "" if s["mem_used_bytes"] is None else _size(s["mem_used_bytes"])
+            cpu = "" if s["cpu_percent"] is None else f"{s['cpu_percent']:.1f}%"
+            t.add_row(s["name"], s["state"], mem, cpu)
+        ctx.console.print(t)
+    if doc["volumes"] is not None:
+        t = table("Volumes", "Volume", "Size")
+        for v in doc["volumes"]:
+            t.add_row(display.escaped(v["name"]), _size(v["bytes"]))
+        ctx.console.print(t)
+    if doc["disk_free_bytes"] is not None:
+        _say(ctx, f"Free disk: {_size(doc['disk_free_bytes'])}")
+    for section, card in doc["unavailable"].items():
+        _say(ctx, f"{section}: unavailable. [{card['code']}] {card['summary']} {card['fix']}")
     return jsonout.EXIT_OK
 
 

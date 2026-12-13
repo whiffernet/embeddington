@@ -33,6 +33,7 @@ original shape with no `kind`:
 | `embeddington reject`          | `reject`                                |
 | `embeddington errors`          | `errors`                                |
 | `embeddington history`         | `history`                               |
+| `embeddington metrics`         | `metrics`                               |
 | `embeddington logs`            | `logs`                                  |
 | `embeddington bundle`          | `bundle`                                |
 
@@ -160,6 +161,15 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   when the run left a change for you in Pending (so a failed run with `waiting` was
   paused, not broken). `--json` prints
   `{"schema": 1, "kind": "history", "runs": [...]}`.
+- `embeddington metrics` (`--json`): what the graph and the containers hold right now:
+  vectors, entities and edges per release (with the most common entity types and
+  relationship predicates), each service's state, memory and CPU, each volume's size, and
+  the free disk. A part that can't be read (the container runtime is stopped, the graph
+  refuses the password) is left out with its error code and fix, and the command still
+  exits 0. `--json` prints
+  `{"schema": 1, "kind": "metrics", "graph": [...], "services": [...], "volumes": [...],
+  "disk_free_bytes": N, "unavailable": {...}}`, where an unreadable part is `null` and its
+  card sits under `unavailable`.
 - `embeddington logs` (`--service qdrant|arango|embed`, `--lines N`, `--json`): recent
   container logs with secrets masked. `--lines` takes 1 to 1000 (default 100).
 - `embeddington bundle` (`--no-copy`, `--json`): write one Markdown file with versions,
