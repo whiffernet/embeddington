@@ -112,3 +112,56 @@ SelectModal {
     background: $surface;
     padding: 0 1;
 }
+
+/* Install flow pickers. */
+FolderPicker, RuntimePicker, ReleasePicker {
+    align: center middle;
+}
+
+.picker-box {
+    width: 76;
+    height: auto;
+    max-height: 95%;
+    border: round $primary;
+    background: $surface;
+    padding: 0 1;
+}
+
+#folder-tree {
+    height: 8;
+}
+
+#folder-checks {
+    height: auto;
+    max-height: 6;
+}
+
+.check-row {
+    height: auto;
+}
+
+.check-row Static {
+    width: 1fr;
+}
+
+#runtime-options {
+    height: auto;
+    max-height: 16;
+}
+
+#release-checklist {
+    height: auto;
+    max-height: 8;
+}
+
+#release-note {
+    color: $warning;
+}
+
+.picker-buttons {
+    height: auto;
+}
+
+.picker-buttons Button {
+    margin-right: 2;
+}

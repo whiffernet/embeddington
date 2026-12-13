@@ -9,7 +9,8 @@ from textual.widgets import Button, Collapsible, DataTable, Input, Select, Stati
 from installer.tui.app import EmbeddingtonApp
 from installer.tui.demo import FakeBridge, FakeFlowRunner
 from installer.tui.install import Answers, InstallFlow
-from installer.tui.install.choices import ChoicesScreen, SelectModal
+from installer.tui.install.choices import ChoicesScreen
+from installer.tui.install.pickers import RuntimePicker
 from installer.tui.install.welcome import NOTE, WelcomeScreen
 from installer.tui.widgets import CardView
 from tests.installer.tui.conftest import press_within, run_app
@@ -214,7 +215,7 @@ def test_changed_answers_are_marked_given():
     run_app(app, scenario)
 
 
-def test_change_button_opens_generic_select_for_picker_questions():
+def test_change_button_opens_runtime_picker_and_records_the_pick():
     app, bridge = choices_host()
 
     async def scenario(pilot):
@@ -224,7 +225,7 @@ def test_change_button_opens_generic_select_for_picker_questions():
         app.screen.query_one("#change-runtime").focus()
         await press_within(pilot, "enter")
         await pilot.pause()
-        assert isinstance(app.screen, SelectModal)
+        assert isinstance(app.screen, RuntimePicker)
         await press_within(pilot, "down", "enter")
         await pilot.pause()
         assert isinstance(app.screen, ChoicesScreen)
@@ -389,7 +390,7 @@ def test_picker_with_odd_options_opens_without_crashing():
         app.screen.query_one("#change-runtime").focus()
         await press_within(pilot, "enter")
         await pilot.pause()
-        assert isinstance(app.screen, SelectModal)
+        assert isinstance(app.screen, RuntimePicker)
         await press_within(pilot, "escape")
         await pilot.pause()
         assert isinstance(app.screen, ChoicesScreen)

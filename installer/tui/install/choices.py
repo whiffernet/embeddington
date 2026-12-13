@@ -7,10 +7,10 @@ nothing: the time check is the engine's `normalize_time`.
 
 How a question is answered:
     * ``install_dir``, ``runtime`` and ``releases`` show their value and a **Change…**
-      button. Each id maps to an opener in ``ChoicesScreen.pickers``; for now every opener
-      is `open_generic_select`, a list of the question's options. Task 9 swaps the real
-      pickers in by replacing those mapping entries (an opener takes the question dict and
-      calls ``set_answer`` when the person picks).
+      button. Each id maps to an opener in ``ChoicesScreen.pickers``; the openers are
+      `open_folder_picker`, `open_runtime_picker` and `open_release_picker` (each takes the
+      question dict and calls ``set_answer`` when the person picks). A list of the question's
+      options, `open_generic_select`, is the fallback when the release list can't be read.
     * ``updates_time`` is an `Input` that must read as a 24-hour ``HH:MM``; a bad time
       disables **Install** and says so.
     * Every other question (``claude_code``, ``claude_desktop``, ``updates``,
@@ -38,6 +38,7 @@ from textual.widgets.option_list import Option
 
 from installer.tui.bridge import BridgeError, normalize_time, one_line
 from installer.tui.install.answers import Answers
+from installer.tui.install.pickers import FolderPicker, ReleasePicker, RuntimePicker
 from installer.tui.widgets import CardView
 
 TIME_QUESTION = "updates_time"
@@ -193,7 +194,9 @@ class ChoicesScreen(Screen[Answers]):
         self.answers: dict[str, str] = {q["id"]: q["default"] for q in self.questions}
         self.given: set[str] = set()
         self.pickers: dict[str, Callable[[dict], None]] = {
-            qid: self.open_generic_select for qid in PICKER_QUESTIONS
+            "install_dir": self.open_folder_picker,
+            "runtime": self.open_runtime_picker,
+            "releases": self.open_release_picker,
         }
         self._time_ok = True
 
@@ -348,6 +351,61 @@ class ChoicesScreen(Screen[Answers]):
                 self.set_answer(qid, value)
 
         self.app.push_screen(SelectModal(question, self.answers[qid]), picked)
+
+    def _picked(self, qid: str):
+        """A picker callback that records the answer unless the picker was left."""
+
+        def picked(value: str | None) -> None:
+            if value is not None and self.is_attached:
+                self.set_answer(qid, value)
+
+        return picked
+
+    def open_folder_picker(self, question: dict) -> None:
+        """Open the folder picker on the current install folder.
+
+        Args:
+            question: The ``install_dir`` question.
+        """
+        qid = question["id"]
+        self.app.push_screen(FolderPicker(self.bridge, self.answers[qid]), self._picked(qid))
+
+    def open_runtime_picker(self, question: dict) -> None:
+        """Open the container runtime picker over the question's options.
+
+        Args:
+            question: The ``runtime`` question.
+        """
+        qid = question["id"]
+        picker = RuntimePicker(question["options"], current=self.answers[qid])
+        self.app.push_screen(picker, self._picked(qid))
+
+    def open_release_picker(self, question: dict) -> None:
+        """Read the offered releases in a worker, then open the release picker.
+
+        Args:
+            question: The ``releases`` question.
+        """
+        self._read_offered(question)
+
+    @work(thread=True, group="choices-offered")
+    def _read_offered(self, question: dict) -> None:
+        """Read what is offered off the event loop; fall back to a plain list on failure."""
+        try:
+            offered = self.bridge.offered_releases()
+        except BridgeError:
+            offered = []
+        self.app.call_from_thread(self._push_release_picker, question, offered)
+
+    def _push_release_picker(self, question: dict, offered: list) -> None:
+        if not self.is_attached:
+            return  # the person left before the list came back
+        if not offered:
+            self.open_generic_select(question)
+            return
+        qid = question["id"]
+        picker = ReleasePicker(question["options"], offered)
+        self.app.push_screen(picker, self._picked(qid))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         """Change… opens that question's picker; Install hands the answers back."""

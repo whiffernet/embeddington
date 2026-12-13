@@ -26,6 +26,7 @@ STATE_CLASSES: dict[str, str] = {
     "MISSING": "bad",
     "NOT RUNNING": "bad",
     "NOT SUPPORTED": "bad",
+    "REFUSE": "bad",
     # meters
     "HIGH": "warn",
     "FULL": "bad",

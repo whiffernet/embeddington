@@ -221,6 +221,8 @@ def test_engine_names_are_reexported():
         "PathCheck",
         "THEME_NAMES",
         "normalize_time",
+        "human_size",
+        "status_words",
     ):
         assert name in bridge.__all__ and hasattr(bridge, name), name
     assert bridge.Preview is changes.Preview

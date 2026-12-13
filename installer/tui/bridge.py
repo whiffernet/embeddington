@@ -22,6 +22,7 @@ from typing import Any
 
 from rich.console import Console
 
+from consumer.releases.sizes import human_size
 from installer import install_record, release_choice
 from installer.cron import normalize_time
 from installer.engine import (
@@ -47,7 +48,7 @@ from installer.engine.pending import PreparedApproval, Proposal
 from installer.engine.progress import INSTALL_STEPS, STATES, UPDATE_STEPS
 from installer.engine.settings import SetOutcome, SettingView
 from installer.errors import Evidence, SetupError
-from installer.release_choice import Offered
+from installer.release_choice import Offered, status_words
 
 THEME_NAMES = settings.THEMES
 
@@ -70,10 +71,12 @@ __all__ = [
     "SetOutcome",
     "SettingView",
     "clean",
+    "human_size",
     "make_card",
     "normalize_time",
     "one_line",
     "quiet_context",
+    "status_words",
     "write_private",
 ]
 
