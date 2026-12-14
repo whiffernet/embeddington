@@ -17,7 +17,7 @@ print with Rich. Only the machine is simulated, as "the demo machine":
 
 Usage, from the repo root::
 
-    python scripts/readme_shots.py            # (re)writes docs/images/install-*.svg
+    python scripts/readme_shots.py            # (re)writes docs/images/install-*.svg, app-home.svg
     python scripts/readme_shots.py --out DIR  # writes them to DIR instead
 
 tests/test_readme_shots.py runs this and fails when the wizard's words no longer match the
@@ -793,6 +793,82 @@ def draw_status(machine, stills):
     stills.save(console, "status", "embeddington status")
 
 
+APP_SIZE = (100, 32)
+APP_PICTURE = "app-home.svg"
+
+
+def draw_app_home(out):
+    """Draw the app's Home, from the demo's app and its made-up data, as ``app-home.svg``.
+
+    The app runs headless at 100x32 in the default theme (lane-oil), on the demo's doubles
+    (`installer.tui.demo`), so it reads and writes nothing real. The clocks the control
+    center reads are frozen, and NO_COLOR and FORCE_COLOR are cleared for the run.
+
+    Args:
+        out: the folder to write the picture into.
+
+    Returns:
+        The path written.
+
+    Raises:
+        DemoError: the screen never finished drawing its reads.
+    """
+    import asyncio
+    import time
+    from datetime import date
+
+    from installer.tui.app import EmbeddingtonApp
+    from installer.tui.bridge import Offered
+    from installer.tui.control import ControlCenter, common, home
+    from installer.tui.demo import DEMO_NOW as APP_NOW
+    from installer.tui.demo import FakeBridge, FakeFlowRunner
+
+    def settled(app):
+        screen = app.screen
+        nodes = [screen, *screen.walk_children()]
+        return (
+            isinstance(screen, ControlCenter)
+            and all(node.is_mounted for node in nodes)
+            and all(worker.is_finished for worker in app.workers)
+            and not any(getattr(node, "_inflight", None) for node in screen.query("*"))
+        )
+
+    async def run():
+        bridge = FakeBridge(installed=True)
+        bridge.offered_data.append(
+            Offered("brazil", "Brazil", "updated", 580_000_000, 2_300_000_000, None)
+        )
+        app = EmbeddingtonApp(bridge, FakeFlowRunner(bridge=bridge), start="control")
+        async with app.run_test(size=APP_SIZE) as pilot:
+            deadline = time.monotonic() + 15
+            quiet = 0
+            while quiet < 5:  # settled on five checks in a row, so a late redraw can't slip by
+                if time.monotonic() > deadline:
+                    raise DemoError("the app's Home never finished drawing")
+                quiet = quiet + 1 if settled(app) else 0
+                await pilot.pause(0.05)
+            return app.export_screenshot()
+
+    saved = {key: os.environ.pop(key, None) for key in ("NO_COLOR", "FORCE_COLOR")}
+    originals = (common.now, home.now, home.today)
+    common.now, home.now, home.today = (
+        (lambda: APP_NOW),
+        (lambda: APP_NOW),
+        (lambda: date(2026, 12, 12)),
+    )
+    try:
+        svg = asyncio.run(run())
+    finally:
+        common.now, home.now, home.today = originals
+        os.environ.update({k: v for k, v in saved.items() if v is not None})
+    svg = _REMOTE_FONT.sub("", svg)
+    if 'url("http' in svg:
+        raise DemoError("Textual's SVG names a remote font this script doesn't strip")
+    path = Path(out) / APP_PICTURE
+    path.write_text(svg, encoding="utf-8")
+    return path
+
+
 def draw(out):
     """Draw every picture into ``out``.
 
@@ -815,11 +891,12 @@ def draw(out):
     with guarded(out), demo_machine(machine):
         draw_install(machine, stills)
         draw_status(machine, stills)
+        app_home = draw_app_home(out)
     if violations():
         raise DemoError(f"the demo run reached outside its folder: {violations()}")
     if machine.unexpected:
         raise DemoError(f"commands the demo machine has no answer for: {machine.unexpected}")
-    return stills.saved
+    return [*stills.saved, app_home]
 
 
 def main(argv=None):

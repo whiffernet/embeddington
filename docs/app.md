@@ -1,36 +1,89 @@
 # The embeddington app
 
+![The app's Home: notices, the local stack with its memory meters, the knowledge graph and Claude](images/app-home.svg)
+
 The app is a terminal screen for looking after your install: what is running, what the
 graph holds, when it last updated, and what is waiting for your OK. It changes nothing
 by itself. Anything that would change your computer is shown to you first and happens
-only when you press **Approve**.
+only when you press **Approve**. Everything the app does has a command that does the same
+job; the list is [below](#every-screen-and-its-command).
 
 ## Opening it
 
-Run `embeddington` with no arguments in a terminal. If your terminal can't draw the app
-(or Textual isn't installed), you get the plain text version instead. Set
-`EMBEDDINGTON_PLAIN=1`, or run `embeddington --plain` (or `install.sh --plain`), to ask for
-the plain version on purpose. Without a terminal on both sides (a script, a pipe) you get
-the short status text, as before.
+Run `embeddington` with no arguments in a terminal. On an install it opens on **Home**; on a
+machine with no install yet it opens on the install screens. `embeddington install` opens the
+install screens too, and so does the one-line installer.
 
-Keys that work everywhere: `1` to `9` switch tabs, `t` picks a colour theme, `Ctrl+P` opens
-the command palette, `Escape` closes a window, `q` quits. The window needs to be at least
-80 by 24.
+You get the plain text version instead (the same wizard as before) when any of these is true:
+
+- you run `embeddington --plain` (or `embeddington install --plain`, or `install.sh --plain`);
+- `EMBEDDINGTON_PLAIN=1` is set;
+- `TERM` is empty or `dumb`;
+- Textual, the library that draws the app, isn't installed or is older than 8.2. It comes
+  with the `setup` extra, so a normal install has it.
+
+Without a terminal on both sides (a script, a pipe) you get the short status text, as
+before. `--yes`, `--plan` and `--answers` never open the app.
+
+## Keys and looks
+
+- `1` to `9` switch tabs, in the order of the list below. The tabs with something to look at
+  say so: `Errors (2)`, `Pending (1)`.
+- `u` updates now, `c` runs a health check and `b` copies a debug bundle for your own Claude.
+  They work on Home; `u` also works on Updates and `b` on Errors. `p` opens Pending and `r`
+  reads everything again.
+- `t` picks a colour theme. `Ctrl+P` opens Textual's command palette. `Escape` closes a
+  window. `q` quits; if an install is running it asks first, and **Yes** stops it.
+- Everything works from the keyboard. The mouse is optional.
+
+There are five themes: `lane-oil` (the default), `synthwave`, `pastel-pop`, `phosphor` and
+`high-contrast`. They change colours only; the layout is the same. The one you pick with `t`
+is saved as the `ui.theme` setting (`embeddington settings set ui.theme phosphor` does the
+same) and is used next time. A built-in Textual theme picked in the command palette lasts for
+that session only.
+
+Colour is never the only sign: every state is also a word (`OK`, `HIGH`, `running`,
+`not registered`), and the run history uses different shapes (`■` worked, `✕` failed, `◆`
+paused for you). With `NO_COLOR` set the app draws without colour.
+
+The window needs to be at least 80 by 24. Smaller than that, the app asks you to make it
+bigger and comes back as it was when you do; an install that is running keeps running.
+
+## The install screens
+
+On a machine with no install, the app walks you through it in four screens.
+
+1. **What I found.** What the installer found on your machine: a table of checks, each with a
+   word for its state. Nothing has changed yet. **Next** goes on, **Quit** leaves.
+2. **Review your choices.** One row for each question the installer has: the folder, the
+   container runtime, which releases, Claude, daily updates and its time. The suggested answer
+   is already picked. **Change…** opens a list, or a folder picker, and **Install** starts.
+3. **The scoreboard.** One frame for each install step, with its state in words and the time
+   it has taken, and a log of what the installer prints. A step that needs you says so.
+4. **The receipt.** What the install did, and any change left waiting for you, each with a
+   **Review** button. **Open the control center** goes on to Home.
 
 ## The tabs
 
-- **Home**: the whole install at a glance. `u` updates now, `c` runs a health check, `b`
-  copies a debug bundle for your own Claude, `p` opens Pending.
-- **Data**: what the graph holds for each release, and the disk it uses.
-- **Updates**: the last run, the nightly schedule, and the run history.
+- **Home**: the whole install at a glance: notices, the local stack and its memory, the
+  knowledge graph, Claude, updates, the recent runs and how the graph grew. **Update now**,
+  **Health check** and **Copy for Claude** are its three buttons.
+- **Data**: what the graph holds for each release (vectors, entities, relationships and the
+  most common types), the volumes and the free disk.
+- **Updates**: the last run, how fresh the data is, the run history and the daily schedule.
+  You can switch daily updates on or off and set their time here; turning them on is a change
+  you approve first. **Update now** is here too.
 - **Claude**: how Claude Code and Claude Desktop reach the server. **Test the tools** runs
-  the health check and shows the server's own test. For Claude Desktop, the button
-  prepares the change that connects it and shows it to you to approve.
+  the health check and shows its Claude rows, including the server's own test. If Claude
+  Desktop is installed and not connected, a button prepares the change that connects it and
+  shows it to you to approve.
 - **Containers**: the container runtimes the installer found, the one in use, each service
-  with its memory and CPU, and the latest log lines of one service. To switch container
-  apps, run the installer again and pick another.
-- **Paths**: the install folder and its checks, the state folder (read-only, with how it
-  was found) and the data volumes. Moving the install folder isn't in the app yet.
+  with its state, memory and CPU, and the latest log lines of one service.
+- **Paths**: the install folder and its checks, the state folder (read-only, with how it was
+  found) and the data volumes.
+- **Releases**: the releases this install holds and the ones you could add, with sizes.
+  **Add…**, **Drop…**, **Set default**, **Pin** and **Migrate** run the matching
+  `embeddington releases` command; a change that needs your yes opens the review.
 - **Errors**: the recent error cards, newest first, with the one you pick shown in full.
   **Copy for Claude** (or `b`) copies a debug bundle.
 - **Pending**: the changes waiting for you. **Review** (or Enter) shows what a change will
@@ -38,7 +91,40 @@ the command palette, `Escape` closes a window, `q` quits. The window needs to be
   review, so you see the change before you reject it. **Show resolved** also lists the
   ones already decided.
 
-The **Releases** tab lists the releases this install holds and the ones you could add. **Add…**, **Drop…**, **Set default**, **Pin** and **Migrate** run the same `embeddington releases` commands; a change that needs your yes opens the review.
+Approving is always you pressing **Approve** in the review. The app never answers a
+confirmation for you.
+
+## Every screen and its command
+
+Whatever a screen shows, a command prints it, and most take `--json`
+([the documents](commands.md#the---json-documents)).
+
+| Screen                  | Its command                                                                         |
+| ----------------------- | ----------------------------------------------------------------------------------- |
+| Install screens         | `embeddington install` (`--plan` to look first, `--answers FILE` to answer ahead)   |
+| Home                    | `embeddington status`, `metrics` and `history`; `u`, `c` and `b` are `update`, `check` and `bundle` |
+| Data                    | `embeddington metrics` (`--json`)                                                   |
+| Updates                 | `embeddington history` (`--json`), `settings` and `settings set`, `update`          |
+| Claude                  | `embeddington check` (`--json`) and `embeddington-setup --desktop`                  |
+| Containers              | `embeddington metrics`, `logs` and `settings`                                       |
+| Paths                   | `embeddington status` and `settings` |
+| Releases                | `embeddington releases` and its `add`, `drop`, `default`, `pin` and `migrate`       |
+| Errors                  | `embeddington errors` (`--json`) and `bundle`                                       |
+| Pending                 | `embeddington pending`, `approve ID` and `reject ID`                                |
+
+## What the app doesn't do yet
+
+Three things are in the command line only for now:
+
+- moving the install folder;
+- switching container apps in place (run the installer again and pick another);
+- uninstall (`embeddington uninstall`).
+
+## See it without installing anything
+
+`python -m installer.tui.demo`, run from the clone with the installer's Python, opens the app
+on made-up data. Nothing is installed, read or changed. `--theme NAME` picks a theme and
+`--start install` opens the install screens instead of Home.
 
 ## Getting help
 
