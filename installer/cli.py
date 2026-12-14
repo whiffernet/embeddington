@@ -1216,7 +1216,7 @@ def _stores_row(st):
     """
     if not st.arango_unauthorized:
         return ("stores", st.stores_populated, "populated" if st.stores_populated else "empty")
-    return ("stores", False, state.refused_password_text(st.exported_password_differs))
+    return ("stores", False, state.refused_store_login_text(st.exported_password_differs))
 
 
 def _feed_row(st, today=None):

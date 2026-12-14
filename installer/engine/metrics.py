@@ -256,7 +256,7 @@ def _error(ctx, exc) -> SetupError:
         differs = state._exported_password_differs(Path(ctx.repo_root), ctx.env)
         return SetupError(
             "EMB-33",
-            state.refused_password_text(differs),
+            state.refused_store_login_text(differs),
             "Set ARANGO_ROOT_PASSWORD in consumer/.env to the password the store was created "
             "with, then run `embeddington check`.",
             fix_command="embeddington check",

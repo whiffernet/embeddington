@@ -92,7 +92,7 @@ def _refused_credentials(exc):
     return getattr(exc, "http_code", None) == 401
 
 
-def refused_password_text(exported_differs):
+def refused_store_login_text(exported_differs):
     """The plain-language line for Arango refusing consumer/.env's password (issue 193).
 
     Args:
