@@ -629,6 +629,25 @@ def test_b_writes_and_copies_bundle(monkeypatch):
     run_app(app, scenario)
 
 
+def test_b_does_not_claim_a_copy_the_clipboard_tools_could_not_make(monkeypatch):
+    bridge = FakeBridge()
+    bridge.clipboard_works = False
+    app, bridge, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        await loaded(pilot, app)
+        await press_within(pilot, "b")
+        path = "~/.local/share/embeddington/bundles/embeddington-debug-demo.md"
+        want = (
+            f"Debug bundle saved to {path}. Copy it from there "
+            "(this terminal can't reach the clipboard)."
+        )
+        await wait_until(pilot, lambda: any(n.message == want for n in app._notifications))
+        assert not any("copied for Claude" in n.message for n in app._notifications)
+
+    run_app(app, scenario)
+
+
 def test_b_failure_is_a_card_notice_not_a_crash(monkeypatch):
     app, bridge, _ = make_app(FakeBridge(fail={"bundle": "EMB-21"}))
     copied = []

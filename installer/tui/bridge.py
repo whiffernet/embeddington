@@ -387,14 +387,19 @@ class Bridge:
         return cards.recent_cards(self.ctx.state_dir(), limit)
 
     @_guarded
-    def bundle(self) -> tuple[Path, str]:
-        """Write the debug bundle (mode 0600) and return where it went and its text.
+    def bundle(self) -> tuple[Path, str, bool]:
+        """Write the debug bundle (mode 0600) and try to copy it with the engine's tools.
+
+        The copy is the engine's allow-listed clipboard path (pbcopy, wl-copy, xclip,
+        clip.exe), the one that can say whether it worked.
 
         Returns:
-            ``(path, text)``.
+            ``(path, text, copied)``: where the file went, its text, and whether a
+            clipboard tool took it.
         """
         text = bundle.build_bundle(self.ctx, deps=self._deps)
-        return bundle.write_bundle(self.ctx, text), text
+        path = bundle.write_bundle(self.ctx, text)
+        return path, text, bool(bundle.copy_to_clipboard(self.ctx, text))
 
     @_guarded
     def logs(self, service: str | None, lines: int) -> tuple[str, bool]:

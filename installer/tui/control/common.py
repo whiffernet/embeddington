@@ -444,26 +444,32 @@ class BundleCopyMixin:
     @work(thread=True, exclusive=True, group="bundle-copy")
     def _copy_bundle(self) -> None:
         try:
-            path, text = self.bridge.bundle()
+            path, text, copied = self.bridge.bundle()
         except BridgeError as err:
             card = err.card
         except Exception as exc:  # noqa: BLE001 - the bridge only raises BridgeError; be sure
             card = unexpected_card(exc)
         else:
             with contextlib.suppress(RuntimeError):  # the app is closing
-                self.app.call_from_thread(self._bundle_ready, path, text)
+                self.app.call_from_thread(self._bundle_ready, path, text, copied)
             return
         with contextlib.suppress(RuntimeError):
             self.app.call_from_thread(self._bundle_failed, card)
 
-    def _bundle_ready(self, path, text: str) -> None:
+    def _bundle_ready(self, path, text: str, copied: bool = False) -> None:
         self._bundle_busy = False
         if not self.is_attached:
             return
-        self.app.copy_to_clipboard(text)
-        self.app.notify(
-            f"Debug bundle saved to {clean(str(path))} and copied for Claude.", markup=False
-        )
+        self.app.copy_to_clipboard(text)  # OSC 52: helps over SSH, but can't say it worked
+        where = clean(str(path))
+        if copied:
+            message = f"Debug bundle saved to {where} and copied for Claude."
+        else:
+            message = (
+                f"Debug bundle saved to {where}. Copy it from there "
+                "(this terminal can't reach the clipboard)."
+            )
+        self.app.notify(message, markup=False)
 
     def _bundle_failed(self, card: dict) -> None:
         self._bundle_busy = False

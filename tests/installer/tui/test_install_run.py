@@ -299,6 +299,45 @@ class Recording(FakeFlowRunner):
         return await super().run(args, on_line=on_line, on_step=on_step)
 
 
+@pytest.mark.parametrize("copied", [True, False])
+def test_copy_for_claude_words_the_notice_by_what_the_clipboard_did(tmp_path, copied):
+    """The notice claims a copy only when the engine's clipboard tools made one."""
+    failed = {
+        "schema": 1,
+        "kind": "install-result",
+        "ok": False,
+        "exit_code": 1,
+        "receipt": [],
+        "pending": [],
+        "errors": [FAILED_CARD],
+    }
+    runner = Recording(state_dir=tmp_path).script(
+        step("docker", "failed", "EMB-21"), result(1, failed)
+    )
+    bridge = FakeBridge()
+    bridge.clipboard_works = copied
+    app = run_host(runner, bridge=bridge)
+    where = "~/.local/share/embeddington/bundles/embeddington-debug-demo.md"
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: mounted(app.screen, CardView))
+        await press_button(pilot, app.screen, "#copy")
+        await wait_until(pilot, lambda: app._notifications)
+        message = [n.message for n in app._notifications][-1]
+        if copied:
+            assert (
+                message
+                == f"The bundle is on your clipboard. Give this file to your Claude: {where}"
+            )
+        else:
+            assert message == (
+                f"The bundle is saved to {where}. Copy it from there "
+                "(this terminal can't reach the clipboard)."
+            )
+
+    run_app(app, scenario)
+
+
 def test_failure_shows_card_and_retry_reruns(tmp_path):
     failed = {
         "schema": 1,

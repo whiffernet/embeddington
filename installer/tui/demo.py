@@ -500,6 +500,7 @@ class FakeBridge:
             installed: What `installed` answers.
         """
         self.calls: list[tuple[str, tuple]] = []
+        self.clipboard_works = True  # what the engine's clipboard tools report for bundle()
         self.fail: dict[str, Any] = dict(fail or {})
         self.setting_values = {key: default for key, _l, default, *_ in _SETTINGS}
         self.setting_values.update(setting_values or {})
@@ -713,11 +714,15 @@ class FakeBridge:
         self._call("cards", limit)
         return copy.deepcopy(self.cards_data[:limit])
 
-    def bundle(self) -> tuple[Path, str]:
-        """A bundle's path and text; nothing is written."""
+    def bundle(self) -> tuple[Path, str, bool]:
+        """A bundle's path, text and whether the clipboard took it; nothing is written.
+
+        ``clipboard_works`` (default True) stands in for the engine's clipboard tools.
+        """
         self._call("bundle")
         path = Path("~/.local/share/embeddington/bundles/embeddington-debug-demo.md")
-        return path, "# embeddington debug bundle\n\nThis is the demo: nothing was collected.\n"
+        text = "# embeddington debug bundle\n\nThis is the demo: nothing was collected.\n"
+        return path, text, self.clipboard_works
 
     def logs(self, service: str | None, lines: int) -> tuple[str, bool]:
         """Canned log lines for one service, or all three."""

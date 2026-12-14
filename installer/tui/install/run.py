@@ -730,21 +730,25 @@ class RunScreen(Screen[str]):
     def _copy_bundle(self) -> None:
         """Write the debug bundle off the event loop."""
         try:
-            path, text = self.bridge.bundle()
+            path, text, copied = self.bridge.bundle()
         except BridgeError as err:
             self.app.call_from_thread(self._bundle_failed, err.card)
             return
-        self.app.call_from_thread(self._bundle_ready, path, text)
+        self.app.call_from_thread(self._bundle_ready, path, text, copied)
 
-    def _bundle_ready(self, path, text: str) -> None:
+    def _bundle_ready(self, path, text: str, copied: bool = False) -> None:
         if not still_here(self):
             return
-        self.app.copy_to_clipboard(text)
+        self.app.copy_to_clipboard(text)  # OSC 52: helps over SSH, but can't say it worked
         where = one_line(path, limit=200)
-        self.notify(
-            f"The bundle is on your clipboard. Give this file to your Claude: {where}",
-            markup=False,
-        )
+        if copied:
+            message = f"The bundle is on your clipboard. Give this file to your Claude: {where}"
+        else:
+            message = (
+                f"The bundle is saved to {where}. Copy it from there "
+                "(this terminal can't reach the clipboard)."
+            )
+        self.notify(message, markup=False)
 
     def _bundle_failed(self, card: dict) -> None:
         if not still_here(self):

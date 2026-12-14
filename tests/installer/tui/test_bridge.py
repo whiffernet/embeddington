@@ -195,12 +195,21 @@ def test_reads_return_engine_values(ctx_factory, monkeypatch):
     assert b.status() == {"s": 1}
 
 
-def test_bundle_writes_file_and_returns_text(ctx_factory, monkeypatch):
+@pytest.mark.parametrize("took_it", [True, False])
+def test_bundle_writes_file_and_reports_the_engine_clipboard(ctx_factory, monkeypatch, took_it):
+    """bundle() writes the file, offers the text to the engine clipboard, says if it took it."""
     monkeypatch.setattr("installer.engine.bundle.build_bundle", lambda c, deps=None: "# bundle\n")
-    path, text = Bridge(ctx_factory()).bundle()
+    offered = []
+    monkeypatch.setattr(
+        "installer.engine.bundle.copy_to_clipboard",
+        lambda c, text: offered.append(text) or took_it,
+    )
+    path, text, copied = Bridge(ctx_factory()).bundle()
     assert text == "# bundle\n"
     assert path.read_text() == "# bundle\n"
     assert oct(path.stat().st_mode & 0o777) == "0o600"
+    assert offered == ["# bundle\n"]
+    assert copied is took_it
 
 
 def test_engine_names_are_reexported():
