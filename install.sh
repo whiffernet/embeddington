@@ -661,7 +661,8 @@ install_folder() {
 # --- Handoff --------------------------------------------------------------------
 # hand_off — exec what comes next, from the clone: with --answers, `embeddington install`
 # applies them and prints the result on fd 3 (the real stdout); otherwise the app (or, with
-# --plain, the plain wizard: ${PLAIN:+--plain} passes it on).
+# --plain, the plain wizard: ${PLAIN:+--plain} passes it on). The app only when stdout is a
+# terminal too; with stdout piped or logged it is the plain wizard, as before the app.
 # ${YES:+--yes} expands to nothing when unset — bash-3.2-safe (an empty array
 # expansion under set -u would abort on stock macOS). Unattended mode never reads
 # a prompt, so it never gets the /dev/tty redirect — headless boxes have none.
@@ -680,7 +681,12 @@ hand_off() {
     exec .venv/bin/embeddington install --answers "$ANSWERS" --json 1>&3 3>&-
   fi
   if [ -z "$YES" ] && [ "$INTERACTIVE" -eq 1 ]; then
-    exec .venv/bin/embeddington ${PLAIN:+--plain} < /dev/tty
+    # The app needs a terminal on stdout too: with stdout piped or logged (| tee, > file),
+    # bare `embeddington` would only print the status report and install nothing.
+    if [ -t 1 ]; then
+      exec .venv/bin/embeddington ${PLAIN:+--plain} < /dev/tty
+    fi
+    exec .venv/bin/embeddington-setup < /dev/tty
   else
     exec .venv/bin/embeddington-setup ${YES:+--yes}
   fi
