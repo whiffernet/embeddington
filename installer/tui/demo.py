@@ -254,7 +254,7 @@ STATUS = {
         "last_connected": "2026-12-12T08:12:03+00:00",
     },
     "fix": [
-        "To use the graph from Claude Desktop too, run: embeddington --desktop",
+        "To use the graph from Claude Desktop too, run: embeddington-setup --desktop",
     ],
     "releases": {
         "install": "releases",

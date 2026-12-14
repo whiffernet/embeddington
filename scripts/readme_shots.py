@@ -793,14 +793,14 @@ def draw_status(machine, stills):
     stills.save(console, "status", "embeddington status")
 
 
-APP_SIZE = (100, 32)
+APP_SIZE = (100, 56)
 APP_PICTURE = "app-home.svg"
 
 
 def draw_app_home(out):
     """Draw the app's Home, from the demo's app and its made-up data, as ``app-home.svg``.
 
-    The app runs headless at 100x32 in the default theme (lane-oil), on the demo's doubles
+    The app runs headless at 100x56 in the default theme (lane-oil), on the demo's doubles
     (`installer.tui.demo`), so it reads and writes nothing real. The clocks the control
     center reads are frozen, and NO_COLOR and FORCE_COLOR are cleared for the run.
 

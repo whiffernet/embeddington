@@ -35,7 +35,7 @@ Loaded in Claude, it shows up as **embeddington**.
 Type `embeddington` and the Dude's own lane opens in your terminal: what's running, what the
 graph holds, what's waiting for your OK, all of it a tab and a key away ([the app](docs/app.md)).
 
-![The embeddington app's Home: notices, the local stack with its memory meters, and the knowledge graph's counts, in a terminal](docs/images/app-home.svg)
+![The embeddington app's Home, whole: notices, the three action buttons, the local stack with its memory meters, the knowledge graph's counts, Claude, updates, run history and graph growth, in a terminal](docs/images/app-home.svg)
 
 ---
 

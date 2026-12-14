@@ -462,9 +462,9 @@ class HomeTab(BundleCopyMixin, FlowRunMixin, VerticalScroll):
             if isinstance(value, BridgeError):
                 out.append(CardView(value.card))
         if isinstance(cards, list) and isinstance(pending, list):
-            text = f"{len(cards)} errors · {len(pending)} waiting for you"
+            text = f"{_errors(len(cards))} · {len(pending)} waiting for you"
         elif isinstance(cards, list):
-            text = f"{len(cards)} errors"
+            text = _errors(len(cards))
         elif isinstance(pending, list):
             text = f"{len(pending)} waiting for you"
         else:
@@ -543,6 +543,11 @@ class HomeTab(BundleCopyMixin, FlowRunMixin, VerticalScroll):
             self.copy_for_claude()
         elif button == "retire-open":
             self.screen.action_show_tab("releases")
+
+
+def _errors(count: int) -> str:
+    """``1 error``, ``0 errors``, ``2 errors``: the notices line's error count."""
+    return f"{count} error" if count == 1 else f"{count} errors"
 
 
 def _total(rows: list, key: str) -> int:

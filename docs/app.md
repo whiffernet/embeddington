@@ -1,6 +1,6 @@
 # The embeddington app
 
-![The app's Home: notices, the local stack with its memory meters, the knowledge graph and Claude](images/app-home.svg)
+![The embeddington app's Home, whole: notices, the three action buttons, the local stack with its memory meters, the knowledge graph's counts, Claude, updates, run history and graph growth](images/app-home.svg)
 
 The app is a terminal screen for looking after your install: what is running, what the
 graph holds, when it last updated, and what is waiting for your OK. It changes nothing
@@ -99,18 +99,18 @@ confirmation for you.
 Whatever a screen shows, a command prints it, and most take `--json`
 ([the documents](commands.md#the---json-documents)).
 
-| Screen                  | Its command                                                                         |
-| ----------------------- | ----------------------------------------------------------------------------------- |
-| Install screens         | `embeddington install` (`--plan` to look first, `--answers FILE` to answer ahead)   |
-| Home                    | `embeddington status`, `metrics` and `history`; `u`, `c` and `b` are `update`, `check` and `bundle` |
-| Data                    | `embeddington metrics` (`--json`)                                                   |
-| Updates                 | `embeddington history` (`--json`), `settings` and `settings set`, `update`          |
-| Claude                  | `embeddington check` (`--json`) and `embeddington-setup --desktop`                  |
-| Containers              | `embeddington metrics`, `logs` and `settings`                                       |
-| Paths                   | `embeddington status` and `settings` |
-| Releases                | `embeddington releases` and its `add`, `drop`, `default`, `pin` and `migrate`       |
-| Errors                  | `embeddington errors` (`--json`) and `bundle`                                       |
-| Pending                 | `embeddington pending`, `approve ID` and `reject ID`                                |
+| Screen          | Its command                                                                                         |
+| --------------- | --------------------------------------------------------------------------------------------------- |
+| Install screens | `embeddington install` (`--plan` to look first, `--answers FILE` to answer ahead)                   |
+| Home            | `embeddington status`, `metrics` and `history`; `u`, `c` and `b` are `update`, `check` and `bundle` |
+| Data            | `embeddington metrics` (`--json`)                                                                   |
+| Updates         | `embeddington history` (`--json`), `settings` and `settings set`, `update`                          |
+| Claude          | `embeddington check` (`--json`) and `embeddington-setup --desktop`                                  |
+| Containers      | `embeddington metrics`, `logs` and `settings`                                                       |
+| Paths           | `embeddington status` and `settings`                                                                |
+| Releases        | `embeddington releases` and its `add`, `drop`, `default`, `pin` and `migrate`                       |
+| Errors          | `embeddington errors` (`--json`) and `bundle`                                                       |
+| Pending         | `embeddington pending`, `approve ID` and `reject ID`                                                |
 
 ## What the app doesn't do yet
 

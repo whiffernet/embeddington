@@ -145,11 +145,27 @@ def test_home_shows_words_meters_and_counts():
         growth = texts(home.query_one("#panel-growth"))
         assert "█" in growth and "281,756" in growth
         notices = texts(home.query_one("#notices"))
-        assert "1 errors · 1 waiting for you" in notices
-        assert "embeddington --desktop" in notices
+        assert "1 error · 1 waiting for you" in notices
+        assert "embeddington-setup --desktop" in notices
         assert tab_labels(app.screen)["errors"] == "Errors (1)"
         assert tab_labels(app.screen)["pending"] == "Pending (1)"
         assert tab_labels(app.screen)["home"] == "Home"
+
+    run_app(app, scenario)
+
+
+def test_the_notices_line_pluralises_errors():
+    """One card reads ``1 error``; two read ``2 errors``."""
+    from installer.tui.control.home import _errors
+
+    assert [_errors(n) for n in (0, 1, 2)] == ["0 errors", "1 error", "2 errors"]
+    bridge = FakeBridge()
+    bridge.cards_data = [dict(bridge.cards_data[0]), dict(bridge.cards_data[0])]
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        assert "2 errors" in texts(home.query_one("#notices"))
 
     run_app(app, scenario)
 
