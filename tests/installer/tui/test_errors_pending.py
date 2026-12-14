@@ -256,6 +256,45 @@ def test_pending_review_approve_refreshes_counts():
     run_app(app, scenario)
 
 
+def test_quit_is_refused_while_a_change_is_being_applied():
+    """Ctrl+Q during the review's apply says so and leaves the app running; nothing runs twice."""
+    import threading
+
+    gate = threading.Event()
+
+    class Gated(FakeBridge):
+        def approve(self, prepared, *, on_line=None):
+            gate.wait(5)
+            return super().approve(prepared, on_line=on_line)
+
+    app, bridge = make_app(Gated())
+    notes = []
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
+        tab = await open_pending(pilot, app)
+        await focus_and_press(pilot, tab.query_one("#review", Button), "enter")
+        await wait_until(pilot, lambda: on_top(app, ReviewModal))
+        modal = app.screen
+        await wait_until(pilot, lambda: not modal.query_one("#approve", Button).disabled)
+        await focus_and_press(pilot, modal.query_one("#approve", Button), "enter")
+        await wait_until(pilot, lambda: modal.working)
+        app.notify = lambda text, **kw: notes.append(text)
+        await press_within(pilot, "ctrl+q")  # a modal swallows plain q; Ctrl+Q is the way out
+        await wait_until(pilot, lambda: notes)
+        assert app.is_running
+        assert notes == ["A change is being applied. Quit once it finishes."]
+        gate.set()
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
+        assert len(calls(bridge, "approve")) == 1
+        assert app.is_running
+
+    try:
+        run_app(app, scenario)
+    finally:
+        gate.set()
+
+
 def test_pending_enter_on_the_row_opens_the_review():
     app, bridge = make_app()
 

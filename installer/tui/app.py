@@ -139,8 +139,13 @@ class EmbeddingtonApp(App[None]):
 
         A screen that runs a child flow has ``flow_running`` and ``ask_to_stop``; while it
         runs, ``q``, Ctrl+Q and the palette's Quit ask that screen's question instead of
-        exiting, so the child is always stopped through ``flows.stop()``.
+        exiting, so the child is always stopped through ``flows.stop()``. A review modal that
+        is applying or rejecting a change (``working``) is never left behind by quitting: the
+        apply would carry on, unwatched, after the terminal is restored.
         """
+        if any(getattr(screen, "working", False) for screen in self.screen_stack):
+            self.notify("A change is being applied. Quit once it finishes.", markup=False)
+            return
         for screen in reversed(self.screen_stack):
             if getattr(screen, "flow_running", False):
                 screen.ask_to_stop()
