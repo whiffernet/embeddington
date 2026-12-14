@@ -724,8 +724,13 @@ def test_the_index_is_re_read_only_when_it_could_have_changed():
         await select(pilot, tab, "offered-table", "brazil")
         await press_button(pilot, tab, "add")
         await settle(pilot, tab, 4)
+        # for an add, _skip_offered is False before and after, so settle's wait on it is
+        # vacuous and the refresh may not have started: wait for the read itself
+        await wait_until(pilot, lambda: offered_reads() == base + 1)
+        await wait_until(pilot, lambda: not reads_in_flight(app))
         assert offered_reads() == base + 1  # after an add
         await press_within(pilot, "r")
+        await wait_until(pilot, lambda: offered_reads() == base + 2)
         await wait_until(pilot, lambda: not reads_in_flight(app))
         assert offered_reads() == base + 2  # on r
 

@@ -114,10 +114,11 @@ Whatever a screen shows, a command prints it, and most take `--json`
 
 ## What the app doesn't do yet
 
-Three things are in the command line only for now:
+Four things are in the command line only for now:
 
 - moving the install folder;
 - switching container apps in place (run the installer again and pick another);
+- repair (`embeddington-setup --repair` re-checks every part and fixes what's broken);
 - uninstall (`embeddington uninstall`).
 
 ## See it without installing anything
