@@ -97,6 +97,34 @@ def test_unbuilt_tabs_are_labelled_placeholders(monkeypatch):
     run_app(app, scenario)
 
 
+def test_finding_the_tabs_does_not_walk_the_screen():
+    """The footer's ``check_action`` finds the tabs on every redraw: no DOM query there.
+
+    One ``query`` per pane walked the whole screen; under coverage on a 2-core runner that
+    kept the app busy after every key press, so each press ran Textual's idle wait to its
+    1 s cap and the suite timed out.
+    """
+    app, _, _ = make_app()
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
+        screen = app.screen
+
+        def no_query(*args, **kwargs):
+            raise AssertionError("_tab_widgets walked the DOM")
+
+        screen.query = no_query  # shadows the method on this one screen
+        try:
+            found = screen._tab_widgets()
+        finally:
+            del screen.query
+        panes = [screen.query_one(f"#tab-{n.id}") for n in NAV]
+        assert found == [pane.children[0] for pane in panes]
+        await wait_until(pilot, lambda: not reads_in_flight(app))
+
+    run_app(app, scenario)
+
+
 def test_tab_digits_switch_under_timeout():
     app, _, _ = make_app()
 

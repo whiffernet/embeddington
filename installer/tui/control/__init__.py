@@ -95,15 +95,19 @@ class ControlCenter(Screen):
         super().__init__()
         self.bridge = bridge
         self.flows = flows
+        self._tabs: list[Widget] = []
 
     def compose(self) -> ComposeResult:
         """The title, one pane per nav entry, and the key bar."""
         yield Static("embeddington", id="control-title", classes="header", markup=False)
+        self._tabs = []
         with TabbedContent(initial="tab-home", id="tabs"):
             for entry in NAV:
                 with TabPane(entry.label, id=f"tab-{entry.id}"):
                     build = TAB_BUILDERS.get(entry.id)
-                    yield build(self) if build is not None else TabPlaceholder(entry.label)
+                    tab = build(self) if build is not None else TabPlaceholder(entry.label)
+                    self._tabs.append(tab)
+                    yield tab
         yield Footer()
 
     def on_mount(self) -> None:
@@ -113,12 +117,13 @@ class ControlCenter(Screen):
     # ---- tabs ---------------------------------------------------------------------
 
     def _tab_widgets(self) -> list[Widget]:
-        """The widget at the top of each pane, in tab order."""
-        found = []
-        for entry in NAV:
-            for pane in self.query(f"#tab-{entry.id}"):
-                found.extend(list(pane.children)[:1])
-        return found
+        """The widget at the top of each pane, in tab order, once it is in the DOM.
+
+        Kept from ``compose`` rather than queried: the footer asks ``check_action`` about
+        every binding each time it redraws, and that lands here. A ``query`` per pane walked
+        the whole screen each time, which kept the app busy after every key press.
+        """
+        return [tab for tab in self._tabs if tab.parent is not None]
 
     @property
     def home(self) -> HomeTab | None:
