@@ -49,6 +49,22 @@ _AQL_COUNT_ENTITIES_TAGGED = (
     "FOR d IN @@col FILTER IS_ARRAY(d.releases) AND @release IN d.releases "
     "COLLECT WITH COUNT INTO n RETURN n"
 )
+_AQL_COUNTS_BY_TYPE = (
+    "FOR e IN @@col COLLECT t = e.type WITH COUNT INTO n SORT n DESC, t ASC LIMIT @limit "
+    "RETURN [t, n]"
+)
+_AQL_COUNTS_BY_TYPE_IN_RELEASE = (
+    "FOR e IN @@col FILTER IS_ARRAY(e.releases) AND @release IN e.releases "
+    "COLLECT t = e.type WITH COUNT INTO n SORT n DESC, t ASC LIMIT @limit RETURN [t, n]"
+)
+_AQL_COUNTS_BY_PREDICATE = (
+    "FOR r IN @@col COLLECT p = r.predicate WITH COUNT INTO n SORT n DESC, p ASC LIMIT @limit "
+    "RETURN [p, n]"
+)
+_AQL_COUNTS_BY_PREDICATE_IN_RELEASE = (
+    "FOR r IN @@col FILTER IS_ARRAY(r.provenance) AND @release IN r.provenance[*].release "
+    "COLLECT p = r.predicate WITH COUNT INTO n SORT n DESC, p ASC LIMIT @limit RETURN [p, n]"
+)
 _AQL_BARE_ENTITIES = (
     "FOR d IN @@col FILTER IS_ARRAY(d.releases) AND LENGTH(d.releases) == 0 RETURN d"
 )
@@ -538,6 +554,69 @@ class ArangoConsumerWriter:
         except (CollectionListError, DocumentCountError) as exc:
             if _is_absence(exc):
                 return 0
+            raise
+
+    def counts_by_type(self, limit: int = 12, release: str | None = None) -> list[tuple[str, int]]:
+        """Return the most common entity types and how many entities have each.
+
+        Read-only. Mirrors ``entity_count``'s absence guard: a missing database or collection
+        gives ``[]``, and any other Arango failure propagates.
+
+        Args:
+            limit: Most types to return.
+            release: Count only the entities tagged with this release, when given.
+
+        Returns:
+            ``(type, count)`` pairs, most common first; an entity with no type is ``"(none)"``.
+
+        Raises:
+            ArangoServerError: Any Arango failure that is not a genuine "not found".
+        """
+        if release is None:
+            return self._grouped(_AQL_COUNTS_BY_TYPE, self._entities_name, limit)
+        return self._grouped(
+            _AQL_COUNTS_BY_TYPE_IN_RELEASE, self._entities_name, limit, release=release
+        )
+
+    def counts_by_predicate(
+        self, limit: int = 12, release: str | None = None
+    ) -> list[tuple[str, int]]:
+        """Return the most common relationship predicates and how many edges have each.
+
+        Read-only, with the same absence guard as ``counts_by_type``.
+
+        Args:
+            limit: Most predicates to return.
+            release: Count only the edges whose provenance names this release, when given.
+
+        Returns:
+            ``(predicate, count)`` pairs, most common first; an edge with none is ``"(none)"``.
+
+        Raises:
+            ArangoServerError: Any Arango failure that is not a genuine "not found".
+        """
+        if release is None:
+            return self._grouped(_AQL_COUNTS_BY_PREDICATE, self._relationships_name, limit)
+        return self._grouped(
+            _AQL_COUNTS_BY_PREDICATE_IN_RELEASE,
+            self._relationships_name,
+            limit,
+            release=release,
+        )
+
+    def _grouped(self, query: str, collection: str, limit: int, **bind) -> list[tuple[str, int]]:
+        """Run a ``[label, count]`` grouping statement, reading only a true absence as ``[]``."""
+        try:
+            if not self._db.has_collection(collection):
+                return []
+            rows = self._aql(query, collection, limit=limit, **bind)
+            try:
+                return [("(none)" if k is None else str(k), int(n)) for k, n in rows]
+            finally:
+                rows.close()
+        except ArangoServerError as exc:
+            if _is_absence(exc):
+                return []
             raise
 
     def upsert_entity(self, key: str, doc: dict) -> None:

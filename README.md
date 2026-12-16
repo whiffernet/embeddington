@@ -32,6 +32,11 @@ A bundled MCP server (`mcp/`) lets Claude query the graph directly — vector se
 graph traversal, reasoned over by Claude, with no dependency on any outside model or API.
 Loaded in Claude, it shows up as **embeddington**.
 
+Type `embeddington` and the Dude's own lane opens in your terminal: what's running, what the
+graph holds, what's waiting for your OK, all of it a tab and a key away ([the app](docs/app.md)).
+
+![The embeddington app's Home, whole: notices, the three action buttons, the local stack with its memory meters, the knowledge graph's counts, Claude, updates, run history and graph growth, in a terminal](docs/images/app-home.svg)
+
 ---
 
 ## Why the juice is worth the squeeze (graph vs. search vs. the docs)
@@ -112,11 +117,9 @@ One rug, not a stack of them.
 
 No account, no token, no access request — the download is a plain HTTPS GET.
 
-Cross-platform: Linux, macOS (Intel **and** Apple Silicon), and Windows via WSL2 — the
-stores and the embedder all run in containers.
-
-Room for it: about 11 GB of disk with all three releases (less with fewer) and 6–8 GB of RAM,
-itemized in [docs/configuration.md](docs/configuration.md#how-much-room-youll-need-storage).
+Linux, macOS (Intel **and** Apple Silicon), and Windows via WSL2; it all runs in containers.
+Room for it: about 11 GB of disk with all three releases (less with fewer) and 6–8 GB of RAM
+([itemized](docs/configuration.md#how-much-room-youll-need-storage)).
 
 ---
 
@@ -161,13 +164,13 @@ graph is, which releases you hold, and whether Claude can reach it.
 
 That's it: open Claude and ask ([how](#in-the-parlance-of-our-times-query-with-claude)).
 
-**Something wrong?** Run `embeddington check`. It names what's broken, and
-[docs/troubleshooting.md](docs/troubleshooting.md) has the long version of each one;
+**Something wrong?** `embeddington check` names what's broken;
+[docs/troubleshooting.md](docs/troubleshooting.md) has the long version of each one.
 `embeddington bundle` writes one file, secrets masked, to paste into your Claude
 ([check it before you share it](docs/commands.md#the-verbs)).
 
-- Re-running the one command later is safe, from anywhere: the installer remembers where it
-  put things and offers **Update / Repair / Uninstall** on a machine that already has it.
+- Re-running the one command later is safe: it remembers where it put things and offers
+  **Update / Repair / Uninstall** on a machine that already has it.
 - **macOS:** if you point it at `~/Documents`, `~/Desktop`, `~/Downloads`, or iCloud Drive,
   it says so and offers `~/embeddington` instead ([why](docs/updates.md#auto-updates-on-your-platform)).
 - Unattended (CI, scripts, Claude): `EMBEDDINGTON_YES=1` or `--yes`, install dir via
@@ -175,18 +178,18 @@ That's it: open Claude and ask ([how](#in-the-parlance-of-our-times-query-with-c
   consent) and never deletes data. To look first, add `bash -s -- --plan --json` to the
   one-liner ([the flags](docs/commands.md#the-launcher-flags)).
 - Prefer to read before you pipe? [`install.sh`](install.sh) is about seven hundred boring lines
-  of shell; the interesting parts run from the versioned clone after it.
-- Rather do every step by hand? [docs/manual-install.md](docs/manual-install.md) breaks it out.
+  of shell. Rather do every step by hand? [docs/manual-install.md](docs/manual-install.md).
 
 ---
 
 ## The embeddington command
 
-Once installed, `embeddington` works from any directory: `status`, `update`, `releases`,
-`bundle` and the rest are in [docs/commands.md](docs/commands.md). `embeddington releases`
-lists the releases you hold and what's on offer; `releases add` and `releases drop` show what
-they'll do and ask first. A change Claude proposes waits in `pending`
-until you `approve` it in your own terminal ([the three levels of change](docs/commands.md#the-change-levels)).
+Once installed, `embeddington` works from any directory, and on its own it opens
+[the app](docs/app.md). (`--plain`, or a terminal that can't draw it, gets the plain text
+wizard.) Every screen has a command that does the same job: `status`, `update`, `releases`,
+`bundle` and the rest are in [docs/commands.md](docs/commands.md). A change Claude proposes
+waits in `pending` until you `approve` it, in the app or your own terminal
+([the three levels of change](docs/commands.md#the-change-levels)).
 
 ---
 
@@ -237,9 +240,8 @@ One to steal from (there's [another in docs/claude.md](docs/claude.md#more-examp
 
 > _"New information has come to light, man."_
 
-Day to day, the shortcut is `embeddington update`, from any directory: the same **Update**,
-no menu. (No `embeddington` command yet? Re-run the one-liner and choose **Update**, or
-`embeddington-setup` → Update.)
+Day to day, the shortcut is `embeddington update` (or `u` in the app): the same **Update**,
+no menu. (No `embeddington` command yet? Re-run the one-liner and choose **Update**.)
 
 The installer also offers to run that **Update** for you every day at 06:00. Each release
 you hold updates from its own feed, and the newest one follows the current release: when
@@ -260,14 +262,13 @@ back for 14 days afterwards ([the details](docs/updates.md#moving-off-the-single
 > _"Sometimes there's a man... sometimes, there's a man."_
 
 `embeddington uninstall`, the one-liner's **Uninstall**, or `embeddington-setup --uninstall`
-from the clone. It shows everything embeddington owns (containers, volumes, state dir, cron
-line, the Claude MCP registration, the clone), asks about each item separately — every
-default is **No** — and looks _inside_ the stores first:
-if it finds collections or databases you created, it names them and refuses to offer
-volume deletion until you acknowledge. The knowledge-graph volumes require typing
-`delete`; a plain `y` won't do it. Shared infrastructure (Docker, OrbStack, Colima,
-Homebrew) is never removed — the receipt lists the manual commands if you want them
-gone too.
+from the clone (not in the app yet). It shows everything embeddington owns (containers,
+volumes, state dir, cron line, the Claude MCP registration, the clone) and asks about each
+item separately; every default is **No**. It looks _inside_ the stores first: collections or
+databases you created are named, and volume deletion isn't offered until you acknowledge. The
+knowledge-graph volumes require typing `delete`; a plain `y` won't do it. Shared
+infrastructure (Docker, OrbStack, Colima, Homebrew) is never removed; the receipt lists the
+manual commands if you want them gone too.
 
 ---
 
@@ -275,6 +276,7 @@ gone too.
 
 > _"Where's the money, Lebowski?"_ — in `docs/`, mostly.
 
+- [docs/app.md](docs/app.md): the app: its screens, keys, themes and the command behind each.
 - [docs/commands.md](docs/commands.md): every `embeddington` verb, flag, exit code and `--json`
   document, the launcher's flags, `embeddington-setup`'s, and how the command reaches your `PATH`.
 - [docs/updates.md](docs/updates.md): staying current, the daily job, and how updating works.

@@ -268,6 +268,14 @@ class _FakeAql:
             w._AQL_COUNT_EDGES_WITH_RELEASE: lambda: [sum(1 for d in docs if _prov_has(d, rel))],
             w._AQL_ENTITIES_TAGGED: lambda: [d for d in docs if _tagged(d, rel)],
             w._AQL_COUNT_ENTITIES_TAGGED: lambda: [sum(1 for d in docs if _tagged(d, rel))],
+            w._AQL_COUNTS_BY_TYPE: lambda: _group(docs, "type", None, bind),
+            w._AQL_COUNTS_BY_TYPE_IN_RELEASE: lambda: _group(
+                [d for d in docs if _tagged(d, rel)], "type", None, bind
+            ),
+            w._AQL_COUNTS_BY_PREDICATE: lambda: _group(docs, "predicate", None, bind),
+            w._AQL_COUNTS_BY_PREDICATE_IN_RELEASE: lambda: _group(
+                [d for d in docs if _prov_has(d, rel)], "predicate", None, bind
+            ),
             w._AQL_BARE_ENTITIES: lambda: [d for d in docs if d.get("releases") == []],
             w._AQL_IDS_WITH_EDGES: lambda: sorted(
                 {x for d in docs for x in (d["_from"], d["_to"]) if x in bind["ids"]}
@@ -285,6 +293,15 @@ class _FakeAql:
         assert query in handlers, f"unexpected AQL (values must be bound): {query!r}"
         self.opened += 1
         return _FakeCursor(copy.deepcopy(handlers[query]()), self)
+
+
+def _group(docs, field, _unused, bind):
+    """``[value, count]`` rows, biggest first (ties by value), cut at ``bind["limit"]``."""
+    counts = {}
+    for d in docs:
+        counts[d.get(field)] = counts.get(d.get(field), 0) + 1
+    ordered = sorted(counts.items(), key=lambda kv: (-kv[1], str(kv[0])))
+    return [[k, n] for k, n in ordered[: bind["limit"]]]
 
 
 def _prov_has(doc, release):

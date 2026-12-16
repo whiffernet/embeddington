@@ -24,6 +24,14 @@ from tests.test_readme_pins import identifying_text, visible_text
 _ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT = _ROOT / "scripts" / "readme_shots.py"
 _COMMITTED = _ROOT / "docs" / "images"
+# The app's Home, drawn from the demo's app, beside the install pictures.
+_APP_PICTURE = "app-home.svg"
+
+
+def _committed_names():
+    """The pictures the script is expected to draw: the install walkthrough and the app's Home."""
+    names = [path.name for path in _COMMITTED.glob("install-*.svg")]
+    return sorted([*names, _APP_PICTURE])
 
 
 # Variables that change how Rich draws: whether it thinks it's writing to a terminal (and so
@@ -70,9 +78,8 @@ def _names(folder):
 
 def test_it_draws_exactly_the_committed_pictures(generated):
     out, _home = generated
-    committed = sorted(path.name for path in _COMMITTED.glob("install-*.svg"))
-    assert committed, "docs/images/ has no install-*.svg pictures"
-    assert _names(out) == committed
+    assert list(_COMMITTED.glob("install-*.svg")), "docs/images/ has no install-*.svg pictures"
+    assert _names(out) == _committed_names()
 
 
 def test_it_writes_nothing_under_home(generated):
@@ -86,7 +93,8 @@ def test_each_picture_is_an_svg_of_the_demo_machine(generated):
     for still in sorted(out.iterdir()):
         text = still.read_text(encoding="utf-8")
         assert text.lstrip().startswith("<svg"), f"{still.name} isn't an SVG"
-        assert "/Users/you" in text, f"{still.name} doesn't show the demo machine"
+        if still.name != _APP_PICTURE:  # the app's Home shows no path: it is the demo's data
+            assert "/Users/you" in text, f"{still.name} doesn't show the demo machine"
 
 
 def test_each_picture_carries_nothing_from_this_machine(generated):
@@ -140,8 +148,7 @@ def test_the_pictures_do_not_depend_on_the_terminal(tmp_path_factory, variable, 
     animates the wizard's spinners into it, frames the person never sees in a picture.
     """
     out, _home = _draw(tmp_path_factory, **{variable: value})
-    committed = sorted(path.name for path in _COMMITTED.glob("install-*.svg"))
-    assert _names(out) == committed
+    assert _names(out) == _committed_names()
     _assert_matches_committed(out)
 
 

@@ -76,6 +76,7 @@ it:
 | `settings.toml`                 | Your settings ([`embeddington settings`](commands.md#the-verbs)); mode 0600                                                                      |
 | `pending/`                      | Changes waiting for `embeddington approve`                                                                                                       |
 | `errors.jsonl`                  | The last 200 error cards, which `embeddington bundle` reads                                                                                      |
+| `history.jsonl`                 | The last 200 installs and updates, which `embeddington history` reads; mode 0600                                                                    |
 | `run.log`                       | Every command the wizard ran and what it said ([the run log](troubleshooting.md#the-run-log))                                                    |
 | `last_update`                   | When this install last updated, so `status` and `check` can say when that was too long ago                                                       |
 | `install_path`                  | Where this clone is, so a re-run of the one-line install finds it                                                                                |

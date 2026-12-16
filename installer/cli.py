@@ -434,7 +434,7 @@ _COMMAND_NOT_ON_PATH = (
 _COMMAND_READY = "[green]✓[/green] embeddington command ready — try embeddington status"
 
 
-def _command_step(console, deps, args, input_fn):
+def _command_step(console, deps, args, input_fn, steps=None):
     """Put the ``embeddington`` command in place and say how it went.
 
     The shim is idempotent and silent; the PATH question is only asked when the shim is
@@ -451,6 +451,7 @@ def _command_step(console, deps, args, input_fn):
             "command_target_present" and "resync_venv").
         args: parsed CLI args (needs .yes).
         input_fn: prompt reader.
+        steps: the `_Steps` tracker, told when the PATH entry was proposed, or None.
 
     Returns:
         A ready-to-print receipt line.
@@ -473,7 +474,9 @@ def _command_step(console, deps, args, input_fn):
     outcome = deps["offer_path_entry"](console, args.yes, input_fn)
     if outcome == "pending-unattended":
         try:
-            deps["propose"]("path-entry", {}, "Put the embeddington command on your PATH.")
+            queued = deps["propose"]("path-entry", {}, "Put the embeddington command on your PATH.")
+            if steps is not None:
+                steps.proposed("path-entry", queued)
         except errors.SetupError as exc:
             # Cron runs with SHELL=/bin/sh, and fish has no profile we edit: there is
             # nothing to propose, so the one-line manual note below stands.
@@ -601,7 +604,7 @@ def _release_lines(doc, label):
     return [escape(line) for line in lines]
 
 
-def _after_releases(console, deps, result, *, flow):
+def _after_releases(console, deps, result, *, flow, steps=None):
     """Queue a release run's proposals; journal its failed releases' cards and return them.
 
     A proposal that can't be queued is said, and the run still finishes: the update did
@@ -614,6 +617,7 @@ def _after_releases(console, deps, result, *, flow):
         deps: the step-function bundle (``propose``).
         result: ``run_import``'s result.
         flow: The flow the journal records ("install", "repair", "update").
+        steps: The `_Steps` tracker, told when a proposal was queued, or None.
 
     Returns:
         The failed releases' cards, to show after the receipt.
@@ -626,7 +630,9 @@ def _after_releases(console, deps, result, *, flow):
     for proposal in doc.get("proposals", []):
         kind, name = proposal["kind"], proposal["release"]
         try:
-            deps["propose"](kind, {"release": name}, proposal["why"])
+            queued = deps["propose"](kind, {"release": name}, proposal["why"])
+            if steps is not None:
+                steps.proposed(kind, queued)
         except errors.SetupError as exc:
             console.print(
                 f"[yellow]Couldn't queue {escape(kind)} of {escape(name)}: "
@@ -635,6 +641,8 @@ def _after_releases(console, deps, result, *, flow):
     failed = [row["card"] for row in doc["outcomes"] if row.get("card") is not None]
     for card in failed:
         journal.record(_state_dir(), card, flow=flow)
+    if failed:
+        _run_notes.setdefault("release_code", getattr(failed[0], "code", None))
     return failed
 
 
@@ -793,7 +801,81 @@ def _import_with_readiness_retry(console, deps, args, password, *, sleep=None, o
             raise
 
 
-def _update_flow(console, deps, args, input_fn):
+# What the run in progress tells the history recorder (`_recorded` resets it).
+_run_notes = {}
+
+
+def _recorded(flow, deps, on_step, run):
+    """Run ``run(deps, on_step)`` and add one entry to the run history, however it ends.
+
+    The proof of life and ``on_step`` are wrapped so the entry carries the counts when the
+    proof ran, and ``waiting`` when any step ended by proposing a change. A SetupError (or
+    any other error) is recorded with ``ok`` false and re-raised. A run that returns
+    non-zero without raising (a failed release) records the first failed release's code,
+    else EMB-48, so only a ``waiting`` run reads as paused for a person. Nothing in the
+    recording can raise into the flow.
+
+    Args:
+        flow: ``install`` or ``update``.
+        deps: the step-function bundle.
+        on_step: the caller's step callback, or None.
+        run: callable(deps, on_step) -> exit code, the flow itself.
+
+    Returns:
+        What ``run`` returns.
+    """
+    from installer.engine import history, levels
+
+    seen = {}
+    _run_notes.clear()
+
+    def watch(step, state, detail=None):
+        if state == "waiting":
+            seen["waiting"] = True
+        if on_step is not None:
+            on_step(step, state, detail)
+
+    if "proof_of_life" in deps:
+        real = deps["proof_of_life"]
+
+        def proof(console):
+            seen["counts"] = real(console)
+            return seen["counts"]
+
+        deps = {**deps, "proof_of_life": proof}
+    started = datetime.now(timezone.utc)
+
+    def note(ok, code):
+        try:
+            counts = seen.get("counts") or (None, None)
+            history.record(
+                _state_dir(),
+                flow=flow,
+                ok=ok,
+                code=code,
+                started=started,
+                finished=datetime.now(timezone.utc),
+                actor=levels.actor(os.environ, interactive=levels.is_interactive()),
+                points=counts[0],
+                entities=counts[1],
+                waiting=bool(seen.get("waiting")),
+            )
+        except Exception as exc:  # noqa: BLE001 - history must never break a run
+            print(f"couldn't record run history ({type(exc).__name__})", file=sys.stderr)
+
+    try:
+        rc = run(deps, watch)
+    except errors.SetupError as exc:
+        note(False, exc.code)
+        raise
+    except Exception:
+        note(False, "EMB-99")
+        raise
+    note(rc == 0, None if rc == 0 else _run_notes.get("release_code") or "EMB-48")
+    return rc
+
+
+def _update_flow(console, deps, args, input_fn, on_step=None):
     """Fast, idempotent Update: apply every cheap delta (data, container config, .env,
     conditional venv), then a two-shape receipt. Each step no-ops when already current.
 
@@ -818,13 +900,36 @@ def _update_flow(console, deps, args, input_fn):
         steps it calls, or via the `merge_env` OSError wrap below; a SetupError propagates
         to `main`'s handler, after the release cards gathered so far (R83).
     """
-    return _with_release_cards(
-        console, "update", lambda cards: _update_steps(console, deps, args, input_fn, cards)
+    return _recorded(
+        "update",
+        deps,
+        on_step,
+        lambda deps, on_step: _with_release_cards(
+            console,
+            "update",
+            lambda cards: _update_steps(console, deps, args, input_fn, cards, on_step),
+        ),
     )
 
 
-def _update_steps(console, deps, args, input_fn, cards):
-    """`_update_flow`'s steps; each failed release's card goes in ``cards`` once known."""
+def _update_steps(console, deps, args, input_fn, cards, on_step=None):
+    """`_update_flow`'s steps; each failed release's card goes in ``cards`` once known.
+
+    ``on_step`` hears the `progress.UPDATE_STEPS` frames, in order.
+    """
+    steps = _Steps(on_step)
+    try:
+        code = _update_body(console, deps, args, input_fn, cards, steps)
+    except Exception as exc:
+        steps.fail(exc)
+        raise
+    steps.finish()
+    return code
+
+
+def _update_body(console, deps, args, input_fn, cards, steps):
+    """The update steps proper, reporting each frame to ``steps``."""
+    steps.begin("code")
     pre = deps["git_head"]()
     pull = deps["git_pull"](console)
     if pull.rc != 0:
@@ -876,10 +981,12 @@ def _update_steps(console, deps, args, input_fn, cards):
             "Check permissions/space on consumer/.env and re-run.",
         )
 
+    steps.begin("stack")
     ui.rule(console, "Local stack")
     deps["compose_up"](console)  # up -d --build: cache-cheap no-op when unchanged,
     deps["wait_for_services"](console)  # and the only thing that lands embed code changes
 
+    steps.begin("graph")
     ui.rule(console, "Knowledge graph")
     # ETA banner ONLY when a real materialize will run (chunk_text absent = never built
     # here yet). A no-op run stays quiet; honors "lead with an ETA only when work happens".
@@ -894,15 +1001,18 @@ def _update_steps(console, deps, args, input_fn, cards):
         deps,
         args,
         password,
-        on_stop=lambda last: cards.extend(_after_releases(console, deps, last, flow="update")),
+        on_stop=lambda last: cards.extend(
+            _after_releases(console, deps, last, flow="update", steps=steps)
+        ),
     )
     did["data_mode"], did["applied"] = result.get("mode"), result.get("applied", 0)
     did["releases"], did["retiring"] = result.get("releases"), _retiring_line(result)
-    cards.extend(_after_releases(console, deps, result, flow="update"))
+    cards.extend(_after_releases(console, deps, result, flow="update", steps=steps))
     deps["record_update"](did["data_mode"], pull_ok=(pull.rc == 0))
 
     # Prompt-free, and idempotent: this is the line that repairs an install wired by an
     # older installer without the user doing anything.
+    steps.begin("claude")
     ui.rule(console, "Claude")
     wiring = deps["ensure_claude_wiring"](console)
 
@@ -919,18 +1029,23 @@ def _update_steps(console, deps, args, input_fn, cards):
 
     mcp_changed = any(f.startswith("mcp/") for f in changed)
     cron_outcome = None
+    steps.begin("updates")
     if deps["cron_present"]():
         cron_outcome = deps["refresh_cron"](console)  # silent; never prompts
     else:
         ui.rule(console, "Auto-updates")
         cron_outcome = deps["install_cron"](console, args.yes, input_fn)
         _queue_schedule(deps, cron_outcome)
+        if cron_outcome == "skipped-unattended":
+            steps.mark("waiting", "schedule-install")
 
+    steps.begin("command")
     deps["record_install_path"]()  # keeps the breadcrumb fresh if the clone ever moves
 
     ui.rule(console, "Command")
-    command_line = _command_step(console, deps, args, input_fn)
+    command_line = _command_step(console, deps, args, input_fn, steps)
 
+    steps.begin("receipt")
     ui.rule(console, "Receipt")
     console.print(
         _update_receipt(
@@ -1101,17 +1216,7 @@ def _stores_row(st):
     """
     if not st.arango_unauthorized:
         return ("stores", st.stores_populated, "populated" if st.stores_populated else "empty")
-    refused = "Arango refused consumer/.env's password (HTTP 401)"
-    if not st.exported_password_differs:
-        return ("stores", False, f"{refused}: the store's password doesn't match consumer/.env")
-    return (
-        "stores",
-        False,
-        f"{refused}. This shell exports a different ARANGO_ROOT_PASSWORD, which may have set "
-        "the store's password when the store was first created. Fix: set "
-        "ARANGO_ROOT_PASSWORD in consumer/.env to that same value, or unset the export and "
-        "recreate the store, which deletes its data",
-    )
+    return ("stores", False, state.refused_store_login_text(st.exported_password_differs))
 
 
 def _feed_row(st, today=None):
@@ -1522,7 +1627,51 @@ def _gate_preflight(console, results):
         # python/docker not-ok are handled by bash / the ladder respectively.
 
 
-def _install_flow(console, deps, st, args, input_fn):
+class _Steps:
+    """Reports a flow's steps to ``on_step`` (a no-op when None): one open step at a time.
+
+    ``begin`` closes the open step as done (or as whatever `mark` set) and opens the next;
+    `finish` closes the last. A SetupError, or any other error, that stops the flow closes
+    the open step as failed, with the EMB code as detail, before it propagates.
+    """
+
+    def __init__(self, on_step):
+        self._on_step = on_step or (lambda step, state, detail=None: None)
+        self._open = None
+        self._end = ("done", None)
+
+    def begin(self, name):
+        """Close the open step and start ``name``."""
+        self.finish()
+        self._open = name
+        self._on_step(name, "start", None)
+
+    def mark(self, state, detail=None):
+        """End the open step as ``state`` instead of done (``skipped``, ``waiting``)."""
+        self._end = (state, detail)
+
+    def proposed(self, kind, queued):
+        """Note a proposal made in the open step: ``queued`` (the id propose returned) is
+        None when the change was already in place or refused, which waits for no one.
+        The first kind is the detail."""
+        if queued and self._end[0] != "waiting":
+            self.mark("waiting", kind)
+
+    def finish(self):
+        """Close the open step, if any."""
+        if self._open is not None:
+            state, detail = self._end
+            self._on_step(self._open, state, detail)
+        self._open, self._end = None, ("done", None)
+
+    def fail(self, exc):
+        """Close the open step as failed."""
+        if self._open is not None:
+            self._on_step(self._open, "failed", getattr(exc, "code", None))
+        self._open, self._end = None, ("done", None)
+
+
+def _install_flow(console, deps, st, args, input_fn, on_step=None):
     """Fresh install or resume: every step self-skips when state says it's done.
 
     Returns:
@@ -1532,17 +1681,42 @@ def _install_flow(console, deps, st, args, input_fn):
         propagates to `main`'s handler, after the release cards gathered so far (R83).
     """
     flow = "repair" if args.repair else "install"
-    return _with_release_cards(
-        console, flow, lambda cards: _install_steps(console, deps, st, args, input_fn, cards)
+    return _recorded(
+        "install",
+        deps,
+        on_step,
+        lambda deps, on_step: _with_release_cards(
+            console,
+            flow,
+            lambda cards: _install_steps(console, deps, st, args, input_fn, cards, on_step),
+        ),
     )
 
 
-def _install_steps(console, deps, st, args, input_fn, cards):
-    """`_install_flow`'s steps; each failed release's card goes in ``cards`` once known."""
+def _install_steps(console, deps, st, args, input_fn, cards, on_step=None):
+    """`_install_flow`'s steps; each failed release's card goes in ``cards`` once known.
+
+    ``on_step`` hears the ten `progress.INSTALL_STEPS` frames, in order.
+    """
+    steps = _Steps(on_step)
+    try:
+        code = _install_body(console, deps, st, args, input_fn, cards, steps)
+    except Exception as exc:
+        steps.fail(exc)
+        raise
+    steps.finish()
+    return code
+
+
+def _install_body(console, deps, st, args, input_fn, cards, steps):
+    """The install steps proper, reporting each frame to ``steps``."""
+    steps.begin("check")
     results = deps["run_preflight"](console)
     _gate_preflight(console, results)
+    steps.begin("docker")
     deps["ensure_docker"](console, args.yes, input_fn)
 
+    steps.begin("stack")
     ui.rule(console, "Local stack")
     deps["ensure_env"](console)
     password = deps["read_password"](console)
@@ -1550,6 +1724,7 @@ def _install_steps(console, deps, st, args, input_fn, cards):
         deps["compose_up"](console)
     deps["wait_for_services"](console)
 
+    steps.begin("graph")
     ui.rule(console, "Knowledge graph")
     result = deps["run_import"](
         console,
@@ -1562,22 +1737,31 @@ def _install_steps(console, deps, st, args, input_fn, cards):
         ),
     )
     cards.extend(
-        _after_releases(console, deps, result, flow="repair" if args.repair else "install")
+        _after_releases(
+            console, deps, result, flow="repair" if args.repair else "install", steps=steps
+        )
     )
+    steps.begin("prove")
     points, entities = deps["proof_of_life"](console)
     console.print(
         f"[green]✓[/green] {points:,} vectors · {entities:,} entities — she's a real graph, man."
     )
 
+    steps.begin("record")
     deps["record_update"](result.get("mode"))
 
+    steps.begin("claude")
     ui.rule(console, "Claude")
     wiring = deps["claude_wiring"](console, args.yes, input_fn)
 
+    steps.begin("updates")
     ui.rule(console, "Auto-updates")
     cron_outcome = deps["install_cron"](console, args.yes, input_fn)
     _queue_schedule(deps, cron_outcome)
+    if cron_outcome == "skipped-unattended":
+        steps.mark("waiting", "schedule-install")
 
+    steps.begin("command")
     # Breadcrumb for the next bootstrap: without it, install.sh has no way to know this
     # clone exists and defaults its prompt to $HOME/embeddington.
     if not deps["record_install_path"]():
@@ -1587,8 +1771,9 @@ def _install_steps(console, deps, st, args, input_fn, cards):
         )
 
     ui.rule(console, "Command")
-    command_line = _command_step(console, deps, args, input_fn)
+    command_line = _command_step(console, deps, args, input_fn, steps)
 
+    steps.begin("receipt")
     ui.rule(console, "Receipt")
     if result.get("releases"):
         data = "\n".join(_release_lines(result["releases"], "  Releases:  "))
@@ -1612,7 +1797,7 @@ def _install_steps(console, deps, st, args, input_fn, cards):
     return 1 if _a_release_failed(result) else 0
 
 
-def _menu(console, deps, st, args, input_fn):
+def _menu(console, deps, st, args, input_fn, on_step=None):
     """Existing install: Update / Repair / Uninstall / Quit."""
     choice = ui.choose(
         console,
@@ -1632,9 +1817,9 @@ def _menu(console, deps, st, args, input_fn):
     if choice == "x":
         return deps["run_uninstall"](console, args.yes, args.really_delete_data, input_fn)
     if choice == "r":
-        return _install_flow(console, deps, st, args, input_fn)
+        return _install_flow(console, deps, st, args, input_fn, on_step)
     # Update: the fast idempotent pass (data + container config + .env + conditional venv).
-    return _update_flow(console, deps, args, input_fn)
+    return _update_flow(console, deps, args, input_fn, on_step)
 
 
 def _build_parser():
@@ -1700,7 +1885,7 @@ def _flow_name(args):
     return "install"
 
 
-def main(argv=None, *, console=None, deps=None, input_fn=input, on_error=None):
+def main(argv=None, *, console=None, deps=None, input_fn=input, on_error=None, on_step=None):
     """Entry point: parse flags, build/accept deps, and dispatch to the right flow.
 
     Args:
@@ -1714,6 +1899,11 @@ def main(argv=None, *, console=None, deps=None, input_fn=input, on_error=None):
         on_error: optional callable(SetupError), called with the error that ended the run
             after its card is recorded, so a caller can report this run's error rather
             than whatever the errors journal last held.
+        on_step: optional callable(step, state, detail=None), told as each step of an
+            install, repair or update starts (``"start"``) and ends (``"done"``,
+            ``"skipped"``, ``"failed"`` with the EMB code, or ``"waiting"`` when it ended
+            by proposing a change). Names are `installer.engine.progress.INSTALL_STEPS` and
+            `UPDATE_STEPS`. Additive: steps print what they always did.
 
     Returns:
         Process exit code. 0 on success; 1 if a `SetupError` was raised anywhere in
@@ -1787,16 +1977,16 @@ def main(argv=None, *, console=None, deps=None, input_fn=input, on_error=None):
             st = deps["detect_state"](console)
 
         if args.update:
-            return _update_flow(console, deps, args, input_fn)
+            return _update_flow(console, deps, args, input_fn, on_step)
         if args.repair:
             # Repair is the install flow, where every step re-checks itself. Without this
             # flag only the menu reaches it, and an unattended menu takes Update.
-            return _install_flow(console, deps, st, args, input_fn)
+            return _install_flow(console, deps, st, args, input_fn, on_step)
 
         installed = st.containers_running and st.stores_populated and st.cursor_present
         if installed:
-            return _menu(console, deps, st, args, input_fn)
-        return _install_flow(console, deps, st, args, input_fn)
+            return _menu(console, deps, st, args, input_fn, on_step)
+        return _install_flow(console, deps, st, args, input_fn, on_step)
     except errors.SetupError as err:
         runlog.note(log, f"{err.code} {err.friendly}", redact=redact)
         from installer.engine import cards

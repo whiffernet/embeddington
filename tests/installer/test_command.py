@@ -27,16 +27,144 @@ def run(argv, rec, **kw):
     return command.main(argv, console=console(), deps=make_deps(rec), input_fn=lambda: "", **kw)
 
 
-def test_bare_command_opens_wizard_on_a_tty(monkeypatch):
+class _FakeApp:
+    """Stands in for EmbeddingtonApp: records how it was built and that it ran."""
+
+    built = []
+
+    def __init__(self, bridge, flows, *, start):
+        self.bridge, self.flows, self.start = bridge, flows, start
+        self.ran = False
+        self.return_code = None
+        _FakeApp.built.append(self)
+
+    def run(self):
+        self.ran = True
+
+
+class _FakeBridge:
+    def __init__(self, ctx, *, installed=False):
+        self.ctx, self._installed = ctx, installed
+
+    def installed(self):
+        return self._installed
+
+
+def _patch_front_end(monkeypatch, choice, *, installed=False, plain_seen=None):
+    """Patch the chooser, the app, the bridge, the runner and the production context.
+
+    Nothing real is built: no production context (it would read the real state dir), no
+    app, no child process.
+    """
+    from installer import tui
+    from installer.engine.context import EngineContext
+    from installer.tui import app as app_module
+    from installer.tui import bridge as bridge_module
+    from installer.tui import flows as flows_module
+
+    def chooser(**kw):
+        if plain_seen is not None:
+            plain_seen.append(kw["plain_flag"])
+        return choice
+
+    _FakeApp.built = []
+    monkeypatch.setattr(tui, "choose_front_end", chooser)
+    monkeypatch.setattr(app_module, "EmbeddingtonApp", _FakeApp)
+    monkeypatch.setattr(
+        bridge_module, "Bridge", lambda ctx, **kw: _FakeBridge(ctx, installed=installed)
+    )
+    monkeypatch.setattr(flows_module, "FlowRunner", lambda *a, **kw: "runner")
+    monkeypatch.setattr(EngineContext, "production", classmethod(lambda cls, *a, **kw: "ctx"))
+
+
+@pytest.mark.parametrize(
+    "choice, installed, wizard, status, start",
+    [
+        ("tui", False, False, False, "install"),
+        ("tui", True, False, False, "control"),
+        ("plain", True, True, False, None),
+        ("status", True, False, True, None),
+    ],
+)
+def test_bare_command_routes_by_front_end(monkeypatch, choice, installed, wizard, status, start):
+    """tui opens the app (control center once installed), plain the wizard, status the report."""
+    _patch_front_end(monkeypatch, choice, installed=installed)
+    calls = {"wizard": [], "status": 0}
+    monkeypatch.setattr(cli, "main", lambda argv, **kw: calls["wizard"].append(argv) or 0)
+    monkeypatch.setattr(
+        command.status,
+        "render_status",
+        lambda *a, **k: calls.__setitem__("status", calls["status"] + 1),
+    )
+    out = console()
+    assert command.main([], console=out, deps=make_deps(Recorder(state=ALL_GOOD))) == 0
+    assert bool(calls["wizard"]) is wizard
+    assert (calls["status"] == 1) is status
+    if wizard:
+        assert calls["wizard"] == [[]]
+    if start is None:
+        assert _FakeApp.built == []
+    else:
+        (app,) = _FakeApp.built
+        assert app.ran and app.start == start and app.flows == "runner"
+        assert app.bridge.ctx == "ctx"
+
+
+def test_install_without_flags_opens_install_flow(monkeypatch):
+    """`install` with no plan or answers flags opens the app on the install flow, even when
+    the clone is already installed."""
+    _patch_front_end(monkeypatch, "tui", installed=True)
+    monkeypatch.setattr(cli, "main", lambda *a, **k: pytest.fail("the wizard must not open"))
+    assert run(["install"], Recorder(state=ALL_GOOD)) == 0
+    (app,) = _FakeApp.built
+    assert app.ran and app.start == "install"
+
+
+def test_install_in_plain_mode_is_todays_wizard(monkeypatch):
+    _patch_front_end(monkeypatch, "plain")
     calls = []
-    monkeypatch.setattr(command, "_interactive", lambda: True)
     monkeypatch.setattr(cli, "main", lambda argv, **kw: calls.append(argv) or 0)
-    assert run([], Recorder(state=ALL_GOOD)) == 0
-    assert calls == [[]]
+    assert run(["install"], Recorder(state=ALL_GOOD)) == 0
+    assert calls == [[]] and _FakeApp.built == []
+
+
+def test_install_yes_and_answers_never_open_the_app(monkeypatch):
+    _patch_front_end(monkeypatch, "tui")
+    calls = []
+    monkeypatch.setattr(cli, "main", lambda argv, **kw: calls.append(argv) or 0)
+    assert run(["install", "--yes"], Recorder(state=ALL_GOOD)) == 0
+    assert calls == [["--yes"]] and _FakeApp.built == []
+
+
+@pytest.mark.parametrize("argv", [["--plain"], ["install", "--plain"], ["--plain", "install"]])
+def test_plain_flag_forces_wizard(monkeypatch, argv):
+    """--plain goes to the chooser as its plain flag; the chooser's plain answer is the wizard."""
+    seen = []
+    _patch_front_end(monkeypatch, "plain", plain_seen=seen)
+    calls = []
+    monkeypatch.setattr(cli, "main", lambda a, **kw: calls.append(a) or 0)
+    assert run(argv, Recorder(state=ALL_GOOD)) == 0
+    assert seen == [True] and calls == [[]] and _FakeApp.built == []
+
+
+@pytest.mark.parametrize("argv", [[], ["install"]])
+def test_without_plain_the_chooser_is_told_so(monkeypatch, argv):
+    seen = []
+    _patch_front_end(monkeypatch, "tui", plain_seen=seen)
+    assert run(argv, Recorder(state=ALL_GOOD)) == 0
+    assert seen == [False]
+
+
+def test_the_app_exit_code_is_the_command_exit_code(monkeypatch):
+    _patch_front_end(monkeypatch, "tui")
+    monkeypatch.setattr(_FakeApp, "run", lambda self: setattr(self, "return_code", 4))
+    assert run([], Recorder(state=ALL_GOOD)) == 4
 
 
 def test_bare_command_prints_status_without_a_tty(monkeypatch, capsys):
-    monkeypatch.setattr(command, "_interactive", lambda: False)
+    from installer import tui
+
+    monkeypatch.setattr(tui, "choose_front_end", lambda **kw: "status")
     monkeypatch.setattr(cli, "main", lambda *a, **k: pytest.fail("wizard must not open"))
     out = console()
     rec = Recorder(state=ALL_GOOD)
@@ -243,3 +371,95 @@ def test_production_deps_carry_the_runs_unattended_flag(monkeypatch, capfd):
     monkeypatch.setattr(cli, "main", lambda *a, **k: 0)
     command.main(["update", "--yes", "--json"], console=console())
     assert [a.yes for a in seen] == [True]
+
+
+def test_history_json_is_one_document(capsys, tmp_path):
+    from datetime import datetime, timezone
+
+    from installer.engine import history
+
+    now = datetime(2026, 12, 12, tzinfo=timezone.utc)
+    state = tmp_path / "state"
+    for flow in ("install", "update"):
+        history.record(
+            state, flow=flow, ok=True, code=None, started=now, finished=now,
+            actor="you", points=1, entities=2,
+        )  # fmt: skip
+    assert run(["history", "--json", "--limit", "1"], Recorder(state=ALL_GOOD)) == 0
+    doc = json.loads(capsys.readouterr().out)  # the whole of stdout is one document
+    assert doc["schema"] == 1 and doc["kind"] == "history"
+    assert [r["flow"] for r in doc["runs"]] == ["update"]
+
+
+def _metrics_doc(**over):
+    doc = {
+        "schema": 1, "kind": "metrics", "graph": None, "services": None, "volumes": None,
+        "disk_free_bytes": None, "unavailable": {},
+    }  # fmt: skip
+    return {**doc, **over}
+
+
+def test_metrics_json_is_one_document_and_exits_zero_when_unavailable(capsys, monkeypatch):
+    from installer.engine import metrics
+
+    card = {"code": "EMB-21", "summary": "down", "fix": "start it"}
+    monkeypatch.setattr(
+        metrics, "collect", lambda ctx: _metrics_doc(unavailable={"services": card})
+    )
+    assert run(["metrics", "--json"], Recorder(state=ALL_GOOD)) == 0
+    doc = json.loads(capsys.readouterr().out)  # the whole of stdout is one document
+    assert doc["kind"] == "metrics" and doc["unavailable"]["services"]["code"] == "EMB-21"
+
+
+def test_metrics_table_names_the_unavailable_part(capsys, monkeypatch):
+    from installer.engine import metrics
+
+    monkeypatch.setattr(
+        metrics,
+        "collect",
+        lambda ctx: _metrics_doc(
+            services=[
+                {
+                    "name": "qdrant",
+                    "state": "running",
+                    "mem_used_bytes": 5_000_000,
+                    "mem_limit_bytes": None,
+                    "cpu_percent": 1.5,
+                }
+            ],  # fmt: skip
+            volumes=[
+                {"name": "consumer_x[bold]", "bytes": 2_000_000_000},
+                {"name": "consumer_na", "bytes": None},
+            ],  # fmt: skip
+            disk_free_bytes=3_000_000_000,
+            unavailable={"graph": {"code": "EMB-33", "summary": "no password", "fix": "fix it"}},
+        ),
+    )
+    assert run(["metrics"], Recorder(state=ALL_GOOD)) == 0
+    out = capsys.readouterr().out
+    assert "qdrant" in out and "running" in out and "2.0 GB" in out and "consumer_x[bold]" in out
+    assert "consumer_na" in out and "—" in out
+    assert "graph: unavailable" in out and "EMB-33" in out
+
+
+def test_history_table_says_when_empty_and_lists_runs(capsys):
+    from datetime import datetime, timezone
+
+    from installer.engine import history
+
+    assert run(["history"], Recorder(state=ALL_GOOD)) == 0
+    assert "No runs recorded." in capsys.readouterr().out
+    now = datetime(2026, 12, 12, tzinfo=timezone.utc)
+    history.record(
+        tmp_state(), flow="update", ok=False, code="EMB-30", started=now, finished=now,
+        actor="you", points=None, entities=None,
+    )  # fmt: skip
+    assert run(["history"], Recorder(state=ALL_GOOD)) == 0
+    assert "EMB-30" in capsys.readouterr().out
+
+
+def tmp_state():
+    import os
+    from pathlib import Path
+
+    return Path(os.environ["EMBEDDINGTON_HOME"])

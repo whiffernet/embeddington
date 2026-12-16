@@ -603,6 +603,20 @@ def _status_doc(ctx, deps):
     )
 
 
+def status_document(ctx, *, deps=None):
+    """The ``status --json`` document for this machine, as the bundle's Status section reads it.
+
+    Args:
+        ctx: The EngineContext.
+        deps: The step-function bundle ``status`` needs (default: the production one, which
+            never says yes to a proposal).
+
+    Returns:
+        The status document (see `installer.status.collect_status`).
+    """
+    return _status_doc(ctx, deps)
+
+
 def _claude_block(status_doc, error, secrets):
     """The ``claude`` block of the status document, or why status couldn't be read.
 

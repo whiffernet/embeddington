@@ -1,0 +1,481 @@
+"""What every control-center tab shares: the tab list, the messages tabs send, the placeholder.
+
+A tab is a widget built by a function in `TAB_BUILDERS` (see `installer.tui.control`). It
+may define ``refresh_data()``, which the shell calls on mount, on ``r`` and whenever a flow
+finishes, and it may post `CountsChanged` to update the ``Errors (N)`` and ``Pending (N)``
+tab labels.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any
+
+from rich.text import Text
+from textual import work
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical
+from textual.message import Message
+from textual.screen import ModalScreen
+from textual.widget import Widget
+from textual.widgets import Button, Static
+
+from installer.tui.bridge import UPDATE_STEPS, BridgeError, clean, make_card, one_line
+from installer.tui.install.run import UNEXPECTED_FIX, receipt_lines
+from installer.tui.widgets import STEP_MARKS, CardView
+
+NAME_WIDTH = 18
+STOP_RUN_QUESTION = "A run is still going. Stop it?"
+TIER_CLASSES = {"fresh": "ok", "stale": "warn", "very-stale": "bad", "unknown": "info"}
+
+
+@dataclass(frozen=True)
+class NavEntry:
+    """One tab of the control center.
+
+    Attributes:
+        id: The nav id; its pane is ``tab-<id>`` and its digit is its position.
+        label: The tab's name.
+    """
+
+    id: str
+    label: str
+
+
+# The order is the digits 1-9 of the Global Constraints.
+NAV: tuple[NavEntry, ...] = (
+    NavEntry("home", "Home"),
+    NavEntry("data", "Data"),
+    NavEntry("updates", "Updates"),
+    NavEntry("claude", "Claude"),
+    NavEntry("containers", "Containers"),
+    NavEntry("paths", "Paths"),
+    NavEntry("releases", "Releases"),
+    NavEntry("errors", "Errors"),
+    NavEntry("pending", "Pending"),
+)
+
+
+class CountsChanged(Message):
+    """A tab learned how many errors or waiting changes there are.
+
+    Attributes:
+        errors: The number of recent error cards, or None when this tab doesn't know.
+        pending: The number of changes waiting for a person, or None when unknown.
+    """
+
+    def __init__(self, errors: int | None = None, pending: int | None = None) -> None:
+        super().__init__()
+        self.errors = errors
+        self.pending = pending
+
+
+class FlowFinished(Message):
+    """A tab's child flow (update, check) ended; every tab reads its data again.
+
+    Attributes:
+        verb: The flow's verb, such as ``update``.
+    """
+
+    def __init__(self, verb: str) -> None:
+        super().__init__()
+        self.verb = verb
+
+
+class TabPlaceholder(Static):
+    """What a tab shows until the task that builds it lands: a plain, clear note."""
+
+    DEFAULT_CSS = "TabPlaceholder { padding: 1 2; color: $text-muted; }"
+
+    def __init__(self, label: str) -> None:
+        """Say which tab this is and that it isn't built yet.
+
+        Args:
+            label: The tab's name.
+        """
+        super().__init__(f"The {label} tab isn't built yet.", markup=False)
+
+
+def count(value: Any) -> int | None:
+    """``value`` when it is a real whole number, else None (bool is not a count)."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def line(label: str, value: str, word_class: str | None = None) -> Static:
+    """One ``label  value`` line, the value's colour set by ``word_class`` (plain text)."""
+    shown = f"{label:<{NAME_WIDTH}}{one_line(value, limit=70)}"
+    return Static(Text(shown), classes=f"line w-{word_class or 'none'}", markup=False)
+
+
+def card_line(err: BridgeError) -> Static:
+    """A compact stand-in for a card shown in full somewhere else."""
+    code = clean(err.card.get("code") or "")
+    return Static(
+        Text(f"Not available: {code} {clean(err.card.get('summary') or '')}"),
+        classes="line w-bad",
+        markup=False,
+    )
+
+
+def unexpected_card(exc: Exception) -> dict:
+    """The EMB-99 card for an exception no one planned for; it names only its type."""
+    return make_card(
+        "EMB-99",
+        f"Something unexpected went wrong ({type(exc).__name__}).",
+        UNEXPECTED_FIX,
+        fix_command="embeddington bundle",
+    )
+
+
+def broken_panel(exc: Exception) -> CardView:
+    """The card for a panel whose data had a shape it couldn't draw."""
+    return CardView(
+        make_card(
+            "EMB-99",
+            f"This panel couldn't be drawn ({type(exc).__name__}).",
+            UNEXPECTED_FIX,
+            fix_command="embeddington bundle",
+        )
+    )
+
+
+def flow_card(verb: str, code: int | None, doc: dict) -> dict:
+    """The card for a child that failed: its own first card, else one naming the exit code."""
+    errors = doc.get("errors")
+    if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+        return errors[0]
+    error = doc.get("error")
+    if isinstance(error, dict):
+        return {
+            **error,
+            "summary": error.get("summary") or error.get("friendly") or "",
+        }
+    return make_card(
+        "EMB-99",
+        f"The {verb} stopped before it finished (exit code {code}).",
+        UNEXPECTED_FIX,
+        fix_command="embeddington bundle",
+    )
+
+
+class StopRunConfirm(ModalScreen[bool]):
+    """Ask before stopping a running update or check; True for Yes. Starts on No."""
+
+    BINDINGS = [Binding("escape", "no", "No")]
+
+    DEFAULT_CSS = """
+    StopRunConfirm { align: center middle; }
+    #stop-run {
+        width: 50;
+        height: auto;
+        border: round $warning;
+        background: $surface;
+        padding: 0 1;
+    }
+    #stop-run-buttons { height: auto; padding-top: 1; }
+    #stop-run-buttons Button { margin-right: 2; }
+    """
+
+    def compose(self) -> ComposeResult:
+        """The question and Yes / No."""
+        with Vertical(id="stop-run"):
+            yield Static(STOP_RUN_QUESTION, markup=False)
+            with Horizontal(id="stop-run-buttons"):
+                yield Button("Yes", id="yes", variant="error")
+                yield Button("No", id="no", variant="primary")
+
+    def on_mount(self) -> None:
+        """Start on No: a stray Enter must never stop a run."""
+        self.query_one("#no", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Yes stops the run; No leaves it going."""
+        event.stop()
+        self.dismiss(event.button.id == "yes")
+
+    def action_no(self) -> None:
+        """Escape is No."""
+        self.dismiss(False)
+
+
+def now() -> datetime:
+    """The current time; tests replace it with a fixed one.
+
+    Returns:
+        A timezone-aware UTC datetime.
+    """
+    return datetime.now(timezone.utc)
+
+
+def relative_time(value: Any, *, now: datetime | None = None) -> str | None:
+    """Say how long ago an ISO time was, in words.
+
+    Args:
+        value: An ISO 8601 time as text (``Z`` or an offset; naive reads as UTC).
+        now: The time to measure from (default: the current time).
+
+    Returns:
+        ``just now``, ``3 minutes ago``, ``1 hour ago``, ``2 days ago``; ``just now`` too
+        for a time slightly ahead. None when ``value`` isn't a time.
+    """
+    try:
+        at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    # `now` the parameter hides the module's clock, which tests replace.
+    seconds = ((now or globals()["now"]()) - at).total_seconds()
+    if seconds < 60:
+        return "just now"
+    for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if seconds >= size:
+            count = int(seconds // size)
+            return f"{count} {unit}{'' if count == 1 else 's'} ago"
+    return None  # unreachable
+
+
+BUSY_TEXT = "Another update or check is running."
+DESKTOP_WHY = "Connect Claude Desktop to embeddington (asked for in the app)."
+FLOW_ARGS = {
+    "update": ["update", "--yes", "--json"],
+    "check": ["check", "--json"],
+    # Queue the change that connects Claude Desktop; the person reviews it in the app.
+    "desktop": ["propose", "desktop-config", "--why", DESKTOP_WHY, "--json"],
+}
+# verb -> (the run panel's border title, the title while it runs)
+FLOW_TITLES = {
+    "update": ("Update", "Updating…"),
+    "check": ("Health check", "Checking…"),
+    "desktop": ("Claude Desktop", "Preparing the change…"),
+    "release": ("Releases", "Working…"),
+}
+
+
+class FlowRunMixin:
+    """The one lifecycle of a child run (update or check) for every tab that starts one.
+
+    A tab mixes this into a widget that has ``flows`` and the run panel's ids
+    (``#run-panel``, ``#run-title``, ``#run-steps``, ``#run-result``), calls `init_run`
+    in ``__init__`` and may define `flow_started`, `flow_ended` and (for ``check``)
+    ``_check_widgets(code, doc)`` (or, for ``desktop``, ``_desktop_widgets(code, doc)``, for
+    ``release``, ``_release_widgets(code, doc)`` with the argv `start_flow` was given).
+    A run starts one at a time across all tabs; a start that is refused says so. Stopping
+    runs ``flows.stop()`` as an event-loop task the run worker awaits, so leaving the tab
+    can never cancel the stop half-way.
+    """
+
+    flows: Any
+
+    def init_run(self) -> None:
+        """Set the run state; call from ``__init__``."""
+        self._verb: str | None = None
+        self._argv: list[str] | None = None
+        self._stopping = False
+        self._stop_task: asyncio.Future | None = None
+        self._question: ModalScreen | None = None
+        self._states: dict[str, str] = {}
+
+    def flow_started(self) -> None:
+        """Hook: a run just started (a tab may disable its own buttons)."""
+
+    def flow_ended(self) -> None:
+        """Hook: a run just ended (a tab may enable its own buttons)."""
+
+    @property
+    def flow_running(self) -> bool:
+        """True while this tab's child runs."""
+        return self._verb is not None
+
+    def start_flow(self, verb: str, argv: list[str] | None = None) -> None:
+        """Run a child flow (``update``, ``check``, ...), unless one already runs anywhere.
+
+        Args:
+            verb: ``update``, ``check``, ``desktop`` or ``release``.
+            argv: The child's arguments; the verb's own in `FLOW_ARGS` when None (the
+                ``release`` verb always brings its own).
+        """
+        if self._verb is not None or not self.is_attached:
+            return
+        elsewhere = getattr(self.screen, "other_flow_running", None)
+        if callable(elsewhere) and elsewhere(self):
+            self.app.notify(BUSY_TEXT, markup=False)
+            return
+        self._verb = verb
+        self._argv = argv
+        self._stopping = False
+        self._states = {}
+        border, title = FLOW_TITLES[verb]
+        self.query_one("#run-panel").border_title = border
+        self.query_one("#run-title", Static).update(Text(title))
+        self.query_one("#run-steps", Static).display = verb == "update"
+        self._draw_steps()
+        self.query_one("#run-result").remove_children()
+        self.query_one("#run-panel").add_class("shown")
+        self.flow_started()
+        self.screen.refresh_bindings()
+        self._run_flow(verb)
+
+    def _draw_steps(self) -> None:
+        lane = self.query("#run-steps")
+        if not lane:
+            return
+        lines = []
+        for name in UPDATE_STEPS:
+            mark, word = STEP_MARKS[self._states.get(name)]
+            lines.append(f"{mark} {name:<8} {word}".rstrip())
+        lane.first(Static).update(Text("\n".join(lines)))
+
+    @work(exclusive=True, group="flow-run")
+    async def _run_flow(self, verb: str) -> None:
+        outcome = None
+        card = None
+        try:
+            outcome = await self.flows.run(
+                self._argv or FLOW_ARGS[verb], on_line=self._on_line, on_step=self._on_step
+            )
+        except Exception as exc:  # noqa: BLE001 - shown as a card, never a traceback
+            card = unexpected_card(exc)
+        stop, self._stop_task = self._stop_task, None
+        if stop is not None:
+            with contextlib.suppress(Exception):
+                await stop
+        self._finished(verb, outcome, card)
+
+    def _on_line(self, text: str) -> None:
+        """The child's stderr lines aren't shown (the receipt and cards say it)."""
+
+    def _on_step(self, event: dict) -> None:
+        if not self.is_attached or not isinstance(event, dict) or self._verb != "update":
+            return
+        step, state = event.get("step"), event.get("state")
+        if not isinstance(step, str) or not isinstance(state, str):
+            return  # a malformed event never ends the run
+        if step not in UPDATE_STEPS or state not in STEP_MARKS:
+            return
+        self._states[step] = state
+        self._draw_steps()
+
+    def _finished(self, verb: str, outcome, card: dict | None) -> None:
+        """Show how the child ended, then let every tab read again."""
+        stopped = self._stopping
+        self._verb = None
+        self._stopping = False
+        if not self.is_attached or not self.query("#run-result"):
+            return  # the tab is leaving: no panel left to show the end on
+        result = self.query_one("#run-result")
+        result.remove_children()
+        code = outcome.exit_code if outcome is not None else None
+        doc = outcome.doc if outcome is not None and isinstance(outcome.doc, dict) else {}
+        self.query_one("#run-title", Static).update(Text(FLOW_TITLES[verb][0]))
+        widgets: list[Widget] = []
+        if stopped and (outcome is None or code not in (0, 3)):
+            widgets.append(Static(f"The {verb} was stopped.", classes="line", markup=False))
+        elif card is not None:
+            widgets.append(CardView(card))
+        elif verb == "check":
+            widgets.extend(self._check_widgets(code, doc))
+        elif verb == "desktop":
+            widgets.extend(self._desktop_widgets(code, doc))
+        elif verb == "release":
+            widgets.extend(self._release_widgets(code, doc))
+        else:
+            widgets.extend(self._update_widgets(code, doc))
+        result.mount(*widgets)
+        self.flow_ended()
+        self.screen.refresh_bindings()
+        self.post_message(FlowFinished(verb))
+
+    def _update_widgets(self, code: int | None, doc: dict) -> list[Widget]:
+        receipt = [Static(Text(text), classes="line", markup=False) for text in receipt_lines(doc)]
+        if code == 0:
+            head = Static("The update finished.", classes="line w-ok", markup=False)
+            return [head, *receipt]
+        if code == 3:
+            head = Static(
+                "The update paused: a change is waiting for you. Press p to open Pending.",
+                classes="line w-warn",
+                markup=False,
+            )
+            return [head, *receipt]
+        return [*receipt, CardView(flow_card("update", code, doc))]
+
+    def ask_to_stop(self) -> None:
+        """Ask `STOP_RUN_QUESTION` (once at a time) while the child runs."""
+        if self._verb is None or self._stopping or self._question is not None:
+            return
+        self._question = StopRunConfirm()
+        self.app.push_screen(self._question, self._stop_answered)
+
+    def _stop_answered(self, yes: bool | None) -> None:
+        self._question = None
+        if not yes or self._verb is None or self._stopping or not self.is_attached:
+            return
+        self._stopping = True
+        for title in self.query("#run-title"):
+            title.update(Text("Stopping…"))
+        self._stop_task = asyncio.ensure_future(self.flows.stop())
+
+
+BUNDLE_BUSY_TEXT = "Already copying the bundle."
+
+
+class BundleCopyMixin:
+    """Copy for Claude: write the debug bundle off the event loop, then copy its text.
+
+    Mixed into a tab widget (Home, Errors). A second request while one bundle is being
+    written only says so; it never starts another thread.
+    """
+
+    _bundle_busy = False
+
+    def copy_for_claude(self) -> None:
+        """Write the debug bundle in a worker and copy it (one at a time)."""
+        if self._bundle_busy:
+            self.app.notify(BUNDLE_BUSY_TEXT, markup=False)
+            return
+        self._bundle_busy = True
+        self._copy_bundle()
+
+    @work(thread=True, exclusive=True, group="bundle-copy")
+    def _copy_bundle(self) -> None:
+        try:
+            path, text, copied = self.bridge.bundle()
+        except BridgeError as err:
+            card = err.card
+        except Exception as exc:  # noqa: BLE001 - the bridge only raises BridgeError; be sure
+            card = unexpected_card(exc)
+        else:
+            with contextlib.suppress(RuntimeError):  # the app is closing
+                self.app.call_from_thread(self._bundle_ready, path, text, copied)
+            return
+        with contextlib.suppress(RuntimeError):
+            self.app.call_from_thread(self._bundle_failed, card)
+
+    def _bundle_ready(self, path, text: str, copied: bool = False) -> None:
+        self._bundle_busy = False
+        if not self.is_attached:
+            return
+        self.app.copy_to_clipboard(text)  # OSC 52: helps over SSH, but can't say it worked
+        where = clean(str(path))
+        if copied:
+            message = f"Debug bundle saved to {where} and copied for Claude."
+        else:
+            message = (
+                f"Debug bundle saved to {where}. Copy it from there "
+                "(this terminal can't reach the clipboard)."
+            )
+        self.app.notify(message, markup=False)
+
+    def _bundle_failed(self, card: dict) -> None:
+        self._bundle_busy = False
+        if not self.is_attached:
+            return
+        code, summary = clean(card.get("code") or ""), clean(card.get("summary") or "")
+        self.app.notify(
+            f"The debug bundle couldn't be made: {code} {summary}", severity="error", markup=False
+        )

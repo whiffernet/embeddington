@@ -1656,6 +1656,64 @@ def test_yes_hands_the_wizard_yes(tmp_path):
     assert _logged(rig, "embeddington-setup") == ["--yes"]
 
 
+@pytest.mark.parametrize("flags, passed", [("--plain", ["--plain"]), ("", [""])])
+def test_install_sh_hand_off_passes_plain(tmp_path, flags, passed):
+    """--plain reaches `embeddington` on the interactive branch; without it nothing extra does.
+
+    The scaffold has no controlling terminal, so the branch's `< /dev/tty` is pointed at a
+    file; the rest of the shipped function runs as it is.
+    """
+    rig = _rig(tmp_path)
+    clone = tmp_path / "clone"
+    _script(
+        clone / ".venv/bin/embeddington",
+        'printf "%s\\n" "$*" >> "$STUB_LOG/embeddington"\n',
+    )
+    tty = tmp_path / "fake-tty"
+    tty.write_text("")
+    body = _extract("hand_off")
+    assert "exec .venv/bin/embeddington ${PLAIN:+--plain} < /dev/tty" in body
+    # The scaffold's stdout is a pipe, not a terminal: stand in a terminal for `[ -t 1 ]`.
+    shipped = body.replace("/dev/tty", str(tty)).replace("[ -t 1 ]", "true")
+    script = f'parse_flags {flags}\ncd "{clone}"\nINTERACTIVE=1\n{shipped}\nhand_off'
+    proc = _launch(rig, script)
+    assert proc.returncode == 0, proc.stderr
+    assert _logged(rig, "embeddington") == passed
+
+
+@pytest.mark.parametrize("flags", ["", "--plain"])
+def test_install_sh_hand_off_runs_the_plain_wizard_when_stdout_is_not_a_terminal(tmp_path, flags):
+    """`curl ... | bash | tee log` or `bash install.sh > log`: stdin is a tty but stdout is not.
+
+    Bare `embeddington` would only print the status report there and install nothing, so the
+    interactive branch hands off to `embeddington-setup`, as it did before the app.
+    """
+    rig = _rig(tmp_path)
+    clone = tmp_path / "clone"
+    for name in ("embeddington", "embeddington-setup"):
+        _script(clone / ".venv/bin" / name, f'printf "%s\\n" "$*" >> "$STUB_LOG/{name}"\n')
+    tty = tmp_path / "fake-tty"
+    tty.write_text("")
+    shipped = _extract("hand_off").replace("/dev/tty", str(tty))  # `[ -t 1 ]` stays real
+    out = tmp_path / "install.log"
+    script = f'parse_flags {flags}\ncd "{clone}"\nINTERACTIVE=1\n{shipped}\nhand_off > "{out}"'
+    proc = _launch(rig, script)
+    assert proc.returncode == 0, proc.stderr
+    assert _logged(rig, "embeddington-setup") == [""]
+    assert _logged(rig, "embeddington") == []
+
+
+def test_install_sh_plain_is_listed_in_the_help():
+    assert "--plain" in _bash(["usage"], "usage", prelude='ONE_LINER="x"')
+
+
+def test_the_unattended_branches_do_not_take_plain():
+    """--yes and --answers stay as they were: neither passes --plain on."""
+    body = _extract("hand_off")
+    assert 'exec .venv/bin/embeddington install --answers "$ANSWERS" --json 1>&3 3>&-' in body
+    assert "exec .venv/bin/embeddington-setup ${YES:+--yes}" in body
+
+
 def _shellcheck():
     """shellcheck on PATH, or beside this interpreter (shellcheck-py in a venv)."""
     found = shutil.which("shellcheck")

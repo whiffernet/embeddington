@@ -1701,3 +1701,104 @@ def test_every_flow_that_brings_the_stack_up_refuses_an_empty_password(tmp_path)
     with pytest.raises(errors.SetupError) as exc:
         deps["compose_up"](None)
     assert exc.value.code == "EMB-33" and run.calls == []
+
+
+# --- step events (on_step) ---------------------------------------------------------------
+
+
+class StepRecorder:
+    """An ``on_step`` callback that keeps every call."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, step, state, detail=None):
+        self.calls.append((step, state, detail))
+
+
+def test_install_emits_every_frame_in_order():
+    from installer.engine.progress import INSTALL_STEPS
+
+    rec, steps = Recorder(state=FRESH), StepRecorder()
+    assert cli.main(["--yes"], console=console(), deps=make_deps(rec), on_step=steps) == 0
+    assert [s for s, st, _ in steps.calls if st == "start"] == list(INSTALL_STEPS)
+    ended = [s for s, st, _ in steps.calls if st != "start"]
+    assert ended == list(INSTALL_STEPS)  # each frame closes once, before the next opens
+
+
+def test_failed_step_emits_failed_and_stops():
+    rec, steps = Recorder(state=FRESH, fail_at="docker"), StepRecorder()
+    assert cli.main(["--yes"], console=console(), deps=make_deps(rec), on_step=steps) == 1
+    assert ("docker", "failed", "EMB-31") in steps.calls
+    started = [s for s, st, _ in steps.calls if st == "start"]
+    assert started == ["check", "docker"]
+
+
+def test_proposed_step_emits_waiting():
+    rec, steps = Recorder(state=FRESH), StepRecorder()
+    cli.main(["--yes"], console=console(), deps=make_deps(rec), on_step=steps)
+    assert ("updates", "waiting", "schedule-install") in steps.calls
+    assert ("updates", "done", None) not in steps.calls
+
+
+def test_update_emits_update_steps():
+    from installer.engine.progress import UPDATE_STEPS
+
+    rec, steps = Recorder(state=ALL_GOOD), StepRecorder()
+    assert cli.main(["--update"], console=console(), deps=make_deps(rec), on_step=steps) == 0
+    assert [s for s, st, _ in steps.calls if st == "start"] == list(UPDATE_STEPS)
+
+
+def test_no_on_step_prints_the_same():
+    a, b = StepRecorder(), None
+    out = []
+    for cb in (a, b):
+        con = console()
+        cli.main(["--yes"], console=con, deps=make_deps(Recorder(state=FRESH)), on_step=cb)
+        out.append(con.file.getvalue())
+    assert out[0] == out[1]
+
+
+def _proposing_deps(rec):
+    """Deps whose ``propose`` queues for real: it returns a proposal id."""
+    deps = make_deps(rec)
+    deps["propose"] = lambda kind, params, why: rec.proposed.append(kind) or f"id-{kind}"
+    return deps
+
+
+def _release_import(kind="release-add"):
+    doc = {"outcomes": [], "proposals": [{"kind": kind, "release": "brazil", "why": "w"}]}
+    return {"mode": "releases", "applied": 0, "cursor": None, "releases": doc}
+
+
+def test_graph_step_emits_waiting_for_a_release_proposal():
+    for argv, state in ((["--yes"], FRESH), (["--update"], ALL_GOOD)):
+        rec, steps = Recorder(state=state), StepRecorder()
+        deps = _proposing_deps(rec)
+        deps["run_import"] = rec.step("import", _release_import())
+        cli.main(argv, console=console(), deps=deps, on_step=steps)
+        assert ("graph", "waiting", "release-add") in steps.calls
+        assert ("graph", "done", None) not in steps.calls
+
+
+def test_command_step_emits_waiting_for_a_path_entry_proposal():
+    for argv, state in ((["--yes"], FRESH), (["--update"], ALL_GOOD)):
+        rec, steps = Recorder(state=state), StepRecorder()
+        deps = _proposing_deps(rec)
+        deps["offer_path_entry"] = lambda console, assume_yes, input_fn: "pending-unattended"
+        cli.main(argv, console=console(), deps=deps, on_step=steps)
+        assert ("command", "waiting", "path-entry") in steps.calls
+
+
+def test_update_updates_step_emits_waiting_when_it_proposes_the_schedule():
+    rec, steps = Recorder(state=ALL_GOOD), StepRecorder()
+    cli.main(["--update"], console=console(), deps=_proposing_deps(rec), on_step=steps)
+    assert ("updates", "waiting", "schedule-install") in steps.calls
+
+
+def test_nothing_queued_means_done_not_waiting():
+    rec, steps = Recorder(state=FRESH), StepRecorder()
+    deps = make_deps(rec)  # propose returns None: already in place or refused
+    deps["offer_path_entry"] = lambda console, assume_yes, input_fn: "pending-unattended"
+    cli.main(["--yes"], console=console(), deps=deps, on_step=steps)
+    assert ("command", "done", None) in steps.calls

@@ -1,0 +1,190 @@
+"""Shared harness for the terminal app's tests: run an app headless, press keys, wait on events.
+
+``run_app`` drives one app inside ``asyncio.run`` with an overall timeout, and
+``press_within`` fails a test whose key press doesn't finish in time, so a frozen app fails
+fast instead of hanging the suite. No pytest-asyncio: each test runs its own event loop.
+
+Waiting is on events, never on the clock (ruling R18): ``wait_until`` polls a condition,
+and ``ready`` / ``on_top`` / ``mounted`` say when a screen or widget has really finished
+mounting, so a key pressed next lands where the test means it to.
+"""
+
+import asyncio
+import time
+from collections.abc import Awaitable, Callable
+
+import pytest
+from textual.app import App
+from textual.pilot import Pilot
+from textual.screen import Screen
+from textual.widget import Widget
+
+from tests.installer.engine.conftest import ctx_factory, fake  # noqa: F401 - shared fixtures
+
+HARNESS_CLOSE = -1
+"""The return code ``run_app`` closes an app with when the test left it running.
+
+No real app exits with it, so a test that asserts its app quit (code 0) still has to quit it.
+"""
+
+
+def run_app(
+    app: App,
+    scenario: Callable[[Pilot], Awaitable[None]],
+    *,
+    size: tuple[int, int] = (100, 32),
+    timeout: float = 20,
+) -> None:
+    """Run ``scenario`` against ``app`` headless, failing if it takes over ``timeout`` s.
+
+    When the scenario ends with the app still running, the app is closed the way a person
+    closes it, through ``App.exit`` (with :data:`HARNESS_CLOSE`). Textual's ``run_test``
+    would otherwise take the screens down without it: ``is_attached`` then stays True while
+    a screen's widgets are removed children first, so a worker result landing in that
+    window passes its ``is_attached`` guard and looks for a panel that is already gone, a
+    state the real app never reaches.
+
+    Args:
+        app: The Textual app.
+        scenario: ``async (pilot) -> None``: the test's steps.
+        size: The terminal size, as (columns, rows).
+        timeout: Seconds the whole run may take.
+    """
+
+    async def go() -> None:
+        async with app.run_test(size=size) as pilot:
+            await scenario(pilot)
+            if app.return_code is None:  # the test left it running: quit as a person would
+                app.exit(return_code=HARNESS_CLOSE)
+
+    asyncio.run(asyncio.wait_for(go(), timeout))
+
+
+async def press_within(pilot: Pilot, *keys: str, seconds: float = 3.0) -> None:
+    """Press each key in turn; fail the test when one doesn't complete in ``seconds``.
+
+    Args:
+        pilot: The app's pilot.
+        *keys: Key names, as ``Pilot.press`` takes them.
+        seconds: How long one press may take.
+    """
+    for k in keys:
+        try:
+            await asyncio.wait_for(pilot.press(k), seconds)
+        except TimeoutError:
+            pytest.fail(f"key {k!r} did not complete in {seconds}s")
+
+
+# ---- waiting on events, never on the clock (ruling R18) ----------------------------------
+#
+# ``push_screen`` and ``mount`` put a screen or widget in place at once; its ``compose`` and
+# ``on_mount`` run later on the message loop, and ``on_mount`` often moves focus. A test that
+# presses a key as soon as a screen is "on top" races that ``on_mount`` and loses under load.
+# Textual sets ``is_mounted`` only after Compose and Mount (``on_mount``) have been dispatched,
+# and a widget's compose awaits the mounting of every child it yields, so "this node and
+# everything under it is mounted" is the event to wait for.
+
+
+def ready(node: Widget) -> bool:
+    """True once ``node`` and every widget under it are mounted (composed, ``on_mount`` run).
+
+    Args:
+        node: A screen or widget.
+
+    Returns:
+        Whether a key pressed now reaches the node as it will stay, focus included.
+    """
+    return node.is_mounted and all(child.is_mounted for child in node.walk_children())
+
+
+def on_top(app: App, kind: type[Screen]) -> bool:
+    """True once a ``kind`` screen is the top screen and :func:`ready`.
+
+    Args:
+        app: The running app.
+        kind: The screen class expected on top.
+
+    Returns:
+        Whether the top screen is a ready ``kind``.
+    """
+    screen = app.screen
+    return isinstance(screen, kind) and ready(screen)
+
+
+def mounted(node: Widget, selector: str) -> bool:
+    """True once ``selector`` matches under ``node`` and every match is :func:`ready`.
+
+    ``query`` finds a widget the moment ``mount`` inserts it, before its ``compose`` has run:
+    a card found that way can still be empty.
+
+    Args:
+        node: Where to look (a screen or widget).
+        selector: A CSS selector.
+
+    Returns:
+        Whether at least one match exists and all of them are ready.
+    """
+    found = node.query(selector)
+    return bool(found) and all(ready(match) for match in found)
+
+
+def describe(app: App) -> str:
+    """The app's state in a few lines, for a test that gave up waiting.
+
+    Args:
+        app: The app.
+
+    Returns:
+        The screen stack (with each screen's readiness), the focused widget and the workers.
+    """
+    stack = [f"{type(s).__name__}{'' if ready(s) else ' (not ready)'}" for s in app.screen_stack]
+    workers = [f"{w.name or '?'}[{w.group}]={w.state.name}" for w in app.workers]
+    return f"stack={stack}\nfocused={app.focused!r}\nworkers={workers}"
+
+
+async def wait_until(pilot: Pilot, condition: Callable[[], object], seconds: float = 5.0) -> None:
+    """Pause until ``condition()`` is true; fail the test (with the app's state) if it isn't.
+
+    Args:
+        pilot: The app's pilot.
+        condition: What to wait for, checked between short pauses.
+        seconds: How long to wait before failing.
+    """
+    deadline = time.monotonic() + seconds
+    while not condition():
+        if time.monotonic() > deadline:
+            pytest.fail(f"condition not met within {seconds}s\n{describe(pilot.app)}")
+        await pilot.pause(0.02)
+
+
+async def focus_and_press(pilot: Pilot, widget: Widget, *keys: str) -> None:
+    """Focus ``widget`` once its screen is ready, wait until it has the focus, then press.
+
+    ``Widget.focus`` lands on a later turn of the message loop, and a screen's ``on_mount``
+    may move the focus after the test's own call: both are waited out here.
+
+    Args:
+        pilot: The app's pilot.
+        widget: The widget to press the keys on.
+        *keys: Key names, as ``Pilot.press`` takes them.
+    """
+    await wait_until(pilot, lambda: ready(widget.screen))
+    widget.focus()
+    await wait_until(pilot, lambda: pilot.app.focused is widget)
+    await press_within(pilot, *keys)
+
+
+def reads_in_flight(app: App) -> bool:
+    """True while any control-center tab on the top screen still waits for an engine read.
+
+    The tabs keep the reads they started in ``_inflight``. A test whose run ends a flow
+    (which makes every tab read again) waits for those reads to land before it closes the
+    app, so it never ends in the middle of a redraw.
+
+    Args:
+        app: The running app.
+
+    Returns:
+        Whether a tab has a read in flight.
+    """
+    return any(getattr(node, "_inflight", None) for node in app.screen.query("*"))

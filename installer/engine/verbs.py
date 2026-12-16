@@ -6,7 +6,18 @@ from dataclasses import asdict
 from pathlib import Path
 
 from installer import ui
-from installer.engine import bundle, cards, display, jsonout, pending, plan, settings
+from installer.engine import (
+    bundle,
+    cards,
+    display,
+    history,
+    jsonout,
+    metrics,
+    pending,
+    plan,
+    progress,
+    settings,
+)
 from installer.engine.levels import Route
 from installer.errors import Evidence, SetupError
 
@@ -92,6 +103,115 @@ def errors_verb(args, ctx):
     for c in found:
         when = c["at"] or "unknown time"
         _say(ctx, f"{c['code']}  {when}  {c['summary']}")
+    return jsonout.EXIT_OK
+
+
+def _cell(value):
+    """A history field as safe one-line table text (the file is hand-editable)."""
+    return display.escaped(display.one_line(value, limit=40))
+
+
+def history_verb(args, ctx):
+    """Show recent installs and updates, newest first.
+
+    Args:
+        args: Parsed arguments: ``limit`` (most runs), ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        Exit code 0.
+    """
+    runs = history.read(ctx.state_dir(), limit=max(args.limit, 0))
+    if args.json:
+        jsonout.emit({"schema": 1, "kind": "history", "runs": runs})
+        return jsonout.EXIT_OK
+    if not runs:
+        _say(ctx, "No runs recorded.")
+        return jsonout.EXIT_OK
+    from rich.table import Table
+
+    table = Table(show_header=True, header_style="bold")
+    for col in ("When", "Flow", "Result", "Seconds", "Who", "Vectors", "Entities"):
+        table.add_column(col)
+    for r in runs:
+        result = "OK" if r.get("ok") else f"FAILED {r.get('code') or ''}".strip()
+        table.add_row(
+            _cell(r.get("at", "")),
+            _cell(r.get("flow", "")),
+            _cell(result),
+            _cell(r.get("seconds", "")),
+            _cell(r.get("actor", "")),
+            "" if r.get("points") is None else _cell(r["points"]),
+            "" if r.get("entities") is None else _cell(r["entities"]),
+        )
+    ctx.console.print(table)
+    return jsonout.EXIT_OK
+
+
+def _size(n):
+    """Bytes as a short human string, or ``unknown`` when the runtime gave none."""
+    if n is None:
+        return "unknown"
+    value = float(n)
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1000 or unit == "GB":
+            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1000
+    return "unknown"  # unreachable
+
+
+def metrics_verb(args, ctx):
+    """Show graph, container and volume numbers; an unreadable section says why.
+
+    Args:
+        args: Parsed arguments: ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        Exit code 0, even when some sections are unavailable.
+    """
+    quiet = jsonout.stdout_to_stderr() if args.json else contextlib.nullcontext()
+    with quiet:
+        doc = metrics.collect(ctx)
+    if args.json:
+        jsonout.emit(doc)
+        return jsonout.EXIT_OK
+    from rich.table import Table
+
+    def table(title, *cols):
+        t = Table(title=title, show_header=True, header_style="bold")
+        for col in cols:
+            t.add_column(col)
+        return t
+
+    if doc["graph"] is not None:
+        t = table("Graph", "Release", "Vectors", "Entities", "Edges", "Top entity types")
+        for g in doc["graph"]:
+            top = ", ".join(f"{display.one_line(k, limit=30)} {n}" for k, n in g["types"][:3])
+            t.add_row(
+                display.escaped(g["release"] or "(single release)"),
+                str(g["points"]),
+                str(g["entities"]),
+                str(g["edges"]),
+                display.escaped(top),
+            )
+        ctx.console.print(t)
+    if doc["services"] is not None:
+        t = table("Containers", "Service", "State", "Memory", "CPU")
+        for s in doc["services"]:
+            mem = "" if s["mem_used_bytes"] is None else _size(s["mem_used_bytes"])
+            cpu = "" if s["cpu_percent"] is None else f"{s['cpu_percent']:.1f}%"
+            t.add_row(s["name"], s["state"], mem, cpu)
+        ctx.console.print(t)
+    if doc["volumes"] is not None:
+        t = table("Volumes", "Volume", "Size")
+        for v in doc["volumes"]:
+            t.add_row(display.escaped(v["name"]), "—" if v["bytes"] is None else _size(v["bytes"]))
+        ctx.console.print(t)
+    if doc["disk_free_bytes"] is not None:
+        _say(ctx, f"Free disk: {_size(doc['disk_free_bytes'])}")
+    for section, card in doc["unavailable"].items():
+        _say(ctx, f"{section}: unavailable. [{card['code']}] {card['summary']} {card['fix']}")
     return jsonout.EXIT_OK
 
 
@@ -300,7 +420,9 @@ def install_answers_verb(args, ctx, *, deps=None):
             doc = plan.build_install_plan(ctx, launcher=False)
             path = Path(args.answers) if args.answers else None
             answers = plan.parse_answers(doc, args.answer, path)
-            result = plan.apply_install(ctx, doc, answers, deps=deps)
+            result = plan.apply_install(
+                ctx, doc, answers, deps=deps, on_step=progress.from_env(ctx.env, now=ctx.now)
+            )
         except SetupError as err:
             failure = err
         else:
@@ -444,7 +566,13 @@ def flow_json_verb(args, ctx, *, kind, argv, deps, get_deps, input_fn):
 
     started = ctx.now().isoformat(timespec="seconds")
     with jsonout.stdout_to_stderr():
-        code = cli.main(argv, console=ctx.console, deps=deps, input_fn=input_fn)
+        code = cli.main(
+            argv,
+            console=ctx.console,
+            deps=deps,
+            input_fn=input_fn,
+            on_step=progress.from_env(ctx.env, now=ctx.now),
+        )
         report = _status_document(ctx, get_deps)
     raised = [
         c

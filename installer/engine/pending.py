@@ -16,6 +16,7 @@ import json
 import re
 import secrets
 from dataclasses import asdict, dataclass, fields
+from datetime import datetime
 from pathlib import Path
 
 from installer import runlog, ui
@@ -25,7 +26,7 @@ from installer.engine import (
     display,
     release_changes,  # noqa: F401 - importing it registers the release kinds
 )
-from installer.engine.changes import KIND_PATTERN, REGISTRY, fingerprint
+from installer.engine.changes import KIND_PATTERN, REGISTRY, Preview, fingerprint
 from installer.engine.files import write_private
 from installer.engine.levels import actor
 from installer.errors import SetupError
@@ -359,6 +360,123 @@ def render(console, preview):
     say(f"  Undo: {preview.undo}")
 
 
+@dataclass(frozen=True)
+class PreparedApproval:
+    """A waiting change, ready for a person to review and then apply.
+
+    Attributes:
+        proposal: The waiting Proposal.
+        preview: The `Preview` built from the machine as it is now, under ``pinned_now``.
+        fingerprint: `fingerprint` of that preview; `apply_prepared` refuses if the
+            machine has moved so that a rebuilt preview no longer matches it.
+        pinned_now: The one clock reading the preview and the apply share, so a backup
+            name stamped from it is the one the person saw.
+    """
+
+    proposal: Proposal
+    preview: Preview
+    fingerprint: str
+    pinned_now: datetime
+
+
+def _pin(ctx, moment):
+    """``ctx`` with its clock fixed at ``moment``."""
+    return dataclasses.replace(ctx, now=lambda: moment)
+
+
+def prepare_approval(ctx, id):
+    """Build what a person reviews before approving, without applying anything.
+
+    Needs no terminal, so an app can show its own review and call `apply_prepared` after.
+
+    Args:
+        ctx: The EngineContext.
+        id: The proposal's id.
+
+    Returns:
+        A `PreparedApproval`.
+
+    Raises:
+        SetupError: EMB-81 when nothing with that id is waiting; EMB-72 when its kind is
+            unknown or no longer fits; EMB-82 when the change is already in place (the
+            proposal is marked applied, "already done", and its rivals withdrawn).
+    """
+    proposal = _waiting(ctx, id)
+    change = _change(proposal.kind)
+    if change.is_done(ctx, proposal.params):
+        _resolve(ctx, proposal, "applied", ALREADY_DONE)
+        _withdraw_rivals(ctx, proposal)
+        raise SetupError(
+            "EMB-82",
+            f"Already done: nothing to change for {proposal.kind}.",
+            "Nothing to do: the change is already in place.",
+        )
+    moment = ctx.now()
+    preview = change.preview(_pin(ctx, moment), proposal.params)
+    return PreparedApproval(proposal, preview, fingerprint(preview), moment)
+
+
+def apply_prepared(ctx, prepared):
+    """Apply a prepared change on a person's yes, if the machine still matches it.
+
+    Args:
+        ctx: The EngineContext (``--yes`` never answers for the person).
+        prepared: What `prepare_approval` returned.
+
+    Returns:
+        The Proposal, "applied".
+
+    Raises:
+        NeedsPerson: When ``ctx.interactive`` is false.
+        SetupError: EMB-72 when the preview rebuilt now differs from the one the person
+            saw (nothing is applied); EMB-81 when the proposal isn't waiting any more;
+            EMB-82 (or the applier's own error) when applying failed, after the proposal
+            is marked failed. An applier that raises anything else is a bug: the proposal
+            is marked failed and EMB-99 is raised.
+    """
+    proposal = prepared.proposal
+    if not ctx.interactive:
+        raise NeedsPerson(proposal.id)
+    proposal = _waiting(ctx, proposal.id)
+    change = _change(proposal.kind)
+    pinned = _pin(ctx, prepared.pinned_now)
+    preview = change.preview(pinned, proposal.params)
+    if fingerprint(preview) != prepared.fingerprint:
+        raise SetupError(
+            "EMB-72",
+            f"{display.clean(proposal.kind)} changed while you were looking at it.",
+            "Nothing was applied. Review the change as it stands now and approve again: "
+            f"embeddington approve {proposal.id}",
+            fix_command=f"embeddington approve {proposal.id}",
+        )
+    proposal.preview, proposal.fingerprint = preview.to_dict(), fingerprint(preview)
+    try:
+        result = change.apply(pinned, proposal.params)
+    except SetupError as err:
+        _resolve(ctx, proposal, "failed", f"{err.code} {err.friendly}")
+        raise
+    except Exception as exc:  # noqa: BLE001 - an applier bug must not leave it "pending"
+        err = cards.unexpected_error(exc)
+        _resolve(ctx, proposal, "failed", f"{err.code} {err.friendly}")
+        raise err from exc
+    if not change.is_done(ctx, proposal.params):
+        again = " ".join(
+            ["embeddington propose", proposal.kind]
+            + [f"{key}={value}" for key, value in proposal.params.items()]
+        )
+        err = SetupError(
+            "EMB-82",
+            f"{preview.title}: the change didn't take. It reported: {result}",
+            f"Fix what stopped it, then propose the change again: {again}",
+            fix_command=again,
+        )
+        _resolve(ctx, proposal, "failed", f"{err.code} {err.friendly}")
+        raise err
+    _resolve(ctx, proposal, "applied", result)
+    _withdraw_rivals(ctx, proposal)
+    return proposal
+
+
 def approve(ctx, id):
     """Show a waiting change to the person at this terminal and apply it on their yes.
 
@@ -389,62 +507,30 @@ def approve(ctx, id):
     if not ctx.interactive:
         raise NeedsPerson(id)
     proposal = _waiting(ctx, id)
-    change = _change(proposal.kind)
 
     def say(text):
         display.say(ctx.console, text)
 
-    if change.is_done(ctx, proposal.params):
-        _resolve(ctx, proposal, "applied", ALREADY_DONE)
-        _withdraw_rivals(ctx, proposal)
-        say(f"Already done: nothing to change for {proposal.kind}.")
-        return proposal
-
-    # What the person sees and what gets applied both come from the machine as it is now
-    # and the proposal's params; the stored preview only feeds the fingerprint check.
-    # One clock reading serves both, so a name stamped from it (a backup) is the same in
-    # the preview, the undo note and on disk however long the person takes to answer.
-    moment = ctx.now()
-    pinned = dataclasses.replace(ctx, now=lambda: moment)
-    preview = change.preview(pinned, proposal.params)
+    try:
+        prepared = prepare_approval(ctx, id)
+    except SetupError as err:
+        if err.code == "EMB-82":  # already in place: prepare marked it applied
+            say(f"Already done: nothing to change for {proposal.kind}.")
+            return get(ctx, id)
+        raise
     reason = f": {proposal.why}" if proposal.why else "."
     say(f"Proposed by {proposal.proposed_by} at {proposal.proposed_at}{reason}")
     if proposal.params:
         say("With: " + ", ".join(f"{key}={value}" for key, value in proposal.params.items()))
-    if fingerprint(preview) != proposal.fingerprint:
+    if prepared.fingerprint != proposal.fingerprint:
         say(MOVED)
-    render(ctx.console, preview)
+    render(ctx.console, prepared.preview)
     if not ui.confirm(ctx.console, "Apply this change?", default=False, input_fn=ctx.input_fn):
         say(f"Left waiting. Approve it later with: embeddington approve {proposal.id}")
         return proposal
-
-    proposal.preview, proposal.fingerprint = preview.to_dict(), fingerprint(preview)
-    try:
-        result = change.apply(pinned, proposal.params)
-    except SetupError as err:
-        _resolve(ctx, proposal, "failed", f"{err.code} {err.friendly}")
-        raise
-    except Exception as exc:  # noqa: BLE001 - an applier bug must not leave it "pending"
-        err = cards.unexpected_error(exc)
-        _resolve(ctx, proposal, "failed", f"{err.code} {err.friendly}")
-        raise err from exc
-    if not change.is_done(ctx, proposal.params):
-        again = " ".join(
-            ["embeddington propose", proposal.kind]
-            + [f"{key}={value}" for key, value in proposal.params.items()]
-        )
-        err = SetupError(
-            "EMB-82",
-            f"{preview.title}: the change didn't take. It reported: {result}",
-            f"Fix what stopped it, then propose the change again: {again}",
-            fix_command=again,
-        )
-        _resolve(ctx, proposal, "failed", f"{err.code} {err.friendly}")
-        raise err
-    _resolve(ctx, proposal, "applied", result)
-    _withdraw_rivals(ctx, proposal)
-    say(result)
-    return proposal
+    applied = apply_prepared(ctx, prepared)
+    say(applied.result)
+    return applied
 
 
 def _withdraw_rivals(ctx, applied):

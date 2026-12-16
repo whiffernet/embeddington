@@ -32,6 +32,8 @@ original shape with no `kind`:
 | `embeddington propose`         | `propose`                               |
 | `embeddington reject`          | `reject`                                |
 | `embeddington errors`          | `errors`                                |
+| `embeddington history`         | `history`                               |
+| `embeddington metrics`         | `metrics`                               |
 | `embeddington logs`            | `logs`                                  |
 | `embeddington bundle`          | `bundle`                                |
 
@@ -69,8 +71,9 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   touched.
 - `embeddington stop` (`--json`): stop the containers. Your data stays.
 - `embeddington install` (`--yes`, `--plan`, `--answers FILE`, `--answer KEY=VALUE`,
-  `--json`): with no flags it opens the wizard. `--plan` prints what an install would do and
-  changes nothing; it wins over the other flags. `--answers FILE` (a JSON object) or
+  `--json`, `--plain`): with no flags it opens the app on the install flow (`--plain`: the
+  wizard). `--plan` prints what an install would do and changes nothing; it wins over the
+  other flags. `--answers FILE` (a JSON object) or
   repeated `--answer KEY=VALUE` installs with your answers to the plan's questions: changes
   that are Just do it run, the rest wait in Pending (exit 3). `--json` goes with `--plan` or
   `--answers`. Answers that don't match the plan are [EMB-73](troubleshooting.md#emb-73).
@@ -153,6 +156,21 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   proposed is [EMB-81](troubleshooting.md#emb-81).
 - `embeddington reject ID` (`--json`): drop a waiting change without applying it.
 - `embeddington errors` (`--json`): the most recent error cards, newest first.
+- `embeddington history` (`--limit N`, `--json`): your recent installs and updates, newest
+  first: when, which flow, whether it worked (with the error code if not), how long it took,
+  who ran it, the vector and entity counts when the run proved them, and `waiting`: true
+  when the run left a change for you in Pending (so a failed run with `waiting` was
+  paused, not broken). `--json` prints
+  `{"schema": 1, "kind": "history", "runs": [...]}`.
+- `embeddington metrics` (`--json`): what the graph and the containers hold right now:
+  vectors, entities and edges per release (with the most common entity types and
+  relationship predicates), each service's state, memory and CPU, each volume's size, and
+  the free disk. A part that can't be read (the container runtime is stopped, the graph
+  refuses the password) is left out with its error code and fix, and the command still
+  exits 0. `--json` prints
+  `{"schema": 1, "kind": "metrics", "graph": [...], "services": [...], "volumes": [...],
+  "disk_free_bytes": N, "unavailable": {...}}`, where an unreadable part is `null` and its
+  card sits under `unavailable`.
 - `embeddington logs` (`--service qdrant|arango|embed`, `--lines N`, `--json`): recent
   container logs with secrets masked. `--lines` takes 1 to 1000 (default 100).
 - `embeddington bundle` (`--no-copy`, `--json`): write one Markdown file with versions,
@@ -204,6 +222,7 @@ curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/instal
 | `--yes`          | Install with the recommended answers, asking nothing (same as `EMBEDDINGTON_YES=1`) |
 | `--plan --json`  | Print what it would do as one JSON document; changes nothing                     |
 | `--answers FILE` | Install with your answers to the plan's questions, then print the result as one JSON document |
+| `--plain`        | Use the plain text wizard instead of the app                                     |
 | `--help`         | List the flags                                                                  |
 
 `--plan` needs `--json`, and `--json` needs `--plan` or `--answers`; anything else exits 2.

@@ -4,11 +4,12 @@
 #   curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/install.sh | bash
 #
 # Deliberately boring: check prerequisites, clone, venv, pip install, then exec the
-# Rich TUI (embeddington-setup), which owns everything interesting. Errors print a
+# app (`embeddington`; --plain: the plain wizard), which owns everything interesting. Errors print a
 # stable EMB-nn code; docs/troubleshooting.md is keyed on them.
 # Options go after `bash -s --` when piped (`--help` lists them): --yes (unattended, the
 # same as EMBEDDINGTON_YES=1), --plan --json (the plan as JSON; changes nothing) and
-# --answers FILE (install with those answers; the result as JSON). Install dir:
+# --answers FILE (install with those answers; the result as JSON) and --plain (the plain
+# text wizard, not the app). Install dir:
 # EMBEDDINGTON_INSTALL_DIR (default ~/embeddington). Clone source override (CI):
 # EMBEDDINGTON_CLONE_URL.
 set -euo pipefail
@@ -80,6 +81,7 @@ With no options it installs, asking a few questions in your terminal.
                    ($XDG_CACHE_HOME/embeddington when that is set).
   --answers FILE   Install with your answers to the plan's questions (a JSON object
                    in FILE), then print the result as one JSON document.
+  --plain          Use the plain text wizard instead of the app.
   --help           Show this help.
 EMB_USAGE
 }
@@ -103,12 +105,13 @@ expand_home() {
   esac
 }
 
-# parse_flags [args...] — sets PLAN, JSON, YES and ANSWERS. Exits 0 after --help, 2 on a
+# parse_flags [args...] — sets PLAN, JSON, YES, PLAIN and ANSWERS. Exits 0 after --help, 2 on a
 # usage error. --plan wins over --answers and --yes, as it does for `embeddington install`.
 parse_flags() {
   PLAN=0
   JSON=0
   ANSWERS=""
+  PLAIN=""
   YES="${EMBEDDINGTON_YES:-}"
   # Read by fail and on_exit: this run's own, never whatever the environment held.
   JSON_KIND=""
@@ -119,6 +122,7 @@ parse_flags() {
       --plan) PLAN=1 ;;
       --json) JSON=1 ;;
       --yes) YES=1 ;;
+      --plain) PLAIN=1 ;;
       --answers)
         if [ "$#" -lt 2 ]; then usage_error "--answers needs a file: --answers FILE"; fi
         case "$2" in "" | -*) usage_error "--answers needs a file: --answers FILE" ;; esac
@@ -656,7 +660,9 @@ install_folder() {
 
 # --- Handoff --------------------------------------------------------------------
 # hand_off — exec what comes next, from the clone: with --answers, `embeddington install`
-# applies them and prints the result on fd 3 (the real stdout); otherwise the wizard.
+# applies them and prints the result on fd 3 (the real stdout); otherwise the app (or, with
+# --plain, the plain wizard: ${PLAIN:+--plain} passes it on). The app only when stdout is a
+# terminal too; with stdout piped or logged it is the plain wizard, as before the app.
 # ${YES:+--yes} expands to nothing when unset — bash-3.2-safe (an empty array
 # expansion under set -u would abort on stock macOS). Unattended mode never reads
 # a prompt, so it never gets the /dev/tty redirect — headless boxes have none.
@@ -675,6 +681,11 @@ hand_off() {
     exec .venv/bin/embeddington install --answers "$ANSWERS" --json 1>&3 3>&-
   fi
   if [ -z "$YES" ] && [ "$INTERACTIVE" -eq 1 ]; then
+    # The app needs a terminal on stdout too: with stdout piped or logged (| tee, > file),
+    # bare `embeddington` would only print the status report and install nothing.
+    if [ -t 1 ]; then
+      exec .venv/bin/embeddington ${PLAIN:+--plain} < /dev/tty
+    fi
     exec .venv/bin/embeddington-setup < /dev/tty
   else
     exec .venv/bin/embeddington-setup ${YES:+--yes}
