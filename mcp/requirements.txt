@@ -14,6 +14,6 @@ regex>=2024.1.1
 # (test_find_candidate_sets_parity, beside the store) has the final say on stemming
 # equivalence.
 snowballstemmer==2.2.0
-python-dotenv>=1.2.2
+python-dotenv>=1.2.4
 httpx>=0.28.1
 pydantic>=2.13.4
