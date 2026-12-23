@@ -292,3 +292,24 @@ def test_memory_warns_below_six_gib(ctx_factory, monkeypatch):
     assert "6-8 GB" in low.evidence["wanted"] and low.evidence["detected"] == "4.0 GB"
     assert _memory(ctx_factory, monkeypatch, 16).state == "OK"
     assert findings.MIN_RAM_GIB == 6
+
+
+def test_a_mac_with_14_gb_free_is_told_it_needs_more_before_a_first_install(ctx_factory):
+    ctx = dataclasses.replace(ctx_factory(platform="darwin"), which=lambda _n: None)
+
+    def disk():
+        rows = findings.collect_findings(
+            ctx,
+            runtimes=[],
+            connect=lambda _p: False,
+            disk_usage=lambda _p: type("U", (), {"free": 14 * 2**30})(),
+        )
+        return next(f for f in rows if f.key == "disk")
+
+    first = disk()
+    assert first.ok is False and "needs at least 15" in first.evidence["detail"]
+    cursor = findings.state_paths.default_cursor_path(ctx.env, ctx.home)
+    cursor.parent.mkdir(parents=True, exist_ok=True)
+    cursor.write_text("x")
+    again = disk()  # it already holds data: an update must not be held up
+    assert again.state == "OK" and again.ok is not False

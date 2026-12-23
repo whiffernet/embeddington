@@ -25,6 +25,7 @@ from qdrant_client import models as qmodels
 
 from consumer import release_client, restore_ops, updater, writers
 from consumer.cursor_store import read_cursor
+from consumer.releases import add as add_mod
 from consumer.releases import errors, state
 from consumer.releases import migrate as migrate_mod
 from consumer.releases.drop import backups_dir, drop_release
@@ -476,6 +477,19 @@ def test_migrate_reports_each_add_as_it_lands_and_not_a_failed_one(tmp_path):
         )
 
     assert heard == [("a", ["a"])]  # a, once it was held; never b
+
+
+def test_a_migrate_on_a_mac_is_not_asked_for_a_first_installs_disk(tmp_path, monkeypatch):
+    """Its first add runs after the wipe: a refusal there would leave the stores empty (#224)."""
+    monkeypatch.setattr(add_mod, "_on_mac", lambda: True)
+    stack = legacy_stack(tmp_path)
+    stack.recorder.free = max(
+        e.baseline_size_bytes + e.disk_estimate_bytes for e in stack.index.releases
+    )
+
+    _migrate(stack, MigrateFakes(stack))
+
+    assert set(state.load(stack.state_dir).held) == {"a", "b"}
 
 
 def test_migrate_resumes_after_a_failed_add(tmp_path):

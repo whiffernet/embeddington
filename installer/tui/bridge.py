@@ -25,7 +25,7 @@ from rich.console import Console
 from consumer import state_paths
 from consumer.releases import state as release_state_mod
 from consumer.releases.sizes import human_size
-from installer import import_step, install_record, release_choice
+from installer import disk_room, import_step, install_record, release_choice
 from installer.cron import normalize_time
 from installer.engine import (
     bundle,
@@ -264,7 +264,12 @@ class Bridge:
         Returns:
             One `PathCheck` per check.
         """
-        return paths.check_install_dir(path, home=self.ctx.home, platform=self.ctx.platform)
+        return paths.check_install_dir(
+            path,
+            home=self.ctx.home,
+            platform=self.ctx.platform,
+            holds_data=disk_room.holds_data(self.ctx.env, self.ctx.home),
+        )
 
     @_guarded
     def status(self) -> dict:

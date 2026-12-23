@@ -21,9 +21,11 @@ from __future__ import annotations
 
 import builtins
 import contextlib
+import errno
 import http.client
 import json
 import re
+import shutil
 import socket
 import urllib.error
 from collections.abc import Callable
@@ -388,17 +390,60 @@ def _rule_for(exc: BaseException) -> _Rule | None:
     return None
 
 
+# With less than this left, a store that failed to write most likely had no room.
+_ALMOST_FULL_BYTES = 5_000_000_000
+# The packages of the store clients, whose own errors no rule covers.
+_STORE_CLIENTS = ("qdrant_client.", "arango.")
+_NO_SPACE = frozenset({errno.ENOSPC, errno.EDQUOT})
+
+
+def _filled_up(exc: BaseException, rule: _Rule | None, work_dir: Path | None) -> SetupError | None:
+    """EMB-91 when a write failed because the disk filled up, else None.
+
+    "No space left" says so itself. A store whose container runtime's virtual disk can't grow
+    says it in other ways: a 500 from the store, or an input/output error (#224). Those count
+    only with the disk almost full.
+    """
+    code = exc.errno if isinstance(exc, OSError) else None
+    store_failed = (
+        code == errno.EIO
+        or f"{type(exc).__module__}.".startswith(_STORE_CLIENTS)
+        or (rule is not None and rule.build is _stores and not isinstance(exc, RecordError))
+    )
+    if work_dir is None or not (store_failed or code in _NO_SPACE):
+        return None
+    folder = Path(work_dir)
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent
+    try:
+        free = shutil.disk_usage(folder).free
+    except OSError:
+        return None
+    if free >= _ALMOST_FULL_BYTES and code not in _NO_SPACE:
+        return None
+    sure = "the disk filled up" if code in _NO_SPACE else "the disk most likely filled up"
+    return _card(
+        "EMB-91",
+        f"A step that writes your data failed ({type(exc).__name__}): {sure}. "
+        f"{human_size(free)} of disk is free now.",
+        f"Free some space on the disk that holds {work_dir}, then run the same command again. "
+        "If it repeats, " + BUNDLE_FIX[0].lower() + BUNDLE_FIX[1:],
+        rerun=True,
+    )
+
+
 def release_error(exc: BaseException, *, work_dir: Path | None = None) -> SetupError:
     """Turn anything a release change raised into its card.
 
     A SetupError is returned unchanged. Otherwise the first row of the table that covers the
-    error gives its code and words; an error no row covers is EMB-99, which names only the
+    error gives its code and words. A write that failed for want of disk is EMB-91
+    (see `_filled_up`); any other error no row covers is EMB-99, which names only the
     exception's class (its message can carry secrets). A note the engine added to the exception
     (a drop's rollback says how it went) is kept at the end of the card's text.
 
     Args:
         exc: The exception.
-        work_dir: Where downloads go, named by the not-enough-disk card.
+        work_dir: Where downloads go, named by the disk cards.
 
     Returns:
         The card.
@@ -406,7 +451,9 @@ def release_error(exc: BaseException, *, work_dir: Path | None = None) -> SetupE
     if isinstance(exc, SetupError):
         return exc
     rule = _rule_for(exc)
-    err = rule.build(rule.code, exc, work_dir) if rule else cards.unexpected_error(exc)
+    err = _filled_up(exc, rule, work_dir)
+    if err is None:
+        err = rule.build(rule.code, exc, work_dir) if rule else cards.unexpected_error(exc)
     notes = " ".join(str(n) for n in getattr(exc, "__notes__", ()) if n)
     if notes:
         err = SetupError(

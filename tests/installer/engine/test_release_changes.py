@@ -6,6 +6,7 @@ a network, a container runtime or a real store.
 """
 
 import copy
+import errno
 import inspect
 import json
 import urllib.error
@@ -17,11 +18,13 @@ from consumer import restore_ops
 from consumer.releases import errors as rel_errors
 from consumer.releases import state as state_mod
 from consumer.releases.index import feed_client, human_size, parse_index
+from consumer.writers import StoreWriteError
 from embeddington.errors import (
     ChainGapError,
     ChecksumError,
     EmbeddingtonError,
     ManifestError,
+    RecordError,
     SchemaVersionError,
 )
 from installer import errors as setup_errors
@@ -236,6 +239,71 @@ def test_not_enough_disk_names_both_numbers_and_the_work_folder(tmp_path):
     )
     assert "5.0 GB" in err.friendly and "1.2 GB" in err.friendly
     assert str(tmp_path / "work") in err.fix
+
+
+def _qdrant_refused():
+    """A store client's own error, as Qdrant's UnexpectedResponse reaches the card."""
+    cls = type("UnexpectedResponse", (Exception,), {"__module__": "qdrant_client.http.exceptions"})
+    return cls("500")
+
+
+def _free(monkeypatch, free):
+    monkeypatch.setattr(
+        release_cards.shutil, "disk_usage", lambda _p: SimpleNamespace(free=free, total=0, used=0)
+    )
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [_qdrant_refused(), StoreWriteError("no"), OSError(errno.EIO, "Input/output error")],
+    ids=["qdrant", "store-write", "io-error"],
+)
+def test_a_store_failure_on_a_full_disk_says_the_disk_filled_up(monkeypatch, tmp_path, exc):
+    """#224: a Mac's full disk reached people as "Something unexpected went wrong"."""
+    _free(monkeypatch, 3_000_000_000)
+    err = release_cards.release_error(exc, work_dir=tmp_path)
+    assert err.code == "EMB-91" and err.rerun
+    assert "3.0 GB of disk is free" in err.friendly and "most likely filled up" in err.friendly
+    assert type(exc).__name__ in err.friendly
+    assert "Nothing was changed" not in err.friendly  # part of the release may be in
+    assert str(tmp_path) in err.fix
+
+    _free(monkeypatch, 50_000_000_000)  # with room left, the disk isn't blamed
+    assert release_cards.release_error(exc, work_dir=tmp_path).code in {"EMB-45", "EMB-99"}
+
+
+def test_no_space_left_is_a_full_disk_whatever_is_free_afterwards(monkeypatch, tmp_path):
+    """The failed add removes its downloads, so there can be room again by now."""
+    _free(monkeypatch, 50_000_000_000)
+    err = release_cards.release_error(OSError(errno.ENOSPC, "No space left"), work_dir=tmp_path)
+    assert err.code == "EMB-91" and "filled up" in err.friendly
+
+
+@pytest.mark.parametrize(
+    ("exc", "code"),
+    [
+        (KeyError("x"), "EMB-99"),  # our own bug
+        (FileNotFoundError(2, "gone"), "EMB-99"),
+        (json.JSONDecodeError("bad", "{", 0), "EMB-99"),
+        (RecordError("bad record"), "EMB-45"),
+        (ConnectionError("no network"), "EMB-41"),
+        (rel_errors.InstallBusy(), "EMB-94"),
+    ],
+    ids=lambda v: type(v).__name__ if isinstance(v, Exception) else v,
+)
+def test_an_almost_full_disk_is_not_blamed_for_other_errors(monkeypatch, tmp_path, exc, code):
+    _free(monkeypatch, 1_000_000_000)
+    assert release_cards.release_error(exc, work_dir=tmp_path).code == code
+
+
+def test_a_disk_that_cannot_be_measured_or_named_leaves_the_error_as_it_was(monkeypatch, tmp_path):
+    assert release_cards.release_error(_qdrant_refused()).code == "EMB-99"  # no folder known
+
+    def broken(_path):
+        raise OSError("gone")
+
+    monkeypatch.setattr(release_cards.shutil, "disk_usage", broken)
+    assert release_cards.release_error(_qdrant_refused(), work_dir=tmp_path).code == "EMB-99"
 
 
 def test_a_damaged_state_file_is_never_blamed_on_the_feed():

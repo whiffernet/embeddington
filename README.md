@@ -118,8 +118,8 @@ One rug, not a stack of them.
 No account, no token, no access request — the download is a plain HTTPS GET.
 
 Linux, macOS (Intel **and** Apple Silicon), and Windows via WSL2; it all runs in containers.
-Room for it: about 11 GB of disk with all three releases (less with fewer) and 6–8 GB of RAM
-([itemized](docs/configuration.md#how-much-room-youll-need-storage)).
+Room for it: about 11 GB of disk with all three releases (on a Mac, start with 35 GB free: the
+first install is a hungry one) and 6–8 GB of RAM ([itemized](docs/configuration.md#how-much-room-youll-need-storage)).
 
 ---
 

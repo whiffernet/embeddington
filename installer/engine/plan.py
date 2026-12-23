@@ -22,7 +22,7 @@ import re
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
-from installer import cron, docker_ladder, path_shim, release_choice
+from installer import cron, disk_room, docker_ladder, path_shim, release_choice
 from installer.docker_probe import find_runtimes, rank_runtimes
 from installer.engine import cards, jsonout, paths, settings
 from installer.engine.appliers import RuntimeInstall
@@ -125,8 +125,12 @@ def _install_dir_question(ctx, install_dir):
     shown = str(install_dir) if install_dir else DEFAULT_INSTALL_DIR
     target = Path(install_dir) if install_dir else ctx.home / "embeddington"
 
+    holds_data = disk_room.holds_data(ctx.env, ctx.home)
+
     def check(folder):
-        return paths.check_install_dir(folder, home=ctx.home, platform=ctx.platform)
+        return paths.check_install_dir(
+            folder, home=ctx.home, platform=ctx.platform, holds_data=holds_data
+        )
 
     checks = check(target)
     refused = [c for c in checks if c.level == "refuse"]
