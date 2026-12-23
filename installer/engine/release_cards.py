@@ -27,6 +27,7 @@ import json
 import re
 import shutil
 import socket
+import ssl
 import urllib.error
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -262,6 +263,17 @@ def _checksum(code, _exc, _work_dir):
 
 
 def _download(code, exc, _work_dir):
+    if isinstance(getattr(exc, "reason", None), ssl.SSLCertVerificationError):
+        return _card(
+            code,
+            "A download from the release feed was stopped: the certificate this network "
+            "answers with isn't one Python trusts. Company networks that inspect secure "
+            "traffic do this.",
+            "Run the same command again on another network, such as a phone hotspot. Or, if you "
+            "have a file with the public certificates and your company's, point SSL_CERT_FILE "
+            "at it.",
+            rerun=True,
+        )
     return _card(
         code,
         f"A download from the release feed failed ({type(exc).__name__}).",

@@ -1,8 +1,10 @@
 """Stack step: env generation (password hygiene), compose, readiness waits."""
 
+import types
+
 import pytest
 
-from installer import errors, stack
+from installer import cli, errors, stack
 from installer.runner import RunResult
 from tests.installer.conftest import FakeHttp, FakeRun
 
@@ -140,6 +142,134 @@ def test_wait_for_services_embed_timeout_is_emb32():
             buffer_console(), http, sleep=sleep, clock=clock, store_timeout=30, embed_timeout=60
         )
     assert exc.value.code == "EMB-32"
+
+
+CERT_LINE = (
+    "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer "
+    "certificate (_ssl.c:1011) thrown while requesting HEAD https://huggingface.co/BAAI/bge-m3"
+)
+
+
+class EmbedRuns:
+    """A `docker` whose embed container stops and starts again every ``every`` seconds.
+
+    ``logs[n]`` is what run n printed (the last one repeats). Only a question about exactly
+    run n's time gets run n's log.
+    """
+
+    def __init__(self, clock, logs, *, every=80, already=0):
+        self.clock, self.logs, self.every, self.already = clock, logs, every, already
+        self.asked = []
+
+    def __call__(self, cmd, *, cwd=None, **_kw):
+        self.asked.append(cmd)
+        now = int(self.clock()) // self.every
+        if cmd[:3] == ["docker", "compose", "ps"]:
+            return RunResult(0, "embedid\n", "")
+        if cmd[:2] == ["docker", "inspect"]:
+            return RunResult(0, f"{self.already + now} run{now}\n", "")
+        if cmd[:2] == ["docker", "logs"]:
+            since, until = cmd[cmd.index("--since") + 1], cmd[cmd.index("--until") + 1]
+            runs = range(int(since[3:]), int(until[3:]))
+            return RunResult(0, "", "\n".join(self.logs[min(n, len(self.logs) - 1)] for n in runs))
+        raise AssertionError(f"unexpected command: {cmd}")
+
+
+def _wait_for_embed(logs, tmp_path, **kw):
+    http = FakeHttp(
+        {":6333/collections": (200, '{"result": {}}'), ":8529/_api/version": (401, "")}
+    )  # the stores answer, embed never does
+    clock, sleep = make_clock()
+    docker = EmbedRuns(clock, logs, **kw)
+    with pytest.raises(errors.SetupError) as exc:
+        stack.wait_for_services(
+            buffer_console(), http, sleep=sleep, clock=clock, run=docker, consumer_dir=tmp_path
+        )
+    return exc.value, clock(), docker
+
+
+def test_a_network_that_re_signs_https_is_named_within_two_minutes(tmp_path):
+    """#222: the installer waited 30 minutes and then blamed a stalled download."""
+    err, waited, _docker = _wait_for_embed([f"Traceback\n{CERT_LINE}\nexiting"], tmp_path)
+    assert err.code == "EMB-36" and waited <= 120
+    assert "certificate" in err.friendly and "model" in err.friendly
+    assert "another network" in err.fix and "kept" in err.fix
+    assert CERT_LINE in err.evidence.output_tail
+
+
+def test_a_container_that_keeps_stopping_is_reported_with_its_own_last_words(tmp_path):
+    err, waited, _docker = _wait_for_embed(["Traceback\nOSError: no room for the model"], tmp_path)
+    assert err.code == "EMB-32" and waited < 10 * 60
+    assert "keeps stopping" in err.friendly
+    assert "no room for the model" in err.evidence.output_tail
+
+
+def test_the_installers_own_wait_watches_the_container(monkeypatch, tmp_path):
+    """The real wiring, with only docker, the ports and the clock faked."""
+    clock, sleep = make_clock()
+    http = FakeHttp({":6333/collections": (200, '{"result": {}}'), ":8529/_api/version": (401, "")})
+    monkeypatch.setattr(stack.time, "monotonic", clock)
+    monkeypatch.setattr(stack.time, "sleep", sleep)
+    monkeypatch.setattr(cli.runner, "http_get", http)
+    docker = EmbedRuns(clock, [f"Traceback\n{CERT_LINE}"])
+    deps = cli._production_deps(tmp_path, types.SimpleNamespace(), docker)
+    with pytest.raises(errors.SetupError) as exc:
+        deps["wait_for_services"](buffer_console())
+    assert exc.value.code == "EMB-36"
+
+
+def test_certificate_noise_from_a_start_that_got_past_it_is_not_the_reason(tmp_path):
+    """With the model already here, a start prints the same lines and goes on; what killed
+    this one (no memory left, say) printed nothing."""
+    err, _waited, _docker = _wait_for_embed([f"{CERT_LINE}\nretrying\nloaded"], tmp_path)
+    assert err.code == "EMB-32"
+
+
+def test_a_download_that_recovers_after_a_few_stops_is_left_alone(tmp_path):
+    """A dropped connection stops the container too; its next run picks the download up."""
+    http = FakeHttp({":6333/collections": (200, '{"result": {}}'), ":8529/_api/version": (401, "")})
+    clock, sleep = make_clock()
+
+    def answers(url, timeout=5):
+        if ":8100/" in url and clock() > 260:  # up during its fourth run
+            return 200, "ok"
+        return http(url, timeout)
+
+    docker = EmbedRuns(clock, ["ReadTimeout"])
+    stack.wait_for_services(
+        buffer_console(), answers, sleep=sleep, clock=clock, run=docker, consumer_dir=tmp_path
+    )
+
+
+def test_a_run_that_began_before_this_install_is_not_held_against_it(tmp_path):
+    """After changing networks, the run still going is the old network's: judge the next one."""
+    err, waited, docker = _wait_for_embed(
+        [f"Traceback\n{CERT_LINE}", "OSError: other"], tmp_path, already=7
+    )
+    assert err.code == "EMB-32" and "other" in err.evidence.output_tail
+    asked = [c for c in docker.asked if c[:2] == ["docker", "logs"]]
+    assert all(c[c.index("--since") + 1] != "run0" for c in asked)
+
+
+def test_a_docker_that_cannot_answer_never_stops_the_wait(tmp_path):
+    http = FakeHttp({":6333/collections": (200, '{"result": {}}'), ":8529/_api/version": (401, "")})
+    clock, sleep = make_clock()
+    for docker in (
+        lambda *a, **k: RunResult(1, "", "Cannot connect"),
+        lambda *a, **k: RunResult(0, "garbage", ""),
+        lambda *a, **k: (_ for _ in ()).throw(OSError("gone")),
+    ):
+        with pytest.raises(errors.SetupError) as exc:
+            stack.wait_for_services(
+                buffer_console(),
+                http,
+                sleep=sleep,
+                clock=clock,
+                embed_timeout=120,
+                run=docker,
+                consumer_dir=tmp_path,
+            )
+        assert exc.value.code == "EMB-32" and "stalled" in exc.value.friendly
 
 
 def test_adaptive_memory_cap_scales_and_clamps():

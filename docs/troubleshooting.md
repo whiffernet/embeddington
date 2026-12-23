@@ -337,8 +337,12 @@ re-run the check. The containers may well be fine underneath.
 <a id="emb-32"></a>
 ### EMB-32 — embed service didn't come up
 
-The `embed` service's first build downloads ~2 GB of model weights, and that stalled
-or failed past the embed timeout. Run `docker compose logs embed` in `consumer/` to
+If the message says it **keeps stopping**, the container started and failed five times while
+the installer waited. Its last words are shown with the message; fix what they complain
+about, then re-run.
+
+Otherwise the `embed` service's first build downloads ~2 GB of model weights, and that
+stalled or failed past the embed timeout. Run `docker compose logs embed` in `consumer/` to
 see why; a plain retry (`docker compose up -d --build`) resumes a dropped download
 cleanly.
 
@@ -374,11 +378,33 @@ Docker didn't stop the embeddington containers when asked. Check that Docker is 
 (`docker ps`), then run `docker compose stop` in `consumer/` and read what it says. Your
 data stays in its volumes either way.
 
+<a id="emb-36"></a>
+### EMB-36 — the network re-signs HTTPS, so the model can't download
+
+Your network opens secure traffic and signs it again with its own certificate. Company
+networks do this, and so does some security software. Your computer trusts that
+certificate; the container that runs the search model doesn't, so it refuses the download.
+In `docker compose logs embed` it reads `CERTIFICATE_VERIFY_FAILED`.
+
+- **The easy way round:** connect the computer to another network, such as a phone hotspot,
+  and re-run the installer. With one release that downloads about 3 GB. The model is kept
+  in a volume, so afterwards your usual network is fine. A start there takes about a
+  minute longer, because the service asks for a newer model first and gives up.
+- **If every network does it on this computer** (security software that travels with it),
+  there is no built-in way yet to hand the container your company's certificate. That is
+  [issue 222](https://github.com/whiffernet/embeddington/issues/222); say there that you
+  need it.
+
+There is no switch to turn certificate checks off, and there won't be one: they are what
+tells you the model really came from where it says.
+
 <a id="emb-41"></a>
 ### EMB-41 — download failed (network)
 
 A baseline or diff download hit a network error. Check your connection and re-run —
-downloads resume/retry cleanly.
+downloads resume/retry cleanly. If the message is about a certificate, the network re-signs
+secure traffic ([EMB-36](#emb-36)): use another network, or point `SSL_CERT_FILE` at a file
+holding the public certificates plus your company's.
 
 <a id="emb-42"></a>
 ### EMB-42 — asset checksum mismatch
