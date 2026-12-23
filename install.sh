@@ -582,7 +582,8 @@ plan_mode() {
   fi
   set -- -P -m installer.engine plan --json --launcher
   if [ "$DIR" != "$HOME/embeddington" ]; then set -- "$@" --install-dir "$DIR"; fi
-  export PYTHONPATH="$_src"
+  # The root holds installer and consumer; src holds the embeddington package they import.
+  export PYTHONPATH="$_src:$_src/src"
   exec "$_venv/bin/python" "$@" 1>&3 3>&-
 }
 
