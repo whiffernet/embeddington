@@ -388,6 +388,38 @@ def test_an_add_without_the_disk_it_needs_is_refused_before_anything_is_written(
     assert stack.recorder.free_asked == [stack.work_dir]
 
 
+def test_the_first_add_on_a_mac_needs_room_for_its_virtual_disk_to_grow(tmp_path, monkeypatch):
+    """Measured: loading a first release took over four times what the index says (#224)."""
+    monkeypatch.setattr(add_mod, "_on_mac", lambda: True)
+    offered = index.parse_index(copy.deepcopy(fx.INDEX_DOC))
+    a, b = offered.get("a"), offered.get("b")
+    first = a.baseline_size_bytes + 5 * a.disk_estimate_bytes
+    stack = fx.Stack(tmp_path)
+    stack.recorder.free = first - 1
+
+    with pytest.raises(errors.NotEnoughDisk) as caught:
+        stack.add("a")
+    assert caught.value.needed == first
+
+    stack.recorder.free = first
+    stack.add("a")
+    stack.recorder.free = b.baseline_size_bytes + b.disk_estimate_bytes
+    stack.add("b")  # it already holds one: only what the index says
+
+
+def test_the_mac_load_that_ran_out_of_disk_would_have_been_refused(monkeypatch):
+    """#224's numbers: 14 GB free on the first screen, 2.3 GB of it gone to the search model."""
+    monkeypatch.setattr(add_mod, "_on_mac", lambda: True)
+    offered = index.parse_index(copy.deepcopy(fx.INDEX_DOC)).get("a")
+    release = dataclasses.replace(
+        offered, baseline_size_bytes=628_090_435, disk_estimate_bytes=2_512_361_740
+    )
+    free_before_the_load = 14 * 2**30 - 2_300_000_000
+    assert add_mod.disk_needed(release, first=True) > free_before_the_load
+    # What the first screen lets through still has room for it after the model.
+    assert add_mod.disk_needed(release, first=True) < 15 * 2**30 - 2_300_000_000
+
+
 def test_not_enough_disk_says_both_sizes_as_the_wizard_does():
     err = errors.NotEnoughDisk(3_160_000_000, 1_740_000_000)
 

@@ -160,6 +160,15 @@ Itemized:
 The release figures are the estimates the wizard's picker and `embeddington releases` show.
 Releases share part of their graph, so all three together take a little less than the sum.
 
+**On a Mac, start with 35 GB free.** The container runtime there keeps everything in a
+virtual disk: one file that grows with whatever is written, including what is deleted again
+later, and doesn't shrink by itself. A first install with one release took 30 GB at its
+fullest on an Apple silicon Mac with Colima. That is the only setup measured so far: other
+runtimes may take less, and more releases will take more. The installer won't start a first
+install on a Mac with less than 15 GB free, warns under 35, and checks again once the model
+is in, before it loads the release. Elsewhere, and for an install that already holds data,
+it stops under 3 GB and warns under 12.
+
 Figure a little extra headroom while a release is added: its compressed download and the
 copy being staged coexist until the add finishes, in `~/.local/share/embeddington/work/` (or
 `$EMBEDDINGTON_HOME/work/` if set). An add checks for that room before it downloads

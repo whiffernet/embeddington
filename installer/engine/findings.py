@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from consumer import state_paths
-from installer import desktop, install_record, preflight, stack
+from installer import desktop, disk_room, install_record, preflight, stack
 from installer.docker_probe import find_runtimes, rank_runtimes
 from installer.runner import RunResult
 
@@ -202,6 +202,9 @@ def collect_findings(ctx, *, runtimes=None, connect=None, disk_usage=None):
             disk_path=_disk_path(ctx),
             disk_usage=disk_usage,
             connect=connect,
+            disk_limits=disk_room.limits(
+                ctx.platform, holds_data=disk_room.holds_data(ctx.env, ctx.home)
+            ),
         )
     }
     port_rows = [row for name, row in rows.items() if name.startswith("port ")]

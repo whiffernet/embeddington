@@ -242,8 +242,11 @@ the clone is stale and `embeddington-setup` never landed (`cd` into the install 
 <a id="emb-15"></a>
 ### EMB-15 — not enough disk
 
-Preflight found less than 3 GB free. Free up at least 3 GB (12+ recommended), then
-re-run.
+There is less free disk than an install needs to start: 3 GB (12+ recommended), or 15 GB (35+
+recommended) for a first install on a Mac, where the container runtime's virtual disk grows
+well past the size of the data
+([why](configuration.md#how-much-room-youll-need-storage)). The message gives your numbers.
+Free up that much, then re-run.
 
 <a id="emb-16"></a>
 ### EMB-16 — install dir isn't empty and isn't a clone
@@ -629,6 +632,13 @@ A release is downloaded, then staged and merged, and both need room at once. The
 gives how much is needed and how much is free. Free at least the difference on the disk
 that holds your state folder (see [the state directory](configuration.md#the-state-directory)),
 then run the same command again. Nothing was changed.
+
+On a Mac, the first release asks for about five times its listed size, because the container
+runtime's virtual disk grows that much while it loads.
+
+If the message says instead that the disk filled up, or most likely did, a write failed part
+way through: a store reported an error with almost no disk left. Free some space and run the
+same command again; that release starts over, and any other you hold is left alone.
 
 Every add checks this before it downloads anything: one you run, one a fresh install, a
 migrate or an update makes. A drop doesn't check. It needs room for its journal (Australia's

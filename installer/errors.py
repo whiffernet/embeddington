@@ -26,7 +26,7 @@ CODES = {
     "EMB-12": "python 3.12+ not found, and uv couldn't fetch one",
     "EMB-13": "cannot reach github.com",
     "EMB-14": "venv/pip bootstrap failed",
-    "EMB-15": "less than 3 GB of free disk",
+    "EMB-15": "not enough free disk to install",
     "EMB-16": "install dir exists but isn't an embeddington clone",
     "EMB-20": "no container runtime and every install offer was declined",
     "EMB-21": "docker daemon not reachable (down, start timed out, or socket permission denied)",

@@ -9,9 +9,9 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
+from installer import disk_room
+
 GB = 2**30
-REFUSE_FREE_GB = 3
-WARN_FREE_GB = 12
 MAX_PLAIN_PARTS = 8
 
 _MAC_PROTECTED = ("Documents", "Desktop", "Downloads", "Library/Mobile Documents")
@@ -136,6 +136,7 @@ def check_install_dir(
     disk_usage=shutil.disk_usage,
     realpath=os.path.realpath,
     cwd=Path.cwd,
+    holds_data=False,
 ):
     """Check a folder as a place to install embeddington. Changes nothing.
 
@@ -152,6 +153,8 @@ def check_install_dir(
         realpath: ``os.path.realpath``-compatible; the nearest existing ancestor is resolved
             so a symlink into a protected or synced folder is seen.
         cwd: Current-directory callable, used to anchor a relative path.
+        holds_data: Whether this install already holds data (`disk_room.holds_data`); a first
+            install on a Mac needs more free disk.
 
     Returns:
         A list of PathCheck: a warning or refusal for each problem, a ``depth`` note for a
@@ -212,13 +215,21 @@ def check_install_dir(
     checks.append(_emptiness(target, exists, is_dir, listdir))
 
     free = disk_usage(anchor).free
-    shown = f"{free / GB:.0f} GB free"
-    if free < REFUSE_FREE_GB * GB:
+    room = disk_room.limits(platform, holds_data=holds_data)
+    shown = f"{free // GB} GB free"
+    takes = f"a first install can take {room.can_take_gb} GB, so " if room.can_take_gb else ""
+    if free < room.refuse_gb * GB:
         checks.append(
-            PathCheck("disk", "refuse", f"Only {shown}; embeddington needs at least 3 GB.")
+            PathCheck(
+                "disk", "refuse", f"Only {shown}; embeddington needs at least {room.refuse_gb} GB."
+            )
         )
-    elif free < WARN_FREE_GB * GB:
-        checks.append(PathCheck("disk", "warn", f"Only {shown}; 12 GB or more is comfortable."))
+    elif free < room.want_gb * GB:
+        checks.append(
+            PathCheck(
+                "disk", "warn", f"Only {shown}; {takes}{room.want_gb} GB or more is comfortable."
+            )
+        )
     else:
         checks.append(PathCheck("disk", "ok", shown))
 

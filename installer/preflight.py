@@ -1,14 +1,14 @@
 """Preflight checks — the "rug check" table shown before anything is touched.
 
 Each check returns a CheckResult; nothing here mutates state or raises. The CLI decides
-what is fatal (disk < 3 GB → EMB-15, foreign port → EMB-24, docker → the ladder).
+what is fatal (too little disk → EMB-15, foreign port → EMB-24, docker → the ladder).
 """
 
 import socket
 import sys
 from dataclasses import dataclass
 
-from installer import docker_probe
+from installer import disk_room, docker_probe
 
 
 @dataclass(frozen=True)
@@ -17,6 +17,7 @@ class CheckResult:
     ok: bool
     detail: str
     warn: bool = False
+    fix: str | None = None  # what to do about a row that isn't ok, when the row knows
 
 
 # port -> service. All four ports consumer/docker-compose.yml publishes.
@@ -26,9 +27,6 @@ PORT_SERVICES = {
     8529: "arango",
     8100: "embed",
 }
-
-DISK_FAIL_GB = 3
-DISK_WARN_GB = 12
 
 
 def _default_connect(port):
@@ -56,7 +54,32 @@ def _classify_port(port, service, http_get):
         return False  # listening but not speaking HTTP -> foreign
 
 
-def run_preflight(run, http_get, *, disk_path, version_info=None, disk_usage=None, connect=None):
+def _disk_row(free, limits):
+    """The disk row. Whole GB, rounded down, so it never seems to meet a limit it missed."""
+    free_gb, need, want = free // 2**30, limits.refuse_gb, limits.want_gb
+    takes = f"a first install can take {limits.can_take_gb}; " if limits.can_take_gb else ""
+    if free_gb < need:
+        return CheckResult(
+            "disk",
+            False,
+            f"{free_gb} GB free ({takes}it needs at least {need})",
+            fix=f"Free up at least {need} GB ({want}+ recommended) and re-run.",
+        )
+    warn = free_gb < want
+    detail = f"{takes}want {want}+" if takes and warn else f"want {want}+ for comfort"
+    return CheckResult("disk", True, f"{free_gb} GB free ({detail})", warn=warn)
+
+
+def run_preflight(
+    run,
+    http_get,
+    *,
+    disk_path,
+    version_info=None,
+    disk_usage=None,
+    connect=None,
+    disk_limits=disk_room.USUAL,
+):
     """Run every check; return the full list (the caller renders and judges).
 
     Args:
@@ -66,6 +89,7 @@ def run_preflight(run, http_get, *, disk_path, version_info=None, disk_usage=Non
         version_info: (major, minor, micro); defaults to sys.version_info.
         disk_usage: shutil.disk_usage-compatible; injected in tests.
         connect: callable(port) -> bool (something listening?); injected in tests.
+        disk_limits: the `disk_room.DiskLimits` that fit this machine and install.
     """
     import shutil
 
@@ -80,16 +104,7 @@ def run_preflight(run, http_get, *, disk_path, version_info=None, disk_usage=Non
         CheckResult("python", py_ok, f"{version_info[0]}.{version_info[1]} (need 3.12+)")
     )
 
-    free_gb = disk_usage(disk_path).free / 2**30
-    disk_ok = free_gb >= DISK_FAIL_GB
-    results.append(
-        CheckResult(
-            "disk",
-            disk_ok,
-            f"{free_gb:.0f} GB free (want {DISK_WARN_GB}+ for comfort)",
-            warn=disk_ok and free_gb < DISK_WARN_GB,
-        )
-    )
+    results.append(_disk_row(disk_usage(disk_path).free, disk_limits))
 
     for port, service in PORT_SERVICES.items():
         if not connect(port):

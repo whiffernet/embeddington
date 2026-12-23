@@ -283,9 +283,11 @@ def check_held(ctx, name: str):
         return current
 
 
-def _disk(ops, wiring: Wiring, entry: ReleaseEntry) -> tuple[int, int]:
-    """(needed, free) for adding ``entry``; NotEnoughDisk when it doesn't fit."""
-    needed = entry.baseline_size_bytes + entry.disk_estimate_bytes
+def _disk(ops, wiring: Wiring, entry: ReleaseEntry, current) -> tuple[int, int]:
+    """(needed, free) for adding ``entry`` to ``current``; NotEnoughDisk when it doesn't fit."""
+    from consumer.releases.add import disk_needed
+
+    needed = disk_needed(entry, first=not _held(current))
     free = ops.free_space(Path(wiring.work_dir))
     if free < needed:
         raise rel.NotEnoughDisk(needed, free)
@@ -480,7 +482,7 @@ class ReleaseAdd:
             state_mod.refuse_unfinished(current)
             if current is None:
                 add_mod.refuse_foreign_data(wiring.qdrant, wiring.arango, name, ctx.state_dir())
-            needed, free = _disk(_add_ops(wiring), wiring, entry)
+            needed, free = _disk(_add_ops(wiring), wiring, entry, current)
         mode = FOLLOW_CURRENT if name == wiring.index.current else PINNED
         held = set(_held(current))
         return Preview(
@@ -578,7 +580,7 @@ class ReleaseReadd:
             state_mod.refuse_unfinished(current)
             if current is None:
                 add_mod.refuse_foreign_data(wiring.qdrant, wiring.arango, name, ctx.state_dir())
-            needed, free = _disk(_add_ops(wiring), wiring, entry)
+            needed, free = _disk(_add_ops(wiring), wiring, entry, current)
             marked = _marked(ctx, name)
         held = _held(current)
         mode = _readd_mode(wiring.index, held, name)

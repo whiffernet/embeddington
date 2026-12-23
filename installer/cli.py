@@ -22,6 +22,7 @@ from installer import (
     claude_step,
     cron,
     desktop,
+    disk_room,
     docker_ladder,
     errors,
     import_step,
@@ -237,7 +238,12 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
         "waiting": queue.waiting,
         "detect_state": detect,
         "run_preflight": lambda _c: preflight.run_preflight(
-            run, runner.http_get, disk_path=str(repo_root)
+            run,
+            runner.http_get,
+            disk_path=str(repo_root),
+            disk_limits=disk_room.limits(
+                disk_room.this_platform(), holds_data=disk_room.holds_data()
+            ),
         ),
         "git_pull": lambda _c: run(["git", "-C", str(repo_root), "pull", "--ff-only"]),
         "ensure_docker": lambda console, assume_yes, input_fn: docker_ladder.ensure_docker(
@@ -1616,7 +1622,7 @@ def _gate_preflight(console, results):
             raise errors.SetupError(
                 "EMB-15",
                 f"Not enough free disk: {r.detail}.",
-                "Free up at least 3 GB (12+ recommended) and re-run.",
+                r.fix or "Free up some disk space and re-run.",
             )
         if r.name.startswith("port"):
             raise errors.SetupError(

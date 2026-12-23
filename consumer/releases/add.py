@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -416,7 +417,8 @@ def _add_release_locked(
             f"so pass mode={held_mode!r}"
         )
     held_before = release in current.held
-    needed = entry.baseline_size_bytes + entry.disk_estimate_bytes
+    # A migrating install held data until the wipe, and a refusal now would leave it empty.
+    needed = disk_needed(entry, first=not current.held and not _during_migrate)
     free = ops.free_space(Path(work_dir))
     if free < needed:  # before any download, and before the marker (R51)
         raise NotEnoughDisk(needed, free)
@@ -618,6 +620,34 @@ def _check_others_unchanged(release: str, before: dict[str, ReleaseCounts], qdra
                 f"back, because an add keeps no journal: {release!r} stays marked incomplete, "
                 f"and {other!r} should be added again",
             )
+
+
+def _on_mac() -> bool:
+    return sys.platform == "darwin"
+
+
+# On a Mac the stores live in the container runtime's virtual disk, one file that grows with
+# everything written to it and doesn't shrink by itself. Measured once (#224): a first load
+# that began with about 12.7 GB free ran out nine tenths of the way through its vectors,
+# against an index estimate of 2.5 GB. Five times the estimate is the least that refuses it.
+MAC_FIRST_ADD_FACTOR = 5
+
+
+def disk_needed(entry: ReleaseEntry, *, first: bool) -> int:
+    """Bytes of free disk to ask for before adding ``entry``.
+
+    Args:
+        entry: The release's entry in the index.
+        first: Whether this is an install's first data (never so in a migrate). What a later
+            add takes on a Mac hasn't been measured (it can reuse room the virtual disk
+            already takes), so it is asked for no more than elsewhere.
+
+    Returns:
+        The baseline's download plus its disk estimate, which counts more for a first add on
+        a Mac.
+    """
+    factor = MAC_FIRST_ADD_FACTOR if first and _on_mac() else 1
+    return entry.baseline_size_bytes + factor * entry.disk_estimate_bytes
 
 
 def _free_space(folder: Path) -> int:

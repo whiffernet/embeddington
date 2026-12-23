@@ -29,6 +29,7 @@ def _check(
     cwd="/work",
     files=(),
     unreadable=(),
+    holds_data=False,
 ):
     """Run check_install_dir on a fake filesystem; returns {name: PathCheck}."""
     existing = {Path(p) for p in existing}
@@ -56,6 +57,7 @@ def _check(
         disk_usage=lambda _p: Usage(500 * GB, 0, free_gb * GB),
         realpath=realpath or (lambda p: str(p)),
         cwd=lambda: Path(cwd),
+        holds_data=holds_data,
     )
     return {c.name: c for c in result}
 
@@ -108,14 +110,29 @@ def test_check_install_dir_accepts_empty_existing_folder():
 
 
 def test_check_install_dir_refuses_under_3_gb_free():
-    got = _check(HOME / "e", existing=[HOME], free_gb=2)
-    assert got["disk"].level == "refuse"
+    got = _check(HOME / "e", existing=[HOME], free_gb=2, platform="linux")
+    assert got["disk"].level == "refuse" and "at least 3 GB" in got["disk"].message
 
 
 def test_check_install_dir_warns_under_12_gb_free():
-    got = _check(HOME / "e", existing=[HOME], free_gb=11)
+    linux = {"existing": [HOME], "platform": "linux"}
+    got = _check(HOME / "e", free_gb=11, **linux)
     assert got["disk"].level == "warn"
-    assert _check(HOME / "e", existing=[HOME], free_gb=12)["disk"].level == "ok"
+    assert _check(HOME / "e", free_gb=12, **linux)["disk"].level == "ok"
+
+
+def test_check_install_dir_asks_a_first_mac_install_for_more():
+    """One release ran out of disk with 14 GB free on a Mac, and took 30 (#224)."""
+    got = _check(HOME / "e", existing=[HOME], free_gb=14)["disk"]
+    assert got.level == "refuse" and "at least 15 GB" in got.message
+    got = _check(HOME / "e", existing=[HOME], free_gb=34)["disk"]
+    assert got.level == "warn"
+    assert "can take 30 GB" in got.message and "35 GB or more" in got.message
+    assert _check(HOME / "e", existing=[HOME], free_gb=35)["disk"].level == "ok"
+
+
+def test_check_install_dir_keeps_the_old_limits_for_a_mac_that_holds_data():
+    assert _check(HOME / "e", existing=[HOME], free_gb=12, holds_data=True)["disk"].level == "ok"
 
 
 def test_check_install_dir_notes_more_than_8_parts():
