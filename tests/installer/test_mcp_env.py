@@ -13,9 +13,10 @@ def test_ensure_creates_env_from_the_clone_venv_then_installs_requirements(tmp_p
     run = FakeRun()
     assert mcp_env.ensure_mcp_env(run, tmp_path) == "created"
     assert _cmds(run) == [
-        [str(tmp_path / ".venv/bin/python"), "-m", "venv", str(tmp_path / ".mcp-venv")],
+        [str(tmp_path / ".venv/bin/python"), "-P", "-m", "venv", str(tmp_path / ".mcp-venv")],
         [
             str(tmp_path / ".mcp-venv/bin/python"),
+            "-P",
             "-m",
             "pip",
             "install",
@@ -53,8 +54,8 @@ def test_deps_checks_name_their_own_interpreter(tmp_path):
     assert mcp_env.mcp_deps_installed(run, tmp_path) is True
     assert mcp_env.legacy_mcp_deps(run, tmp_path) is False
     assert _cmds(run) == [
-        [str(tmp_path / ".mcp-venv/bin/python"), "-c", "import fastmcp"],
-        [str(tmp_path / ".venv/bin/python"), "-c", "import fastmcp"],
+        [str(tmp_path / ".mcp-venv/bin/python"), "-P", "-c", "import fastmcp"],
+        [str(tmp_path / ".venv/bin/python"), "-P", "-c", "import fastmcp"],
     ]
 
 

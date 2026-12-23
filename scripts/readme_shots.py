@@ -373,7 +373,7 @@ class DemoMachine:
             if stream:
                 self.console.print(COMPOSE_ELISION, style="dim", markup=False, highlight=False)
             return _ok()
-        if argv[1:3] == ["-m", "venv"] or argv[:4] == [python, "-m", "pip", "install"]:
+        if argv[1:4] == ["-P", "-m", "venv"] or argv[1:5] == ["-P", "-m", "pip", "install"]:
             return _ok()
         if argv == [python, "mcp/server.py"]:  # the start-up probe: it starts, then exits
             return _ok()

@@ -28,8 +28,10 @@ from pathlib import Path
 from consumer.state_paths import resolve_state_dir
 from installer.engine.progress import ENV_VAR, ProgressFile
 
+# -P: without it, an `installer` folder wherever the user started the app would run instead.
 DEFAULT_COMMAND = (
     sys.executable,
+    "-P",
     "-c",
     "from installer.command import main; raise SystemExit(main())",
 )

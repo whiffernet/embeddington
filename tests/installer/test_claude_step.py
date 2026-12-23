@@ -48,7 +48,7 @@ def test_consented_offer_pip_installs_mcp_requirements(tmp_path):
     )
     assert got.deps == "installed"
     cmds = [c["cmd"] for c in run.calls]
-    assert cmds[0][:3] == [str(tmp_path / ".venv/bin/python"), "-m", "venv"]
+    assert cmds[0][:4] == [str(tmp_path / ".venv/bin/python"), "-P", "-m", "venv"]
     assert cmds[1][0] == str(tmp_path / ".mcp-venv/bin/python")
     assert cmds[1][-2:] == ["-r", str(tmp_path / "mcp" / "requirements.txt")]
     assert "pip" in " ".join(cmds[1])
@@ -328,7 +328,7 @@ def test_update_migrates_a_legacy_install(tmp_path):
     run = FakeRun([RunResult(1, "", "no env"), RunResult(0, "", "")])
     got = claude_step.ensure_claude_wiring(console(), run, tmp_path)
     cmds = [c["cmd"] for c in run.calls]
-    venv_at = next(i for i, c in enumerate(cmds) if c[1:3] == ["-m", "venv"])
+    venv_at = next(i for i, c in enumerate(cmds) if c[1:4] == ["-P", "-m", "venv"])
     verify_at = next(i for i, c in enumerate(cmds) if c[-1] == "mcp/server.py")
     refresh_at = next(i for i, c in enumerate(cmds) if c[:3] == ["claude", "mcp", "get"])
     assert venv_at < verify_at < refresh_at
@@ -365,7 +365,7 @@ def test_declined_user_is_not_migrated(tmp_path):
     got = claude_step.ensure_claude_wiring(console(), run, tmp_path)
     assert got.deps == "absent"
     assert len(run.calls) == 2, "only the two import probes ran"
-    assert all(c["cmd"][1:] == ["-c", "import fastmcp"] for c in run.calls)
+    assert all(c["cmd"][1:] == ["-P", "-c", "import fastmcp"] for c in run.calls)
 
 
 # --- Claude Desktop on macOS (issue #164) -------------------------------------------
@@ -407,7 +407,7 @@ def test_desktop_only_machine_is_offered_wiring(tmp_path, monkeypatch):
 
     root = clone(tmp_path)
     cmds = [c["cmd"] for c in run.calls]
-    assert cmds[0][1:] == ["-m", "venv", str(root / ".mcp-venv")]
+    assert cmds[0][1:] == ["-P", "-m", "venv", str(root / ".mcp-venv")]
     assert cmds[1][0] == str(root / ".mcp-venv" / "bin" / "python") and "pip" in cmds[1]
     assert not [c for c in cmds if c[0] == "claude"], "no Claude Code, so no `claude mcp`"
     assert len(_smoke_runs(run)) == 1, "the handshake check runs once per wiring flow"
@@ -537,7 +537,7 @@ def test_desktop_only_sets_up_missing_server_deps_first(tmp_path, monkeypatch):
 
     class NoDeps(td.Mac):
         def __call__(self, cmd, **kwargs):
-            if [str(c) for c in cmd][1:] == ["-c", "import fastmcp"]:
+            if [str(c) for c in cmd][1:] == ["-P", "-c", "import fastmcp"]:
                 super().__call__(cmd, **kwargs)
                 return RunResult(1, "", "No module named 'fastmcp'")
             return super().__call__(cmd, **kwargs)
@@ -545,7 +545,7 @@ def test_desktop_only_sets_up_missing_server_deps_first(tmp_path, monkeypatch):
     run = NoDeps()
     got, _ = _desktop_only(tmp_path, monkeypatch, run=run, answers=["y"])
     cmds = [[str(c) for c in call["cmd"]] for call in run.calls]
-    pip_at = next(i for i, c in enumerate(cmds) if c[1:4] == ["-m", "pip", "install"])
+    pip_at = next(i for i, c in enumerate(cmds) if c[1:5] == ["-P", "-m", "pip", "install"])
     smoke_at = next(i for i, c in enumerate(cmds) if any(p.endswith("mcp_smoke.py") for p in c))
     assert pip_at < smoke_at
     assert got.route == "extension"
@@ -554,7 +554,7 @@ def test_desktop_only_sets_up_missing_server_deps_first(tmp_path, monkeypatch):
 def test_desktop_only_stops_at_emb51_when_deps_fail(tmp_path, monkeypatch):
     from tests.installer import test_desktop as td
 
-    run = td.Mac(refuse=lambda cmd: cmd[1:3] in (["-c", "import fastmcp"], ["-m", "venv"]))
+    run = td.Mac(refuse=lambda cmd: cmd[2:4] in (["-c", "import fastmcp"], ["-m", "venv"]))
     got, out = _desktop_only(tmp_path, monkeypatch, run=run, answers=[])
     assert "EMB-51" in out
     assert got.route == "failed" and not _smoke_runs(run) and not run.ran("open")
@@ -629,8 +629,8 @@ def test_a_failed_legacy_migration_shows_emb51_and_never_touches_the_registratio
     assert "EMB-51" in con.file.getvalue()
     assert got == claude_step.WiringResult("failed", "not-run", "not-offered")
     assert _claude_cmds(run) == [], "no claude mcp remove or add"
-    assert [c["cmd"][1:3] for c in run.calls] == [
-        ["-c", "import fastmcp"],
-        ["-c", "import fastmcp"],
-        ["-m", "venv"],
+    assert [c["cmd"][1:4] for c in run.calls] == [
+        ["-P", "-c", "import fastmcp"],
+        ["-P", "-c", "import fastmcp"],
+        ["-P", "-m", "venv"],
     ]
