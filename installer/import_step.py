@@ -172,7 +172,7 @@ def legacy_retires_on(env=None, home=None):
     cursor = state_paths.default_cursor_path(env, home)
     try:
         value = (cursor.parent / updater.RETIRES_ON_FILE).read_text(encoding="utf-8").strip()
-    except OSError:
+    except (OSError, ValueError):  # ValueError: a file that isn't valid UTF-8
         value = ""
     return value or (updater.LEGACY_FEED_RETIRES_ON if cursor.exists() else None)
 

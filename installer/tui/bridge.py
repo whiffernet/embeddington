@@ -464,7 +464,8 @@ class Bridge:
 
         Returns:
             ``"YYYY-MM-DD"`` (the feed's own date, else the built-in one), or None when
-            there is no single-release install.
+            nothing is installed. Not for a release install: the caller rules that out, as
+            for `import_step.legacy_retires_on`.
         """
         return import_step.legacy_retires_on(self.ctx.env, self.ctx.home)
 

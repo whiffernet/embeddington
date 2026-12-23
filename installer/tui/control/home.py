@@ -95,8 +95,9 @@ def retire_notice(value: Any, *, today: date | None = None) -> str | None:
         today: The date to compare with (default: today).
 
     Returns:
-        ``retires on`` for today or later, ``retired on`` for a past date, with the date
-        as ``YYYY-MM-DD``; None for a non-string or text that isn't an ISO date.
+        ``retires on`` for a later date, ``retired on`` once the day has come (the day
+        itself included, as ``embeddington check`` counts it), with the date as
+        ``YYYY-MM-DD``; None for a non-string or text that isn't an ISO date.
     """
     if not isinstance(value, str):
         return None
@@ -104,7 +105,7 @@ def retire_notice(value: Any, *, today: date | None = None) -> str | None:
         when = date.fromisoformat(value.strip())
     except ValueError:
         return None
-    text = RETIRES_TEXT if when >= (today or globals()["today"]()) else RETIRED_TEXT
+    text = RETIRES_TEXT if when > (today or globals()["today"]()) else RETIRED_TEXT
     return text.format(date=when.isoformat())
 
 

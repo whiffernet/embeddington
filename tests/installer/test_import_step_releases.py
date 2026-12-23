@@ -603,6 +603,15 @@ def test_a_feed_that_names_no_date_gets_the_built_in_one(tmp_path):
     assert import_step.legacy_retires_on(env, tmp_path) == "2027-03-10"
 
 
+def test_a_saved_date_that_is_not_text_gets_the_built_in_one(tmp_path):
+    """As the MCP server reads it, and never a crash in ``embeddington check``."""
+    state_dir = tmp_path / "state"
+    cursor_store.write_cursor(state_dir / ".cursor", "c0ffee")
+    (state_dir / "legacy_retires_on").write_bytes(b"\xff\xfe")
+    env = {"EMBEDDINGTON_HOME": str(state_dir)}
+    assert import_step.legacy_retires_on(env, tmp_path) == "2027-03-10"
+
+
 def test_the_feeds_own_date_wins_over_the_built_in_one(tmp_path):
     state_dir = tmp_path / "state"
     cursor_store.write_cursor(state_dir / ".cursor", "c0ffee")
