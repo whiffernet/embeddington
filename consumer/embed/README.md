@@ -28,6 +28,8 @@ A note on being precise, as Maude would want: the request accepts an optional `i
 | File               | Purpose                                                        |
 | ------------------ | -------------------------------------------------------------- |
 | `app.py`           | FastAPI app: loads bge-m3 once, serves `/embed` and `/health`. |
+| `company_ca.py`    | Trusts your company network's certificate, if you gave it one. |
+| `ca/`              | Where that certificate goes. Empty for nearly everyone.        |
 | `Dockerfile`       | Builds the image; installs CPU-only torch, then the rest.      |
 | `requirements.txt` | fastapi, uvicorn, sentence-transformers.                       |
 

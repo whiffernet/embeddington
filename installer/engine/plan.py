@@ -952,11 +952,17 @@ def _run_wizard(ctx, job, argv, steps, mode, log, on_step=None):
         on_error=raised.append,
         on_step=on_step,
     )
+    earlier = len(job.errors)
+    if any(err.code == "EMB-36" for err in raised) and _certificate_holds(job):
+        return False
+    no_certificate = job.errors[earlier:]  # shown after the run's own card
+    del job.errors[earlier:]
     for err in raised:  # the wizard already put its card in the errors journal
         runlog.note(log, f"{err.code} {err.friendly}")
         job.errors.append(cards.card(err))
         job.receipt.append(f"The run stopped: {err.code} {err.friendly}")
         job.receipt.append(f"To fix it: {err.fix}")
+    job.errors.extend(no_certificate)
     if raised:
         _say_gathered_releases(job, raised)
     if code == 0 and not raised:
@@ -976,6 +982,27 @@ def _run_wizard(ctx, job, argv, steps, mode, log, on_step=None):
     if log is not None and log.enabled:
         job.receipt.append(f"A log of this run is at {runlog.log_path(ctx.state_dir())}.")
     return False
+
+
+def _certificate_holds(job):
+    """After EMB-36: propose trusting the network's certificate. True when that waits.
+
+    The run then stops for a person, as it does for a runtime to install, not as failed.
+    """
+    proposal = job.propose(
+        "company-certificate",
+        {},
+        "The search model can't download on this network.",
+        answered=(),
+        say_rejected=False,
+    )
+    if proposal is None or proposal.status != "pending":
+        return False
+    job.receipt.append(
+        "The search model can't download: this network signs secure traffic with its own "
+        "certificate. Once you've approved it, run this again."
+    )
+    return True
 
 
 def _say_gathered_releases(job, raised):

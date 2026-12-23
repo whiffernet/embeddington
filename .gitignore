@@ -9,6 +9,9 @@ dist/
 data/
 .env
 *.env
+# A company network's certificate, saved for the embed image (issue 222).
+consumer/embed/ca/*.pem
+consumer/embed/ca/*.partial
 .env.*
 # .env.* would swallow future config templates; tracked ones only survive
 # because tracking overrides ignore. Keep templates addable:

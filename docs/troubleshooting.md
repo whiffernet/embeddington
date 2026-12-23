@@ -386,17 +386,40 @@ networks do this, and so does some security software. Your computer trusts that
 certificate; the container that runs the search model doesn't, so it refuses the download.
 In `docker compose logs embed` it reads `CERTIFICATE_VERIFY_FAILED`.
 
-- **The easy way round:** connect the computer to another network, such as a phone hotspot,
-  and re-run the installer. With one release that downloads about 3 GB. The model is kept
-  in a volume, so afterwards your usual network is fine. A start there takes about a
-  minute longer, because the service asks for a newer model first and gives up.
-- **If every network does it on this computer** (security software that travels with it),
-  there is no built-in way yet to hand the container your company's certificate. That is
-  [issue 222](https://github.com/whiffernet/embeddington/issues/222); say there that you
-  need it.
+- **Trust the certificate in that one container.** The installer looks through the
+  certificates an administrator added to this computer, finds the one that signs this
+  network's traffic, shows you its name and asks. In the app, or in an unattended run, it
+  waits for you to approve it. Say yes only if you know the name as your company's or your
+  security software's: whoever holds that certificate can read and change what the
+  container downloads. To ask for it yourself: `embeddington propose company-certificate`,
+  then `embeddington approve` with the id it prints.
+- **Or go round it:** connect the computer to another network, such as a phone hotspot, and
+  re-run the installer. With one release that downloads about 3 GB. The model is kept in a
+  volume, so afterwards your usual network is fine. A start there takes about a minute
+  longer, because the service asks for a newer model first and gives up. This doesn't help
+  when security software on the computer does it on every network.
+
+The certificate is saved as `consumer/embed/ca/company.pem`, which git ignores. To stop
+trusting it, delete that file and run `docker compose up -d --build` in `consumer/`. If your
+company moves to a new certificate, the installer offers the new one.
 
 There is no switch to turn certificate checks off, and there won't be one: they are what
 tells you the model really came from where it says.
+
+<a id="emb-37"></a>
+### EMB-37 — no certificate found for this network
+
+The installer looked for the certificate this network signs secure traffic with
+([EMB-36](#emb-36)) and has none to offer. It looks where administrators put them: the
+System keychain on a Mac, and `/usr/local/share/ca-certificates`,
+`/etc/pki/ca-trust/source/anchors` or `/etc/ca-certificates/trust-source/anchors` on Linux.
+On WSL2 it can't see the certificates Windows has.
+
+Ask your IT team for the network's **root certificate as a PEM file** (text that starts with
+`BEGIN CERTIFICATE`), then run
+`embeddington propose company-certificate file=/path/to/it.pem` and approve it. If the
+message says `huggingface.co` couldn't be reached, that is a connection problem: fix that
+first.
 
 <a id="emb-41"></a>
 ### EMB-41 — download failed (network)

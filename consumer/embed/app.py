@@ -11,9 +11,14 @@ downloaded and loaded; ``/health`` reflects that.
 
 import os
 
-from fastapi import FastAPI
-from pydantic import BaseModel
-from sentence_transformers import SentenceTransformer
+import company_ca
+
+# Before the imports below: they read the certificates to trust when they load.
+company_ca.trust()
+
+from fastapi import FastAPI  # noqa: E402
+from pydantic import BaseModel  # noqa: E402
+from sentence_transformers import SentenceTransformer  # noqa: E402
 
 MODEL_NAME = os.environ.get("EMBED_MODEL", "BAAI/bge-m3")
 
