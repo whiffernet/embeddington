@@ -12,6 +12,7 @@ independent of the shell, the working directory, or whether the client is a GUI.
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -133,6 +134,13 @@ def offer_claude_wiring(
                 "from anywhere and it's there."
             )
         else:
+            if registration == "failed":
+                console.print(
+                    "  [yellow]Claude Code didn't accept the registration[/yellow], so the "
+                    "graph isn't available in every directory yet. To add it yourself, run:"
+                )
+                command = shlex.join(_mcp_add_argv(repo_root))
+                console.print(f"  {command}", markup=False, highlight=False, soft_wrap=True)
             console.print(
                 "  To query the graph: [bold]cd <your clone> && claude[/bold], then approve "
                 "the 'embeddington' server. No venv activation and no exported password — "
@@ -523,6 +531,16 @@ def _mcp_add_argv(repo_root):
     ]
 
 
+def _run_claude(run, argv):
+    """Run a ``claude`` command with stdin closed; every one of them goes through here.
+
+    install.sh starts the installer with ``< /dev/tty``, and Claude Code's macOS build
+    exits 1 with "EINVAL: invalid argument, kqueue" when it inherits that. None of these
+    commands asks anything, so none of them needs the person's keyboard.
+    """
+    return run(argv, stdin_devnull=True)
+
+
 def registered_command(run):
     """The command and args Claude has on file for our user-scope registration.
 
@@ -537,7 +555,7 @@ def registered_command(run):
         [command, args] (args is "" if absent), or None when there is no registration,
         no `claude` binary, or no Command line.
     """
-    res = run(["claude", "mcp", "get", USER_SCOPE_NAME])
+    res = _run_claude(run, ["claude", "mcp", "get", USER_SCOPE_NAME])
     if res.rc != 0:
         return None
     command = args = None
@@ -554,7 +572,7 @@ def registered_command(run):
 
 def user_scope_present(run):
     """True iff a user-scope registration under our name exists. Never raises."""
-    return run(["claude", "mcp", "get", USER_SCOPE_NAME]).rc == 0
+    return _run_claude(run, ["claude", "mcp", "get", USER_SCOPE_NAME]).rc == 0
 
 
 def register_user_scope(run, repo_root):
@@ -571,14 +589,14 @@ def register_user_scope(run, repo_root):
     Returns:
         True iff a registration exists afterwards.
     """
-    run(["claude", "mcp", "remove", USER_SCOPE_NAME, "-s", "user"])  # absent is fine
-    run(_mcp_add_argv(repo_root))
+    _run_claude(run, ["claude", "mcp", "remove", USER_SCOPE_NAME, "-s", "user"])  # absent is fine
+    _run_claude(run, _mcp_add_argv(repo_root))
     return user_scope_present(run)
 
 
 def remove_user_scope(run):
     """Drop the user-scope registration (uninstall). Never raises."""
-    run(["claude", "mcp", "remove", USER_SCOPE_NAME, "-s", "user"])
+    _run_claude(run, ["claude", "mcp", "remove", USER_SCOPE_NAME, "-s", "user"])
     return not user_scope_present(run)
 
 
