@@ -96,9 +96,9 @@ as for a release you don't hold, until `embeddington releases add NAME` finishes
 
 `embeddington_status` reports the same: `releases` gives `present` (the releases in your
 stores, less any half-added one), `default`, `newest`, `available` (the ones on offer you
-don't hold) and `partial` (the half-added ones). On a single-release install,
-`legacy_feed_retires_on` gives the day its feed stops updating, and every tool response
-carries this warning
+don't hold) and `partial` (the half-added ones). On a single-release install the installer
+manages, `legacy_feed_retires_on` gives the day its feed stops updating, and every tool
+response carries this warning
 ([moving off the single-release feed](updates.md#moving-off-the-single-release-feed)):
 
 > This install follows the single-release feed, which stops updating on 2027-03-10. Run

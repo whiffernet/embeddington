@@ -262,6 +262,14 @@ def test_retires_on_reads_the_saved_feed_end_date(ctx_factory):
     assert b.retires_on() == "2027-03-01"
 
 
+def test_retires_on_falls_back_to_the_built_in_date_on_an_install(ctx_factory):
+    ctx = ctx_factory()
+    cursor = ctx.state_dir() / ".cursor"
+    cursor.parent.mkdir(parents=True, exist_ok=True)
+    cursor.write_text("c0ffee\n")
+    assert Bridge(ctx).retires_on() == "2027-03-10"
+
+
 def test_retires_on_failure_is_a_bridge_error(ctx_factory, monkeypatch):
     def explode(*_a, **_kw):
         raise RuntimeError("boom")

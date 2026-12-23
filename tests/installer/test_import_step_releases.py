@@ -587,9 +587,51 @@ def test_the_single_release_path_reports_the_feeds_retirement_date(tmp_path):
     assert result["retires_on"] == "2027-03-01"
 
 
-def test_legacy_retires_on_is_none_without_the_file(tmp_path):
+def test_legacy_retires_on_is_none_where_there_is_no_single_release_install(tmp_path):
     env = {"EMBEDDINGTON_HOME": str(tmp_path / "state")}
     assert import_step.legacy_retires_on(env, tmp_path) is None
+
+
+def test_a_feed_that_names_no_date_gets_the_built_in_one(tmp_path):
+    """Issue 208: the live manifest has no ``retires_on``, so nothing told these installs."""
+    state_dir = tmp_path / "state"
+    cursor_store.write_cursor(state_dir / ".cursor", "c0ffee")
+    env = {"EMBEDDINGTON_HOME": str(state_dir)}
+    assert import_step.legacy_retires_on(env, tmp_path) == "2027-03-10"
+
+    (state_dir / "legacy_retires_on").write_text("\n")  # a blank file names no date either
+    assert import_step.legacy_retires_on(env, tmp_path) == "2027-03-10"
+
+
+def test_a_saved_date_that_is_not_text_gets_the_built_in_one(tmp_path):
+    """As the MCP server reads it, and never a crash in ``embeddington check``."""
+    state_dir = tmp_path / "state"
+    cursor_store.write_cursor(state_dir / ".cursor", "c0ffee")
+    (state_dir / "legacy_retires_on").write_bytes(b"\xff\xfe")
+    env = {"EMBEDDINGTON_HOME": str(state_dir)}
+    assert import_step.legacy_retires_on(env, tmp_path) == "2027-03-10"
+
+
+def test_the_feeds_own_date_wins_over_the_built_in_one(tmp_path):
+    state_dir = tmp_path / "state"
+    cursor_store.write_cursor(state_dir / ".cursor", "c0ffee")
+    (state_dir / "legacy_retires_on").write_text("2027-06-30\n")
+    env = {"EMBEDDINGTON_HOME": str(state_dir)}
+    assert import_step.legacy_retires_on(env, tmp_path) == "2027-06-30"
+
+
+def test_a_single_release_update_reports_the_built_in_date(tmp_path):
+    state_dir = tmp_path / "state"
+    cursor_store.write_cursor(state_dir / ".cursor", "c0ffee")
+
+    result = _run(
+        tmp_path,
+        state_dir,
+        wiring_fn=_legacy_wiring(Counts(5, 5), Counts(5, 5)),
+        update_fn=lambda *_a, **_k: dict(UPDATED),
+    )
+
+    assert result["retires_on"] == "2027-03-10"
 
 
 def test_a_fresh_install_answered_all_holds_every_release_without_the_picker(tmp_path):

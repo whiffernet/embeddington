@@ -1,11 +1,12 @@
 """The control center shell and its Home tab: panels, failing reads, keys, update and bundle."""
 
 import threading
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import pytest
 from textual.widgets import Button, Static, TabbedContent
 
+from installer import cli
 from installer.tui.app import EmbeddingtonApp
 from installer.tui.bridge import UPDATE_STEPS
 from installer.tui.control import NAV, TAB_BUILDERS, ControlCenter
@@ -781,7 +782,8 @@ def test_home_fits_the_smallest_window_and_scrolls():
         (20270301, None),
         (["2027-03-01"], None),
         ("2026-12-11", "This install's release feed retired on 2026-12-11. Move to all releases…"),
-        ("2026-12-12", "This install's release feed retires on 2026-12-12. Move to all releases…"),
+        ("2026-12-12", "This install's release feed retired on 2026-12-12. Move to all releases…"),
+        ("2026-12-13", "This install's release feed retires on 2026-12-13. Move to all releases…"),
         (
             " 2027-03-01\n",
             "This install's release feed retires on 2027-03-01. Move to all releases…",
@@ -790,6 +792,13 @@ def test_home_fits_the_smallest_window_and_scrolls():
 )
 def test_retire_notice_only_for_a_real_date(value, expected):
     assert home_module.retire_notice(value, today=datetime(2026, 12, 12).date()) == expected
+
+
+@pytest.mark.parametrize("day", ["2027-03-09", "2027-03-10", "2027-03-11"])
+def test_retire_notice_agrees_with_the_health_check_on_whether_the_day_has_come(day):
+    today = date.fromisoformat(day)
+    notice = home_module.retire_notice("2027-03-10", today=today)
+    assert ("retired on" in notice) == cli._feed_ended("2027-03-10", today)
 
 
 def test_malformed_retire_date_shows_no_notice_and_a_past_one_says_retired(monkeypatch):

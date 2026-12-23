@@ -221,6 +221,15 @@ def test_the_single_release_feeds_retirement_date_is_read_on_a_legacy_install_on
     assert detect(tmp_path).retires_on is None
 
 
+def test_the_built_in_retirement_date_is_for_a_single_release_install_only(tmp_path):
+    assert detect(tmp_path).retires_on is None  # nothing installed: no feed to retire
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / ".cursor").write_text("abc123\n")
+    assert detect(tmp_path).retires_on == "2027-03-10"
+    _held(tmp_path, a="c0ffee")  # a migrate that stopped before it removed the cursor
+    assert detect(tmp_path).retires_on is None
+
+
 def test_free_space_is_read_where_the_runtime_keeps_its_data(tmp_path):
     root = tmp_path / "docker-root"
     root.mkdir()

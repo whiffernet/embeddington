@@ -460,11 +460,17 @@ def test_the_retirement_line_follows_the_doctors_legacy_rule(tmp_path, monkeypat
     damaged = tmp_path / "damaged"
     (damaged / "releases").mkdir(parents=True)
     (damaged / "releases" / "state.json").write_text("{not json")
-    folders = [tmp_path / "legacy", held, empty, damaged, tmp_path / "undated"]
+    moving = tmp_path / "moving"  # a migrate that stopped before it removed the cursor
+    _hold(moving, "brazil")
+    bare = tmp_path / "bare"  # nothing installed
+    undated = tmp_path / "undated"  # an install whose feed names no date
+    folders = [tmp_path / "legacy", held, empty, damaged, moving, bare, undated]
     for folder in folders:
         folder.mkdir(parents=True, exist_ok=True)
-        if folder.name != "undated":
+        if folder not in (moving, bare, undated):
             (folder / "legacy_retires_on").write_text("2099-01-01\n")
+        if folder in (moving, undated):
+            (folder / ".cursor").write_text("c0ffee\n")
     repo = Path(srv.__file__).resolve().parents[1]
     run = subprocess.run(
         [sys.executable, "-c", _DOCTOR_VIEW, str(tmp_path), *map(str, folders)],
@@ -489,7 +495,9 @@ def test_the_retirement_line_follows_the_doctors_legacy_rule(tmp_path, monkeypat
         "held": None,
         "empty": None,
         "damaged": None,
-        "undated": None,
+        "moving": None,
+        "bare": None,
+        "undated": "2027-03-10",
     }
 
 
@@ -505,13 +513,34 @@ async def test_no_retirement_warning_when_the_release_state_is_damaged(install):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("content", [None, "", "\n"])
-async def test_no_retirement_warning_without_a_date(install, content):
+async def test_no_retirement_warning_without_a_date_or_a_cursor(install, content):
     _declare(install.current, "brazil")
     if content is not None:
         install.retires_on.write_text(content)
     out = await srv.kg_schema()
     assert "warnings" not in out
     assert out == {"entity_types": [], "predicates": [], "kg_schema": srv.config.KG_SCHEMA}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", [None, "", "\n"])
+async def test_an_install_whose_feed_names_no_date_hears_the_built_in_one(install, content):
+    """Issue 208. The wording depends on today, so only the date is asserted."""
+    _declare(install.current, "brazil")
+    (install.state / ".cursor").write_text("c0ffee\n")
+    if content is not None:
+        install.retires_on.write_text(content)
+    assert len(_notes(await srv.kg_schema(), "updating on 2027-03-10.")) == 1
+    status = await srv.embeddington_status()
+    assert status["legacy_feed_retires_on"] == "2027-03-10"
+
+
+@pytest.mark.asyncio
+async def test_the_feeds_own_date_wins_over_the_built_in_one(install):
+    _declare(install.current, "brazil")
+    (install.state / ".cursor").write_text("c0ffee\n")
+    install.retires_on.write_text("2099-01-01\n")
+    assert (await srv.kg_schema())["warnings"] == [RETIRING_2099]
 
 
 @pytest.mark.asyncio
@@ -1191,6 +1220,7 @@ def test_the_mcp_reads_the_release_files_where_the_consumer_writes_them(tmp_path
                 ("australia", True),
             ]
             assert cfg.LEGACY_RETIRES_ON_FILE == tmp_path / "home" / updater.RETIRES_ON_FILE
+            assert cfg.LEGACY_FEED_RETIRES_ON == updater.LEGACY_FEED_RETIRES_ON
             assert state.restoring_path(tmp_path / "home", "x").parent == cfg.STATE_DIR / "releases"
             assert state.state_path(tmp_path / "home").parent == cfg.STATE_DIR / "releases"
     finally:

@@ -460,10 +460,12 @@ class Bridge:
 
     @_guarded
     def retires_on(self) -> str | None:
-        """The date a single-release install's feed stops updating, as its manifest said.
+        """The date a single-release install's feed stops updating.
 
         Returns:
-            ``"YYYY-MM-DD"``, or None when the feed has no end date on record.
+            ``"YYYY-MM-DD"`` (the feed's own date, else the built-in one), or None when
+            nothing is installed. Not for a release install: the caller rules that out, as
+            for `import_step.legacy_retires_on`.
         """
         return import_step.legacy_retires_on(self.ctx.env, self.ctx.home)
 

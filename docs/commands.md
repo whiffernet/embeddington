@@ -57,9 +57,9 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 - `embeddington check` (`--json`): the health check. Changes nothing; exit 0 when healthy.
   On an install that holds releases, the `cursor` row reads "every held release has a
   cursor" or names the ones that don't. Two rows are advisory and never change the exit
-  code. `feed`, on a single-release install whose feed has announced its last day, says
-  "the single-release feed stops updating on" that day ("stopped" once it has come), and the
-  command that moves it ([the day](updates.md#moving-off-the-single-release-feed)).
+  code. `feed`, on a single-release install, says "the single-release feed stops updating on"
+  its last day ("stopped" once it has come), and the command that moves the install
+  ([the day](updates.md#moving-off-the-single-release-feed)).
   `store disk` compares the free space where the container runtime keeps the stores' data
   with the largest release on offer; it shows `?` when that space can't be measured from
   here (the runtime isn't answering, or it runs in a virtual machine, as on macOS) or the
