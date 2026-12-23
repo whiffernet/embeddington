@@ -82,6 +82,7 @@ def test_default_command_runs_the_embeddington_entry_point(tmp_path):
     runner = FlowRunner(env={}, state_dir=tmp_path)
     assert runner.command == [
         sys.executable,
+        "-P",
         "-c",
         "from installer.command import main; raise SystemExit(main())",
     ]

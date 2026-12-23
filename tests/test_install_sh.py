@@ -1040,20 +1040,22 @@ esac
 """
 # A Python 3.12 that passes the version check and can make a venv.
 _PYTHON = r"""printf '%s\n' "$*" >> "$STUB_LOG/python"
-if [ "$1 $2" = "-m venv" ]; then
-  for venv in "$@"; do :; done
-  mkdir -p "$venv/bin"
-  cp "$STUB_DIR/venv-python" "$venv/bin/python"
-  chmod +x "$venv/bin/python"
-  echo "venv chatter on stdout"
-fi
+case "$*" in
+  *"-m venv"*)
+    for venv in "$@"; do :; done
+    mkdir -p "$venv/bin"
+    cp "$STUB_DIR/venv-python" "$venv/bin/python"
+    chmod +x "$venv/bin/python"
+    echo "venv chatter on stdout"
+    ;;
+esac
 """
 # The planning venv's python: pip (with pip's own cache default), and the engine's plan.
 _VENV_PYTHON = r"""here="${0%/*}"
 printf '%s | PYTHONPATH=%s\n' "$*" "${PYTHONPATH:-}" >> "$STUB_LOG/venv-python"
 case "$*" in
-  "-c import rich") [ -e "$here/rich-installed" ] ;;
-  "-m pip install"*)
+  *"-c import rich") [ -e "$here/rich-installed" ] ;;
+  *"-m pip install"*)
     mkdir -p "${PIP_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/pip}"
     : > "$here/rich-installed"
     echo "pip chatter on stdout"
@@ -1462,6 +1464,18 @@ def test_plan_mode_writes_nothing_outside_cache(tmp_path):
     ]
 
 
+def test_plan_mode_imports_nothing_from_the_folder_it_was_run_in(tmp_path):
+    """Plan mode runs wherever the user is, and `python -c` and `-m` look there first."""
+    rig = _world(_rig(tmp_path))
+    for _ in range(2):  # the second run finds the environment and asks it for rich
+        assert _plan(rig).returncode == 0
+    calls = _logged(rig, "python") + _logged(rig, "venv-python")
+    # The version check imports only sys, which is built in and can't be shadowed.
+    calls = [call for call in calls if not call.startswith("-c import sys;")]
+    assert len(calls) == 5, "venv, pip, the engine, then import rich and the engine"
+    assert [call for call in calls if not call.startswith("-P ")] == []
+
+
 def test_plan_mode_stdout_is_only_json(tmp_path):
     """The banner, the notes, and whatever git, uv, venv and pip print all go to stderr;
     stdout carries the plan document and nothing else."""
@@ -1792,7 +1806,7 @@ def _no_pip(rig):
     _world(rig)
     _script(
         rig.stubs / "venv-python",
-        'case "$*" in "-m pip install"*) echo "pip chatter on stdout" ;; esac\nexit 1\n',
+        'case "$*" in *"-m pip install"*) echo "pip chatter on stdout" ;; esac\nexit 1\n',
     )
 
 

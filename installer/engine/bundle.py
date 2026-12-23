@@ -563,6 +563,7 @@ def _versions(ctx):
         ctx,
         [
             str(mcp_env.mcp_python(ctx.repo_root)),
+            "-P",
             "-c",
             "import importlib.metadata as m; print(m.version('fastmcp'))",
         ],

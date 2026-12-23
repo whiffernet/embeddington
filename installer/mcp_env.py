@@ -84,7 +84,7 @@ def launcher_python(repo_root: Path) -> Path | None:
 
 
 def _imports_fastmcp(run, interpreter: Path) -> bool:
-    return run([str(interpreter), "-c", "import fastmcp"]).rc == 0
+    return run([str(interpreter), "-P", "-c", "import fastmcp"]).rc == 0
 
 
 def mcp_deps_installed(run, repo_root: Path) -> bool:
@@ -138,9 +138,9 @@ def ensure_mcp_env(run, repo_root: Path) -> str:
     created = not python.exists()
     if created:
         base = repo_root / ".venv" / "bin" / "python"
-        if run([str(base), "-m", "venv", str(repo_root / MCP_ENV_DIR)]).rc != 0:
+        if run([str(base), "-P", "-m", "venv", str(repo_root / MCP_ENV_DIR)]).rc != 0:
             return "failed"
     requirements = repo_root / "mcp" / "requirements.txt"
-    if run([str(python), "-m", "pip", "install", "-r", str(requirements)]).rc != 0:
+    if run([str(python), "-P", "-m", "pip", "install", "-r", str(requirements)]).rc != 0:
         return "failed"
     return "created" if created else "synced"

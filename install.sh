@@ -543,8 +543,8 @@ plan_env() {
 # plan_mode — print the install plan on fd 3 (the real stdout) and change nothing at the
 # install location. An existing install answers for itself. Otherwise the planning code is
 # fetched into $CACHE/plan-src and run from a throwaway venv that holds only rich (all the
-# engine's plan needs). -P keeps the folder the user ran this from off sys.path, so only
-# the fetched code is imported. Never returns: it execs, or fails.
+# engine's plan needs). -P, on every Python here, keeps the folder the user ran this from
+# off sys.path, so nothing in it is imported. Never returns: it execs, or fails.
 plan_mode() {
   default_install_dir
   install_folder "$DEFAULT_DIR"
@@ -573,9 +573,9 @@ plan_mode() {
         "Check your connection / proxy, then re-run."
   fi
   _venv="$CACHE/plan-venv"
-  if ! "$_venv/bin/python" -c 'import rich' >/dev/null 2>&1; then
-    if ! { "$PY" -m venv --clear "$_venv" \
-      && "$_venv/bin/python" -m pip install --quiet "rich>=13"; }; then
+  if ! "$_venv/bin/python" -P -c 'import rich' >/dev/null 2>&1; then
+    if ! { "$PY" -P -m venv --clear "$_venv" \
+      && "$_venv/bin/python" -P -m pip install --quiet "rich>=13"; }; then
       fail EMB-14 "Couldn't set up the small Python environment the plan runs in ($_venv)." \
         "Fix the error shown above (often the python3-venv package is missing, or pypi.org can't be reached), then re-run."
     fi
