@@ -9,6 +9,7 @@ import copy
 import errno
 import inspect
 import json
+import ssl
 import urllib.error
 from types import SimpleNamespace
 
@@ -231,6 +232,16 @@ def test_a_disk_that_fills_while_a_journal_is_written_gets_the_disk_card(tmp_pat
     assert "the drop's journal" in err.friendly and "Nothing was changed" in err.friendly
     assert f"Free some space on the disk that holds {tmp_path / 'bk'}" in err.fix
     assert "run the same command again" in err.fix
+
+
+def test_a_download_the_networks_certificate_stops_says_so():
+    """#222: "check your internet connection" can't help on a network that re-signs HTTPS."""
+    refused = ssl.SSLCertVerificationError(1, "certificate verify failed")
+    err = release_cards.release_error(urllib.error.URLError(refused))
+    assert err.code == "EMB-41" and err.rerun
+    assert "certificate" in err.friendly and "another network" in err.fix
+    plain = release_cards.release_error(urllib.error.URLError("name resolution failed"))
+    assert "certificate" not in f"{plain.friendly} {plain.fix}"
 
 
 def test_not_enough_disk_names_both_numbers_and_the_work_folder(tmp_path):

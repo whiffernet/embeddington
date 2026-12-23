@@ -38,6 +38,7 @@ CODES = {
     "EMB-33": "consumer/.env exists but has no usable ARANGO_ROOT_PASSWORD",
     "EMB-34": "update/start asked for, but nothing is installed here yet",
     "EMB-35": "couldn't stop the stack",
+    "EMB-36": "the network re-signs HTTPS and the embed container doesn't trust it",
     "EMB-41": "download failed (network)",
     "EMB-42": "asset checksum mismatch",
     "EMB-43": "populated store with no cursor — refusing to re-restore (guard)",

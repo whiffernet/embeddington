@@ -258,7 +258,9 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
         "ensure_env": lambda _c: stack.ensure_env_file(repo_root / "consumer"),
         "read_password": lambda _c: stack.read_password(repo_root / "consumer" / ".env"),
         "compose_up": lambda _c: stack.compose_up(run, repo_root / "consumer", note=note),
-        "wait_for_services": lambda console: stack.wait_for_services(console, runner.http_get),
+        "wait_for_services": lambda console: stack.wait_for_services(
+            console, runner.http_get, run=run, consumer_dir=repo_root / "consumer"
+        ),
         "run_import": import_step.run_import,
         "proof_of_life": proof,
         "claude_wiring": lambda console, assume_yes, input_fn: claude_step.offer_claude_wiring(
