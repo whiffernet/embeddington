@@ -1,7 +1,11 @@
 """Claude wiring: optional, never fatal."""
 
 import io
+import os
+import shlex
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 from rich.console import Console
@@ -634,3 +638,95 @@ def test_a_failed_legacy_migration_shows_emb51_and_never_touches_the_registratio
         ["-P", "-c", "import fastmcp"],
         ["-P", "-m", "venv"],
     ]
+
+
+# --- claude never inherits the installer's stdin (#226) --------------------------------
+#
+# install.sh starts the installer with `< /dev/tty`. Claude Code's macOS build exits 1 with
+# "EINVAL: invalid argument, kqueue" when that is its stdin, so a command that inherits it
+# reads a good registration as missing, or fails to make one.
+
+
+def _answers(call, run, repo_root):
+    """Run one of the functions that talk to Claude Code."""
+    return {
+        "registered_command": lambda: claude_step.registered_command(run),
+        "user_scope_present": lambda: claude_step.user_scope_present(run),
+        "register_user_scope": lambda: claude_step.register_user_scope(run, repo_root),
+        "remove_user_scope": lambda: claude_step.remove_user_scope(run),
+        "refresh_user_scope": lambda: claude_step.refresh_user_scope(run, repo_root),
+    }[call]()
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "registered_command",
+        "user_scope_present",
+        "register_user_scope",
+        "remove_user_scope",
+        "refresh_user_scope",
+    ],
+)
+def test_every_claude_command_runs_with_stdin_closed(call, tmp_path):
+    run = FakeRun()
+    _answers(call, run, tmp_path)
+    assert run.calls and all(c["cmd"][0] == "claude" for c in run.calls)
+    assert [c["cmd"] for c in run.calls if not c["stdin_devnull"]] == []
+
+
+def test_a_registration_is_read_when_the_installers_stdin_is_a_terminal(tmp_path):
+    """The real runner and a `claude` that, like the macOS build, fails on a terminal."""
+    fake = tmp_path / "bin" / "claude"
+    fake.parent.mkdir()
+    fake.write_text(
+        "#!/bin/sh\n"
+        '[ -t 0 ] && { echo "error: EINVAL: invalid argument, kqueue" >&2; exit 1; }\n'
+        "echo '  Command: /clone/.mcp-venv/bin/python'\n"
+        "echo '  Args: /clone/mcp/server.py'\n"
+    )
+    fake.chmod(0o755)
+    code = (
+        "import sys; from installer import claude_step, runner; "
+        "print(sys.stdin.isatty(), claude_step.registered_command(runner.run))"
+    )
+    master, terminal = os.openpty()
+    try:
+        got = subprocess.run(
+            [sys.executable, "-c", code],
+            stdin=terminal,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            cwd=Path(claude_step.__file__).parents[1],
+            env={"PATH": f"{fake.parent}:/usr/bin:/bin", "HOME": str(tmp_path)},
+        )
+    finally:
+        os.close(master)
+        os.close(terminal)
+    want = ["/clone/.mcp-venv/bin/python", "/clone/mcp/server.py"]
+    assert got.stdout.strip() == f"True {want}", got.stderr
+
+
+def test_a_registration_that_fails_is_said_with_the_command_to_run(tmp_path):
+    """Before, a failed registration printed only the same hint as a declined one."""
+
+    class ClaudeFails(FakeRun):
+        def __call__(self, cmd, **kw):
+            super().__call__(cmd, **kw)
+            return RunResult(1 if cmd[0] == "claude" else 0, "", "")
+
+    out = io.StringIO()
+    got = claude_step.offer_claude_wiring(
+        Console(file=out, force_terminal=False, width=400),
+        ClaudeFails(),
+        tmp_path,
+        assume_yes=False,
+        which=lambda n: "/usr/local/bin/claude" if n == "claude" else None,
+        input_fn=lambda: "y",
+        platform="linux",
+        home=tmp_path,
+    )
+    assert got.registration == "failed"
+    assert "Claude Code didn't accept the registration" in out.getvalue()
+    assert shlex.join(claude_step._mcp_add_argv(tmp_path)) in out.getvalue()
