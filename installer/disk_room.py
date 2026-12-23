@@ -57,15 +57,15 @@ def limits(platform: str, *, holds_data: bool) -> DiskLimits:
     return FIRST_ON_A_MAC if platform == "darwin" and not holds_data else USUAL
 
 
-def holds_data(env=None, home=None) -> bool:
+def holds_data(env, home) -> bool:
     """Whether this install finished loading data before. Reads only the state folder.
 
     A state file that can't be read counts as yes: it has its own error, and a disk limit
     meant for first installs shouldn't come before it.
 
     Args:
-        env: Environment mapping (default: the process's).
-        home: Home folder (default: the user's).
+        env: A mapping of environment variables.
+        home: The user's home directory.
 
     Returns:
         True with a single-release cursor or at least one held release.

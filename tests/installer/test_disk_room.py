@@ -74,10 +74,13 @@ def test_an_install_holds_data_once_it_has_a_cursor_or_a_release(tmp_path):
 def test_the_wizard_asks_for_the_limits_that_fit_this_machine(
     monkeypatch, tmp_path, holds_data, want
 ):
+    """Reads a real state folder: a faked `holds_data` once hid a crash on every install."""
+    monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path))
+    if holds_data:
+        (tmp_path / ".cursor").write_text("x")
     seen = {}
     monkeypatch.setattr(cli.preflight, "run_preflight", lambda *a, **kw: seen.update(kw) or [])
     monkeypatch.setattr(cli.disk_room, "this_platform", lambda: "darwin")
-    monkeypatch.setattr(cli.disk_room, "holds_data", lambda *a: holds_data)
     cli._production_deps(tmp_path, types.SimpleNamespace(), FakeRun())["run_preflight"](None)
     assert (seen["disk_limits"].refuse_gb, seen["disk_limits"].want_gb) == want
 

@@ -242,7 +242,8 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
             runner.http_get,
             disk_path=str(repo_root),
             disk_limits=disk_room.limits(
-                disk_room.this_platform(), holds_data=disk_room.holds_data()
+                disk_room.this_platform(),
+                holds_data=disk_room.holds_data(os.environ, Path.home()),
             ),
         ),
         "git_pull": lambda _c: run(["git", "-C", str(repo_root), "pull", "--ff-only"]),
