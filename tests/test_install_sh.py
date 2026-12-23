@@ -1458,7 +1458,8 @@ def test_plan_mode_writes_nothing_outside_cache(tmp_path):
     assert (rig.cache / "plan-venv/bin/python").is_file()
     engine = [line for line in _logged(rig, "venv-python") if "installer.engine" in line]
     assert engine == [
-        f"-P -m installer.engine plan --json --launcher | PYTHONPATH={rig.cache}/plan-src"
+        f"-P -m installer.engine plan --json --launcher | "
+        f"PYTHONPATH={rig.cache}/plan-src:{rig.cache}/plan-src/src"
     ]
 
 
@@ -1539,7 +1540,8 @@ def test_plan_mode_skips_an_install_that_cant_plan(tmp_path, broken):
     assert _logged(rig, "embeddington") == []
     engine = [line for line in _logged(rig, "venv-python") if "installer.engine" in line]
     assert engine == [
-        f"-P -m installer.engine plan --json --launcher | PYTHONPATH={rig.cache}/plan-src"
+        f"-P -m installer.engine plan --json --launcher | "
+        f"PYTHONPATH={rig.cache}/plan-src:{rig.cache}/plan-src/src"
     ]
 
 
