@@ -71,7 +71,7 @@ it:
 | `releases/backups/`             | A migrate's backup and the drops' journals ([the verbs](commands.md#the-verbs))                                                                  |
 | `install.lock`                  | Held while an update or a release change runs ([EMB-94](troubleshooting.md#emb-94))                                                              |
 | `.cursor`                       | A single-release install's cursor                                                                                                                |
-| `legacy_retires_on`             | On a single-release install, the day its feed stops updating                                                                                     |
+| `legacy_retires_on`             | On a single-release install, the day its feed stops updating, when the feed names one (otherwise it is 2027-03-10)                               |
 | `work/`                         | Download scratch                                                                                                                                 |
 | `settings.toml`                 | Your settings ([`embeddington settings`](commands.md#the-verbs)); mode 0600                                                                      |
 | `pending/`                      | Changes waiting for `embeddington approve`                                                                                                       |

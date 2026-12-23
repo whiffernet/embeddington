@@ -1002,18 +1002,21 @@ def _offered_releases() -> Optional[list[dict[str, Any]]]:
 def _legacy_feed_retires_on() -> Optional[str]:
     """When the single-release feed stops updating, for a legacy install, else None.
 
-    A legacy install has the retires-on file AND no release state: the doctor's rule
+    The saved date, else the built-in one when the install has the single-release cursor.
+    A legacy install has either of those files AND no release state: the doctor's rule
     (installer/state.py). Any ``state.json``, readable or not and holding releases or
-    none yet (a migrate part way), makes a release install; the file can outlive one.
+    none yet (a migrate part way), makes a release install; the files can outlive one.
     """
     if not _consumer_managed():
         return None
     try:
         if (config.STATE_DIR / "releases" / "state.json").exists():
             return None
+        has_cursor = (config.STATE_DIR / ".cursor").exists()
     except OSError:
         return None
-    return _read_state_text(config.LEGACY_RETIRES_ON_FILE)
+    saved = _read_state_text(config.LEGACY_RETIRES_ON_FILE)
+    return saved or (config.LEGACY_FEED_RETIRES_ON if has_cursor else None)
 
 
 async def _releases_present(collection: str) -> list[str]:

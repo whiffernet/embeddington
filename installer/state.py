@@ -46,8 +46,8 @@ class InstallState:
     releases_held: tuple[str, ...] = ()
     releases_without_cursor: tuple[str, ...] = ()
     release_state_damaged: bool = False  # the release state is there but can't be read
-    # When the single-release feed stops updating ("YYYY-MM-DD"), as its last manifest
-    # said; None on a per-release install or when the feed names no date.
+    # When the single-release feed stops updating ("YYYY-MM-DD"): the day its last manifest
+    # named, else the built-in one. None on a per-release install or with nothing installed.
     retires_on: str | None = None
     # Free bytes where the container runtime keeps its data (so the stores' data), or None
     # when the runtime doesn't say where that is or the folder isn't on this machine (a

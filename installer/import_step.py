@@ -152,26 +152,29 @@ def persist_legacy_releases(repo_root, held):
 
 
 def legacy_retires_on(env=None, home=None):
-    """The date the single-release feed stops updating, as its last manifest said, or None.
+    """The date the single-release feed stops updating, or None with no install to tell.
 
     ``consumer.updater`` saves the manifest's ``retires_on`` beside the legacy cursor (and
-    removes the file when the manifest stops saying it).
+    removes the file when the manifest stops saying it). An install that has the cursor but
+    no saved date gets ``updater.LEGACY_FEED_RETIRES_ON``. The caller rules out a release
+    install, whose files these can outlive.
 
     Args:
         env: Environment mapping (default: os.environ).
         home: Home directory (default: Path.home()).
 
     Returns:
-        ``"YYYY-MM-DD"``, or None when there is no such file or it can't be read.
+        ``"YYYY-MM-DD"``: the saved date, else the built-in one when there is a legacy
+        cursor, else None.
     """
     env = os.environ if env is None else env
     home = Path.home() if home is None else Path(home)
-    path = state_paths.default_cursor_path(env, home).parent / updater.RETIRES_ON_FILE
+    cursor = state_paths.default_cursor_path(env, home)
     try:
-        value = path.read_text(encoding="utf-8").strip()
+        value = (cursor.parent / updater.RETIRES_ON_FILE).read_text(encoding="utf-8").strip()
     except OSError:
-        return None
-    return value or None
+        value = ""
+    return value or (updater.LEGACY_FEED_RETIRES_ON if cursor.exists() else None)
 
 
 def _production_wiring(repo_root, password, repo):

@@ -56,8 +56,8 @@ gets no more updates from its feed. Proposals appear in `embeddington pending`.
 
 An install made before per-release feeds follows the **single-release feed**, which
 **stops updating on 2027-03-10**. It keeps working after that day; only its updates stop.
-Once the feed announces the day, the update's receipt, `embeddington check`'s `feed` row and
-every Claude tool response name it, with the command that moves the install:
+The update's receipt, `embeddington check`'s `feed` row, the app's Home tab and every Claude
+tool response name the day. This is the command that moves the install:
 
 ```bash
 embeddington releases migrate                      # every release on offer

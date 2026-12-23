@@ -3,8 +3,11 @@
 The wizard reads it back to tell a single-release install when its feed stops updating.
 """
 
+import ast
+from pathlib import Path
+
 from consumer import cursor_store, updater, writers
-from consumer.updater import _save_retires_on
+from consumer.updater import LEGACY_FEED_RETIRES_ON, _save_retires_on
 from tests.consumer.test_updater import _setup
 
 
@@ -65,3 +68,19 @@ def test_an_update_saves_it_beside_the_cursor_and_clears_it_when_dropped(
     assert saved.read_text() == "2027-03-01\n"
     run(None)
     assert not saved.exists()
+
+
+def test_the_mcp_server_reports_the_same_built_in_date():
+    """Issue 208: mcp/config.py keeps its own copy, because the packages share no runtime.
+
+    Read as source: importing it here would shadow the ``mcp`` SDK, and the server's own
+    comparison with the consumer skips wherever the consumer isn't installed (CI included).
+    """
+    source = (Path(__file__).resolve().parents[2] / "mcp" / "config.py").read_text()
+    values = [
+        ast.literal_eval(node.value)
+        for node in ast.parse(source).body
+        if isinstance(node, ast.Assign)
+        and [getattr(t, "id", None) for t in node.targets] == ["LEGACY_FEED_RETIRES_ON"]
+    ]
+    assert values == [LEGACY_FEED_RETIRES_ON]

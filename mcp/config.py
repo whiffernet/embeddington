@@ -278,6 +278,9 @@ NEWEST_RELEASE_FILE = STATE_DIR / "newest_release"
 OFFERED_RELEASES_FILE = STATE_DIR / "releases" / "offered.json"
 #: The date ("YYYY-MM-DD") the single-release feed stops updating, as its last manifest said.
 LEGACY_RETIRES_ON_FILE = STATE_DIR / "legacy_retires_on"
+#: The day reported when that manifest named none. The same value as the consumer's
+#: ``updater.LEGACY_FEED_RETIRES_ON`` (the packages share no runtime).
+LEGACY_FEED_RETIRES_ON = "2027-03-10"
 
 
 def _parse_release_collections(raw):

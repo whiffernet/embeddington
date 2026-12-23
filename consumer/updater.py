@@ -38,6 +38,10 @@ from embeddington.format import bundle as bundle_mod
 # Beside the legacy cursor: the date the single-release feed stops updating, as its last
 # manifest said. Written here; the installer reads it by this name.
 RETIRES_ON_FILE = "legacy_retires_on"
+# The day to report when that manifest names none, so an install hears it regardless (issue
+# 208). To postpone it, declare a later ``retires_on`` in the manifest: silence means this day.
+# mcp/config.py holds the same value (the packages share no runtime); a test keeps them equal.
+LEGACY_FEED_RETIRES_ON = "2027-03-10"
 
 
 class BaselineRequired(EmbeddingtonError):
