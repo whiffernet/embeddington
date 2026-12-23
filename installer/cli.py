@@ -124,8 +124,9 @@ def _engine_context(repo_root, args, run):
 def trust_certificate(console, ctx, *, assume_yes, input_fn, propose):
     """Offer to let the search model's container trust this network's certificate (EMB-36).
 
-    At a terminal the person sees the certificate's name and decides now. Unattended, the
-    change is left waiting for them. Either way nothing is trusted without their yes.
+    At a terminal the person sees the certificate's name and decides now. Otherwise
+    (``--yes``, or no terminal: a "y" piped in is no person) the change is left waiting for
+    them. Either way nothing is trusted without their yes.
 
     Args:
         console: rich Console.
@@ -139,7 +140,7 @@ def trust_certificate(console, ctx, *, assume_yes, input_fn, propose):
         said no, or there is nothing to offer.
 
     Raises:
-        SetupError: EMB-36, naming the waiting change, on an unattended run that left one;
+        SetupError: EMB-36, naming the waiting change, when the run left one waiting;
             or the change's own error when applying it failed.
     """
     import dataclasses
@@ -147,18 +148,19 @@ def trust_certificate(console, ctx, *, assume_yes, input_fn, propose):
     from installer.engine import pending
 
     kind, why = "company-certificate", "The search model can't download on this network."
+    unattended = assume_yes or not ctx.interactive
     try:
-        if assume_yes:
+        if unattended:
             queued = propose(kind, {}, why)
         else:
-            ctx = dataclasses.replace(ctx, console=console, interactive=True, input_fn=input_fn)
+            ctx = dataclasses.replace(ctx, console=console, input_fn=input_fn)
             proposal = pending.propose(ctx, kind, {}, why=why)
     except errors.SetupError as exc:
         if exc.code != "EMB-37":
             raise
         console.print(f"[yellow]{exc.friendly}[/yellow] {exc.fix}")
         return False
-    if not assume_yes:
+    if not unattended:
         if proposal.status != "pending":  # trusted already, and still refused
             return False
         return pending.approve(ctx, proposal.id).status == "applied"

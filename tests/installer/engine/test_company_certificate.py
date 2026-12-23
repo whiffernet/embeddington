@@ -92,9 +92,35 @@ def test_a_failed_rebuild_says_the_certificate_is_already_saved(mac, monkeypatch
         raise SetupError("EMB-31", "docker compose up failed.", "Fix it.")
 
     monkeypatch.setattr("installer.stack.compose_up", fail)
+    change = CompanyCertificate()
+    change.preview(ctx, {})
     with pytest.raises(SetupError) as exc:
-        CompanyCertificate().apply(ctx, {})
+        change.apply(ctx, {})
     assert exc.value.code == "EMB-31" and "company.pem" in exc.value.friendly
+
+
+def test_only_the_certificate_that_was_shown_is_ever_saved(mac, tmp_path):
+    """The file is swapped between the person's review and the save."""
+    ctx = mac()
+    given = tmp_path / "given.pem"
+    given.write_text(ctx.run.cert.read_text())
+    params = {"file": str(given)}
+    change = CompanyCertificate()
+    change.preview(ctx, params)
+    given.write_text(make_authority(tmp_path, "Another Root")[0].read_text())
+    change.apply(ctx, params)
+    assert company_ca.saved(ctx.repo_root).split() == ctx.run.cert.read_text().split()
+
+
+def test_nothing_is_saved_without_a_review_in_the_same_approval(mac):
+    ctx, change = mac(), CompanyCertificate()
+    for shown_to in (None, mac()):  # never shown, or shown in another approval
+        if shown_to is not None:
+            change.preview(shown_to, {})
+        with pytest.raises(SetupError) as exc:
+            change.apply(ctx, {})
+        assert exc.value.code == "EMB-72"
+    assert company_ca.saved(ctx.repo_root) is None and ctx.run.ups() == []
 
 
 @pytest.mark.parametrize("params", [{"value": "x"}, {"file": ""}, {"file": "a", "other": "b"}])
@@ -145,14 +171,14 @@ def _wizard(ctx, argv, times=1, answer=""):
 
 @pytest.mark.parametrize("argv", [[], ["--update"]])
 def test_at_a_terminal_a_yes_carries_the_run_on(mac, argv):
-    ctx = mac()
+    ctx = mac(interactive=True)
     code, raised, shown, _rec = _wizard(ctx, argv, answer="y")
     assert (code, raised) == (0, [])
     assert "Example Root" in shown and company_ca.saved(ctx.repo_root)
 
 
 def test_at_a_terminal_a_no_stops_with_the_first_error(mac):
-    ctx = mac()
+    ctx = mac(interactive=True)
     code, raised, _shown, _rec = _wizard(ctx, [], answer="")
     assert code == 1 and [e.code for e in raised] == ["EMB-36"]
     assert company_ca.saved(ctx.repo_root) is None
@@ -167,14 +193,23 @@ def test_unattended_it_is_left_for_a_person_and_nothing_is_trusted(mac):
     assert company_ca.saved(ctx.repo_root) is None
 
 
+def test_a_piped_yes_is_not_a_person(mac):
+    """No --yes and no terminal: "y" on stdin must not approve anything."""
+    ctx = mac(interactive=False)
+    code, raised, _shown, _rec = _wizard(ctx, [], answer="y")
+    waiting = pending.list_proposals(ctx)
+    assert code == 1 and f"embeddington approve {waiting[0].id}" in raised[0].fix
+    assert company_ca.saved(ctx.repo_root) is None
+
+
 def test_it_is_offered_once_a_run(mac):
     """Trusted and still refused: say the error, don't ask again for ever."""
-    code, raised, _shown, _rec = _wizard(mac(), [], times=5, answer="y")
+    code, raised, _shown, _rec = _wizard(mac(interactive=True), [], times=5, answer="y")
     assert code == 1 and [e.code for e in raised] == ["EMB-36"]
 
 
 def test_with_no_certificate_to_offer_the_first_error_says_what_to_do(mac, tmp_path):
-    ctx = mac()
+    ctx = mac(interactive=True)
     ctx.run.cert = make_authority(tmp_path, "Another Root")[0]
     code, raised, shown, _rec = _wizard(ctx, [], answer="y")
     assert code == 1 and [e.code for e in raised] == ["EMB-36"]
@@ -185,7 +220,7 @@ def test_the_production_steps_offer_it(mac, monkeypatch):
     """The wiring itself, on the real `_production_deps`."""
     from types import SimpleNamespace
 
-    ctx = mac()
+    ctx = mac(interactive=True)
     monkeypatch.setattr(cli, "_engine_context", lambda _root, _args, _run: ctx)
     deps = cli._production_deps(ctx.repo_root, SimpleNamespace(yes=False), ctx.run)
     assert deps["trust_certificate"](ctx.console, False, lambda _p="": "y") is True

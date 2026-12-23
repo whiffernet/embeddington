@@ -678,6 +678,12 @@ class CompanyCertificate:
     kind = "company-certificate"
     level = Level.PREVIEW_FIRST
 
+    def __init__(self):
+        # (ctx, file, Authority) of the last preview. `pending.apply_prepared` previews and
+        # applies with one context of its own, after checking that the preview is the one
+        # the person saw, so `apply` saves that very certificate and looks nothing up again.
+        self._shown = None
+
     @staticmethod
     def _file(params):
         """The file given, or None (EMB-72 for any other param)."""
@@ -707,7 +713,9 @@ class CompanyCertificate:
         """
         from installer import company_ca
 
-        found = company_ca.find(ctx.run, ctx.platform, self._file(params))
+        file = self._file(params)
+        found = company_ca.find(ctx.run, ctx.platform, file)
+        self._shown = (ctx, file, found)
         who = f"{found.name} ({found.organization})" if found.organization else found.name
         return Preview(
             title="Trust this network's certificate in the search model's container",
@@ -751,22 +759,31 @@ class CompanyCertificate:
         return pem is not None and company_ca.still_fits(pem)
 
     def apply(self, ctx, params):
-        """Save the certificate, then rebuild the container with it.
+        """Save the certificate the preview showed, then rebuild the container with it.
 
         Args:
-            ctx: The EngineContext.
+            ctx: The EngineContext the preview was built with.
             params: ``{}`` or ``{"file": path}``.
 
         Returns:
             One line saying what changed. It doesn't name the certificate.
 
         Raises:
-            SetupError: EMB-72 or EMB-37 as for `preview`; EMB-82 when it couldn't be
-                saved; compose's own error, saying the certificate is already saved.
+            SetupError: EMB-72 for other params, or when no preview was built with this
+                context; EMB-82 when it couldn't be saved; compose's own error, saying the
+                certificate is already saved.
         """
         from installer import company_ca, stack
 
-        found = company_ca.find(ctx.run, ctx.platform, self._file(params))
+        file, (shown, self._shown) = self._file(params), (self._shown, None)
+        if shown is None or shown[0] is not ctx or shown[1] != file:
+            raise SetupError(
+                "EMB-72",
+                "The certificate wasn't reviewed just before this, so nothing was saved.",
+                "Review the change again: embeddington pending lists it.",
+                fix_command="embeddington pending",
+            )
+        found = shown[2]
         try:
             company_ca.save(ctx.repo_root, found)
         except OSError as exc:
