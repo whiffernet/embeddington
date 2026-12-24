@@ -21,6 +21,10 @@ SHIM_MARKER = "# embeddington shim"
 PROFILE_MARKER = "# added by embeddington"
 PROFILE_EXPORT = 'export PATH="$HOME/.local/bin:$PATH"'
 BACKUP_INFIX = ".embeddington-bak-"
+# The README's one-line install, which also picks up an install whose folder was moved.
+INSTALL_COMMAND = (
+    "curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/install.sh | bash"
+)
 
 # Every profile file offer_path_entry can have written, whichever shell or OS it ran on.
 # Uninstall checks all of them: the user may have changed shell or machine since.
@@ -61,6 +65,15 @@ def _shim_text(repo_root):
     return (
         "#!/bin/sh\n"
         "# embeddington shim — points at the clone below; safe to delete\n"
+        f'if [ ! -x "{target}" ]; then\n'
+        "  {\n"
+        f"""    printf '%s\\n' "embeddington isn't in {Path(repo_root).resolve()} any more."\n"""
+        "    echo 'If you moved or deleted that folder, run the installer again. It asks where"
+        " the folder is now:'\n"
+        f"    echo '  {INSTALL_COMMAND}'\n"
+        "  } >&2\n"
+        "  exit 127\n"
+        "fi\n"
         f'exec "{target}" "$@"\n'
     )
 

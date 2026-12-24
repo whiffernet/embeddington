@@ -2,6 +2,7 @@
 
 import io
 import os
+import subprocess
 from datetime import datetime
 
 import pytest
@@ -39,12 +40,35 @@ def test_write_shim_is_idempotent(tmp_path):
     assert path_shim.write_shim(repo, tmp_path) == "current"
     assert shim.read_text() == first
     assert shim.stat().st_mode & 0o777 == 0o700
-    assert first == (
-        "#!/bin/sh\n"
-        "# embeddington shim — points at the clone below; safe to delete\n"
-        f'exec "{repo.resolve()}/.venv/bin/embeddington" "$@"\n'
+    assert first.startswith(
+        "#!/bin/sh\n# embeddington shim — points at the clone below; safe to delete\n"
     )
+    assert first.endswith(f'exec "{repo.resolve()}/.venv/bin/embeddington" "$@"\n')
     assert path_shim.SHIM_MARKER in first
+
+
+def _run_shim(tmp_path, *args):
+    return subprocess.run(
+        [path_shim.shim_path(tmp_path), *args], capture_output=True, text=True, timeout=10
+    )
+
+
+def test_the_shim_runs_the_clones_command_with_its_arguments(tmp_path):
+    target = path_shim.shim_target(tmp_path / "my clone")
+    target.parent.mkdir(parents=True)
+    target.write_text('#!/bin/sh\nprintf "%s|" "$@"\nexit 3\n')
+    target.chmod(0o755)
+    path_shim.write_shim(tmp_path / "my clone", tmp_path)
+    ran = _run_shim(tmp_path, "logs", "two words")
+    assert (ran.returncode, ran.stdout, ran.stderr) == (3, "logs|two words|", "")
+
+
+def test_the_shim_says_what_to_do_when_its_folder_is_gone(tmp_path):
+    path_shim.write_shim(tmp_path / "old", tmp_path)
+    ran = _run_shim(tmp_path, "status")
+    assert ran.returncode == 127 and ran.stdout == ""
+    assert f"{(tmp_path / 'old').resolve()}" in ran.stderr
+    assert "moved" in ran.stderr and "install.sh | bash" in ran.stderr
 
 
 def test_write_shim_repoints_our_own_shim_at_a_moved_clone(tmp_path):

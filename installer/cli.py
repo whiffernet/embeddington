@@ -8,6 +8,7 @@ stays import-free of the others.
 import argparse
 import json
 import os
+import shlex
 import shutil
 import sys
 import time
@@ -379,7 +380,9 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
         "legacy_mcp_deps": lambda: mcp_env.legacy_mcp_deps(run, repo_root),
         "resync_mcp_deps": lambda _c: mcp_env.ensure_mcp_env(run, repo_root),
         "resync_venv": lambda _c: run(
-            [str(repo_root / ".venv" / "bin" / "pip"), "install", "-e", ".[setup]"],
+            # Not .venv/bin/pip: that script can't run once the folder has been moved.
+            [str(repo_root / ".venv" / "bin" / "python"), "-P", "-m", "pip", "install"]
+            + ["-e", ".[setup]"],
             cwd=repo_root,
             stream=True,
         ),
@@ -1229,6 +1232,52 @@ def _offer_desktop_on_update(console, deps, args, input_fn, smoke):
     return result
 
 
+def _moved_flow(console, deps):
+    """`embeddington-setup --moved`: point everything at this folder after it was moved.
+
+    The one-line installer runs this when the install's recorded folder is gone and the
+    person named the new one. It refreshes only what is already set up, asks nothing and
+    downloads nothing. An update does the same among its other steps.
+
+    Args:
+        console: rich Console.
+        deps: the step-function bundle (needs "ensure_claude_wiring", "cron_present",
+            "refresh_cron", "write_shim", "desktop_status" and "record_install_path").
+
+    Returns:
+        0, or 1 when something still points at the old folder.
+    """
+    root = _repo_root()
+    ui.rule(console, "New folder")
+    console.print(f"embeddington now lives in {root}.", markup=False, soft_wrap=True)
+    done = []
+    wiring = deps["ensure_claude_wiring"](console)
+    if wiring.deps != "absent" and wiring.registration != "absent":
+        done.append(("Claude Code", wiring.registration == "refreshed"))
+    if deps["cron_present"]():
+        done.append(("Nightly updates", deps["refresh_cron"](console) != "failed"))
+    done.append(("The embeddington command", deps["write_shim"]() in ("written", "current")))
+    for what, ok in done:
+        if ok:
+            console.print(f"  [green]✓[/green] {what} uses the new folder")
+        else:
+            console.print(f"  [red]✗[/red] {what} couldn't be pointed at the new folder")
+    failed = not all(ok for _what, ok in done)
+    # In full: a shortcut that couldn't be written still runs the old folder's command.
+    # And in one piece, however long the path is: these are for copying.
+    scripts = root / ".venv" / "bin"
+    if failed:
+        again = f"{shlex.quote(str(scripts / 'embeddington'))} update"
+        console.print(f"  To try again, run: {again}", markup=False, soft_wrap=True)
+    if deps["desktop_status"]().startswith(("connected", "wired")):
+        # Desktop's settings are only ever changed with a person's yes.
+        console.print("  Claude Desktop still uses the old folder. To point it here, run:")
+        wire = f"{shlex.quote(str(scripts / 'embeddington-setup'))} --desktop"
+        console.print(f"    {wire}", markup=False, soft_wrap=True)
+    deps["record_install_path"]()
+    return 1 if failed else 0
+
+
 def _desktop_flow(console, deps, args, input_fn):
     """`embeddington-setup --desktop`: the Claude Desktop offer and nothing else.
 
@@ -1933,6 +1982,11 @@ def _build_parser():
         help="add embeddington to Claude Desktop (macOS), nothing else",
     )
     parser.add_argument(
+        "--moved",
+        action="store_true",
+        help="after moving this folder: point Claude, nightly updates and the command here",
+    )
+    parser.add_argument(
         "--json", action="store_true", help="with --check: print one JSON document, nothing else"
     )
     parser.add_argument(
@@ -1962,6 +2016,7 @@ def _flow_name(args):
         ("repair", "repair"),
         ("start", "start"),
         ("desktop", "desktop"),
+        ("moved", "moved"),
     ):
         if getattr(args, flag, False):
             return name
@@ -2019,6 +2074,8 @@ def main(argv=None, *, console=None, deps=None, input_fn=input, on_error=None, o
     try:
         if args.check:
             return _doctor(console, deps)
+        if args.moved:
+            return _moved_flow(console, deps)
         # Deliberately here and not in the receipt: by receipt time this run has just
         # updated, so the record is always fresh and the line would never fire. The moment
         # it is worth saying is when someone returns after a long gap.

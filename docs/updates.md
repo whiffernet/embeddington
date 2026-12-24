@@ -154,13 +154,37 @@ just works. Each platform has a wrinkle worth knowing:
   and the update silently does nothing — install somewhere like `~/embeddington` or
   `~/code/embeddington` to avoid this. The installer now warns before cloning into one of
   those folders, and warns again on every run if you are already installed in one; if that
-  is you, the fix is to move the clone (or grant Full Disk Access to the program that runs
-  the update) — until then, treat updates as something you run by hand.
+  is you, the fix is to [move the folder](#moving-the-install-folder) (or grant Full Disk
+  Access to the program that runs the update) — until then, treat updates as something you
+  run by hand.
 - **WSL2:** a crontab entry only fires while the distro is running, and WSL2 shuts the
   distro down when idle and does not launch it at boot. For reliable 06:00 updates you
   need `systemd=true` in `/etc/wsl.conf` **and** something keeping the distro alive (e.g.
   a Windows Task Scheduler job that runs `wsl.exe`). Without that, prefer running
   `embeddington update` by hand when you want fresh data.
+
+## Moving the install folder
+
+embeddington runs from any folder, and you can move it later:
+
+1. Move the folder: `mv ~/embeddington ~/tools/`, or drag it in Finder.
+2. Run the [one-line installer](../README.md#takin-er-easy-install) again. It says the old folder is
+   gone and asks where it is now. Type the new folder.
+
+The installer then points Claude Code, the daily job and the `embeddington` command at the new
+folder, and opens the app. Until you run it, those three still look in the old folder and don't
+work. If you use Claude Desktop, it also prints the command that points Desktop there. Start a
+new Claude Code session afterwards, since an open one keeps the old path.
+
+Your graph stays where it is, in the container runtime's own volumes, so it isn't downloaded
+again. Your update records and saved choices stay in
+[the state directory](configuration.md#the-state-directory).
+
+In a script, name the new folder yourself:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/install.sh | EMBEDDINGTON_INSTALL_DIR=~/tools/embeddington bash -s -- --yes
+```
 
 ## Re-baselines
 

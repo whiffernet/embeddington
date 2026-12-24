@@ -169,15 +169,15 @@ That's it: open Claude and ask ([how](#in-the-parlance-of-our-times-query-with-c
 `embeddington bundle` writes one file, secrets masked, to paste into your Claude
 ([check it before you share it](docs/commands.md#the-verbs)).
 
-- Re-running the one command later is safe: it remembers where it put things and offers
-  **Update / Repair / Uninstall** on a machine that already has it.
+- Re-running the one command later is safe: it finds your install and offers **Update / Repair /
+  Uninstall**. [Moved the folder?](docs/updates.md#moving-the-install-folder) It asks where to.
 - **macOS:** if you point it at `~/Documents`, `~/Desktop`, `~/Downloads`, or iCloud Drive,
   it says so and offers `~/embeddington` instead ([why](docs/updates.md#auto-updates-on-your-platform)).
 - Unattended (CI, scripts, Claude): `EMBEDDINGTON_YES=1` or `--yes`, install dir via
   `EMBEDDINGTON_INSTALL_DIR`. Unattended mode never installs a container runtime (it can't
   consent) and never deletes data. To look first, add `bash -s -- --plan --json` to the
   one-liner ([the flags](docs/commands.md#the-launcher-flags)).
-- Prefer to read before you pipe? [`install.sh`](install.sh) is about seven hundred boring lines
+- Prefer to read before you pipe? [`install.sh`](install.sh) is about nine hundred boring lines
   of shell. Rather do every step by hand? [docs/manual-install.md](docs/manual-install.md).
 
 ---
@@ -285,8 +285,7 @@ manual commands if you want them gone too.
 - [docs/configuration.md](docs/configuration.md): flags, pointing it at other services, the
   ArangoDB settings, and storage.
 - [docs/troubleshooting.md](docs/troubleshooting.md): the run log, and the full entry for
-  every `[EMB-nn]` code, plus the three failures that have no code: the schema-version gate,
-  a stack that isn't answering, and embeddington not showing up in Claude.
+  every `[EMB-nn]` code, plus the ones without a code, like embeddington not showing up in Claude.
 - [docs/manual-install.md](docs/manual-install.md): every install step, by hand.
 - [docs/licenses.md](docs/licenses.md): the license, where the data comes from, and the
   third-party components (ArangoDB's terms are worth a read).

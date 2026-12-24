@@ -392,6 +392,9 @@ def test_bash_state_dir_matches_the_python_ladder(env_extra):
 # --- finding an existing install -------------------------------------------
 
 
+_RECORDED = ["state_dir", "pointer_install_dir", "cron_install_dir", "recorded_install_dir"]
+
+
 def _fake_clone(tmp_path, name="clone"):
     clone = tmp_path / name
     (clone / ".git").mkdir(parents=True)
@@ -404,9 +407,7 @@ def test_reads_the_pointer_the_wizard_wrote(tmp_path):
     state.mkdir()
     (state / "install_path").write_text(f"{clone}\n")
     env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "EMBEDDINGTON_HOME": str(state)}
-    assert _bash(["state_dir", "recorded_install_dir"], "recorded_install_dir", env=env) == str(
-        clone
-    )
+    assert _bash(_RECORDED, "recorded_install_dir", env=env) == str(clone)
 
 
 def test_a_stale_pointer_is_ignored(tmp_path):
@@ -416,7 +417,7 @@ def test_a_stale_pointer_is_ignored(tmp_path):
     state.mkdir()
     (state / "install_path").write_text(f"{tmp_path / 'gone'}\n")
     env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "EMBEDDINGTON_HOME": str(state)}
-    assert _bash(["state_dir", "recorded_install_dir"], "recorded_install_dir", env=env) == ""
+    assert _bash(_RECORDED, "recorded_install_dir", env=env) == ""
 
 
 def test_falls_back_to_the_scheduler_entry(tmp_path):
@@ -433,7 +434,7 @@ def test_falls_back_to_the_scheduler_entry(tmp_path):
         "EMBEDDINGTON_HOME": str(tmp_path / "empty"),
     }
     out = _bash(
-        ["state_dir", "recorded_install_dir"],
+        _RECORDED,
         "recorded_install_dir",
         env=env,
         prelude=f"crontab() {{ printf '%s\\n' '{cron_line}'; }}",
@@ -451,7 +452,7 @@ def test_legacy_scheduler_entries_are_understood(tmp_path):
         "EMBEDDINGTON_HOME": str(tmp_path / "empty"),
     }
     out = _bash(
-        ["state_dir", "recorded_install_dir"],
+        _RECORDED,
         "recorded_install_dir",
         env=env,
         prelude=f"crontab() {{ printf '%s\\n' '{cron_line}'; }}",
@@ -475,7 +476,7 @@ def test_a_path_containing_spaces_is_recovered(tmp_path):
         "EMBEDDINGTON_HOME": str(tmp_path / "empty"),
     }
     out = _bash(
-        ["state_dir", "recorded_install_dir"],
+        _RECORDED,
         "recorded_install_dir",
         env=env,
         prelude=f"crontab() {{ printf '%s\\n' '{cron_line}'; }}",
@@ -490,7 +491,7 @@ def test_an_unrelated_crontab_is_not_mistaken_for_an_install(tmp_path):
         "EMBEDDINGTON_HOME": str(tmp_path / "empty"),
     }
     out = _bash(
-        ["state_dir", "recorded_install_dir"],
+        _RECORDED,
         "recorded_install_dir",
         env=env,
         prelude="crontab() { printf '%s\\n' '0 3 * * * cd /srv/other && ./backup.sh'; }",
@@ -506,7 +507,7 @@ def test_no_crontab_binary_is_survivable(tmp_path):
         "EMBEDDINGTON_HOME": str(tmp_path / "empty"),
     }
     out = _bash(
-        ["state_dir", "recorded_install_dir"],
+        _RECORDED,
         "recorded_install_dir",
         env=env,
         prelude="crontab() { return 127; }",
@@ -964,8 +965,15 @@ _LAUNCHER = (
     "check_terminal",
     "show_banner",
     "state_dir",
+    "pointer_install_dir",
+    "cron_install_dir",
     "recorded_install_dir",
+    "gone_install_dir",
     "default_install_dir",
+    "is_install",
+    "ask_where_it_went",
+    "note_gone_install",
+    "finish_move",
     "expand_home",
     "installed_uv",
     "ensure_uv",
@@ -2009,3 +2017,293 @@ def test_the_exit_handler_trusts_only_this_run(tmp_path):
     assert human.returncode == 1
     assert '"schema"' not in human.stdout + human.stderr
     assert "Bad file descriptor" not in human.stderr
+
+
+# --- an install folder that was moved ------------------------------------------
+
+
+def _an_install(folder):
+    """A folder that looks like an install: a clone with its settings file."""
+    (folder / ".git").mkdir(parents=True)
+    (folder / "consumer").mkdir()
+    (folder / "consumer" / "docker-compose.yml").write_text("")
+    (folder / "consumer" / ".env").write_text("")
+    return folder
+
+
+def _recorded_at(rig, folder):
+    """Record ``folder`` as the install's place, the way the wizard does."""
+    state = rig.home / ".local" / "share" / "embeddington"
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "install_path").write_text(f"{folder}\n")
+
+
+def _asked(rig, typed):
+    """Run the question with ``typed`` as the person's keyboard; the DIR it settled on."""
+    keyboard = rig.root / "keyboard"
+    keyboard.write_text(typed)
+    question = _extract("ask_where_it_went").replace("/dev/tty", "/dev/fd/8")
+    # One open file, read line by line: reopening it each time would start it over.
+    script = (
+        f'{question}\nexec 8<>"{keyboard}"\ndefault_install_dir\nDIR=\n'
+        'if ask_where_it_went; then echo "found=$DIR"; else echo "not found"; fi'
+    )
+    script = script.replace("> /dev/fd/8", ">&2").replace("< /dev/fd/8", "<&8")
+    return _launch(rig, script)
+
+
+def test_a_recorded_folder_that_is_gone_is_named(tmp_path):
+    rig = _rig(tmp_path)
+    _recorded_at(rig, tmp_path / "old place")
+    proc = _launch(rig, 'default_install_dir\nprintf "%s|%s" "$GONE_DIR" "$DEFAULT_DIR"')
+    assert proc.stdout == f"{tmp_path}/old place|{rig.home}/embeddington", proc.stderr
+
+
+def test_a_folder_only_the_nightly_job_knew_is_named_too(tmp_path):
+    rig = _rig(tmp_path)
+    line = f"0 6 * * * cd {tmp_path}/old && .venv/bin/embeddington-setup --yes"
+    _script(rig.bin / "crontab", f"echo '{line}'\n")
+    proc = _launch(rig, 'default_install_dir\nprintf "%s" "$GONE_DIR"')
+    assert proc.stdout == f"{tmp_path}/old", proc.stderr
+
+
+def test_nothing_is_gone_on_a_new_computer_or_with_the_install_in_place(tmp_path):
+    rig = _rig(tmp_path)
+    show = 'default_install_dir\nprintf "[%s]" "$GONE_DIR"'
+    assert _launch(rig, show).stdout == "[]"
+    _recorded_at(rig, _an_install(tmp_path / "here"))
+    assert _launch(rig, show).stdout == "[]"
+
+
+def test_a_named_install_folder_still_knows_what_is_gone(tmp_path):
+    """EMBEDDINGTON_INSTALL_DIR skips the question, not the re-pointing after a move."""
+    rig = _rig(tmp_path)
+    _recorded_at(rig, tmp_path / "old")
+    proc = _launch(
+        rig,
+        'default_install_dir\nprintf "%s|%s" "$GONE_DIR" "$DEFAULT_DIR"',
+        env={"EMBEDDINGTON_INSTALL_DIR": "/srv/new"},
+    )
+    assert proc.stdout == f"{tmp_path}/old|/srv/new", proc.stderr
+
+
+def test_the_question_takes_the_new_folder(tmp_path):
+    rig = _rig(tmp_path)
+    _recorded_at(rig, tmp_path / "old")
+    _an_install(rig.home / "my tools" / "embeddington")
+    proc = _asked(rig, "~/my tools/embeddington\n")
+    assert proc.stdout == f"found={rig.home}/my tools/embeddington\n", proc.stderr
+    assert f"{tmp_path}/old" in proc.stderr  # which folder it means
+
+
+def test_the_question_takes_the_folder_it_was_moved_into(tmp_path):
+    """`mv ~/embeddington ~/tools` puts it in ~/tools/embeddington; people type ~/tools."""
+    rig = _rig(tmp_path)
+    _recorded_at(rig, rig.home / "embeddington")
+    _an_install(rig.home / "tools" / "embeddington")
+    assert _asked(rig, "~/tools\n").stdout == f"found={rig.home}/tools/embeddington\n"
+
+
+def test_the_question_is_asked_again_when_nothing_is_there(tmp_path):
+    rig = _rig(tmp_path)
+    _recorded_at(rig, tmp_path / "old")
+    _an_install(tmp_path / "new")
+    other = tmp_path / "other-project"
+    (other / ".git").mkdir(parents=True)  # a clone of something else is not an install
+    proc = _asked(rig, f"/nowhere\n{other}\n{tmp_path}/new\n")
+    assert proc.stdout == f"found={tmp_path}/new\n", proc.stderr
+    assert "no embeddington install in /nowhere" in proc.stderr
+    assert f"no embeddington install in {other}" in proc.stderr
+
+
+@pytest.mark.parametrize("typed", ["\n", ""])
+def test_enter_means_it_was_deleted(tmp_path, typed):
+    rig = _rig(tmp_path)
+    _recorded_at(rig, tmp_path / "old")
+    proc = _asked(rig, typed)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == "not found\n"
+
+
+def test_an_unattended_run_says_the_folder_is_gone_and_how_to_name_the_new_one(tmp_path):
+    rig = _rig(tmp_path)
+    _recorded_at(rig, tmp_path / "old")
+    script = 'default_install_dir\nDIR="$DEFAULT_DIR"\nnote_gone_install'
+    proc = _launch(rig, script)
+    assert f"{tmp_path}/old" in proc.stdout
+    assert "EMBEDDINGTON_INSTALL_DIR" in proc.stdout
+    # Named the right folder already: nothing to say.
+    named = _launch(
+        rig, script, env={"EMBEDDINGTON_INSTALL_DIR": str(_an_install(tmp_path / "new"))}
+    )
+    assert named.stdout == "", named.stderr
+
+
+def test_every_way_in_asks_or_says_that_the_install_is_gone():
+    """The top level and plan mode both go through the note; a person gets the question."""
+    text = _INSTALL_SH.read_text()
+    top = text[text.index("# --- The top level, part two") : text.index("# --- macOS: warn before")]
+    assert "ask_where_it_went" in top and "note_gone_install" in top
+    assert "note_gone_install" in _extract("plan_mode")
+
+
+def _finish(rig, clone, *, gone="/old", flags=""):
+    return _launch(rig, f'parse_flags {flags}\nGONE_DIR="{gone}"\ncd "{clone}"\nfinish_move')
+
+
+@pytest.mark.parametrize("flags", ["", "--yes", "--answers a.json"])
+def test_after_a_move_the_wizard_points_everything_at_the_new_folder(tmp_path, flags):
+    """Unattended too: such a run can go on to an install, which leaves Claude's entry alone."""
+    rig = _rig(tmp_path)
+    clone = _an_install(tmp_path / "new")
+    log = 'printf "%s\\n" "$*" >> "$STUB_LOG/setup"\n'
+    _script(clone / ".venv/bin/embeddington-setup", log)
+    assert _finish(rig, clone, flags=flags).returncode == 0
+    assert _logged(rig, "setup") == ["--moved"]
+    # In a piped install stdin is the rest of install.sh, which the wizard must not eat.
+    assert "embeddington-setup --moved < /dev/null" in _extract("finish_move")
+
+
+@pytest.mark.parametrize("case", ["not moved", "a new clone"])
+def test_nothing_is_re_pointed_without_a_move(tmp_path, case):
+    rig = _rig(tmp_path)
+    clone = _an_install(tmp_path / "new")
+    if case == "a new clone":
+        (clone / "consumer" / ".env").unlink()
+    _script(clone / ".venv/bin/embeddington-setup", 'echo ran >> "$STUB_LOG/setup"\n')
+    proc = _finish(rig, clone, gone="" if case == "not moved" else "/old")
+    assert proc.returncode == 0, proc.stderr
+    assert _logged(rig, "setup") == []
+
+
+def test_a_failed_re_pointing_never_stops_the_installer(tmp_path):
+    rig = _rig(tmp_path)
+    clone = _an_install(tmp_path / "new")
+    _script(clone / ".venv/bin/embeddington-setup", "exit 2\n")
+    proc = _finish(rig, clone)
+    assert proc.returncode == 0, proc.stderr
+    assert "embeddington update" in proc.stdout
+
+
+def test_a_moved_clones_python_environment_is_set_up_again(tmp_path):
+    """The scripts in .venv/bin start with the old folder's path, pip's included, so the
+    bootstrap may only ever call the environment's python. Run for real: a venv is made,
+    its folder moved, and the shipped steps run in the new place."""
+    text = _INSTALL_SH.read_text()
+    steps = re.search(r"if ! \{ (\"\$PY\" -m venv \.venv.*?); \} > ", text, re.S)
+    assert steps, "install.sh's bootstrap steps have moved"
+    old, new = tmp_path / "old", tmp_path / "new"
+    subprocess.run([sys.executable, "-m", "venv", old / ".venv"], check=True)
+    old.rename(new)
+    assert subprocess.run([new / ".venv/bin/python", "-m", "pip", "--version"]).returncode == 0
+    # pip's own work needs a network; ask it only for its version, by the same route.
+    shipped = re.sub(r"install --quiet[^\n]*?(?= \\\n|$)", "--version", steps.group(1))
+    assert shipped.count("--version") == 2, shipped
+    proc = subprocess.run(
+        [_BASH, "-c", f'set -eu\nPY="{sys.executable}"\n{shipped}'],
+        cwd=new,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_nothing_runs_or_recommends_a_pip_script():
+    """bin/pip can't run after a move, and the advice has to work then too."""
+    shipped = [_INSTALL_SH, _ROOT / "docs" / "troubleshooting.md"]
+    shipped += sorted((_ROOT / "installer").rglob("*.py"))
+    told = [
+        f"{path.relative_to(_ROOT)}: {line.strip()}"
+        for path in shipped
+        for line in path.read_text().splitlines()
+        if "bin/pip" in line and not line.lstrip().startswith("#")
+    ]
+    assert told == []
+
+
+# What `python -m venv` and pip leave behind, as far as a move is concerned: the
+# environment's python works from anywhere, and every other script has the folder's full
+# path written into it when it is made, and isn't rewritten while it exists.
+_MOVABLE_PYTHON = r"""case "$*" in
+  *"-m venv"*)
+    mkdir -p .venv/bin
+    cp "$STUB_DIR/movable-python" .venv/bin/python
+    chmod +x .venv/bin/python
+    [ -e .venv/bin/pip ] || printf '#!/bin/sh\nexec "%s" -m pip "$@"\n' \
+      "$PWD/.venv/bin/python" > .venv/bin/pip
+    chmod +x .venv/bin/pip
+    ;;
+  *"-m pip install"*"-e "*)
+    for name in embeddington embeddington-setup; do
+      printf '#!/bin/sh\ncd "%s" || exit 127\n. "$STUB_DIR/%s"\n' "$PWD" "$name" \
+        > ".venv/bin/$name"
+      chmod +x ".venv/bin/$name"
+    done
+    ;;
+esac
+"""
+_CLONING_GIT = r"""printf '%s\n' "$*" >> "$STUB_LOG/git"
+if [ "$1" = clone ]; then
+  for dest in "$@"; do :; done
+  mkdir -p "$dest/.git" "$dest/installer" "$dest/consumer"
+  : > "$dest/consumer/docker-compose.yml"
+fi
+"""
+# The app: a finished install leaves its settings file and the record of where it is.
+_APP = r"""echo "app in $PWD" >> "$STUB_LOG/wizard"
+: > consumer/.env
+mkdir -p "$HOME/.local/share/embeddington"
+pwd > "$HOME/.local/share/embeddington/install_path"
+"""
+
+
+def _run_installer(rig, typed):
+    """install.sh from its folder question to the end, with ``typed`` at the keyboard.
+
+    Everything it calls outside itself is a stand-in, and HOME is the rig's.
+    """
+    keyboard = rig.root / "keyboard"
+    keyboard.write_text(typed)
+    text = _INSTALL_SH.read_text()
+    shipped = text[text.index("\ndefault_install_dir\nDIR=") :]
+    journal = ("journal_path", "journal_append", "journal_note", "journal_session")
+    more = (*journal, "journal_clone_state", "clone_revision", "redact_secrets")
+    functions = "\n".join(_extract(name) for name in (*more, "is_protected_macos_path"))
+    script = f"{functions}\n{_extract('ask_where_it_went')}\n{_extract('hand_off')}\n{shipped}"
+    for there, here in (("> /dev/tty", ">&2"), ("< /dev/tty", "<&8"), ("[ -t 1 ]", "true")):
+        script = script.replace(there, here)
+    constants = _constants("JOURNAL_MARKER", "JOURNAL_MAX_BYTES")
+    setup = f"{constants}\nparse_flags\nINTERACTIVE=1\nPY=python\nexec 8<'{keyboard}'"
+    return _launch(rig, f"{setup}\n{script}")
+
+
+def test_install_then_move_then_run_the_installer_again(tmp_path):
+    """The whole journey: the second run finds the moved install, sets it up again there,
+    points everything at it and opens it. It never makes a second one."""
+    rig = _rig(tmp_path)
+    for tool in ("date", "mktemp"):
+        (rig.bin / tool).symlink_to(shutil.which(tool))
+    _script(rig.bin / "uname", "echo Linux\n")
+    _script(rig.bin / "git", _CLONING_GIT)
+    _script(rig.bin / "python", _MOVABLE_PYTHON)
+    _script(rig.stubs / "movable-python", _MOVABLE_PYTHON)
+    (rig.stubs / "embeddington").write_text(_APP)
+    (rig.stubs / "embeddington-setup").write_text('echo "$* in $PWD" >> "$STUB_LOG/wizard"\n')
+
+    first = _run_installer(rig, "\n")
+    assert first.returncode == 0, first.stderr
+    assert _logged(rig, "wizard") == [f"app in {rig.home}/embeddington"]
+
+    (rig.home / "tools").mkdir()
+    (rig.home / "embeddington").rename(rig.home / "tools" / "embeddington")
+    moved = f"{rig.home}/tools/embeddington"
+    second = _run_installer(rig, "~/tools\n")
+    assert second.returncode == 0, second.stderr
+    assert _logged(rig, "wizard")[1:] == [f"--moved in {moved}", f"app in {moved}"]
+    assert [line.split()[0] for line in _logged(rig, "git")].count("clone") == 1
+    assert not (rig.home / "embeddington").exists()
+
+    # And from then on it is an ordinary install: offered as the default, nothing re-pointed.
+    third = _run_installer(rig, "\n")
+    assert third.returncode == 0, third.stderr
+    assert _logged(rig, "wizard")[3:] == [f"app in {moved}"]

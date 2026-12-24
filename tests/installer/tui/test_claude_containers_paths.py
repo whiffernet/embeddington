@@ -28,7 +28,7 @@ SWITCH_LINE = (
     "To switch container apps, run the installer again and pick another — "
     "the data is restored fresh on the new one."
 )
-MOVE_LINE = "Moving the install folder isn't in the app yet — see docs/app.md."
+MOVE_LINE = "To move the install folder, see Moving the install folder in docs/updates.md."
 
 
 @pytest.fixture(autouse=True)

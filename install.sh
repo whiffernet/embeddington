@@ -470,29 +470,46 @@ journal_clone_state() {
   journal_note "clone $1 at $(clone_revision "$1") — code update: $2"
 }
 
-# The clone root of an existing install, or empty. Never fails the run.
-recorded_install_dir() {
+# pointer_install_dir — the folder the wizard recorded for this install, there or not.
+pointer_install_dir() {
   pointer="$(state_dir)/install_path"
-  if [ -r "$pointer" ]; then
-    recorded="$(head -n 1 "$pointer" 2>/dev/null | tr -d '\r\n')"
-    if [ -n "$recorded" ] && [ -d "$recorded/.git" ]; then printf '%s' "$recorded"; return; fi
-  fi
-  # Installs predating the pointer: the nightly job's own `cd <path>` knows where it is.
+  [ -r "$pointer" ] || return 0
+  head -n 1 "$pointer" 2>/dev/null | tr -d '\r\n'
+}
+
+# cron_install_dir — the folder in the nightly job's own `cd <path>`, there or not. It is
+# all that installs from before the pointer have.
+cron_install_dir() {
   cron_line="$(crontab -l 2>/dev/null \
-    | grep -E 'embeddington-(setup|consume)' | head -n 1)"
+    | grep -E 'embeddington-(setup|consume)' | head -n 1)" || cron_line=""
   # Parameter expansion rather than sed: the scheduled line is `… cd <path> && …`, and a
   # path may contain spaces (an iCloud Drive install lives under "Mobile Documents"), so
   # the field cannot be cut at the first space. `#* cd ` trims to the FIRST " cd " and
   # `%% &&*` keeps everything before the FIRST " &&" — spaces in between survive.
-  from_cron=""
   case "$cron_line" in
     *" cd "*)
       from_cron="${cron_line#* cd }"
-      from_cron="${from_cron%% &&*}"
+      printf '%s' "${from_cron%% &&*}"
       ;;
   esac
-  if [ -n "$from_cron" ] && [ -d "$from_cron/.git" ]; then printf '%s' "$from_cron"; return; fi
+}
+
+# The clone root of an existing install, or empty. Never fails the run.
+recorded_install_dir() {
+  recorded="$(pointer_install_dir)"
+  if [ -n "$recorded" ] && [ -d "$recorded/.git" ]; then printf '%s' "$recorded"; return; fi
+  recorded="$(cron_install_dir)"
+  if [ -n "$recorded" ] && [ -d "$recorded/.git" ]; then printf '%s' "$recorded"; return; fi
   printf ''
+}
+
+# gone_install_dir — the folder an install was recorded in when there is no install there
+# now (it was moved or deleted), or empty.
+gone_install_dir() {
+  if [ -n "$(recorded_install_dir)" ]; then return 0; fi
+  recorded="$(pointer_install_dir)"
+  if [ -z "$recorded" ]; then recorded="$(cron_install_dir)"; fi
+  printf '%s' "$recorded"
 }
 
 # macOS blocks background jobs (cron, launchd) from reading these folders without an
@@ -515,8 +532,10 @@ is_protected_macos_path() {
 # --- Install location ----------------------------------------------------------
 # default_install_dir — sets DEFAULT_DIR (EMBEDDINGTON_INSTALL_DIR, else the existing
 # install, else ~/embeddington) and DEFAULT_NOTE, which says when it's the existing one.
+# GONE_DIR is the folder an install was recorded in, when it isn't there any more.
 default_install_dir() {
   DEFAULT_NOTE=""
+  GONE_DIR="$(gone_install_dir)"
   if [ -n "${EMBEDDINGTON_INSTALL_DIR:-}" ]; then
     DEFAULT_DIR="$EMBEDDINGTON_INSTALL_DIR"
     return 0
@@ -527,6 +546,51 @@ default_install_dir() {
     DEFAULT_NOTE=" — your existing install"
   else
     DEFAULT_DIR="$HOME/embeddington"
+  fi
+}
+
+# is_install FOLDER — is there an embeddington clone in it? A clone of anything else isn't.
+is_install() { [ -d "$1/.git" ] && [ -f "$1/consumer/docker-compose.yml" ]; }
+
+# ask_where_it_went — the recorded install folder is gone: ask where it is now, and set DIR
+# to it. Fails when the person says it was deleted (Enter). Offering the default folder
+# instead would make a second install, whose new password doesn't open the first one's data.
+# `mv embeddington ~/tools` puts it in ~/tools/embeddington, so ~/tools finds it too.
+ask_where_it_went() {
+  {
+    printf '\n  embeddington was installed in %s, but it is not there now.\n' "$GONE_DIR"
+    printf '  If you moved it, type the folder it is in now. If you deleted it, press Enter.\n'
+    printf '  (On a drive that is not connected? Stop with Ctrl-C, connect it, run this again.)\n'
+  } > /dev/tty
+  while :; do
+    printf 'Where is it now? ' > /dev/tty
+    read -r answer < /dev/tty || answer=""
+    if [ -z "$answer" ]; then return 1; fi
+    if _there="$(expand_home "$answer")"; then
+      for _place in "$_there" "$_there/${GONE_DIR##*/}"; do
+        if is_install "$_place"; then DIR="$(cd "$_place" && pwd)"; return 0; fi
+      done
+    fi
+    printf '  There is no embeddington install in %s.\n' "$answer" > /dev/tty
+  done
+}
+
+# note_gone_install — what a run that can't ask says instead, unless DIR is where it went.
+note_gone_install() {
+  if [ -z "$GONE_DIR" ] || is_install "$DIR"; then return 0; fi
+  say "warning: embeddington was installed in $GONE_DIR, but it isn't there now."
+  say "         If you moved it, stop and run this again with EMBEDDINGTON_INSTALL_DIR set to"
+  say "         the folder it is in now. Going on makes a new install in $DIR."
+}
+
+# finish_move — after a move, point Claude, the nightly job and the embeddington command at
+# the new folder. The app opens on an install that looks finished and never touches them, and
+# an unattended install leaves Claude's entry alone. Never fatal. stdin is closed off: in a
+# piped install it is the rest of this script.
+finish_move() {
+  if [ -z "$GONE_DIR" ] || [ ! -f consumer/.env ]; then return 0; fi
+  if ! EMBEDDINGTON_BANNER_SHOWN=1 .venv/bin/embeddington-setup --moved < /dev/null; then
+    say "  !  Not everything points at $PWD yet. To finish, run: embeddington update"
   fi
 }
 
@@ -548,6 +612,7 @@ plan_env() {
 plan_mode() {
   default_install_dir
   install_folder "$DEFAULT_DIR"
+  note_gone_install
   # Only an install that has the engine knows `install --plan --json`: an older one fails
   # with a usage error and prints nothing. And a venv whose Python is gone can't start
   # the command at all. Either way, plan from a fresh copy instead.
@@ -701,15 +766,20 @@ check_prerequisites
 
 default_install_dir
 DIR="$DEFAULT_DIR"
+ASKED=""
 if [ -n "$ANSWERS" ]; then
   answers_dir
   if [ -n "$ANSWERS_DIR" ]; then DIR="$ANSWERS_DIR"; fi
 elif [ "$INTERACTIVE" -eq 1 ] && [ -z "$YES" ] && [ -z "${EMBEDDINGTON_INSTALL_DIR:-}" ]; then
-  printf 'Where should embeddington live? [%s%s] ' "$DEFAULT_DIR" "$DEFAULT_NOTE" > /dev/tty
-  read -r answer < /dev/tty || answer=""
-  [ -n "$answer" ] && DIR="$answer"
+  ASKED=1
+  if [ -z "$GONE_DIR" ] || is_install "$DEFAULT_DIR" || ! ask_where_it_went; then
+    printf 'Where should embeddington live? [%s%s] ' "$DEFAULT_DIR" "$DEFAULT_NOTE" > /dev/tty
+    read -r answer < /dev/tty || answer=""
+    if [ -n "$answer" ]; then DIR="$answer"; fi
+  fi
 fi
 install_folder "$DIR"
+if [ -z "$ASKED" ]; then note_gone_install; fi
 
 # --- macOS: warn before a clone lands somewhere background jobs can't reach -------
 if is_protected_macos_path "$DIR"; then
@@ -720,8 +790,9 @@ if is_protected_macos_path "$DIR"; then
     say "  !  $DIR is a macOS-protected folder."
     say "     Background jobs can't read it, so the nightly auto-update never runs — you"
     say "     will need to re-run this installer by hand to get updates. To fix it: move"
-    say "     the clone somewhere like \$HOME/embeddington, or grant Full Disk Access to"
-    say "     the program that runs the update (System Settings -> Privacy & Security)."
+    say "     the folder somewhere like \$HOME/embeddington and run this installer again (it"
+    say "     asks where the folder went), or grant Full Disk Access to the program that"
+    say "     runs the update (System Settings -> Privacy & Security)."
     say ""
   elif [ "$INTERACTIVE" -eq 1 ] && [ -z "$YES" ] && [ -z "$ANSWERS" ]; then
     say ""
@@ -791,9 +862,11 @@ say "Setting up the Python environment (a minute or two) ..."
 # The template is required: bare `mktemp` is a usage error on BSD (macOS).
 BOOTSTRAP_LOG="$(mktemp "${TMPDIR:-/tmp}/embeddington-bootstrap.XXXXXX")"
 trap on_exit EXIT  # removes it; the one handler, so the JSON modes keep their fallback
+# pip through the environment's python, never .venv/bin/pip: that script starts with the
+# path the folder had when it was made, so it can't run once the folder has been moved.
 if ! { "$PY" -m venv .venv \
-       && .venv/bin/pip install --quiet --upgrade pip \
-       && .venv/bin/pip install --quiet -e ".[setup]"; } > "$BOOTSTRAP_LOG" 2>&1; then
+       && .venv/bin/python -P -m pip install --quiet --upgrade pip \
+       && .venv/bin/python -P -m pip install --quiet -e ".[setup]"; } > "$BOOTSTRAP_LOG" 2>&1; then
   journal_append "$BOOTSTRAP_LOG" "python environment bootstrap (failed)"
   tail -n 20 "$BOOTSTRAP_LOG" | redact_secrets >&2
   # Debian/Ubuntu/WSL2 ship python without the venv module — name the real fix.
@@ -821,4 +894,5 @@ fi
 # bootstrap temp file leaks on every successful install.
 rm -f "$BOOTSTRAP_LOG"
 trap - EXIT
+finish_move
 hand_off

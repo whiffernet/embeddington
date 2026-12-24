@@ -108,7 +108,7 @@ def offer_claude_wiring(
             errors.SetupError(
                 "EMB-51",
                 "Installing the MCP server's dependencies failed (the graph itself is fine).",
-                f"Run `.mcp-venv/bin/pip install -r {req}` manually to see why. If "
+                f"Run `.mcp-venv/bin/python -m pip install -r {req}` manually to see why. If "
                 f"`.mcp-venv` doesn't exist yet, first run "
                 f"`.venv/bin/python -m venv {repo_root / mcp_env.MCP_ENV_DIR}`.",
             ),
@@ -240,7 +240,7 @@ def offer_desktop_only(
                 errors.SetupError(
                     "EMB-51",
                     "Installing the MCP server's dependencies failed (the graph itself is fine).",
-                    f"Run `.mcp-venv/bin/pip install -r {req}` manually to see why. If "
+                    f"Run `.mcp-venv/bin/python -m pip install -r {req}` manually to see why. If "
                     f"`.mcp-venv` doesn't exist yet, first run "
                     f"`.venv/bin/python -m venv {repo_root / mcp_env.MCP_ENV_DIR}`.",
                 ),
@@ -301,7 +301,7 @@ def ensure_claude_wiring(console, run, repo_root):
                     "Moving the MCP server to its own environment failed (the graph "
                     "itself is fine).",
                     "Run `.venv/bin/python -m venv .mcp-venv` then "
-                    "`.mcp-venv/bin/pip install -r mcp/requirements.txt` to see why.",
+                    "`.mcp-venv/bin/python -m pip install -r mcp/requirements.txt` to see why.",
                 ),
             )
             return WiringResult("failed", "not-run", "not-offered")
@@ -446,7 +446,8 @@ _VERIFY_FIXES = {
     ),
     "deps": (
         "Re-run embeddington-setup and accept the Claude step, or install them yourself "
-        "with the server's own interpreter: .mcp-venv/bin/pip install -r mcp/requirements.txt"
+        "with the server's own interpreter: .mcp-venv/bin/python -m pip install "
+        "-r mcp/requirements.txt"
     ),
     "password": (
         "The server reads ARANGO_ROOT_PASSWORD from consumer/.env, so this usually means "

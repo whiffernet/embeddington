@@ -117,7 +117,7 @@ Whatever a screen shows, a command prints it, and most take `--json`
 
 Four things are in the command line only for now:
 
-- moving the install folder;
+- moving the install folder ([the steps](updates.md#moving-the-install-folder));
 - switching container apps in place (run the installer again and pick another);
 - repair (`embeddington-setup --repair` re-checks every part and fixes what's broken);
 - uninstall (`embeddington uninstall`).
