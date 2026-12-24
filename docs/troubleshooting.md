@@ -134,6 +134,12 @@ Three answers, three unrelated problems:
 offer is for: re-run the one-liner and choose **Repair** to be asked again, or register it
 by hand with the command in step 6 of [the manual install](manual-install.md).
 
+### "I moved the folder, and now nothing finds embeddington"
+
+Run the one-line installer again and tell it where the folder is now
+([the steps](updates.md#moving-the-install-folder)). Claude, the daily job and the
+`embeddington` command all hold the folder's full path, and the installer updates all three.
+
 <a id="arango-401"></a>
 ### "Every Arango call gets HTTP 401"
 
@@ -523,7 +529,7 @@ while its backup is kept. The single-release feed stops updating on a set day
 `pip install -r mcp/requirements.txt` failed while wiring up Claude — the graph
 itself is unaffected and fully usable without it. The server has its own environment,
 `.mcp-venv`, separate from the installer's `.venv`. Run that `pip install` manually with
-the server's own interpreter (`.mcp-venv/bin/pip`) to see why. If `.mcp-venv` doesn't
+the server's own interpreter (`.mcp-venv/bin/python -m pip`) to see why. If `.mcp-venv` doesn't
 exist yet, create it first with `.venv/bin/python -m venv .mcp-venv`.
 
 <a id="emb-52"></a>

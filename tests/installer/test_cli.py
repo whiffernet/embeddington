@@ -1827,3 +1827,134 @@ def test_the_production_preflight_knows_its_own_starting_container(tmp_path, mon
     assert next(r for r in rows if r.name == "port 8100").ok
     asked = next(c for c in run.calls if "ps" in c["cmd"])
     assert asked["cwd"] == tmp_path / "consumer"
+
+
+# --- after the install folder was moved (--moved) ---------------------------------------
+
+
+def _moved(rec, **deps):
+    out = io.StringIO()
+    code = cli.main(
+        ["--moved"],
+        console=Console(file=out, force_terminal=False, width=200),
+        deps={**make_deps(rec), **deps},
+        input_fn=lambda: pytest.fail("a move asks nothing"),
+    )
+    return code, out.getvalue()
+
+
+def test_moved_points_everything_at_this_folder_and_does_nothing_else():
+    rec = Recorder()
+    code, said = _moved(rec, cron_present=lambda: True)
+    assert code == 0
+    assert "claude_wiring" in rec.order and "refresh_cron" in rec.order
+    assert rec.shim_calls and rec.order[-1] == "record_install"
+    # No download, no containers, no question: that is what an update is for.
+    assert not {"git_pull", "import", "compose", "preflight", "install_cron"} & set(rec.order)
+    assert "Claude Code" in said and "Nightly updates" in said
+
+
+def test_moved_leaves_out_what_this_install_never_had():
+    rec = Recorder()
+    code, said = _moved(
+        rec, ensure_claude_wiring=lambda _c: WiringResult("absent", "not-run", "not-offered")
+    )
+    assert code == 0
+    assert "refresh_cron" not in rec.order
+    assert "Claude" not in said and "Nightly" not in said
+
+
+def test_moved_says_what_it_could_not_point_here():
+    rec = Recorder()
+    code, said = _moved(
+        rec,
+        ensure_claude_wiring=lambda _c: WiringResult("present", "password", "not-offered"),
+        cron_present=lambda: True,
+        refresh_cron=lambda _c: "failed",
+        write_shim=lambda: "foreign",
+    )
+    assert code == 1
+    assert said.count("✗") == 3 and "embeddington update" in said
+
+
+@pytest.mark.parametrize("status", ["connected 2026-12-23T10:00:00Z", "wired, never connected"])
+def test_moved_says_how_to_bring_claude_desktop_along(status):
+    """Desktop's settings change only with a person's yes, so this names the command."""
+    code, said = _moved(Recorder(), desktop_status=lambda: status)
+    assert code == 0 and "embeddington-setup --desktop" in said
+    assert "--desktop" not in _moved(Recorder(), desktop_status=lambda: "not wired")[1]
+
+
+def test_the_update_syncs_the_environment_through_its_python(tmp_path, monkeypatch):
+    """.venv/bin/pip starts with the path the folder had when it was made."""
+    from installer.runner import RunResult
+
+    calls = []
+    monkeypatch.setattr(cli.runner, "run", None)  # nothing real may run here
+    args = cli._build_parser().parse_args([])
+    deps = cli._production_deps(
+        tmp_path,
+        args,
+        lambda argv, **_k: calls.append(argv) or RunResult(0, "", ""),
+        lambda _t: None,
+    )
+    deps["resync_venv"](None)
+    assert calls[-1][:4] == [str(tmp_path / ".venv/bin/python"), "-P", "-m", "pip"]
+
+
+def test_moved_prints_commands_that_survive_a_long_folder_name(monkeypatch):
+    """In one piece whatever the window's width, quoted, and with no markup read into them."""
+    root = Path("/srv/my tools [old]/a folder with quite a long name indeed/embeddington")
+    monkeypatch.setattr(cli, "_repo_root", lambda: root)
+    out = io.StringIO()
+    deps = {**make_deps(Recorder()), "write_shim": lambda: "failed"}
+    deps["desktop_status"] = lambda: "wired, never connected"
+    console = Console(file=out, force_terminal=False, width=60)
+    assert cli.main(["--moved"], console=console, deps=deps) == 1
+    assert f"embeddington now lives in {root}." in out.getvalue()
+    assert f"'{root}/.venv/bin/embeddington' update" in out.getvalue()
+    assert f"'{root}/.venv/bin/embeddington-setup' --desktop" in out.getvalue()
+
+
+def test_a_moved_install_ends_up_with_nothing_on_the_old_path(tmp_path, monkeypatch):
+    """The real steps behind --moved, on a crontab, a `claude` and a home that are stand-ins:
+    everything that held the old folder holds the new one."""
+    from installer import claude_step, cron, install_record, path_shim
+    from installer.runner import RunResult
+
+    old, new, home = tmp_path / "old", tmp_path / "my tools" / "embeddington", tmp_path / "home"
+    new.mkdir(parents=True)
+    home.mkdir()
+    # An older machine's PATH, so the job's line doesn't depend on this one's docker.
+    machine = {"crontab": cron.cron_line(old, which=lambda _n: None) + "\n", "claude": str(old)}
+
+    def run(argv, **kwargs):
+        if argv[:2] == ["crontab", "-l"]:
+            return RunResult(0, machine["crontab"], "")
+        if argv[0] == "crontab":
+            text = kwargs.get("input") or kwargs.get("input_text")
+            machine["crontab"] = text if text is not None else Path(argv[-1]).read_text()
+        if argv[:3] == ["claude", "mcp", "remove"]:
+            machine["claude"] = ""
+        if argv[:3] == ["claude", "mcp", "add"]:
+            machine["claude"] = " ".join(map(str, argv))
+        return RunResult(0, "", "")
+
+    path_shim.write_shim(old, home)
+    install_record.record_install_path(old, env={}, home=home)
+    monkeypatch.setattr(cli, "_repo_root", lambda: new)
+    code, said = _moved(
+        Recorder(),
+        ensure_claude_wiring=lambda _c: WiringResult(
+            "present", "verified", claude_step.refresh_user_scope(run, new)
+        ),
+        cron_present=lambda: cron.cron_line_present(run),
+        refresh_cron=lambda _c: cli.refresh_cron_line(run, new),
+        write_shim=lambda: path_shim.write_shim(new, home),
+        record_install_path=lambda: install_record.record_install_path(new, env={}, home=home),
+    )
+    assert code == 0, said
+    machine["command"] = path_shim.shim_path(home).read_text()
+    machine["record"] = install_record.pointer_path(env={}, home=home).read_text()
+    for where, text in machine.items():
+        assert str(new) in text and str(old) not in text, (where, text)

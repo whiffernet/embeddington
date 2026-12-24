@@ -249,6 +249,7 @@ The installer and menu. All flags are optional.
 | `--repair`             | Run the **Repair** directly, no menu: re-check every part and fix what's broken |
 | `--start`              | Bring the local stack up (what `embeddington start` runs)                  |
 | `--desktop`            | Add embeddington to Claude Desktop (macOS), nothing else                   |
+| `--moved`              | Point Claude, the daily job and the command at this folder, after [moving it](updates.md#moving-the-install-folder) |
 | `--uninstall`          | Interactively remove embeddington, asking about each owned item separately |
 | `--yes`                | Unattended: defaults everywhere, no prompts                                |
 | `--really-delete-data` | With `--yes`: allow unattended deletion of data volumes/clone              |

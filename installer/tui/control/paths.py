@@ -7,7 +7,8 @@ word ``OK``, ``WARN`` or ``REFUSE``), the state folder (read-only, with how it w
 metrics. A read that fails shows its error card in place of what it feeds and never blanks the
 rest. A second request for a read still going only marks it to run once more.
 
-There is no button to move the install folder: that isn't in the app yet, and the tab says so.
+There is no button to move the install folder: that isn't in the app yet, and the tab
+says where the steps are.
 Every worker result first checks the tab is still attached. All text from the engine is
 untrusted: cleaned, shown as plain `Text`, never read as markup.
 """
@@ -32,7 +33,7 @@ READING = "Reading…"
 INSTALL_KEY = "install.path"
 STATE_KEY = "state.dir"
 NAME_LIMIT = 40
-MOVE_TEXT = "Moving the install folder isn't in the app yet — see docs/app.md."
+MOVE_TEXT = "To move the install folder, see Moving the install folder in docs/updates.md."
 READ_ONLY_TEXT = "Read-only: the app never moves or changes this folder."
 SOURCES = ("settings", "metrics", "checks")
 PANEL_IDS = {"install": "#panel-install", "state": "#panel-state", "volumes": "#panel-volumes"}
