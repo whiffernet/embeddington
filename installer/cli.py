@@ -310,6 +310,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
                 disk_room.this_platform(),
                 holds_data=disk_room.holds_data(os.environ, Path.home()),
             ),
+            running=lambda: state.running_services(run, repo_root),
         ),
         "git_pull": lambda _c: run(["git", "-C", str(repo_root), "pull", "--ff-only"]),
         "ensure_docker": lambda console, assume_yes, input_fn: docker_ladder.ensure_docker(

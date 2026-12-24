@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from consumer import state_paths
 from installer.docker_probe import Runtime
 from installer.engine import appliers, plan
 from installer.engine.levels import Level
@@ -29,6 +30,13 @@ def make(ctx_factory, *, platform="linux", have=(), exists=(), env=None, run=Non
         which=lambda n: f"/usr/bin/{n}" if n in have else None,
         exists=lambda p: str(p) in found,
     )
+
+
+def finished(tmp_path):
+    """What a finished install leaves: its settings, and the cursor of the data it loaded."""
+    env = {"EMBEDDINGTON_HOME": str(tmp_path / "state")}
+    cursor = state_paths.default_cursor_path(env, tmp_path / "home")
+    return [tmp_path / "repo" / "consumer" / ".env", cursor]
 
 
 def q(doc, qid):
@@ -106,8 +114,7 @@ def test_plan_runtime_actions_follow_the_default_answers(ctx_factory):
 
 
 def test_plan_for_existing_install_asks_mode_update_first(ctx_factory, tmp_path):
-    env_file = tmp_path / "repo" / "consumer" / ".env"
-    ctx = make(ctx_factory, exists=[env_file])
+    ctx = make(ctx_factory, exists=finished(tmp_path))
     doc = plan.build_install_plan(ctx, launcher=False, runtimes=[rt()])
     assert ids(doc)[0] == "mode"
     first = q(doc, "mode")["options"][0]
@@ -130,9 +137,20 @@ def test_launcher_plan_asks_install_dir(ctx_factory):
 
 
 def test_launcher_plan_skips_install_dir_when_an_install_exists(ctx_factory, tmp_path):
-    ctx = make(ctx_factory, exists=[tmp_path / "repo" / "consumer" / ".env"])
+    ctx = make(ctx_factory, exists=finished(tmp_path))
     doc = plan.build_install_plan(ctx, launcher=True, runtimes=[rt()])
     assert q(doc, "install_dir") is None and q(doc, "mode") is not None
+
+
+@pytest.mark.parametrize("launcher", [False, True])
+def test_an_install_that_stopped_partway_is_asked_like_a_new_one(ctx_factory, tmp_path, launcher):
+    """Its settings are written and no data is loaded: there is nothing to update (EMB-34),
+    and its folder is already chosen."""
+    ctx = make(ctx_factory, exists=finished(tmp_path)[:1])
+    doc = plan.build_install_plan(ctx, launcher=launcher, runtimes=[rt()])
+    assert q(doc, "mode") is None and q(doc, "install_dir") is None
+    assert q(doc, "releases") is not None
+    assert "install" in [a["id"] for a in doc["actions"]]
 
 
 def test_launcher_plan_for_a_refused_folder_recommends_the_subfolder(ctx_factory, tmp_path):
@@ -219,7 +237,7 @@ def test_plan_never_contains_env_values(ctx_factory, tmp_path):
     env_file = tmp_path / "repo" / "consumer" / ".env"
     env_file.parent.mkdir(parents=True)
     env_file.write_text("ARANGO_PASSWORD=CANARY-secret-value\n")
-    ctx = make(ctx_factory, exists=[env_file], env={"EMBEDDINGTON_API_TOKEN": "CANARY-env"})
+    ctx = make(ctx_factory, exists=finished(tmp_path), env={"EMBEDDINGTON_API_TOKEN": "CANARY-env"})
     doc = plan.build_install_plan(ctx, launcher=False, runtimes=[rt()])
     text = json.dumps(doc)
     assert "CANARY" not in text
@@ -255,8 +273,7 @@ def _existing(ctx_factory, tmp_path, crontab):
                 return RunResult(0, crontab, "")
             return RunResult(1, "", "")
 
-    env_file = tmp_path / "repo" / "consumer" / ".env"
-    return make(ctx_factory, exists=[env_file], run=Cron())
+    return make(ctx_factory, exists=finished(tmp_path), run=Cron())
 
 
 def test_existing_install_with_updates_off_defaults_off_and_queues_nothing(ctx_factory, tmp_path):
@@ -354,8 +371,7 @@ def test_a_fresh_install_plan_asks_which_releases_listing_each_with_its_sizes(ct
 
 
 def test_an_existing_install_is_not_asked_about_releases(ctx_factory, tmp_path):
-    env_file = tmp_path / "repo" / "consumer" / ".env"
-    ctx = with_index(ctx_factory, exists=[env_file])
+    ctx = with_index(ctx_factory, exists=finished(tmp_path))
     doc = plan.build_install_plan(ctx, launcher=False, runtimes=[rt()])
     assert q(doc, "releases") is None
 
@@ -418,10 +434,9 @@ def test_the_plan_reads_the_release_list_with_only_rich_installed():
 def test_a_releases_answer_still_counts_when_a_stopped_first_try_made_the_install_existing(
     ctx_factory, tmp_path
 ):
-    """Its consumer/.env makes it read as existing, but the import may still be fresh."""
-    env_file = tmp_path / "repo" / "consumer" / ".env"
+    """Its first add makes it read as existing, but it may still have releases to add."""
     doc = plan.build_install_plan(
-        with_index(ctx_factory, exists=[env_file]), launcher=False, runtimes=[rt()]
+        with_index(ctx_factory, exists=finished(tmp_path)), launcher=False, runtimes=[rt()]
     )
     assert q(doc, "releases") is None
     assert plan.parse_answers(doc, ["releases=australia"])["releases"] == "australia"

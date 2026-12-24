@@ -26,7 +26,7 @@ from installer import cron, disk_room, docker_ladder, path_shim, release_choice
 from installer.docker_probe import find_runtimes, rank_runtimes
 from installer.engine import cards, jsonout, paths, settings
 from installer.engine.appliers import RuntimeInstall
-from installer.engine.findings import collect_findings, findings_to_json
+from installer.engine.findings import UNFINISHED, collect_findings, findings_to_json
 from installer.engine.levels import Level
 from installer.errors import SetupError
 
@@ -97,6 +97,12 @@ def _finding(findings, key):
 def _existing_install(findings):
     found = _finding(findings, "existing_install")
     return bool(found and found.ok)
+
+
+def _started_install(findings):
+    """An install that stopped before it was finished: its folder is already chosen."""
+    found = _finding(findings, "existing_install")
+    return bool(found and found.value == UNFINISHED)
 
 
 def _mode_question():
@@ -358,7 +364,7 @@ def _questions(ctx, findings, runtimes, *, launcher, install_dir):
     existing = _existing_install(findings)
     if existing:
         questions.append(_mode_question())
-    elif launcher:
+    elif launcher and not _started_install(findings):
         questions.append(_install_dir_question(ctx, install_dir))
     questions.append(_runtime_question(ctx, runtimes))
     if not existing:

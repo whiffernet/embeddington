@@ -4,6 +4,7 @@ The TLS is real (`tests.installer.company_network`); docker and the wizard's oth
 are stubbed.
 """
 
+import dataclasses
 import io
 import json
 
@@ -240,6 +241,36 @@ def test_the_apps_install_stops_for_a_person_not_as_failed(box, mac):  # noqa: F
     assert (doc["exit_code"], doc["ok"], doc["errors"]) == (3, True, [])
     assert [p["id"].startswith(KIND) for p in doc["pending"]] == [True]
     assert any("run this again" in line for line in doc["receipt"])
+
+
+def test_after_the_yes_the_apps_install_goes_on(box, mac):  # noqa: F811
+    """The whole way on a real Mac: it stops, a person approves, **Continue install**.
+
+    Continue sends the same answers again. By now the first run has written consumer/.env
+    and started the containers, and no data is loaded: that is no install to update.
+    """
+    b, ctx = box(platform="darwin", state=FRESH), mac()
+    b.ctx.run.__class__ = MacRun
+    b.ctx.run.cert = ctx.run.cert
+    answers, wait = ("updates=off", "path_entry=no"), b.deps["wait_for_services"]
+    b.deps["wait_for_services"] = _untrusted(9)
+    b.deps["trust_certificate"] = lambda *_a: False
+    first = apply(b, *answers)
+    assert first["exit_code"] == 3
+    env_file = b.ctx.repo_root / "consumer" / ".env"
+    env_file.parent.mkdir(parents=True, exist_ok=True)
+    env_file.write_text("ARANGO_ROOT_PASSWORD=CANARYPASS\n")
+    yes = dataclasses.replace(b.ctx, interactive=True, input_fn=lambda _p="": "y")
+    assert pending.approve(yes, first["pending"][0]["id"]).status == "applied"
+    b.rec.state = dataclasses.replace(
+        FRESH, env_present=True, containers_running=True, embed_running=True
+    )
+    b.deps["wait_for_services"] = wait
+
+    second = apply(b, *answers)
+
+    assert (second["exit_code"], second["errors"]) == (0, []), second["receipt"]
+    assert "import" in b.rec.order
 
 
 def test_the_apps_install_fails_as_before_when_there_is_none_to_offer(box, mac, tmp_path):  # noqa: F811

@@ -4,6 +4,7 @@ import io
 import json
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -1802,3 +1803,27 @@ def test_nothing_queued_means_done_not_waiting():
     deps["offer_path_entry"] = lambda console, assume_yes, input_fn: "pending-unattended"
     cli.main(["--yes"], console=console(), deps=deps, on_step=steps)
     assert ("command", "done", None) in steps.calls
+
+
+def test_the_production_preflight_knows_its_own_starting_container(tmp_path, monkeypatch):
+    """Port 8100 accepts and resets while the search model downloads: compose says whose it is."""
+
+    from installer import preflight
+    from installer.runner import RunResult
+    from tests.installer.conftest import FakeRun
+
+    class Compose(FakeRun):
+        def __call__(self, cmd, **kwargs):
+            super().__call__(cmd, **kwargs)
+            return RunResult(0, "embed\n" if "ps" in cmd else "", "")
+
+    def reset(_url, timeout=5):
+        raise ConnectionResetError
+
+    monkeypatch.setattr(preflight, "_default_connect", lambda port: port == 8100)
+    monkeypatch.setattr(cli.runner, "http_get", reset)
+    run = Compose()
+    rows = cli._production_deps(tmp_path, SimpleNamespace(), run)["run_preflight"](None)
+    assert next(r for r in rows if r.name == "port 8100").ok
+    asked = next(c for c in run.calls if "ps" in c["cmd"])
+    assert asked["cwd"] == tmp_path / "consumer"

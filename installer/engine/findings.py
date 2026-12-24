@@ -12,12 +12,14 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from consumer import state_paths
+from consumer.releases import state as release_state
 from installer import desktop, disk_room, install_record, preflight, stack
 from installer.docker_probe import find_runtimes, rank_runtimes
 from installer.runner import RunResult
 
 OK, WARN, MISSING = "OK", "WARN", "MISSING"
 NOT_RUNNING, NOT_SUPPORTED = "NOT RUNNING", "NOT SUPPORTED"
+UNFINISHED = "started, not finished"
 
 
 @dataclass(frozen=True)
@@ -117,16 +119,21 @@ def _runtime_findings(runtimes):
 
 
 def _existing_install_finding(ctx):
+    """Whether an install is here. It counts once it has its settings and data: `embeddington
+    update` refuses anything less (EMB-34), so an install that stopped partway, to wait for
+    a person or on an error, goes on as an install."""
     places = {
         "install_path": install_record.pointer_path(ctx.env, ctx.home),
         "cursor": state_paths.default_cursor_path(ctx.env, ctx.home),
+        "releases": release_state.state_path(state_paths.resolve_state_dir(ctx.env, ctx.home)),
         "consumer_env": ctx.repo_root / "consumer" / ".env",
     }
     evidence = {k: "present" if ctx.exists(p) else "absent" for k, p in places.items()}
-    found = [k for k, v in evidence.items() if v == "present"]
-    if found:
+    found = {k for k, v in evidence.items() if v == "present"}
+    if "consumer_env" in found and found & {"cursor", "releases"}:
         return Finding("existing_install", "Existing install", OK, "found", True, evidence)
-    return Finding("existing_install", "Existing install", MISSING, "none yet", None, evidence)
+    value = UNFINISHED if found else "none yet"
+    return Finding("existing_install", "Existing install", MISSING, value, None, evidence)
 
 
 def _claude_code_finding(ctx):

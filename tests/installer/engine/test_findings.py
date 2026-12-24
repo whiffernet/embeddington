@@ -5,6 +5,10 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
+from consumer import state_paths
+from consumer.releases import state as release_state
 from installer.docker_probe import Runtime, find_runtimes, rank_runtimes
 from installer.engine import findings
 from installer.runner import RunResult
@@ -228,6 +232,31 @@ def test_existing_install_reads_presence_only(ctx_factory, tmp_path):
     row = next(f for f in rows if f.key == "existing_install")
     assert row.evidence["consumer_env"] == "present"
     assert "hunter2" not in json.dumps(findings.findings_to_json(rows))
+
+
+@pytest.mark.parametrize(
+    ("there", "value", "ok"),
+    [
+        ((), "none yet", None),
+        (("env",), "started, not finished", None),
+        (("cursor",), "started, not finished", None),
+        (("env", "cursor"), "found", True),
+        (("env", "releases"), "found", True),
+    ],
+)
+def test_an_install_counts_once_it_has_settings_and_data(ctx_factory, there, value, ok):
+    """The rule EMB-34 goes by: without both there is nothing to update."""
+    ctx = ctx_factory()
+    places = {
+        "env": ctx.repo_root / "consumer" / ".env",
+        "cursor": state_paths.default_cursor_path(ctx.env, ctx.home),
+        "releases": release_state.state_path(state_paths.resolve_state_dir(ctx.env, ctx.home)),
+    }
+    found = {str(places[name]) for name in there}
+    row = findings._existing_install_finding(
+        dataclasses.replace(ctx, exists=lambda p: str(p) in found)
+    )
+    assert (row.value, row.ok) == (value, ok)
 
 
 class Hung(Docker):

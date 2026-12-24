@@ -99,3 +99,40 @@ def test_healthy_docker_row_costs_no_extra_probes():
     run = FakeRun([RunResult(0, "", "")])
     assert by_name(run_all(run=run), "docker").detail == "daemon reachable"
     assert [c["cmd"] for c in run.calls] == [["docker", "info"]]
+
+
+def test_our_own_container_that_isnt_answering_yet_is_ours():
+    """The search model's port accepts and resets while the model downloads. A second run
+    must not call its own container a stranger and stop (EMB-24)."""
+
+    def reset(_url, timeout=5):
+        raise ConnectionResetError
+
+    def embed_row(ours):
+        rows = preflight.run_preflight(
+            FakeRun(),
+            reset,
+            disk_path="/",
+            disk_usage=usage(50),
+            connect=closed_ports(8100),
+            running=lambda: ours,
+        )
+        return by_name(rows, "port 8100")
+
+    assert embed_row({"embed"}).ok and "ours" in embed_row({"embed"}).detail
+    assert not embed_row({"qdrant"}).ok
+    assert not embed_row(None).ok  # compose couldn't say
+
+
+def test_compose_is_not_asked_while_every_port_is_free_or_answers():
+    def never():
+        raise AssertionError("asked for nothing")
+
+    preflight.run_preflight(
+        FakeRun(),
+        lambda _url, timeout=5: (200, '{"result": {}}'),
+        disk_path="/",
+        disk_usage=usage(50),
+        connect=closed_ports(6333, 6334),
+        running=never,
+    )

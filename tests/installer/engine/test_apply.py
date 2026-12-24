@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 from rich.console import Console
 
+from consumer import state_paths
 from installer import cli, command, docker_ladder, docker_probe, path_shim, runner
 from installer.claude_step import USER_SCOPE_NAME
 from installer.docker_probe import Runtime
@@ -130,6 +131,9 @@ def make_existing(b):
     env_file = b.ctx.repo_root / "consumer" / ".env"
     env_file.parent.mkdir(parents=True)
     env_file.write_text("SOME_SETTING=1\n")
+    cursor = state_paths.default_cursor_path(b.ctx.env, b.ctx.home)
+    cursor.parent.mkdir(parents=True, exist_ok=True)
+    cursor.write_text("{}\n")
 
 
 # --- parse_answers ----------------------------------------------------------------------

@@ -79,6 +79,7 @@ def run_preflight(
     disk_usage=None,
     connect=None,
     disk_limits=disk_room.USUAL,
+    running=None,
 ):
     """Run every check; return the full list (the caller renders and judges).
 
@@ -90,6 +91,9 @@ def run_preflight(
         disk_usage: shutil.disk_usage-compatible; injected in tests.
         connect: callable(port) -> bool (something listening?); injected in tests.
         disk_limits: the `disk_room.DiskLimits` that fit this machine and install.
+        running: callable() -> the names of this install's running compose services (None
+            when compose couldn't say). Asked only about a port that is taken and doesn't
+            answer: a container of ours that is still starting looks just like that.
     """
     import shutil
 
@@ -111,6 +115,10 @@ def run_preflight(
             results.append(CheckResult(f"port {port}", True, f"free ({service})"))
         elif _classify_port(port, service, http_get):
             results.append(CheckResult(f"port {port}", True, f"already ours ({service})"))
+        elif running is not None and service.removesuffix("-grpc") in (running() or ()):
+            results.append(
+                CheckResult(f"port {port}", True, f"already ours ({service}, still starting)")
+            )
         else:
             results.append(
                 CheckResult(
