@@ -59,7 +59,8 @@ On a machine with no install, the app walks you through it in four screens.
    container runtime, which releases, Claude, daily updates and its time. The suggested answer
    is already picked. **Change…** opens a list, or a folder picker, and **Install** starts.
 3. **The scoreboard.** One frame for each install step, with its state in words and the time
-   it has taken, and a log of what the installer prints. A step that needs you says so.
+   it has taken, and a log of what the installer prints. When a step needs you, the install
+   pauses and says so: press **Review**, approve the change, then **Continue install**.
 4. **The receipt.** What the install did, and any change left waiting for you, each with a
    **Review** button. **Open the control center** goes on to Home.
 
