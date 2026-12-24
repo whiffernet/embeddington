@@ -107,7 +107,8 @@ def count(value: Any) -> int | None:
 
 def line(label: str, value: str, word_class: str | None = None) -> Static:
     """One ``label  value`` line, the value's colour set by ``word_class`` (plain text)."""
-    shown = f"{label:<{NAME_WIDTH}}{one_line(value, limit=70)}"
+    # The space is outside the padding, so a label longer than the column keeps it too.
+    shown = f"{label:<{NAME_WIDTH - 1}} {one_line(value, limit=70)}"
     return Static(Text(shown), classes=f"line w-{word_class or 'none'}", markup=False)
 
 

@@ -344,7 +344,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
             console, run, repo_root
         ),
         "smoke_test_server": lambda: claude_step.smoke_test_server(run, repo_root),
-        "registered_command": lambda: claude_step.registered_command(run),
+        "registration": lambda: claude_step.registration(run),
         "desktop_status": lambda: desktop.desktop_status(
             Path.home(), sys.platform, mcp_clients.read_clients
         ),
@@ -500,7 +500,8 @@ def _claude_receipt(wiring):
         return f"  Claude:    server didn't start ({wiring.verify}) — see EMB-52 above"
     if wiring.registration in ("registered", "refreshed"):
         line = (
-            f"  Claude:    verified — available in every directory as {claude_step.USER_SCOPE_NAME}"
+            "  Claude:    verified — available in every directory\n"
+            f"             {claude_step.WHERE_TO_LOOK}"
         )
     elif wiring.registration == "no-cli":
         line = "  Claude:    server verified (Claude Code not found)"
@@ -1514,7 +1515,7 @@ def _mcp_wiring_rows(deps, st):
     All three are advisory: MCP stays optional, so none of them may change the exit code.
 
     Args:
-        deps: the step-function bundle (needs "registered_command", "smoke_test_server"
+        deps: the step-function bundle (needs "registration", "smoke_test_server"
             and "legacy_mcp_deps").
         st: the detected InstallState.
 
@@ -1527,9 +1528,14 @@ def _mcp_wiring_rows(deps, st):
         return [("mcp python", True, _NOT_SET_UP), config_row, ("mcp tools", True, _NOT_SET_UP)]
     expected = mcp_env.mcp_python(root)
 
-    registered = deps["registered_command"]()
+    registered = deps["registration"]()
     if registered is None:
-        python_row = ("mcp python", True, f"not registered as {claude_step.USER_SCOPE_NAME}")
+        python_row = (
+            "mcp python",
+            True,
+            f"not registered in Claude Code as {claude_step.USER_SCOPE_NAME} (optional) — to add "
+            "it: embeddington-setup --repair",
+        )
     elif not Path(registered[0]).exists():
         python_row = ("mcp python", False, f"Claude is wired to {registered[0]}, which is gone")
     elif Path(registered[0]) != expected:

@@ -30,7 +30,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widget import Widget
 from textual.widgets import Button, Static
 
-from installer.tui.bridge import BridgeError, one_line
+from installer.tui.bridge import USER_SCOPE_NAME, BridgeError, one_line
 from installer.tui.control import common
 from installer.tui.control.common import (
     FlowFinished,
@@ -67,6 +67,14 @@ INTERPRETER_WORDS = {
     None: ("not checked", "info"),
 }
 WIRED_CODE = ("registered",)
+CONNECTED_WORDS = {True: ("it can connect", "ok"), False: ("it can't connect", "bad")}
+LOOK_TEXT = (
+    f"In Claude Code: start a new session and type /mcp. It is listed as {USER_SCOPE_NAME}. It "
+    "is an MCP server, so it isn't under /plugin.\n"
+    f"In a terminal: claude mcp get {USER_SCOPE_NAME}"
+)
+CANT_CONNECT_TEXT = "Claude Code has it, but can't start it. Press Test the tools to see why."
+ADD_TEXT = "To add it, run in a terminal: embeddington-setup --repair, and say yes to Claude."
 
 
 def _wired_desktop(state: str) -> bool:
@@ -235,12 +243,30 @@ class ClaudeTab(FlowRunMixin, VerticalScroll):
         word = one_line(claude.get("code") or "unknown", limit=30)
         shown, css = INTERPRETER_WORDS.get(claude.get("mcp_python_ok"), INTERPRETER_WORDS[None])
         path = one_line(claude.get("mcp_python") or "", limit=40)
-        return [
-            line("state", word, state_class(word)),
+        wired = word in WIRED_CODE
+        rows = [line("state", word, state_class(word))]
+        if wired and claude.get("code_settings"):
+            rows.append(line("settings file", claude["code_settings"]))
+        if claude.get("code_connected") in CONNECTED_WORDS:
+            rows.append(line("Claude Code says", *CONNECTED_WORDS[claude["code_connected"]]))
+        rows += [
             line("expected python", f"{path}  {shown}".strip(), css),
-            *self._mode(word in WIRED_CODE),
+            *self._mode(wired),
             line("last seen by any Claude app", _when(claude.get("last_connected"))),
         ]
+        note = self._code_note(word, claude.get("code_connected"))
+        if note is not None:
+            rows.append(Static(note, classes="note", markup=False))
+        return rows
+
+    @staticmethod
+    def _code_note(word: str, connected: bool | None) -> str | None:
+        """What to do next about Claude Code's state, or None when there is nothing to do."""
+        if word == "not registered":
+            return ADD_TEXT
+        if word not in WIRED_CODE:
+            return None
+        return CANT_CONNECT_TEXT if connected is False else LOOK_TEXT
 
     def _desktop(self, claude: dict) -> list[Widget]:
         state = one_line(claude.get("desktop") or "unknown", limit=60)

@@ -98,41 +98,46 @@ Claude recovers on the first question asked about 20 to 30 seconds after the sta
 To see what is down, run `embeddington status`: it shows Docker, then Qdrant, Arango and
 embed each as up or down, whether the graph is populated, and arrow lines with the next
 command to run. Ask Claude to call `embeddington_status` for the same picture from inside
-the chat. If `embeddington` isn't found, your shell can't see `~/.local/bin`; run
-`embeddington-setup` once and say yes to the PATH offer.
+the chat. If `embeddington` isn't found, your shell can't see `~/.local/bin`: run the
+one-line installer again, choose **Repair** and say yes to the PATH offer.
 
 ### "I installed it, but I don't see embeddington in Claude"
 
-**First, the surface.** embeddington is an MCP server, not a plugin. It shows up under
-**`/mcp`**, and it will never show up under `/plugin`. If that's where you looked, there is
-nothing wrong with your install.
+**Look under `/mcp`, in a new session.** embeddington is an MCP server, not a plugin: Claude
+Code lists it under **`/mcp`** as `embeddington-local`, and never under `/plugin`. A session
+that was already open during the install doesn't know about it, so quit that one and run
+`claude` again. To try it, ask: _"What does embeddington_status say?"_
 
-**Second, the directory.** The `.mcp.json` this repo ships is *project-scoped*: Claude Code
-finds it when the clone is your project directory. Start Claude anywhere else and there is
-nothing to see.
-
-```bash
-# run from: your clone
-claude
-```
-
-**Still nothing?** Ask the client what it thinks, from the clone:
+**Not there?** Ask Claude Code what it has on file, from any folder:
 
 ```bash
-claude mcp list
+claude mcp get embeddington-local
 ```
 
-Three answers, three unrelated problems:
-
-| What it says | What it means |
+| What it says | What to do |
 | --- | --- |
-| `embeddington … ⏸ Pending approval` | You were asked to approve it and didn't. Run `claude` there and accept — or `claude mcp reset-project-choices`, then relaunch, to be asked again. |
-| `embeddington … ✘ Failed to connect` | Found, but it won't start. `embeddington-setup --check` names the reason; see **EMB-52**. |
-| not listed at all | Claude isn't treating that directory as the project. Check where you launched it from. |
+| `Status: ✔ Connected` | It works. Start a new `claude` session and type `/mcp`. |
+| `Status: ✘ Failed to connect` | It's registered, but the server won't start. `embeddington check` names the reason; see **EMB-52**. |
+| `Status: - Not checked (folder not trusted…)` | It's registered. Claude Code only tries a server from a folder you've trusted: run `claude` in that folder, accept, and ask again. |
+| `No MCP server named "embeddington-local"` | It isn't registered. Run `embeddington-setup --repair` and say yes to Claude, or register it by hand (step 6 of [the manual install](manual-install.md)). |
+| `command not found` | This terminal can't find Claude Code. The installer connects only a Claude Code it can find, so fix that first, then run `embeddington-setup --repair`. |
 
-**Want it from every directory, not just the clone?** That's what the wizard's user-scope
-offer is for: re-run the one-liner and choose **Repair** to be asked again, or register it
-by hand with the command in step 6 of [the manual install](manual-install.md).
+**`embeddington status` says it's registered, and your Claude Code still doesn't list it?**
+Status names the settings file it asked about, normally `~/.claude.json`. Claude Code picks
+that file by the home folder it starts with, or by `CLAUDE_CONFIG_DIR`. If status shows a
+full path instead, embeddington is registered there, and a Claude Code that starts with
+different settings can't see it. Run `embeddington-setup --repair` from a terminal set up
+the way you normally run `claude`.
+
+**In the clone's own folder** you'll see a second entry, `embeddington`, from the `.mcp.json`
+this repo ships. It works only there, and Claude Code asks before it uses it. If `claude mcp
+list` says `Pending approval`, run `claude` there and accept, or run
+`claude mcp reset-project-choices` to be asked again.
+
+**Claude Desktop (macOS)** has no `/mcp`. Look in Settings > Extensions, or in Settings >
+Developer if the installer used the config file. Not there? Run `embeddington-setup
+--desktop`, then quit Desktop fully (Cmd+Q) and open it again. If it's there but never
+connects, see [EMB-55](#emb-55).
 
 ### "I moved the folder, and now nothing finds embeddington"
 

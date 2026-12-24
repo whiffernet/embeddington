@@ -26,6 +26,7 @@ from consumer import state_paths
 from consumer.releases import state as release_state_mod
 from consumer.releases.sizes import human_size
 from installer import disk_room, import_step, install_record, release_choice
+from installer.claude_step import USER_SCOPE_NAME
 from installer.cron import normalize_time
 from installer.engine import (
     bundle,
@@ -59,6 +60,7 @@ __all__ = [
     "STATES",
     "THEME_NAMES",
     "UPDATE_STEPS",
+    "USER_SCOPE_NAME",
     "Bridge",
     "BridgeError",
     "Finding",

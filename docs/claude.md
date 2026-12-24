@@ -8,9 +8,12 @@ prompts. The short version is in the
 
 ## How it's wired
 
-`embeddington status` shows Claude Code as registered, Claude Desktop as connected or not
-wired, and when a client last connected, and `embeddington-setup --uninstall` removes the
-registration along with everything else.
+In a new Claude Code session, `/mcp` lists the server as `embeddington-local`, and its tools
+are named `mcp__embeddington-local__…`. It isn't a plugin, so `/plugin` never lists it.
+`embeddington status` shows which settings file Claude Code has it in (and whether it
+connects, when Claude Code will say), Claude Desktop as connected or not wired, and when a
+client last connected. `embeddington-setup --uninstall` removes the registration along with
+everything else.
 
 The in-clone `.mcp.json` starts `mcp/run-server`, a small launcher that runs the server with
 the clone's `.mcp-venv` (or the older `.venv` while there's no `.mcp-venv`). The
@@ -31,7 +34,7 @@ commands, the same ones the installer runs.
 
 Don't see embeddington in Claude at all?
 [troubleshooting.md](troubleshooting.md#i-installed-it-but-i-dont-see-embeddington-in-claude)
-starts with the surface it shows up under.
+goes through where to look, for Claude Code and for Claude Desktop.
 
 ## Claude Desktop (macOS)
 

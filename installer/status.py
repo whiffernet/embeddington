@@ -17,7 +17,7 @@ from pathlib import Path
 from rich.markup import escape
 
 from consumer import state_paths
-from installer import desktop, mcp_clients, mcp_env, update_record
+from installer import claude_step, desktop, mcp_clients, mcp_env, update_record
 
 STATUS_SCHEMA = 1
 SCHEDULE_LABEL = "cron {time}"
@@ -93,7 +93,7 @@ def _claude(deps, repo_root, env, home, platform):
     """The ``claude`` section: Claude Code and Desktop wiring, interpreter health, contact."""
     expected = mcp_env.mcp_python(repo_root)
     on_path = shutil.which("claude", path=env.get("PATH")) is not None
-    registered = deps["registered_command"]() if on_path else None
+    registered = deps["registration"]() if on_path else None
     if not on_path:
         code = "not installed"
     else:
@@ -101,12 +101,14 @@ def _claude(deps, repo_root, env, home, platform):
 
     python_ok = None
     if registered is not None:
-        wired = Path(registered[0])
+        wired = Path(registered.command)
         python_ok = wired.exists() and wired == expected
 
     clients = mcp_clients.read_clients(env=env, home=home)
     return {
         "code": code,
+        "code_connected": registered.connected if registered is not None else None,
+        "code_settings": claude_step.settings_file(env, home),
         "desktop": desktop.desktop_status(home, platform, lambda: clients),
         "mcp_python": str(expected),
         "mcp_python_ok": python_ok,
@@ -204,7 +206,7 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
 
     Args:
         deps: the step-function bundle (needs detect_state, read_update_record,
-            cron_present, registered_command).
+            cron_present, registration).
         run: runner.run-compatible callable (for the clone's version).
         repo_root: the clone root.
         env: environment mapping (default: os.environ).
@@ -271,6 +273,15 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
         fix.append(
             "Claude points at a different or missing Python for the server. "
             "Run: embeddington update"
+        )
+    if claude["code"] == "not registered":
+        fix.append(
+            "To use the graph from Claude Code, run: embeddington-setup --repair, and say yes "
+            "to Claude"
+        )
+    if claude["code_connected"] is False:
+        fix.append(
+            "Claude Code can't start embeddington's tools. To see why, run: embeddington check"
         )
     if claude["desktop"] == "not wired":
         fix.append(f"To use the graph from Claude Desktop too, run: {desktop.OFFER_COMMAND}")
@@ -343,6 +354,18 @@ def _render_releases(console, releases):
         console.print(f"  Kept:     {escape(item['path'])} ({item['kind']}, {item['size']})")
 
 
+def _render_claude_code(console, claude):
+    """The Claude Code line of `render_status`, and where to look for it once registered."""
+    code = claude["code"]
+    if code != "registered":
+        console.print(f"  Claude Code: {_mark(code)} {code}")
+        return
+    said = {True: ", connected", False: ", but it can't connect"}.get(claude["code_connected"], "")
+    mark = _mark("down" if claude["code_connected"] is False else code)
+    console.print(f"  Claude Code: {mark} registered in {escape(claude['code_settings'])}{said}")
+    console.print(f"               [dim]{claude_step.WHERE_TO_LOOK}[/dim]")
+
+
 def render_status(console, status, now=None):
     """Print a status dict for a person. Times read as "25 min ago"; `--json` keeps the ISO.
 
@@ -373,7 +396,7 @@ def render_status(console, status, now=None):
     else:
         console.print("  Updates:  no successful run recorded yet")
     console.print(f"  Schedule: {updates['schedule'] or 'not scheduled'}")
-    console.print(f"  Claude Code: {_mark(claude['code'])} {claude['code']}")
+    _render_claude_code(console, claude)
     if claude["desktop"] != "unsupported":  # no Claude Desktop on this platform: say nothing
         desktop_state = claude["desktop"]
         if desktop_state.startswith("connected "):

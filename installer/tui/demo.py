@@ -248,6 +248,8 @@ STATUS = {
     },
     "claude": {
         "code": "registered",
+        "code_connected": None,
+        "code_settings": "~/.claude.json",
         "desktop": "not wired",
         "mcp_python": "~/embeddington/.venv/bin/python",
         "mcp_python_ok": True,

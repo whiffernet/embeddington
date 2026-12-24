@@ -163,6 +163,7 @@ def test_home_shows_words_meters_and_counts():
             assert name in kg
         claude = texts(home.query_one("#panel-claude"))
         assert "registered" in claude and "not wired" in claude
+        assert "registered (see /mcp)" in claude  # where to look for it in Claude Code
         assert "OK" in claude and ".venv/bin/python" in claude
         assert "1 hour ago" in claude  # 08:12 against the 09:30 demo clock
         updates = texts(home.query_one("#panel-updates"))
@@ -179,6 +180,19 @@ def test_home_shows_words_meters_and_counts():
         assert tab_labels(app.screen)["errors"] == "Errors (1)"
         assert tab_labels(app.screen)["pending"] == "Pending (1)"
         assert tab_labels(app.screen)["home"] == "Home"
+
+    run_app(app, scenario)
+
+
+def test_home_says_when_claude_code_cant_connect():
+    bridge = FakeBridge()
+    bridge.status_data["claude"]["code_connected"] = False
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        row = home.query("#panel-claude .line").first()
+        assert "registered, can't connect" in str(row.render()) and row.has_class("w-bad")
 
     run_app(app, scenario)
 

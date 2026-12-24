@@ -395,9 +395,9 @@ def run_uninstall(
 
     if "path-shim" in keys and assume_yes:
         # Unattended runs never edit a shell profile: only our shim goes.
-        if path_shim.owned_shim(home):
+        if path_shim.owned_shims(home):
             path_shim.remove_shim_and_profile_block(home, profiles=False)
-            record("path-shim", not path_shim.owned_shim(home))
+            record("path-shim", not path_shim.owned_shims(home))
         else:
             kept.append("path-shim")
         for profile in path_shim.owned_profiles(home):

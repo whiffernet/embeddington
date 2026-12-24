@@ -257,11 +257,12 @@ The installer and menu. All flags are optional.
 
 ## The `embeddington` launcher
 
-The command is a small script at `~/.local/bin/embeddington` that points into your clone
-(safe to delete). If `~/.local/bin` isn't on your PATH, the installer offers to add one line to
-your shell profile (`~/.zshrc`, `~/.zprofile`, `~/.bashrc` or `~/.bash_profile`) and saves
-a `.embeddington-bak-<timestamp>` copy first. It only ever asks; unattended runs (`--yes`,
-the nightly job) never touch a shell profile. `embeddington-setup --uninstall` removes the
-script and exactly that one block. If the clone's own `embeddington` command is missing (a
-clone pulled by hand), the installer re-installs the clone's package once; the receipt
-mentions the command only when it really exists.
+The command is a small script at `~/.local/bin/embeddington` that points into your clone (safe
+to delete), and `embeddington-setup` has one beside it. If `~/.local/bin` isn't on your PATH,
+the installer offers to add one line to your shell profile (`~/.zshrc`, `~/.zprofile`,
+`~/.bashrc` or `~/.bash_profile`) and saves a `.embeddington-bak-<timestamp>` copy first. It
+only ever asks; unattended runs (`--yes`, the nightly job) never touch a shell profile.
+`embeddington-setup --uninstall` removes both scripts and exactly that one block. If the
+clone's own `embeddington` command is missing (a clone pulled by hand), the installer
+re-installs the clone's package once; the receipt mentions the command only when it really
+exists.

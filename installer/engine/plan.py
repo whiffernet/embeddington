@@ -1102,7 +1102,7 @@ def _say_failed_releases(job, mode, rows):
 
 def _claude_code_line(answers, job):
     """The receipt's Claude Code line, from what connecting it proved."""
-    from installer.claude_step import USER_SCOPE_NAME
+    from installer.claude_step import USER_SCOPE_NAME, WHERE_TO_LOOK
 
     choice, wiring = answers.get("claude_code"), job.wiring
     if choice == "no":
@@ -1110,9 +1110,7 @@ def _claude_code_line(answers, job):
     elif choice != "yes" or wiring is None:
         return
     elif wiring.registration == "registered":
-        job.receipt.append(
-            f"Claude Code: connected; it's available in every directory as {USER_SCOPE_NAME}."
-        )
+        job.receipt.append(f"Claude Code: connected, in every directory: {WHERE_TO_LOOK}.")
     elif wiring.verify == "verified":
         job.receipt.append(
             f"Claude Code: the server works, but registering {USER_SCOPE_NAME} didn't stick. "

@@ -1,7 +1,8 @@
-"""The ``embeddington`` command on PATH: a tiny shim plus a consent-gated profile edit.
+"""The ``embeddington`` command on PATH: tiny shims plus a consent-gated profile edit.
 
 The command itself is a console script inside the clone's venv. A shim at
 ``~/.local/bin/embeddington`` points at it, so one stable name works from any directory.
+``embeddington-setup`` gets one too, because much of the installer's advice names it.
 Whether ``~/.local/bin`` is on PATH is a separate question, and answering it means editing
 a shell profile, which only ever happens after a yes from a person. Unattended runs never
 edit one.
@@ -21,6 +22,9 @@ SHIM_MARKER = "# embeddington shim"
 PROFILE_MARKER = "# added by embeddington"
 PROFILE_EXPORT = 'export PATH="$HOME/.local/bin:$PATH"'
 BACKUP_INFIX = ".embeddington-bak-"
+COMMAND = "embeddington"
+SETUP_COMMAND = "embeddington-setup"
+COMMANDS = (COMMAND, SETUP_COMMAND)
 # The README's one-line install, which also picks up an install whose folder was moved.
 INSTALL_COMMAND = (
     "curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/install.sh | bash"
@@ -36,32 +40,34 @@ def shim_dir(home):
     return Path(home) / ".local" / "bin"
 
 
-def shim_path(home):
-    """Where the shim lives: ``~/.local/bin/embeddington``.
+def shim_path(home, command=COMMAND):
+    """Where a command's shim lives: ``~/.local/bin/embeddington`` by default.
 
     Args:
         home: the home directory.
+        command: one of `COMMANDS`.
 
     Returns:
         The shim's path. Not created here.
     """
-    return shim_dir(home) / "embeddington"
+    return shim_dir(home) / command
 
 
-def shim_target(repo_root):
-    """What the shim executes: the clone's ``.venv/bin/embeddington`` console script.
+def shim_target(repo_root, command=COMMAND):
+    """What a shim executes: the clone's console script, ``.venv/bin/embeddington`` by default.
 
     Args:
         repo_root: the clone root.
+        command: one of `COMMANDS`.
 
     Returns:
         The target's path. It exists only once the package is installed in ``.venv``.
     """
-    return Path(repo_root).resolve() / ".venv" / "bin" / "embeddington"
+    return Path(repo_root).resolve() / ".venv" / "bin" / command
 
 
-def _shim_text(repo_root):
-    target = shim_target(repo_root)
+def _shim_text(repo_root, command):
+    target = shim_target(repo_root, command)
     return (
         "#!/bin/sh\n"
         "# embeddington shim — points at the clone below; safe to delete\n"
@@ -79,22 +85,38 @@ def _shim_text(repo_root):
 
 
 def write_shim(repo_root, home):
-    """Write (or refresh) the shim, atomically and idempotently.
+    """Write (or refresh) the shims, atomically and idempotently.
 
-    A file at the shim path that does not carry `SHIM_MARKER` is somebody else's and is
+    A file at a shim's path that does not carry `SHIM_MARKER` is somebody else's and is
     never overwritten. A shim of ours that points at another clone is repointed.
+
+    Args:
+        repo_root: the clone root the shims should execute.
+        home: the home directory.
+
+    Returns:
+        What became of the ``embeddington`` shim (see `_write_one`). The one for
+        ``embeddington-setup`` is a convenience and never changes the answer.
+    """
+    _write_one(repo_root, home, SETUP_COMMAND)
+    return _write_one(repo_root, home, COMMAND)
+
+
+def _write_one(repo_root, home, command):
+    """Write one command's shim.
 
     Args:
         repo_root: the clone root the shim should execute.
         home: the home directory.
+        command: one of `COMMANDS`.
 
     Returns:
         "written" (created or repointed), "current" (already exactly right), "foreign"
         (a file we did not write is in the way; untouched) or "failed" (the write hit an
         OSError; nothing was changed).
     """
-    path = shim_path(home)
-    text = _shim_text(repo_root)
+    path = shim_path(home, command)
+    text = _shim_text(repo_root, command)
     if path.exists() or path.is_symlink():
         try:
             existing = path.read_text()
@@ -356,13 +378,17 @@ def owned_profiles(home):
     return found
 
 
-def owned_shim(home):
-    """True iff the shim at the shim path carries `SHIM_MARKER` (is ours)."""
-    path = shim_path(home)
-    try:
-        return path.is_file() and SHIM_MARKER in path.read_text()
-    except (OSError, UnicodeDecodeError):
-        return False
+def owned_shims(home):
+    """The shims under ``home`` that carry `SHIM_MARKER` (are ours), as paths."""
+    found = []
+    for command in COMMANDS:
+        path = shim_path(home, command)
+        try:
+            if path.is_file() and SHIM_MARKER in path.read_text():
+                found.append(path)
+        except (OSError, UnicodeDecodeError):
+            continue
+    return found
 
 
 def owned_items(home):
@@ -375,7 +401,7 @@ def owned_items(home):
         Short descriptions, e.g. ``["~/.local/bin/embeddington", "PATH line in ~/.zshrc"]``;
         empty when embeddington left nothing there.
     """
-    items = [str(shim_path(home))] if owned_shim(home) else []
+    items = [str(path) for path in owned_shims(home)]
     items += [f"PATH line in {p}" for p in owned_profiles(home)]
     return items
 
@@ -383,7 +409,7 @@ def owned_items(home):
 def remove_shim_and_profile_block(home, now=None, *, profiles=True):
     """Undo `write_shim` and `offer_path_entry`, touching nothing that is not ours.
 
-    The shim goes only if it carries `SHIM_MARKER`. In each profile only the exact
+    A shim goes only if it carries `SHIM_MARKER`. In each profile only the exact
     two-line marked block is removed (after a timestamped backup); every other line and
     their order are left alone.
 
@@ -396,12 +422,12 @@ def remove_shim_and_profile_block(home, now=None, *, profiles=True):
         Descriptions of what was removed (same wording as `owned_items`).
     """
     removed = []
-    if owned_shim(home):
+    for path in owned_shims(home):
         try:
-            shim_path(home).unlink()
-            removed.append(str(shim_path(home)))
+            path.unlink()
+            removed.append(str(path))
         except OSError:
-            pass
+            continue
     for profile in owned_profiles(home) if profiles else []:
         try:
             new_raw, _ = _strip_block(profile.read_bytes())
