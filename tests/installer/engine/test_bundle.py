@@ -10,11 +10,12 @@ import json
 import re
 import subprocess
 from dataclasses import replace
+from datetime import datetime, timezone
 
 import pytest
 
 from installer import command, runlog
-from installer.engine import bundle, jsonout, verbs
+from installer.engine import bundle, cards, history, jsonout, verbs
 from installer.errors import SetupError
 from installer.runner import RunResult
 from tests import test_install_sh as shared
@@ -29,7 +30,7 @@ SECTIONS = [
     "Settings",
     "Status",
     "Pending changes",
-    "Open errors",
+    "Recent errors",
     "Claude wiring",
     "Run journal",
     "Service logs",
@@ -221,6 +222,84 @@ def test_bundle_sections_in_order(ctx_factory):
     text = build(make_ctx(ctx_factory))
     heads = [line[3:] for line in text.splitlines() if line.startswith("## ")]
     assert heads == SECTIONS
+
+
+def _jane(ctx_factory, tmp_path, *, env=None, run=None):
+    """A context whose home folder and account name are canaries, with the clone in it."""
+    home = tmp_path / "Users" / "canaryjane"
+    (home / "embeddington").mkdir(parents=True)
+    ctx = ctx_factory(env={"USER": "canaryjane", "HOME": str(home), **(env or {})}, run=run)
+    return seed(replace(ctx, home=home, repo_root=home / "embeddington")), home
+
+
+def test_the_bundle_shows_neither_the_home_folder_nor_the_account_name(ctx_factory, tmp_path):
+    """People attach it to a public issue, so it can't carry who they are."""
+    log = f"mounted {tmp_path}/Users/canaryjane/embeddington for CanaryJane"
+    ctx, home = _jane(ctx_factory, tmp_path, run=Router(log))
+    (ctx.state_dir() / "run.log").write_text(
+        f"$ {home}/embeddington/.venv/bin/python\ncrontab: no crontab for canaryjane\n"
+    )
+    err = SetupError("EMB-32", "It broke.", f"Look in {home}/embeddington/consumer")
+    cards.record(ctx.state_dir(), err, flow="install")
+    out = build(ctx)
+    assert "canaryjane" not in out.lower()
+    assert "~/embeddington/.venv/bin/python" in out and "no crontab for <user>" in out
+    assert "Look in ~/embeddington/consumer" in out
+    assert "mounted ~/embeddington for <user>" in out
+    for block in re.findall(r"^```json\n(.*?)\n```$", out, re.S | re.M):
+        json.loads(block)
+
+
+def test_a_home_folder_with_an_accent_is_hidden_inside_json_too(ctx_factory, tmp_path):
+    home = tmp_path / "Users" / "canaryjosé"
+    ctx = replace(make_ctx(ctx_factory, env={"USER": "canaryjosé"}), home=home)
+    cards.record(ctx.state_dir(), SetupError("EMB-32", "x", f"See {home}/a"), flow="install")
+    out = build(ctx)
+    assert "canaryjos" not in out and "See ~/a" in out
+
+
+def test_a_secret_that_holds_the_account_name_is_still_hidden_whole(ctx_factory, tmp_path):
+    env = {"SOME_API_KEY": "CANARY-canaryjane"}
+    ctx, _ = _jane(ctx_factory, tmp_path, env=env, run=Router("got CANARY-canaryjane"))
+    out = build(ctx)
+    assert "CANARY" not in out and "got set (length 17)" in out
+
+
+def test_recent_errors_say_which_a_later_run_came_after(ctx_factory):
+    """A finished install used to list the errors it had already got past as open."""
+    ctx = make_ctx(ctx_factory)
+    state = ctx.state_dir()
+    for at, code in (("09:00", "EMB-36"), ("11:00", "EMB-34")):
+        cards.record(
+            state, SetupError(code, "x", "y"), flow="install", at=f"2026-12-05T{at}:00+00:00"
+        )
+
+    def ran(hour, ok, flow="install"):
+        when = datetime(2026, 12, 5, hour, tzinfo=timezone.utc)
+        history.record(
+            state,
+            flow=flow,
+            ok=ok,
+            code=None if ok else "EMB-34",
+            started=when,
+            finished=when,
+            actor="you",
+            points=None,
+            entities=None,
+        )
+
+    ran(8, True)  # before both
+    ran(10, True)  # after the first
+    ran(10, True, "update")  # the first one to come after is the one that is named
+    ran(12, False)  # a failed run solves nothing
+    section = build(ctx).split("## Recent errors")[1].split("\n## ")[0]
+    newest, oldest = json.loads(section.split("```json\n")[1].split("\n```")[0])
+    assert (newest["code"], newest["finished_since"]) == ("EMB-34", None)
+    assert (oldest["code"], oldest["finished_since"]) == (
+        "EMB-36",
+        "install at 2026-12-05T10:00:00+00:00",
+    )
+    assert "finished_since" in section.split("```json")[0]  # it says what the field means
 
 
 def test_failed_section_does_not_stop_the_bundle(ctx_factory, monkeypatch):

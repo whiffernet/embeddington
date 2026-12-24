@@ -131,5 +131,6 @@ on made-up data. Nothing is installed, read or changed. `--theme NAME` picks a t
 
 ## Getting help
 
-`embeddington bundle` writes one file, with secrets masked, to paste into your own Claude.
+`embeddington bundle` writes one file, with secrets masked and your home folder and account
+name hidden, to paste into your own Claude.
 [troubleshooting.md](troubleshooting.md) has the long version of the common problems.

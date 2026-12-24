@@ -1,6 +1,6 @@
 """The debug bundle: one Markdown file a person hands to their own Claude.
 
-It collects versions, the machine, settings, status, pending changes, open errors, the
+It collects versions, the machine, settings, status, pending changes, recent errors, the
 Claude wiring, the run journal and the container logs, and it never holds a secret.
 Masking is defence in depth:
 
@@ -16,6 +16,9 @@ Masking is defence in depth:
    assembled bundle is masked once more; a fenced JSON block is masked as data in those
    passes too, so it always stays valid JSON.
 
+Last, the person's home folder and account name are taken out (`installer.engine.personal`):
+people attach bundles to public issues.
+
 Some over-masking is accepted. Claude Desktop's config and ``~/.claude.json`` are never
 read: they can hold other MCP servers' passwords.
 """
@@ -27,11 +30,11 @@ import re
 import subprocess
 import urllib.parse
 from dataclasses import asdict
-from datetime import timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 from installer import mcp_clients, mcp_env, runlog, update_record
-from installer.engine import cards, display, files, pending, settings
+from installer.engine import cards, display, files, history, pending, personal, settings
 from installer.engine.findings import collect_findings, findings_to_json
 from installer.errors import SetupError
 
@@ -43,6 +46,10 @@ MAX_LOG_LINES = 1000
 BUNDLE_LOG_LINES = 50
 JOURNAL_LINES = 200
 ERROR_CARDS = 20
+RECENT_ERRORS_NOTE = (
+    "Newest first. `finished_since` names the first install or update that finished after the "
+    "error, so an error that has one is probably solved."
+)
 MIN_SECRET_LENGTH = 4
 COMMAND_TIMEOUT = 30
 CLIPBOARD_TIMEOUT = 5
@@ -719,6 +726,35 @@ def _mask_markdown(text, secrets):
     return "".join(out)
 
 
+def _hide_data(value, who):
+    """Take the person out of a JSON-ready structure: every string in it, keys included."""
+    if isinstance(value, dict):
+        return {personal.hide(key, who): _hide_data(item, who) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_hide_data(item, who) for item in value]
+    return personal.hide(value, who) if isinstance(value, str) else value
+
+
+def _hide_person(text, who):
+    """Take the person out of the finished bundle: the last thing done to it.
+
+    A JSON block is handled as data, like `_mask_markdown` does, because JSON spells an
+    accented name another way.
+    """
+    out, pos = [], 0
+    for block in _JSON_BLOCK.finditer(text):
+        out.append(personal.hide(text[pos : block.start()], who))
+        try:
+            data = json.loads(block.group(1))
+        except ValueError:
+            out.append(personal.hide(block.group(0), who))
+        else:
+            out.append(_fence(json.dumps(_hide_data(data, who), indent=2), "json"))
+        pos = block.end()
+    out.append(personal.hide(text[pos:], who))
+    return "".join(out)
+
+
 def _mask_section(body, secrets):
     """The per-section masking pass."""
     return _mask_markdown(body, secrets)
@@ -750,13 +786,49 @@ def shareable_proposals(ctx):
     return shown
 
 
+def _when(stamp):
+    """A recorded time as an aware datetime, or None when it can't be read."""
+    try:
+        at = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at if at.tzinfo is not None else at.replace(tzinfo=timezone.utc)
+
+
+def recent_errors(state_dir, limit=ERROR_CARDS):
+    """The last errors, newest first, each with the first good run that came after it.
+
+    An install that got past an error keeps the error on record. Without this, a finished
+    install looks as if it were still failing.
+
+    Args:
+        state_dir: The state directory.
+        limit: Most errors to return.
+
+    Returns:
+        The cards of `cards.recent_cards`, each with ``finished_since``: ``"install at
+        <time>"`` or ``"update at <time>"``, or None when no run has finished since.
+    """
+    runs = [
+        (when, f"{run.get('flow')} at {run.get('at')}")
+        for run in reversed(history.read(state_dir, limit=history.KEEP))
+        if run.get("ok") is True and (when := _when(run.get("at"))) is not None
+    ]
+    found = []
+    for entry in cards.recent_cards(state_dir, limit):
+        at = _when(entry.get("at"))
+        since = next((said for when, said in runs if at is not None and when >= at), None)
+        found.append({**entry, "finished_since": since})
+    return found
+
+
 def build_bundle(ctx, *, deps=None):
     """Assemble the debug bundle as Markdown.
 
-    Sections, in order: Versions, Machine, Settings, Status, Pending changes, Open
+    Sections, in order: Versions, Machine, Settings, Status, Pending changes, Recent
     errors, Claude wiring, Run journal, Service logs. A section whose collection fails
     says ``(couldn't read: <reason>)`` and the rest carry on. Each section is masked, and
-    so is the whole.
+    so is the whole; then the person's home folder and account name are hidden.
 
     Args:
         ctx: The EngineContext.
@@ -791,7 +863,10 @@ def build_bundle(ctx, *, deps=None):
             "Pending changes",
             lambda: _json(shareable_proposals(ctx), secrets),
         ),
-        ("Open errors", lambda: _json(cards.recent_cards(state, ERROR_CARDS), secrets)),
+        (
+            "Recent errors",
+            lambda: f"{RECENT_ERRORS_NOTE}\n\n{_json(recent_errors(state), secrets)}",
+        ),
         ("Claude wiring", wiring_section),
         ("Run journal", lambda: _fence(_journal(ctx), "text")),
         (
@@ -803,7 +878,9 @@ def build_bundle(ctx, *, deps=None):
         "# embeddington debug bundle",
         f"Made {ctx.now().isoformat(timespec='seconds')}. Give this file to your own Claude "
         "and say what went wrong. Passwords, tokens and keys are masked as "
-        "`set (length N)`.",
+        "`set (length N)`, your home folder is shown as `~` and your account name as "
+        "`<user>`. Before you post it in public, read it: a log line can still name a "
+        "computer, a person or a company.",
     ]
     for name, collect in plan:
         try:
@@ -811,7 +888,7 @@ def build_bundle(ctx, *, deps=None):
         except Exception as exc:  # noqa: BLE001 - one bad section must not stop the bundle
             body = _unreadable(exc, secrets)
         parts.append(f"## {name}\n\n{_mask_section(body, secrets)}")
-    return _mask_whole("\n\n".join(parts) + "\n", secrets)
+    return _hide_person(_mask_whole("\n\n".join(parts) + "\n", secrets), personal.person(ctx))
 
 
 def write_bundle(ctx, text):

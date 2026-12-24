@@ -3,10 +3,11 @@
 > _"This is a very complicated case. A lotta ins, a lotta outs."_
 
 Every installer *failure* prints an `[EMB-nn]` code with a fix line already attached.
-Find yours below for the full story. If you are reporting a problem, send the run log —
-the first section says where it is — or run `embeddington bundle` and hand your own Claude
-the file it writes (passwords, tokens and keys are masked; the other verbs are in
-[commands.md](commands.md)).
+Find yours below for the full story. If you are reporting a problem, run `embeddington
+bundle` and hand the file it writes to your own Claude, or attach it to an issue: passwords,
+tokens and keys are masked, and your home folder and account name are hidden (the other
+verbs are in [commands.md](commands.md)). The run log is shorter, and the first section says
+where it is, but it still shows your home folder's path.
 
 Back to the [README](../README.md).
 
@@ -781,7 +782,8 @@ problem (for example `RuntimeError`) and nothing else, because the details can i
 private values. The full trace was printed to the error output, not the screen's normal
 output, so scripts reading `--json` still get one clean answer. Run `embeddington bundle`,
 then open an issue at https://github.com/whiffernet/embeddington/issues and attach the
-file it writes. Passwords, tokens and keys are masked in that file.
+file it writes. Passwords, tokens and keys are masked in that file, and your home folder and
+account name are hidden. [Read it before you post it](commands.md#the-verbs).
 
 From `install.sh --plan --json` or `--answers`, EMB-99 means the installer stopped before
 it finished, with no error of its own to name. The message gives its exit status, and
