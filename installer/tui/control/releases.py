@@ -119,6 +119,10 @@ class DropConfirm(ModalScreen[bool]):
     Pending, where the person approves it in the review.
     """
 
+    # As the window's own first selection, not from `on_mount`: that comes a moment later, and
+    # until then Textual has the first control selected, which is the list of what goes.
+    AUTO_FOCUS = "#cancel"
+
     BINDINGS = [Binding("escape", "cancel", CANCEL_LABEL)]
 
     DEFAULT_CSS = """
@@ -159,10 +163,6 @@ class DropConfirm(ModalScreen[bool]):
             with Horizontal(id="drop-buttons"):
                 yield Button(CONFIRM_LABEL, id="continue", variant="warning")
                 yield Button(CANCEL_LABEL, id="cancel", variant="primary")
-
-    def on_mount(self) -> None:
-        """Start on Cancel."""
-        self.query_one("#cancel", Button).focus()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         """Continue to review, or cancel."""

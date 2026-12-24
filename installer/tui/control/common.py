@@ -164,7 +164,14 @@ def flow_card(verb: str, code: int | None, doc: dict) -> dict:
 
 
 class StopRunConfirm(ModalScreen[bool]):
-    """Ask before stopping a running update or check; True for Yes. Starts on No."""
+    """Ask before stopping a running update or check; True for Yes.
+
+    It starts on No: a stray Enter must never stop a run.
+    """
+
+    # As the window's own first selection, not from `on_mount`: that comes a moment later, and
+    # until then Textual has the first control selected, which is Yes.
+    AUTO_FOCUS = "#no"
 
     BINDINGS = [Binding("escape", "no", "No")]
 
@@ -188,10 +195,6 @@ class StopRunConfirm(ModalScreen[bool]):
             with Horizontal(id="stop-run-buttons"):
                 yield Button("Yes", id="yes", variant="error")
                 yield Button("No", id="no", variant="primary")
-
-    def on_mount(self) -> None:
-        """Start on No: a stray Enter must never stop a run."""
-        self.query_one("#no", Button).focus()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         """Yes stops the run; No leaves it going."""

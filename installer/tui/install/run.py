@@ -332,7 +332,14 @@ class Lane(Static):
 
 
 class StopConfirm(ModalScreen[bool]):
-    """Ask before stopping a running install; True for Yes. Starts on No."""
+    """Ask before stopping a running install; True for Yes.
+
+    It starts on No: a stray Enter must never stop an install.
+    """
+
+    # As the window's own first selection, not from `on_mount`: that comes a moment later, and
+    # until then Textual has the first control selected, which is Yes.
+    AUTO_FOCUS = "#no"
 
     BINDINGS = [Binding("escape", "no", "No")]
 
@@ -356,10 +363,6 @@ class StopConfirm(ModalScreen[bool]):
             with Horizontal(id="stop-buttons"):
                 yield Button("Yes", id="yes", variant="error")
                 yield Button("No", id="no", variant="primary")
-
-    def on_mount(self) -> None:
-        """Start on No: a stray Enter must never stop an install."""
-        self.query_one("#no", Button).focus()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         """Yes stops the install; No leaves it running."""
