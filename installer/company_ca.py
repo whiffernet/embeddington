@@ -62,6 +62,7 @@ def _signs(pems):
         OSError: When `HOST` couldn't be reached at all.
     """
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     for pem in pems:
         context.load_verify_locations(cadata=pem)
     with _connect(HOST) as plain:
