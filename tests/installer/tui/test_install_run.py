@@ -19,7 +19,7 @@ from installer.tui.demo import FakeBridge, FakeFlowRunner, block, line, result, 
 from installer.tui.flows import FlowRunner
 from installer.tui.install import Answers
 from installer.tui.install.choices import ChoicesScreen
-from installer.tui.install.done import DONE_HEADER, OPEN_AGAIN, DoneScreen
+from installer.tui.install.done import DONE_HEADER, OPEN_AGAIN, DoneScreen, WaitingItems
 from installer.tui.install.run import (
     STOP_QUESTION,
     Frame,
@@ -456,6 +456,81 @@ def test_paused_for_runtime_install_review_then_continue(tmp_path):
     run_app(app, scenario)
 
 
+def approve_line(pid=RUNTIME_ID):
+    return (
+        "Waiting for you: Install Colima. Approve it in your own terminal: "
+        f"embeddington approve {pid}"
+    )
+
+
+def test_a_pause_says_so_and_points_at_its_button(tmp_path):
+    """A person on a real Mac read the log's last lines and never saw the Review button."""
+    bridge = FakeBridge()
+    bridge.add_proposal(RUNTIME_ID, "runtime-install", "Install Colima")
+    doc = paused_doc()
+    doc["receipt"].insert(0, approve_line())
+    output = [line(f"output {n}") for n in range(60)]
+    runner = FakeFlowRunner(state_dir=tmp_path).script(*output, result(3, doc))
+    app = run_host(runner, bridge=bridge)
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: mounted(app.screen, "#review-0"))
+        await pilot.pause()
+        screen = app.screen
+        assert "The install is paused" in texts(screen)
+        assert "Press Review" in texts(screen)
+        # The button is right here: the terminal command would only send them away.
+        assert "embeddington approve" not in texts(screen)
+        assert "Nothing else was done." in texts(screen)
+        # The log is where they are looking: its last line says where to go.
+        last = [text for text in screen.query_one("#run-log", Log).lines if text][-1]
+        assert "paused" in last and "Press Review, above" in last
+        button = screen.query_one("#review-0", Button)
+        assert button.variant == "primary" and button.has_focus
+        assert button.region.x < 4 and screen.region.contains_region(button.region)
+
+    run_app(app, scenario)
+
+
+@pytest.mark.parametrize(
+    ("status", "says"), [("applied", "press Continue install"), ("rejected", "stops here")]
+)
+def test_the_pause_says_what_comes_after_the_answer(tmp_path, status, says):
+    bridge = FakeBridge()
+    bridge.add_proposal(RUNTIME_ID, "runtime-install", "Install Colima")
+    runner = FakeFlowRunner(state_dir=tmp_path).script(result(3, paused_doc()))
+    app = run_host(runner, bridge=bridge)
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: mounted(app.screen, "#review-0"))
+        screen = app.screen
+        assert says not in texts(screen)
+        screen.query_one(WaitingItems)._apply_statuses({RUNTIME_ID: status})
+        await wait_until(pilot, lambda: says in texts(screen))
+        assert "Press Review" not in texts(screen)
+
+    run_app(app, scenario)
+
+
+def test_the_receipt_has_no_command_for_a_change_it_has_a_button_for(tmp_path):
+    bridge = FakeBridge()
+    bridge.add_proposal(RUNTIME_ID, "runtime-install", "Install Colima")
+    doc = done_doc(exit_code=3, pending=[{"id": RUNTIME_ID, "title": "Install Colima"}])
+    doc["receipt"] = ["embeddington is installed.", approve_line(), approve_line("other-1")]
+    events = [step(name, "done") for name in INSTALL_STEPS]
+    runner = FakeFlowRunner(state_dir=tmp_path).script(*events, result(3, doc))
+    app = run_host(runner, bridge=bridge)
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: on_top(app, DoneScreen))
+        shown = texts(app.screen)
+        assert "embeddington is installed." in shown
+        assert f"embeddington approve {RUNTIME_ID}" not in shown
+        assert "embeddington approve other-1" in shown  # no button for this one
+
+    run_app(app, scenario)
+
+
 def test_paused_item_left_waiting_keeps_continue_hidden(tmp_path):
     bridge = FakeBridge()
     bridge.add_proposal(RUNTIME_ID, "runtime-install", "Install Colima")
@@ -484,6 +559,10 @@ def test_held_with_nothing_to_approve_offers_continue(tmp_path):
 
     async def scenario(pilot):
         await wait_until(pilot, lambda: app.screen.query_one("#continue", Button).display)
+        assert "The install is paused" in texts(app.screen)
+        assert "Press Review" not in texts(app.screen)
+        last = [text for text in app.screen.query_one("#run-log", Log).lines if text][-1]
+        assert "Continue install" in last and "above" in last
 
     run_app(app, scenario)
 

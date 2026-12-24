@@ -17,7 +17,9 @@ RUN pip install --no-cache-dir --retries 5 --timeout 120 \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py .
+COPY app.py company_ca.py ./
+# Last, so that adding a certificate never rebuilds the layers above.
+COPY ca/ ca/
 
 EXPOSE 8100
 CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8100"]

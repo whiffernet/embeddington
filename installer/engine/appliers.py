@@ -664,6 +664,150 @@ class MemoryCap:
         return f"Set ARANGO_MEMORY_CAP to {value} ({was}) and recreated the containers."
 
 
+class CompanyCertificate:
+    """Let the search model's container trust the certificate this network signs HTTPS with.
+
+    Params: none, to look among the certificates an administrator added to this computer,
+    or ``{"file": "/path/to/it.pem"}``. The certificate is saved for the embed image and
+    the container is rebuilt; nothing else on the computer changes.
+
+    The certificate usually names the person's company, so only ``before`` holds its name:
+    titles and results go in the activity log, and the debug bundle leaves ``before`` out.
+    """
+
+    kind = "company-certificate"
+    level = Level.PREVIEW_FIRST
+
+    def __init__(self):
+        # (ctx, file, Authority) of the last preview. `pending.apply_prepared` previews and
+        # applies with one context of its own, after checking that the preview is the one
+        # the person saw, so `apply` saves that very certificate and looks nothing up again.
+        self._shown = None
+
+    @staticmethod
+    def _file(params):
+        """The file given, or None (EMB-72 for any other param)."""
+        if not params:
+            return None
+        if set(params) != {"file"} or not str(params["file"]).strip():
+            raise SetupError(
+                "EMB-72",
+                "The company-certificate change takes a file and nothing else, or nothing at all.",
+                "Propose it on its own: embeddington propose company-certificate",
+                fix_command="embeddington propose company-certificate",
+            )
+        return str(params["file"])
+
+    def preview(self, ctx, params):
+        """Describe the change, naming the certificate that would be trusted.
+
+        Args:
+            ctx: The EngineContext.
+            params: ``{}`` or ``{"file": path}``.
+
+        Returns:
+            The Preview.
+
+        Raises:
+            SetupError: EMB-72 for other params; EMB-37 when no certificate fits.
+        """
+        from installer import company_ca
+
+        file = self._file(params)
+        found = company_ca.find(ctx.run, ctx.platform, file)
+        self._shown = (ctx, file, found)
+        who = f"{found.name} ({found.organization})" if found.organization else found.name
+        return Preview(
+            title="Trust this network's certificate in the search model's container",
+            before=[
+                f"This network signs secure traffic with: {who}, valid until {found.expires}.",
+                f"Its SHA-256 fingerprint: {found.sha256}",
+                "The search model's container doesn't trust it, so the model can't download.",
+            ],
+            after=[
+                "That one container trusts it, as well as the public certificates.",
+                "Whoever holds that certificate can read and change what the container "
+                "downloads. Say yes only if you know it as your company's or your security "
+                "software's.",
+            ],
+            steps=[
+                "Save the certificate as consumer/embed/ca/company.pem.",
+                "Run docker compose up -d --build in consumer/ to put it in the container.",
+            ],
+            backup=None,
+            undo="Delete consumer/embed/ca/company.pem, then run docker compose up -d "
+            "--build in consumer/.",
+        )
+
+    def is_done(self, ctx, params):
+        """True when a certificate is saved and the network hasn't moved to another one.
+
+        Args:
+            ctx: The EngineContext.
+            params: ``{}`` or ``{"file": path}``.
+
+        Returns:
+            Whether there is nothing left to do.
+
+        Raises:
+            SetupError: EMB-72 for other params.
+        """
+        from installer import company_ca
+
+        self._file(params)
+        pem = company_ca.saved(ctx.repo_root)
+        return pem is not None and company_ca.still_fits(pem)
+
+    def apply(self, ctx, params):
+        """Save the certificate the preview showed, then rebuild the container with it.
+
+        Args:
+            ctx: The EngineContext the preview was built with.
+            params: ``{}`` or ``{"file": path}``.
+
+        Returns:
+            One line saying what changed. It doesn't name the certificate.
+
+        Raises:
+            SetupError: EMB-72 for other params, or when no preview was built with this
+                context; EMB-82 when it couldn't be saved; compose's own error, saying the
+                certificate is already saved.
+        """
+        from installer import company_ca, stack
+
+        file, (shown, self._shown) = self._file(params), (self._shown, None)
+        if shown is None or shown[0] is not ctx or shown[1] != file:
+            raise SetupError(
+                "EMB-72",
+                "The certificate wasn't reviewed just before this, so nothing was saved.",
+                "Review the change again: embeddington pending lists it.",
+                fix_command="embeddington pending",
+            )
+        found = shown[2]
+        try:
+            company_ca.save(ctx.repo_root, found)
+        except OSError as exc:
+            raise SetupError(
+                "EMB-82",
+                f"Couldn't save the certificate in {ctx.repo_root}/consumer/embed/ca: "
+                f"{type(exc).__name__}. Nothing was changed.",
+                "Make sure you can write there, then propose the change again.",
+                fix_command="embeddington propose company-certificate",
+            ) from exc
+        try:
+            stack.compose_up(ctx.run, Path(ctx.repo_root) / "consumer")
+        except SetupError as exc:
+            raise SetupError(
+                exc.code,
+                f"{exc.friendly} The certificate is already saved as "
+                "consumer/embed/ca/company.pem.",
+                exc.fix,
+                fix_command=exc.fix_command,
+                evidence=exc.evidence,
+            ) from exc
+        return "The search model's container now trusts this network's certificate."
+
+
 _COLIMA_FIX = (
     "Run brew install colima docker docker-compose; add Homebrew's cliPluginsExtraDirs "
     "caveat to ~/.docker/config.json; run colima start; then re-run the installer."
@@ -850,4 +994,5 @@ register(ScheduleInstall())
 register(ScheduleRemove())
 register(DesktopConfig())
 register(MemoryCap())
+register(CompanyCertificate())
 register(RuntimeInstall())

@@ -27,8 +27,9 @@ How a run ends (exit codes are the engine's: 0 done, 3 waiting for a person, 1 f
       waiting.
     * 3 before the run got to the end (``ok`` false, or the run held before it started,
       as it does for a container app to install): the receipt's lines (what the person
-      has to do, such as Colima's steps), then a ``Your turn: {title}`` row per waiting
-      change with **Review**; once every one is applied, **Continue install** runs again.
+      has to do, such as Colima's steps), a line saying the install is paused and what to
+      press, then **Review** and ``Your turn: {title}`` per waiting change; once every one
+      is applied, **Continue install** runs again. The log's last line points up at them.
     * Anything else: the receipt's lines (the engine's own words for why it stopped) and
       the first error card (``errors[0]``, or the document's ``error``), with **Try
       again** (the same answers) and **Copy for Claude** (the debug bundle). An EMB-99
@@ -72,7 +73,7 @@ from installer.tui.bridge import (
     one_line,
     write_private,
 )
-from installer.tui.install.done import DoneScreen, WaitingItems, waiting_items
+from installer.tui.install.done import DoneScreen, WaitingItems, receipt_lines, waiting_items
 from installer.tui.install.welcome import INSTALL_HEADER
 from installer.tui.lifetime import still_here
 from installer.tui.widgets import STEP_MARKS, CardView, elapsed_text
@@ -96,6 +97,15 @@ STOP_QUESTION = "The install is still running. Stop it?"
 STOPPING = "Stopping the install…"
 LANE_LABEL = "Downloading and restoring the graph"
 TURN_PREFIX = "Your turn: "
+# What a paused run says, above its buttons. The log gets a line too: that is where people
+# are looking when the run pauses, and its last words are often an error.
+PAUSED = "The install is paused. "
+TURN_REVIEW = "Press Review to see the change, then Approve it if you agree."
+TURN_STEPS = "Do what it says here, then press Continue install."
+TURN_APPROVED = "Approved. Now press Continue install."
+TURN_REJECTED = "You rejected a change this install needs, so it stops here. Esc goes back."
+LOG_REVIEW = "Press Review, above this log, to go on."
+LOG_STEPS = "What to do is above this log, with the Continue install button."
 TICK_SECONDS = 0.25
 GRAPH_STEP = "graph"
 LOG_LINES = 2000
@@ -157,22 +167,6 @@ def run_steps(answers: dict) -> tuple[str, ...]:
         `UPDATE_STEPS` when the answers say ``mode=update``, else `INSTALL_STEPS`.
     """
     return UPDATE_STEPS if answers.get("mode") == "update" else INSTALL_STEPS
-
-
-def receipt_lines(doc: dict | None) -> list[str]:
-    """The receipt's lines of a result document, each cleaned to one line.
-
-    Args:
-        doc: The ``--json`` document, or None.
-
-    Returns:
-        The lines through `one_line`; empty when there are none.
-    """
-    raw = (doc or {}).get("receipt") if isinstance(doc, dict) else None
-    if not isinstance(raw, list):
-        return []
-    lines = (one_line(text, limit=RECEIPT_LIMIT) for text in raw)
-    return [text for text in lines if text]
 
 
 def failure_card(exit_code: int | None, doc: dict | None) -> dict | None:
@@ -400,6 +394,7 @@ class RunScreen(Screen[str]):
     #run-status { height: auto; padding: 0 1; color: $warning; }
     #run-outcome { height: auto; max-height: 60%; padding: 0 1; }
     #run-receipt, #run-card, #run-turns { height: auto; }
+    #turn-says { height: auto; color: $warning; text-style: bold; }
     #run-buttons { height: auto; }
     #run-buttons Button { margin-right: 2; display: none; }
     #run-log { height: 1fr; min-height: 3; border-top: solid $panel; }
@@ -618,8 +613,11 @@ class RunScreen(Screen[str]):
     def _show_turn(self, doc: dict | None) -> None:
         self._show_receipt(doc)
         items = waiting_items(doc)
+        says = Static(PAUSED + (TURN_REVIEW if items else TURN_STEPS), id="turn-says", markup=False)
         waiting = WaitingItems(self.bridge, items, prefix=TURN_PREFIX, id="run-waiting")
-        self.query_one("#run-turns").mount(waiting)
+        self.query_one("#run-turns").mount(says, waiting)
+        log = self.query_one("#run-log", Log)
+        log.write_lines(["", PAUSED + (LOG_REVIEW if items else LOG_STEPS)])
         cont = self.query_one("#continue", Button)
         cont.display = waiting.all_applied
         if items:
@@ -632,8 +630,14 @@ class RunScreen(Screen[str]):
             self.query_one("#review-0", Button).focus()
 
     def on_waiting_items_changed(self, event: WaitingItems.Changed) -> None:
-        """Show **Continue install** once every waiting change is applied."""
+        """Show **Continue install** once every waiting change is applied, and say so."""
         event.stop()
+        statuses = {item["status"] for item in event.waiting_items.items}
+        for says in self.query("#turn-says").results(Static):
+            if event.waiting_items.all_applied:
+                says.update(TURN_APPROVED)
+            elif "pending" not in statuses:
+                says.update(TURN_REJECTED)
         cont = self.query_one("#continue", Button)
         cont.display = event.waiting_items.all_applied and not self._running
         if cont.display:

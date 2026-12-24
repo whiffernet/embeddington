@@ -53,8 +53,28 @@ def waiting_items(doc: dict | None) -> list[dict]:
     return items
 
 
+def receipt_lines(doc: dict | None) -> list[str]:
+    """The receipt's lines of a result document, for a screen with **Review** buttons.
+
+    The engine's line about a waiting change names the terminal command that approves it.
+    Next to a button for the same change that only sends people away, so it is left out.
+
+    Args:
+        doc: The ``--json`` document, or None.
+
+    Returns:
+        The other lines through `one_line`; empty when there are none.
+    """
+    raw = doc.get("receipt") if isinstance(doc, dict) else None
+    if not isinstance(raw, list):
+        return []
+    commands = tuple(f"embeddington approve {item['id']}" for item in waiting_items(doc))
+    lines = (one_line(text, limit=RECEIPT_LIMIT) for text in raw)
+    return [text for text in lines if text and not text.endswith(commands)]
+
+
 class WaitingItems(Vertical):
-    """Changes waiting for a person: one row each, with its status word and **Review**.
+    """Changes waiting for a person: one row each, with **Review** first and a status word.
 
     Attributes:
         bridge: The engine bridge the review modal uses.
@@ -64,6 +84,7 @@ class WaitingItems(Vertical):
     DEFAULT_CSS = """
     WaitingItems { height: auto; }
     WaitingItems .waiting-row { height: auto; }
+    WaitingItems .waiting-row Button { margin-right: 2; }
     WaitingItems .waiting-title { width: 1fr; height: auto; padding-top: 1; }
     WaitingItems .waiting-word { width: 10; height: 1; padding-top: 1; text-style: bold; }
     WaitingItems .waiting-word.ok { color: $success; }
@@ -112,9 +133,10 @@ class WaitingItems(Vertical):
         for i, item in enumerate(self.items):
             title = one_line(item["title"], limit=TITLE_LIMIT)
             with Horizontal(classes="waiting-row"):
+                # First, not at the far edge: on a wide terminal nobody looks over there.
+                yield Button("Review", id=f"review-{i}", variant="primary")
                 yield Static(f"{self.prefix}{title}", classes="waiting-title", markup=False)
                 yield Static("", id=f"word-{i}", classes="waiting-word", markup=False)
-                yield Button("Review", id=f"review-{i}")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         """Review opens the review modal for that change."""
@@ -202,11 +224,8 @@ class DoneScreen(Screen[str]):
         """The header, the receipt, what is waiting, and the button."""
         yield Static(DONE_HEADER, id="done-header", classes="header", markup=False)
         with VerticalScroll(id="done-body"):
-            receipt = self.doc.get("receipt")
-            for text in receipt if isinstance(receipt, list) else []:
-                yield Static(
-                    one_line(text, limit=RECEIPT_LIMIT), classes="receipt-line", markup=False
-                )
+            for text in receipt_lines(self.doc):
+                yield Static(text, classes="receipt-line", markup=False)
             yield Static(WAITING_HEADING, classes="section-head", markup=False)
             items = waiting_items(self.doc)
             if items:

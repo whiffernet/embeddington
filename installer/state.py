@@ -180,6 +180,23 @@ def _container_free_bytes(info, disk_usage):
     return None
 
 
+def running_services(run, repo_root):
+    """The names of this install's running compose services, or None when compose couldn't say.
+
+    Args:
+        run: runner.run-compatible callable.
+        repo_root: the clone root.
+
+    Returns:
+        A set of service names, or None.
+    """
+    ps = run(
+        ["docker", "compose", "ps", "--services", "--status", "running"],
+        cwd=Path(repo_root) / "consumer",
+    )
+    return set(ps.out.split()) if ps.rc == 0 else None
+
+
 def detect_state(
     repo_root,
     run,
@@ -230,15 +247,9 @@ def detect_state(
     docker_present = info.rc != 127
     docker_reachable = info.rc == 0
 
-    services = set()
-    services_known = False
-    if docker_reachable:
-        ps = run(
-            ["docker", "compose", "ps", "--services", "--status", "running"],
-            cwd=repo_root / "consumer",
-        )
-        services_known = ps.rc == 0
-        services = set(ps.out.split()) if services_known else set()
+    asked = running_services(run, repo_root) if docker_reachable else None
+    services_known = asked is not None
+    services = asked or set()
     containers_running = {"qdrant", "arango"} <= services
     embed_running = "embed" in services
 

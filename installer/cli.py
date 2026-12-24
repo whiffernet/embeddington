@@ -121,6 +121,71 @@ def _engine_context(repo_root, args, run):
     return dataclasses.replace(ctx, run=run) if run is not None else ctx
 
 
+def trust_certificate(console, ctx, *, assume_yes, input_fn, propose):
+    """Offer to let the search model's container trust this network's certificate (EMB-36).
+
+    At a terminal the person sees the certificate's name and decides now. Otherwise
+    (``--yes``, or no terminal: a "y" piped in is no person) the change is left waiting for
+    them. Either way nothing is trusted without their yes.
+
+    Args:
+        console: rich Console.
+        ctx: The EngineContext.
+        assume_yes: True for an unattended run, which never says yes to this.
+        input_fn: prompt reader.
+        propose: The run's ``propose(kind, params, why) -> id | None``.
+
+    Returns:
+        True once the container was rebuilt with the certificate. False when the person
+        said no, or there is nothing to offer.
+
+    Raises:
+        SetupError: EMB-36, naming the waiting change, when the run left one waiting;
+            or the change's own error when applying it failed.
+    """
+    import dataclasses
+
+    from installer.engine import pending
+
+    kind, why = "company-certificate", "The search model can't download on this network."
+    unattended = assume_yes or not ctx.interactive
+    try:
+        if unattended:
+            queued = propose(kind, {}, why)
+        else:
+            ctx = dataclasses.replace(ctx, console=console, input_fn=input_fn)
+            proposal = pending.propose(ctx, kind, {}, why=why)
+    except errors.SetupError as exc:
+        if exc.code != "EMB-37":
+            raise
+        console.print(f"[yellow]{exc.friendly}[/yellow] {exc.fix}")
+        return False
+    if not unattended:
+        if proposal.status != "pending":  # trusted already, and still refused
+            return False
+        return pending.approve(ctx, proposal.id).status == "applied"
+    if queued is None:
+        return False
+    raise errors.SetupError(
+        "EMB-36",
+        "The search model can't download: this network signs secure traffic with its own "
+        "certificate. I've queued trusting it for you to approve.",
+        f"Run `embeddington approve {queued}` in your own terminal, then re-run.",
+        fix_command=f"embeddington approve {queued}",
+    )
+
+
+def _wait_for_services(console, deps, args, input_fn):
+    """Wait for the stack; on EMB-36 offer the network's certificate once, and wait again."""
+    try:
+        deps["wait_for_services"](console)
+        return
+    except errors.SetupError as exc:
+        if exc.code != "EMB-36" or not deps["trust_certificate"](console, args.yes, input_fn):
+            raise
+    deps["wait_for_services"](console)
+
+
 def _waiting_section(console, deps):
     """Print the "Waiting for you" section: one line per change an unattended run queued.
 
@@ -245,6 +310,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
                 disk_room.this_platform(),
                 holds_data=disk_room.holds_data(os.environ, Path.home()),
             ),
+            running=lambda: state.running_services(run, repo_root),
         ),
         "git_pull": lambda _c: run(["git", "-C", str(repo_root), "pull", "--ff-only"]),
         "ensure_docker": lambda console, assume_yes, input_fn: docker_ladder.ensure_docker(
@@ -258,6 +324,13 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
         "ensure_env": lambda _c: stack.ensure_env_file(repo_root / "consumer"),
         "read_password": lambda _c: stack.read_password(repo_root / "consumer" / ".env"),
         "compose_up": lambda _c: stack.compose_up(run, repo_root / "consumer", note=note),
+        "trust_certificate": lambda console, assume_yes, input_fn: trust_certificate(
+            console,
+            _engine_context(repo_root, args, run),
+            assume_yes=assume_yes,
+            input_fn=input_fn,
+            propose=propose,
+        ),
         "wait_for_services": lambda console: stack.wait_for_services(
             console, runner.http_get, run=run, consumer_dir=repo_root / "consumer"
         ),
@@ -993,7 +1066,8 @@ def _update_body(console, deps, args, input_fn, cards, steps):
     steps.begin("stack")
     ui.rule(console, "Local stack")
     deps["compose_up"](console)  # up -d --build: cache-cheap no-op when unchanged,
-    deps["wait_for_services"](console)  # and the only thing that lands embed code changes
+    # and the only thing that lands embed code changes
+    _wait_for_services(console, deps, args, input_fn)
 
     steps.begin("graph")
     ui.rule(console, "Knowledge graph")
@@ -1603,7 +1677,7 @@ def _start_flow(console, deps, args, input_fn):
     ui.rule(console, "Local stack")
     deps["ensure_docker"](console, args.yes, input_fn)
     deps["compose_up"](console)
-    deps["wait_for_services"](console)
+    _wait_for_services(console, deps, args, input_fn)
     st = deps["detect_state"](console)
     if st.containers_running and st.embed_running:
         console.print("[green]✓[/green] embeddington is up. Check it with: embeddington status")
@@ -1731,7 +1805,7 @@ def _install_body(console, deps, st, args, input_fn, cards, steps):
     password = deps["read_password"](console)
     if not (st.containers_running and st.embed_running):
         deps["compose_up"](console)
-    deps["wait_for_services"](console)
+    _wait_for_services(console, deps, args, input_fn)
 
     steps.begin("graph")
     ui.rule(console, "Knowledge graph")

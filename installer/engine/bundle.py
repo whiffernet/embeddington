@@ -729,6 +729,27 @@ def _mask_whole(text, secrets):
     return _mask_markdown(text, secrets)
 
 
+def shareable_proposals(ctx):
+    """The waiting changes as the bundle shows them.
+
+    A company certificate names the person's company, and a bundle gets passed on, so that
+    change is listed without the lines that name it.
+
+    Args:
+        ctx: The EngineContext.
+
+    Returns:
+        A list of JSON-ready dicts.
+    """
+    shown = [p.public() for p in pending.list_proposals(ctx)]
+    for entry in shown:
+        if entry["kind"] == "company-certificate":
+            left_out = ["(left out: it can name your company)"]
+            entry["preview"] = {**entry["preview"], "before": left_out}
+            entry["params"] = dict.fromkeys(entry["params"], left_out[0])
+    return shown
+
+
 def build_bundle(ctx, *, deps=None):
     """Assemble the debug bundle as Markdown.
 
@@ -768,7 +789,7 @@ def build_bundle(ctx, *, deps=None):
         ("Status", status_section),
         (
             "Pending changes",
-            lambda: _json([p.public() for p in pending.list_proposals(ctx)], secrets),
+            lambda: _json(shareable_proposals(ctx), secrets),
         ),
         ("Open errors", lambda: _json(cards.recent_cards(state, ERROR_CARDS), secrets)),
         ("Claude wiring", wiring_section),

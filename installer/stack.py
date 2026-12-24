@@ -367,10 +367,12 @@ class _EmbedWatch:
                 "The search model can't download: your network opens secure traffic and signs "
                 "it again with its own certificate, and the model's container doesn't trust "
                 "that certificate. Company networks and some security software do this.",
-                "Connect this computer to another network that doesn't do this, such as a phone "
-                "hotspot, and re-run the installer (about 3 GB to download with one release). "
-                "The model is kept, so afterwards your usual network is fine. If every network "
-                f"does it on this computer, see {anchor('EMB-36')}.",
+                "The installer can trust that certificate once you approve it: press Review "
+                "in the app, or say yes when the installer asks (re-run it if it didn't). Or "
+                "connect this computer to another network that doesn't do this, such as a phone "
+                "hotspot, and re-run it there (about 3 GB to download with one release): the "
+                "model is kept, so afterwards your usual network is fine. More: "
+                f"{anchor('EMB-36')}",
                 evidence=evidence,
             )
         if self._stops >= EMBED_STOPS:

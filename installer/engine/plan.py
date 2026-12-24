@@ -26,7 +26,7 @@ from installer import cron, disk_room, docker_ladder, path_shim, release_choice
 from installer.docker_probe import find_runtimes, rank_runtimes
 from installer.engine import cards, jsonout, paths, settings
 from installer.engine.appliers import RuntimeInstall
-from installer.engine.findings import collect_findings, findings_to_json
+from installer.engine.findings import UNFINISHED, collect_findings, findings_to_json
 from installer.engine.levels import Level
 from installer.errors import SetupError
 
@@ -97,6 +97,12 @@ def _finding(findings, key):
 def _existing_install(findings):
     found = _finding(findings, "existing_install")
     return bool(found and found.ok)
+
+
+def _started_install(findings):
+    """An install that stopped before it was finished: its folder is already chosen."""
+    found = _finding(findings, "existing_install")
+    return bool(found and found.value == UNFINISHED)
 
 
 def _mode_question():
@@ -358,7 +364,7 @@ def _questions(ctx, findings, runtimes, *, launcher, install_dir):
     existing = _existing_install(findings)
     if existing:
         questions.append(_mode_question())
-    elif launcher:
+    elif launcher and not _started_install(findings):
         questions.append(_install_dir_question(ctx, install_dir))
     questions.append(_runtime_question(ctx, runtimes))
     if not existing:
@@ -952,11 +958,17 @@ def _run_wizard(ctx, job, argv, steps, mode, log, on_step=None):
         on_error=raised.append,
         on_step=on_step,
     )
+    earlier = len(job.errors)
+    if any(err.code == "EMB-36" for err in raised) and _certificate_holds(job):
+        return False
+    no_certificate = job.errors[earlier:]  # shown after the run's own card
+    del job.errors[earlier:]
     for err in raised:  # the wizard already put its card in the errors journal
         runlog.note(log, f"{err.code} {err.friendly}")
         job.errors.append(cards.card(err))
         job.receipt.append(f"The run stopped: {err.code} {err.friendly}")
         job.receipt.append(f"To fix it: {err.fix}")
+    job.errors.extend(no_certificate)
     if raised:
         _say_gathered_releases(job, raised)
     if code == 0 and not raised:
@@ -976,6 +988,27 @@ def _run_wizard(ctx, job, argv, steps, mode, log, on_step=None):
     if log is not None and log.enabled:
         job.receipt.append(f"A log of this run is at {runlog.log_path(ctx.state_dir())}.")
     return False
+
+
+def _certificate_holds(job):
+    """After EMB-36: propose trusting the network's certificate. True when that waits.
+
+    The run then stops for a person, as it does for a runtime to install, not as failed.
+    """
+    proposal = job.propose(
+        "company-certificate",
+        {},
+        "The search model can't download on this network.",
+        answered=(),
+        say_rejected=False,
+    )
+    if proposal is None or proposal.status != "pending":
+        return False
+    job.receipt.append(
+        "The search model can't download: this network signs secure traffic with its own "
+        "certificate. Once you've approved it, run this again."
+    )
+    return True
 
 
 def _say_gathered_releases(job, raised):
