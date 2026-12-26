@@ -175,10 +175,14 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   container logs with secrets masked. `--lines` takes 1 to 1000 (default 100).
 - `embeddington bundle` (`--no-copy`, `--json`): write one Markdown file with versions,
   settings, status, pending changes, recent errors and logs, and copy its text to the
-  clipboard unless `--no-copy`. Passwords, tokens and keys are masked. It lands in
-  `bundles/` under your [state directory](configuration.md#the-state-directory). Paste it
-  into your own Claude. If it can't be written, that's [EMB-74](troubleshooting.md#emb-74).
+  clipboard unless `--no-copy`. Passwords, tokens and keys are masked, your home folder is
+  shown as `~` and your account name as `<user>`. Each recent error says whether an install
+  or update has finished since. The file lands in `bundles/` under your
+  [state directory](configuration.md#the-state-directory). Paste it into your own Claude. If
+  it can't be written, that's [EMB-74](troubleshooting.md#emb-74).
   Check it before you share it. The masking can't catch:
+  - the name of a computer, a company or another person in a log line, your full name, or an
+    account name of one or two letters on its own;
   - JSON spread over several lines outside a `json` code block, where a secret-named key
     opens a `{` and the value sits on a later line;
   - a secret split across two lines;

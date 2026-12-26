@@ -29,14 +29,6 @@ def _platform():
     return "linux"
 
 
-def _http_get(url, timeout=5):
-    """Fetch a URL; returns (status, body)."""
-    import urllib.request
-
-    with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310
-        return resp.status, resp.read().decode("utf-8", "replace")
-
-
 @dataclass(frozen=True)
 class EngineContext:
     """Everything the engine touches outside itself.
@@ -44,7 +36,7 @@ class EngineContext:
     Attributes:
         repo_root: The clone root.
         run: Subprocess callable (``installer.runner.run`` signature).
-        http_get: Callable(url, timeout=) -> (status, body).
+        http_get: Callable(url, timeout=) -> (status, body); an HTTP error is a status.
         env: Environment mapping.
         home: The user's home directory.
         platform: "darwin", "linux" or "wsl2".
@@ -96,7 +88,7 @@ class EngineContext:
         return cls(
             repo_root=Path(repo_root),
             run=runner.run,
-            http_get=_http_get,
+            http_get=runner.http_get,
             env=env,
             home=Path.home(),
             platform=_platform(),

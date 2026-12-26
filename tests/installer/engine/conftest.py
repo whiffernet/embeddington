@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 import pytest
 from rich.console import Console
 
-from installer.engine import changes
+from installer.engine import changes, personal
 from installer.engine.changes import Preview
 from installer.engine.context import EngineContext
 from installer.engine.levels import Level
@@ -26,6 +26,8 @@ def ctx_factory(tmp_path, monkeypatch):
     ``clock`` (a callable) instead of the fixed ``now`` for a clock that moves.
     """
     monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
+    # Whoever runs the tests must not change what a bundle hides.
+    monkeypatch.setattr(personal, "_account", lambda: ("", ""))
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
 
