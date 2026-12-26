@@ -9,7 +9,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from rich.console import Console
 
-from installer import mcp_clients, mcp_env, status
+from installer import claude_step, mcp_clients, mcp_env, status
+from installer.claude_step import Registration
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
 from tests.installer.test_cli import ALL_GOOD, Recorder, make_deps
@@ -46,6 +47,8 @@ def test_all_keys_present_and_json_serializable(tmp_path):
     assert set(got["updates"]) == {"last", "tier", "days", "schedule"}
     assert set(got["claude"]) == {
         "code",
+        "code_connected",
+        "code_settings",
         "desktop",
         "mcp_python",
         "mcp_python_ok",
@@ -144,7 +147,7 @@ def test_updates_section_and_schedule(tmp_path):
 
 def test_claude_not_installed_when_no_binary_on_path(tmp_path):
     called = []
-    got = collect(tmp_path, overrides={"registered_command": lambda: called.append(1) or ["x", ""]})
+    got = collect(tmp_path, overrides={"registration": lambda: called.append(1)})
     assert got["claude"]["code"] == "not installed"
     assert got["claude"]["mcp_python_ok"] is None
     assert called == []
@@ -163,7 +166,7 @@ def test_registered_with_this_clones_interpreter_is_ok(tmp_path):
     got = collect(
         tmp_path,
         path=claude_on_path(tmp_path),
-        overrides={"registered_command": lambda: [str(python), "server.py"]},
+        overrides={"registration": lambda: Registration(str(python), "server.py", None)},
     )
     assert got["claude"]["code"] == "registered"
     assert got["claude"]["mcp_python"] == str(python)
@@ -177,10 +180,71 @@ def test_registered_interpreter_that_is_gone_or_elsewhere_is_not_ok(tmp_path):
         got = collect(
             tmp_path,
             path=claude_on_path(tmp_path),
-            overrides={"registered_command": lambda wired=wired: [wired, ""]},
+            overrides={"registration": lambda wired=wired: Registration(wired, "", None)},
         )
         assert got["claude"]["mcp_python_ok"] is False
         assert any("different or missing Python" in line for line in got["fix"])
+
+
+def _registered(tmp_path, connected=None, **kw):
+    python = mcp_env.mcp_python(tmp_path)
+    python.parent.mkdir(parents=True, exist_ok=True)
+    python.write_text("")
+    entry = Registration(str(python), "server.py", connected)
+    overrides = {"registration": lambda: entry}
+    return collect(tmp_path, path=claude_on_path(tmp_path), overrides=overrides, **kw)
+
+
+def test_not_registered_says_how_to_add_it(tmp_path):
+    got = collect(tmp_path, path=claude_on_path(tmp_path))
+    advice = [line for line in got["fix"] if "Claude Code" in line]
+    assert len(advice) == 1 and "embeddington-setup --repair" in advice[0]
+    # No Claude Code, or already registered: nothing to say.
+    assert not any("Claude Code" in line for line in collect(tmp_path)["fix"])
+    assert not any("Claude Code" in line for line in _registered(tmp_path)["fix"])
+
+
+def test_registered_but_failing_points_at_the_check(tmp_path):
+    got = _registered(tmp_path, connected=False)
+    assert got["claude"]["code"] == "registered" and got["claude"]["code_connected"] is False
+    assert any("can't start" in line and "embeddington check" in line for line in got["fix"])
+    assert _registered(tmp_path, connected=True)["claude"]["code_connected"] is True
+
+
+def test_status_names_the_settings_file_it_asked_about(tmp_path):
+    """Claude Code reads its settings from the home folder it was started with, so an answer
+    for another home folder has to say so in full."""
+    env = {}
+    own = claude_step.settings_file(env, tmp_path, account_home=tmp_path)
+    assert own == "~/.claude.json"
+    other = claude_step.settings_file(env, tmp_path / "other", account_home=tmp_path)
+    assert other == str(tmp_path / "other" / ".claude.json")
+    env = {"CLAUDE_CONFIG_DIR": "/srv/claude"}
+    assert claude_step.settings_file(env, tmp_path, account_home=tmp_path) == (
+        "/srv/claude/.claude.json"
+    )
+    # Tests run with a home of their own, so the status names it in full.
+    assert _registered(tmp_path)["claude"]["code_settings"] == str(tmp_path / ".claude.json")
+
+
+@pytest.mark.parametrize(
+    "connected, says",
+    [
+        (True, "registered in ~/.claude.json, connected"),
+        (False, "registered in ~/.claude.json, but it can't connect"),
+        (None, "registered in ~/.claude.json"),
+    ],
+)
+def test_render_says_where_it_is_registered_and_where_to_look(tmp_path, connected, says):
+    got = _registered(tmp_path, connected=connected)
+    got["claude"]["code_settings"] = "~/.claude.json"
+    out = io.StringIO()
+    status.render_status(Console(file=out, force_terminal=False, width=200), got)
+    lines = [line.strip() for line in out.getvalue().splitlines()]
+    row = next(line for line in lines if line.startswith("Claude Code:"))
+    assert row.endswith(says)
+    look = lines[lines.index(row) + 1]
+    assert "/mcp" in look and "embeddington-local" in look
 
 
 def test_last_connected_is_the_newest_client(tmp_path):

@@ -93,7 +93,7 @@ def make_deps(rec):
         ),
         "smoke_test_server": lambda: ("ok", ""),
         "largest_release_disk": lambda: None,  # the release index isn't read here
-        "registered_command": lambda: None,
+        "registration": lambda: None,
         "desktop_status": lambda: "unsupported",
         "install_cron": rec.step("install_cron", "skipped-unattended"),
         "refresh_cron": rec.step("refresh_cron", "unchanged"),
@@ -584,6 +584,9 @@ def test_update_receipt_stays_quiet_when_claude_wiring_did_not_change():
 def test_install_receipt_states_what_was_proven_not_attempted():
     verified = cli._claude_receipt(WiringResult("installed", "verified", "registered"))
     assert "verified" in verified and "every directory" in verified
+    # Where to look: the person's next step, and /mcp is not where people look first.
+    assert "new Claude Code session" in verified and "/mcp" in verified
+    assert "embeddington-local" in verified
 
     broken = cli._claude_receipt(WiringResult("installed", "deps", "not-offered"))
     assert "didn't start" in broken and "EMB-52" in broken
@@ -981,11 +984,18 @@ def _rows(deps):
 def test_doctor_flags_registration_pointing_at_missing_python(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path)
     deps = make_deps(Recorder(state=ALL_GOOD))
-    deps["registered_command"] = lambda: ["/gone/.venv/bin/python", "/gone/mcp/server.py"]
+    deps["registration"] = lambda: ["/gone/.venv/bin/python", "/gone/mcp/server.py"]
     rows, healthy = _rows(deps)
     ok, detail = rows["mcp python"]
     assert ok is False and "/gone/.venv/bin/python" in detail
     assert healthy is True  # advisory: never changes the verdict
+
+
+def test_doctor_says_how_to_add_a_missing_registration(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path)
+    ok, detail = _rows(make_deps(Recorder(state=ALL_GOOD)))[0]["mcp python"]
+    assert ok is True  # a choice, like Claude Desktop, and never a fault
+    assert "not registered" in detail and "embeddington-setup --repair" in detail
 
 
 def test_doctor_flags_registration_pointing_at_another_interpreter(tmp_path, monkeypatch):
@@ -994,7 +1004,7 @@ def test_doctor_flags_registration_pointing_at_another_interpreter(tmp_path, mon
     other.write_text("")
     monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path / "clone")
     deps = make_deps(Recorder(state=ALL_GOOD))
-    deps["registered_command"] = lambda: [str(other), "x"]
+    deps["registration"] = lambda: [str(other), "x"]
     ok, detail = _rows(deps)[0]["mcp python"]
     assert ok is False and "not this clone's" in detail
 
@@ -1007,7 +1017,7 @@ def test_doctor_passes_when_wired_to_this_clones_interpreter(tmp_path, monkeypat
     py.write_text("")
     monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path)
     deps = make_deps(Recorder(state=ALL_GOOD))
-    deps["registered_command"] = lambda: [str(py), str(tmp_path / "mcp" / "server.py")]
+    deps["registration"] = lambda: [str(py), str(tmp_path / "mcp" / "server.py")]
     assert _rows(deps)[0]["mcp python"][0] is True
 
 

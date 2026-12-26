@@ -385,6 +385,12 @@ class HomeTab(BundleCopyMixin, FlowRunMixin, VerticalScroll):
             return [_card_line(status)]
         claude = status.get("claude") if isinstance(status.get("claude"), dict) else {}
         code = str(claude.get("code", "unknown"))
+        code_word, code_class = code, state_class(code)
+        if code == "registered":
+            if claude.get("code_connected") is False:
+                code_word, code_class = "registered, can't connect", "bad"
+            else:
+                code_word = "registered (see /mcp)"
         desktop = str(claude.get("desktop", "unknown"))
         python_ok = claude.get("mcp_python_ok")
         python_word = {True: "OK", False: "WARN"}.get(python_ok, "not checked")
@@ -395,7 +401,7 @@ class HomeTab(BundleCopyMixin, FlowRunMixin, VerticalScroll):
             ago = relative_time(seen, now=now())
             seen_text = ago if ago is not None else one_line(seen, limit=30)
         return [
-            _line("Claude Code", code, state_class(code)),
+            _line("Claude Code", code_word, code_class),
             _line(
                 "Claude Desktop",
                 desktop,

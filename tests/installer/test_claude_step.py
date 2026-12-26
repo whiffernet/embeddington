@@ -650,7 +650,7 @@ def test_a_failed_legacy_migration_shows_emb51_and_never_touches_the_registratio
 def _answers(call, run, repo_root):
     """Run one of the functions that talk to Claude Code."""
     return {
-        "registered_command": lambda: claude_step.registered_command(run),
+        "registration": lambda: claude_step.registration(run),
         "user_scope_present": lambda: claude_step.user_scope_present(run),
         "register_user_scope": lambda: claude_step.register_user_scope(run, repo_root),
         "remove_user_scope": lambda: claude_step.remove_user_scope(run),
@@ -661,7 +661,7 @@ def _answers(call, run, repo_root):
 @pytest.mark.parametrize(
     "call",
     [
-        "registered_command",
+        "registration",
         "user_scope_present",
         "register_user_scope",
         "remove_user_scope",
@@ -688,7 +688,7 @@ def test_a_registration_is_read_when_the_installers_stdin_is_a_terminal(tmp_path
     fake.chmod(0o755)
     code = (
         "import sys; from installer import claude_step, runner; "
-        "print(sys.stdin.isatty(), claude_step.registered_command(runner.run))"
+        "print(sys.stdin.isatty(), *claude_step.registration(runner.run)[:2])"
     )
     master, terminal = os.openpty()
     try:
@@ -704,8 +704,8 @@ def test_a_registration_is_read_when_the_installers_stdin_is_a_terminal(tmp_path
     finally:
         os.close(master)
         os.close(terminal)
-    want = ["/clone/.mcp-venv/bin/python", "/clone/mcp/server.py"]
-    assert got.stdout.strip() == f"True {want}", got.stderr
+    want = "True /clone/.mcp-venv/bin/python /clone/mcp/server.py"
+    assert got.stdout.strip() == want, got.stderr
 
 
 def test_a_registration_that_fails_is_said_with_the_command_to_run(tmp_path):

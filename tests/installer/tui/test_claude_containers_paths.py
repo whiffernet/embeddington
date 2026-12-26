@@ -101,6 +101,11 @@ def test_claude_tab_words_and_mode_only_when_wired():
         assert "registered" in code
         assert "~/embeddington/.venv/bin/python" in code and "exists" in code
         assert "stdio" in code  # Code is registered: there is a mode to name
+        assert "settings file     ~/.claude.json" in code  # which Claude Code this is about
+        assert "last seen by any Claude app 1 hour ago" in code  # a long label keeps its space
+        # Where to look for it, and how to check without the app.
+        assert "/mcp" in code and "embeddington-local" in code and "/plugin" in code
+        assert "claude mcp get embeddington-local" in code
         assert "last seen by any Claude app" in code and "1 hour ago" in code
         desktop = texts(tab.query_one("#panel-desktop"))
         assert "not wired" in desktop and "stdio" not in desktop
@@ -118,10 +123,22 @@ def test_claude_tab_words_and_mode_only_when_wired():
         tab = await open_claude(pilot, app)
         code = texts(tab.query_one("#panel-code"))
         assert "not registered" in code and "stdio" not in code and "not checked" in code
+        assert "embeddington-setup --repair" in code and "/plugin" not in code
         desktop = texts(tab.query_one("#panel-desktop"))
         assert "wired, never connected" in desktop and "stdio" in desktop
 
     run_app(app, scenario2)
+
+    for word, seen in ((True, "it can connect"), (False, "Press Test the tools to see why")):
+        told = FakeBridge()
+        told.status_data["claude"]["code_connected"] = word
+        app, _, _ = make_app(told)
+
+        async def scenario_told(pilot, seen=seen):
+            tab = await open_claude(pilot, app)
+            assert seen in texts(tab.query_one("#panel-code"))
+
+        run_app(app, scenario_told)
 
     connected = FakeBridge()
     connected.status_data["claude"]["desktop"] = "connected 2026-12-12T07:30:00+00:00"

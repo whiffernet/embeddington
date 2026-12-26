@@ -718,7 +718,8 @@ def test_an_update_where_a_release_failed_finishes_names_it_and_exits_1(box, mon
     assert "To fix it: Run the update again." in receipt
     assert [c["code"] for c in doc["errors"]] == ["EMB-41"]
     # Everything after the run still happened: the Claude line, Desktop, the proposals.
-    assert any(line.startswith("Claude Code: connected") for line in receipt)
+    (line,) = [line for line in receipt if line.startswith("Claude Code: connected")]
+    assert "new Claude Code session" in line and "/mcp" in line  # where to look for it
     kinds = sorted(p.kind for p in pending.list_proposals(b.ctx))
     assert kinds == ["desktop-config", "path-entry", "schedule-install"]
     assert code == doc["exit_code"] == 1 and doc["ok"] is False  # as the menu path

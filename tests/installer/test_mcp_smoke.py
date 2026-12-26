@@ -85,27 +85,45 @@ def test_a_handshake_timeout_has_its_own_words():
     assert "input closed" not in err.fix and "mcp_smoke.py" in err.fix
 
 
-def test_registered_command_parses_real_claude_output():
+def test_registration_parses_real_claude_output():
     text = (Path(__file__).parent / "fixtures" / "claude_mcp_get.txt").read_text()
-    got = claude_step.registered_command(FakeRun([RunResult(0, text, "")]))
-    assert got == [
+    got = claude_step.registration(FakeRun([RunResult(0, text, "")]))
+    assert got[:2] == (
         "/home/user/embeddington/.mcp-venv/bin/python",
         "/home/user/embeddington/mcp/server.py",
-    ]
+    )
 
 
-def test_registered_command_keeps_a_path_with_spaces_whole():
+def test_registration_keeps_a_path_with_spaces_whole():
     text = "x:\n  Command: /a b/python\n  Args: /my clone/mcp/server.py\n"
-    assert claude_step.registered_command(FakeRun([RunResult(0, text, "")])) == [
+    assert claude_step.registration(FakeRun([RunResult(0, text, "")]))[:2] == (
         "/a b/python",
         "/my clone/mcp/server.py",
-    ]
+    )
 
 
-def test_registered_command_none_when_absent_or_no_claude():
-    assert claude_step.registered_command(FakeRun([RunResult(1, "", "no")])) is None
-    assert claude_step.registered_command(FakeRun([RunResult(127, "", "nf")])) is None
-    assert claude_step.registered_command(FakeRun([RunResult(0, "Type: stdio\n", "")])) is None
+def test_registration_none_when_absent_or_no_claude():
+    assert claude_step.registration(FakeRun([RunResult(1, "", "no")])) is None
+    assert claude_step.registration(FakeRun([RunResult(127, "", "nf")])) is None
+    assert claude_step.registration(FakeRun([RunResult(0, "Type: stdio\n", "")])) is None
+
+
+@pytest.mark.parametrize(
+    "says, connected",
+    [
+        ("✔ Connected", True),
+        ("✓ Connected", True),
+        ("✘ Failed to connect", False),
+        ("✗ Failed to connect", False),
+        # Claude Code only tries a server from a folder the person has trusted.
+        ("- Not checked (folder not trusted; run `claude` here)", None),
+        ("⏸ Pending approval", None),
+        (None, None),
+    ],
+)
+def test_registration_says_connected_only_when_claude_code_does(says, connected):
+    text = "embeddington-local:\n" + (f"  Status: {says}\n" if says else "") + "  Command: /py\n"
+    assert claude_step.registration(FakeRun([RunResult(0, text, "")])).connected is connected
 
 
 def test_the_smoke_script_imports_only_stdlib_and_fastmcp():

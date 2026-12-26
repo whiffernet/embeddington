@@ -201,10 +201,10 @@ waits in `pending` until you `approve` it, in the app or your own terminal
 exposing vector search and graph traversal over your local stores; during install the wizard
 connected it and started it once to prove it answers, rather than assuming it does.
 
-- **Claude Code:** run `claude` from any directory. The server is registered at user scope
-  as **`embeddington-local`**, so `/mcp` lists it everywhere (its tools as
-  `mcp__embeddington-local__…`). Inside the clone, the shipped `.mcp.json` adds it as
-  **`embeddington`** too; approve it when Claude asks.
+- **Claude Code:** start a new `claude` session in any directory and type `/mcp`: the server
+  is there as **`embeddington-local`** (never under `/plugin`; it isn't one). Inside the
+  clone, the shipped `.mcp.json` adds **`embeddington`** too; approve it when Claude asks.
+  [Don't see it?](docs/troubleshooting.md#i-installed-it-but-i-dont-see-embeddington-in-claude)
 - **Claude Desktop (macOS):** the installer adds embeddington to Claude Desktop for you:
   during install or Repair, and once on an interactive update while Desktop is installed but
   not wired. [How, and what to do if extensions are blocked](docs/claude.md#claude-desktop-macos).

@@ -39,6 +39,7 @@ import functools
 import io
 import json
 import os
+import pwd
 import re
 import sys
 import threading
@@ -525,6 +526,8 @@ def demo_machine(machine):
     - os.environ: HOME is /Users/you and the state dir is the default (the receipt prints
       both), install.sh's banner is taken as shown, as it is in a one-line install, and
       the variables that change how Rich draws are unset (see _UNSET);
+    - pwd.getpwuid: the account's own home is /Users/you (the status names Claude Code's
+      settings file from it);
     - installer.cli._repo_root: the clone is /Users/you/embeddington (the receipt);
     - stack.read_password: the clone's consumer/.env holds a password (compose_up reads it
       before it runs compose);
@@ -549,6 +552,8 @@ def demo_machine(machine):
     detect = functools.partial(desktop.detect_desktop, exists=machine.exists)
     with contextlib.ExitStack() as patches:
         patches.enter_context(mock.patch.dict(os.environ, env, clear=True))
+        account = SimpleNamespace(pw_dir=str(HOME))
+        patches.enter_context(mock.patch.object(pwd, "getpwuid", lambda _uid: account))
         patches.enter_context(mock.patch.object(cli, "_repo_root", lambda: CLONE))
         patches.enter_context(mock.patch.object(stack, "read_password", lambda _path: "demo"))
         patches.enter_context(mock.patch.object(desktop, "detect_desktop", detect))
@@ -781,10 +786,9 @@ def draw_status(machine, stills):
         },
         "cron_present": lambda: True,
         "cron_time": lambda: "06:00",
-        "registered_command": lambda: [
-            str(mcp_env.mcp_python(CLONE)),
-            str(CLONE / "mcp" / "server.py"),
-        ],
+        "registration": lambda: claude_step.Registration(
+            str(mcp_env.mcp_python(CLONE)), str(CLONE / "mcp" / "server.py"), None
+        ),
     }
     report = status.collect_status(
         deps, run=machine.run, repo_root=CLONE, env=ENV, home=HOME, platform="darwin"

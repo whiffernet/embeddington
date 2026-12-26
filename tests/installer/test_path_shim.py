@@ -87,7 +87,47 @@ def test_foreign_shim_is_never_overwritten(tmp_path):
 
 def test_write_shim_leaves_no_temp_files(tmp_path):
     path_shim.write_shim(tmp_path / "clone", tmp_path)
-    assert [p.name for p in path_shim.shim_dir(tmp_path).iterdir()] == ["embeddington"]
+    names = sorted(p.name for p in path_shim.shim_dir(tmp_path).iterdir())
+    assert names == ["embeddington", "embeddington-setup"]
+
+
+def test_embeddington_setup_gets_a_shim_too(tmp_path):
+    """Much of the advice says to run embeddington-setup, so an ordinary terminal needs it."""
+    target = tmp_path / "clone" / ".venv" / "bin" / "embeddington-setup"
+    target.parent.mkdir(parents=True)
+    target.write_text('#!/bin/sh\nprintf "setup %s" "$@"\n')
+    target.chmod(0o755)
+    path_shim.write_shim(tmp_path / "clone", tmp_path)
+    setup = path_shim.shim_dir(tmp_path) / "embeddington-setup"
+    ran = subprocess.run([setup, "--desktop"], capture_output=True, text=True, timeout=10)
+    assert (ran.returncode, ran.stdout) == (0, "setup --desktop")
+
+
+def test_an_install_from_before_the_second_shim_gets_it(tmp_path):
+    path_shim.write_shim(tmp_path / "clone", tmp_path)
+    setup = path_shim.shim_dir(tmp_path) / "embeddington-setup"
+    setup.unlink()
+    path_shim.write_shim(tmp_path / "clone", tmp_path)
+    assert setup.exists()
+
+
+def test_someone_elses_embeddington_setup_is_left_alone(tmp_path):
+    setup = path_shim.shim_dir(tmp_path) / "embeddington-setup"
+    setup.parent.mkdir(parents=True)
+    setup.write_text("#!/bin/sh\necho mine\n")
+    assert path_shim.write_shim(tmp_path / "clone", tmp_path) == "written"
+    assert "mine" in setup.read_text()
+    assert str(setup) not in path_shim.owned_items(tmp_path)
+    path_shim.remove_shim_and_profile_block(tmp_path, now=NOW)
+    assert "mine" in setup.read_text()
+
+
+def test_remove_takes_both_shims(tmp_path):
+    path_shim.write_shim(tmp_path / "clone", tmp_path)
+    both = [str(path_shim.shim_dir(tmp_path) / n) for n in ("embeddington", "embeddington-setup")]
+    assert path_shim.owned_items(tmp_path) == both
+    assert path_shim.remove_shim_and_profile_block(tmp_path, now=NOW) == both
+    assert list(path_shim.shim_dir(tmp_path).iterdir()) == []
 
 
 def test_dir_on_path_resolves_symlinks_and_tilde(tmp_path):
@@ -197,7 +237,7 @@ def test_remove_takes_the_shim_and_only_our_block(tmp_path):
     profile.write_text(before + BLOCK + after)
     assert path_shim.owned_items(tmp_path)
     removed = path_shim.remove_shim_and_profile_block(tmp_path, now=NOW)
-    assert len(removed) == 2
+    assert len(removed) == 3  # both shims and the PATH line
     assert not path_shim.shim_path(tmp_path).exists()
     assert profile.read_text() == before + after
     assert (
@@ -285,7 +325,7 @@ def test_remove_can_leave_profiles_alone(tmp_path):
     profile = tmp_path / ".zshrc"
     profile.write_bytes(BLOCK_B)
     assert path_shim.remove_shim_and_profile_block(tmp_path, profiles=False) == [
-        str(path_shim.shim_path(tmp_path))
+        str(path_shim.shim_path(tmp_path, command)) for command in path_shim.COMMANDS
     ]
     assert profile.read_bytes() == BLOCK_B
     assert list(tmp_path.glob("*.embeddington-bak-*")) == []

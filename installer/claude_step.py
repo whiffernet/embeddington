@@ -12,6 +12,7 @@ independent of the shell, the working directory, or whether the client is a GUI.
 
 import json
 import os
+import pwd
 import shlex
 import shutil
 import subprocess
@@ -20,6 +21,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 from installer import desktop, errors, mcp_clients, mcp_env, ui
 
@@ -130,8 +132,8 @@ def offer_claude_wiring(
         )
         if registration in ("registered", "refreshed"):
             console.print(
-                f"  Registered as [bold]{USER_SCOPE_NAME}[/bold] — run [bold]claude[/bold] "
-                "from anywhere and it's there."
+                f"  Registered as [bold]{USER_SCOPE_NAME}[/bold]: run [bold]claude[/bold] from "
+                "anywhere and type [bold]/mcp[/bold] to see it."
             )
         else:
             if registration == "failed":
@@ -511,6 +513,8 @@ def mcp_verification_error(status, detail):
 # different endpoints" warning on every listing, and the project entry wins in-project
 # anyway. Two names, no warning, and the scopes stay tellable apart.
 USER_SCOPE_NAME = "embeddington-local"
+# People look under /plugin, or in the session they already had open; it is in neither.
+WHERE_TO_LOOK = f"in a new Claude Code session, type /mcp to see {USER_SCOPE_NAME}"
 
 
 def _mcp_add_argv(repo_root):
@@ -542,8 +546,18 @@ def _run_claude(run, argv):
     return run(argv, stdin_devnull=True)
 
 
-def registered_command(run):
-    """The command and args Claude has on file for our user-scope registration.
+class Registration(NamedTuple):
+    """What Claude Code has on file for our user-scope registration."""
+
+    command: str
+    args: str  # "" when there are none
+    # True or False when Claude Code tried the server, None when it didn't: it only does
+    # that from a folder the person has trusted.
+    connected: bool | None
+
+
+def registration(run):
+    """Read our user-scope registration back from Claude Code.
 
     Parses `claude mcp get`. Args is returned as ONE element: our registration passes a
     single arg, and Claude prints args joined by spaces, so splitting would break a clone
@@ -553,22 +567,46 @@ def registered_command(run):
         run: runner.run-compatible callable.
 
     Returns:
-        [command, args] (args is "" if absent), or None when there is no registration,
-        no `claude` binary, or no Command line.
+        A Registration, or None when there is no registration, no `claude` binary, or no
+        Command line.
     """
     res = _run_claude(run, ["claude", "mcp", "get", USER_SCOPE_NAME])
     if res.rc != 0:
         return None
-    command = args = None
+    command = args = connected = None
     for line in res.out.splitlines():
         key, _, value = line.strip().partition(":")
         if key == "Command" and command is None:
             command = value.strip()
         elif key == "Args" and args is None:
             args = value.strip()
+        elif key == "Status" and connected is None:
+            words = value.split(None, 1)[-1:]  # past its ✔, ✘ or -
+            connected = {"Connected": True, "Failed to connect": False}.get(*words or [""])
     if not command:
         return None
-    return [command, args or ""]
+    return Registration(command, args or "", connected)
+
+
+def settings_file(env, home, *, account_home=None):
+    """The settings file Claude Code keeps user-scope servers in, for a person to read.
+
+    Args:
+        env: the environment `claude` runs with (needs CLAUDE_CONFIG_DIR, if set).
+        home: the home directory it runs with.
+        account_home: the account's own home directory (injected in tests).
+
+    Returns:
+        ``~/.claude.json`` for the account's own settings, else the file's full path: an
+        answer about another home directory must not look like one about yours.
+    """
+    if env.get("CLAUDE_CONFIG_DIR"):
+        return str(Path(env["CLAUDE_CONFIG_DIR"]) / ".claude.json")
+    if account_home is None:
+        account_home = pwd.getpwuid(os.getuid()).pw_dir
+    if Path(home) == Path(account_home):
+        return "~/.claude.json"
+    return str(Path(home) / ".claude.json")
 
 
 def user_scope_present(run):
