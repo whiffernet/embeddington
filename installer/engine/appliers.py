@@ -264,7 +264,9 @@ class ScheduleInstall:
             SetupError: EMB-62 when the crontab couldn't be written; EMB-72 for bad params.
         """
         time = self._time(params)
-        outcome = cron.install_cron_line(ctx.run, ctx.repo_root, time=time, which=ctx.which)
+        outcome = cron.install_cron_line(
+            ctx.run, ctx.repo_root, time=time, which=ctx.which, platform=ctx.platform
+        )
         message = f"Nightly updates are on, at {time}."
         if outcome == "installed-cron-down":
             message += " No cron daemon was detected, so the job won't run until cron is running."

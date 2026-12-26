@@ -76,7 +76,14 @@ def test_meter_words_at_thresholds():
     assert meter_word(5, 0) == "—"
     line = meter_text("memory", int(1.9 * g), 4 * g)
     assert line.startswith("memory ████") and line.endswith("1.9G/4G OK")
-    assert meter_text("disk", None, None).endswith("—")
+    assert meter_text("disk", None, None) == "disk —"
+
+
+def test_a_meter_with_no_limit_draws_no_bar():
+    """An empty bar next to "no limit" would look like a reading of zero."""
+    assert meter_text("memory", 200 * 1024**2, None) == "memory 200M, no limit"
+    assert meter_text("memory", 200 * 1024**2, 0) == "memory 200M, no limit"
+    assert meter_text("memory", None, 4 * 1024**3) == "memory —"
 
 
 def test_meter_widget_carries_the_word_and_a_class():

@@ -132,17 +132,18 @@ def meter_text(label: str, used: int | None, limit: int | None) -> str:
     Args:
         label: What is measured.
         used: Bytes used, or None.
-        limit: The limit in bytes, or None.
+        limit: The limit in bytes, or None or 0 when there is none.
 
     Returns:
-        The line; an unknown use or limit draws an empty bar and ``—``.
+        The line. Without a limit there is no bar to draw, so it says how much is used and
+        ``no limit``; an unknown use is ``—``.
     """
     name = one_line(label, limit=24)
+    if used is None:
+        return f"{name} —"
+    if not limit:
+        return f"{name} {format_size(used)}, no limit"
     word = meter_word(used, limit)
-    if word == "—":
-        have = format_size(used) if used is not None else "—"
-        want = format_size(limit) if limit else "—"
-        return f"{name} {'░' * METER_BAR} {have}/{want} {word}"
     filled = min(METER_BAR, round(used * METER_BAR / limit))
     bar = "█" * filled + "░" * (METER_BAR - filled)
     return f"{name} {bar} {format_size(used)}/{format_size(limit)} {word}"

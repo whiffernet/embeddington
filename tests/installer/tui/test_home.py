@@ -154,8 +154,9 @@ def test_home_shows_words_meters_and_counts():
         stack = texts(home.query_one("#panel-stack"))
         for word in ("container runtime", "qdrant", "arango", "embed", "running"):
             assert word in stack
-        assert "memory" in stack and "912M/4G OK" in stack
         assert "1.7G/2G HIGH" in stack  # 1690 MiB of 2048 MiB is over 80%
+        assert "memory 912M, no limit" in stack and "memory 640M, no limit" in stack
+        assert stack.count("runtime memory") == 1 and "16G, shared by every container" in stack
         assert "embeddington_qdrant_data" in stack and "35.4G" in stack
         kg = texts(home.query_one("#panel-kg"))
         assert "1,216,359" in kg and "281,756" in kg and "885,303" in kg  # summed over three
@@ -224,6 +225,18 @@ def test_empty_counts_leave_the_tab_labels_plain():
         assert tab_labels(app.screen)["errors"] == "Errors"
         assert tab_labels(app.screen)["pending"] == "Pending"
         assert "0 errors · 0 waiting for you" in texts(home.query_one("#notices"))
+
+    run_app(app, scenario)
+
+
+def test_an_unknown_runtime_memory_has_no_line():
+    bridge = FakeBridge()
+    bridge.metrics_data["mem_total_bytes"] = None
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        assert "runtime memory" not in texts(home.query_one("#panel-stack"))
 
     run_app(app, scenario)
 

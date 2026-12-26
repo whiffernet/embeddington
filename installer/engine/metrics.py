@@ -3,7 +3,8 @@
 ``collect(ctx)`` reads four independent sections and never raises for a down stack: a
 section that can't be read is ``None`` in the document, and its error card sits under
 ``unavailable``. Everything is read-only. Containers and volumes come from the container
-runtime through ``ctx.run`` (``docker stats`` and ``docker system df -v``); the graph counts
+runtime through ``ctx.run`` (``docker stats``, ``docker inspect`` for each container's own
+memory limit, ``docker info`` and ``docker system df -v``); the graph counts
 come from the same stores the release verbs use (``release_changes.connect_stores`` and
 ``consumer.releases.stores.count_release``); free disk is ``shutil.disk_usage``.
 """
@@ -53,7 +54,10 @@ class GraphCounts:
 
 @dataclass
 class ServiceUsage:
-    """One container service's state and resource use (None where the runtime gave none)."""
+    """One container service's state and resource use (None where the runtime gave none).
+
+    ``mem_limit_bytes`` is the container's own limit, and None when it has none.
+    """
 
     name: str
     state: str
@@ -125,6 +129,37 @@ def _docker_down(what: str) -> SetupError:
     )
 
 
+def _own_limits(ctx, names: list[str]) -> dict[str, int]:
+    """The memory limit of each container that has one, by container name.
+
+    ``docker stats`` can't say: for a container without a limit it prints the runtime's whole
+    memory. A container that has just gone away fails the call, but not the rest of its answer.
+    """
+    result = ctx.run(["docker", "inspect", "--format", "{{.Name}} {{.HostConfig.Memory}}", *names])
+    limits = {}
+    for line in result.out.splitlines():
+        name, _, size = line.strip().removeprefix("/").partition(" ")
+        if size.isdecimal() and int(size) > 0:  # 0 is how the runtime says "no limit"
+            limits[name] = int(size)
+    return limits
+
+
+def read_memory_total(ctx) -> int | None:
+    """The container runtime's whole memory, which every container without a limit shares.
+
+    On a Mac this is the size of the runtime's virtual machine, not the computer's memory.
+
+    Args:
+        ctx: The EngineContext.
+
+    Returns:
+        The bytes, or None when the runtime doesn't say.
+    """
+    result = ctx.run(["docker", "info", "--format", "{{.MemTotal}}"])
+    size = result.out.strip()
+    return int(size) if result.rc == 0 and size.isdecimal() and int(size) > 0 else None
+
+
 def read_services(ctx) -> list[ServiceUsage]:
     """Each of the stack's three services, with memory and CPU while it is running.
 
@@ -148,20 +183,23 @@ def read_services(ctx) -> list[ServiceUsage]:
         for service in SERVICES:
             if re.fullmatch(rf"{project}[-_]{service}[-_]\d+", name):
                 rows[service] = row
+    limits = _own_limits(ctx, [str(row["Name"]) for row in rows.values()]) if rows else {}
     usage = []
     for service in SERVICES:
         row = rows.get(service)
         if row is None:
             usage.append(ServiceUsage(service, "down", None, None, None))
             continue
-        used, _, limit = str(row.get("MemUsage", "")).partition("/")
+        used = str(row.get("MemUsage", "")).partition("/")[0]
         cpu = str(row.get("CPUPerc", "")).rstrip("% ")
         try:
             cpu_percent = float(cpu)
         except ValueError:
             cpu_percent = None
         usage.append(
-            ServiceUsage(service, "running", parse_size(used), parse_size(limit), cpu_percent)
+            ServiceUsage(
+                service, "running", parse_size(used), limits.get(str(row["Name"])), cpu_percent
+            )
         )
     return usage
 
@@ -272,9 +310,10 @@ def collect(ctx, *, disk_usage=shutil.disk_usage) -> dict:
         disk_usage: ``shutil.disk_usage``-compatible callable (injected in tests).
 
     Returns:
-        ``{"schema": 1, "kind": "metrics", "graph", "services", "volumes",
+        ``{"schema": 1, "kind": "metrics", "graph", "services", "mem_total_bytes", "volumes",
         "disk_free_bytes", "unavailable"}``. ``unavailable`` maps each unreadable section's
-        name to its error card. Never raises for a down stack.
+        name to its error card; ``mem_total_bytes`` has none, and is None when the services
+        can't be read either. Never raises for a down stack.
     """
     unavailable: dict[str, dict] = {}
 
@@ -288,11 +327,14 @@ def collect(ctx, *, disk_usage=shutil.disk_usage) -> dict:
     def rows(items):
         return [asdict(i) for i in items]
 
+    graph = section("graph", lambda: read_graph(ctx), rows)
+    services = section("services", lambda: read_services(ctx), rows)
     return {
         "schema": SCHEMA,
         "kind": KIND,
-        "graph": section("graph", lambda: read_graph(ctx), rows),
-        "services": section("services", lambda: read_services(ctx), rows),
+        "graph": graph,
+        "services": services,
+        "mem_total_bytes": None if services is None else read_memory_total(ctx),
         "volumes": section("volumes", lambda: read_volumes(ctx), rows),
         "disk_free_bytes": section(
             "disk_free_bytes", lambda: disk_usage(str(ctx.repo_root)).free, int

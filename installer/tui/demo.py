@@ -293,7 +293,7 @@ METRICS = {
             "name": "qdrant",
             "state": "running",
             "mem_used_bytes": 912 * MiB,
-            "mem_limit_bytes": 4096 * MiB,
+            "mem_limit_bytes": None,
             "cpu_percent": 1.4,
         },
         {
@@ -311,6 +311,7 @@ METRICS = {
             "cpu_percent": 0.3,
         },
     ],
+    "mem_total_bytes": 16 * 1024 * MiB,
     "volumes": [
         {"name": "embeddington_qdrant_data", "bytes": 3_100_000_000},
         {"name": "embeddington_arango_data", "bytes": 1_900_000_000},
