@@ -8,6 +8,7 @@ other's module. cli.py and uninstall.py import these names.
 import os
 import re
 import shlex
+import sys
 import tempfile
 from pathlib import Path
 
@@ -282,7 +283,7 @@ def _write_crontab(run, new_tab):
             pass
 
 
-def install_cron(console, run, repo_root, *, assume_yes, input_fn=input):
+def install_cron(console, run, repo_root, *, assume_yes, input_fn=input, platform=None):
     """Offer to install the daily-update cron job; return the outcome.
 
     Never raises: every failure degrades to a printed manual line. Unattended runs
@@ -294,6 +295,7 @@ def install_cron(console, run, repo_root, *, assume_yes, input_fn=input):
         repo_root: the clone root the cron job cd's into.
         assume_yes: unattended — skip the whole step (no prompt, no crontab access).
         input_fn: prompt reader.
+        platform: `sys.platform`-style name (default: sys.platform).
 
     Returns:
         "installed" | "installed-cron-down" | "declined" | "skipped-unattended" |
@@ -310,7 +312,7 @@ def install_cron(console, run, repo_root, *, assume_yes, input_fn=input):
         existing = _read_crontab(run)
         if existing is None:  # no crontab binary at all
             return "no-crontab"
-        return _install(run, repo_root, existing, DEFAULT_TIME, None)
+        return _install(run, repo_root, existing, DEFAULT_TIME, None, platform)
     except SetupError as err:
         ui.show_error(console, err)
         return "declined"
@@ -326,16 +328,21 @@ def _write_error():
     )
 
 
-def _install(run, repo_root, existing, time, which):
+def _install(run, repo_root, existing, time, which, platform):
     """Replace any embeddington line in ``existing`` with a fresh one and write it."""
+    platform = sys.platform if platform is None else platform
     body = strip_cron_lines(existing).rstrip("\n")
     new_tab = (body + "\n" if body else "") + cron_line(repo_root, which=which, time=time) + "\n"
     if not _write_crontab(run, new_tab):
         raise _write_error()
-    return "installed" if cron_daemon_running(run) else "installed-cron-down"
+    # macOS starts cron by itself once there is a crontab (its cron(8) says so). Looking for it
+    # right after the first one is written can only give a false alarm.
+    if platform == "darwin" or cron_daemon_running(run):
+        return "installed"
+    return "installed-cron-down"
 
 
-def install_cron_line(run, repo_root, *, time=DEFAULT_TIME, which=None):
+def install_cron_line(run, repo_root, *, time=DEFAULT_TIME, which=None, platform=None):
     """Write the daily-update line into the crontab without asking anything.
 
     Any older embeddington line is replaced; every other line stays as it is.
@@ -345,9 +352,11 @@ def install_cron_line(run, repo_root, *, time=DEFAULT_TIME, which=None):
         repo_root: the clone root the cron job cd's into.
         time: The daily run time as ``"HH:MM"``.
         which: shutil.which-compatible; injected in tests.
+        platform: `sys.platform`-style name (default: sys.platform).
 
     Returns:
-        "installed", or "installed-cron-down" when no cron daemon was detected.
+        "installed", or "installed-cron-down" when no cron daemon was detected (never on
+        macOS, which starts cron by itself).
 
     Raises:
         SetupError: EMB-62 when there is no crontab command, the current crontab can't be
@@ -356,7 +365,7 @@ def install_cron_line(run, repo_root, *, time=DEFAULT_TIME, which=None):
     existing = _read_crontab(run)
     if existing is None:
         raise _write_error()
-    return _install(run, repo_root, existing, time, which)
+    return _install(run, repo_root, existing, time, which, platform)
 
 
 def remove_cron_lines(run):

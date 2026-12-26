@@ -66,6 +66,18 @@ def test_schedule_install_preview_and_apply(ctx_factory):
     assert change.is_done(ctx, {"time": "07:30"}) is True
 
 
+@pytest.mark.parametrize("platform,warned", [("linux", True), ("wsl2", True), ("darwin", False)])
+def test_only_a_mac_skips_the_note_about_the_cron_daemon(ctx_factory, platform, warned):
+    crontab = CrontabRun()
+
+    def run(cmd, **kw):
+        return crontab(cmd, **kw) if cmd[0] == "crontab" else RunResult(1, "", "")  # none found
+
+    message = ScheduleInstall().apply(ctx_factory(run=run, platform=platform), {"time": "06:00"})
+    assert message.startswith("Nightly updates are on, at 06:00.")
+    assert ("No cron daemon was detected" in message) is warned
+
+
 def test_schedule_install_is_done_when_line_present(ctx_factory):
     ctx = ctx_factory()
     ctx = ctx_factory(run=CrontabRun(line(ctx, "06:00") + "\n"))

@@ -26,7 +26,7 @@ from textual.widgets import Button, Static
 
 from installer.tui.bridge import UPDATE_STEPS, BridgeError, clean, make_card, one_line
 from installer.tui.install.run import UNEXPECTED_FIX, receipt_lines
-from installer.tui.widgets import STEP_MARKS, CardView
+from installer.tui.widgets import STEP_MARKS, CardView, format_size
 
 NAME_WIDTH = 18
 STOP_RUN_QUESTION = "A run is still going. Stop it?"
@@ -110,6 +110,21 @@ def line(label: str, value: str, word_class: str | None = None) -> Static:
     # The space is outside the padding, so a label longer than the column keeps it too.
     shown = f"{label:<{NAME_WIDTH - 1}} {one_line(value, limit=70)}"
     return Static(Text(shown), classes=f"line w-{word_class or 'none'}", markup=False)
+
+
+def runtime_memory(metrics: dict) -> list[Static]:
+    """The line under the memory meters: the runtime's whole memory, told once.
+
+    Args:
+        metrics: The metrics document.
+
+    Returns:
+        The one line, or nothing when the runtime didn't say.
+    """
+    total = count(metrics.get("mem_total_bytes"))
+    if not total:
+        return []
+    return [line("runtime memory", f"{format_size(total)}, shared by every container")]
 
 
 def card_line(err: BridgeError) -> Static:

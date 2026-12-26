@@ -41,6 +41,7 @@ from installer.tui.control.common import (
     FlowRunMixin,
     now,
     relative_time,
+    runtime_memory,
     unexpected_card,
 )
 from installer.tui.control.common import broken_panel as _broken_panel
@@ -331,12 +332,12 @@ class HomeTab(BundleCopyMixin, FlowRunMixin, VerticalScroll):
         return out
 
     def _metrics_extras(self, metrics: Any) -> list[Widget]:
-        """Volumes, free disk and the cards of unreadable sections, under the service rows."""
+        """The runtime's memory, volumes, free disk and unreadable sections' cards."""
         if isinstance(metrics, BridgeError):
             return [CardView(metrics.card)]
         if not isinstance(metrics, dict):
             return []
-        out: list[Widget] = []
+        out: list[Widget] = [*runtime_memory(metrics)]
         unavailable = (
             metrics.get("unavailable") if isinstance(metrics.get("unavailable"), dict) else {}
         )

@@ -192,8 +192,24 @@ def test_daemon_down_reports_installed_cron_down():
             RunResult(3, "", ""),
         ]
     )
-    out = cron.install_cron(console(), run, "/opt/emb", assume_yes=False, input_fn=lambda: "y")
+    out = cron.install_cron(
+        console(), run, "/opt/emb", assume_yes=False, input_fn=lambda: "y", platform="linux"
+    )
     assert out == "installed-cron-down"
+
+
+def test_a_mac_never_reports_a_missing_daemon():
+    """macOS starts cron once a crontab exists (cron(8)): looking right away proves nothing."""
+
+    def run(cmd, **kw):
+        assert cmd[0] == "crontab", f"asked for the daemon: {cmd}"
+        return RunResult(0, "", "")
+
+    out = cron.install_cron(
+        console(), run, "/opt/emb", assume_yes=False, input_fn=lambda: "y", platform="darwin"
+    )
+    assert out == "installed"
+    assert cron.install_cron_line(run, "/x", platform="darwin") == "installed"
 
 
 def test_no_crontab_binary_returns_no_crontab():
