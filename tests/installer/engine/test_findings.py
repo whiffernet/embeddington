@@ -197,6 +197,88 @@ def test_evidence_is_small_plain_strings(ctx_factory):
         assert all(isinstance(k, str) and isinstance(v, str) for k, v in f.evidence.items())
 
 
+def _seen(ctx_factory, *runtimes):
+    """The container runtime rows for these runtimes."""
+    return [f for f in _collect(ctx_factory, list(runtimes)) if f.key.startswith("runtime")]
+
+
+BREW = "/opt/homebrew/bin/docker"
+
+
+def test_a_mac_with_two_docker_commands_shows_its_one_runtime_once(ctx_factory):
+    """Both commands list every context, and `default` has no name of its own (issue 223)."""
+    run = Docker({})
+    ctx = _ctx(ctx_factory, run, present=[DESKTOP, BREW])
+    contexts = {"default": DOWN, "colima": ANSWERS}
+    run.table = {DESKTOP: dict(contexts), BREW: dict(contexts)}
+    run.current = {DESKTOP: "colima", BREW: "colima"}
+    (row,) = _seen(ctx_factory, *find_runtimes(ctx, clock=Tick()))
+    assert (row.key, row.label, row.state) == ("runtime:colima", "Container runtime", "OK")
+    assert row.value == "Colima, running" and row.ok is True
+    # The other command is still on record, for a debug report.
+    assert {row.evidence["binary"], row.evidence["also_reached_by"]} == {DESKTOP, BREW}
+
+
+def test_two_profiles_of_one_runtime_are_told_apart(ctx_factory):
+    work = dataclasses.replace(_rt("colima", current=False), context="colima-work")
+    home = dataclasses.replace(_rt("colima"), context="colima")
+    rows = _seen(ctx_factory, home, work)
+    assert [r.value for r in rows] == ["Colima, running", "Colima (colima-work), running"]
+    assert len({r.key for r in rows}) == 2
+
+
+def test_a_context_that_could_not_be_read_adds_no_second_row(ctx_factory):
+    hung = dataclasses.replace(_rt(answering=False), context=None, detail="no answer in time")
+    (row,) = _seen(ctx_factory, hung, _rt())
+    assert row.value == "OrbStack, running"
+
+
+def test_other_runtimes_are_only_notes_when_one_works(ctx_factory):
+    """Nothing is wrong with a machine whose spare runtime is off."""
+    silent = dataclasses.replace(_rt("docker-desktop", answering=False), detail="didn't answer")
+    podman = _rt("podman", answering=False, supported=False)
+    rows = _seen(ctx_factory, _rt(), silent, podman)
+    assert [(r.state, r.ok) for r in rows] == [
+        ("OK", True),
+        ("NOT RUNNING", None),
+        ("NOT SUPPORTED", None),
+    ]
+    assert rows[1].value == "Docker Desktop, didn't answer"
+    assert rows[2].value == "Podman, not supported yet"
+
+
+def test_with_no_runtime_working_the_silent_one_still_counts(ctx_factory):
+    podman = _rt("podman", answering=False, supported=False)
+    rows = _seen(ctx_factory, _rt("colima", answering=False), podman)
+    assert [(r.state, r.ok) for r in rows] == [("NOT RUNNING", False), ("NOT SUPPORTED", False)]
+
+
+def test_a_docker_without_a_name_is_left_out_beside_one_with_a_name(ctx_factory):
+    spare = dataclasses.replace(_rt("unknown", current=False), context="default")
+    assert [r.value for r in _seen(ctx_factory, _rt(), spare)] == ["OrbStack, running"]
+    off = dataclasses.replace(_rt("unknown", answering=False), context="default")
+    colima = _rt("colima", answering=False)
+    assert [r.key for r in _seen(ctx_factory, off, colima)] == ["runtime:colima"]
+
+
+def test_a_docker_without_a_name_that_is_the_one_in_use_is_called_docker(ctx_factory):
+    used = dataclasses.replace(_rt("unknown"), context="default")
+    spare = _rt("colima", current=False)
+    rows = _seen(ctx_factory, used, spare)
+    assert [r.value for r in rows] == ["docker, running", "Colima, running"]
+    alone = dataclasses.replace(_rt("unknown", answering=False), detail="didn't answer")
+    assert [r.value for r in _seen(ctx_factory, alone)] == ["docker, didn't answer"]
+
+
+@pytest.mark.parametrize(
+    ("platform", "name"),
+    [("darwin", "macOS"), ("linux", "Linux"), ("wsl2", "Linux on Windows (WSL)")],
+)
+def test_the_system_is_named_the_way_people_name_it(ctx_factory, platform, name):
+    row = findings._os_finding(ctx_factory(platform=platform))
+    assert row.value.startswith(f"{name} ") and row.evidence["platform"] == platform
+
+
 def test_findings_to_json_round_trips(ctx_factory):
     out = findings.findings_to_json(_collect(ctx_factory, [_rt()]))
     again = json.loads(json.dumps(out))
@@ -321,6 +403,21 @@ def test_memory_warns_below_six_gib(ctx_factory, monkeypatch):
     assert "6-8 GB" in low.evidence["wanted"] and low.evidence["detected"] == "4.0 GB"
     assert _memory(ctx_factory, monkeypatch, 16).state == "OK"
     assert findings.MIN_RAM_GIB == 6
+
+
+@pytest.mark.parametrize(
+    ("free", "state", "ok"), [(500, "OK", True), (20, "WARN", None), (5, "WARN", False)]
+)
+def test_plenty_of_disk_is_fine_and_not_only_a_note(ctx_factory, free, state, ok):
+    ctx = dataclasses.replace(ctx_factory(platform="darwin"), which=lambda _n: None)
+    rows = findings.collect_findings(
+        ctx,
+        runtimes=[],
+        connect=lambda _p: False,
+        disk_usage=lambda _p: type("U", (), {"free": free * 2**30})(),
+    )
+    disk = next(f for f in rows if f.key == "disk")
+    assert (disk.state, disk.ok) == (state, ok)
 
 
 def test_a_mac_with_14_gb_free_is_told_it_needs_more_before_a_first_install(ctx_factory):

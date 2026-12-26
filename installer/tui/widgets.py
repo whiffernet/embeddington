@@ -66,6 +66,25 @@ def state_class(word: str) -> str:
     return STATE_CLASSES.get(word, STATE_FALLBACK)
 
 
+def finding_class(ok: bool | None, word: str) -> str:
+    """Return the CSS class for a finding's state word, by what the finding means.
+
+    The word alone doesn't say: ``MISSING`` is trouble for something the install needs and
+    says nothing bad about a first install that has no install yet.
+
+    Args:
+        ok: The finding's ``ok``: True when fine, False when it blocks or hurts, None when
+            it is only a note.
+        word: Its state word, as the engine prints it.
+
+    Returns:
+        ``ok``, ``bad``, ``warn`` for a note that is a warning, or ``note`` for the rest.
+    """
+    if ok is None:
+        return "warn" if word == "WARN" else "note"
+    return "ok" if ok else "bad"
+
+
 class StateWord(Static):
     """An engine state word in a fixed 13-column field, coloured by its class."""
 
@@ -75,19 +94,21 @@ class StateWord(Static):
     StateWord.warn { color: $warning; }
     StateWord.bad { color: $error; }
     StateWord.info { color: $primary; }
+    StateWord.note { color: $text-muted; }
     """
 
-    def __init__(self, word: str, **kwargs) -> None:
+    def __init__(self, word: str, *, tone: str | None = None, **kwargs) -> None:
         """Show ``word`` left-aligned in a 13-column field.
 
         Args:
             word: The engine's word, such as ``OK`` or ``NOT RUNNING``.
+            tone: Its class, when the word alone doesn't say (see `finding_class`).
             **kwargs: Passed to `Static` (id, classes...).
         """
         shown = one_line(word, limit=STATE_WIDTH).ljust(STATE_WIDTH)
         super().__init__(Text(shown), markup=False, **kwargs)
         self.word = word
-        self.add_class(state_class(word))
+        self.add_class(tone or state_class(word))
 
 
 def format_size(count: int) -> str:
@@ -307,20 +328,3 @@ STEP_MARKS: dict[str | None, tuple[str, str]] = {
     "failed": ("✕", "gutter"),
     "waiting": ("◆", "your turn"),
 }
-
-
-def elapsed_text(seconds: float) -> str:
-    """Return a running time the way the scoreboard shows it.
-
-    Args:
-        seconds: Seconds since the step started.
-
-    Returns:
-        ``"42s"``, ``"3m 10s"`` or, from an hour, ``"1h 02m"``.
-    """
-    whole = max(0, int(seconds))
-    if whole < 60:
-        return f"{whole}s"
-    if whole < 3600:
-        return f"{whole // 60}m {whole % 60:02d}s"
-    return f"{whole // 3600}h {whole % 3600 // 60:02d}m"

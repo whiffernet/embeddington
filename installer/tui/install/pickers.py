@@ -11,7 +11,8 @@
 * `ReleasePicker`: **All releases** (the default) or **Pick…**, a checklist with each
   release's status words, frozen date and download size and a running total. The last
   ticked release cannot be unticked. It answers ``all`` or the names joined by commas, the
-  plan's own format.
+  plan's own format. What isn't picked has an empty box or circle: Textual draws the same
+  mark both ways and only dims it.
 
 All text from the engine or the disk is untrusted: it is shown as plain `Text` through
 `one_line`, never as markup.
@@ -21,12 +22,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from rich.segment import Segment
 from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
+from textual.strip import Strip
 from textual.timer import Timer
 from textual.widgets import (
     Button,
@@ -38,7 +41,7 @@ from textual.widgets import (
     SelectionList,
     Static,
 )
-from textual.widgets.option_list import Option
+from textual.widgets.option_list import Option, OptionDoesNotExist
 
 from installer.tui.bridge import BridgeError, human_size, one_line, status_words
 from installer.tui.lifetime import still_here
@@ -311,6 +314,39 @@ class RuntimePicker(ModalScreen["str | None"]):
         self.dismiss(None)
 
 
+class TickList(SelectionList[str]):
+    """A checklist whose unticked boxes are empty."""
+
+    def render_line(self, y: int) -> Strip:
+        """Draw one line, without the X when its option isn't ticked.
+
+        Args:
+            y: The line, from the top of what is shown.
+
+        Returns:
+            The line.
+        """
+        strip = super().render_line(y)
+        try:
+            option = self.get_option_at_index(self.scroll_offset.y + y)
+        except OptionDoesNotExist:
+            return strip
+        box = list(strip)[:3]
+        if option.value in self.selected or "".join(s.text for s in box) != "▐X▌":
+            return strip
+        left, mark, right = box
+        return Strip([left, Segment(" ", mark.style), right, *list(strip)[3:]])
+
+
+class Choice(RadioButton):
+    """A radio button whose circle is empty while it isn't chosen."""
+
+    @property
+    def BUTTON_INNER(self) -> str:
+        """The mark inside the button, which Textual reads each time it draws it."""
+        return "●" if self.value else "○"
+
+
 def _count_words(n: int) -> str:
     return f"{n} release" if n == 1 else f"{n} releases"
 
@@ -346,14 +382,14 @@ class ReleasePicker(ModalScreen["str | None"]):
                 markup=False,
             )
             with RadioSet(id="release-mode"):
-                yield RadioButton("All releases", value=True, id="all-releases")
-                yield RadioButton("Pick…", id="pick-releases")
+                yield Choice("All releases", value=True, id="all-releases")
+                yield Choice("Pick…", id="pick-releases")
             yield Static(
                 Text(one_line(all_option.get("label") or "", limit=_LINE_LIMIT)),
                 id="release-all-words",
                 markup=False,
             )
-            yield SelectionList[str](*self._items(), id="release-checklist")
+            yield TickList(*self._items(), id="release-checklist")
             yield Static("", id="release-total", markup=False)
             yield Static("", id="release-note", markup=False)
             with Horizontal(classes="picker-buttons"):

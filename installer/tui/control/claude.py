@@ -68,9 +68,11 @@ INTERPRETER_WORDS = {
 }
 WIRED_CODE = ("registered",)
 CONNECTED_WORDS = {True: ("it can connect", "ok"), False: ("it can't connect", "bad")}
+SAMPLE_QUESTION = "What does embeddington_status say?"
 LOOK_TEXT = (
     f"In Claude Code: start a new session and type /mcp. It is listed as {USER_SCOPE_NAME}. It "
     "is an MCP server, so it isn't under /plugin.\n"
+    f"To try it, ask Claude: {SAMPLE_QUESTION}\n"
     f"In a terminal: claude mcp get {USER_SCOPE_NAME}"
 )
 CANT_CONNECT_TEXT = "Claude Code has it, but can't start it. Press Test the tools to see why."

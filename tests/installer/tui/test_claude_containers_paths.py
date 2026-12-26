@@ -13,7 +13,7 @@ from installer.tui.control.containers import ContainersTab
 from installer.tui.control.paths import PathsTab
 from installer.tui.demo import DEMO_NOW, FakeBridge, FakeFlowRunner, block, result
 from installer.tui.review import ReviewModal
-from installer.tui.widgets import CardView
+from installer.tui.widgets import CardView, StateWord
 from tests.installer.tui.conftest import (
     mounted,
     on_top,
@@ -106,6 +106,7 @@ def test_claude_tab_words_and_mode_only_when_wired():
         # Where to look for it, and how to check without the app.
         assert "/mcp" in code and "embeddington-local" in code and "/plugin" in code
         assert "claude mcp get embeddington-local" in code
+        assert "What does embeddington_status say?" in code  # one thing to try right away
         assert "last seen by any Claude app" in code and "1 hour ago" in code
         desktop = texts(tab.query_one("#panel-desktop"))
         assert "not wired" in desktop and "stdio" not in desktop
@@ -124,6 +125,7 @@ def test_claude_tab_words_and_mode_only_when_wired():
         code = texts(tab.query_one("#panel-code"))
         assert "not registered" in code and "stdio" not in code and "not checked" in code
         assert "embeddington-setup --repair" in code and "/plugin" not in code
+        assert "embeddington_status" not in code  # nothing to ask until it is there
         desktop = texts(tab.query_one("#panel-desktop"))
         assert "wired, never connected" in desktop and "stdio" in desktop
 
@@ -508,10 +510,13 @@ def test_containers_shows_runtimes_active_services_and_the_switch_line():
     async def scenario(pilot):
         tab = await open_containers(pilot, app)
         runtimes = texts(tab.query_one("#panel-runtimes"))
-        for word in ("OK", "NOT RUNNING", "MISSING", "NOT SUPPORTED"):
+        for word in ("OK", "NOT RUNNING", "NOT SUPPORTED"):
             assert word in runtimes
         assert "OrbStack" in runtimes and "Docker Desktop" in runtimes
         assert "server 27.3.1" in runtimes  # evidence
+        # Only OrbStack is needed, so the ones that are off aren't shown as trouble.
+        words = tab.query_one("#panel-runtimes").query(StateWord)
+        assert words and not [w for w in words if w.has_class("bad")]
         assert "orbstack" in runtimes  # the active one, from settings
         assert "detected" in runtimes and "answered in 41 ms" in runtimes
         services = texts(tab.query_one("#panel-services"))

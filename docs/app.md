@@ -53,13 +53,19 @@ bigger and comes back as it was when you do; an install that is running keeps ru
 
 On a machine with no install, the app walks you through it in four screens.
 
-1. **What I found.** What the installer found on your machine: a table of checks, each with a
-   word for its state. Nothing has changed yet. **Next** goes on, **Quit** leaves.
+1. **What I found on this machine.** A table of checks, each with a word for its state. Red
+   means it stops the install, yellow means it needs you, and a word with no colour is only a
+   note: `MISSING` next to Claude Desktop doesn't hurt anything. The up and down arrows move
+   through the rows, and the lines under the table say more about the one you're on. Nothing
+   has changed yet, and **Next** doesn't install anything either: it shows your choices.
+   **Quit** leaves.
 2. **Review your choices.** One row for each question the installer has: the folder, the
    container runtime, which releases, Claude, daily updates and its time. The suggested answer
    is already picked. **Change…** opens a list, or a folder picker, and **Install** starts.
 3. **The scoreboard.** One frame for each install step, with its state in words and the time
-   it has taken, and a log of what the installer prints. When a step needs you, the install
+   it has taken, a sentence saying what the running step does, and a log of what the installer
+   prints. The first install downloads a search model of about 2 GB; while it does, the log
+   says so every 30 seconds, with the time so far. When a step needs you, the install
    pauses and says so: press **Review**, approve the change, then **Continue install**.
 4. **The receipt.** What the install did, and any change left waiting for you, each with a
    **Review** button. **Open the control center** goes on to Home.
@@ -75,10 +81,10 @@ On a machine with no install, the app walks you through it in four screens.
   You can switch daily updates on or off and set their time here; turning them on is a change
   you approve first. **Update now** is here too.
 - **Claude**: how Claude Code and Claude Desktop reach the server, where to look for it in
-  Claude Code, and how to add it when it isn't registered. **Test the tools** runs
-  the health check and shows its Claude rows, including the server's own test. If Claude
-  Desktop is installed and not connected, a button prepares the change that connects it and
-  shows it to you to approve.
+  Claude Code, a question to try first, and how to add it when it isn't registered. **Test
+  the tools** runs the health check and shows its Claude rows, including the server's own
+  test. If Claude Desktop is installed and not connected, a button prepares the change that
+  connects it and shows it to you to approve.
 - **Containers**: the container runtimes the installer found, the one in use, each service
   with its state, memory and CPU, and the latest log lines of one service.
 - **Paths**: the install folder and its checks, the state folder (read-only, with how it was

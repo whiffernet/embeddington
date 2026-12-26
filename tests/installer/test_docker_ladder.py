@@ -597,3 +597,24 @@ def test_ladder_probe_uses_a_five_second_timeout():
 
     ensure(run, which=lambda n: None, exists=both_on_disk)
     assert ([ORB_BIN, "info"], 5) in seen
+
+
+def test_the_wait_for_the_daemon_is_said_in_a_log():
+    """Through the app's pipe the spinner prints nothing, so the wait has to be a line."""
+    answers = iter([RunResult(1, "", "down")] * 8 + [RunResult(0, "", "")])
+    console = Console(file=io.StringIO(), force_terminal=False, width=100)
+    # Each check can take a while of its own, so the time said is the clock's.
+    clock = iter(range(0, 1000, 20))
+    docker_ladder._wait_for_daemon(
+        console,
+        lambda *_a, **_k: next(answers),
+        lambda _s: None,
+        wait_seconds=600,
+        clock=lambda: next(clock),
+    )
+    said = [line for line in console.file.getvalue().splitlines() if line.strip()]
+    assert said[0] == "Waiting for your container runtime to start. The Dude abides."
+    assert said[1:3] == [
+        "Still waiting for your container runtime: 1m 00s so far.",
+        "Still waiting for your container runtime: 1m 40s so far.",
+    ]

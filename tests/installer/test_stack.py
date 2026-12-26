@@ -144,6 +144,46 @@ def test_wait_for_services_embed_timeout_is_emb32():
     assert exc.value.code == "EMB-32"
 
 
+def _said(console):
+    return [line for line in console.file.getvalue().splitlines() if line.strip()]
+
+
+def _services_up_at(clock, *, stores=0, embed=0):
+    """An http_get for services that start answering at these times."""
+
+    def http_get(url, **_kw):
+        late = embed if ":8100" in url else stores
+        if clock() < late:
+            raise OSError("refused")
+        return (401, "") if "8529" in url else (200, "ok")
+
+    return http_get
+
+
+def test_the_wait_is_said_in_a_log_and_repeated_with_the_time():
+    """The app reads the output through a pipe, where a spinner prints nothing (issue 223)."""
+    console = buffer_console()
+    clock, sleep = make_clock()
+    http = _services_up_at(clock, stores=10, embed=110)
+    stack.wait_for_services(console, http, sleep=sleep, clock=clock)
+    said = _said(console)
+    assert said == [
+        "Waiting for the databases to start.",
+        "Waiting for the search model to load. The first time, it downloads about 2 GB.",
+        "Still waiting for the search model: 30s so far.",
+        "Still waiting for the search model: 1m 00s so far.",
+        "Still waiting for the search model: 1m 30s so far.",
+    ]
+    assert max(map(len, said)) <= 78  # the app's log doesn't wrap, and a window can be 80 wide
+
+
+def test_nothing_is_said_when_there_is_nothing_to_wait_for():
+    console = buffer_console()
+    clock, sleep = make_clock()
+    stack.wait_for_services(console, _services_up_at(clock), sleep=sleep, clock=clock)
+    assert _said(console) == []
+
+
 CERT_LINE = (
     "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer "
     "certificate (_ssl.c:1011) thrown while requesting HEAD https://huggingface.co/BAAI/bge-m3"

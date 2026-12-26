@@ -33,7 +33,7 @@ from installer.tui.control.common import (
     runtime_memory,
     unexpected_card,
 )
-from installer.tui.widgets import CardView, Meter, StateWord
+from installer.tui.widgets import CardView, Meter, StateWord, finding_class
 
 READING = "Reading…"
 LOG_LINES = 100
@@ -257,7 +257,7 @@ class ContainersTab(VerticalScroll):
                 text = one_line(f"{finding.label}  {finding.value}", limit=60)
                 out.append(
                     Horizontal(
-                        StateWord(finding.state),
+                        StateWord(finding.state, tone=finding_class(finding.ok, finding.state)),
                         Static(Text(text), markup=False),
                         classes="svc-row",
                     )

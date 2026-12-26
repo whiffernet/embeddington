@@ -33,6 +33,7 @@ from installer.tui.bridge import (
     BridgeError,
     Route,
     SettingView,
+    elapsed_text,
     normalize_time,
     one_line,
 )
@@ -50,7 +51,7 @@ from installer.tui.control.common import (
 )
 from installer.tui.install.choices import TIME_MESSAGE
 from installer.tui.review import ReviewModal
-from installer.tui.widgets import CardView, elapsed_text, history_glyph
+from installer.tui.widgets import CardView, history_glyph
 
 HISTORY_READ = 30
 READING = "Reading…"

@@ -31,6 +31,7 @@ from pathlib import Path
 
 from installer import docker_probe, ui
 from installer.errors import SetupError
+from installer.waiting import Waiting
 
 POLL_SECONDS = 5
 
@@ -169,19 +170,22 @@ def _start_cmd(which):
     return ["sudo", "service", "docker", "start"]
 
 
-def _wait_for_daemon(console, run, sleep, wait_seconds, diag=None):
+def _wait_for_daemon(console, run, sleep, wait_seconds, diag=None, clock=time.monotonic):
     """Poll `docker info` until success or timeout (EMB-21).
 
     Args:
         diag: the DockerDiagnosis from the first failing info call, when there was one.
             Its detail is folded into the error so the user isn't told to start a daemon
             that has been running the whole time — they're shown the socket we dialed.
+        clock: monotonic seconds, for the time the wait says it has taken.
     """
-    waited = 0
-    with console.status("[cyan]Waiting for the Docker daemon... The Dude abides.[/cyan]"):
+    waited, start = 0, clock()
+    first = "Waiting for your container runtime to start. The Dude abides."
+    with Waiting(console, first, "your container runtime") as waiting:
         while waited < wait_seconds:
             if _docker_ok(run):
                 return
+            waiting.tick(clock() - start)
             sleep(POLL_SECONDS)
             waited += POLL_SECONDS
     detail = "\n".join(docker_probe.summary_lines(diag)) if diag else ""

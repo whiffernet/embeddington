@@ -11,10 +11,12 @@ What the screen shows while the child runs:
 
     * **Frames**: one per step name, numbered from 1: the ten `INSTALL_STEPS`, or the
       seven `UPDATE_STEPS` when the answers' ``mode`` is ``update`` (the engine runs the
-      update flow then). The engine has no labels for steps, so each frame shows its step
-      name. Each shows the mark and word of its last step event (`STEP_MARKS`): ``·`` not
-      yet, ``● rolling`` with the time so far, ``╳ strike``, ``/ spare``, ``✕ gutter``,
-      ``◆ your turn``. An event with a step or state that isn't text is ignored.
+      update flow then). Each frame shows its step's short name, and the mark and word of
+      its last step event (`STEP_MARKS`): ``·`` not yet, ``● rolling`` with the time so far,
+      ``╳ strike``, ``/ spare``, ``✕ gutter``, ``◆ your turn``. An event with a step or
+      state that isn't text is ignored.
+    * **What is running**: the line under the frames says in a plain sentence what the
+      rolling step does (`STEP_SENTENCES`).
     * **Lane**: while the ``graph`` frame rolls, a ball runs down a lane toward the pins.
       It shows activity, not progress (the graph updater reports no bytes), under the label
       ``Downloading and restoring the graph · about 1.2 GB · 3m 10s``.
@@ -68,6 +70,7 @@ from installer.tui.bridge import (
     UPDATE_STEPS,
     BridgeError,
     clean,
+    elapsed_text,
     human_size,
     make_card,
     one_line,
@@ -76,7 +79,7 @@ from installer.tui.bridge import (
 from installer.tui.install.done import DoneScreen, WaitingItems, receipt_lines, waiting_items
 from installer.tui.install.welcome import INSTALL_HEADER
 from installer.tui.lifetime import still_here
-from installer.tui.widgets import STEP_MARKS, CardView, elapsed_text
+from installer.tui.widgets import STEP_MARKS, CardView
 
 __all__ = [
     "LANE_LABEL",
@@ -96,6 +99,21 @@ __all__ = [
 STOP_QUESTION = "The install is still running. Stop it?"
 STOPPING = "Stopping the install…"
 LANE_LABEL = "Downloading and restoring the graph"
+STARTING = "Getting ready."
+# What each step does, for the line under the frames. The frames have room for one word.
+STEP_SENTENCES = {
+    "check": "Checking this machine: disk space, ports and Python.",
+    "docker": "Checking that your container runtime answers.",
+    "code": "Getting the newest embeddington code.",
+    "stack": "Starting the databases and the search model. The first time takes a while.",
+    "graph": "Loading your releases into the databases.",
+    "prove": "Testing that the databases answer with real data.",
+    "record": "Adding this run to the history.",
+    "claude": "Connecting embeddington to Claude.",
+    "updates": "Setting up nightly updates the way you chose.",
+    "command": "Setting up the embeddington command.",
+    "receipt": "Writing the receipt.",
+}
 TURN_PREFIX = "Your turn: "
 # What a paused run says, above its buttons. The log gets a line too: that is where people
 # are looking when the run pauses, and its last words are often an error.
@@ -394,6 +412,7 @@ class RunScreen(Screen[str]):
 
     DEFAULT_CSS = """
     #frames { height: auto; border-top: solid $panel; border-bottom: solid $panel; }
+    #run-step { height: auto; padding: 0 1; }
     #run-status { height: auto; padding: 0 1; color: $warning; }
     #run-outcome { height: auto; max-height: 60%; padding: 0 1; }
     #run-receipt, #run-card, #run-turns { height: auto; }
@@ -446,6 +465,7 @@ class RunScreen(Screen[str]):
             for number, name in enumerate(self.steps, start=1):
                 classes = "last" if number == len(self.steps) else ""
                 yield Frame(number, name, id=f"frame-{number}", classes=classes)
+        yield Static("", id="run-step", markup=False)
         yield Lane(id="lane")
         yield Static("", id="run-status", markup=False)
         with VerticalScroll(id="run-outcome"):
@@ -479,6 +499,7 @@ class RunScreen(Screen[str]):
         for frame in self.query(Frame):
             frame.reset()
         self.query_one(Lane).display = False
+        self._say_step(STARTING)
         for slot in ("#run-receipt", "#run-card", "#run-turns"):
             self.query_one(slot).remove_children()
         for button in self.query("#run-buttons Button"):
@@ -534,8 +555,15 @@ class RunScreen(Screen[str]):
             return
         now = time.monotonic()
         frame.set_state(state, now)
+        if state == "start":
+            self._say_step(STEP_SENTENCES.get(step, ""))
         if step == GRAPH_STEP:
             self._draw_lane(now)
+
+    def _say_step(self, sentence: str) -> None:
+        """Say in the line under the frames what is running ('' when nothing is)."""
+        for says in self.query("#run-step").results(Static):
+            says.update(sentence)
 
     def _draw_lane(self, now: float) -> None:
         lanes = self.query(Lane)
@@ -571,6 +599,7 @@ class RunScreen(Screen[str]):
         if not still_here(self):
             return
         self.refresh_bindings()
+        self._say_step("")
         if self._stopping:
             self._stopping = False
             self.query_one("#run-status", Static).update("")

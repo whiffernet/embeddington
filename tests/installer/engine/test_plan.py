@@ -69,6 +69,17 @@ def test_plan_recommended_option_is_first_with_reason_and_evidence(ctx_factory):
     assert first["evidence"]["runtime"] == "orbstack"
 
 
+def test_the_runtime_question_uses_the_names_people_know(ctx_factory):
+    def label(name, **kw):
+        found = dataclasses.replace(rt(**kw), name=name)
+        doc = plan.build_install_plan(make(ctx_factory), launcher=False, runtimes=[found])
+        return next(o["label"] for o in q(doc, "runtime")["options"] if o["value"] == "use")
+
+    assert label("docker-desktop") == "Use Docker Desktop"
+    assert label("colima", answering=False) == "Use Colima (start it first)"
+    assert label("unknown") == "Use docker"  # the docker command answers; its app has no name
+
+
 def test_plan_without_an_answering_runtime_recommends_the_install(ctx_factory):
     ctx = make(ctx_factory, platform="darwin", have=("brew",))
     doc = plan.build_install_plan(ctx, launcher=False, runtimes=[])
@@ -108,6 +119,7 @@ def test_plan_runtime_actions_follow_the_default_answers(ctx_factory):
     doc = plan.build_install_plan(ctx, launcher=False, runtimes=[])
     by_id = {a["id"]: a for a in doc["actions"]}
     assert by_id["runtime:orbstack"]["level"] == str(Level.PREVIEW_FIRST)
+    assert by_id["runtime:orbstack"]["label"] == "Install OrbStack"
     assert "runtime:colima" not in by_id
     doc = plan.build_install_plan(ctx, launcher=False, runtimes=[rt()])
     assert not [a for a in doc["actions"] if a["id"].startswith("runtime:")]

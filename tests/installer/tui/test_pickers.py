@@ -17,7 +17,7 @@ from textual.widgets import (
 )
 from textual.worker import WorkerCancelled, WorkerFailed
 
-from installer.tui.bridge import PathCheck
+from installer.tui.bridge import Offered, PathCheck
 from installer.tui.demo import FakeBridge
 from installer.tui.install.choices import ChoicesScreen
 from installer.tui.install.pickers import (
@@ -437,6 +437,69 @@ def test_release_checklist_shows_status_frozen_date_and_size():
         assert "frozen since 2026-03-12" in first
         assert "540 MB" in first
         assert "current" in str(checklist.get_option_at_index(2).prompt)
+
+    run_app(app, scenario)
+
+
+def test_a_release_that_is_not_picked_has_an_empty_box():
+    """The X is the only sign without colour, so it can't be there both ways (issue 223)."""
+    app = release_picker()
+
+    async def scenario(pilot):
+        await settle(pilot)
+        await pick_some(pilot)
+        checklist = app.screen.query_one(SelectionList)
+
+        def boxes():
+            return [checklist.render_line(y).text[:3] for y in range(3)]
+
+        assert boxes() == ["▐X▌", "▐X▌", "▐X▌"]
+        checklist.deselect("zurich")
+        await pilot.pause()
+        assert boxes() == ["▐X▌", "▐ ▌", "▐X▌"]
+        assert "Zurich" in checklist.render_line(1).text  # the rest of the line is untouched
+        checklist.select("zurich")
+        await pilot.pause()
+        assert boxes() == ["▐X▌", "▐X▌", "▐X▌"]
+
+    run_app(app, scenario)
+
+
+def test_the_box_follows_its_release_when_the_list_is_scrolled():
+    names = [f"r{n}" for n in range(40)]
+    offered = [Offered(n, n.upper(), "frozen", 1_000, 1_000, None) for n in names]
+    app = Host(lambda: ReleasePicker([], offered))
+
+    async def scenario(pilot):
+        await settle(pilot)
+        await pick_some(pilot)
+        checklist = app.screen.query_one(SelectionList)
+        checklist.deselect("r20")
+        checklist.scroll_to(y=20, animate=False, force=True)
+        await wait_until(pilot, lambda: checklist.scroll_offset.y > 0)
+        top = checklist.scroll_offset.y
+        shown = [checklist.render_line(y).text for y in range(checklist.size.height)]
+        for n, text in enumerate(shown, start=top):
+            assert f"R{n} " in text and text.startswith("▐ ▌" if n == 20 else "▐X▌"), text
+        assert any("R20 " in text for text in shown)
+
+    run_app(app, scenario)
+
+
+def test_the_way_to_pick_that_is_not_chosen_has_an_empty_circle():
+    app = release_picker()
+
+    async def scenario(pilot):
+        await settle(pilot)
+
+        def circles():
+            both = (app.screen.query_one(f"#{i}") for i in ("all-releases", "pick-releases"))
+            return [str(b.render())[:3] for b in both]
+
+        assert circles() == ["▐●▌", "▐○▌"]
+        await pick_some(pilot)
+        await pilot.pause()
+        assert circles() == ["▐○▌", "▐●▌"]
 
     run_app(app, scenario)
 
