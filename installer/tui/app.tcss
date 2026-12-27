@@ -53,6 +53,19 @@ ThemePicker {
     height: 1fr;
 }
 
+#found-title {
+    padding: 0 1;
+    text-style: bold;
+}
+
+/* The row's whole story: two lines for most rows, and room for a long path. */
+#found-detail {
+    height: auto;
+    min-height: 2;
+    max-height: 4;
+    padding: 0 1;
+}
+
 #found-note {
     padding: 0 1;
     color: $text-muted;

@@ -9,12 +9,11 @@ can carry registry and proxy settings. Nothing here changes the machine.
 
 import platform as platform_module
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
 
 from consumer import state_paths
 from consumer.releases import state as release_state
 from installer import desktop, disk_room, install_record, preflight, stack
-from installer.docker_probe import find_runtimes, rank_runtimes
+from installer.docker_probe import find_runtimes, rank_runtimes, runtime_name
 from installer.runner import RunResult
 
 OK, WARN, MISSING = "OK", "WARN", "MISSING"
@@ -56,10 +55,14 @@ def _disk_path(ctx):
     return path
 
 
+_SYSTEMS = {"darwin": "macOS", "linux": "Linux", "wsl2": "Linux on Windows (WSL)"}
+
+
 def _os_finding(ctx):
     machine = platform_module.machine() or "unknown"
+    system = _SYSTEMS.get(ctx.platform, ctx.platform)
     return Finding(
-        "os", "Operating system", OK, f"{ctx.platform} {machine}", True,
+        "os", "Operating system", OK, f"{system} {machine}", True,
         {"platform": ctx.platform, "machine": machine},
     )  # fmt: skip
 
@@ -75,20 +78,49 @@ def _memory_finding(ctx):
     gib = total / 2**30
     evidence = {"bytes": str(total), "detected": f"{gib:.1f} GB"}
     if gib < MIN_RAM_GIB:
-        evidence["wanted"] = "the stack wants about 6-8 GB"
+        evidence["wanted"] = "embeddington wants about 6-8 GB"
         return Finding("memory", "Memory", WARN, f"{gib:.0f} GB", None, evidence)
     return Finding("memory", "Memory", OK, f"{gib:.0f} GB", True, evidence)
 
 
 def _disk_finding(row):
-    state = OK if row.ok and not row.warn else WARN
+    fine = row.ok and not row.warn
+    ok = True if fine else (None if row.ok else False)  # a low disk only warns; too low stops it
     return Finding(
-        "disk", "Disk space", state, row.detail, None if row.ok else False, {"detail": row.detail}
+        "disk", "Disk space", OK if fine else WARN, row.detail, ok, {"detail": row.detail}
     )
 
 
-def _runtime_finding(rt, key):
+def _each_runtime_once(runtimes):
+    """The runtimes to show, best first, as ``[(runtime, the other commands reaching it)]``.
+
+    `find_runtimes` returns one entry per docker command and context, so a runtime two
+    commands can reach comes back twice. A docker that can't be named is shown only when it
+    is the one in use, or when there is no named one to show instead.
+    """
+    shown = []
+    for rt in rank_runtimes(runtimes):
+        for twin, others in shown:
+            # No context: it couldn't be read, so this may be any of that runtime's.
+            same_context = twin.context == rt.context or None in (twin.context, rt.context)
+            if twin.name == rt.name and (same_context or rt.name == "unknown"):
+                if rt.binary != twin.binary and rt.binary not in others:
+                    others.append(rt.binary)
+                break
+        else:
+            shown.append((rt, []))
+    named = any(rt.supported and rt.name != "unknown" for rt, _others in shown)
+    return [
+        (rt, others)
+        for n, (rt, others) in enumerate(shown)
+        if rt.name != "unknown" or not named or (n == 0 and rt.answering)
+    ]
+
+
+def _runtime_finding(rt, key, name, others, another_works):
     evidence = {"binary": rt.binary}
+    if others:
+        evidence["also_reached_by"] = ", ".join(others)
     if rt.context:
         evidence["context"] = rt.context
     if rt.answer_ms is not None:
@@ -97,24 +129,25 @@ def _runtime_finding(rt, key):
         evidence["server"] = rt.server_version
     if rt.compose_version:
         evidence["compose"] = rt.compose_version
-    label = f"Container runtime: {rt.name}"
-    if not rt.supported:
-        return Finding(key, label, NOT_SUPPORTED, rt.detail, False, evidence)
-    if rt.answering:
-        return Finding(key, label, OK, rt.server_version or "answering", True, evidence)
-    return Finding(key, label, NOT_RUNNING, rt.detail, False, evidence)
+    label = "Container runtime"
+    if rt.supported and rt.answering:
+        return Finding(key, label, OK, f"{name}, running", True, evidence)
+    state = NOT_RUNNING if rt.supported else NOT_SUPPORTED
+    ok = None if another_works else False  # one is enough: a spare that is off hurts nothing
+    return Finding(key, label, state, f"{name}, {rt.detail}", ok, evidence)
 
 
 def _runtime_findings(runtimes):
     if not runtimes:
         return [Finding("runtime", "Container runtime", MISSING, "none found", False, {})]
+    works = any(rt.supported and rt.answering for rt in runtimes)
     out, seen = [], set()
-    for rt in runtimes:
-        key = f"runtime:{rt.name}"
-        if key in seen:
-            key = f"{key}:{rt.context or Path(rt.binary).parent.name}"
+    for rt, others in _each_runtime_once(runtimes):
+        key, name = f"runtime:{rt.name}", runtime_name(rt.name)
+        if key in seen:  # another context of the same runtime, such as a second Colima profile
+            key, name = f"{key}:{rt.context}", f"{name} ({rt.context})"
         seen.add(key)
-        out.append(_runtime_finding(rt, key))
+        out.append(_runtime_finding(rt, key, name, others, works))
     return out
 
 

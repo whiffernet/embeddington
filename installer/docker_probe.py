@@ -139,6 +139,31 @@ class Runtime:
     detail: str
 
 
+# What people call each runtime. ``unknown`` is a docker command that isn't known to belong
+# to one of the others, so all that can be said about it is that it is docker.
+RUNTIME_NAMES = {
+    "orbstack": "OrbStack",
+    "docker-desktop": "Docker Desktop",
+    "colima": "Colima",
+    "rancher-desktop": "Rancher Desktop",
+    "docker-engine": "Docker Engine",
+    "podman": "Podman",
+    "unknown": "docker",
+}
+
+
+def runtime_name(name):
+    """The name people know a runtime by, for display.
+
+    Args:
+        name: A `Runtime.name`, such as ``docker-desktop``.
+
+    Returns:
+        Its display name, or ``name`` itself for one not in `RUNTIME_NAMES`.
+    """
+    return RUNTIME_NAMES.get(name, name)
+
+
 def _name_runtime(context, binary, platform):
     """Name a runtime by its context first, then by where its binary lives."""
     ctx = (context or "").lower()

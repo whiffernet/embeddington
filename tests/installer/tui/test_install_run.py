@@ -21,6 +21,8 @@ from installer.tui.install import Answers
 from installer.tui.install.choices import ChoicesScreen
 from installer.tui.install.done import DONE_HEADER, OPEN_AGAIN, DoneScreen, WaitingItems
 from installer.tui.install.run import (
+    STARTING,
+    STEP_SENTENCES,
     STOP_QUESTION,
     Frame,
     Lane,
@@ -186,6 +188,49 @@ def test_every_frame_state_has_its_mark_and_word(tmp_path):
         await wait_until(pilot, lambda: not runner.running)
 
     run_app(app, scenario)
+
+
+def test_the_running_step_is_said_in_a_plain_sentence(tmp_path):
+    """ "stack" and "prove" are the engine's words; a person gets a sentence (issue 223)."""
+    runner = FakeFlowRunner(state_dir=tmp_path).script(
+        block(),
+        step("check", "start"),
+        step("check", "done"),
+        step("stack", "start"),
+        block(),
+        step("stack", "done"),
+        step("prove", "start"),
+        block(),
+        step("prove", "failed", "EMB-50"),
+        result(1, {"errors": [FAILED_CARD]}),
+    )
+    app = run_host(runner)
+
+    async def scenario(pilot):
+        def says(sentence):
+            return lambda: str(app.screen.query_one("#run-step").render()) == sentence
+
+        await wait_until(pilot, lambda: on_top(app, RunScreen))
+        await wait_until(pilot, says(STARTING))  # before the first step has started
+        await wait_until(pilot, lambda: runner.blocked)
+        runner.release()
+        await wait_until(pilot, says(STEP_SENTENCES["stack"]))
+        assert "search model" in STEP_SENTENCES["stack"]
+        await wait_until(pilot, lambda: runner.blocked)
+        runner.release()
+        await wait_until(pilot, says(STEP_SENTENCES["prove"]))
+        await wait_until(pilot, lambda: runner.blocked)
+        runner.release()
+        await wait_until(pilot, lambda: not runner.running)
+        await wait_until(pilot, says(""))  # nothing runs any more: the card says the rest
+
+    run_app(app, scenario)
+
+
+@pytest.mark.parametrize("name", sorted({*INSTALL_STEPS, *UPDATE_STEPS}))
+def test_every_step_has_its_sentence(name):
+    sentence = STEP_SENTENCES[name]
+    assert sentence[0].isupper() and sentence.endswith(".") and len(sentence) <= 78
 
 
 def test_lane_rolls_while_the_graph_frame_rolls(tmp_path):

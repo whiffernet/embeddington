@@ -915,7 +915,8 @@ class RuntimeInstall:
         answering = [r for r in docker_probe.find_runtimes(ctx) if r.supported and r.answering]
         name = "OrbStack" if runtime == "orbstack" else "Docker Engine"
         if answering:
-            before = [f"A container runtime already answers: {answering[0].name}."]
+            running = docker_probe.runtime_name(answering[0].name)
+            before = [f"A container runtime already answers: {running}."]
         else:
             before = ["No supported container runtime answers on this machine."]
         steps = [" ".join(argv)]

@@ -12,6 +12,7 @@ from installer.tui.widgets import (
     Meter,
     StateWord,
     bar_chart_lines,
+    finding_class,
     meter_text,
     meter_word,
     state_class,
@@ -54,6 +55,23 @@ def test_state_word_classes():
         assert all(w.size.width == 13 for w in words)
 
     run_app(host(*words), scenario)
+
+
+def test_a_note_has_no_colour_of_its_own():
+    """MISSING is red for what the install needs, and only a word for what it doesn't."""
+    assert finding_class(True, "OK") == "ok"
+    assert finding_class(False, "MISSING") == "bad"
+    assert finding_class(False, "WARN") == "bad"
+    assert finding_class(None, "WARN") == "warn"
+    for word in ("MISSING", "NOT RUNNING", "NOT SUPPORTED"):
+        assert finding_class(None, word) == "note"
+
+    word = StateWord("MISSING", tone="note")
+
+    async def scenario(pilot):
+        assert word.has_class("note") and not word.has_class("bad")
+
+    run_app(host(word), scenario)
 
 
 def test_state_word_is_markup_safe():

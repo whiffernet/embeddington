@@ -52,6 +52,7 @@ from installer.engine.progress import INSTALL_STEPS, STATES, UPDATE_STEPS
 from installer.engine.settings import SetOutcome, SettingView
 from installer.errors import Evidence, SetupError
 from installer.release_choice import Offered, status_words
+from installer.waiting import elapsed_text
 
 THEME_NAMES = settings.THEMES
 
@@ -75,6 +76,7 @@ __all__ = [
     "SetOutcome",
     "SettingView",
     "clean",
+    "elapsed_text",
     "human_size",
     "make_card",
     "normalize_time",

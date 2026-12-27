@@ -23,7 +23,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from installer import cron, disk_room, docker_ladder, path_shim, release_choice
-from installer.docker_probe import find_runtimes, rank_runtimes
+from installer.docker_probe import find_runtimes, rank_runtimes, runtime_name
 from installer.engine import cards, jsonout, paths, settings
 from installer.engine.appliers import RuntimeInstall
 from installer.engine.findings import UNFINISHED, collect_findings, findings_to_json
@@ -239,7 +239,7 @@ def _runtime_question(ctx, runtimes):
             options.append(
                 Option(
                     "use",
-                    f"Use {best.name}",
+                    f"Use {runtime_name(best.name)}",
                     True,
                     f"it's running and answered in {best.answer_ms} ms",
                     evidence,
@@ -249,7 +249,7 @@ def _runtime_question(ctx, runtimes):
             options.append(
                 Option(
                     "use",
-                    f"Use {best.name} (start it first)",
+                    f"Use {runtime_name(best.name)} (start it first)",
                     False,
                     "it's installed but isn't running right now",
                     evidence,
@@ -461,7 +461,8 @@ def actions_for_answers(ctx, answers, *, launcher, install_dir=None):
         )
     elif runtime.startswith("install:"):
         name = runtime.split(":", 1)[1]
-        actions.append(_action(f"runtime:{name}", f"Install {name}", Level.PREVIEW_FIRST))
+        label = f"Install {runtime_name(name)}"
+        actions.append(_action(f"runtime:{name}", label, Level.PREVIEW_FIRST))
     if answers.get("claude_code") == "yes":
         actions.append(_action("claude-code", "Connect Claude Code", Level.JUST_DO_IT))
     if answers.get("claude_desktop") in ("extension", "config"):
@@ -722,9 +723,6 @@ def _no_proposal(_kind, _params, _why):
     return None
 
 
-_RUNTIME_NAMES = {"orbstack": "OrbStack", "docker-engine": "Docker Engine"}
-
-
 class _Job:
     """One apply: the receipt, the changes left waiting, and the error cards raised."""
 
@@ -849,7 +847,7 @@ def _runtime_holds(job, runtime):
         job.failed = True
         job.receipt.append(
             f"A container app is needed, and you said no to installing "
-            f"{_RUNTIME_NAMES.get(name, name)} earlier ({proposal.id}). Start or install "
+            f"{runtime_name(name)} earlier ({proposal.id}). Start or install "
             f"one, then run this again. To be asked again, answer runtime={runtime}."
         )
         return True
