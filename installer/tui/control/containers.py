@@ -30,6 +30,7 @@ from installer.tui.control.common import (
     broken_panel,
     count,
     line,
+    runtime_memory,
     unexpected_card,
 )
 from installer.tui.widgets import CardView, Meter, StateWord
@@ -312,7 +313,9 @@ class ContainersTab(VerticalScroll):
                     classes="svc-row",
                 )
             )
-        return out or [Static("No services found.", classes="note", markup=False)]
+        if not out:
+            return [Static("No services found.", classes="note", markup=False)]
+        return [*out, *runtime_memory(metrics)]
 
     # ---- the logs -----------------------------------------------------------------
 

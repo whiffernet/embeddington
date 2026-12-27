@@ -37,6 +37,8 @@ def _stack_run():
     return RoutedRun(
         {
             "stats": RunResult(0, _fixture("stats.jsonl"), ""),
+            "inspect": RunResult(0, "/consumer-qdrant-1 0\n/consumer-arango-1 4294967296\n", ""),
+            "info": RunResult(0, "33608122368\n", ""),
             "df": RunResult(0, _fixture("system_df.jsonl"), ""),
         }
     )
@@ -79,6 +81,54 @@ def test_services_parsed_from_docker_stats(ctx_factory):
     assert ctx.run.calls[0]["cmd"] == ["docker", "stats", "--no-stream", "--format", "{{json .}}"]
 
 
+def test_a_service_without_a_limit_has_none(ctx_factory):
+    """`docker stats` prints the runtime's whole memory as the limit of a container with none."""
+    ctx = ctx_factory(run=_stack_run())
+    services = {s.name: s for s in metrics.read_services(ctx)}
+    assert "31.3GiB" in _fixture("stats.jsonl")  # what qdrant's row says
+    assert services["qdrant"].mem_limit_bytes is None
+    assert services["arango"].mem_limit_bytes == 4 * 1024**3
+    asked = [c["cmd"] for c in ctx.run.calls if c["cmd"][1] == "inspect"]
+    assert len(asked) == 1 and set(asked[0][4:]) == {"consumer-qdrant-1", "consumer-arango-1"}
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        RunResult(1, "/consumer-arango-1 4294967296\n", "No such object: consumer-qdrant-1"),
+        RunResult(0, "/consumer-arango-1 4294967296\n/consumer-qdrant-1 <no value>\nodd\n", ""),
+    ],
+    ids=["one container just went away", "text that is no number"],
+)
+def test_a_limit_that_cannot_be_read_is_none(ctx_factory, answer):
+    run = _stack_run()
+    run.table["inspect"] = answer
+    services = {s.name: s for s in metrics.read_services(ctx_factory(run=run))}
+    assert services["arango"].mem_limit_bytes == 4 * 1024**3
+    assert services["qdrant"].mem_limit_bytes is None
+    assert services["qdrant"].mem_used_bytes == int(150.5 * 1024**2)
+
+
+def test_no_running_service_means_no_question_about_limits(ctx_factory):
+    ctx = ctx_factory(run=RoutedRun({"stats": RunResult(0, "", "")}))
+    assert [s.state for s in metrics.read_services(ctx)] == ["down", "down", "down"]
+
+
+def test_the_runtimes_whole_memory_is_told_once(ctx_factory, stores):
+    doc = metrics.collect(ctx_factory(run=_stack_run()), disk_usage=_disk)
+    assert doc["mem_total_bytes"] == 33608122368
+
+
+@pytest.mark.parametrize(
+    "answer", [RunResult(1, "", "no"), RunResult(0, "0\n", ""), RunResult(0, "x", "")]
+)
+def test_an_unknown_whole_memory_is_none_without_a_card(ctx_factory, stores, answer):
+    run = _stack_run()
+    run.table["info"] = answer
+    doc = metrics.collect(ctx_factory(run=run), disk_usage=_disk)
+    assert doc["mem_total_bytes"] is None and doc["unavailable"] == {}
+
+
 def test_project_name_follows_compose_project_name(ctx_factory):
     ctx = ctx_factory(run=_stack_run(), env={"COMPOSE_PROJECT_NAME": "Other"})
     assert [s.state for s in metrics.read_services(ctx)] == ["down", "down", "down"]
@@ -108,7 +158,7 @@ def test_volumes_one_per_line_format(ctx_factory):
 def test_docker_down_marks_services_unavailable_not_raise(ctx_factory, stores):
     run = RoutedRun({"stats": RunResult(1, "", "cannot connect"), "df": RunResult(1, "", "no")})
     doc = metrics.collect(ctx_factory(run=run), disk_usage=_disk)
-    assert doc["services"] is None and doc["volumes"] is None
+    assert doc["services"] is None and doc["volumes"] is None and doc["mem_total_bytes"] is None
     assert doc["unavailable"]["services"]["code"] == "EMB-21"
     assert doc["unavailable"]["volumes"]["code"] == "EMB-21"
     assert doc["graph"] is not None and doc["disk_free_bytes"] == 60  # the rest still reads
@@ -176,6 +226,7 @@ def test_metrics_json_is_one_document(ctx_factory, stores):
         "kind",
         "graph",
         "services",
+        "mem_total_bytes",
         "volumes",
         "disk_free_bytes",
         "unavailable",

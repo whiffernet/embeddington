@@ -518,7 +518,7 @@ def test_containers_shows_runtimes_active_services_and_the_switch_line():
         for name in ("qdrant", "arango", "embed"):
             assert name in services
         assert "running" in services and "cpu 3.2%" in services
-        assert "1.7G/2G HIGH" in services and "640M/— —" in services
+        assert "1.7G/2G HIGH" in services and "memory 640M, no limit" in services
         assert SWITCH_LINE in texts(tab)
 
     run_app(app, scenario)
@@ -570,6 +570,18 @@ def test_containers_unreadable_logs_say_so():
     async def scenario(pilot):
         tab = await open_containers(pilot, app)
         assert "couldn't be read" in texts(tab)
+
+    run_app(app, scenario)
+
+
+def test_containers_shows_each_limit_and_the_whole_memory_once():
+    app, _, _ = make_app()
+
+    async def scenario(pilot):
+        tab = await open_containers(pilot, app)
+        services = texts(tab.query_one("#panel-services"))
+        assert "1.7G/2G HIGH" in services and "memory 912M, no limit" in services
+        assert services.count("16G, shared by every container") == 1
 
     run_app(app, scenario)
 

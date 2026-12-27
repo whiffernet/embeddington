@@ -145,9 +145,8 @@ just works. Each platform has a wrinkle worth knowing:
 - **Linux:** if the wizard warned that no cron daemon was detected, start it —
   `sudo service cron start` (or `sudo systemctl enable --now cron`), then the 06:00 job
   fires.
-- **macOS:** cron starts itself the first time a crontab exists, so the "no cron daemon
-  detected" warning right after enabling is usually just a timing blip — the job will
-  still run. Two real caveats: (1) if `crontab` fails to write, grant your terminal app
+- **macOS:** there is nothing to start: macOS starts cron by itself once a crontab exists.
+  Two real caveats: (1) if `crontab` fails to write, grant your terminal app
   **Full Disk Access** (System Settings → Privacy & Security) and re-run; (2) cron jobs
   inherit macOS privacy limits, so if you installed embeddington **under `~/Documents`,
   `~/Desktop`, `~/Downloads`, or iCloud Drive**, the nightly `cd` into it can be blocked
