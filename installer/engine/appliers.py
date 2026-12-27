@@ -176,6 +176,8 @@ class ScheduleInstall:
 
     kind = "schedule-install"
     level = Level.PREVIEW_FIRST
+    one_waiting = True  # there is one line, so a proposal for another time replaces this one
+    setting = ("updates.enabled", "on")
 
     def _time(self, params):
         """The validated ``"HH:MM"`` in params, after checking nothing else was passed."""
@@ -206,7 +208,7 @@ class ScheduleInstall:
             SetupError: EMB-72 for params other than a valid time.
         """
         time = self._time(params)
-        line = cron.cron_line(ctx.repo_root, which=ctx.which, time=time)
+        line = cron.cron_line(ctx.repo_root, which=ctx.which, time=time, env=ctx.env, home=ctx.home)
         title = f"Update embeddington every night at {time}"
         undo = "Run `embeddington settings set updates.enabled off`, then approve."
         if not cron.cron_line_present(ctx.run):
@@ -265,7 +267,13 @@ class ScheduleInstall:
         """
         time = self._time(params)
         outcome = cron.install_cron_line(
-            ctx.run, ctx.repo_root, time=time, which=ctx.which, platform=ctx.platform
+            ctx.run,
+            ctx.repo_root,
+            time=time,
+            which=ctx.which,
+            platform=ctx.platform,
+            env=ctx.env,
+            home=ctx.home,
         )
         message = f"Nightly updates are on, at {time}."
         if outcome == "installed-cron-down":
@@ -281,6 +289,7 @@ class ScheduleRemove:
 
     kind = "schedule-remove"
     level = Level.PREVIEW_FIRST
+    setting = ("updates.enabled", "off")
 
     def preview(self, ctx, params):
         """Describe the crontab edit as it would happen now.

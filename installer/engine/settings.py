@@ -210,7 +210,8 @@ def _schedule_params(ctx, value):
     """Params for the schedule proposal: the time to install at, or none to remove.
 
     A schedule that already exists keeps its own time (the crontab is the truth); with
-    none, the time saved with ``updates.time`` is used, then the default.
+    none, the time saved with ``updates.time`` is used, then the time of an install that is
+    already waiting (someone asked for it by name), then the default.
     """
     from installer import cron
 
@@ -219,15 +220,19 @@ def _schedule_params(ctx, value):
     installed = cron.installed_time(ctx.run)
     if installed:
         return {"time": installed}
+    waiting = [p for p in pending.list_proposals(ctx) if p.kind == _schedule_kind("on")]
     saved = load_or_defaults(ctx)[0].get("updates.time")
-    try:
-        return {"time": _validate_time(saved)}
-    except (ValueError, AttributeError):
-        return {"time": _default_updates_time(ctx)}
+    for time in (saved, waiting[-1].params.get("time") if waiting else None):
+        try:
+            return {"time": _validate_time(time)}
+        except (ValueError, AttributeError):
+            continue
+    return {"time": _default_updates_time(ctx)}
 
 
 def schedule_install_params(ctx):
-    """Params for proposing the nightly schedule: installed time, else saved, else 06:00.
+    """Params for proposing the nightly schedule: the installed time, else the saved one,
+    else that of an install already waiting, else 06:00.
 
     Args:
         ctx: The EngineContext.
@@ -252,7 +257,13 @@ def _apply_updates_time(ctx, value):
     from installer import cron
 
     outcome = cron.refresh_cron_line(
-        ctx.run, ctx.repo_root, time=value, which=ctx.which, strict=True
+        ctx.run,
+        ctx.repo_root,
+        time=value,
+        which=ctx.which,
+        strict=True,
+        env=ctx.env,
+        home=ctx.home,
     )
     if outcome == "failed":
         raise SetupError(
@@ -523,6 +534,51 @@ def save(ctx, values):
         out += ["", f"[{_key(table)}]", *tables[table]]
     write_private(path, "\n".join(out) + "\n")
     return path
+
+
+def remember(ctx, key, value):
+    """Save one value a person has already chosen, without ever failing.
+
+    For a choice that is already carried out (an approved change, the wizard's yes): a
+    settings file that can't be read or written must not turn that into an error, so it is
+    left as it is.
+
+    Args:
+        ctx: The EngineContext.
+        key: The setting's key.
+        value: The value, already validated.
+    """
+    try:
+        stored = load(ctx)
+        if stored.get(key) != value:
+            save(ctx, {**stored, key: value})
+    except (SetupError, OSError):
+        pass
+
+
+def nightly_turned_off(ctx):
+    """Whether a person turned the nightly update off, so that no run brings it up again.
+
+    The saved ``updates.enabled`` says so. When nothing is saved there (an approval made
+    before approvals were saved, or a settings file that can't be read), the last schedule
+    change that was applied does.
+
+    Args:
+        ctx: The EngineContext.
+
+    Returns:
+        True when it was turned off. False when it was turned on or nobody ever chose.
+    """
+    chosen = _stored_valid(SETTINGS["updates.enabled"], load_or_defaults(ctx)[0])
+    if chosen is not None:
+        return chosen == "off"
+    applied = [
+        p
+        for p in pending.list_proposals(ctx, include_resolved=True)
+        if p.status == "applied" and p.kind in (_schedule_kind("on"), _schedule_kind("off"))
+    ]
+    last = max(applied, key=lambda p: p.resolved_at or "", default=None)
+    return last is not None and last.kind == _schedule_kind("off")
 
 
 # ---- views and changes ------------------------------------------------------------

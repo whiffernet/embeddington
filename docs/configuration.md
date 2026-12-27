@@ -92,12 +92,15 @@ hold.
 
 > **Careful with `$EMBEDDINGTON_HOME` / `$XDG_DATA_HOME`.** If you export either one from
 > `.bashrc` (or a login profile), **cron does not inherit it** — cron starts a bare shell.
-> The cron run then looks in `~/.local/share/embeddington/` and finds neither the cursor nor
-> the release state (`releases/state.json`) your interactive shell has been maintaining.
+> So the installer writes your state directory into the nightly crontab line, as
+> `EMBEDDINGTON_HOME=<dir>` right before the command. A line from before it did that, or one
+> you wrote without it, looks in `~/.local/share/embeddington/` and finds neither the cursor
+> nor the release state (`releases/state.json`) your interactive shell has been maintaining.
 > On either kind of install it takes the single-release path and stops with the "already
 > has N points" refusal (exit 3, [EMB-43](troubleshooting.md#emb-43)); nothing is changed.
-> Either set the variable inside the crontab line itself, or don't set it at all. On an
-> install that holds releases, never answer that refusal with `--force-baseline`: from the
+> To put the line right, re-run the one-line installer in your own terminal and choose
+> Update, or run `embeddington update` twice (the first run may only bring the newer code).
+> On an install that holds releases, never answer that refusal with `--force-baseline`: from the
 > wrong state directory it can't see your releases, and would re-restore the
 > single-release baseline into your stores.
 

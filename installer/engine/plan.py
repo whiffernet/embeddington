@@ -1207,9 +1207,14 @@ def _after_the_run(ctx, plan, answers, steps, run, job):
     _desktop(ctx, answers, steps, run, job)
     updates = answers.get("updates")
     if updates == "on":
+        time = _update_time(plan, answers)
+        if _TIME_ANSWER in job.given and answers[_TIME_ANSWER] != "other":
+            # Saved at once, as `settings set updates.time` does, so that a later run that
+            # proposes the schedule again asks for this time and not for an older one.
+            settings.remember(ctx, "updates.time", time)
         job.propose(
             "schedule-install",
-            {"time": _update_time(plan, answers)},
+            {"time": time},
             "Keep embeddington up to date every night.",
             answered=("updates", _TIME_ANSWER),
         )
@@ -1263,9 +1268,10 @@ def apply_install(ctx, plan, answers, *, deps=None, on_step=None):
     - ``claude_desktop``: ``extension`` opens Claude Desktop's install window after the
       server passes its check, without waiting (a defaulted one skips a Desktop already
       wired or said no to); ``config`` proposes ``desktop-config``.
-    - ``updates=on`` proposes ``schedule-install`` at ``updates_time``; ``updates=off``
-      given by name proposes ``schedule-remove`` when the crontab has the line;
-      ``path_entry=yes`` proposes ``path-entry``.
+    - ``updates=on`` proposes ``schedule-install`` at ``updates_time`` (one given by name
+      is saved as ``updates.time``); ``updates=off`` given by name proposes
+      ``schedule-remove`` when the crontab has the line; ``path_entry=yes`` proposes
+      ``path-entry``.
 
     Claude and the preview-first proposals follow only a run that finished. A run that
     finished with failed releases (an install, repair or update; the wizard exits 1 for

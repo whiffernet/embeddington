@@ -46,10 +46,10 @@ def server_env(env=None, home=None):
     """
     env = os.environ if env is None else env
     home = Path.home() if home is None else Path(home)
-    resolved = state_paths.resolve_state_dir(env, home).absolute()
-    if resolved == state_paths.resolve_state_dir({}, home).absolute():
+    custom = state_paths.custom_state_dir(env, home)
+    if custom is None:
         return dict(LIMITED_ENV)
-    return {**LIMITED_ENV, "EMBEDDINGTON_HOME": str(resolved)}
+    return {**LIMITED_ENV, "EMBEDDINGTON_HOME": str(custom)}
 
 
 def mcp_python(repo_root: Path) -> Path:
