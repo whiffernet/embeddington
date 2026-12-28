@@ -39,6 +39,24 @@ def resolve_state_dir(env, home):
     return Path(home) / ".local" / "share" / _APP
 
 
+def custom_state_dir(env, home):
+    """Return the state directory when it isn't the default one, else None.
+
+    For whatever starts embeddington outside the person's shell (cron, a Claude client): it
+    sees neither variable, so it has to be told the directory.
+
+    Args:
+        env: A mapping of environment variables.
+        home: The user's home directory.
+
+    Returns:
+        The absolute state directory, or None when it is
+        ``<home>/.local/share/embeddington``, however that was spelled.
+    """
+    resolved = resolve_state_dir(env, home).absolute()
+    return None if resolved == resolve_state_dir({}, home).absolute() else resolved
+
+
 def default_cursor_path(env, home):
     """Return the default cursor file path (``<state_dir>/.cursor``).
 

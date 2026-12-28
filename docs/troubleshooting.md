@@ -456,6 +456,11 @@ update` exits `3` for). If the store is healthy, copy your old cursor into the s
 dir (see [the state directory](configuration.md#the-state-directory)); to deliberately re-restore everything, re-run with
 `--force-baseline`.
 
+If only the nightly run stops here and you set `EMBEDDINGTON_HOME` or `XDG_DATA_HOME`, the
+nightly job doesn't know where your state directory is. Re-run the one-line installer in
+your own terminal and choose Update, or run `embeddington update` twice (the first run may
+only bring the newer code). Don't use `--force-baseline` for this.
+
 <a id="emb-44"></a>
 ### EMB-44 — proof-of-life query returned zero
 

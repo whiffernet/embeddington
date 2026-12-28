@@ -116,6 +116,15 @@ finds no `docker` and fails every night into a log nobody reads. `dirname "$(com
 docker)"` prints yours. Linux mostly gets away without it, since `/usr/bin/docker` is
 already on cron's path.
 
+**If your state directory isn't the default one**, the line needs that too, because cron
+doesn't see your shell's `EMBEDDINGTON_HOME` or `XDG_DATA_HOME`. The installer's line has
+it; in one you write by hand, put `EMBEDDINGTON_HOME=<that dir>` right before
+`.venv/bin/embeddington-setup`.
+
+**To turn it off or on, or change the time:** `embeddington settings set updates.enabled off`
+(or `on`), and `embeddington settings set updates.time 07:30`. Off stays off: an unattended
+run doesn't suggest it again, and when the installer asks in your terminal, Enter means no.
+
 **How to tell whether any of that is actually happening.** Every way a scheduled update can
 fail is silent — the cron daemon isn't running, macOS won't let a background job read the
 folder, the laptop was asleep at 06:00 (cron skips; it does not catch up), the WSL2 distro

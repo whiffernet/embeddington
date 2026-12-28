@@ -207,6 +207,43 @@ def _waiting_section(console, deps):
         display.say(console, f"  {title} — embeddington approve {pid}")
 
 
+def offer_nightly(console, ctx, *, assume_yes, input_fn):
+    """The wizard's nightly-update step, minding what the person chose before.
+
+    Someone who turned the nightly update off isn't asked again by an unattended run, and
+    at a terminal Enter leaves it off (#183). A yes is saved, so a later run knows.
+
+    Args:
+        console: rich Console.
+        ctx: The EngineContext.
+        assume_yes: True for an unattended run, which never touches the crontab here.
+        input_fn: prompt reader.
+
+    Returns:
+        `cron.install_cron`'s outcome, or "turned-off" for an unattended run that leaves
+        a turned-off nightly update alone.
+    """
+    from installer.engine import settings
+
+    turned_off = settings.nightly_turned_off(ctx)
+    if assume_yes and turned_off:
+        return "turned-off"
+    outcome = install_cron(
+        console,
+        ctx.run,
+        ctx.repo_root,
+        assume_yes=assume_yes,
+        input_fn=input_fn,
+        platform=ctx.platform,
+        default=not turned_off,
+        env=ctx.env,
+        home=ctx.home,
+    )
+    if outcome in ("installed", "installed-cron-down"):
+        settings.remember(ctx, "updates.enabled", "on")
+    return outcome
+
+
 def _queue_schedule(deps, outcome):
     """Queue the nightly schedule when an unattended run skipped installing it."""
     if outcome == "skipped-unattended":
@@ -367,8 +404,11 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
         ),
         "desktop_declined": lambda: desktop.offer_declined(),
         "remember_desktop_decline": lambda: desktop.remember_decline(),
-        "install_cron": lambda console, assume_yes, input_fn: install_cron(
-            console, run, repo_root, assume_yes=assume_yes, input_fn=input_fn
+        "install_cron": lambda console, assume_yes, input_fn: offer_nightly(
+            console,
+            _engine_context(repo_root, args, run),
+            assume_yes=assume_yes,
+            input_fn=input_fn,
         ),
         "refresh_cron": lambda _c: refresh_cron_line(run, repo_root),
         "run_uninstall": run_uninstall_dep,
@@ -420,10 +460,10 @@ def _render_rows(console, results):
 
 
 def _cron_receipt(outcome, repo_root):
-    """Render the receipt's auto-updates line for an install_cron outcome.
+    """Render the receipt's auto-updates line for an offer_nightly outcome.
 
     Args:
-        outcome: the string install_cron returned.
+        outcome: the string offer_nightly returned.
         repo_root: the clone root (for the manual line when not enabled).
 
     Returns:
@@ -440,6 +480,11 @@ def _cron_receipt(outcome, repo_root):
                 f"    {errors.docs_url('updates.md', 'auto-updates-on-your-platform')}"
             )
         return line
+    if outcome == "turned-off":
+        return (
+            "  Auto-updates: off, as you chose. To turn them on: "
+            "embeddington settings set updates.enabled on"
+        )
     return (
         "  Auto-updates: not set up. To enable later, add this crontab line:\n"
         f"    {cron_line(repo_root)}"

@@ -21,7 +21,7 @@ from consumer import state_paths
 from installer import cli, command, docker_ladder, docker_probe, path_shim, runner
 from installer.claude_step import USER_SCOPE_NAME
 from installer.docker_probe import Runtime
-from installer.engine import appliers, cards, jsonout, pending, plan
+from installer.engine import appliers, cards, jsonout, pending, plan, settings
 from installer.engine.context import EngineContext
 from installer.errors import SetupError
 from installer.runner import RunResult
@@ -403,6 +403,17 @@ def test_updates_on_and_path_yes_are_queued_not_applied(box):
     # Nothing was applied: the crontab was only read and no profile was written.
     assert crontab_only_read(b.run)
     assert not any((b.ctx.home / name).exists() for name in PROFILES)
+
+
+def test_a_time_answered_by_name_is_the_saved_time_from_then_on(box):
+    """Otherwise the next unattended update would propose the time saved before it instead."""
+    b = box()
+    apply(b, "updates=on", "path_entry=no")
+    assert settings.load(b.ctx) == {}  # the plan's own default time: nobody chose it
+    settings.save(b.ctx, {"updates.time": "09:00"})
+    apply(b, "updates=on", "updates_time=07:30", "path_entry=no")
+    assert settings.load(b.ctx) == {"updates.time": "07:30"}
+    assert [p.params for p in pending.list_proposals(b.ctx)] == [{"time": "07:30"}]
 
 
 def test_updates_off_and_path_no_leave_nothing_pending(box):

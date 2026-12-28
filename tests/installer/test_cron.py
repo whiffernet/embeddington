@@ -1,7 +1,10 @@
 """cron.py: primitives moved here + best-effort daemon detection."""
 
 import io
+import subprocess
+from pathlib import Path
 
+import pytest
 from rich.console import Console
 
 from installer import cron
@@ -17,8 +20,9 @@ def test_cron_line_built_from_repo_root():
     assert "$HOME/embeddington-update.log" in line
 
 
-NO_DOCKER = {"which": lambda n: None}
-BREW_DOCKER = {"which": lambda n: "/opt/homebrew/bin/docker"}
+# An empty env: the state folder is the default one, so the line has only what is under test.
+NO_DOCKER = {"which": lambda n: None, "env": {}}
+BREW_DOCKER = {"which": lambda n: "/opt/homebrew/bin/docker", "env": {}}
 
 
 def test_the_line_carries_a_path_to_the_container_runtime():
@@ -392,7 +396,7 @@ def test_refresh_with_a_time_rewrites_only_the_time():
         written["tab"] = __import__("pathlib").Path(cmd[1]).read_text()
         return RunResult(0, "", "")
 
-    assert cron.refresh_cron_line(run, "/x", time="09:15", which=lambda n: None) == "refreshed"
+    assert cron.refresh_cron_line(run, "/x", time="09:15", **NO_DOCKER) == "refreshed"
     assert written["tab"] == "MAILTO=a\n" + cron.cron_line("/x", time="09:15", **NO_DOCKER) + "\n"
 
 
@@ -406,7 +410,7 @@ def test_install_cron_line_writes_and_reports_the_daemon(tmp_path):
             seen["tab"] = __import__("pathlib").Path(cmd[1]).read_text()
         return RunResult(0, "", "")
 
-    assert cron.install_cron_line(run, "/x", time="08:00", which=lambda n: None) == "installed"
+    assert cron.install_cron_line(run, "/x", time="08:00", **NO_DOCKER) == "installed"
     assert seen["tab"] == cron.cron_line("/x", time="08:00", **NO_DOCKER) + "\n"
 
 
@@ -508,3 +512,99 @@ def test_a_commented_line_is_not_a_live_schedule():
     assert run.writes == []
     # stripping still takes our commented lines out when we rewrite or uninstall
     assert cron.strip_cron_lines(commented + "keep\n") == "keep\n"
+
+
+# ---- the state folder (issue 172) -----------------------------------------------------
+
+
+class StoredCrontab:
+    """`crontab -l` reads ``tab``; `crontab FILE` replaces it."""
+
+    def __init__(self, tab):
+        self.tab = tab
+
+    def __call__(self, cmd, **_kw):
+        if cmd == ["crontab", "-l"]:
+            return RunResult(0, self.tab, "")
+        if cmd[0] == "crontab":
+            self.tab = Path(cmd[1]).read_text()
+        return RunResult(0, "", "")
+
+
+@pytest.mark.parametrize(
+    ("env", "folder"),
+    [
+        ({"EMBEDDINGTON_HOME": "/data/emb"}, "/data/emb"),
+        ({"XDG_DATA_HOME": "/data/xdg"}, "/data/xdg/embeddington"),
+        ({"EMBEDDINGTON_HOME": "/data/emb", "XDG_DATA_HOME": "/data/xdg"}, "/data/emb"),
+    ],
+)
+def test_the_line_names_a_state_folder_that_is_not_the_default(env, folder):
+    """cron sees none of the shell's variables: without this the nightly run looks in the
+    default folder, finds no cursor there and stops at EMB-43, every night."""
+    line = cron.cron_line("/opt/emb", which=lambda n: None, env=env, home="/home/me")
+    assert line == DEFAULT_LINE.replace(
+        ".venv/bin/embeddington-setup", f"EMBEDDINGTON_HOME={folder} .venv/bin/embeddington-setup"
+    )
+
+
+def test_the_default_state_folder_adds_nothing_however_it_is_spelled():
+    for env in (
+        {},
+        {"EMBEDDINGTON_HOME": "/home/me/.local/share/embeddington"},
+        {"XDG_DATA_HOME": "/home/me/.local/share"},
+    ):
+        line = cron.cron_line("/opt/emb", which=lambda n: None, env=env, home="/home/me")
+        assert line == DEFAULT_LINE
+
+
+def test_the_line_reads_this_process_environment_by_default(monkeypatch):
+    monkeypatch.setenv("EMBEDDINGTON_HOME", "/data/emb")
+    assert " EMBEDDINGTON_HOME=/data/emb .venv/bin/" in cron.cron_line("/opt/emb")
+
+
+def test_a_real_shell_runs_the_line_with_that_state_folder(tmp_path):
+    """The whole line, run the way cron runs it: /bin/sh, almost no environment."""
+    clone, state = tmp_path / "my clone", tmp_path / "50% of it's mine"
+    (clone / ".venv/bin").mkdir(parents=True)
+    (clone / "consumer").mkdir()
+    # The line wins over a copy left in consumer/.env, which it reads first.
+    (clone / "consumer/.env").write_text("ARANGO_ROOT_PASSWORD=x\nEMBEDDINGTON_HOME=/stale\n")
+    setup = clone / ".venv/bin/embeddington-setup"
+    setup.write_text('#!/bin/sh\nprintf "%s|%s" "$EMBEDDINGTON_HOME" "$1"\n')
+    setup.chmod(0o755)
+    line = cron.cron_line(clone, env={"EMBEDDINGTON_HOME": str(state)}, home=tmp_path)
+    command = line.split(" ", 5)[5].replace(r"\%", "%")  # what cron hands to the shell
+    subprocess.run(
+        ["/bin/sh", "-c", command],
+        env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+        cwd=tmp_path,
+        check=True,
+    )
+    assert (tmp_path / "embeddington-update.log").read_text() == f"{state}|--yes"
+
+
+def test_an_older_line_learns_the_state_folder_and_keeps_its_time():
+    run = StoredCrontab("MAILTO=a\n30 7 * * * cd /x && .venv/bin/embeddington-setup --yes\n")
+    custom = {"which": lambda n: None, "env": {"XDG_DATA_HOME": "/data/xdg"}}
+    assert cron.refresh_cron_line(run, "/x", **custom) == "refreshed"
+    assert run.tab == "MAILTO=a\n" + cron.cron_line("/x", time="07:30", **custom) + "\n"
+    assert "EMBEDDINGTON_HOME=/data/xdg/embeddington" in run.tab
+    # The nightly run itself has only what the line gave it, and must not take it out again.
+    tonight = {"which": lambda n: None, "env": {"EMBEDDINGTON_HOME": "/data/xdg/embeddington"}}
+    assert cron.refresh_cron_line(run, "/x", **tonight) == "unchanged"
+
+
+def test_a_new_line_names_the_state_folder():
+    run = StoredCrontab("")
+    custom = {"which": lambda n: None, "env": {"EMBEDDINGTON_HOME": "/data/emb"}}
+    assert cron.install_cron_line(run, "/x", **custom) == "installed"
+    assert run.tab == cron.cron_line("/x", **custom) + "\n"
+
+
+def test_the_question_can_default_to_no():
+    """For someone who turned the nightly update off: Enter must not turn it back on."""
+    run = StoredCrontab("")
+    asked = console()
+    out = cron.install_cron(asked, run, "/x", assume_yes=False, input_fn=lambda: "", default=False)
+    assert out == "declined" and run.tab == ""

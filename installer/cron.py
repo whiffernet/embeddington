@@ -12,6 +12,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from consumer import state_paths
 from installer import ui
 from installer.errors import Evidence, SetupError
 from installer.runlog import redact_urls
@@ -65,7 +66,14 @@ def _docker_dir(which):
     return str(Path(found).parent) if found else None
 
 
-def cron_line(repo_root, *, which=None, time=DEFAULT_TIME):
+def _state_folder(env, home):
+    """``EMBEDDINGTON_HOME=<dir> `` when the state folder isn't the default one, else ""."""
+    env = os.environ if env is None else env
+    custom = state_paths.custom_state_dir(env, Path.home() if home is None else home)
+    return f"EMBEDDINGTON_HOME={_cron_safe(custom)} " if custom else ""
+
+
+def cron_line(repo_root, *, which=None, time=DEFAULT_TIME, env=None, home=None):
     """The nightly full-update crontab line (self-upgrading — spec Component 4).
 
     [CRITIC] Built from the actual repo_root, never hardcoded to $HOME/embeddington —
@@ -83,11 +91,18 @@ def cron_line(repo_root, *, which=None, time=DEFAULT_TIME):
     reads — a machine that silently stops updating while reporting nothing. Linux hides
     the bug because /usr/bin/docker is already on cron's PATH.
 
+    [CRITIC] For the same reason it must carry a state folder that isn't the default: cron
+    doesn't see the shell's EMBEDDINGTON_HOME or XDG_DATA_HOME, so the nightly run would
+    look in the default folder, find no cursor and stop at EMB-43 every night (#172). It
+    stands right before the command, so nothing in consumer/.env outranks it.
+
     Args:
         repo_root: the clone root the cron job cd's into.
         which: shutil.which-compatible; injected in tests.
         time: The daily run time as ``"HH:MM"`` (24-hour). The default gives the same
             line as before this parameter existed.
+        env: Environment mapping the state folder is resolved from (default: os.environ).
+        home: The user's home directory (default: Path.home()).
 
     Returns:
         A single crontab line (no trailing newline).
@@ -104,7 +119,8 @@ def cron_line(repo_root, *, which=None, time=DEFAULT_TIME):
     return (
         f"{minute} {hour} * * * {prefix}cd {_cron_safe(repo_root)} && "
         f"set -a && . consumer/.env && set +a && "
-        f".venv/bin/embeddington-setup --yes >> $HOME/embeddington-update.log 2>&1"
+        f"{_state_folder(env, home)}.venv/bin/embeddington-setup --yes "
+        f">> $HOME/embeddington-update.log 2>&1"
     )
 
 
@@ -283,7 +299,18 @@ def _write_crontab(run, new_tab):
             pass
 
 
-def install_cron(console, run, repo_root, *, assume_yes, input_fn=input, platform=None):
+def install_cron(
+    console,
+    run,
+    repo_root,
+    *,
+    assume_yes,
+    input_fn=input,
+    platform=None,
+    default=True,
+    env=None,
+    home=None,
+):
     """Offer to install the daily-update cron job; return the outcome.
 
     Never raises: every failure degrades to a printed manual line. Unattended runs
@@ -296,6 +323,9 @@ def install_cron(console, run, repo_root, *, assume_yes, input_fn=input, platfor
         assume_yes: unattended — skip the whole step (no prompt, no crontab access).
         input_fn: prompt reader.
         platform: `sys.platform`-style name (default: sys.platform).
+        default: What Enter answers (False for someone who turned the updates off).
+        env: Environment mapping the state folder is resolved from (default: os.environ).
+        home: The user's home directory (default: Path.home()).
 
     Returns:
         "installed" | "installed-cron-down" | "declined" | "skipped-unattended" |
@@ -304,7 +334,7 @@ def install_cron(console, run, repo_root, *, assume_yes, input_fn=input, platfor
     if assume_yes:
         return "skipped-unattended"
     if not ui.confirm(
-        console, "Set up daily auto-updates at 06:00?", default=True, input_fn=input_fn
+        console, "Set up daily auto-updates at 06:00?", default=default, input_fn=input_fn
     ):
         return "declined"
 
@@ -312,7 +342,8 @@ def install_cron(console, run, repo_root, *, assume_yes, input_fn=input, platfor
         existing = _read_crontab(run)
         if existing is None:  # no crontab binary at all
             return "no-crontab"
-        return _install(run, repo_root, existing, DEFAULT_TIME, None, platform)
+        line = cron_line(repo_root, env=env, home=home)
+        return _install(run, existing, line, platform)
     except SetupError as err:
         ui.show_error(console, err)
         return "declined"
@@ -328,12 +359,16 @@ def _write_error():
     )
 
 
-def _install(run, repo_root, existing, time, which, platform):
-    """Replace any embeddington line in ``existing`` with a fresh one and write it."""
-    platform = sys.platform if platform is None else platform
+def _with_line(existing, line):
+    """The crontab body ``existing`` with ``line`` in place of any embeddington line."""
     body = strip_cron_lines(existing).rstrip("\n")
-    new_tab = (body + "\n" if body else "") + cron_line(repo_root, which=which, time=time) + "\n"
-    if not _write_crontab(run, new_tab):
+    return (body + "\n" if body else "") + line + "\n"
+
+
+def _install(run, existing, line, platform):
+    """Replace any embeddington line in ``existing`` with ``line`` and write it."""
+    platform = sys.platform if platform is None else platform
+    if not _write_crontab(run, _with_line(existing, line)):
         raise _write_error()
     # macOS starts cron by itself once there is a crontab (its cron(8) says so). Looking for it
     # right after the first one is written can only give a false alarm.
@@ -342,7 +377,9 @@ def _install(run, repo_root, existing, time, which, platform):
     return "installed-cron-down"
 
 
-def install_cron_line(run, repo_root, *, time=DEFAULT_TIME, which=None, platform=None):
+def install_cron_line(
+    run, repo_root, *, time=DEFAULT_TIME, which=None, platform=None, env=None, home=None
+):
     """Write the daily-update line into the crontab without asking anything.
 
     Any older embeddington line is replaced; every other line stays as it is.
@@ -353,6 +390,8 @@ def install_cron_line(run, repo_root, *, time=DEFAULT_TIME, which=None, platform
         time: The daily run time as ``"HH:MM"``.
         which: shutil.which-compatible; injected in tests.
         platform: `sys.platform`-style name (default: sys.platform).
+        env: Environment mapping the state folder is resolved from (default: os.environ).
+        home: The user's home directory (default: Path.home()).
 
     Returns:
         "installed", or "installed-cron-down" when no cron daemon was detected (never on
@@ -365,7 +404,8 @@ def install_cron_line(run, repo_root, *, time=DEFAULT_TIME, which=None, platform
     existing = _read_crontab(run)
     if existing is None:
         raise _write_error()
-    return _install(run, repo_root, existing, time, which, platform)
+    line = cron_line(repo_root, which=which, time=time, env=env, home=home)
+    return _install(run, existing, line, platform)
 
 
 def remove_cron_lines(run):
@@ -393,7 +433,7 @@ def remove_cron_lines(run):
     return "removed"
 
 
-def refresh_cron_line(run, repo_root, *, time=None, which=None, strict=False):
+def refresh_cron_line(run, repo_root, *, time=None, which=None, strict=False, env=None, home=None):
     """Silently rewrite an existing embeddington cron line to the current form.
 
     Prompt-free by contract (the wizard calls this only when a line already exists —
@@ -407,6 +447,8 @@ def refresh_cron_line(run, repo_root, *, time=None, which=None, strict=False):
         which: shutil.which-compatible; injected in tests.
         strict: When True, a crontab that can't be read raises its EMB-62 (which
             carries what ``crontab -l`` said) instead of returning "failed".
+        env: Environment mapping the state folder is resolved from (default: os.environ).
+        home: The user's home directory (default: Path.home()).
 
     Returns:
         "refreshed" | "unchanged" | "absent" | "failed".
@@ -423,8 +465,8 @@ def refresh_cron_line(run, repo_root, *, time=None, which=None, strict=False):
     if not existing or not _has_live_line(existing):
         return "absent"
     keep = time or _time_in(existing) or DEFAULT_TIME
-    body = strip_cron_lines(existing).rstrip("\n")
-    new_tab = (body + "\n" if body else "") + cron_line(repo_root, which=which, time=keep) + "\n"
+    line = cron_line(repo_root, which=which, time=keep, env=env, home=home)
+    new_tab = _with_line(existing, line)
     if new_tab == (existing if existing.endswith("\n") else existing + "\n"):
         return "unchanged"
     return "refreshed" if _write_crontab(run, new_tab) else "failed"

@@ -122,3 +122,17 @@ def test_legacy_candidates_dedupes_when_the_paths_coincide(tmp_path):
     found = state_paths.legacy_cursor_candidates(tmp_path, tmp_path, install_root_dir=tmp_path)
 
     assert found == [tmp_path / "data" / ".cursor"]
+
+
+def test_custom_state_dir_is_none_for_the_default_and_absolute_otherwise(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    default = tmp_path / "home/.local/share/embeddington"
+    home = tmp_path / "home"
+    assert state_paths.custom_state_dir({}, home) is None
+    assert state_paths.custom_state_dir({"EMBEDDINGTON_HOME": str(default)}, home) is None
+    assert state_paths.custom_state_dir({"XDG_DATA_HOME": str(default.parent)}, home) is None
+    assert state_paths.custom_state_dir({"XDG_DATA_HOME": "/xdg"}, home) == Path(
+        "/xdg/embeddington"
+    )
+    # A relative one is pinned to where it was meant, not to wherever a job starts.
+    assert state_paths.custom_state_dir({"EMBEDDINGTON_HOME": "s"}, home) == tmp_path / "s"

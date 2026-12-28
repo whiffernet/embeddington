@@ -73,7 +73,8 @@ class Proposal:
         preview: The `Preview` as a dict: as proposed, or as approved once applied.
         fingerprint: `fingerprint` of that preview.
         status: "pending", "applied", "rejected", "failed" or "withdrawn" (another change
-            that ends this one was applied: see `approve`).
+            that ends this one was applied: see `approve`; or a newer proposal took its
+            place: see `propose`).
         resolved_at: ISO-8601 UTC time it left "pending", else None.
         result: The outcome in one line ("already done", the apply result, the error).
     """
@@ -195,8 +196,9 @@ def propose(ctx, kind, params, *, why, skip_if_rejected=False):
     """Record a change that needs a person's OK. Changes nothing on the machine.
 
     One entry per kind and params: proposing the same change again (the nightly run does)
-    returns the entry already waiting. A change that is already in place is reported as
-    applied ("already done") without writing anything.
+    returns the entry already waiting. A kind that says ``one_waiting`` has one entry in
+    all: the others are withdrawn, naming the one that replaced them. A change that is
+    already in place is reported as applied ("already done") without writing anything.
 
     Args:
         ctx: The EngineContext.
@@ -237,6 +239,7 @@ def propose(ctx, kind, params, *, why, skip_if_rejected=False):
         )
     for waiting in list_proposals(ctx):
         if waiting.kind == kind and waiting.params == params:
+            _withdraw_older(ctx, waiting)
             return waiting
     preview = change.preview(ctx, params)
     if skip_if_rejected:
@@ -259,7 +262,17 @@ def propose(ctx, kind, params, *, why, skip_if_rejected=False):
         fingerprint=fingerprint(preview),
     )
     _save(ctx, proposal)
+    _withdraw_older(ctx, proposal)
     return proposal
+
+
+def _withdraw_older(ctx, kept):
+    """Withdraw every other waiting proposal of a ``one_waiting`` kind, in favour of ``kept``."""
+    if not getattr(_change(kept.kind), "one_waiting", False):
+        return
+    for other in list_proposals(ctx):
+        if other.kind == kept.kind and other.id != kept.id:
+            _resolve(ctx, other, "withdrawn", f"withdrawn: replaced by {kept.id}")
 
 
 def list_proposals(ctx, *, include_resolved=False):
@@ -404,8 +417,7 @@ def prepare_approval(ctx, id):
     proposal = _waiting(ctx, id)
     change = _change(proposal.kind)
     if change.is_done(ctx, proposal.params):
-        _resolve(ctx, proposal, "applied", ALREADY_DONE)
-        _withdraw_rivals(ctx, proposal)
+        _settle(ctx, proposal, ALREADY_DONE)
         raise SetupError(
             "EMB-82",
             f"Already done: nothing to change for {proposal.kind}.",
@@ -472,9 +484,19 @@ def apply_prepared(ctx, prepared):
         )
         _resolve(ctx, proposal, "failed", f"{err.code} {err.friendly}")
         raise err
+    _settle(ctx, proposal, result)
+    return proposal
+
+
+def _settle(ctx, proposal, result):
+    """Mark a proposal applied, with what follows: its rivals end, its setting is saved."""
+    from installer.engine import settings  # imports this module
+
     _resolve(ctx, proposal, "applied", result)
     _withdraw_rivals(ctx, proposal)
-    return proposal
+    setting = getattr(_change(proposal.kind), "setting", None)
+    if setting is not None:
+        settings.remember(ctx, *setting)
 
 
 def approve(ctx, id):
@@ -487,7 +509,7 @@ def approve(ctx, id):
     clock reading, so the backup the preview names is the one made. After applying, the
     change is checked again; if it still isn't in place it is marked failed. Once it is
     applied (or found already done), every waiting rival it ends is withdrawn
-    (`_withdraw_rivals`).
+    (`_withdraw_rivals`) and the setting it stands for is saved.
 
     Args:
         ctx: The EngineContext. ``--yes`` / ``EMBEDDINGTON_YES`` never answers for the
