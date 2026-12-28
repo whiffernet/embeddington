@@ -8,7 +8,6 @@ the network. The feeds are built in ``tests/releases/fixtures.py``.
 import copy
 import dataclasses
 import json
-import shutil
 import subprocess
 
 import pytest
@@ -437,11 +436,20 @@ def test_an_add_with_exactly_the_disk_it_needs_goes_ahead(tmp_path):
     assert result.counts == stores.ReleaseCounts(points=2, entities=3, edges=2)
 
 
-def test_the_real_free_space_reads_the_nearest_folder_that_exists(tmp_path):
-    ops = add_mod.AddOps.real(fx.ENDPOINTS)
-    missing = tmp_path / "work" / "not" / "yet"
+def test_the_real_free_space_reads_the_nearest_folder_that_exists(tmp_path, monkeypatch):
+    """Which folder it asks about, not how much is free: that changes while tests run (#221)."""
+    asked = []
 
-    assert ops.free_space(missing) == shutil.disk_usage(tmp_path).free
+    def disk_usage(path):
+        asked.append(path)
+        return type("Usage", (), {"total": 100, "used": 58, "free": 42})()
+
+    monkeypatch.setattr(add_mod.shutil, "disk_usage", disk_usage)
+    ops = add_mod.AddOps.real(fx.ENDPOINTS)
+    (tmp_path / "work").mkdir()
+
+    assert ops.free_space(tmp_path / "work" / "not" / "yet") == 42
+    assert asked == [tmp_path / "work"]
 
 
 # --- final review: an add checks it left every other release as it was (M5) ---
