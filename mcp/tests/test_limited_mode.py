@@ -339,7 +339,7 @@ async def test_a_refusal_elsewhere_names_the_address_and_the_restart(monkeypatch
     with pytest.raises(ToolError) as exc:
         await srv.LimitedModeGate().on_call_tool(_ctx("vector_search"), AsyncMock())
     said = str(exc.value)
-    assert "http://qdrant.example:6333" in said and "restart" in said
+    assert srv.config.QDRANT_URL in said and "restart" in said
     assert "is reachable" not in said
 
 
