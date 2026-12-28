@@ -1075,6 +1075,29 @@ def _launcher_clone(root, *, envs):
     return root
 
 
+def test_doctor_says_when_the_env_file_cannot_be_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_repo_root", lambda: _launcher_clone(tmp_path, envs=[".mcp-venv"]))
+    rec = Recorder(state=replace(ALL_GOOD, env_unreadable=True))
+    rows, healthy = _rows(make_deps(rec))
+    ok, detail = rows["consumer/.env"]
+    assert ok is False and "can't be read" in detail and "EMB-33" in detail
+    assert healthy is False
+
+
+def test_an_update_with_an_env_file_that_is_not_text_is_a_card_not_a_traceback():
+    from rich.console import Console
+
+    def merge(_console):
+        b"# caf\xe9".decode("utf-8")  # what reading such a file raises
+
+    con = Console(record=True, width=200)
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    deps["merge_env"] = merge
+    assert cli.main(["--update"], console=con, deps=deps, input_fn=lambda: "") == 1
+    text = con.export_text()
+    assert "EMB-33" in text and "UTF-8" in text
+
+
 def test_doctor_mcp_json_row_names_the_mcp_venv_the_launcher_picks(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_repo_root", lambda: _launcher_clone(tmp_path, envs=[".mcp-venv"]))
     ok, detail = _rows(make_deps(Recorder(state=ALL_GOOD)))[0][".mcp.json"]
@@ -1101,6 +1124,27 @@ def test_doctor_mcp_json_row_is_optional_without_any_server_deps(tmp_path, monke
     assert rows[".mcp.json"] == (True, "not set up (optional)")
 
 
+def test_doctor_mcp_json_row_flags_a_half_built_environment(tmp_path, monkeypatch):
+    """.mcp-venv exists only when someone set Claude up, so it isn't "not set up"."""
+    root = _launcher_clone(tmp_path, envs=[".mcp-venv", ".venv"])
+    monkeypatch.setattr(cli, "_repo_root", lambda: root)
+    rows, healthy = _rows(make_deps(Recorder(state=replace(ALL_GOOD, mcp_deps=False))))
+    ok, detail = rows[".mcp.json"]
+    assert ok is False and ".mcp-venv" in detail and "embeddington-setup --repair" in detail
+    assert healthy is True
+
+
+def test_doctor_mcp_json_row_flags_a_half_built_environment_beside_a_legacy_one(
+    tmp_path, monkeypatch
+):
+    root = _launcher_clone(tmp_path, envs=[".mcp-venv", ".venv"])
+    monkeypatch.setattr(cli, "_repo_root", lambda: root)
+    rec = Recorder(state=replace(ALL_GOOD, mcp_deps=False))
+    rec.legacy_mcp_deps = True
+    ok, detail = _rows(make_deps(rec))[0][".mcp.json"]
+    assert ok is False and "legacy .venv" in detail and "embeddington update" in detail
+
+
 def test_doctor_mcp_json_row_flags_a_launcher_with_no_environment(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_repo_root", lambda: _launcher_clone(tmp_path, envs=[]))
     rec = Recorder(state=replace(ALL_GOOD, mcp_deps=False))
@@ -1118,11 +1162,8 @@ def test_doctor_reports_the_smoke_result_without_failing(tmp_path, monkeypatch):
     assert run_main(["--check"], Recorder(state=ALL_GOOD)) == 0
 
 
-def test_doctor_says_not_set_up_and_runs_nothing_when_mcp_deps_are_absent(monkeypatch):
-    # Hermetic: the real clone may have no .venv at all (CI), so name the legacy one.
-    monkeypatch.setattr(
-        cli.mcp_env, "launcher_python", lambda root: root / ".venv" / "bin" / "python"
-    )
+def test_doctor_says_not_set_up_and_runs_nothing_when_mcp_deps_are_absent(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_repo_root", lambda: _launcher_clone(tmp_path, envs=[".venv"]))
     called = []
     deps = make_deps(Recorder(state=replace(ALL_GOOD, mcp_deps=False)))
     deps["smoke_test_server"] = lambda: called.append(1) or ("failed", "x")

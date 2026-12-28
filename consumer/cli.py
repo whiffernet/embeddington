@@ -232,7 +232,7 @@ def _persist_kg_schema_if_local_env_present(cwd, kg_schema):
     for env_path in (cwd / "consumer" / ".env", cwd / "mcp" / ".env"):
         try:
             env_file.set_key(env_path, "EMBEDDINGTON_KG_SCHEMA", kg_schema)
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError) as exc:
             print(
                 f"warning: could not record EMBEDDINGTON_KG_SCHEMA={kg_schema} in "
                 f"{env_path} ({exc}).",

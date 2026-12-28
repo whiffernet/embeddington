@@ -49,6 +49,30 @@ def ensure_env_file(consumer_dir, *, token_fn=None):
     return env_file
 
 
+def unreadable_env_error(env_file, exc):
+    """The EMB-33 card for a .env file that is there but can't be read.
+
+    It may hold the only copy of the store's password, so the fix never is to replace it.
+
+    Args:
+        env_file: Path to the .env file.
+        exc: What reading it raised: an OSError, or a UnicodeDecodeError for a file that
+            isn't UTF-8 text.
+
+    Returns:
+        The SetupError.
+    """
+    if isinstance(exc, UnicodeDecodeError):
+        why, fix = "it isn't UTF-8 text", "Open it in a text editor and save it as UTF-8."
+    else:
+        why, fix = type(exc).__name__, "Make sure your user can read it."
+    return SetupError(
+        "EMB-33",
+        f"{env_file} can't be read: {why}.",
+        f"{fix} Don't delete it: it holds the graph database's password.",
+    )
+
+
 def read_password(env_file):
     """Read ARANGO_ROOT_PASSWORD out of a consumer/.env; EMB-33 if unusable.
 
@@ -59,16 +83,19 @@ def read_password(env_file):
         The ARANGO_ROOT_PASSWORD value.
 
     Raises:
-        SetupError: If the file doesn't exist or doesn't contain a usable password.
+        SetupError: If the file doesn't exist, can't be read or doesn't contain a usable
+            password.
     """
     try:
         lines = env_file.read_text().splitlines()
-    except OSError:
+    except FileNotFoundError:
         raise SetupError(
             "EMB-33",
             f"{env_file} doesn't exist.",
             "Re-run the installer — it generates the file with a random password.",
         )
+    except (OSError, UnicodeDecodeError) as exc:
+        raise unreadable_env_error(env_file, exc) from exc
     for line in lines:
         if line.startswith("ARANGO_ROOT_PASSWORD="):
             value = line.split("=", 1)[1].strip()

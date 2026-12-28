@@ -284,6 +284,83 @@ async def test_concurrent_call_during_probe_gets_limited_result(monkeypatch):
     assert srv._mode == "full"
 
 
+REFUSED = [
+    UNAUTHORIZED,
+    "http://q answered HTTP 500",
+    "request to http://q failed and cannot be retried (UnsupportedProtocol: x) — check the URL",
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("detail", REFUSED)
+async def test_a_store_that_answers_but_refuses_is_an_error_not_a_missing_collection(
+    monkeypatch, detail
+):
+    """The stack came back, but the login (or the store itself) is wrong: waiting won't help."""
+    _limit(monkeypatch)
+    _fake_stack(monkeypatch, qdrant=(False, detail))
+    with pytest.raises(ToolError) as exc:
+        await srv.LimitedModeGate().on_call_tool(_ctx("vector_search"), AsyncMock())
+    assert srv._service_state["qdrant"] == "error"
+    said = str(exc.value)
+    assert detail in said and "won't fix itself" in said
+    assert "isn't answering yet" not in said and "embeddington start" not in said
+    assert "embeddington check" in said
+    assert (await srv.embeddington_status())["fix"] == ["embeddington check"]
+
+
+@pytest.mark.asyncio
+async def test_an_embed_service_that_answers_wrongly_is_an_error_not_down(monkeypatch):
+    _limit(monkeypatch)
+    _fake_stack(monkeypatch, embed=(False, "http://e answered HTTP 404 — check EMBED_URL"))
+    assert await srv._try_recover() is False
+    assert srv._service_state["embed"] == "error" and srv._service_state["qdrant"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_outranks_another_collection_that_is_only_missing(monkeypatch):
+    _limit(monkeypatch)
+    monkeypatch.setattr(srv, "_probed_collections", lambda warn: ["a", "b"])
+    fake_qdrant, _ = _fake_stack(monkeypatch)
+    fake_qdrant.probe_collection = AsyncMock(
+        side_effect=[(False, NOT_RESTORED), (False, UNAUTHORIZED)]
+    )
+    assert await srv._try_recover() is False
+    assert srv._service_state["qdrant"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_elsewhere_names_the_address_and_the_restart(monkeypatch):
+    """Not an installer's stack: its address and login are read once, at the start."""
+    _limit(monkeypatch)
+    monkeypatch.setattr(srv, "_consumer_managed", lambda: False)
+    monkeypatch.setattr(srv.config, "QDRANT_URL", "http://qdrant.example:6333")
+    _fake_stack(monkeypatch, qdrant=(False, UNAUTHORIZED))
+    with pytest.raises(ToolError) as exc:
+        await srv.LimitedModeGate().on_call_tool(_ctx("vector_search"), AsyncMock())
+    said = str(exc.value)
+    assert "http://qdrant.example:6333" in said and "restart" in said
+    assert "is reachable" not in said
+
+
+@pytest.mark.asyncio
+async def test_only_the_start_says_starting_and_a_re_check_speaks_when_something_changed(
+    monkeypatch, caplog
+):
+    monkeypatch.setattr(srv.config, "LIMITED_REPROBE_SECONDS", 0.0)
+    caplog.set_level("WARNING", logger=srv.logger.name)
+    _fake_stack(monkeypatch, qdrant=(False, UNREACHABLE))
+    await srv._isolation_sanity_check()
+    for detail in (UNREACHABLE, UNREACHABLE, UNAUTHORIZED, UNAUTHORIZED):
+        _fake_stack(monkeypatch, qdrant=(False, detail))
+        assert await srv._try_recover() is False
+    said = [r.getMessage() for r in caplog.records]
+    assert [("Starting in LIMITED mode" in m, "HTTP 401" in m) for m in said] == [
+        (True, False),
+        (False, True),
+    ]
+
+
 # --- config ------------------------------------------------------------------
 
 

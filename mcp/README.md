@@ -21,7 +21,7 @@ from the config key, not from anything magic in the code:
   `embeddington` key under `mcpServers` is the name you'll see, and its tools appear as
   `mcp__embeddington__vector_search`, `mcp__embeddington__enrich`, and so on. That
   `.mcp.json` starts `mcp/run-server`, a small launcher that runs the server with the
-  clone's `.mcp-venv` (or the older `.venv` while there's no `.mcp-venv`).
+  clone's `.mcp-venv` (or the older `.venv` while the server's packages aren't in `.mcp-venv`).
 - **Claude Code, everywhere else**, uses the installer's user-scope registration,
   **`embeddington-local`** (tools `mcp__embeddington-local__…`).
 - **Claude Desktop (macOS):** the installer adds embeddington to Claude Desktop for you:

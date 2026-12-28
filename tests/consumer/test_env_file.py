@@ -151,3 +151,9 @@ def test_remove_key_without_the_key_or_the_file_changes_nothing(tmp_path):
     before = p.stat().st_mtime_ns
     env_file.remove_key(p, "FOO")
     assert p.read_text() == "A=1" and p.stat().st_mtime_ns == before
+
+
+def test_read_key_of_a_file_that_is_not_text_is_the_default(tmp_path):
+    path = tmp_path / ".env"
+    path.write_bytes(b"# caf\xe9\nA=1\n")
+    assert env_file.read_key(path, "A", "none") == "none"

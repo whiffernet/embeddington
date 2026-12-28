@@ -118,7 +118,7 @@ Re-run the second line whenever `mcp/requirements.txt` changes.
 
 **6. Connect Claude Code.** Inside the clone there's nothing to do: Claude Code finds the
 shipped `.mcp.json`, which starts `mcp/run-server` (a small launcher that runs the server
-with `.mcp-venv`, or the older `.venv` while there's no `.mcp-venv`). Approve
+with `.mcp-venv`, or the older `.venv` while its packages aren't in `.mcp-venv`). Approve
 **embeddington** when Claude asks.
 
 To have it in every directory, register it at user scope, exactly as the installer does:

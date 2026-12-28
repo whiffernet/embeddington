@@ -6,6 +6,7 @@ interpreters are stub shell scripts that report which one ran and with what argu
 
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -26,9 +27,11 @@ def _clone(root, *, mcp_venv=False, venv=False):
     return root
 
 
-def _stub(path, label):
-    path.parent.mkdir(parents=True)
-    path.write_text(f'#!/bin/sh\nprintf "%s\\n" "{label}" "$@"\n')
+def _stub(path, label, *, packages=True):
+    """A stand-in python; without ``packages`` it can't find the server's (`-c` fails)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    probe = "" if packages else 'case "$*" in *" -c "*) exit 1;; esac\n'
+    path.write_text(f'#!/bin/sh\n{probe}printf "%s\\n" "{label}" "$@"\n')
     path.chmod(0o755)
 
 
@@ -87,3 +90,50 @@ def test_resolves_its_root_from_its_own_location_with_spaces(tmp_path):
     )  # exactly how a project-scoped .mcp.json starts it: relative, from the clone
     assert res.returncode == 0, res.stderr
     assert res.stdout.splitlines() == [".mcp-venv", str(root / "mcp" / "server.py")]
+
+
+def test_a_half_built_mcp_venv_gives_way_to_a_working_legacy_one(tmp_path):
+    """Its python runs, but the server's packages never went in: it can't start the server."""
+    root = _clone(tmp_path / "clone", mcp_venv=True, venv=True)
+    _stub(root / ".mcp-venv" / "bin" / "python", ".mcp-venv", packages=False)
+    res = _launch(root, "--flag", cwd=tmp_path)
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.splitlines() == [".venv", str(root / "mcp" / "server.py"), "--flag"]
+
+
+def test_a_half_built_mcp_venv_alone_is_named_with_its_fix(tmp_path):
+    root = _clone(tmp_path / "clone", mcp_venv=True, venv=True)
+    for env in (".mcp-venv", ".venv"):  # .venv is the installer's own: no server packages
+        _stub(root / env / "bin" / "python", env, packages=False)
+    res = _launch(root, cwd=root)
+    assert res.returncode == 1 and res.stdout == ""
+    (line,) = res.stderr.splitlines()
+    assert f"{root}/.mcp-venv" in line and "embeddington-setup --repair" in line
+
+
+def test_the_package_check_never_reads_what_the_client_sends(tmp_path):
+    """Standard input carries the client's MCP messages: the check must leave them alone."""
+    root = _clone(tmp_path / "clone", mcp_venv=True)
+    python = root / ".mcp-venv" / "bin" / "python"
+    python.write_text("#!/bin/sh\ncat\n")  # the check and the server both read all they can
+    res = subprocess.run(
+        [str(root / "mcp" / "run-server")],
+        input="hello",
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res.stdout == "hello"
+
+
+def test_a_real_python_without_the_servers_packages_is_not_picked(tmp_path):
+    root = _clone(tmp_path / "clone")
+    subprocess.run(
+        [sys.executable, "-m", "venv", "--without-pip", str(root / ".mcp-venv")], check=True
+    )
+    res = _launch(root, cwd=tmp_path)
+    assert res.returncode == 1 and "--repair" in res.stderr
+    # A folder of that name where the client started it doesn't count as the package.
+    (tmp_path / "fastmcp").mkdir()
+    (tmp_path / "fastmcp" / "__init__.py").write_text("")
+    assert _launch(root, cwd=tmp_path).returncode == 1

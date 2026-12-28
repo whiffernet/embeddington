@@ -16,8 +16,8 @@ client last connected. `embeddington-setup --uninstall` removes the registration
 everything else.
 
 The in-clone `.mcp.json` starts `mcp/run-server`, a small launcher that runs the server with
-the clone's `.mcp-venv` (or the older `.venv` while there's no `.mcp-venv`). The
-registration and Claude Desktop's entry name `.mcp-venv/bin/python` by absolute path. The
+the clone's `.mcp-venv` (or the older `.venv` while the server's packages aren't in
+`.mcp-venv`). The registration and Claude Desktop's entry name `.mcp-venv/bin/python` by absolute path. The
 password needs no wiring at all: the server reads `ARANGO_ROOT_PASSWORD` straight from
 `consumer/.env`, so the credential stays in the one 0600 file that already held it rather
 than being copied into a second one. Nothing depends on the environment you launch from —

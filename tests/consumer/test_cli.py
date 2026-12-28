@@ -193,6 +193,20 @@ def test_persist_kg_schema_if_local_env_present_writes_consumer_and_mcp_env(tmp_
     assert (tmp_path / "mcp" / ".env").read_text() == "EMBEDDINGTON_KG_SCHEMA=v3\n"
 
 
+def test_persist_kg_schema_to_an_env_that_is_not_text_is_a_warning(tmp_path, capsys):
+    (tmp_path / "consumer").mkdir()
+    (tmp_path / "mcp").mkdir()
+    env = tmp_path / "consumer" / ".env"
+    env.write_bytes(b"# caf\xe9\nARANGO_ROOT_PASSWORD=hunter2\n")
+
+    cli._persist_kg_schema_if_local_env_present(tmp_path, "v3")
+
+    said = capsys.readouterr().err
+    assert str(env) in said and "hunter2" not in said
+    assert env.read_bytes() == b"# caf\xe9\nARANGO_ROOT_PASSWORD=hunter2\n"
+    assert (tmp_path / "mcp" / ".env").read_text() == "EMBEDDINGTON_KG_SCHEMA=v3\n"
+
+
 def test_persist_kg_schema_if_local_env_present_skips_when_consumer_env_absent(tmp_path):
     cli._persist_kg_schema_if_local_env_present(tmp_path, "v3")
     assert not (tmp_path / "consumer").exists()

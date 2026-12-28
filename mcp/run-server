@@ -2,10 +2,11 @@
 # embeddington MCP launcher — what the in-clone .mcp.json starts.
 #
 # Runs mcp/server.py with the server's own interpreter, found relative to this file (never
-# the working directory): <clone>/.mcp-venv/bin/python when it is executable, otherwise the
-# clone's older <clone>/.venv/bin/python. The fallback covers an install the previous
-# release made: its first update pulls this file but builds no .mcp-venv, and the server
-# must keep starting until the next update builds one.
+# the working directory): <clone>/.mcp-venv/bin/python when the server's packages are
+# installed there, otherwise the clone's older <clone>/.venv/bin/python when they are there.
+# The fallback covers an install the previous release made (its first update pulls this file
+# but builds no .mcp-venv) and a .mcp-venv whose packages never finished installing: the
+# server must keep starting until the next update puts that right.
 #
 # The configs the installer writes (the Claude Code user-scope registration, the Claude
 # Desktop entry) do not use this; they name <clone>/.mcp-venv/bin/python directly.
@@ -14,11 +15,23 @@
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) || exit 1
 root=$(dirname -- "$here")
 
+# Looks fastmcp up without importing it (about 20 ms). Standard input carries the client's
+# messages, so the check must not read it.
+has_packages() {
+  [ -x "$1" ] && "$1" -P -c \
+    'import importlib.util, sys; sys.exit(importlib.util.find_spec("fastmcp") is None)' \
+    </dev/null >/dev/null 2>&1
+}
+
 for python in "$root/.mcp-venv/bin/python" "$root/.venv/bin/python"; do
-  if [ -x "$python" ]; then
+  if has_packages "$python"; then
     exec "$python" "$root/mcp/server.py" "$@"
   fi
 done
 
+if [ -x "$root/.mcp-venv/bin/python" ]; then
+  echo "embeddington: $root/.mcp-venv is there, but the MCP server's packages aren't installed in it; run embeddington-setup --repair to finish it." >&2
+  exit 1
+fi
 echo "embeddington: the MCP server has no Python environment in $root; run embeddington-setup to set it up." >&2
 exit 1

@@ -651,7 +651,7 @@ class MemoryCap:
         old = env_file.read_key(env, "ARANGO_MEMORY_CAP")
         try:
             env_file.set_key(env, "ARANGO_MEMORY_CAP", value)
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError) as exc:
             raise SetupError(
                 "EMB-82",
                 f"Couldn't write ARANGO_MEMORY_CAP in {env}: {exc.__class__.__name__}. "

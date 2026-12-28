@@ -313,6 +313,46 @@ def test_preview_shows_our_state_dir_but_hides_every_other_env_value(tmp_path):
     assert "/x/state" in shown and CANARY not in shown
 
 
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"command": "/x/.mcp-venv/bin/python", "args": ["/x/mcp/server.py", f"--key={CANARY}"]},
+        {"command": "sh", "args": ["-c", f"TOKEN={CANARY} exec /x/mcp/server.py"]},
+        {"command": f"env TOKEN={CANARY} python", "args": []},
+        {"command": "/x/.mcp-venv/bin/python", "args": f"--key {CANARY}"},
+        {"type": "http", "url": f"https://u:{CANARY}@host/mcp", "headers": {"X-Key": CANARY}},
+        {"command": "/x/.mcp-venv/bin/python", "env": f"ARANGO_PASSWORD={CANARY}"},
+        {"command": "/x/.mcp-venv/bin/python", "env": {"EMBEDDINGTON_HOME": [CANARY]}},
+        {"command": [CANARY], "args": [{"key": CANARY}]},
+        [CANARY],
+        CANARY,
+    ],
+)
+def test_preview_never_shows_what_the_installer_did_not_write(tmp_path, spec):
+    """Our entry can have been edited by hand, so only values we write are ever printed."""
+    text = _config({"embeddington-local": spec})
+    assert CANARY not in desktop._shown(text)
+    out = console()
+    plan = desktop.plan_config_merge(text, desktop.desktop_entry(clone(tmp_path)), tmp_path)
+    desktop._preview(out, plan, tmp_path / "config.json")
+    assert CANARY not in out.file.getvalue()
+
+
+def test_preview_still_shows_the_paths_the_installer_writes(tmp_path):
+    """What a person checks: which clone Desktop starts now, and which one it will start."""
+    entry = desktop.desktop_entry(tmp_path / "my clone")
+    assert json.loads(desktop._shown(_config({"embeddington-local": entry}))) == {
+        "mcpServers": {"embeddington-local": entry}
+    }
+    old = {"command": "/old/.venv/bin/python", "args": ["/old/mcp/server.py"], "disabled": True}
+    shown = json.loads(desktop._shown(_config({"embeddington-local": old})))
+    assert shown["mcpServers"]["embeddington-local"] == {
+        "command": "/old/.venv/bin/python",
+        "args": ["/old/mcp/server.py"],
+        "disabled": "(hidden)",
+    }
+
+
 def test_open_bundle_and_restart_commands(tmp_path):
     run = FakeRun([RunResult(0, "", ""), RunResult(1, "", "blocked")])
     assert desktop.open_bundle(run, tmp_path / "x.mcpb") is True
@@ -913,6 +953,20 @@ def test_remembering_a_decline_never_raises(tmp_path):
     try:
         env = {"EMBEDDINGTON_HOME": str(locked / "state")}
         desktop.remember_decline(env=env, home=tmp_path)  # must not raise
+        assert desktop.offer_declined(env=env, home=tmp_path) is False
+    finally:
+        locked.chmod(0o700)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_a_state_folder_that_cannot_be_looked_into_means_not_declined(tmp_path):
+    """Asking again is harmless; a traceback at the end of an update isn't."""
+    locked = tmp_path / "locked"
+    (locked / "state").mkdir(parents=True)
+    env = {"EMBEDDINGTON_HOME": str(locked / "state")}
+    desktop.remember_decline(env=env, home=tmp_path, now=T0)
+    locked.chmod(0)
+    try:
         assert desktop.offer_declined(env=env, home=tmp_path) is False
     finally:
         locked.chmod(0o700)

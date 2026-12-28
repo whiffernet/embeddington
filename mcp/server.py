@@ -47,7 +47,11 @@ _LEGACY_RELEASES_FROM_PROCESS_ENV = "EMBEDDINGTON_LEGACY_RELEASES" in os.environ
 # the same code supports both deployment patterns.
 _ENV_PATH = Path(__file__).resolve().parent / ".env"
 if _ENV_PATH.exists():
-    load_dotenv(_ENV_PATH, override=False)
+    try:
+        load_dotenv(_ENV_PATH, override=False)
+    except UnicodeDecodeError:
+        # Going on without it could connect to another stack than the file names.
+        sys.exit(f"{_ENV_PATH} can't be read: it isn't UTF-8 text. Save it as UTF-8, then retry.")
 
 # Lowest-precedence password source: the consumer stack's own .env, which already holds
 # this credential, 0600, written at install time. Reading it here is what lets the
@@ -67,7 +71,7 @@ def _password_from_consumer_env(path):
     """
     try:
         lines = path.read_text().splitlines()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     for line in lines:
         if line.startswith("ARANGO_ROOT_PASSWORD="):
@@ -167,7 +171,8 @@ _lexical_reensure_in_flight: bool = False
 # probe passes. Never "limited" unless config.LIMITED_MODE opted in.
 _mode: str = "full"
 _limited_reasons: list[str] = []
-# Per-service view for the status tool. Values: ok, down, not-restored, warn, unknown.
+# Per-service view for the status tool. Values: ok, down, not-restored, error (it answered,
+# but in a way that won't fix itself, such as a refused login), warn, unknown.
 _service_state: dict[str, str] = {"qdrant": "unknown", "embed": "unknown", "arango": "unknown"}
 # Monotonic time of the last recovery probe (-inf: none yet) and a single-flight flag,
 # both checked-and-set before the first `await` in _try_recover.
@@ -431,31 +436,47 @@ def _probe_arango_state() -> str:
 
 
 def _enter_limited_mode(
-    reasons: list[str], qdrant_details: list[tuple[str, str]], embed_ok: bool
+    reasons: list[str], qdrant_details: list[tuple[str, str]], embed_ok: bool, embed_detail: str
 ) -> None:
-    """Switch to limited mode and record why, per service.
+    """Switch to limited mode, or stay in it after a failed re-check, and record why.
+
+    The start only gets here for failures that can fix themselves. A re-check can also find
+    that a service now answers but refuses (a rejected login, a wrong address): that is
+    "error", never "not-restored", because waiting won't help.
 
     Args:
         reasons: The operator-facing failure lines (same text the fatal refusal uses).
         qdrant_details: ``(collection, probe detail)`` for each failed collection.
         embed_ok: Whether the embed probe passed.
+        embed_detail: The embed probe's detail when it failed.
     """
     global _mode, _limited_reasons
     if not qdrant_details:
         qdrant_state = "ok"
+    elif not all(probe.is_recoverable(d) for _, d in qdrant_details):
+        qdrant_state = "error"
     elif any(probe.is_unreachable(d) for _, d in qdrant_details):
         qdrant_state = "down"
     else:
         qdrant_state = "not-restored"
+    # An embed 404 is a misrouted endpoint, not a restore in progress (as at startup).
+    unreachable = probe.is_unreachable(embed_detail)
+    embed_state = "ok" if embed_ok else "down" if unreachable else "error"
+    states = {"qdrant": qdrant_state, "embed": embed_state, "arango": "unknown"}
+    starting, changed = _mode != "limited", states != _service_state
     _mode = "limited"
     _limited_reasons = list(reasons)
-    _service_state.update(qdrant=qdrant_state, embed="ok" if embed_ok else "down", arango="unknown")
-    logger.warning(
-        "Starting in LIMITED mode (EMBEDDINGTON_LIMITED_MODE=1): %s. Tool calls will "
-        "explain this and re-check at most every %.0fs.",
-        "; ".join(reasons),
-        config.LIMITED_REPROBE_SECONDS,
-    )
+    _service_state.update(states)
+    if starting:
+        logger.warning(
+            "Starting in LIMITED mode (EMBEDDINGTON_LIMITED_MODE=1): %s. Tool calls will "
+            "explain this and re-check at most every %.0fs.",
+            "; ".join(reasons),
+            config.LIMITED_REPROBE_SECONDS,
+        )
+    else:
+        level = logging.WARNING if changed else logging.DEBUG
+        logger.log(level, "Still in limited mode: %s", "; ".join(reasons))
 
 
 async def _try_recover() -> bool:
@@ -499,7 +520,7 @@ async def _try_recover() -> bool:
             reasons = [f"Qdrant collection '{c}' is not readable — {d}" for c, d in failed]
             if not embed_ok:
                 reasons.append(f"Embedding endpoint is not usable — {embed_detail}")
-            _enter_limited_mode(reasons, failed, embed_ok)
+            _enter_limited_mode(reasons, failed, embed_ok, embed_detail)
             return False
         # No await from here on: mode, reasons and per-service state flip together.
         # Arango stays as startup left it ("unknown" after a limited start): its probe
@@ -513,31 +534,50 @@ async def _try_recover() -> bool:
         _limited_probe_in_flight = False
 
 
-def _unreachable_fix() -> str:
+def _refused() -> bool:
+    """True when a service answered in a way that won't fix itself (see `_service_state`)."""
+    return "error" in _service_state.values()
+
+
+def _unmanaged_fix() -> str:
     """The fix line for a stack that is not installer-managed: name what to check.
 
     Returns:
-        ``check that <url> [and <url>] is reachable`` for each service not known ok.
+        ``check that <url> [and <url>] is reachable`` for each service not known ok, or,
+        when one answered but refused, to check its address and login: those are read once,
+        when the server starts.
     """
+    refused = _refused()
     urls = []
-    if _service_state.get("qdrant") != "ok":
-        urls.append(config.NEO4J_URI if config.STORE == "neo4j" else config.QDRANT_URL)
-    if _service_state.get("embed") != "ok":
-        urls.append(config.EMBED_URL)
-    return f"check that {' and '.join(urls) or 'the stack'} is reachable"
+    for service, url in (
+        ("qdrant", config.NEO4J_URI if config.STORE == "neo4j" else config.QDRANT_URL),
+        ("embed", config.EMBED_URL),
+    ):
+        state = _service_state.get(service)
+        if state == "error" if refused else state != "ok":
+            urls.append(url)
+    named = " and ".join(urls) or "the stack"
+    if refused:
+        return f"check the address and login set for {named}, then restart this MCP server"
+    return f"check that {named} is reachable"
 
 
 def _limited_message() -> str:
     """The plain-language result a gated tool call gets while the stack is down."""
     reasons = "; ".join(_limited_reasons) or "the stack has not answered"
-    if _consumer_managed():
-        fix = "run `embeddington start` in a terminal, then ask again"
+    refused = _refused()
+    if not _consumer_managed():
+        fix = _unmanaged_fix()
+    elif refused:
+        fix = "run `embeddington check` in a terminal to see what is wrong"
     else:
-        fix = _unreachable_fix()
-    return (
-        f"embeddington's local stack isn't answering yet, so this tool can't run. "
-        f"{reasons}. Fix: {fix}. For details, call embeddington_status."
+        fix = "run `embeddington start` in a terminal, then ask again"
+    said = (
+        "embeddington's local stack answered, but this tool can't use it, and that won't fix itself"
+        if refused
+        else "embeddington's local stack isn't answering yet, so this tool can't run"
     )
+    return f"{said}. {reasons}. Fix: {fix}. For details, call embeddington_status."
 
 
 def _import_from_repo(module: str) -> types.ModuleType | None:
@@ -673,7 +713,7 @@ async def _isolation_sanity_check() -> None:
             embed_ok or probe.is_unreachable(embed_detail)
         )
         if config.LIMITED_MODE and recoverable:
-            _enter_limited_mode(leaks, qdrant_details, embed_ok)
+            _enter_limited_mode(leaks, qdrant_details, embed_ok, embed_detail)
             return
         msg = "Refusing to start:\n  " + "\n  ".join(leaks)
         logger.error(msg)
@@ -1833,7 +1873,8 @@ async def embeddington_status() -> dict[str, Any]:
 
     Returns:
         dict with keys schema (1), mode ("full" | "limited"), reasons (list of str),
-        services (qdrant/embed/arango -> ok/down/not-restored/warn/unknown),
+        services (qdrant/embed/arango -> ok/down/not-restored/error/warn/unknown; error
+        means it answered in a way that won't fix itself, such as a refused login),
         install_path, version, last_update, staleness (each None when unavailable, and
         always None unless the installer manages this clone: the records belong to the
         installer's clone, not to whatever deployment is answering), and fix (list of
@@ -1864,9 +1905,9 @@ async def embeddington_status() -> dict[str, Any]:
     fix: list[str] = []
     if _mode == "limited":
         if managed:
-            fix = ["embeddington start"]
+            fix = ["embeddington check" if _refused() else "embeddington start"]
         else:
-            fix = [_unreachable_fix()]
+            fix = [_unmanaged_fix()]
     result: dict[str, Any] = {
         "schema": 1,
         "mode": _mode,

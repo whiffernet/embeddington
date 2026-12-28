@@ -60,19 +60,33 @@ class InstallState:
     # that differs from consumer/.env's. The two are compared for equality only; neither
     # value is kept. Never True without arango_unauthorized.
     exported_password_differs: bool = False
+    # consumer/.env is there but can't be read: not UTF-8 text, or not this user's to read.
+    env_unreadable: bool = False
 
 
 def _has_key(env_file, key):
     """True iff env_file assigns key a non-empty value.
 
     A present-but-empty assignment is the shape `cp .env.example .env` leaves behind, and
-    it fails exactly like a missing file — so it must not read as configured.
+    it fails exactly like a missing file — so it must not read as configured. Neither does
+    a file that can't be read.
     """
     try:
         lines = env_file.read_text().splitlines()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return False
     return any(line.startswith(f"{key}=") and line.split("=", 1)[1].strip() for line in lines)
+
+
+def _unreadable(env_file):
+    """True iff env_file is there but can't be read as text."""
+    try:
+        env_file.read_text()
+    except FileNotFoundError:
+        return False
+    except (OSError, UnicodeDecodeError):
+        return True
+    return False
 
 
 def _mcp_password_resolvable(repo_root):
@@ -305,5 +319,6 @@ def detect_state(
         container_free_bytes=_container_free_bytes(info, disk_usage),
         arango_unauthorized=arango_unauthorized,
         exported_password_differs=exported_password_differs,
+        env_unreadable=_unreadable(repo_root / "consumer" / ".env"),
         **releases,
     )
