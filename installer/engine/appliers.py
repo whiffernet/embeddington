@@ -820,8 +820,8 @@ class CompanyCertificate:
 
 
 _COLIMA_FIX = (
-    "Run brew install colima docker docker-compose; add Homebrew's cliPluginsExtraDirs "
-    "caveat to ~/.docker/config.json; run colima start; then re-run the installer."
+    f"Run {docker_ladder.COLIMA_INSTALL}; add Homebrew's cliPluginsExtraDirs caveat to "
+    f"~/.docker/config.json; run {docker_ladder.COLIMA_START}; then re-run the installer."
 )
 _RUNTIMES = ("orbstack", "colima", "docker-engine")
 _RUNTIME_WAIT_ATTEMPTS = 6

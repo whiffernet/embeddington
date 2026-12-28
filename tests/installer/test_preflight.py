@@ -19,7 +19,7 @@ def closed_ports(*open_ports):
     return lambda port: port in open_ports
 
 
-def run_all(run=None, http=None, *, disk=50, py=(3, 12, 4), ports=()):
+def run_all(run=None, http=None, *, disk=50, py=(3, 12, 4), ports=(), services=None):
     return preflight.run_preflight(
         run or FakeRun(),
         http or FakeHttp(),
@@ -27,6 +27,7 @@ def run_all(run=None, http=None, *, disk=50, py=(3, 12, 4), ports=()):
         version_info=py,
         disk_usage=usage(disk),
         connect=closed_ports(*ports),
+        running=lambda: services,
     )
 
 
@@ -55,13 +56,15 @@ def test_free_ports_are_ok():
 
 def test_our_qdrant_on_6333_is_ok():
     http = FakeHttp({":6333/collections": (200, '{"result": {"collections": []}}')})
-    assert by_name(run_all(http=http, ports=(6333,)), "port 6333").ok
+    row = by_name(run_all(http=http, ports=(6333,), services={"qdrant"}), "port 6333")
+    assert row.ok and not row.warn and "already ours" in row.detail
 
 
-def test_6334_is_ours_only_when_qdrant_rest_is_ours():
-    # 6334 is gRPC (not classifiable over HTTP): it counts as ours iff 6333 does.
+def test_6334_goes_by_the_rest_port_beside_it():
+    # 6334 is gRPC, which can't be asked over HTTP.
     ours = FakeHttp({":6333/collections": (200, '{"result": {"collections": []}}')})
-    assert by_name(run_all(http=ours, ports=(6333, 6334)), "port 6334").ok
+    rows = run_all(http=ours, ports=(6333, 6334), services={"qdrant"})
+    assert by_name(rows, "port 6334").ok
     assert not by_name(run_all(ports=(6334,)), "port 6334").ok  # 6333 free, 6334 held
 
 
@@ -72,7 +75,8 @@ def test_foreign_service_on_6333_is_not_ok():
 
 def test_arango_401_counts_as_ours():
     http = FakeHttp({":8529/_api/version": (401, "")})
-    assert by_name(run_all(http=http, ports=(8529,)), "port 8529").ok
+    row = by_name(run_all(http=http, ports=(8529,), services={"arango"}), "port 8529")
+    assert row.ok and "already ours" in row.detail
 
 
 def test_docker_check_reflects_docker_info_rc():
@@ -95,10 +99,11 @@ def test_docker_row_carries_the_reason_the_daemon_was_unreachable():
     assert "Cannot connect to the Docker daemon" in by_name(run_all(run=run), "docker").detail
 
 
-def test_healthy_docker_row_costs_no_extra_probes():
+def test_healthy_docker_row_costs_no_diagnosis():
     run = FakeRun([RunResult(0, "", "")])
     assert by_name(run_all(run=run), "docker").detail == "daemon reachable"
-    assert [c["cmd"] for c in run.calls] == [["docker", "info"]]
+    asked = [c["cmd"] for c in run.calls]
+    assert asked == [["docker", "info"], ["docker", "info", "--format", "{{.MemTotal}}"]]
 
 
 def test_our_own_container_that_isnt_answering_yet_is_ours():
@@ -124,15 +129,40 @@ def test_our_own_container_that_isnt_answering_yet_is_ours():
     assert not embed_row(None).ok  # compose couldn't say
 
 
-def test_compose_is_not_asked_while_every_port_is_free_or_answers():
-    def never():
-        raise AssertionError("asked for nothing")
-
-    preflight.run_preflight(
+def _ports(running, *ports):
+    """The port rows when every port in ``ports`` answers just as ours would."""
+    rows = preflight.run_preflight(
         FakeRun(),
         lambda _url, timeout=5: (200, '{"result": {}}'),
         disk_path="/",
         disk_usage=usage(50),
-        connect=closed_ports(6333, 6334),
-        running=never,
+        connect=closed_ports(*ports),
+        running=running,
     )
+    return {r.name: r for r in rows if r.name.startswith("port")}
+
+
+def test_compose_is_not_asked_while_every_port_is_free():
+    def never():
+        raise AssertionError("asked for nothing")
+
+    assert all(row.ok for row in _ports(never).values())
+
+
+def test_compose_is_asked_once_however_many_ports_are_taken():
+    asked = []
+    _ports(lambda: asked.append(1) or {"qdrant", "arango", "embed"}, 6333, 6334, 8529, 8100)
+    assert asked == [1]
+
+
+def test_a_server_that_answers_like_ours_but_isnt_running_here_is_a_stranger():
+    """Another project's container, or a tunnel to another server: answering the same way
+    proves nothing, and an install that went on would write into it."""
+    rows = _ports(lambda: {"embed"}, 6333, 6334, 8529, 8100)
+    assert [rows[f"port {p}"].ok for p in (6333, 6334, 8529, 8100)] == [False, False, False, True]
+    assert "another qdrant, not this install's" in rows["port 6333"].detail
+
+
+def test_nobody_to_ask_whose_it_is_warns_instead_of_calling_it_ours():
+    row = _ports(lambda: None, 6333)["port 6333"]
+    assert row.ok and row.warn and "ours" not in row.detail and "couldn't ask" in row.detail

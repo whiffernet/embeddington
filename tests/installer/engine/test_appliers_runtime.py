@@ -80,9 +80,9 @@ def test_runtime_install_colima_is_guide_only(ctx_factory):
     assert err.value.code == "EMB-72"
     assert "Colima is a short manual install" in err.value.friendly
     assert err.value.fix == (
-        "Run brew install colima docker docker-compose; add Homebrew's "
-        "cliPluginsExtraDirs caveat to ~/.docker/config.json; run colima start; "
-        "then re-run the installer."
+        "Run brew install colima docker docker-compose docker-buildx; add Homebrew's "
+        "cliPluginsExtraDirs caveat to ~/.docker/config.json; run colima start --cpu 4 "
+        "--memory 8; then re-run the installer."
     )
     with pytest.raises(SetupError) as err2:
         RuntimeInstall().apply(ctx, {"runtime": "colima"})

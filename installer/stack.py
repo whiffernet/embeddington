@@ -11,6 +11,7 @@ import secrets
 import subprocess
 import time
 
+from installer import docker_ladder, docker_probe
 from installer.errors import Evidence, SetupError, anchor, docs_url
 from installer.waiting import Waiting
 
@@ -20,12 +21,14 @@ ENV_HEADER = (
 )
 
 
-def ensure_env_file(consumer_dir, *, token_fn=None):
+def ensure_env_file(consumer_dir, *, token_fn=None, memory_cap=None):
     """Create consumer/.env with a generated password iff it doesn't already exist.
 
     Args:
         consumer_dir: Path where .env will be created.
         token_fn: Callable that generates the password string (default: secrets.token_urlsafe).
+        memory_cap: callable() -> the ARANGO_MEMORY_CAP to write beside it, asked only when
+            the file is created (default: no such line, so compose uses 4 GB).
 
     Returns:
         Path to the .env file (newly created or pre-existing).
@@ -43,9 +46,10 @@ def ensure_env_file(consumer_dir, *, token_fn=None):
     env_file = consumer_dir / ".env"
     if env_file.exists():
         return env_file
+    cap = f"ARANGO_MEMORY_CAP={memory_cap()}\n" if memory_cap is not None else ""
     fd = os.open(env_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     with os.fdopen(fd, "w") as handle:
-        handle.write(ENV_HEADER + f"ARANGO_ROOT_PASSWORD={token_fn(24)}\n")
+        handle.write(ENV_HEADER + f"ARANGO_ROOT_PASSWORD={token_fn(24)}\n{cap}")
     return env_file
 
 
@@ -247,11 +251,12 @@ def adaptive_memory_cap(total_ram_bytes, *, ceiling_gb=4):
 
     The compose default (4 GB) tells arangod to size caches for 4 GB even on a 2 GB
     box, which can OOM-kill a stack that worked before the cap landed. Cap at half
-    the host's RAM, clamped to [1, ceiling] GB. Unknown RAM keeps the documented
+    the memory, clamped to [1, ceiling] GB. Unknown memory keeps the documented
     default rather than guessing low.
 
     Args:
-        total_ram_bytes: Detected physical RAM in bytes, or None/0 if unknown.
+        total_ram_bytes: What the containers have (`container_memory_bytes`), or None/0 if
+            unknown.
         ceiling_gb: Never exceed this many GB (default 4, matching compose).
 
     Returns:
@@ -284,6 +289,44 @@ def detect_total_ram_bytes(run):
     if res.rc == 0 and res.out.strip().isdigit():
         return int(res.out.strip())
     return None
+
+
+# The stack wants about 6 to 8 GB. A virtual machine made with 6 reports about 5.8: its own
+# system keeps a little.
+MIN_MEMORY_GIB = 6
+_LOW_MEMORY_GIB = 5.5
+
+
+def runtime_memory_bytes(run):
+    """The container runtime's whole memory, which its containers share. Never raises.
+
+    On a Mac this is the size of the runtime's virtual machine, not the computer's memory.
+
+    Args:
+        run: runner.run-compatible callable.
+
+    Returns:
+        The bytes, or None when the runtime doesn't say or doesn't answer in time.
+    """
+    try:
+        said = run(
+            ["docker", "info", "--format", "{{.MemTotal}}"],
+            timeout=docker_probe.DEFAULT_INFO_TIMEOUT,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    size = said.out.strip()
+    return int(size) if said.rc == 0 and size.isdecimal() and int(size) > 0 else None
+
+
+def container_memory_bytes(run):
+    """The memory the containers have: the runtime's, or the computer's when it doesn't say."""
+    return runtime_memory_bytes(run) or detect_total_ram_bytes(run)
+
+
+def low_memory(memory_bytes):
+    """Whether ``memory_bytes`` (None when unknown) is too little for the stack."""
+    return memory_bytes is not None and memory_bytes / 2**30 < _LOW_MEMORY_GIB
 
 
 def merge_env_keys(env_file, additions):
@@ -404,10 +447,19 @@ class _EmbedWatch:
                 evidence=evidence,
             )
         if self._stops >= EMBED_STOPS:
+            stops = f"The embed service keeps stopping: {self._stops} times since this wait began."
+            memory = runtime_memory_bytes(self._run)
+            if low_memory(memory):  # the system ends it without a word, so its log can't say
+                raise SetupError(
+                    "EMB-32",
+                    f"{stops} The containers have {memory / 2**30:.0f} GB of memory between them, "
+                    "and the search model alone takes about 2.3, so that is the likely reason.",
+                    f"{docker_ladder.MORE_MEMORY} Then re-run the installer.",
+                    evidence=evidence,
+                )
             raise SetupError(
                 "EMB-32",
-                f"The embed service keeps stopping: {self._stops} times since this wait began. "
-                "Its last words are below.",
+                f"{stops} Its last words are below.",
                 "Fix what it complains about, then re-run the installer. The whole log: "
                 "`docker compose logs embed` in consumer/.",
                 evidence=evidence,

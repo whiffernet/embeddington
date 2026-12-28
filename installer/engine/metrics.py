@@ -145,19 +145,10 @@ def _own_limits(ctx, names: list[str]) -> dict[str, int]:
 
 
 def read_memory_total(ctx) -> int | None:
-    """The container runtime's whole memory, which every container without a limit shares.
+    """The container runtime's whole memory (`stack.runtime_memory_bytes`), or None."""
+    from installer import stack
 
-    On a Mac this is the size of the runtime's virtual machine, not the computer's memory.
-
-    Args:
-        ctx: The EngineContext.
-
-    Returns:
-        The bytes, or None when the runtime doesn't say.
-    """
-    result = ctx.run(["docker", "info", "--format", "{{.MemTotal}}"])
-    size = result.out.strip()
-    return int(size) if result.rc == 0 and size.isdecimal() and int(size) > 0 else None
+    return stack.runtime_memory_bytes(ctx.run)
 
 
 def read_services(ctx) -> list[ServiceUsage]:

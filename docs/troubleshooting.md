@@ -327,8 +327,26 @@ the compose plugin per
 <a id="emb-24"></a>
 ### EMB-24 — port already taken
 
-A port `consumer/docker-compose.yml` needs is bound by something that isn't
-embeddington. Stop whatever holds that port (or move it), then re-run.
+Something that isn't this install answers on a port `consumer/docker-compose.yml` needs
+(6333 and 6334 for Qdrant, 8529 for ArangoDB, 8100 for the search model). It is usually a
+tunnel to another server (`ssh -L 6333:...`), or another project's container. Close it, then
+run the same thing again. `lsof -i :6333` shows what holds a port; on a Mac, the container
+runtime holds the ports of its containers.
+
+The installer asks the container runtime whether its own containers are the ones running, and
+right before an install, an update or a release change writes anything, it checks that the
+Qdrant on `localhost` is the one in its own container. On a Mac a tunnel can sit in front of
+that container while both are running. Nothing is written to a database that isn't yours.
+
+If it says it **couldn't check** that what is on the port is this install's, the container
+runtime didn't answer, or the server on that port was too slow to. If the containers are still
+starting, wait a minute. Otherwise start the runtime, check that `docker compose ps` answers in
+`consumer/`, close any tunnel on that port, and run the same thing again. `embeddington releases list` still works meanwhile, without counts,
+and an uninstall with `--yes` keeps the data volumes.
+
+If the first checks say they **couldn't ask docker whether it's this install's**, the
+container runtime wasn't running yet. The install goes on, and the check before the first
+write still applies.
 
 <a id="emb-31"></a>
 ### EMB-31 — docker compose up failed
@@ -357,6 +375,12 @@ re-run the check. The containers may well be fine underneath.
 If the message says it **keeps stopping**, the container started and failed five times while
 the installer waited. Its last words are shown with the message; fix what they complain
 about, then re-run.
+
+If it says the containers have only a few GB of memory, that is the likely reason: the search
+model alone takes about 2.3 GB, and the system ends it without a word when there is no room.
+On a Mac the containers share a virtual machine's memory, not the Mac's. Colima makes one with
+2 GB unless told otherwise: `colima stop`, then `colima start --cpu 4 --memory 8`. OrbStack and
+Docker Desktop have it in their settings.
 
 Otherwise the `embed` service's first build downloads ~2 GB of model weights, and that
 stalled or failed past the embed timeout. Run `docker compose logs embed` in `consumer/` to
@@ -649,6 +673,11 @@ Uninstall couldn't query the stores (daemon down?) before offering to delete the
 volumes, so it can't prove they hold only embeddington data. This is a non-fatal
 warning, not a stopper. For an inspected deletion: `cd consumer && docker compose up
 -d`, then re-run the uninstall — or proceed knowing the contents are unverified.
+
+With `--yes --really-delete-data` nobody is there to weigh that. If a database is running but
+wouldn't let embeddington look (another password than the one in `consumer/.env`, or another
+server on its port), the data volumes are kept, and the message says what to put right. If
+nothing is running, they are deleted, as asked.
 
 <a id="emb-62"></a>
 ### EMB-62 — crontab rewrite failed

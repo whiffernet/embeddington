@@ -175,7 +175,7 @@ def _detect_memory_cap(ctx):
 def _default_memory_cap(ctx):
     from installer import stack
 
-    return stack.adaptive_memory_cap(stack.detect_total_ram_bytes(ctx.run))
+    return stack.adaptive_memory_cap(stack.container_memory_bytes(ctx.run))
 
 
 def _detect_state_dir(ctx):

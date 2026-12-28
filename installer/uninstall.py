@@ -4,19 +4,22 @@ Safety rules (spec §7 + critique): manifest first; per-item consent defaulting 
 inspection before any volume deletion (foreign Qdrant collections / Arango databases
 are named and must be interactively acknowledged); the data volumes require typing
 `delete`; --yes never reads input and never deletes data without --really-delete-data
-(and never deletes foreign data or a dirty clone at all); every destructive action is
+(and never deletes foreign data, the data of a running store it couldn't look into, or a
+dirty clone at all); every destructive action is
 rc-checked into removed/failed; shared runtimes are never removed.
 """
 
+import json
 import os
 import shutil
 import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 from consumer import state_paths
-from installer import claude_step, desktop, mcp_clients, path_shim, ui
+from installer import claude_step, desktop, import_step, mcp_clients, path_shim, port_owner, ui
 from installer.cron import CRON_MARKERS, strip_cron_lines
 from installer.errors import SetupError
 
@@ -39,26 +42,58 @@ class ManifestItem:
     kind: str  # "safe" (recoverable) | "data" (irreversible) | "info" (never offered)
 
 
-def inspect_stores(http_get, list_databases):
-    """Look inside both stores; return (inspected, foreign_names).
+class Look(NamedTuple):
+    """What a look inside both stores found.
 
-    inspected=False means we could not look (daemon down) — the caller must warn that
-    contents are unknown rather than pretend they are clean.
+    Attributes:
+        foreign: What isn't embeddington's, from every store that could be read.
+        unread: The stores that are running but couldn't be read (they refused us, or
+            answered something else).
+        inspected: Whether both were read; when not, the contents are unknown, not clean.
     """
-    foreign = []
-    try:
-        import json
 
-        status, body = http_get("http://localhost:6333/collections")
+    foreign: list
+    unread: list
+    inspected: bool
+
+
+def inspect_stores(http_get, list_databases):
+    """Look inside both stores, each on its own: one that fails hides nothing of the other.
+
+    Returns:
+        A `Look`.
+    """
+
+    def qdrant():
+        status, body = http_get(f"{import_step.QDRANT_URL}/collections")
         if status != 200:
-            return False, []
+            raise ValueError(f"HTTP {status}")
         names = {c["name"] for c in json.loads(body)["result"]["collections"]}
-        foreign += [f"qdrant collection: {n}" for n in sorted(names - KNOWN_QDRANT_COLLECTIONS)]
-        dbs = set(list_databases())
-        foreign += [f"arango db: {n}" for n in sorted(dbs - KNOWN_ARANGO_DBS)]
-    except Exception:
-        return False, []
-    return True, foreign
+        return [f"qdrant collection: {n}" for n in sorted(names - KNOWN_QDRANT_COLLECTIONS)]
+
+    def arango():
+        return [f"arango db: {n}" for n in sorted(set(list_databases()) - KNOWN_ARANGO_DBS)]
+
+    foreign, unread, inspected = [], [], True
+    for name, url, read in (
+        ("Qdrant", f"{import_step.QDRANT_URL}/collections", qdrant),
+        ("ArangoDB", f"{import_step.ARANGO_URL}/_api/version", arango),
+    ):
+        try:
+            foreign += read()
+        except Exception:  # noqa: BLE001 - any failure means this store wasn't read
+            inspected = False
+            if _is_running(http_get, url):
+                unread.append(name)
+    return Look(foreign, unread, inspected)
+
+
+def _is_running(http_get, url):
+    try:
+        http_get(url)
+    except OSError as exc:
+        return not port_owner.refused(exc)
+    return True
 
 
 def resolve_volume_names(run):
@@ -340,7 +375,17 @@ def run_uninstall(
     # guard that keeps volumes holding somebody else's collections was unreachable in
     # exactly the runs it exists for. The EMB-61 warning still fired, so the failure
     # announced itself; what was missing was the check it was warning about.
-    inspected, foreign = inspect_stores(http_get, list_databases)
+    unseen, fix_first = "daemon down?", None
+    try:
+        port_owner.require_ours(run, http_get, repo_root)
+        foreign, unread, inspected = inspect_stores(http_get, list_databases)
+        if unread:
+            unseen = f"{' and '.join(unread)} answered, but wouldn't let me in"
+            fix_first = "check the password in consumer/.env"
+    except SetupError:  # what answers may not be ours, so it says nothing about our volumes
+        inspected, foreign = False, []
+        fix_first = "close what answers on ports 6333 and 8529 in their place"
+        unseen = "what answers on their ports may be another server, through a tunnel perhaps"
     # [CRITIC] resolve_volume_names suffix-matches and can over-match a second compose
     # project's stopped volume; naming the resolved list at BOTH the prompt and the
     # receipt makes an over-match visible before and after, not just discoverable by
@@ -438,7 +483,7 @@ def run_uninstall(
             console,
             SetupError(
                 "EMB-61",
-                "I couldn't look inside the stores (daemon down?), so I can't prove the "
+                f"I couldn't look inside the stores ({unseen}), so I can't prove the "
                 "volumes hold only embeddington data.",
                 "For an inspected deletion: cd consumer && docker compose up -d, re-run "
                 "the uninstall. Or proceed knowing the contents are unverified.",
@@ -456,6 +501,14 @@ def run_uninstall(
             )
             for name in foreign:
                 console.print(f"    • {name}")
+            kept.append("data_volumes")
+        elif fix_first:
+            # Something runs there, so a look is possible once this is put right: nothing is
+            # deleted unseen. A stack that isn't running at all still uninstalls.
+            console.print(
+                f"[bold yellow]Data volumes KEPT: {fix_first}, then uninstall again. Or "
+                "uninstall without --yes to delete them unseen.[/bold yellow]"
+            )
             kept.append("data_volumes")
         elif really_delete_data:
             console.print("  volumes to delete: " + ", ".join(volumes["data"]))

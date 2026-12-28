@@ -27,7 +27,9 @@ def test_production_reads_assume_yes_from_the_env(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("status, service, port", [(401, "arango", 8529), (404, "embed", 8100)])
-def test_a_refusal_is_an_answer_so_our_own_ports_read_as_ours(tmp_path, status, service, port):
+def test_a_refusal_is_an_answer_so_our_own_ports_arent_called_foreign(
+    tmp_path, status, service, port
+):
     """Arango answers 401 and the embedder 404. Read as failures, both looked like strangers."""
 
     class Refuses(http.server.BaseHTTPRequestHandler):
@@ -48,7 +50,7 @@ def test_a_refusal_is_an_answer_so_our_own_ports_read_as_ours(tmp_path, status, 
         def at_our_server(url, timeout=5):
             return http_get(url.replace(f"http://localhost:{port}", here), timeout=timeout)
 
-        assert preflight._classify_port(port, service, at_our_server) is True
+        assert preflight._answers_like(port, service, at_our_server) is True
         answers.join(10)
 
 

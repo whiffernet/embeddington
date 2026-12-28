@@ -7,6 +7,7 @@ counters the consumer already ships (point_count / entity_count).
 import hmac
 import os
 import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -194,6 +195,10 @@ def _container_free_bytes(info, disk_usage):
     return None
 
 
+# A daemon that accepts the call and never answers would hold up every check otherwise.
+_COMPOSE_PS_TIMEOUT = 20
+
+
 def running_services(run, repo_root):
     """The names of this install's running compose services, or None when compose couldn't say.
 
@@ -202,12 +207,16 @@ def running_services(run, repo_root):
         repo_root: the clone root.
 
     Returns:
-        A set of service names, or None.
+        A set of service names, or None (compose failed, or didn't answer in time).
     """
-    ps = run(
-        ["docker", "compose", "ps", "--services", "--status", "running"],
-        cwd=Path(repo_root) / "consumer",
-    )
+    try:
+        ps = run(
+            ["docker", "compose", "ps", "--services", "--status", "running"],
+            cwd=Path(repo_root) / "consumer",
+            timeout=_COMPOSE_PS_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return None
     return set(ps.out.split()) if ps.rc == 0 else None
 
 

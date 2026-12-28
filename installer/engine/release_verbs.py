@@ -80,13 +80,20 @@ def _list(args, ctx):
     It reads the release index, but a list works without it (I6): when the index can't be
     read (offline, say), the offered releases are the ones the last update published
     (``<state>/releases/offered.json``), without their sizes, and a note says so. A store
-    that doesn't answer leaves the counts unknown (``counts_unknown``), not the whole list.
+    that doesn't answer leaves the counts unknown (``counts_unknown``), not the whole list,
+    and so do stores that may be somebody else's (EMB-24).
     The releases an interrupted install still has to add are listed (``pending_adds``).
     """
-    from installer import pending_adds
+    from installer import pending_adds, port_owner
 
+    unsure = None
     try:
-        wiring = rc.wired(ctx)
+        port_owner.require_ours(ctx.run, ctx.http_get, ctx.repo_root)
+    except SetupError as err:  # nothing is written here, so only the counts are left out
+        unsure = err
+    try:
+        with release_cards.as_cards():
+            wiring = rc.connect(ctx)
     except SetupError as err:
         if err.code not in _FEED_CODES:
             raise
@@ -123,7 +130,7 @@ def _list(args, ctx):
         )
     # Offline with no saved list, what is offered is unknown: never advise dropping on that.
     offering = {o["name"] for o in offered} if wiring is not None or offered else None
-    held, counts_note = _held_rows(state_dir, current, qdrant, arango, offering)
+    held, counts_note = _held_rows(state_dir, current, qdrant, arango, offering, unsure)
     searches = note = None
     if current is not None and current.held:
         if wiring is not None:
@@ -166,7 +173,7 @@ def _list(args, ctx):
     return doc, jsonout.EXIT_OK
 
 
-def _held_rows(state_dir, current, qdrant, arango, offering):
+def _held_rows(state_dir, current, qdrant, arango, offering, unsure=None):
     """One row per held release, and the note when the stores' counts are unknown.
 
     ``offering`` is the set of names on offer, or None when that is unknown (offline, and no
@@ -175,11 +182,12 @@ def _held_rows(state_dir, current, qdrant, arango, offering):
 
     Each release is counted in the stores. Once a store doesn't answer, the counts of that
     release and every later one are unknown (None, with ``counts_unknown``): the stores
-    aren't asked again for each release, since each ask could wait out a timeout.
+    aren't asked again for each release, since each ask could wait out a timeout. ``unsure``
+    is the EMB-24 error when the stores may not be this install's: they aren't asked at all.
     """
     from consumer.releases import stores
 
-    rows, failed = [], None
+    rows, failed = [], unsure
     for name in sorted(current.held) if current is not None else []:
         h = current.held[name]
         counts = None
@@ -209,7 +217,12 @@ def _held_rows(state_dir, current, qdrant, arango, offering):
             }
         )
     note = None
-    if failed is not None:
+    if unsure is not None:
+        note = (
+            "What answers on the stores' ports may not be this install's, so the counts are "
+            f"unknown ({unsure.code}). {unsure.fix}"
+        )
+    elif failed is not None:
         note = (
             f"The stores didn't answer ({type(failed).__name__}), so the counts are unknown. "
             "Is the stack up? embeddington start"

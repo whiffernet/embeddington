@@ -129,8 +129,9 @@ risk, set `EMBEDDINGTON_ALLOW_REMOTE_ROOT=1`. See
 ## The ArangoDB settings
 
 **Arango memory:** the local database sizes its caches from a memory cap (default 4 GB,
-or half your RAM on smaller machines — the installer picks a safe value automatically and
-writes it to `consumer/.env` as `ARANGO_MEMORY_CAP`). On a very small host you can lower
+or half the memory your containers have when that is less — the installer picks a safe value
+automatically and writes it to `consumer/.env` as `ARANGO_MEMORY_CAP`). On a Mac that is the
+memory of the container runtime's virtual machine, not the Mac's. On a very small host you can lower
 it by hand (e.g. `ARANGO_MEMORY_CAP=1G`) and re-run Update. If the database won't stay up
 after an update on a low-RAM box, that's the first knob to turn.
 

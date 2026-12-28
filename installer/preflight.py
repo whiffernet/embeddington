@@ -8,7 +8,7 @@ import socket
 import sys
 from dataclasses import dataclass
 
-from installer import disk_room, docker_probe
+from installer import disk_room, docker_ladder, docker_probe, stack
 
 
 @dataclass(frozen=True)
@@ -36,22 +36,45 @@ def _default_connect(port):
         return sock.connect_ex(("127.0.0.1", port)) == 0
 
 
-def _classify_port(port, service, http_get):
-    """A listening port is "ours" if it answers like the embeddington service."""
+def _answers_like(port, service, http_get):
+    """Whether what listens there answers the way ``service`` does (ours, or another one)."""
     try:
         if service == "qdrant":
             status, body = http_get(f"http://localhost:{port}/collections")
             return status == 200 and '"result"' in body
         if service == "qdrant-grpc":
-            # gRPC isn't classifiable over HTTP: ours iff the neighboring REST port is.
-            return _classify_port(6333, "qdrant", http_get)
+            # gRPC can't be asked over HTTP: it goes by the REST port beside it.
+            return _answers_like(6333, "qdrant", http_get)
         if service == "arango":
             status, _ = http_get(f"http://localhost:{port}/_api/version")
             return status in (200, 401)
         status, _ = http_get(f"http://localhost:{port}/")
-        return True  # embed: any HTTP answer on 8100 is treated as ours
+        return True  # embed: any HTTP answer will do
     except OSError:
-        return False  # listening but not speaking HTTP -> foreign
+        return False  # listening but not speaking HTTP
+
+
+def _taken_row(port, service, http_get, services):
+    """The row of a port something listens on: this install's own, somebody else's, or unsure.
+
+    How it answers can't say whose it is: another Qdrant answers as ours does. So the row goes
+    by whether compose says that service of ours is running.
+
+    Args:
+        services: this install's running compose services, or None when compose couldn't say.
+    """
+    name = service.removesuffix("-grpc")
+    alike = _answers_like(port, service, http_get)
+    if services is not None and name in services:
+        # Taken but not answering: a container of ours that is still starting looks like that.
+        detail = f"already ours ({service})" if alike else f"already ours ({service}, starting)"
+        return CheckResult(f"port {port}", True, detail)
+    if not alike:
+        return CheckResult(f"port {port}", False, f"taken by something that isn't {service}")
+    if services is None:
+        detail = f"answers like {service}; I couldn't ask docker whether it's this install's"
+        return CheckResult(f"port {port}", True, detail, warn=True)
+    return CheckResult(f"port {port}", False, f"taken by another {service}, not this install's")
 
 
 def _disk_row(free, limits):
@@ -68,6 +91,15 @@ def _disk_row(free, limits):
     warn = free_gb < want
     detail = f"{takes}want {want}+" if takes and warn else f"want {want}+ for comfort"
     return CheckResult("disk", True, f"{free_gb} GB free ({detail})", warn=warn)
+
+
+def _memory_row(memory):
+    """The row for the containers' memory: never a stop, since a small stack may still fit."""
+    gib = f"{memory / 2**30:.0f} GB for containers"
+    if not stack.low_memory(memory):
+        return CheckResult("memory", True, gib)
+    detail = f"{gib} (want 6-8; the search model alone takes about 2.3)"
+    return CheckResult("memory", True, detail, warn=True, fix=docker_ladder.MORE_MEMORY)
 
 
 def run_preflight(
@@ -92,8 +124,8 @@ def run_preflight(
         connect: callable(port) -> bool (something listening?); injected in tests.
         disk_limits: the `disk_room.DiskLimits` that fit this machine and install.
         running: callable() -> the names of this install's running compose services (None
-            when compose couldn't say). Asked only about a port that is taken and doesn't
-            answer: a container of ours that is still starting looks just like that.
+            when compose couldn't say). Asked once, and only when a port is taken: it is what
+            tells this install's servers from others that answer the same way.
     """
     import shutil
 
@@ -110,23 +142,13 @@ def run_preflight(
 
     results.append(_disk_row(disk_usage(disk_path).free, disk_limits))
 
+    taken = {port for port in PORT_SERVICES if connect(port)}
+    services = running() if taken and running is not None else None
     for port, service in PORT_SERVICES.items():
-        if not connect(port):
-            results.append(CheckResult(f"port {port}", True, f"free ({service})"))
-        elif _classify_port(port, service, http_get):
-            results.append(CheckResult(f"port {port}", True, f"already ours ({service})"))
-        elif running is not None and service.removesuffix("-grpc") in (running() or ()):
-            results.append(
-                CheckResult(f"port {port}", True, f"already ours ({service}, still starting)")
-            )
+        if port in taken:
+            results.append(_taken_row(port, service, http_get, services))
         else:
-            results.append(
-                CheckResult(
-                    f"port {port}",
-                    False,
-                    f"taken by something that isn't {service}",
-                )
-            )
+            results.append(CheckResult(f"port {port}", True, f"free ({service})"))
 
     # Bounded, and diagnosed: an unreachable daemon reports the reason docker gave
     # (a dead socket, a stale context, no answer in time) rather than the bare
@@ -135,4 +157,6 @@ def run_preflight(
     info = docker_probe.docker_info(run)
     diag = docker_probe.diagnose(run, info)
     results.append(CheckResult("docker", info.rc == 0, docker_probe.short_detail(diag)))
+    if info.rc == 0 and (memory := stack.runtime_memory_bytes(run)) is not None:
+        results.append(_memory_row(memory))
     return results

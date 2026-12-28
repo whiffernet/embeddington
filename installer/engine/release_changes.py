@@ -167,7 +167,16 @@ def legacy_cursor(ctx) -> Path:
 
 
 def wired(ctx) -> Wiring:
-    """`connect`, with any failure turned into its card."""
+    """`connect`, with any failure turned into its card.
+
+    Raises:
+        SetupError: EMB-24 when the stores answering on localhost aren't this install's (every
+            release change writes to them) or can't be checked, or the card of what
+            `connect` raised.
+    """
+    from installer import port_owner
+
+    port_owner.require_ours(ctx.run, ctx.http_get, ctx.repo_root)
     with as_cards():
         return connect(ctx)
 

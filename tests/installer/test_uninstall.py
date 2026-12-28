@@ -13,6 +13,7 @@ a later "n" also keeps them.
 import io
 import tempfile
 
+import pytest
 from rich.console import Console
 
 from installer import uninstall
@@ -70,6 +71,7 @@ def drive(
     crontab="",
     run=None,
     http_get=None,
+    list_databases=None,
     platform="linux",
 ):
     """Run run_uninstall fully faked; returns (rc, recorder, console_output)."""
@@ -86,7 +88,7 @@ def drive(
         env={"EMBEDDINGTON_HOME": str(repo / "state")},
         home=repo,
         http_get=http_get if http_get is not None else FakeHttp({":6333/collections": qdrant}),
-        list_databases=lambda: list(dbs),
+        list_databases=list_databases or (lambda: list(dbs)),
         crontab_text=crontab,
         platform=platform,
         input_fn=lambda: next(it),
@@ -162,10 +164,10 @@ def test_acknowledgment_precedes_the_typed_gate_and_then_deletes(tmp_path):
 
 
 def test_foreign_arango_database_is_named(tmp_path):
-    _, foreign = uninstall.inspect_stores(
+    foreign = uninstall.inspect_stores(
         FakeHttp({":6333/collections": KNOWN_QDRANT}),
         lambda: ["technology_kg", "_system", "secret_side_project"],
-    )
+    ).foreign
     assert foreign == ["arango db: secret_side_project"]
 
 
@@ -174,10 +176,10 @@ def test_a_v3_schema_technology_kg_is_not_foreign(tmp_path):
     collection-scoped -- it never enumerates entities_v2 vs entities_v3 inside
     technology_kg, so a v3-cutover install (Task 5) must not need, and does not
     get, a code change here to keep passing this check."""
-    _, foreign = uninstall.inspect_stores(
+    foreign = uninstall.inspect_stores(
         FakeHttp({":6333/collections": KNOWN_QDRANT}),
         lambda: ["technology_kg", "_system"],
-    )
+    ).foreign
     assert foreign == []
 
 
@@ -395,11 +397,11 @@ class StackAwareHttp:
 
     def __call__(self, url, timeout=5):
         if self.run.stack_down:
-            raise OSError(f"connection refused (containers are gone): {url}")
+            raise ConnectionRefusedError(f"connection refused (containers are gone): {url}")
         for fragment, reply in self.responses.items():
             if fragment in url:
                 return reply
-        raise OSError(f"connection refused: {url}")
+        raise ConnectionRefusedError(f"connection refused: {url}")
 
 
 def test_foreign_data_is_still_detectable_after_the_containers_are_removed(tmp_path):
@@ -570,3 +572,88 @@ def test_linux_never_lists_claude_desktop(tmp_path):
     rc, _, out = drive(tmp_path, ["n", "n", "n", "n", "n"], platform="linux")
     assert rc == 0
     assert "Claude Desktop" not in out
+
+
+def test_another_server_on_our_port_is_not_taken_for_a_look_inside(tmp_path):
+    """A tunnel on 6333 would answer for our volume: its tidy list says nothing about ours.
+    With nobody to ask, the data is kept: closing the tunnel makes a real look possible."""
+    from tests.installer.test_port_owner import OURS, THEIRS, inside, telemetry
+
+    class Run(MapRun):
+        def __call__(self, cmd, **kwargs):
+            reply = super().__call__(cmd, **kwargs)
+            return inside(OURS) if cmd[:3] == ["docker", "compose", "exec"] else reply
+
+    def look(host_id, answers=()):
+        answers = list(answers)
+        http = FakeHttp(
+            {":6333/collections": KNOWN_QDRANT, ":6333/telemetry": (200, telemetry(host_id))}
+        )
+        where = tmp_path / host_id
+        where.mkdir()
+        run = Run()
+        said = drive(where, answers, assume_yes=not answers, really=True, run=run, http_get=http)[2]
+        return said, any("volume rm" in c and "qdrant_storage" in c for c in joined(run))
+
+    said, deleted = look(THEIRS)
+    assert "EMB-61" in said and "their ports" in said
+    assert "Data volumes KEPT" in said and not deleted
+    said, deleted = look(OURS)
+    assert "EMB-61" not in said and deleted
+
+
+def _deletes_data(run):
+    return any("volume rm" in c and "qdrant_storage" in c for c in joined(run))
+
+
+def _locked_out():
+    raise PermissionError("[HTTP 401][ERR 11] not authorized to execute this request")
+
+
+class ArangoUp(FakeHttp):
+    """Qdrant answers with ``collections``; something on 8529 answers too, asking for a login."""
+
+    def __init__(self, collections):
+        super().__init__({":6333/collections": collections, ":8529/": (401, "")})
+
+
+def test_unattended_keeps_foreign_data_found_before_arango_refused_our_password(tmp_path):
+    """What Qdrant showed was forgotten when ArangoDB then failed, and the volume deleted."""
+    run = MapRun()
+    http = ArangoUp(FOREIGN_QDRANT)
+    kw = {"run": run, "http_get": http, "list_databases": _locked_out}
+    _, _, out = drive(tmp_path, [], assume_yes=True, really=True, **kw)
+    assert "my_precious_data" in out and "KEPT" in out and not _deletes_data(run)
+
+
+@pytest.mark.parametrize(
+    ("http", "list_databases"),
+    [
+        (ArangoUp(KNOWN_QDRANT), _locked_out),
+        (ArangoUp((503, KNOWN_QDRANT[1])), lambda: ["technology_kg"]),
+        (ArangoUp((200, "<html>")), lambda: ["technology_kg"]),
+    ],
+    ids=["arango-refuses-us", "qdrant-isnt-ready", "not-qdrant"],
+)
+def test_unattended_keeps_the_data_of_a_running_store_it_couldnt_look_into(
+    tmp_path, http, list_databases
+):
+    """It may be another server through a tunnel, or our own with another password. Either way
+    a look is possible once that is put right, and a person can still delete without one."""
+    run = MapRun()
+    kw = {"run": run, "http_get": http, "list_databases": list_databases}
+    _, _, out = drive(tmp_path, [], assume_yes=True, really=True, **kw)
+    assert "EMB-61" in out and "KEPT" in out and "without --yes" in out
+    assert not _deletes_data(run)
+
+
+def test_unattended_still_deletes_when_the_stack_isnt_running(tmp_path):
+    """Nothing to look at, and --really-delete-data was asked for: a broken stack uninstalls."""
+
+    def nobody_there():
+        raise ConnectionAbortedError("Can't connect to host(s) within limit (3)")
+
+    run = MapRun()
+    kw = {"run": run, "http_get": FakeHttp(), "list_databases": nobody_there}
+    _, _, out = drive(tmp_path, [], assume_yes=True, really=True, **kw)
+    assert "EMB-61" in out and _deletes_data(run)

@@ -1,11 +1,16 @@
 """The install flow's first two screens: what I found, and review your choices."""
 
 import copy
+import textwrap
 import threading
+from types import SimpleNamespace
 
 from textual.app import App
 from textual.widgets import Button, Collapsible, DataTable, Input, Select, Static
 
+from installer import docker_ladder, stack
+from installer.engine import findings
+from installer.runner import RunResult
 from installer.tui.app import EmbeddingtonApp
 from installer.tui.bridge import Finding
 from installer.tui.demo import FakeBridge, FakeFlowRunner
@@ -213,6 +218,25 @@ def test_welcome_fits_a_small_window_without_scrolling_sideways():
         # What the table had to cut is whole in the detail line.
         assert str(table.get_row_at(0)[2]).endswith("…")
         assert long in str(app.screen.query_one("#found-detail").render())
+
+    run_app(app, scenario, size=(80, 24))
+
+
+def test_too_little_memory_is_shown_with_the_whole_way_out(monkeypatch):
+    """In an 80-column window, with nothing of the commands cut off."""
+    monkeypatch.setattr(stack, "detect_total_ram_bytes", lambda _run: 16 * 2**30)
+    small = SimpleNamespace(run=lambda _cmd, **_kw: RunResult(0, f"{2 * 2**30}\n", ""))
+    row = findings._memory_finding(small)
+    bridge = FakeBridge()
+    bridge.findings_data = [row]
+    app = Host(lambda: WelcomeScreen(bridge))
+
+    async def scenario(pilot):
+        await settle(pilot)
+        assert str(app.screen.query_one(DataTable).get_row_at(0)[2]) == row.value  # not cut
+        said = str(app.screen.query_one("#found-detail").render())
+        assert docker_ladder.MORE_MEMORY in said and "wants about 6-8 GB" in said
+        assert len(textwrap.wrap(said, 76)) <= 4  # the most lines app.tcss gives it
 
     run_app(app, scenario, size=(80, 24))
 

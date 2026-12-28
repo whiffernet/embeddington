@@ -2,6 +2,7 @@
 
 import pytest
 
+from installer import port_owner
 from installer.runner import RunResult
 
 
@@ -15,6 +16,14 @@ def _state_dir_in_tmp(tmp_path, monkeypatch):
     resolution sets or deletes the variables itself.
     """
     monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path))
+
+
+@pytest.fixture(autouse=True)
+def pauses(monkeypatch):
+    """The ownership check's waits between tries, recorded instead of slept."""
+    slept = []
+    monkeypatch.setattr(port_owner, "_pause", slept.append)
+    return slept
 
 
 class FakeRun:
@@ -40,7 +49,7 @@ class FakeRun:
 
 
 class FakeHttp:
-    """Maps url-substring -> (status, body); anything unmapped raises OSError."""
+    """Maps url-substring -> (status, body); nothing listens at anything unmapped."""
 
     def __init__(self, responses=None):
         self.responses = dict(responses or {})
@@ -53,7 +62,7 @@ class FakeHttp:
                 if isinstance(reply, Exception):
                     raise reply
                 return reply
-        raise OSError(f"connection refused: {url}")
+        raise ConnectionRefusedError(f"connection refused: {url}")
 
 
 @pytest.fixture

@@ -140,7 +140,7 @@ and Claude Desktop:
 **1. It checks your machine:** Python, free disk, the four ports the stack needs, and a container
 runtime. No runtime? It offers to set one up for you (OrbStack or Colima on a Mac), and asks first.
 
-![The installer's checklist: Python, disk space, four free ports and Docker, each with a green tick](docs/images/install-1-check.svg)
+![The installer's checklist: Python, disk space, four free ports, Docker and memory, each with a green tick](docs/images/install-1-check.svg)
 
 **2. It starts the local databases, asks which releases you want, and loads them.** Enter
 takes all three. The first run builds the embedder and downloads about 1.7 GB of release

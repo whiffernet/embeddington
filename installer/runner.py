@@ -5,6 +5,7 @@ are the only production implementations, and the only places the installer touch
 subprocess or the network directly.
 """
 
+import http.client
 import subprocess
 import urllib.error
 import urllib.request
@@ -68,10 +69,13 @@ def http_get(url, timeout=5):
         and rejection are different answers here.
 
     Raises:
-        OSError / urllib.error.URLError: connection refused, DNS failure, timeout.
+        OSError / urllib.error.URLError: connection refused, DNS failure, timeout, or an
+            answer that isn't HTTP.
     """
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
             return resp.status, resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read().decode("utf-8", errors="replace")
+    except http.client.HTTPException as exc:  # it answered, but not in HTTP (an SSH server, say)
+        raise OSError(f"no HTTP answer: {type(exc).__name__}") from exc

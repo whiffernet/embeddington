@@ -368,6 +368,8 @@ class DemoMachine:
         python = str(mcp_env.mcp_python(CLONE))
         if argv in (["docker", "info"], ["pgrep", "-x", "cron"]) or argv[0] == "open":
             return _ok()
+        if argv == ["docker", "info", "--format", "{{.MemTotal}}"]:
+            return _ok("8326000000\n")  # a virtual machine made with 8 GB
         if argv == ["docker", "compose", "version"]:
             return _ok("Docker Compose version v2.31.0\n")
         if argv == ["docker", "compose", "up", "-d", "--build"]:
