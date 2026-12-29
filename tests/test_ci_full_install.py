@@ -158,13 +158,25 @@ def world(tmp_path, monkeypatch):
         def log_message(self, *_args):
             pass
 
-    qdrant = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Keyed)
-    threading.Thread(target=qdrant.serve_forever, args=(0.01,), daemon=True).start()
+    qdrant, stop = http.server.HTTPServer(("127.0.0.1", 0), Keyed), threading.Event()
+    qdrant.timeout = 0.05
+
+    def serve():
+        while not stop.is_set():
+            qdrant.handle_request()
+
+    serving = threading.Thread(target=serve, daemon=True)
+    serving.start()
     monkeypatch.setattr(ci, "QDRANT_URL", f"http://127.0.0.1:{qdrant.server_port}")
     monkeypatch.setattr(ci, "SEARCH_TIMEOUT", 5)
     monkeypatch.setattr(ci, "GONE_TIMEOUT", 0.3)
     env = {"HOME": str(home), "WORLD": str(state), "PATH": f"{tool.parent}:{os.defpath}"}
     yield type("World", (), dict(checkout=checkout, home=home, state=state, env=env))
+    # Closing the socket under a server that still runs leaves its thread spinning: it slowed
+    # every later test so much that CI ran out of time.
+    stop.set()
+    serving.join(10)
+    assert not serving.is_alive()
     qdrant.server_close()
 
 
