@@ -34,7 +34,7 @@ CHECKOUT = Path(__file__).resolve().parents[1]
 QDRANT_URL = "http://127.0.0.1:6333"
 # Compose names the project after the folder its file is in, and labels all it makes with it.
 PROJECT = "label=com.docker.compose.project=consumer"
-CORE_ROWS = {"env", "containers", "embed", "stores", "cursor", "mcp deps", "mcp tools"}
+CORE_ROWS = {"consumer/.env", "containers", "embed", "stores", "cursor", "mcp deps", "mcp tools"}
 CLAUDE_ROW = "mcp reach"
 CLAUDE_NAME = "embeddington-local"
 # The first start builds the search model's image and downloads the model and the release.

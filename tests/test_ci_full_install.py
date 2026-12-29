@@ -70,7 +70,8 @@ elif me == "embeddington":
     updated = (world / "updated").exists()
     if args[0] == "check":
         rows = [{{"name": n, "ok": True, "detail": ""}} for n in
-                ("env", "containers", "embed", "stores", "cursor", "mcp deps", "mcp tools")]
+                ("consumer/.env", "containers", "embed", "stores", "cursor", "mcp deps",
+                 "mcp tools")]
         reach = shutil.which("claude") is not None and fault != "not-registered"
         rows.append({{"name": "mcp reach", "ok": reach, "detail": "this clone only"}})
         if fault == "row-red" or (fault == "red-after-update" and updated):
@@ -201,6 +202,15 @@ def test_a_good_install_passes_every_step(world, capfd):
     mine = [args[0] for args in _calls(world, "embeddington")]
     assert mine == ["check", "update", "check", "uninstall"]
     assert _calls(world, "embeddington")[-1] == ["uninstall", "--yes", "--really-delete-data"]
+
+
+def test_the_rows_it_insists_on_are_the_ones_the_real_check_prints():
+    """The stand-in prints whatever it is told to, so ask the real check for its names."""
+    from installer import cli
+    from tests.installer.test_cli import Recorder, make_deps
+
+    _preflight, rows, _healthy = cli._doctor_rows(make_deps(Recorder()))
+    assert ci.CORE_ROWS | {ci.CLAUDE_ROW} <= {name for name, _ok, _detail in rows}
 
 
 def test_the_installed_command_takes_every_option_the_script_gives_it(world):
