@@ -509,3 +509,53 @@ async def test_can_read_collection_is_false_on_401():
 
     c = QdrantSearchClient("http://x:6333", "technology", transport=httpx.MockTransport(handler))
     assert await c.can_read_collection("technology") is False
+
+
+# ---------------------------------------------------------------------------
+# A key made while this server is running. The installer gives an older install a
+# key on its next update; a Claude session that is open then must keep working.
+# ---------------------------------------------------------------------------
+
+
+def _qdrant_with(key, seen):
+    """A Qdrant that wants ``key`` and writes down what it was asked with."""
+
+    def handler(request):
+        sent = request.headers.get("api-key")
+        seen.append(sent)
+        return httpx.Response(200 if sent == key else 401, json={"result": []})
+
+    return httpx.MockTransport(handler)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("started_with", [None, "an-old-or-foreign-key"])
+async def test_a_refused_request_is_asked_again_with_the_newest_key(started_with):
+    seen, keys = [], iter([None, "made-later"])
+    c = QdrantSearchClient(
+        "http://127.0.0.1:6333",
+        "technology",
+        api_key=started_with,
+        newest_key=lambda: next(keys, "made-later"),
+        transport=_qdrant_with("made-later", seen),
+    )
+    with pytest.raises(QdrantError, match="401"):
+        await c.search([0.1] * 4)  # there is no newer one yet
+    assert await c.search([0.1] * 4) == []
+    assert await c.search([0.1] * 4) == []  # and it is remembered
+    assert seen == [started_with, started_with, "made-later", "made-later"]
+
+
+@pytest.mark.asyncio
+async def test_a_key_that_is_refused_is_not_sent_twice():
+    seen = []
+    c = QdrantSearchClient(
+        "http://127.0.0.1:6333",
+        "technology",
+        newest_key=lambda: "wrong",
+        transport=_qdrant_with("right", seen),
+    )
+    for _ in range(2):
+        with pytest.raises(QdrantError, match="401"):
+            await c.search([0.1] * 4)
+    assert seen == [None, "wrong", "wrong"]

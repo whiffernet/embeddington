@@ -32,6 +32,7 @@ upload.
 """
 
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -42,7 +43,7 @@ from urllib.parse import quote
 import httpx
 import zstandard
 
-from consumer import lexical_index, writers
+from consumer import lexical_index, qdrant_key, writers
 from consumer.baseline_import import GRAPH_NAME, import_baseline
 from embeddington.apply import schema_names
 from embeddington.errors import EmbeddingtonError
@@ -86,17 +87,24 @@ def restore_qdrant_snapshot(qdrant_url, collection, snapshot_path):
     """Recover a Qdrant snapshot into ``collection`` via the upload API (creates it).
 
     Uses ``curl`` to stream the (large) snapshot file as multipart form data, so the
-    whole snapshot is never buffered in memory.
+    whole snapshot is never buffered in memory. Qdrant's key goes in on stdin: any user of
+    this computer can read a running command's arguments.
 
     Args:
         qdrant_url: Base URL of the local Qdrant (e.g. http://localhost:6333).
         collection: Target collection name.
         snapshot_path: Path to the decompressed ``.snapshot`` file.
     """
+    # curl's config file escapes a quote and a backslash the way JSON does.
+    config = "".join(
+        f"header = {json.dumps(f'{name}: {value}', ensure_ascii=False)}\n"
+        for name, value in qdrant_key.headers(qdrant_url).items()
+    )
     subprocess.run(
         [
             "curl",
             "-fsS",
+            *(["--config", "-"] if config else []),
             "-X",
             "POST",
             f"{qdrant_url}/collections/{collection}/snapshots/upload?priority=snapshot",
@@ -105,6 +113,7 @@ def restore_qdrant_snapshot(qdrant_url, collection, snapshot_path):
             "-F",
             f"snapshot=@{snapshot_path}",
         ],
+        input=config.encode() or None,
         check=True,
         capture_output=True,
     )
@@ -680,7 +689,7 @@ def _http_client(timeout):
     Returns:
         A fresh ``httpx.Client``.
     """
-    return httpx.Client(timeout=timeout)
+    return httpx.Client(timeout=timeout, auth=qdrant_key.sign)
 
 
 def snapshot_qdrant_collection(qdrant_url, collection, dest_dir):

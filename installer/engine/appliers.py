@@ -661,7 +661,7 @@ class MemoryCap:
             ) from exc
         was = f"it was {old}" if old else "it wasn't set before"
         try:
-            stack.compose_up(ctx.run, env.parent)
+            new_key = stack.compose_up(ctx.run, env.parent)
         except SetupError as exc:
             raise SetupError(
                 exc.code,
@@ -672,7 +672,16 @@ class MemoryCap:
                 fix_command=exc.fix_command,
                 evidence=exc.evidence,
             ) from exc
-        return f"Set ARANGO_MEMORY_CAP to {value} ({was}) and recreated the containers."
+        return _with_key_note(
+            f"Set ARANGO_MEMORY_CAP to {value} ({was}) and recreated the containers.", new_key
+        )
+
+
+def _with_key_note(said, new_key):
+    """``said``, and that Qdrant got its key when starting the containers made one."""
+    from installer import stack
+
+    return f"{said} {stack.KEY_NOTE}" if new_key else said
 
 
 class NetworkAccess:
@@ -689,9 +698,13 @@ class NetworkAccess:
     _CLOSED = "Only this computer can connect to embeddington's databases."
     _OPEN = "Other computers on your network can connect to embeddington's databases too."
     _RISK = (
-        "Qdrant (ports 6333 and 6334) and the search model (8100) have no login: anyone on "
-        "the same network can read, change or delete what Qdrant holds. ArangoDB (8529) asks "
-        "for its password."
+        "Qdrant and ArangoDB ask for their key and password; the search model (port 8100) has "
+        "no login. What goes over the network is not encrypted, the key and the password "
+        "included, so do this only on a network you trust."
+    )
+    _HAND_OVER = (
+        "The other computer needs two lines of consumer/.env: QDRANT__SERVICE__API_KEY (there "
+        "it is called QDRANT_API_KEY) and ARANGO_ROOT_PASSWORD (there, ARANGO_PASSWORD)."
     )
 
     def _value(self, params):
@@ -746,7 +759,7 @@ class NetworkAccess:
             if value == "on"
             else "Let only this computer connect to embeddington's databases"
         )
-        after = [self._OPEN, self._RISK] if value == "on" else [self._CLOSED]
+        after = [self._OPEN, self._RISK, self._HAND_OVER] if value == "on" else [self._CLOSED]
         before = [self._OPEN if open_now else self._CLOSED]
         if is_open is None:
             before.append("That is the setting: the containers aren't running or didn't say.")
@@ -820,7 +833,7 @@ class NetworkAccess:
                 fix_command=f"{network_access.SET_COMMAND} {value}",
             ) from exc
         try:
-            stack.compose_up(ctx.run, env.parent)
+            new_key = stack.compose_up(ctx.run, env.parent)
         except SetupError as exc:
             back = f"put {key} back to {old}" if old else f"remove the {key} line"
             raise SetupError(
@@ -831,8 +844,10 @@ class NetworkAccess:
                 evidence=exc.evidence,
             ) from exc
         if value == "on":
-            return "Other computers can connect now, on ports 6333, 6334, 8529 and 8100."
-        return "Only this computer can connect now."
+            said = "Other computers can connect now, on ports 6333, 6334, 8529 and 8100."
+        else:
+            said = "Only this computer can connect now."
+        return _with_key_note(said, new_key)
 
 
 class CompanyCertificate:
@@ -966,7 +981,7 @@ class CompanyCertificate:
                 fix_command="embeddington propose company-certificate",
             ) from exc
         try:
-            stack.compose_up(ctx.run, Path(ctx.repo_root) / "consumer")
+            new_key = stack.compose_up(ctx.run, Path(ctx.repo_root) / "consumer")
         except SetupError as exc:
             raise SetupError(
                 exc.code,
@@ -976,7 +991,9 @@ class CompanyCertificate:
                 fix_command=exc.fix_command,
                 evidence=exc.evidence,
             ) from exc
-        return "The search model's container now trusts this network's certificate."
+        return _with_key_note(
+            "The search model's container now trusts this network's certificate.", new_key
+        )
 
 
 _COLIMA_FIX = (

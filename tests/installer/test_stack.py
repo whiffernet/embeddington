@@ -1,5 +1,6 @@
 """Stack step: env generation (password hygiene), compose, readiness waits."""
 
+import itertools
 import os
 import types
 
@@ -22,6 +23,69 @@ def test_ensure_env_file_generates_600_and_never_echoes(tmp_path, capsys):
 def test_a_new_env_file_keeps_the_stores_to_this_computer(tmp_path):
     env = stack.ensure_env_file(tmp_path, token_fn=lambda n: "t")
     assert "EMBEDDINGTON_BIND_ADDRESS=127.0.0.1\n" in env.read_text()
+
+
+KEY = "QDRANT__SERVICE__API_KEY"
+
+
+def test_a_new_env_file_has_a_qdrant_key(tmp_path):
+    tokens = iter(["password", "qdrant-key"])
+    text = stack.ensure_env_file(tmp_path, token_fn=lambda n: next(tokens)).read_text()
+    assert "ARANGO_ROOT_PASSWORD=password\n" in text and f"{KEY}=qdrant-key\n" in text
+
+
+@pytest.mark.parametrize("line", ["", f"{KEY}=\n", f"{KEY}=   \n"])
+def test_starting_the_containers_makes_a_key_when_there_is_none(tmp_path, line):
+    """A blank one would lock everybody out: Qdrant then refuses every key."""
+    env = tmp_path / ".env"
+    env.write_text(f"ARANGO_ROOT_PASSWORD=pw\n{line}OTHER=1\n")
+    env.chmod(0o600)
+    during = []
+    stack.compose_up(
+        lambda *a, **k: during.append(env.read_text()) or RunResult(0, "", ""), tmp_path
+    )
+    key = stack.env_file.read_key(env, KEY)
+    assert len(key) >= 32 and f"{KEY}={key}\n" in during[0]  # there before Qdrant starts
+    assert env.read_text().count(KEY) == 1 and "OTHER=1\n" in env.read_text()
+    assert env.stat().st_mode & 0o777 == 0o600
+    stack.compose_up(FakeRun(), tmp_path)
+    assert stack.env_file.read_key(env, KEY) == key  # made once
+
+
+def test_compose_is_handed_the_key_in_the_file_whatever_the_shell_exports(tmp_path, monkeypatch):
+    monkeypatch.setenv(KEY, "CANARY-exported")
+    (tmp_path / ".env").write_text(f"ARANGO_ROOT_PASSWORD=pw\n{KEY}=CANARY-file\n")
+    run = FakeRun()
+    stack.compose_up(run, tmp_path)
+    assert run.calls[0]["env"][KEY] == "CANARY-file"
+
+
+def test_a_key_qdrant_refuses_stops_the_wait_and_says_what_to_do():
+    http = FakeHttp({":6333/collections": (401, "Must provide an API key")})
+    with pytest.raises(SetupError) as err:
+        stack.wait_for_services(
+            buffer_console(), http, sleep=lambda _s: None, clock=itertools.count(0, 600).__next__
+        )
+    assert err.value.code == "EMB-33" and KEY in err.value.fix
+    assert "embeddington start" in err.value.fix
+
+
+def test_the_person_is_told_once_that_qdrant_has_a_key_now(tmp_path):
+    (tmp_path / ".env").write_text("ARANGO_ROOT_PASSWORD=pw\n")
+    assert stack.compose_up(FakeRun(), tmp_path) is True
+    assert stack.compose_up(FakeRun(), tmp_path) is False
+
+
+def test_a_failed_start_never_shows_the_key(tmp_path):
+    (tmp_path / ".env").write_text(f"ARANGO_ROOT_PASSWORD=pw\n{KEY}=CANARY-qdrant\n")
+    run = FakeRun(
+        [RunResult(1, "", ""), RunResult(0, "", ""), RunResult(0, "key CANARY-qdrant", "")]
+    )
+    noted = []
+    with pytest.raises(SetupError) as err:
+        stack.compose_up(run, tmp_path, note=noted.append)
+    assert "***REDACTED***" in noted[0]
+    assert "CANARY" not in noted[0] + err.value.evidence.output_tail
 
 
 def test_an_exported_address_never_opens_the_ports(tmp_path, monkeypatch):

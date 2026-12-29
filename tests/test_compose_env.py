@@ -105,6 +105,26 @@ def test_the_memory_cap_is_still_read_from_the_file(layout):
     assert int(arango["mem_limit"]) == 2 * 1024**3
 
 
+# --- Qdrant's key ------------------------------------------------------------------------
+
+_KEY = "QDRANT__SERVICE__API_KEY"
+
+
+def test_qdrant_gets_its_key_and_nobody_elses(layout):
+    with (layout / ".env").open("a") as env:
+        env.write(f"{_KEY}=CANARY-key\n")
+    services = _services(layout, {})
+    assert services["qdrant"]["environment"] == {_KEY: "CANARY-key"}  # not Arango's password
+    assert _KEY not in (services["embed"].get("environment") or {})
+
+
+def test_without_a_key_qdrant_gets_none_rather_than_a_blank_one(layout):
+    """The update that brings the key in is still run by the old code, which makes none. Qdrant
+    would take a blank key for one nobody has, and refuse everybody."""
+    given = _services(layout, {})["qdrant"].get("environment") or {}
+    assert given.get(_KEY) is None
+
+
 # --- the arango container refuses an empty or missing password (issue 193) ---------------
 # env_file has no fail-fast: an empty ARANGO_ROOT_PASSWORD= reaches the container as an
 # empty string, and Arango would create a store whose root password is empty. A guard in

@@ -1141,7 +1141,7 @@ def _update_body(console, deps, args, input_fn, cards, steps):
 
     steps.begin("stack")
     ui.rule(console, "Local stack")
-    deps["compose_up"](console)  # up -d --build: cache-cheap no-op when unchanged,
+    new_key = deps["compose_up"](console)  # up -d --build: cache-cheap no-op when unchanged,
     # and the only thing that lands embed code changes
     _wait_for_services(console, deps, args, input_fn)
 
@@ -1222,6 +1222,8 @@ def _update_body(console, deps, args, input_fn, cards, steps):
     console.print(command_line)
     _show_release_cards(console, cards)
     _waiting_section(console, deps)
+    if new_key:
+        _say_key_note(console)
     ports = deps["network_notice"]()
     if ports:
         console.print(f"  Network:  {ports}", style="yellow", markup=False, soft_wrap=True)
@@ -1415,13 +1417,15 @@ def _cursor_row(st):
 
 
 def _stores_row(st):
-    """The doctor's ``stores`` row, saying why when Arango refused consumer/.env's password.
+    """The doctor's ``stores`` row, saying why when a store refused consumer/.env's login.
 
     A 401 used to read as "empty". Its likeliest cause is a shell-exported
     ARANGO_ROOT_PASSWORD that set the store's password when the store was created (issue
     193); the row names it only when this process exports a different value, and never
     shows either password: the state carries only whether they differ.
     """
+    if st.qdrant_unauthorized:
+        return ("stores", False, state.REFUSED_KEY)
     if not st.arango_unauthorized:
         return ("stores", st.stores_populated, "populated" if st.stores_populated else "empty")
     return ("stores", False, state.refused_store_login_text(st.exported_password_differs))
@@ -1828,6 +1832,16 @@ def _not_installed_error(verb):
     )
 
 
+def _say_key_note(console):
+    console.print(f"  Qdrant:   {stack.KEY_NOTE}", style="yellow", markup=False, soft_wrap=True)
+
+
+def _start_containers(console, deps):
+    """Start the containers, and say so when that gave an older install's Qdrant its key."""
+    if deps["compose_up"](console):
+        _say_key_note(console)
+
+
 def _start_flow(console, deps, args, input_fn):
     """Bring the stack up: Docker (never installed unattended), compose, readiness.
 
@@ -1844,7 +1858,7 @@ def _start_flow(console, deps, args, input_fn):
     """
     ui.rule(console, "Local stack")
     deps["ensure_docker"](console, args.yes, input_fn)
-    deps["compose_up"](console)
+    _start_containers(console, deps)
     _wait_for_services(console, deps, args, input_fn)
     st = deps["detect_state"](console)
     if st.containers_running and st.embed_running:
@@ -1972,7 +1986,7 @@ def _install_body(console, deps, st, args, input_fn, cards, steps):
     deps["ensure_env"](console)
     password = deps["read_password"](console)
     if not (st.containers_running and st.embed_running):
-        deps["compose_up"](console)
+        _start_containers(console, deps)
     _wait_for_services(console, deps, args, input_fn)
 
     steps.begin("graph")

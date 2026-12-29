@@ -150,7 +150,20 @@ connects, see [EMB-55](#emb-55).
 The databases now answer only the computer they run on. They used to answer every computer on
 your network, with no login on Qdrant. If you do use them from another computer, run
 `embeddington settings set stack.network_access on` on the one that has embeddington, or use
-an SSH tunnel: [who can connect](configuration.md#who-can-connect) has both.
+an SSH tunnel: [who can connect](configuration.md#who-can-connect) has both. Either way the
+other computer also needs [Qdrant's key](#qdrant-401).
+
+<a id="qdrant-401"></a>
+### "Must provide an API key" (Qdrant, HTTP 401)
+
+Qdrant asks for a key now. It's the `QDRANT__SERVICE__API_KEY` line in `consumer/.env`, and
+embeddington and Claude read it there by themselves. Your own scripts, Qdrant's dashboard and
+other computers need it from you:
+[the key and the password](configuration.md#the-key-and-the-password).
+
+If **embeddington itself** says Qdrant refuses the key, the running Qdrant was started with
+another one, usually because the line was changed by hand. Run `embeddington start`: it starts
+Qdrant with the key in the file, and your data stays.
 
 ### "I moved the folder, and now nothing finds embeddington"
 
@@ -395,7 +408,12 @@ see why; a plain retry (`docker compose up -d --build`) resumes a dropped downlo
 cleanly.
 
 <a id="emb-33"></a>
-### EMB-33 — no usable ArangoDB password
+### EMB-33 — no usable ArangoDB password, or Qdrant refuses its key
+
+**If it says Qdrant refuses the key**, delete the `QDRANT__SERVICE__API_KEY` line from
+`consumer/.env` and run `embeddington start`. That makes a new key, and your data stays. If it
+says so again, something else answers on port 6333, such as a tunnel to another server: close
+it first. Everything below is about the password.
 
 `consumer/.env` either doesn't exist, or exists but its `ARANGO_ROOT_PASSWORD` is
 empty or still the placeholder `change-me`. Re-run the installer to generate one, or

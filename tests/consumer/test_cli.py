@@ -1,3 +1,6 @@
+import base64
+import http.server
+import threading
 import types
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -258,6 +261,65 @@ def test_preflight_rejects_bad_arango_credentials(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         cli._preflight(ns)
     assert "consumer/.env" in str(exc.value), "the 401 message must tell the user the fix"
+
+
+@pytest.mark.parametrize("key", ["CANARY-key", None])
+def test_preflight_asks_qdrant_with_its_key_and_says_when_it_is_refused(monkeypatch, key):
+    import urllib.error
+
+    monkeypatch.setattr(cli.qdrant_key, "headers", lambda _url: {"api-key": key} if key else {})
+    asked = []
+
+    def refuse(req, timeout=None):
+        asked.append(req.get_header("Api-key"))
+        raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
+
+    monkeypatch.setattr("consumer.cli.urllib.request.urlopen", refuse)
+    with pytest.raises(SystemExit) as exc:
+        cli._preflight(cli._build_parser().parse_args(["update"]))
+    assert asked == [key]
+    said = str(exc.value)
+    assert "refused the key" in said and "not reachable" not in said and "CANARY" not in said
+
+
+def test_preflight_keeps_both_logins_from_where_a_redirect_points(monkeypatch):
+    """Real servers: what is asked sends the reader on to another one, which must learn nothing."""
+    monkeypatch.setenv("QDRANT_API_KEY", "CANARY-key")
+    monkeypatch.setenv("ARANGO_ROOT_PASSWORD", "CANARY-pw")  # a failure prints what was sent
+    monkeypatch.delenv("ARANGO_PASSWORD", raising=False)
+    first, second = [], []
+
+    def serve(seen, to=None):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.path, self.headers["api-key"], self.headers["Authorization"]))
+                self.send_response(302 if to else 200)
+                if to:
+                    self.send_header("Location", to + self.path)
+                self.end_headers()
+
+            def log_message(self, *_args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        server.timeout = 10
+
+        def answer_two():
+            with server:
+                server.handle_request()
+                server.handle_request()
+
+        threading.Thread(target=answer_two, daemon=True).start()
+        return f"http://127.0.0.1:{server.server_port}"
+
+    here = serve(first, to=serve(second))
+    cli._preflight(
+        cli._build_parser().parse_args(["update", "--qdrant-url", here, "--arango-url", here])
+    )
+    assert first[0] == ("/collections", "CANARY-key", None)
+    login = base64.b64encode(b"root:CANARY-pw").decode()
+    assert first[1] == ("/_api/version", None, f"Basic {login}")
+    assert second == [("/collections", None, None), ("/_api/version", None, None)]
 
 
 def test_no_token_symbols_remain():

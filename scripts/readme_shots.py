@@ -532,7 +532,7 @@ def demo_machine(machine):
       settings file from it);
     - installer.cli._repo_root: the clone is /Users/you/embeddington (the receipt);
     - stack.read_password: the clone's consumer/.env holds a password (compose_up reads it
-      before it runs compose);
+      before it runs compose), and stack.ensure_qdrant_key: and Qdrant's key;
     - desktop.detect_desktop: Claude Desktop is in /Applications;
     - desktop.build_bundle: the extension is not written;
     - shutil.which: only the demo machine's programs exist (cron records where docker is);
@@ -558,6 +558,7 @@ def demo_machine(machine):
         patches.enter_context(mock.patch.object(pwd, "getpwuid", lambda _uid: account))
         patches.enter_context(mock.patch.object(cli, "_repo_root", lambda: CLONE))
         patches.enter_context(mock.patch.object(stack, "read_password", lambda _path: "demo"))
+        patches.enter_context(mock.patch.object(stack, "ensure_qdrant_key", lambda _path: False))
         patches.enter_context(mock.patch.object(desktop, "detect_desktop", detect))
         patches.enter_context(mock.patch.object(desktop, "build_bundle", machine.build_bundle))
         patches.enter_context(mock.patch("shutil.which", machine.which))

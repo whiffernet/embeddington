@@ -1,9 +1,10 @@
 """Whether the databases answering on localhost are this install's own.
 
 A tunnel to another server, or another project's container, answers on localhost just as this
-install's databases do. Qdrant has no login here, so an update that took such an answer for its
-own would write into somebody else's data. This is asked right before anything is written; the
-preflight's port rows (`installer.preflight`) ask the cheaper question, before an install starts.
+install's databases do. One without a login takes our key for no key at all, so an update that
+took such an answer for its own would write into somebody else's data. This is asked right
+before anything is written; the preflight's port rows (`installer.preflight`) ask the cheaper
+question, before an install starts.
 
 On Linux two servers can't share a port, but on a Mac the container runtime publishes our port
 from inside a virtual machine: our container can be running while localhost reaches a tunnel. So
@@ -34,10 +35,12 @@ _CANT_TELL_FIX = (
 
 # From inside the container: its image has bash but no curl, so bash opens the connection. Its
 # own exit code for "nothing listens here" tells a Qdrant still starting from a failed question.
+# The key is the container's own, so it never shows in a command line.
 _REFUSED_INSIDE = 7
 _ASK_INSIDE = (
     f"exec 3<>/dev/tcp/127.0.0.1/6333 || exit {_REFUSED_INSIDE}; "
-    r"printf 'GET /telemetry HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3; cat <&3"
+    r"printf 'GET /telemetry HTTP/1.0\r\nHost: localhost\r\napi-key: %s\r\n\r\n' "
+    r'"${QDRANT__SERVICE__API_KEY:-}" >&3; cat <&3'
 )
 _NO_BASH = (126, 127)  # what `docker compose exec` returns when the image can't run it
 _ASK_TIMEOUT = 15

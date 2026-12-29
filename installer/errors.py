@@ -35,7 +35,7 @@ CODES = {
     "EMB-24": "a required port is taken by something that is not embeddington",
     "EMB-31": "docker compose up failed",
     "EMB-32": "embed service did not come up",
-    "EMB-33": "consumer/.env exists but has no usable ARANGO_ROOT_PASSWORD",
+    "EMB-33": "consumer/.env has no usable ARANGO_ROOT_PASSWORD, or Qdrant refuses its key",
     "EMB-34": "update/start asked for, but nothing is installed here yet",
     "EMB-35": "couldn't stop the stack",
     "EMB-36": "the network re-signs HTTPS and the embed container doesn't trust it",

@@ -41,7 +41,8 @@ def _answers_like(port, service, http_get):
     try:
         if service == "qdrant":
             status, body = http_get(f"http://127.0.0.1:{port}/collections")
-            return status == 200 and '"result"' in body
+            # 401: it asks for a key, and ours is none or another one. Still a Qdrant.
+            return (status == 200 and '"result"' in body) or (status == 401 and "API key" in body)
         if service == "qdrant-grpc":
             # gRPC can't be asked over HTTP: it goes by the REST port beside it.
             return _answers_like(6333, "qdrant", http_get)

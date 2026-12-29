@@ -89,6 +89,7 @@ information is welcome to come to light here:
 | Variable                       | Example                       | What it points at                                                                                                                             |
 | ------------------------------ | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | `QDRANT_URL`                   | `http://127.0.0.1:6333`       | Your Qdrant instance (holds the `technology` collection).                                                                                     |
+| `QDRANT_API_KEY`               | _(unset)_                     | Its key. Unset, this install's own Qdrant gets the one in the clone's `consumer/.env`; any other gets none.                                   |
 | `ARANGO_URL`                   | `http://127.0.0.1:8529`       | Your ArangoDB instance (holds the ServiceNow graph).                                                                                          |
 | `ARANGO_DATABASE`              | `technology_kg`               | The database with `entities_v2`, `relationships_v2`, `servicenow_graph_v2`.                                                                   |
 | `ARANGO_USER`                  | `root`                        | The Arango user the server authenticates as.                                                                                                  |

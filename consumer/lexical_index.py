@@ -27,6 +27,7 @@ from typing import Any
 
 import httpx
 
+from consumer import qdrant_key
 from embeddington.errors import EmbeddingtonError
 
 
@@ -46,7 +47,7 @@ def _client(timeout: float) -> httpx.Client:
     Returns:
         A fresh ``httpx.Client``.
     """
-    return httpx.Client(timeout=timeout)
+    return httpx.Client(timeout=timeout, auth=qdrant_key.sign)
 
 
 def _extract_payload_text(payload: dict[str, Any]) -> str:

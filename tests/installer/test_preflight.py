@@ -73,6 +73,16 @@ def test_foreign_service_on_6333_is_not_ok():
     assert not by_name(run_all(http=http, ports=(6333,)), "port 6333").ok
 
 
+def test_a_qdrant_that_asks_for_a_key_is_still_a_qdrant():
+    """Without our key, or with another one: it is Qdrant, whoever's it is."""
+    http = FakeHttp({":6333/collections": (401, "Must provide an API key or an Authorization")})
+    row = by_name(run_all(http=http, ports=(6333,), services={"qdrant"}), "port 6333")
+    assert row.ok and "already ours (qdrant)" in row.detail
+    other = FakeHttp({":6333/collections": (401, "<html>Log in</html>")})
+    row = by_name(run_all(http=other, ports=(6333,), services=set()), "port 6333")
+    assert not row.ok and "isn't qdrant" in row.detail
+
+
 def test_arango_401_counts_as_ours():
     http = FakeHttp({":8529/_api/version": (401, "")})
     row = by_name(run_all(http=http, ports=(8529,), services={"arango"}), "port 8529")

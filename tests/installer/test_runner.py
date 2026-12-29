@@ -6,6 +6,7 @@ import threading
 import pytest
 
 from installer import runner
+from installer.release_choice import INDEX_URL
 
 
 def test_missing_executable_returns_rc_127_not_raise():
@@ -43,3 +44,36 @@ def test_a_server_that_doesnt_speak_http_counts_as_no_answer():
         threading.Thread(target=greet, daemon=True).start()
         with pytest.raises(OSError):
             runner.http_get(f"http://127.0.0.1:{server.getsockname()[1]}/collections")
+
+
+def test_http_get_asks_our_qdrant_with_its_key_and_nobody_else(tmp_path, monkeypatch):
+    """It fetches everything, the public list of releases too, so a QDRANT_API_KEY exported for
+    some other Qdrant must not go along. Nor may a redirect carry our own key elsewhere."""
+    (tmp_path / ".env").write_text("QDRANT__SERVICE__API_KEY=CANARY-ours\n")
+    monkeypatch.setattr(runner.qdrant_key, "ENV_FILE", tmp_path / ".env")
+    monkeypatch.setenv("QDRANT_API_KEY", "CANARY-exported")
+    sent = []
+
+    class Answer:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def read(self):
+            return b"{}"
+
+    monkeypatch.setattr(
+        runner.urllib.request, "urlopen", lambda req, timeout: sent.append(req) or Answer()
+    )
+    runner.http_get("http://127.0.0.1:6333/telemetry")
+    assert sent[0].unredirected_hdrs == {"Api-key": "CANARY-ours"} and sent[0].headers == {}
+    for url in ("http://127.0.0.1:8529/_api/version", "http://127.0.0.1:8100/", INDEX_URL):
+        runner.http_get(url)
+        assert sent[-1].header_items() == [], url
+    (tmp_path / ".env").write_text("")  # ours has no key yet: still not the exported one
+    runner.http_get("http://127.0.0.1:6333/telemetry")
+    assert sent[-1].header_items() == []

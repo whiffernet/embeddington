@@ -60,11 +60,12 @@ if _ENV_PATH.exists():
 _CONSUMER_ENV_PATH = Path(__file__).resolve().parent.parent / "consumer" / ".env"
 
 
-def _password_from_consumer_env(path):
+def _password_from_consumer_env(path, key="ARANGO_ROOT_PASSWORD"):
     """Return ARANGO_ROOT_PASSWORD from a consumer/.env, or None if unreadable/unset.
 
     Args:
         path: Path to the consumer stack's .env.
+        key: Another line to read instead.
 
     Returns:
         The password, or None. An empty assignment counts as unset.
@@ -74,7 +75,7 @@ def _password_from_consumer_env(path):
     except (OSError, UnicodeDecodeError):
         return None
     for line in lines:
-        if line.startswith("ARANGO_ROOT_PASSWORD="):
+        if line.startswith(f"{key}="):
             return line.split("=", 1)[1].strip() or None
     return None
 
@@ -230,6 +231,22 @@ def _refuse_missing_neo4j_store(exc: ModuleNotFoundError, module: str) -> NoRetu
     raise SystemExit(msg) from exc
 
 
+def _local_qdrant_key() -> str | None:
+    """The key the installer made for this install's own Qdrant, read afresh.
+
+    Returns:
+        The key, or None when there is none or QDRANT_URL is any other Qdrant: this key is
+        never offered to one.
+    """
+    try:
+        ours = _is_loopback_host(config.QDRANT_URL) and urlparse(config.QDRANT_URL).port == 6333
+    except ValueError:  # no such port
+        ours = False
+    if not ours:
+        return None
+    return _password_from_consumer_env(_CONSUMER_ENV_PATH, "QDRANT__SERVICE__API_KEY")
+
+
 def _get_qdrant(collection: str | None = None) -> QdrantSearchClient:
     """Return (or create) the cached QdrantSearchClient for a collection.
 
@@ -274,9 +291,10 @@ def _get_qdrant(collection: str | None = None) -> QdrantSearchClient:
             url=config.QDRANT_URL,
             collection=collection,
             timeout=config.HTTP_TIMEOUT,
-            # None unless QDRANT_API_KEY is set — the keyless local Qdrant the
-            # bundled compose file starts needs no credential.
+            # None unless QDRANT_API_KEY is set. The local Qdrant's own key is read
+            # from consumer/.env when it asks for one.
             api_key=config.QDRANT_API_KEY,
+            newest_key=_local_qdrant_key,
         )
     return _qdrant_clients[collection]
 
@@ -582,7 +600,16 @@ def _unmanaged_fix() -> str:
             urls.append(url)
     named = " and ".join(urls) or "the stack"
     if refused:
-        return f"check the address and login set for {named}, then restart this MCP server"
+        said = f"check the address and login set for {named}, then restart this MCP server"
+        if _service_state.get("qdrant") != "error" or config.STORE == "neo4j":
+            return said
+        if _is_loopback_host(config.QDRANT_URL):
+            return said
+        host = urlparse(config.QDRANT_URL).hostname
+        return (
+            f"{said}. If that Qdrant is an embeddington's, its key is the "
+            f"QDRANT__SERVICE__API_KEY in consumer/.env on {host}: set it here as QDRANT_API_KEY"
+        )
     silent = []
     if _service_state.get("qdrant") == "down" and config.STORE != "neo4j":
         silent.append(config.QDRANT_URL)

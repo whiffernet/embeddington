@@ -131,7 +131,9 @@ def test_opening_says_plainly_what_it_exposes(ctx_factory):
     preview = NetworkAccess().preview(ctx, {"value": "on"})
     assert preview.before == ["Only this computer can connect to embeddington's databases."]
     after = " ".join(preview.after)
-    assert "no login" in after and "read, change or delete" in after
+    assert "search model" in after and "no login" in after
+    assert "QDRANT__SERVICE__API_KEY" in after and "not encrypted" in after
+    assert "delete" not in after  # Qdrant has a key now
     assert any("EMBEDDINGTON_BIND_ADDRESS=0.0.0.0" in s for s in preview.steps)
     assert any("docker compose up -d" in s for s in preview.steps)
     assert f"embeddington settings set {KEY} off" in preview.undo
@@ -197,7 +199,8 @@ def test_apply_sets_the_line_and_recreates(ctx_factory, value, line):
     ctx = ctx_factory(run=run)
     env = _env(ctx, CLOSED if value == "on" else OPEN)
     said = NetworkAccess().apply(ctx, {"value": value})
-    assert env.read_text() == f"ARANGO_ROOT_PASSWORD={CANARY}\n{line}"
+    assert env.read_text().startswith(f"ARANGO_ROOT_PASSWORD={CANARY}\n{line}")
+    assert env.read_text().count("EMBEDDINGTON_BIND_ADDRESS") == 1
     assert [c["cwd"] for c in run.ups] == [ctx.repo_root / "consumer"]
     assert ("Other computers can" if value == "on" else "Only this computer can") in said
 
@@ -251,3 +254,14 @@ def test_bad_params_are_refused(ctx_factory, params):
     with pytest.raises(SetupError) as exc:
         NetworkAccess().preview(ctx, params)
     assert exc.value.code == "EMB-72"
+
+
+def test_an_older_install_hears_that_qdrant_got_a_key(ctx_factory):
+    ctx = ctx_factory(run=Compose("127.0.0.1"), interactive=True)
+    _env(ctx, CLOSED)
+    said = []
+    for value in ("on", "off"):
+        entry = pending.propose(ctx, "network-access", {"value": value}, why="")
+        done = pending.apply_prepared(ctx, pending.prepare_approval(ctx, entry.id))
+        said.append(done.result)
+    assert "Qdrant asks for a key now" in said[0] and "Qdrant asks for a key" not in said[1]

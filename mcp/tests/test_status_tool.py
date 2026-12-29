@@ -110,6 +110,18 @@ def test_one_that_answered_but_refused_is_not_told_about_the_switch(monkeypatch)
     assert _SWITCH not in srv._unmanaged_fix()
 
 
+def test_another_computers_qdrant_that_refuses_says_where_its_key_is(monkeypatch):
+    """An update there gave it a key. Nobody typed one, so nobody here would know of it."""
+    _set_state(monkeypatch, "limited", qdrant="error", consumer_managed=False)
+    monkeypatch.setitem(srv._service_state, "embed", "ok")
+    monkeypatch.setattr(srv.config, "QDRANT_URL", "http://studio.example:6333")
+    said = srv._unmanaged_fix()
+    assert "QDRANT__SERVICE__API_KEY" in said and "consumer/.env on studio.example" in said
+    assert "QDRANT_API_KEY" in said.replace("QDRANT__SERVICE__API_KEY", "")
+    monkeypatch.setattr(srv.config, "QDRANT_URL", "http://127.0.0.1:6333")
+    assert "QDRANT__SERVICE__API_KEY" not in srv._unmanaged_fix()
+
+
 def test_one_without_its_data_yet_is_not_told_about_the_switch(monkeypatch):
     """It answered that the collection is missing, so its ports are open."""
     _set_state(monkeypatch, "limited", qdrant="not-restored", consumer_managed=False)

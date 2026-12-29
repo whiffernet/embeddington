@@ -427,7 +427,7 @@ def test_connect_gives_the_qdrant_client_a_300_second_timeout(monkeypatch):
 
     w = writers.QdrantConsumerWriter.connect("http://127.0.0.1:9", "technology")
 
-    assert built == [{"url": "http://127.0.0.1:9", "timeout": 300}]
+    assert built == [{"url": "http://127.0.0.1:9", "api_key": None, "timeout": 300}]
     assert w.collection == "technology"
 
 
