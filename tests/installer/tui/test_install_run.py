@@ -538,6 +538,29 @@ def test_a_pause_says_so_and_points_at_its_button(tmp_path):
     run_app(app, scenario)
 
 
+def test_review_gets_the_focus_when_its_row_is_built_late(tmp_path, monkeypatch):
+    """A busy machine builds the row after the screen's next refresh; Enter must still work."""
+    build = WaitingItems._compose
+
+    async def late(self):
+        await asyncio.sleep(0.1)
+        await build(self)
+
+    monkeypatch.setattr(WaitingItems, "_compose", late)
+    bridge = FakeBridge()
+    bridge.add_proposal(RUNTIME_ID, "runtime-install", "Install Colima")
+    app = run_host(
+        FakeFlowRunner(state_dir=tmp_path).script(result(3, paused_doc())), bridge=bridge
+    )
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: mounted(app.screen, "#review-0"))
+        button = app.screen.query_one("#review-0", Button)
+        await wait_until(pilot, lambda: button.has_focus, 2)
+
+    run_app(app, scenario)
+
+
 @pytest.mark.parametrize(
     ("status", "says"), [("applied", "press Continue install"), ("rejected", "stops here")]
 )
