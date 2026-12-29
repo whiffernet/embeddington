@@ -1,9 +1,9 @@
 """Qdrant client for embeddington.
 
 v1: code-level scoping only. The collection name is hardcoded at construction
-time and never accepted from external input. No JWT in v1 (Qdrant has no
-auth enabled — see spec §5 for the deferral rationale and the future
-JWT-enabled version).
+time and never accepted from external input. No JWT in v1 (see spec §5 for the
+deferral rationale and the future JWT-enabled version); an API key is sent when
+one is set or Qdrant asks for it.
 
 Also exposes a read-only ``chunk_text_status`` probe used by the lexical
 search lane. The ``chunk_text`` payload field and its full-text index are
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable, Generator
 from typing import Any, Optional
 
 import httpx
@@ -92,6 +93,35 @@ def _extract_payload_text(payload: dict[str, Any]) -> str:
     return parsed.get("text", "") or ""
 
 
+class _KeyAuth(httpx.Auth):
+    """Sends the key, and asks for a newer one when Qdrant refuses it.
+
+    The installer can give this install's Qdrant a key while this server is running, so the
+    one it started with (often none) may be out of date. A refused request is asked again
+    once, with the newest key, and that key is kept.
+    """
+
+    def __init__(
+        self, key: Optional[str], newest: Optional[Callable[[], Optional[str]]] = None
+    ) -> None:
+        self._key = key
+        self._newest = newest
+
+    def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response, None]:
+        # No credential means NO header, not an empty one: an empty api-key is rejected by an
+        # authenticated Qdrant, while sending nothing is the supported keyless path.
+        if self._key:
+            request.headers["api-key"] = self._key
+        response = yield request
+        if response.status_code != 401 or self._newest is None:
+            return
+        newest = self._newest()
+        if newest and newest != self._key:
+            self._key = newest
+            request.headers["api-key"] = newest
+            yield request
+
+
 class QdrantSearchClient:
     """Async Qdrant client scoped to a single collection.
 
@@ -105,6 +135,8 @@ class QdrantSearchClient:
             send no ``api-key`` header at all, leaving a keyless install's
             requests byte-identical. Keyword-optional, so existing callers are
             unaffected.
+        newest_key: Optional function that returns the key to try when Qdrant refuses a
+            request (see `_KeyAuth`), or None when there is none.
         transport: Optional httpx transport (used by tests).
     """
 
@@ -114,6 +146,7 @@ class QdrantSearchClient:
         collection: str,
         timeout: float = 30.0,
         api_key: Optional[str] = None,
+        newest_key: Optional[Callable[[], Optional[str]]] = None,
         transport: Optional[httpx.AsyncBaseTransport] = None,
     ) -> None:
         self.url = url.rstrip("/")
@@ -122,18 +155,15 @@ class QdrantSearchClient:
         # Normalised once, here, so every downstream check is a plain `is None`
         # and a whitespace-only value can never reach the wire as a credential.
         self.api_key = (api_key or "").strip() or None
+        self._auth = _KeyAuth(self.api_key, newest_key)
         self._transport = transport
         self._client: Optional[httpx.AsyncClient] = None
 
     async def _http(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
-            # No credential means NO header, not an empty one — an empty api-key
-            # is rejected by an authenticated Qdrant, while sending nothing is
-            # the supported keyless path.
-            headers = {"api-key": self.api_key} if self.api_key else None
             self._client = httpx.AsyncClient(
                 timeout=self.timeout,
-                headers=headers,
+                auth=self._auth,
                 transport=self._transport,
             )
         return self._client

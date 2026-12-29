@@ -46,7 +46,7 @@ must happen inside `consumer/`, because that's where `docker-compose.yml` lives:
 cd consumer
 
 cp .env.example .env      # then open .env and set ARANGO_ROOT_PASSWORD to anything you like
-                          # (it also says who can connect: only this computer)
+                          # (it also says who can connect, and where Qdrant's key goes)
 docker compose up -d      # <- must be run from consumer/
 
 cd ..                     # <- back to the REPO ROOT for step 3

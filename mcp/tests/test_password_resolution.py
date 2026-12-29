@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 
+import pytest
 import server
 
 
@@ -76,3 +77,46 @@ def test_an_mcp_env_that_is_not_text_stops_the_start_and_names_the_file(tmp_path
     assert res.returncode == 1 and res.stdout == ""
     assert "Traceback" not in res.stderr
     assert str(tmp_path / ".env") in res.stderr and "UTF-8" in res.stderr
+
+
+# --- Qdrant's key: the same file, but only for this install's own Qdrant -------------------
+
+_KEYED = "ARANGO_ROOT_PASSWORD=pw\nQDRANT__SERVICE__API_KEY=CANARY-local\n"
+
+
+@pytest.mark.parametrize(
+    "url", ["http://127.0.0.1:6333", "http://localhost:6333/", "http://[::1]:6333"]
+)
+def test_our_own_qdrant_is_asked_with_the_key_the_installer_made(tmp_path, monkeypatch, url):
+    monkeypatch.setattr(server, "_CONSUMER_ENV_PATH", _consumer_env(tmp_path, _KEYED))
+    monkeypatch.setattr(server.config, "QDRANT_URL", url)
+    assert server._local_qdrant_key() == "CANARY-local"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://cloud.example:6333",
+        "http://192.168.1.20:6333",
+        "http://127.0.0.1@cloud.example:6333",
+        "http://127.0.0.1:7333",
+        "http://127.0.0.1:notaport",
+    ],
+)
+def test_the_local_key_never_goes_to_another_qdrant(tmp_path, monkeypatch, url):
+    monkeypatch.setattr(server, "_CONSUMER_ENV_PATH", _consumer_env(tmp_path, _KEYED))
+    monkeypatch.setattr(server.config, "QDRANT_URL", url)
+    assert server._local_qdrant_key() is None
+
+
+@pytest.mark.parametrize("body", ["", "QDRANT__SERVICE__API_KEY=\n"])
+def test_no_key_in_the_file_is_no_key(tmp_path, monkeypatch, body):
+    monkeypatch.setattr(server, "_CONSUMER_ENV_PATH", _consumer_env(tmp_path, body))
+    monkeypatch.setattr(server.config, "QDRANT_URL", "http://127.0.0.1:6333")
+    assert server._local_qdrant_key() is None
+
+
+def test_the_servers_client_is_given_that_source(monkeypatch):
+    monkeypatch.setattr(server, "_qdrant_clients", {})
+    client = server._get_qdrant("technology")
+    assert client._auth._newest is server._local_qdrant_key

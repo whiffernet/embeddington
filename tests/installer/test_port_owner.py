@@ -1,11 +1,15 @@
 """Whether the stores on localhost are this install's own, asked before anything is written.
 
 A tunnel to another server, or another project's container, answers on localhost exactly as
-ours does. Qdrant has no login here, so nothing else would stop an update writing to it.
+ours does. A Qdrant without a login ignores our key, so nothing else would stop an update
+writing to it.
 """
 
+import http.server
 import json
+import os
 import subprocess
+import threading
 import urllib.error
 
 import pytest
@@ -231,6 +235,31 @@ def test_the_question_says_when_our_qdrant_isnt_listening(tmp_path):
     """The real question, asked by a real bash of a port nothing listens on."""
     question = port_owner._ASK_INSIDE.replace("/6333", "/1")
     assert subprocess.run(["bash", "-c", question], capture_output=True).returncode == 7
+
+
+@pytest.mark.parametrize("key", ["CANARY-key", None])
+def test_the_question_inside_the_container_carries_its_own_key(key):
+    """The real question, asked by a real bash. The key comes from the container, not from us."""
+    asked = []
+
+    class Telemetry(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append((self.path, self.headers.get("api-key")))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(telemetry(OURS).encode())
+
+        def log_message(self, *_args):
+            pass
+
+    env = {"PATH": os.environ["PATH"], **({"QDRANT__SERVICE__API_KEY": key} if key else {})}
+    with http.server.HTTPServer(("127.0.0.1", 0), Telemetry) as server:
+        threading.Thread(target=server.handle_request, daemon=True).start()
+        question = port_owner._ASK_INSIDE.replace("/6333", f"/{server.server_port}")
+        assert question != port_owner._ASK_INSIDE and "CANARY" not in question
+        said = subprocess.run(["bash", "-c", question], capture_output=True, text=True, env=env)
+    assert asked == [("/telemetry", key or "")]
+    assert port_owner._telemetry_id(said.stdout.replace("\r\n", "\n").partition("\n\n")[2]) == OURS
 
 
 def test_every_release_change_asks_before_it_connects(monkeypatch, tmp_path):

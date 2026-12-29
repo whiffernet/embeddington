@@ -19,6 +19,7 @@ from arango.exceptions import (
 )
 from qdrant_client import models as qmodels
 
+from consumer import qdrant_key
 from embeddington.errors import EmbeddingtonError
 
 # ArangoDB ERR codes that mean "the thing you asked about is not there".
@@ -160,9 +161,7 @@ class QdrantConsumerWriter:
         Returns:
             A QdrantConsumerWriter connected to the given collection.
         """
-        from qdrant_client import QdrantClient
-
-        return cls(QdrantClient(url=url, timeout=QDRANT_TIMEOUT), collection)
+        return cls(qdrant_key.library_client(url, timeout=QDRANT_TIMEOUT), collection)
 
     @property
     def collection(self):

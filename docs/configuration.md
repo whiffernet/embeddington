@@ -107,9 +107,9 @@ hold.
 ## Who can connect
 
 The databases answer **this computer only**: Qdrant on ports 6333 and 6334, ArangoDB on 8529
-and the search model on 8100. Qdrant and the search model have no login, so if other
-computers could connect, anyone on your network could read, change or delete what Qdrant
-holds.
+and the search model on 8100. Qdrant and ArangoDB also ask for a login. The installer made
+both and keeps them in `consumer/.env`, and embeddington and Claude read them there, so
+[you never type them](#the-key-and-the-password). The search model has no login.
 
 If you use them from another computer, turn on **Let other computers connect** in the app
 (Containers, under "Who can connect"), or run this on the computer that has embeddington:
@@ -119,7 +119,9 @@ embeddington settings set stack.network_access on   # off closes it again
 ```
 
 It shows what will change and asks first. Then it recreates the containers, so the databases
-are away for a few seconds; your data stays. Only do it on a network you trust.
+are away for a few seconds; your data stays. Only do it on a network you trust: nothing that
+goes over it is encrypted, the key and the password included. The other computer needs both;
+the next section says where.
 
 An SSH tunnel does the same without opening anything. Run it on the other computer, if that
 one has no embeddington of its own using the same ports:
@@ -139,6 +141,21 @@ ssh -N -L 6333:127.0.0.1:6333 -L 8529:127.0.0.1:8529 -L 8100:127.0.0.1:8100 you@
 - **Docker Engine older than 28.0.0** lets computers on the same network segment reach ports
   meant for this computer only
   ([Docker's note](https://docs.docker.com/engine/network/port-publishing/)). Update it.
+
+### The key and the password
+
+| Database | Its line in `consumer/.env` | Another computer's `mcp/.env` calls it |
+| -------- | --------------------------- | -------------------------------------- |
+| Qdrant   | `QDRANT__SERVICE__API_KEY`  | `QDRANT_API_KEY`                       |
+| ArangoDB | `ARANGO_ROOT_PASSWORD`      | `ARANGO_PASSWORD`                      |
+
+- **Your own scripts** send Qdrant's key in the `api-key` header, or as `api_key=` with
+  Qdrant's Python client. Qdrant's dashboard (`http://127.0.0.1:6333/dashboard`) asks for it.
+- **An SSH tunnel to port 6333** needs the other computer's key too, as `QDRANT_API_KEY`.
+- **Installed before Qdrant had a key?** An update makes one and says so. Your data stays, and
+  a Claude session that is open picks it up by itself.
+- **A new key:** delete the line, then run `embeddington start`. Don't leave it blank: Qdrant
+  then refuses everybody until `embeddington start` makes one.
 
 ## Pointing it somewhere else
 

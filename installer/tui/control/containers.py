@@ -53,8 +53,8 @@ NETWORK_KEY = "stack.network_access"
 NETWORK_TEXT = {
     "off": "Only this computer can connect to your databases.",
     "on": (
-        "Other computers on your network can connect to your databases. Qdrant and the search "
-        "model have no login, so anyone on it can read, change or delete what Qdrant holds."
+        "Other computers on your network can connect to your databases. Qdrant and ArangoDB "
+        "ask for their key and password, but nothing sent over the network is encrypted."
     ),
 }
 SOURCES = ("findings", "settings", "metrics", "logs")

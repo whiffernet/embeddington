@@ -4,7 +4,9 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from qdrant_client.http.exceptions import UnexpectedResponse
 
 from consumer import writers
 from consumer.releases import state as state_mod
@@ -168,6 +170,17 @@ def test_docker_missing_is_a_card_too(ctx_factory, stores):
     run = RoutedRun({"stats": RunResult(127, "", ""), "df": RunResult(127, "", "")})
     doc = metrics.collect(ctx_factory(run=run), disk_usage=_disk)
     assert doc["unavailable"]["services"]["code"] == "EMB-21"
+
+
+def test_qdrants_401_says_what_to_run(ctx_factory, stores, monkeypatch):
+    def refuse(_self):
+        raise UnexpectedResponse(401, "", b"Must provide an API key", httpx.Headers())
+
+    monkeypatch.setattr(writers.QdrantConsumerWriter, "point_count", refuse)
+    doc = metrics.collect(ctx_factory(run=_stack_run()), disk_usage=_disk)
+    card = doc["unavailable"]["graph"]
+    assert card["code"] == "EMB-33" and "Qdrant refused" in card["summary"]
+    assert card["fix_command"] == "embeddington start"
 
 
 def test_arango_401_marks_graph_unavailable_with_card(ctx_factory, stores):

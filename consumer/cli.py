@@ -18,6 +18,7 @@ from pathlib import Path
 from consumer import (
     env_file,
     lexical_index,
+    qdrant_key,
     release_client,
     restore_ops,
     state_paths,
@@ -139,17 +140,27 @@ def _preflight(args):
     """
     _echo_update_targets(args)
     try:
-        with urllib.request.urlopen(f"{args.qdrant_url}/collections", timeout=10):
+        asked = urllib.request.Request(f"{args.qdrant_url}/collections")
+        # Unredirected, here and below: urllib sends any other header on to wherever it is sent.
+        for name, value in qdrant_key.headers(args.qdrant_url).items():
+            asked.add_unredirected_header(name, value)
+        with urllib.request.urlopen(asked, timeout=10):
             pass
     except (urllib.error.URLError, OSError) as exc:
+        if getattr(exc, "code", None) not in (401, 403):
+            raise SystemExit(
+                f"Qdrant is not reachable at {args.qdrant_url} — is the local stack up?\n"
+                f"  cd consumer && docker compose up -d\n  ({exc})"
+            )
         raise SystemExit(
-            f"Qdrant is not reachable at {args.qdrant_url} — is the local stack up?\n"
-            f"  cd consumer && docker compose up -d\n  ({exc})"
+            f"Qdrant at {args.qdrant_url} refused the key. This install's own key is the "
+            f"{qdrant_key.KEY} line in consumer/.env, and\n  embeddington start\nmakes Qdrant "
+            "use it. For any other Qdrant, export QDRANT_API_KEY."
         )
 
     req = urllib.request.Request(f"{args.arango_url}/_api/version")
     cred = base64.b64encode(f"{args.arango_user}:{args.arango_password}".encode()).decode()
-    req.add_header("Authorization", f"Basic {cred}")
+    req.add_unredirected_header("Authorization", f"Basic {cred}")
     try:
         with urllib.request.urlopen(req, timeout=10):
             pass

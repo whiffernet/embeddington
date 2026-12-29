@@ -1,9 +1,10 @@
 """Who can connect to the stores: only this computer, or other computers on the network too.
 
-Qdrant and the search model have no login, so ``consumer/docker-compose.yml`` publishes the
-ports on this computer's own address unless ``consumer/.env`` says otherwise. That line is
-the setting; what the running containers really do is asked of compose, because the two
-differ until the containers are recreated.
+The search model has no login, and what Qdrant and ArangoDB are asked and answer, their key
+and password included, crosses the network unencrypted. So ``consumer/docker-compose.yml``
+publishes the ports on this computer's own address unless ``consumer/.env`` says otherwise.
+That line is the setting; what the running containers really do is asked of compose, because
+the two differ until the containers are recreated.
 
 An install made before ports were local-only has no such line, and its ports close with the
 next update, which may run at night with nobody watching. `notice` is what tells its owner,

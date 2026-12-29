@@ -2,7 +2,9 @@
 
 import os
 
+import httpx
 import pytest
+from qdrant_client.http.exceptions import UnexpectedResponse
 
 from installer import state
 from installer.runner import RunResult
@@ -289,6 +291,25 @@ def _detect_with(tmp_path, *, entities, exported=None, file_password=_FILE_PASSW
         env=env,
         home=tmp_path,
     )
+
+
+@pytest.mark.parametrize(("status", "refused"), [(401, True), (403, False), (500, False)])
+def test_a_qdrant_that_refuses_the_key_is_told_apart(tmp_path, status, refused):
+    """What the real client raises. An empty store is not the same as one we may not read."""
+
+    def point_count():
+        raise UnexpectedResponse(status, "", b"Must provide an API key", httpx.Headers())
+
+    st = state.detect_state(
+        tmp_path,
+        FakeRun(list(_HEALTHY_DOCKER)),
+        point_count,
+        lambda: 1,
+        env={"EMBEDDINGTON_HOME": str(tmp_path / "state")},
+        home=tmp_path,
+    )
+    assert st.qdrant_unauthorized is refused
+    assert not st.stores_read and not st.stores_populated and not st.arango_unauthorized
 
 
 def test_a_401_from_arango_is_told_apart_from_other_store_failures(tmp_path):

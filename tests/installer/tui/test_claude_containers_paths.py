@@ -618,7 +618,7 @@ NETWORK_KEY = "stack.network_access"
     ("value", "word", "said"),
     [
         ("off", "off", "Only this computer can connect"),
-        ("on", "on", "no login"),
+        ("on", "on", "ask for their key and password"),
     ],
 )
 def test_containers_says_who_can_connect(value, word, said):

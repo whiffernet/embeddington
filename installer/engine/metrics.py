@@ -278,9 +278,16 @@ def read_graph(ctx) -> list[GraphCounts]:
 
 
 def _error(ctx, exc) -> SetupError:
-    """The card for a failed read; Arango's 401 gets the installer's own wording (issue 193)."""
+    """The card for a failed read; a store's 401 gets the installer's own wording (issue 193)."""
     from installer import state
 
+    if state.qdrant_refused(exc):
+        return SetupError(
+            "EMB-33",
+            "Qdrant refused consumer/.env's key (HTTP 401).",
+            "Run `embeddington start`: it starts Qdrant with that key, and your data stays.",
+            fix_command="embeddington start",
+        )
     if state._refused_credentials(exc):
         differs = state._exported_password_differs(Path(ctx.repo_root), ctx.env)
         return SetupError(

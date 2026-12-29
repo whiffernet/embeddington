@@ -1683,6 +1683,15 @@ def test_the_doctor_says_a_plain_401_means_the_passwords_dont_match():
     assert not healthy
 
 
+def test_the_doctor_says_when_qdrant_refuses_the_key():
+    rows, healthy = _doctor_rows_of(
+        replace(ALL_GOOD, stores_populated=False, qdrant_unauthorized=True)
+    )
+    ok, detail = rows["stores"]
+    assert not ok and not healthy
+    assert "Qdrant refused consumer/.env's key" in detail and "embeddington start" in detail
+
+
 def test_without_a_401_the_stores_row_is_as_before():
     rows, _ = _doctor_rows_of(ALL_GOOD)
     assert rows["stores"] == (True, "populated")
@@ -2049,3 +2058,16 @@ def test_the_doctor_leaves_the_row_out_when_compose_cannot_say():
     deps = make_deps(Recorder(state=ALL_GOOD))
     deps["network_open"] = lambda: None
     assert all(r[0] != "network" for r in cli._doctor_rows(deps)[1])
+
+
+@pytest.mark.parametrize("made", [True, False])
+@pytest.mark.parametrize("flow", ["update", "start"])
+def test_the_run_that_gives_qdrant_a_key_says_so(flow, made):
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    deps["compose_up"] = lambda _console: made
+    con = console()
+    args = cli._build_parser().parse_args(["--yes"])
+    (cli._update_flow if flow == "update" else cli._start_flow)(con, deps, args, lambda: "")
+    said = " ".join(con.file.getvalue().split())
+    assert ("Qdrant asks for a key now" in said) is made
+    assert ("QDRANT__SERVICE__API_KEY" in said) is made

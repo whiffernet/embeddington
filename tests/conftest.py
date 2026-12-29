@@ -8,8 +8,17 @@ import socket
 
 import pytest
 
+from consumer import qdrant_key
+
 # The ports a real embeddington answers on. Whoever runs the tests may well have one running.
 REAL_PORTS = {6333, 6334, 8529, 8100}
+
+
+@pytest.fixture(autouse=True)
+def _no_real_qdrant_key(tmp_path, monkeypatch):
+    """Nor does a test read the key of the Qdrant the developer really runs."""
+    monkeypatch.setattr(qdrant_key, "ENV_FILE", tmp_path / "no-consumer.env")
+    monkeypatch.delenv("QDRANT_API_KEY", raising=False)
 
 
 @pytest.fixture(autouse=True)

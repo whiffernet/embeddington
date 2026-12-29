@@ -15,8 +15,9 @@ QDRANT_URL = os.environ.get("QDRANT_URL", "http://127.0.0.1:6333")
 # Optional API key, for a Qdrant that requires authentication (Qdrant Cloud, or a
 # self-hosted instance with `service.api_key` set). Sent as the `api-key` header.
 #
-# None means send no credential at all, which is the default and what the bundled
-# compose file's local Qdrant expects. Blank is normalised to None: an empty
+# None means send no credential at all, which is the default. This install's own Qdrant
+# has a key too, and needs nothing here: when it asks, the server reads the key from
+# consumer/.env (`server._local_qdrant_key`). Blank is normalised to None: an empty
 # `api-key` header is rejected by an authenticated Qdrant, and a whitespace-only
 # string is truthy in Python, so a stray space in a config file would otherwise
 # become a puzzling 401 instead of the keyless behaviour the user intended.

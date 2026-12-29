@@ -61,9 +61,10 @@ Qdrant and ArangoDB it's pointed at. Where it's pointed is controlled entirely b
 | `--arango-url` | `http://127.0.0.1:8529` | the ArangoDB instance written to          |
 | `--cursor`     | your per-user state dir | which position-in-the-chain gets advanced |
 
-The environment supplies exactly one thing: the Arango password, via `ARANGO_ROOT_PASSWORD`
-(or `ARANGO_PASSWORD`) — the same var `docker-compose.yml` reads, so one `.env` covers both.
-Nothing else is read from the environment. That matters because it's the opposite of the
+The environment supplies the logins and nothing else: the Arango password, via
+`ARANGO_ROOT_PASSWORD` (or `ARANGO_PASSWORD`) — the same var `docker-compose.yml` reads, so one
+`.env` covers both — and `QDRANT_API_KEY`, for a Qdrant other than this one. This one's own key
+is read from `.env`, and no other Qdrant ever gets it. That matters because it's the opposite of the
 `mcp/` server in this repo, which _does_ read `QDRANT_URL` and `ARANGO_URL` straight from
 the environment (see its README). If you're used to exporting those two vars to point the
 MCP server somewhere, carrying that habit here does nothing useful — `update` will still

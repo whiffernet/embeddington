@@ -61,6 +61,8 @@ class InstallState:
     # that differs from consumer/.env's. The two are compared for equality only; neither
     # value is kept. Never True without arango_unauthorized.
     exported_password_differs: bool = False
+    # True when Qdrant answered HTTP 401: it runs with another key than consumer/.env's.
+    qdrant_unauthorized: bool = False
     # consumer/.env is there but can't be read: not UTF-8 text, or not this user's to read.
     env_unreadable: bool = False
 
@@ -105,6 +107,24 @@ def _refused_credentials(exc):
     status on ``http_code``; anything without one (a refused connection) is not a 401.
     """
     return getattr(exc, "http_code", None) == 401
+
+
+REFUSED_KEY = (
+    "Qdrant refused consumer/.env's key (HTTP 401). Fix: run: embeddington start, which starts "
+    "Qdrant with that key; your data stays"
+)
+
+
+def qdrant_refused(exc):
+    """True iff a store error is Qdrant answering HTTP 401, i.e. rejecting the key.
+
+    Args:
+        exc: What qdrant-client raised; it carries the status on ``status_code``.
+
+    Returns:
+        False for anything without one, such as a refused connection.
+    """
+    return getattr(exc, "status_code", None) == 401
 
 
 def refused_store_login_text(exported_differs):
@@ -251,6 +271,7 @@ def detect_state(
         apart from "we could not ask", which routing depends on (issue #87). A per-release
         install has a cursor when its release state is there (``release_install``); the
         state's own fields say which held releases lack one, or that it can't be read.
+        A point count that Qdrant refused with HTTP 401 sets ``qdrant_unauthorized``.
         An entity count that Arango refused with HTTP 401 sets ``arango_unauthorized``,
         and ``exported_password_differs`` when env exports a different password. Arango
         is counted only when compose says it is running or, when compose couldn't say,
@@ -277,11 +298,11 @@ def detect_state(
     embed_running = "embed" in services
 
     points = entities = None
-    arango_unauthorized = False
+    arango_unauthorized = qdrant_unauthorized = False
     try:
         points = point_count()
-    except Exception:
-        pass
+    except Exception as exc:
+        qdrant_unauthorized = qdrant_refused(exc)
     # Arango is asked only when it can answer: python-arango retries a refused connection
     # with backoff for about 18 s, which a stopped stack would add to every check. When
     # compose says it is running, it is asked even if Qdrant failed, because its 401 is
@@ -328,6 +349,7 @@ def detect_state(
         container_free_bytes=_container_free_bytes(info, disk_usage),
         arango_unauthorized=arango_unauthorized,
         exported_password_differs=exported_password_differs,
+        qdrant_unauthorized=qdrant_unauthorized,
         env_unreadable=_unreadable(repo_root / "consumer" / ".env"),
         **releases,
     )

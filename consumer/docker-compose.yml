@@ -21,8 +21,8 @@
 #   # ...then run the consumer import-baseline / update commands.
 #
 # Who can connect: only this computer, unless .env sets EMBEDDINGTON_BIND_ADDRESS=0.0.0.0.
-# Qdrant and the embed server have no login, so with that line anyone on the same network
-# can read, change or delete what Qdrant holds. A blank value stays closed (:- not -).
+# A blank value stays closed (:- not -). Qdrant asks for the key in .env and ArangoDB for its
+# password; the embed server has no login.
 services:
   qdrant:
     image: qdrant/qdrant:v1.16.3
@@ -30,6 +30,11 @@ services:
     ports:
       - "${EMBEDDINGTON_BIND_ADDRESS:-127.0.0.1}:6333:6333"   # REST + snapshot upload
       - "${EMBEDDINGTON_BIND_ADDRESS:-127.0.0.1}:6334:6334"   # gRPC
+    # The key Qdrant asks for, from .env. Named without a value, so that an .env that has no
+    # such line starts Qdrant without a key; a line with nothing after the = locks everyone
+    # out. Not env_file: that would hand Qdrant the ArangoDB password too.
+    environment:
+      - QDRANT__SERVICE__API_KEY
     volumes:
       - qdrant_storage:/qdrant/storage
 

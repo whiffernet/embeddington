@@ -11,6 +11,8 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 
+from consumer import qdrant_key
+
 
 @dataclass(frozen=True)
 class RunResult:
@@ -64,6 +66,8 @@ def run(cmd, *, cwd=None, env=None, timeout=None, stream=False, stdin_devnull=Fa
 def http_get(url, timeout=5):
     """GET a URL; return (status, body). HTTP error statuses return, only network fails raise.
 
+    This install's own Qdrant is asked with its key (`consumer.qdrant_key`).
+
     Returns:
         (status_code, body_text). A 401/404/500 comes back as its status — reachability
         and rejection are different answers here.
@@ -72,8 +76,11 @@ def http_get(url, timeout=5):
         OSError / urllib.error.URLError: connection refused, DNS failure, timeout, or an
             answer that isn't HTTP.
     """
+    request = urllib.request.Request(url)
+    for name, value in qdrant_key.own_headers(url).items():
+        request.add_unredirected_header(name, value)
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
+        with urllib.request.urlopen(request, timeout=timeout) as resp:
             return resp.status, resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read().decode("utf-8", errors="replace")

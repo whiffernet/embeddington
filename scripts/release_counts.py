@@ -40,7 +40,7 @@ for _path in (str(ROOT / "src"), str(ROOT)):
 
 import httpx  # noqa: E402
 
-from consumer import writers  # noqa: E402
+from consumer import qdrant_key, writers  # noqa: E402
 from embeddington.apply.schema_names import resolve_schema_names  # noqa: E402
 from installer import import_step  # noqa: E402
 
@@ -66,6 +66,7 @@ def store_releases(qdrant_url: str, collection: str) -> list[str]:
     resp = httpx.post(
         f"{qdrant_url.rstrip('/')}/collections/{collection}/facet",
         json={"key": "release", "exact": True, "limit": 1000},
+        headers=qdrant_key.headers(qdrant_url),
         timeout=300,
     )
     resp.raise_for_status()

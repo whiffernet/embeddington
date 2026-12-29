@@ -11,6 +11,7 @@ import secrets
 import subprocess
 import time
 
+from consumer import env_file, qdrant_key
 from installer import docker_ladder, docker_probe, network_access
 from installer.errors import Evidence, SetupError, anchor, docs_url
 from installer.waiting import Waiting
@@ -43,15 +44,41 @@ def ensure_env_file(consumer_dir, *, token_fn=None, memory_cap=None):
     failure instead of a silent overwrite.
     """
     token_fn = secrets.token_urlsafe if token_fn is None else token_fn
-    env_file = consumer_dir / ".env"
-    if env_file.exists():
-        return env_file
+    path = consumer_dir / ".env"
+    if path.exists():
+        return path
     cap = f"ARANGO_MEMORY_CAP={memory_cap()}\n" if memory_cap is not None else ""
-    fd = os.open(env_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     with os.fdopen(fd, "w") as handle:
         bind = f"{network_access.BIND_KEY}={network_access.THIS_COMPUTER}\n"
-        handle.write(ENV_HEADER + f"ARANGO_ROOT_PASSWORD={token_fn(24)}\n{cap}{bind}")
-    return env_file
+        secrets_ = f"ARANGO_ROOT_PASSWORD={token_fn(24)}\n{qdrant_key.KEY}={token_fn(24)}\n"
+        handle.write(ENV_HEADER + f"{secrets_}{cap}{bind}")
+    return path
+
+
+KEY_NOTE = (
+    "Qdrant asks for a key now. embeddington and Claude on this computer already have it. "
+    "Anything else that uses it (a script, Qdrant's dashboard, another computer) needs the "
+    f"{qdrant_key.KEY} in consumer/.env."
+)
+
+
+def ensure_qdrant_key(env_path):
+    """Give Qdrant a key when ``consumer/.env`` has none, or a blank one.
+
+    An install from before the key gets it here. A blank line must not stay: Qdrant takes it
+    for a key nobody has, and refuses everyone.
+
+    Args:
+        env_path: Path to an existing ``consumer/.env``.
+
+    Returns:
+        Whether a key was made now.
+    """
+    if env_file.read_key(env_path, qdrant_key.KEY):
+        return False
+    env_file.set_key(env_path, qdrant_key.KEY, secrets.token_urlsafe(24))
+    return True
 
 
 def unreadable_env_error(env_file, exc):
@@ -178,6 +205,7 @@ def _known_passwords(consumer_dir, env=None):
         found.append(read_password(consumer_dir / ".env"))
     except (SetupError, OSError):
         pass
+    found.append(env_file.read_key(consumer_dir / ".env", qdrant_key.KEY))
     return [value for value in found if value]
 
 
@@ -191,6 +219,10 @@ def compose_up(run, consumer_dir, *, note=None):
             runlog.note, partially applied in cli._production_deps). Optional, so this
             module stays free of any import of the logging layer.
 
+    Returns:
+        True when Qdrant got its key just now (`ensure_qdrant_key`), so that the person can be
+        told; anything of theirs that asks Qdrant needs it from here on.
+
     Raises:
         SetupError: EMB-33 before compose runs when consumer/.env has no usable
             ARANGO_ROOT_PASSWORD; EMB-31 if docker compose exits with non-zero status.
@@ -201,7 +233,10 @@ def compose_up(run, consumer_dir, *, note=None):
     Every installer path that brings the stack up comes through here, so it checks first.
     """
     read_password(consumer_dir / ".env")
+    new_key = ensure_qdrant_key(consumer_dir / ".env")
     env = network_access.compose_env(os.environ, consumer_dir / ".env")
+    # The file's own, whatever the shell exports: it is what every tool here will send.
+    env[qdrant_key.KEY] = env_file.read_key(consumer_dir / ".env", qdrant_key.KEY)
     result = run(
         ["docker", "compose", "up", "-d", "--build"], cwd=consumer_dir, env=env, stream=True
     )
@@ -224,6 +259,7 @@ def compose_up(run, consumer_dir, *, note=None):
             "file to send if you need a hand.",
             evidence=Evidence("docker compose up -d --build", result.rc, tail),
         )
+    return new_key
 
 
 def compose_stop(run, consumer_dir):
@@ -356,6 +392,24 @@ def merge_env_keys(env_file, additions):
     with open(env_file, "a") as handle:
         handle.write(prefix + "".join(f"{k}={v}\n" for k, v in to_add))
     return [k for k, _ in to_add]
+
+
+def _qdrant_up(http_get):
+    """Whether Qdrant answers, and takes our key. One that refuses it won't change its mind."""
+    try:
+        status, _ = http_get("http://127.0.0.1:6333/collections")
+    except OSError:
+        return False
+    if status == 401:
+        raise SetupError(
+            "EMB-33",
+            "Qdrant refuses the key in consumer/.env, so embeddington can't use it.",
+            f"Delete the {qdrant_key.KEY} line from consumer/.env, then run: embeddington start. "
+            "That makes a new key; your data stays. If it says this again, something else "
+            "answers on port 6333, such as a tunnel to another server: close it.",
+            fix_command="embeddington start",
+        )
+    return status == 200
 
 
 def _up(http_get, url, accept):
@@ -511,8 +565,7 @@ def wait_for_services(
     with Waiting(console, "Waiting for the databases to start.", "the databases") as waiting:
         start = clock()
         while not (
-            _up(http_get, "http://127.0.0.1:6333/collections", {200})
-            and _up(http_get, "http://127.0.0.1:8529/_api/version", {200, 401})
+            _qdrant_up(http_get) and _up(http_get, "http://127.0.0.1:8529/_api/version", {200, 401})
         ):
             if clock() - start > store_timeout:
                 raise SetupError(
