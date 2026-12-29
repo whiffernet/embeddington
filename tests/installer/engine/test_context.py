@@ -2,6 +2,7 @@
 
 import http.server
 import threading
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -48,7 +49,9 @@ def test_a_refusal_is_an_answer_so_our_own_ports_arent_called_foreign(
         here = f"http://127.0.0.1:{server.server_port}"
 
         def at_our_server(url, timeout=5):
-            return http_get(url.replace(f"http://localhost:{port}", here), timeout=timeout)
+            asked = urlsplit(url)
+            assert asked.port == port
+            return http_get(f"{here}{asked.path}", timeout=timeout)
 
         assert preflight._answers_like(port, service, at_our_server) is True
         answers.join(10)

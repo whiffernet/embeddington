@@ -1,10 +1,41 @@
-"""Shared fixtures: in-memory fakes implementing the writer protocols."""
+"""Shared fixtures: in-memory fakes implementing the writer protocols, and the port guard."""
 
 import copy
+import errno
 import hashlib
 import json
+import socket
 
 import pytest
+
+# The ports a real embeddington answers on. Whoever runs the tests may well have one running.
+REAL_PORTS = {6333, 6334, 8529, 8100}
+
+
+@pytest.fixture(autouse=True)
+def _no_real_stores(request, monkeypatch):
+    """Nobody listens on embeddington's ports in a test, as on a CI machine.
+
+    A test whose fake misses an address would otherwise ask the developer's own databases, and
+    pass there and nowhere else. The integration tests, which want real stores, are let through.
+    """
+    if request.node.get_closest_marker("integration"):
+        return
+    real_connect, real_connect_ex = socket.socket.connect, socket.socket.connect_ex
+
+    def real_store(address):
+        return isinstance(address, tuple) and address[1] in REAL_PORTS
+
+    def connect(self, address):
+        if real_store(address):
+            raise ConnectionRefusedError(errno.ECONNREFUSED, "refused by the tests' port guard")
+        return real_connect(self, address)
+
+    def connect_ex(self, address):
+        return errno.ECONNREFUSED if real_store(address) else real_connect_ex(self, address)
+
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
 
 
 class FakeQdrant:

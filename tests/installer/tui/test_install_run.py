@@ -531,7 +531,8 @@ def test_a_pause_says_so_and_points_at_its_button(tmp_path):
         last = [text for text in screen.query_one("#run-log", Log).lines if text][-1]
         assert "paused" in last and "Press Review, above" in last
         button = screen.query_one("#review-0", Button)
-        assert button.variant == "primary" and button.has_focus
+        assert button.variant == "primary"
+        await wait_until(pilot, lambda: button.has_focus)  # the app moves it on a later refresh
         assert button.region.x < 4 and screen.region.contains_region(button.region)
 
     run_app(app, scenario)
