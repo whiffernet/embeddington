@@ -367,6 +367,26 @@ def test_list_marks_counts_unknown_when_a_store_does_not_answer(rig, monkeypatch
     assert "counts unknown" in said and "None points" not in said
 
 
+def test_list_works_when_the_stores_may_be_somebody_elses(rig, monkeypatch):
+    """It writes nothing, so it still lists; it only won't count another server's data."""
+    from installer import port_owner
+
+    def refuses(*_a):
+        raise SetupError("EMB-24", "The Qdrant on port 6333 isn't this install's.", "Close it.")
+
+    rig.held("a", "b")
+    asked = []
+    monkeypatch.setattr(port_owner, "require_ours", refuses)
+    monkeypatch.setattr(rig.stack.qdrant, "count_points_in_release", asked.append)
+
+    res = rig.run("releases", "list", "--json")
+
+    assert res.code == 0, res.doc
+    assert [h["counts_unknown"] for h in res.doc["held"]] == [True, True] and asked == []
+    assert "EMB-24" in res.doc["counts_note"] and "Close it." in res.doc["counts_note"]
+    assert res.doc["offered_from"] == "index"
+
+
 def test_list_names_the_releases_an_interrupted_install_still_has_to_add(rig):
     """I6/R84: status names them, and so does list (a held name left on the record isn't)."""
     from installer import pending_adds

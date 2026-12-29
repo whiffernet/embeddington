@@ -291,15 +291,26 @@ def _manual_start_wait(console, run, assume_yes, input_fn, sleep, wait_seconds, 
     _wait_for_daemon(console, run, sleep, wait_seconds, diag)
 
 
+# Compose builds with Buildx, and falls back to docker's old builder without it.
+COLIMA_INSTALL = "brew install colima docker docker-compose docker-buildx"
+# Colima's own default is 2 CPUs and 2 GB, less than the search model alone needs.
+COLIMA_START = "colima start --cpu 4 --memory 8"
+
 # The Colima guide, in Rich markup. `install --answers` shows the same words when Colima is
 # the answer, so both read from here.
 COLIMA_STEPS = (
     "Colima needs three manual steps:\n"
-    "  [bold]brew install colima docker docker-compose[/bold]\n"
+    f"  [bold]{COLIMA_INSTALL}[/bold]\n"
     "  add Homebrew's cliPluginsExtraDirs caveat to [bold]~/.docker/config.json[/bold]\n"
-    "  [bold]colima start[/bold]"
+    f"  [bold]{COLIMA_START}[/bold]  (8 GB of memory; embeddington needs at least 6)"
 )
 COLIMA_FIX = "Run the three steps above, then re-run the installer."
+
+# What to do when the containers have too little memory.
+MORE_MEMORY = (
+    f"Give the containers more memory. On a Mac with Colima: colima stop, then {COLIMA_START}. "
+    "In OrbStack and Docker Desktop it's in the settings."
+)
 
 
 def _macos_ladder(console, run, *, assume_yes, which, input_fn, sleep, wait_seconds, exists, env):

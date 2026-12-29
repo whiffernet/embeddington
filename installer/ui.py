@@ -62,10 +62,16 @@ def show_error(console, err):
 
 
 def check_rows(console, rows):
-    """Render preflight/doctor rows: (name, ok, detail); ``ok`` None (not checked) shows ``?``."""
+    """Render preflight/doctor rows: (name, ok, detail).
+
+    ``ok`` None (not checked) shows ``?``, and "warn" (fine to go on, but read it) ``!``.
+    """
     table = Table(show_header=False, box=None, pad_edge=False)
     for name, ok, detail in rows:
-        mark = "[yellow]?[/yellow]" if ok is None else "[green]✓[/green]" if ok else "[red]✗[/red]"
+        if ok is None or ok == "warn":
+            mark = f"[yellow]{'?' if ok is None else '!'}[/yellow]"
+        else:
+            mark = "[green]✓[/green]" if ok else "[red]✗[/red]"
         table.add_row(mark, name, f"[dim]{detail}[/dim]")
     console.print(table)
 

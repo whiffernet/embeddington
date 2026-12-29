@@ -201,7 +201,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   your shell profile, which you delete by hand), the containers, the embed_models volume
   and the state directory. Deleting your data needs a typed word; unattended, only
   `--yes --really-delete-data` together deletes the data volumes and the clone (a clone
-  with local changes is kept, and so is data embeddington didn't put there).
+  with local changes is kept, and so is data embeddington didn't put there, or that a
+  running database wouldn't let it look at).
 
 ## The change levels
 

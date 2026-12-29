@@ -12,7 +12,8 @@ from dataclasses import asdict, dataclass, field
 
 from consumer import state_paths
 from consumer.releases import state as release_state
-from installer import desktop, disk_room, install_record, preflight, stack
+from installer import desktop, disk_room, docker_ladder, install_record, preflight, stack
+from installer import state as install_state
 from installer.docker_probe import find_runtimes, rank_runtimes, runtime_name
 from installer.runner import RunResult
 
@@ -68,19 +69,26 @@ def _os_finding(ctx):
 
 
 # The stack wants about 6-8 GB of RAM (README); below this the finding warns.
-MIN_RAM_GIB = 6
+MIN_RAM_GIB = stack.MIN_MEMORY_GIB
 
 
 def _memory_finding(ctx):
-    total = stack.detect_total_ram_bytes(ctx.run)
+    """The memory the containers have. On a Mac that is their virtual machine's, so both
+    figures are shown when that is what makes it too little."""
+    computer = stack.detect_total_ram_bytes(ctx.run)
+    total = stack.runtime_memory_bytes(ctx.run) or computer
     if total is None:
         return Finding("memory", "Memory", WARN, "unknown", None, {})
     gib = total / 2**30
     evidence = {"bytes": str(total), "detected": f"{gib:.1f} GB"}
-    if gib < MIN_RAM_GIB:
-        evidence["wanted"] = "embeddington wants about 6-8 GB"
-        return Finding("memory", "Memory", WARN, f"{gib:.0f} GB", None, evidence)
-    return Finding("memory", "Memory", OK, f"{gib:.0f} GB", True, evidence)
+    value = f"{gib:.0f} GB"
+    if not stack.low_memory(total):
+        return Finding("memory", "Memory", OK, value, True, evidence)
+    evidence["wanted"] = "embeddington wants about 6-8 GB"
+    if computer is not None and not stack.low_memory(computer):
+        value = f"{value} for containers ({computer / 2**30:.0f} GB computer)"
+        evidence["fix"] = docker_ladder.MORE_MEMORY
+    return Finding("memory", "Memory", WARN, value, None, evidence)
 
 
 def _disk_finding(row):
@@ -196,6 +204,10 @@ def _ports_finding(rows):
     taken = [row.name.removeprefix("port ") for row in rows if not row.ok]
     if taken:
         return Finding("ports", "Ports", WARN, f"taken: {', '.join(taken)}", False, evidence)
+    unsure = [row.name.removeprefix("port ") for row in rows if row.warn]
+    if unsure:
+        value = f"couldn't check whose: {', '.join(unsure)}"
+        return Finding("ports", "Ports", WARN, value, None, evidence)
     return Finding("ports", "Ports", OK, "free or already ours", True, evidence)
 
 
@@ -245,6 +257,7 @@ def collect_findings(ctx, *, runtimes=None, connect=None, disk_usage=None):
             disk_limits=disk_room.limits(
                 ctx.platform, holds_data=disk_room.holds_data(ctx.env, ctx.home)
             ),
+            running=lambda: install_state.running_services(ctx.run, ctx.repo_root),
         )
     }
     port_rows = [row for name, row in rows.items() if name.startswith("port ")]

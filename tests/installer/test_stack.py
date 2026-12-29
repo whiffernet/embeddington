@@ -214,6 +214,8 @@ class EmbedRuns:
             since, until = cmd[cmd.index("--since") + 1], cmd[cmd.index("--until") + 1]
             runs = range(int(since[3:]), int(until[3:]))
             return RunResult(0, "", "\n".join(self.logs[min(n, len(self.logs) - 1)] for n in runs))
+        if cmd[:2] == ["docker", "info"]:  # memory enough
+            return RunResult(0, f"{8 * 2**30}\n", "")
         raise AssertionError(f"unexpected command: {cmd}")
 
 

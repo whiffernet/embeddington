@@ -1,5 +1,10 @@
 """runner.run contract: a missing executable is a result, not an exception."""
 
+import socket
+import threading
+
+import pytest
+
 from installer import runner
 
 
@@ -23,3 +28,18 @@ def test_stdin_devnull_gives_the_child_eof_instead_of_our_terminal():
         timeout=15,
     )
     assert result.rc == 0
+
+
+def test_a_server_that_doesnt_speak_http_counts_as_no_answer():
+    """An SSH server on one of our ports crashed the port check instead of failing it."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+
+        def greet():
+            conn, _ = server.accept()
+            with conn:
+                conn.recv(1024)
+                conn.sendall(b"SSH-2.0-OpenSSH_9.6\r\n")
+
+        threading.Thread(target=greet, daemon=True).start()
+        with pytest.raises(OSError):
+            runner.http_get(f"http://127.0.0.1:{server.getsockname()[1]}/collections")

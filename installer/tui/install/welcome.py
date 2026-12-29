@@ -65,6 +65,7 @@ _FACTS_LEFT_OUT = {
     "cursor",
     "releases",
     "consumer_env",
+    "fix",  # said before the facts, as what the finding means
 }
 
 
@@ -96,6 +97,8 @@ def _meaning(finding: Any) -> str:
         return "This stops the install until it's fixed."
     if finding.ok is None and key.startswith("claude_"):
         return "That's fine: the install doesn't need it."
+    if isinstance(finding.evidence, dict) and "fix" in finding.evidence:
+        return one_line(finding.evidence["fix"], limit=200)
     return ""
 
 

@@ -297,7 +297,34 @@ def test_port_taken_is_a_warning_with_the_port_in_evidence(ctx_factory):
     ports = next(f for f in rows if f.key == "ports")
     assert ports.state == "WARN" and ports.ok is False
     assert "8529" in ports.evidence
+    assert not any("exec" in c["cmd"] for c in ctx.run.calls)
     assert any(f.key == "runtime" and f.state == "MISSING" for f in rows)
+
+
+@pytest.mark.parametrize(
+    "ps, state, ok, value",
+    [
+        (RunResult(0, "qdrant\n", ""), "OK", True, "free or already ours"),
+        (RunResult(0, "", ""), "WARN", False, "taken: 6333"),
+        (RunResult(1, "", "no daemon"), "WARN", None, "couldn't check whose: 6333"),
+    ],
+    ids=["ours", "a-strangers", "nobody-can-say"],
+)
+def test_the_ports_row_asks_whose_a_lookalike_is(ctx_factory, ps, state, ok, value):
+    """Another Qdrant (a tunnel, say) answers on 6333 just as this install's does."""
+    ctx = dataclasses.replace(
+        ctx_factory(run=lambda cmd, **_kw: ps if "ps" in cmd else RunResult(0, "", "")),
+        which=lambda _n: None,
+        http_get=lambda _url, timeout=5: (200, '{"result": {}}'),
+    )
+    rows = findings.collect_findings(
+        ctx,
+        runtimes=[],
+        connect=lambda p: p == 6333,
+        disk_usage=lambda _p: type("U", (), {"free": 50 * 2**30})(),
+    )
+    row = next(f for f in rows if f.key == "ports")
+    assert (row.state, row.ok, row.value) == (state, ok, value)
 
 
 def test_existing_install_reads_presence_only(ctx_factory, tmp_path):

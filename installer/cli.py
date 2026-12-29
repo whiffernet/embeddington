@@ -31,6 +31,7 @@ from installer import (
     mcp_clients,
     mcp_env,
     path_shim,
+    port_owner,
     preflight,
     release_choice,
     runlog,
@@ -308,6 +309,14 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
             points, entities = unreadable, unreadable
         return state.detect_state(repo_root, run, points, entities)
 
+    def memory_cap():
+        return stack.adaptive_memory_cap(stack.container_memory_bytes(run))
+
+    def run_import(*args_, **kwargs):
+        # Every install, repair and update writes through here, the nightly one included.
+        port_owner.require_ours(run, runner.http_get, repo_root)
+        return import_step.run_import(*args_, **kwargs)
+
     def proof(_console):
         try:
             points, entities = counters()
@@ -359,7 +368,9 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
             input_fn=input_fn,
             propose=propose,
         ),
-        "ensure_env": lambda _c: stack.ensure_env_file(repo_root / "consumer"),
+        "ensure_env": lambda _c: stack.ensure_env_file(
+            repo_root / "consumer", memory_cap=memory_cap
+        ),
         "read_password": lambda _c: stack.read_password(repo_root / "consumer" / ".env"),
         "compose_up": lambda _c: stack.compose_up(run, repo_root / "consumer", note=note),
         "trust_certificate": lambda console, assume_yes, input_fn: trust_certificate(
@@ -372,7 +383,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
         "wait_for_services": lambda console: stack.wait_for_services(
             console, runner.http_get, run=run, consumer_dir=repo_root / "consumer"
         ),
-        "run_import": import_step.run_import,
+        "run_import": run_import,
         "proof_of_life": proof,
         "claude_wiring": lambda console, assume_yes, input_fn: claude_step.offer_claude_wiring(
             console, run, repo_root, assume_yes=assume_yes, input_fn=input_fn
@@ -428,7 +439,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
         ),
         "merge_env": lambda _c: stack.merge_env_keys(
             repo_root / "consumer" / ".env",
-            {"ARANGO_MEMORY_CAP": stack.adaptive_memory_cap(stack.detect_total_ram_bytes(run))},
+            {"ARANGO_MEMORY_CAP": memory_cap()},
         ),
         "index_absent": lambda: (
             lexical_index.chunk_text_status(import_step.QDRANT_URL, import_step.COLLECTION)
@@ -456,7 +467,13 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
 
 
 def _render_rows(console, results):
-    ui.check_rows(console, [(r.name, r.ok, r.detail) for r in results])
+    """The rows, then what to do about each one that is only a warning."""
+    ui.check_rows(
+        console, [(r.name, "warn" if r.ok and r.warn else r.ok, r.detail) for r in results]
+    )
+    for r in results:
+        if r.ok and r.warn and r.fix:
+            console.print(f"  [yellow]{r.name}:[/yellow] {escape(r.fix)}")
 
 
 def _cron_receipt(outcome, repo_root):
@@ -1827,7 +1844,7 @@ def _gate_preflight(console, results):
             raise errors.SetupError(
                 "EMB-24",
                 f"{r.name} is {r.detail}.",
-                "Stop whatever holds that port (or move it), then re-run the installer.",
+                port_owner.FIX,
             )
         # python/docker not-ok are handled by bash / the ladder respectively.
 
