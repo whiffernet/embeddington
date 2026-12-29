@@ -646,20 +646,16 @@ class RunScreen(Screen[str]):
         self._show_receipt(doc)
         items = waiting_items(doc)
         says = Static(PAUSED + (TURN_REVIEW if items else TURN_STEPS), id="turn-says", markup=False)
-        waiting = WaitingItems(self.bridge, items, prefix=TURN_PREFIX, id="run-waiting")
+        waiting = WaitingItems(
+            self.bridge, items, prefix=TURN_PREFIX, take_focus=True, id="run-waiting"
+        )
         self.query_one("#run-turns").mount(says, waiting)
         log = self.query_one("#run-log", Log)
         log.write_lines(["", PAUSED + (LOG_REVIEW if items else LOG_STEPS)])
         cont = self.query_one("#continue", Button)
         cont.display = waiting.all_applied
-        if items:
-            self.call_after_refresh(self._focus_first_review)
-        else:
+        if not items:
             cont.focus()
-
-    def _focus_first_review(self) -> None:
-        if still_here(self) and self.query("#review-0"):
-            self.query_one("#review-0", Button).focus()
 
     def on_waiting_items_changed(self, event: WaitingItems.Changed) -> None:
         """Show **Continue install** once every waiting change is applied, and say so."""

@@ -109,18 +109,22 @@ class WaitingItems(Vertical):
             super().__init__()
             self.waiting_items = waiting_items
 
-    def __init__(self, bridge, items: list[dict], *, prefix: str = "", **kwargs) -> None:
+    def __init__(
+        self, bridge, items: list[dict], *, prefix: str = "", take_focus: bool = False, **kwargs
+    ) -> None:
         """Keep the changes to list.
 
         Args:
             bridge: The `installer.tui.bridge.Bridge` (or a demo double).
             items: ``{"id", "title"}`` per change (see `waiting_items`).
             prefix: Words before each title, such as ``"Your turn: "``.
+            take_focus: Move the focus to the first **Review** when the rows are there.
             **kwargs: Passed to `Vertical`.
         """
         super().__init__(**kwargs)
         self.bridge = bridge
         self.prefix = prefix
+        self.take_focus = take_focus
         self.items = [{**item, "status": "pending"} for item in items]
 
     @property
@@ -137,6 +141,11 @@ class WaitingItems(Vertical):
                 yield Button("Review", id=f"review-{i}", variant="primary")
                 yield Static(f"{self.prefix}{title}", classes="waiting-title", markup=False)
                 yield Static("", id=f"word-{i}", classes="waiting-word", markup=False)
+
+    def on_mount(self) -> None:
+        """Take the focus from here: whoever mounts this can't know when the rows are built."""
+        if self.take_focus and self.items:
+            self.query_one("#review-0", Button).focus()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         """Review opens the review modal for that change."""
