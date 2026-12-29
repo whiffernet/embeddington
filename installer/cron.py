@@ -328,8 +328,8 @@ def install_cron(
         home: The user's home directory (default: Path.home()).
 
     Returns:
-        "installed" | "installed-cron-down" | "declined" | "skipped-unattended" |
-        "no-crontab".
+        "installed" | "installed-cron-down" | "declined" (the person said no) | "failed" (they
+        said yes, and the crontab couldn't be written) | "skipped-unattended" | "no-crontab".
     """
     if assume_yes:
         return "skipped-unattended"
@@ -346,7 +346,7 @@ def install_cron(
         return _install(run, existing, line, platform)
     except SetupError as err:
         ui.show_error(console, err)
-        return "declined"
+        return "failed"
 
 
 def _write_error():

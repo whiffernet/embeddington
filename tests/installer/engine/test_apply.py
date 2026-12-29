@@ -429,7 +429,8 @@ def test_rejected_path_entry_is_requeued_only_when_asked_for_by_name(box):
     pending.reject(b.ctx, first.id)
     quiet = apply(b, "updates=off")  # path_entry comes from the plan's default (yes)
     assert pending.list_proposals(b.ctx) == []
-    assert any("Not proposed again" in line and first.id in line for line in quiet["receipt"])
+    [said] = [line for line in quiet["receipt"] if "Not proposed again" in line]
+    assert "path-entry" in said and "Answer path_entry yourself" in said
     result = apply(b, "updates=off", "path_entry=yes")
     [again] = pending.list_proposals(b.ctx)
     assert again.kind == "path-entry" and again.id != first.id

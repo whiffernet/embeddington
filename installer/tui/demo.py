@@ -203,7 +203,13 @@ PLAN = {
                     True,
                     "keeps your graph fresh without you thinking about it",
                 ),
-                _option("off", "No, I'll update by hand", False, "nothing runs by itself"),
+                _option(
+                    "off",
+                    "No, I'll update by hand",
+                    False,
+                    "nothing runs by itself; turn it on later with: "
+                    "embeddington settings set updates.enabled on",
+                ),
             ],
         ),
         _question(

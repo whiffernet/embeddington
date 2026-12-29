@@ -9,7 +9,7 @@ pruning and the env-file helpers stay in ``import_step``.
 import functools
 
 from consumer.releases import state as release_state
-from installer import import_step, pending_adds
+from installer import declined, import_step, pending_adds
 from installer.errors import SetupError
 
 
@@ -277,11 +277,14 @@ def _fresh_install(console, repo_root, state_dir, release_wiring_fn, now, releas
         names = release_changes.choose(releases, index) if releases is not None else None
         partial = release_state.partial_releases_not_held(state_dir, None)
         partial = [n for n in partial if n in index.names()]
+    resumed = None
     if names is None:  # an earlier run's choice stands (R84): nobody is asked again
-        names = [n for n in pending_adds.read(state_dir) if n in index.names()] or None
+        names = resumed = [n for n in pending_adds.read(state_dir) if n in index.names()] or None
     if names is None:  # the picker asks a person: what it raises is theirs, not a card
         names = list(choose(index)) if choose is not None else index.names()
     names = names or index.names()
+    if resumed is None:
+        _remember_choice(state_dir, names, index)
     try:
         order, outcomes, warnings, modes = _add_chosen(
             console, repo_root, state_dir, wiring, now, names, partial
@@ -301,11 +304,36 @@ def _fresh_install(console, repo_root, state_dir, release_wiring_fn, now, releas
         ]
         named[0].other_cards = named[1:]
         raise named[0] from outcomes[0].error
+    left_out = [
+        n
+        for n in index.names()
+        if n not in order and declined.stands(state_dir, "release-add", {"release": n})
+    ]
+    if left_out:
+        warnings.append(_LEFT_OUT.format(names=", ".join(left_out)))
     doc = _release_doc(
         state_dir, outcomes, [], warnings, work_dir=wiring.work_dir, modes=modes, adds=order
     )
     doc["chosen"] = order
     return _release_result(doc)
+
+
+_LEFT_OUT = (
+    "Left out: {names}, as chosen. Updates won't offer what you left out; to add one: "
+    "embeddington releases add NAME."
+)
+
+
+def _remember_choice(state_dir, chosen, index):
+    """Keep which releases were left out, so that no update offers them again (#246).
+
+    Only someone who picked can leave one out: an install nobody was asked about takes every
+    release. A release the index starts to offer later was never turned down.
+    """
+    kind = "release-add"
+    declined.said_yes(state_dir, kind, *({"release": n} for n in chosen))
+    left_out = [n for n in index.names() if n not in chosen]
+    declined.said_no(state_dir, kind, *({"release": n} for n in left_out))
 
 
 def _add_chosen(console, repo_root, state_dir, wiring, now, chosen, partial):

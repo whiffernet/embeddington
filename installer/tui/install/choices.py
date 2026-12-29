@@ -1,7 +1,7 @@
 """Install screen 2, "review your choices": one row per plan question, then Install.
 
 Everything shown comes from the plan: the questions in its order, each one's prompt and
-options, the recommendation's reason, the ``actions`` with their change levels and (read
+options, what it says about the chosen answer, the ``actions`` with their change levels and (read
 through the bridge's settings) the state folder and how it was found. The screen decides
 nothing: the time check is the engine's `normalize_time`.
 
@@ -158,7 +158,7 @@ class SelectModal(ModalScreen["str | None"]):
 
 
 class ChoiceRow(Vertical):
-    """One question: its prompt, the control, and the recommendation's reason."""
+    """One question: its prompt, the control, and what the plan says about the answer."""
 
     def __init__(self, question: dict, **kwargs) -> None:
         """Keep the question.
@@ -230,8 +230,6 @@ class ChoicesScreen(Screen[Answers]):
         qid = question["id"]
         wid = self._wid[qid]
         current = self.answers[qid]
-        recommended = next((o for o in question["options"] if o.get("recommended")), None)
-        recommended = recommended or (question["options"][0] if question["options"] else {})
         with ChoiceRow(question):
             yield Static(
                 one_line(question.get("prompt") or qid, limit=120),
@@ -258,9 +256,18 @@ class ChoicesScreen(Screen[Answers]):
                     id=f"answer-{wid}",
                     classes="choice-control",
                 )
-            reason = one_line(recommended.get("reason") or "", limit=140)
-            if reason:
-                yield Static(reason, classes="choice-reason", markup=False)
+            yield Static(
+                self._reason(question, current),
+                id=f"reason-{wid}",
+                classes="choice-reason",
+                markup=False,
+            )
+
+    @staticmethod
+    def _reason(question: dict, value: str) -> str:
+        """What the plan says about the chosen answer; nothing for one that is no option."""
+        chosen = next((o for o in question["options"] if o["value"] == value), {})
+        return one_line(chosen.get("reason") or "", limit=140)
 
     @staticmethod
     def _shown_value(question: dict, value: str) -> str:
@@ -317,10 +324,12 @@ class ChoicesScreen(Screen[Answers]):
             return
         self.answers[qid] = value
         self.given.add(qid)
-        shown = self.query(f"#value-{self._wid.get(qid, '')}")
-        if shown:
-            question = next(q for q in self.questions if q["id"] == qid)
-            shown.first(Static).update(Text(self._shown_value(question, value)))
+        question = next((q for q in self.questions if q["id"] == qid), None)
+        if question is None:
+            return
+        for prefix, words in (("value", self._shown_value), ("reason", self._reason)):
+            for shown in self.query(f"#{prefix}-{self._wid[qid]}").results(Static):
+                shown.update(Text(words(question, value)))
 
     def on_select_changed(self, event: Select.Changed) -> None:
         """A Select row changed (the value it started with is not a change)."""

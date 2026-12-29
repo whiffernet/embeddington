@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from pathlib import Path
 
-from installer import runlog, ui
+from installer import declined, runlog, ui
 from installer.engine import (
     appliers,  # noqa: F401 - importing it registers the built-ins
     cards,
@@ -331,6 +331,9 @@ def _waiting(ctx, id):
 def reject(ctx, id):
     """Drop a waiting change without applying it.
 
+    An unattended run doesn't propose it again: for the kinds in `declined.LASTING` ever, for
+    the others until the state it is about has changed (``propose``'s ``skip_if_rejected``).
+
     Args:
         ctx: The EngineContext.
         id: The proposal's id.
@@ -345,6 +348,8 @@ def reject(ctx, id):
     _resolve(
         ctx, proposal, "rejected", f"rejected by {actor(ctx.env, interactive=ctx.interactive)}"
     )
+    if proposal.kind in declined.LASTING:
+        declined.said_no(ctx.state_dir(), proposal.kind, proposal.params)
     return proposal
 
 
@@ -489,10 +494,11 @@ def apply_prepared(ctx, prepared):
 
 
 def _settle(ctx, proposal, result):
-    """Mark a proposal applied, with what follows: its rivals end, its setting is saved."""
+    """Mark a proposal applied: an earlier no to it and its rivals end, its setting is saved."""
     from installer.engine import settings  # imports this module
 
     _resolve(ctx, proposal, "applied", result)
+    declined.said_yes(ctx.state_dir(), proposal.kind, proposal.params)
     _withdraw_rivals(ctx, proposal)
     setting = getattr(_change(proposal.kind), "setting", None)
     if callable(setting):  # one that depends on what was approved

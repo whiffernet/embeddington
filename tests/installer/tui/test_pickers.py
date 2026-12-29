@@ -546,6 +546,20 @@ def test_release_total_size_updates():
     run_app(app, scenario)
 
 
+def test_picking_releases_says_how_to_add_one_later():
+    app = release_picker()
+    later = "To add one later: embeddington releases add NAME"
+
+    async def scenario(pilot):
+        await settle(pilot)
+        note = app.screen.query_one("#release-later", Static)
+        assert not note.display  # All releases leaves nothing out
+        await pick_some(pilot)
+        await wait_until(pilot, lambda: note.display and str(note.render()) == later)
+
+    run_app(app, scenario)
+
+
 def test_release_picker_with_no_offered_releases_closes():
     app = Host(lambda: ReleasePicker([], []))
 

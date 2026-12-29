@@ -388,6 +388,41 @@ def test_changed_answers_are_marked_given():
     run_app(app, scenario)
 
 
+def test_the_line_under_a_question_is_about_the_answer_chosen():
+    """It gave the recommended answer's reason whatever was picked (issue 246)."""
+    app, bridge = choices_host()
+    options = next(q for q in bridge.plan_data["questions"] if q["id"] == "updates")["options"]
+    reasons = {o["value"]: o["reason"] for o in options}
+    assert "embeddington settings set updates.enabled on" in reasons["off"]
+
+    async def scenario(pilot):
+        await settle(pilot)
+        nightly = app.screen.query_one("#answer-updates", Select)
+        assert reasons["on"] in texts(app) and reasons["off"] not in texts(app)
+        nightly.value = "off"
+        await wait_until(pilot, lambda: reasons["off"] in texts(app))
+        assert reasons["on"] not in texts(app)
+        nightly.value = "on"
+        await wait_until(pilot, lambda: reasons["on"] in texts(app))
+
+    run_app(app, scenario)
+
+
+def test_an_answer_that_is_no_option_gets_no_other_answers_reason():
+    app, bridge = choices_host()
+    options = next(q for q in bridge.plan_data["questions"] if q["id"] == "releases")["options"]
+    everything = next(o for o in options if o["value"] == "all")["reason"]
+    assert everything
+
+    async def scenario(pilot):
+        await settle(pilot)
+        assert everything in texts(app)
+        app.screen.set_answer("releases", "zurich,australia")
+        await wait_until(pilot, lambda: everything not in texts(app))
+
+    run_app(app, scenario)
+
+
 def test_change_button_opens_runtime_picker_and_records_the_pick():
     app, bridge = choices_host()
 

@@ -171,6 +171,10 @@ FolderPicker, RuntimePicker, ReleasePicker {
     color: $warning;
 }
 
+#release-later {
+    color: $text-muted;
+}
+
 .picker-buttons {
     height: auto;
 }

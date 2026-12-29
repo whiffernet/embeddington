@@ -22,6 +22,7 @@ from consumer.releases.sizes import human_size
 from installer import (
     claude_step,
     cron,
+    declined,
     desktop,
     disk_room,
     docker_ladder,
@@ -91,7 +92,8 @@ class _ProposalQueue:
 
         Returns:
             The id of the pending proposal (new, or the one already waiting), or None when
-            the change is already in place or was rejected.
+            the change is already in place, was rejected, or was turned down when it was
+            offered (`declined`).
 
         Raises:
             SetupError: EMB-72 when the change doesn't fit this machine.
@@ -99,6 +101,8 @@ class _ProposalQueue:
         from installer.engine import pending, settings
 
         ctx = self._context()
+        if declined.stands(ctx.state_dir(), kind, params):
+            return None
         if kind == "schedule-install" and "time" not in params:
             params = {**params, **settings.schedule_install_params(ctx)}
         proposal = pending.propose(ctx, kind, params, why=why, skip_if_rejected=True)
@@ -213,7 +217,7 @@ def offer_nightly(console, ctx, *, assume_yes, input_fn):
     """The wizard's nightly-update step, minding what the person chose before.
 
     Someone who turned the nightly update off isn't asked again by an unattended run, and
-    at a terminal Enter leaves it off (#183). A yes is saved, so a later run knows.
+    at a terminal Enter leaves it off (#183). The answer is saved, so a later run knows.
 
     Args:
         console: rich Console.
@@ -243,6 +247,8 @@ def offer_nightly(console, ctx, *, assume_yes, input_fn):
     )
     if outcome in ("installed", "installed-cron-down"):
         settings.remember(ctx, "updates.enabled", "on")
+    elif outcome == "declined":
+        settings.remember(ctx, "updates.enabled", "off")
     return outcome
 
 
@@ -628,6 +634,10 @@ def _command_step(console, deps, args, input_fn, steps=None):
                 "embeddington command"
             )
     outcome = deps["offer_path_entry"](console, args.yes, input_fn)
+    if outcome == "declined":
+        declined.said_no(_state_dir(), "path-entry", {})
+    elif outcome == "added":
+        declined.said_yes(_state_dir(), "path-entry", {})
     if outcome == "pending-unattended":
         try:
             queued = deps["propose"]("path-entry", {}, "Put the embeddington command on your PATH.")

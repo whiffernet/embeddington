@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.installer.engine.conftest import ctx_factory  # noqa: F401 - a fixture
+
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location(
     "ci_full_install", ROOT / "scripts" / "ci_full_install.py"
@@ -51,12 +53,16 @@ elif me == "installer":
     if args[:1] == ["--plan"]:
         names = ["all"] if fault == "no-release-list" else ["all", "zurich", "brazil"]
         options = [{{"value": n}} for n in names]
+        path = {{"id": "path_entry", "options": [{{"value": "yes"}}, {{"value": "no"}}]}}
         say({{"kind": "install-plan", "questions": [{{"id": "releases", "options": options}},
-             {{"id": "updates", "options": [{{"value": "on"}}, {{"value": "off"}}]}}]}})
+             {{"id": "updates", "options": [{{"value": "on"}}, {{"value": "off"}}]}},
+             *([path] if fault == "not-on-path" else [])]}})
     answers = json.loads(pathlib.Path(args[args.index("--answers") + 1]).read_text())
     (world / "answers").write_text(json.dumps(answers))
     if fault == "install-fails":
         say({{"kind": "install-result", "error": {{"code": "EMB-31", "summary": "compose"}}}}, 1)
+    if ("path_entry" in answers) != (fault == "not-on-path"):
+        say({{"kind": "install-result", "error": {{"code": "EMB-73", "summary": "answers"}}}}, 1)
     if fault == "install-waits":
         say({{"kind": "install-result", "pending": ["schedule"]}}, 3)
     subprocess.run(["git", "clone", "-q", os.environ["EMBEDDINGTON_CLONE_URL"], clone], check=True)
@@ -84,8 +90,10 @@ elif me == "embeddington":
         if fault != "update-pulls-nothing":
             subprocess.run(["git", "-C", clone, "pull", "-q", "--ff-only"], check=True)
         (world / "updated").touch()
-        waiting = [{{"id": "schedule-install-1", "title": "Update every night"}}]
-        say({{"kind": "update-result", "pending": waiting}}, 1 if fault == "update-fails" else 3)
+        if fault == "asks-again":
+            waiting = [{{"id": "schedule-install-1", "title": "Update every night"}}]
+            say({{"kind": "update-result", "pending": waiting}}, 3)
+        say({{"kind": "update-result", "pending": []}}, 1 if fault == "update-fails" else 0)
     if args[0] == "uninstall":
         if fault != "data-stays":
             stack.unlink()
@@ -205,6 +213,22 @@ def test_a_good_install_passes_every_step(world, capfd):
     assert _calls(world, "embeddington")[-1] == ["uninstall", "--yes", "--really-delete-data"]
 
 
+def test_it_says_no_to_the_path_line_where_the_plan_asks_about_it(world):
+    """Which it does only on a machine whose PATH doesn't have the command's folder."""
+    assert _run(world, "not-on-path") == 0
+    assert json.loads((world.state / "answers").read_text())["path_entry"] == "no"
+
+
+def test_the_answers_it_gives_are_ones_the_real_plan_takes(ctx_factory):  # noqa: F811
+    """The stand-in's questions are made up, so ask the real plan for its own."""
+    from installer.engine import plan
+    from tests.installer.engine.test_plan import with_index
+
+    doc = plan.build_install_plan(with_index(ctx_factory), launcher=False, runtimes=[])
+    options = {q["id"]: [o["value"] for o in q["options"]] for q in doc["questions"]}
+    assert all(answer in options[question] for question, answer in ci.TURNED_DOWN.items())
+
+
 def test_the_rows_it_insists_on_are_the_ones_the_real_check_prints():
     """The stand-in prints whatever it is told to, so ask the real check for its names."""
     from installer import cli
@@ -242,6 +266,7 @@ FAULTS = {
     "server-dies": "stopped",
     "server-hangs": "stopped",
     "update-fails": "exit code 1",
+    "asks-again": "Update every night",
     "update-pulls-nothing": "pull",
     "red-after-update": "stores: empty",
     "data-stays": "consumer_qdrant_storage",

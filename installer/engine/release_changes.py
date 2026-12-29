@@ -31,6 +31,7 @@ from typing import Any
 from consumer.releases import errors as rel
 from consumer.releases import state as state_mod
 from consumer.releases.index import ReleaseEntry, ReleaseIndex, human_size
+from installer import declined
 from installer.engine import display
 from installer.engine.changes import Preview, register
 from installer.engine.levels import Level
@@ -457,6 +458,11 @@ def journals_of(folder: Path, name: str) -> list[Path]:
     return sorted(p for p in folder.iterdir() if p.is_file() and pattern.match(p.name))
 
 
+def _not_wanted(ctx, *names: str) -> None:
+    """Keep a person's "no" to these releases, so that no update offers them again (#246)."""
+    declined.said_no(ctx.state_dir(), "release-add", *({"release": n} for n in names))
+
+
 # --- the Change kinds ---
 
 
@@ -776,6 +782,7 @@ class ReleaseDrop:
                 what=f"the drop of {name}",
                 in_place=lambda: self.is_done(ctx, params),
             ) from exc
+        _not_wanted(ctx, name)
         say("Checked: every other release holds what it held.")
         line = (
             f"Dropped {name}: {result.points} points, {result.edges_deleted} edges and "
@@ -948,6 +955,8 @@ class ReleaseMigrate:
             )
             raise for_migrate(card, params.get("releases", "all")) from exc
         _persist_schema(ctx, wiring.endpoints.kg_schema)
+        # An older no to one it chose needs no ending: an update never offers what is held.
+        _not_wanted(ctx, *(n for n in wiring.index.names() if n not in choices))
         self.warnings = [w for result in results for w in result.warnings]
         done = load_state(ctx)
         line = (
@@ -1025,6 +1034,7 @@ class ReleaseCancelAdd:
             with install_lock(ctx.state_dir()):  # a running install can't put it back
                 _refuse_cancel(ctx, state_mod.load(ctx.state_dir()), name)
                 pending_adds.remove(ctx.state_dir(), name)
+        _not_wanted(ctx, name)
         return (
             f"{name} won't be added: it was still waiting from an install that stopped part "
             "way, and isn't held, so there was nothing else to drop."

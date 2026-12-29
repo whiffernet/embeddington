@@ -82,6 +82,7 @@ it:
 | `install_path`                  | Where this clone is, so a re-run of the one-line install finds it                                                                                |
 | `mcp_clients.json`              | Which Claude apps have connected to the tools, and when                                                                                          |
 | `desktop/`                      | The Claude Desktop extension the installer builds                                                                                                |
+| `declined.json`                 | The offers you said no to (a release you left out, dropped or rejected, the `PATH` line), so that no update makes them again                     |
 | `desktop_offer_declined.json`   | Present once you said no to Claude Desktop on an update                                                                                          |
 | `bundles/`                      | The reports `embeddington bundle` writes                                                                                                         |
 

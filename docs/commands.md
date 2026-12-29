@@ -98,7 +98,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   release follows the current one and the others are pinned
   ([what that means](updates.md#each-release-on-its-own-feed)). The plan asks the same as
   its `releases` question: answer `all` (the default), one release, or names joined by
-  commas (`--answer releases=brazil,zurich`). When the list of releases can't be read,
+  commas (`--answer releases=brazil,zurich`). Updates don't offer the ones you leave out;
+  `embeddington releases add NAME` adds one later. When the list of releases can't be read,
   `all` is the only answer: the install reads the list itself and adds every release on
   offer. An install that stops part way adds the rest on its next run, whichever way
   you start it, without asking again. To keep one of those from being added, run
@@ -274,7 +275,8 @@ The command is a small script at `~/.local/bin/embeddington` that points into yo
 to delete), and `embeddington-setup` has one beside it. If `~/.local/bin` isn't on your PATH,
 the installer offers to add one line to your shell profile (`~/.zshrc`, `~/.zprofile`,
 `~/.bashrc` or `~/.bash_profile`) and saves a `.embeddington-bak-<timestamp>` copy first. It
-only ever asks; unattended runs (`--yes`, the nightly job) never touch a shell profile.
+only ever asks; unattended runs (`--yes`, the nightly job) never touch a shell profile. They
+leave the question in Pending instead, unless you already said no to it.
 `embeddington-setup --uninstall` removes both scripts and exactly that one block. If the
 clone's own `embeddington` command is missing (a clone pulled by hand), the installer
 re-installs the clone's package once; the receipt mentions the command only when it really
