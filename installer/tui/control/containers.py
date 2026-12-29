@@ -7,6 +7,9 @@ metrics (each service's state, memory meter and CPU) and the logs of one service
 place of what it feeds and never blanks the rest. A second request for a read still going only
 marks it to run once more; a log answer for a service that is no longer picked is dropped.
 
+**Who can connect** is one switch, drawn from the setting ``stack.network_access``. Turning
+it on or off recreates the containers, so the engine queues it and its review opens at once.
+
 Switching container apps in place is not in the app: the tab says how to do it from the
 installer. Every worker result first checks the tab is still attached. All text from the
 engine is untrusted: cleaned, shown as plain `Text`, never read as markup.
@@ -22,11 +25,12 @@ from textual import work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widget import Widget
-from textual.widgets import Log, Select, Static
+from textual.widgets import Log, Select, Static, Switch
 
 from installer.tui.bridge import BridgeError, SettingView, clean, one_line
 from installer.tui.control.common import (
     NAME_WIDTH,
+    SaveSettingMixin,
     broken_panel,
     count,
     line,
@@ -45,16 +49,26 @@ SWITCH_TEXT = (
 )
 UNREADABLE_LOGS = "The logs couldn't be read."
 ACTIVE_KEY = "runtime.active"
+NETWORK_KEY = "stack.network_access"
+NETWORK_TEXT = {
+    "off": "Only this computer can connect to your databases.",
+    "on": (
+        "Other computers on your network can connect to your databases. Qdrant and the search "
+        "model have no login, so anyone on it can read, change or delete what Qdrant holds."
+    ),
+}
 SOURCES = ("findings", "settings", "metrics", "logs")
 PANEL_IDS = {
     "runtimes": "#panel-runtimes",
     "services": "#panel-services",
+    "network": "#panel-network",
     "logs": "#panel-logs",
 }
 # Each panel and the reads it is drawn from.
 PANELS = {
     "runtimes": ("findings", "settings"),
     "services": ("metrics",),
+    "network": ("settings",),
     "logs": ("logs",),
 }
 RUNTIME_PREFIX = "runtime:"
@@ -87,8 +101,8 @@ def evidence_text(evidence: Any) -> str:
     return one_line(" · ".join(f"{k} {v}" for k, v in evidence.items()), limit=70)
 
 
-class ContainersTab(VerticalScroll):
-    """Containers: runtimes, active runtime, services, logs.
+class ContainersTab(SaveSettingMixin, VerticalScroll):
+    """Containers: runtimes, active runtime, services, who can connect, logs.
 
     Attributes:
         bridge: The engine bridge (or the demo's double).
@@ -111,6 +125,9 @@ class ContainersTab(VerticalScroll):
     ContainersTab .svc-row StateWord { margin-right: 1; }
     ContainersTab .svc-name { width: 18; }
     ContainersTab .evidence { color: $text-muted; padding-left: 14; }
+    ContainersTab #network-row { height: 3; }
+    ContainersTab #network-label { width: auto; padding: 1 1 0 0; }
+    ContainersTab #network-word { width: 5; padding-top: 1; }
     ContainersTab #log-service { width: 24; margin-bottom: 1; }
     ContainersTab #service-log { height: 14; }
     """
@@ -129,11 +146,13 @@ class ContainersTab(VerticalScroll):
         self._inflight: set[str] = set()
         self._again: set[str] = set()
         self._service = SERVICES[0]  # the service whose logs are shown
+        self._network = False  # what the engine says; a switch change equal to it is ours
+        self._network_read_card = False
 
     # ---- layout -------------------------------------------------------------------
 
     def compose(self) -> ComposeResult:
-        """The runtimes, the services, the logs and the line about switching."""
+        """The runtimes, the services, who can connect, the logs and the line about switching."""
         for name, title in (("runtimes", "Container runtimes"), ("services", "Services")):
             panel = Vertical(
                 Vertical(Static(READING, classes="note", markup=False), id=f"{name}-body"),
@@ -142,6 +161,15 @@ class ContainersTab(VerticalScroll):
             )
             panel.border_title = title
             yield panel
+        network = Vertical(id="panel-network", classes="panel")
+        network.border_title = "Who can connect"
+        with network:
+            with Horizontal(id="network-row"):
+                yield Static("", id="network-label", markup=False)
+                yield Switch(False, id="network", disabled=True, animate=False)
+                yield Static("", id="network-word", markup=False)
+            yield Static(READING, id="network-note", classes="note", markup=False)
+            yield Vertical(id="network-card")
         logs = Vertical(id="panel-logs", classes="panel")
         logs.border_title = f"Logs (last {LOG_LINES} lines)"
         with logs:
@@ -223,12 +251,14 @@ class ContainersTab(VerticalScroll):
         try:
             if name == "logs":
                 self._draw_logs()
+            elif name == "network":
+                self._draw_network()
             else:
                 self._replace(f"#{name}-body", self._build(name))
         except Exception as exc:  # noqa: BLE001 - odd data shows a card, never a traceback
             card = broken_panel(exc)
-            if name == "logs":
-                self._show_logs_card(card)
+            if name in ("logs", "network"):
+                self._replace(f"#{name}-card", [card])
             else:
                 self._replace(f"#{name}-body", [card])
 
@@ -317,6 +347,52 @@ class ContainersTab(VerticalScroll):
             return [Static("No services found.", classes="note", markup=False)]
         return [*out, *runtime_memory(metrics)]
 
+    # ---- who can connect ----------------------------------------------------------
+
+    def _draw_network(self) -> None:
+        if self._saving:
+            return  # the read that follows the save draws it
+        views = self.data.get("settings")
+        switch = self.query_one("#network", Switch)
+        note = self.query_one("#network-note", Static)
+        if isinstance(views, BridgeError):
+            note.update("Not available.")
+            self._replace("#network-card", [CardView(views.card)])
+            self._network_read_card = True
+            switch.disabled = True
+            return
+        if self._network_read_card:  # a failed read's card goes; a failed save's stays
+            self.query_one("#network-card").remove_children()
+            self._network_read_card = False
+        view = next((v for v in views if isinstance(v, SettingView) and v.key == NETWORK_KEY), None)
+        switch.disabled = view is None or not view.changeable
+        if view is None:
+            note.update("Not available.")
+            return
+        self._network = view.value == "on"
+        switch.value = self._network
+        word = "on" if self._network else "off"
+        self.query_one("#network-label", Static).update(Text(one_line(view.label, limit=40)))
+        self.query_one("#network-word", Static).update(word)
+        note.update(NETWORK_TEXT[word])
+
+    def on_switch_changed(self, event: Switch.Changed) -> None:
+        """The person flipped the switch: ask the engine, unless it is our own redraw."""
+        event.stop()
+        if event.switch.id != "network" or self._saving or event.value == self._network:
+            return
+        self.save_setting(NETWORK_KEY, "on" if event.value else "off")
+
+    def save_started(self) -> None:
+        """The switch stays off limits until the read after the write."""
+        self.query_one("#network-card").remove_children()
+        self.query_one("#network", Switch).disabled = True
+
+    def save_failed(self, card: dict) -> None:
+        """Show the engine's card under the switch."""
+        if self.query("#panel-network"):  # gone as the app closes: nowhere to show it
+            self._replace("#network-card", [CardView(card)])
+
     # ---- the logs -----------------------------------------------------------------
 
     def _draw_logs(self) -> None:
@@ -327,11 +403,8 @@ class ContainersTab(VerticalScroll):
         log.clear()
         if isinstance(value, BridgeError):
             note.update("")
-            self._show_logs_card(CardView(value.card))
+            self._replace("#logs-card", [CardView(value.card)])
             return
         text, readable = value
         note.update("" if readable else UNREADABLE_LOGS)
         log.write_lines([clean(one) for one in str(text).splitlines()])
-
-    def _show_logs_card(self, card: Widget) -> None:
-        self._replace("#logs-card", [card])

@@ -44,7 +44,9 @@ def test_set_setting_routes_like_the_engine():
     b = FakeBridge()
     assert b.set_setting("ui.theme", "phosphor").route is Route.APPLY
     assert {v.key: v.value for v in b.settings()}["ui.theme"] == "phosphor"
-    queued = b.set_setting("updates.enabled", "on")
+    # Already so: nothing to preview, so it is saved at once.
+    assert b.set_setting("updates.enabled", "on").route is Route.APPLY
+    queued = b.set_setting("updates.enabled", "off")
     assert queued.route is Route.QUEUE and queued.proposal_id
     assert queued.proposal_id in [p.id for p in b.pending()]
 

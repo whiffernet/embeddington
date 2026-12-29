@@ -39,6 +39,7 @@ from installer.tui.control.common import (
     BundleCopyMixin,
     CountsChanged,
     FlowRunMixin,
+    SaveSettingMixin,
     now,
     relative_time,
     runtime_memory,
@@ -62,6 +63,10 @@ from installer.tui.widgets import (
 GROWTH_RUNS = 12
 GROWTH_BAR = 30
 HISTORY_READ = 30
+PORTS_TEXT = (
+    "Only this computer can connect to embeddington's databases now. If you use them from "
+    "another computer, you can let it connect."
+)
 RETIRES_TEXT = "This install's release feed retires on {date}. Move to all releases…"
 RETIRED_TEXT = "This install's release feed retired on {date}. Move to all releases…"
 SOURCES = ("status", "metrics", "history", "pending", "cards")
@@ -110,7 +115,7 @@ def retire_notice(value: Any, *, today: date | None = None) -> str | None:
     return text.format(date=when.isoformat())
 
 
-class HomeTab(BundleCopyMixin, FlowRunMixin, VerticalScroll):
+class HomeTab(BundleCopyMixin, FlowRunMixin, SaveSettingMixin, VerticalScroll):
     """Home: notices, the three actions, and the panels.
 
     Attributes:
@@ -142,7 +147,7 @@ class HomeTab(BundleCopyMixin, FlowRunMixin, VerticalScroll):
     HomeTab #run-panel.shown { display: block; }
     HomeTab .retire-row { height: auto; }
     HomeTab .retire-row Static { width: 1fr; }
-    HomeTab .retire-row Button { width: auto; }
+    HomeTab .retire-row Button { width: auto; margin-left: 1; }
     """
 
     def __init__(self, bridge, flows) -> None:
@@ -498,6 +503,17 @@ class HomeTab(BundleCopyMixin, FlowRunMixin, VerticalScroll):
                     classes="retire-row",
                 )
             )
+        notices = status.get("notices")
+        rows = [n for n in (notices if isinstance(notices, list) else []) if isinstance(n, dict)]
+        if any(n.get("id") == "local-ports" for n in rows):
+            out.append(
+                Horizontal(
+                    Static(PORTS_TEXT, markup=False),
+                    Button("Change it", id="ports-open"),
+                    Button("Keep it this way", id="ports-keep"),
+                    classes="retire-row",
+                )
+            )
         return out
 
     # ---- actions: update, check, copy ---------------------------------------------
@@ -551,6 +567,15 @@ class HomeTab(BundleCopyMixin, FlowRunMixin, VerticalScroll):
             self.copy_for_claude()
         elif button == "retire-open":
             self.screen.action_show_tab("releases")
+        elif button == "ports-open":
+            self.screen.action_show_tab("containers")
+        elif button == "ports-keep":
+            self.save_setting("stack.network_access", "off")
+
+    def save_started(self) -> None:
+        """Both answers stay off until the read after the write redraws them."""
+        for one in self.query("#ports-open, #ports-keep"):
+            one.disabled = True
 
 
 def _errors(count: int) -> str:

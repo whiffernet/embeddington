@@ -30,6 +30,7 @@ from installer import (
     install_record,
     mcp_clients,
     mcp_env,
+    network_access,
     path_shim,
     port_owner,
     preflight,
@@ -453,6 +454,13 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
         ),
         "read_update_record": lambda: update_record.read_record(),
         "largest_release_disk": lambda: _largest_release_disk(runner.http_get),
+        "network_open": lambda: network_access.open_to_network(run, repo_root / "consumer"),
+        "network_notice": lambda: status.ports_notice(
+            repo_root / "consumer" / ".env",
+            os.environ,
+            Path.home(),
+            network_access.open_to_network(run, repo_root / "consumer"),
+        ),
         "write_shim": lambda: path_shim.write_shim(repo_root, Path.home()),
         "command_target_present": lambda: path_shim.shim_target(repo_root).exists(),
         "offer_path_entry": lambda console, assume_yes, input_fn: path_shim.offer_path_entry(
@@ -1214,6 +1222,9 @@ def _update_body(console, deps, args, input_fn, cards, steps):
     console.print(command_line)
     _show_release_cards(console, cards)
     _waiting_section(console, deps)
+    ports = deps["network_notice"]()
+    if ports:
+        console.print(f"  Network:  {ports}", style="yellow", markup=False, soft_wrap=True)
     return 1 if _a_release_failed(result) else 0
 
 
@@ -1431,6 +1442,22 @@ def _feed_row(st, today=None):
             f"the single-release feed stopped updating on {st.retires_on}; {move}",
         )
     return ("feed", True, f"the single-release feed stops updating on {st.retires_on}; {move}")
+
+
+def _network_row(deps, st):
+    """The doctor's ``network`` row: who can connect, as the containers have it. Or None.
+
+    Advisory. It is red only when other computers can connect though the setting says no.
+    """
+    is_open = deps["network_open"]() if st.docker_reachable else None
+    if is_open is None:
+        return None
+    said = network_access.who_can_connect(is_open)
+    if not is_open:
+        return ("network", True, said)
+    if network_access.still_open(_repo_root() / "consumer" / ".env", is_open=True):
+        return ("network", False, f"{said}, though they shouldn't; run: embeddington start")
+    return ("network", True, f"{said} (your setting)")
 
 
 def _store_disk_row(st, largest):
@@ -1677,6 +1704,7 @@ def _doctor_rows(deps):
     st = deps["detect_state"](None)
     results = deps["run_preflight"](None)
     cursor_row, feed_row = _cursor_row(st), _feed_row(st)
+    network_row = _network_row(deps, st)
     rows = [
         _env_row(st),
         (
@@ -1693,6 +1721,7 @@ def _doctor_rows(deps):
             if st.embed_running
             else ("down (EMB-32)" if st.docker_reachable else _UNKNOWN_CONTAINERS),
         ),
+        *([network_row] if network_row else []),
         _stores_row(st),
         cursor_row,
         *([feed_row] if feed_row else []),

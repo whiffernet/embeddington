@@ -93,6 +93,8 @@ def make_deps(rec):
         ),
         "smoke_test_server": lambda: ("ok", ""),
         "largest_release_disk": lambda: None,  # the release index isn't read here
+        "network_open": lambda: False,  # what the containers publish; compose isn't asked here
+        "network_notice": lambda: None,
         "registration": lambda: None,
         "desktop_status": lambda: "unsupported",
         "install_cron": rec.step("install_cron", "skipped-unattended"),
@@ -2009,3 +2011,41 @@ def test_a_moved_install_ends_up_with_nothing_on_the_old_path(tmp_path, monkeypa
     machine["record"] = install_record.pointer_path(env={}, home=home).read_text()
     for where, text in machine.items():
         assert str(new) in text and str(old) not in text, (where, text)
+
+
+# ---- who can connect --------------------------------------------------------------------
+
+
+def test_an_update_ends_with_the_notice_about_the_ports():
+    rec = Recorder(state=ALL_GOOD)
+    deps = make_deps(rec)
+    deps["network_notice"] = lambda: "Only this computer can connect now. [on]"
+    con = console()
+    args = cli._build_parser().parse_args(["--yes"])
+    cli._update_flow(con, deps, args, lambda: "")
+    assert "Only this computer can connect now. [on]" in " ".join(con.file.getvalue().split())
+
+
+@pytest.mark.parametrize(
+    ("line", "is_open", "ok", "said"),
+    [
+        ("", False, True, "only this computer can connect"),
+        ("EMBEDDINGTON_BIND_ADDRESS=0.0.0.0\n", True, True, "other computers can connect"),
+        ("", True, False, "embeddington start"),
+    ],
+)
+def test_the_doctor_says_who_can_connect(tmp_path, monkeypatch, line, is_open, ok, said):
+    (tmp_path / "consumer").mkdir()
+    (tmp_path / "consumer" / ".env").write_text("ARANGO_ROOT_PASSWORD=CANARY\n" + line)
+    monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path)
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    deps["network_open"] = lambda: is_open
+    _results, rows, _healthy = cli._doctor_rows(deps)
+    row = next(r for r in rows if r[0] == "network")
+    assert row[1] is ok and said in row[2]
+
+
+def test_the_doctor_leaves_the_row_out_when_compose_cannot_say():
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    deps["network_open"] = lambda: None
+    assert all(r[0] != "network" for r in cli._doctor_rows(deps)[1])

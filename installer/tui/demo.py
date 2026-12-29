@@ -252,6 +252,7 @@ STATUS = {
         "arango": "running",
         "embed": "running",
         "stores_populated": True,
+        "network_open": False,
     },
     "updates": {
         "last": "2026-12-12T06:00:41+00:00",
@@ -271,6 +272,7 @@ STATUS = {
     "fix": [
         "To use the graph from Claude Desktop too, run: embeddington-setup --desktop",
     ],
+    "notices": [],
     "releases": {
         "install": "releases",
         "held": ["australia", "yokohama", "zurich"],
@@ -432,6 +434,14 @@ _SETTINGS = (
         Level.PREVIEW_FIRST,
         True,
         "How much memory the graph database may use, like 2G (at least 1G).",
+    ),
+    (
+        "stack.network_access",
+        "Let other computers connect",
+        "off",
+        Level.PREVIEW_FIRST,
+        True,
+        "Whether other computers on your network can connect to your databases (on or off).",
     ),
     (
         "install.path",
@@ -657,10 +667,13 @@ class FakeBridge:
         ]
 
     def set_setting(self, key: str, raw: str) -> SetOutcome:
-        """Save a just-do-it setting; queue a preview-first one as a new proposal."""
+        """Save a just-do-it setting; queue a preview-first one as a new proposal.
+
+        Like the engine, one that is already so is saved at once: there is nothing to preview.
+        """
         self._call("set_setting", key, raw)
         level = next(spec[3] for spec in _SETTINGS if spec[0] == key)
-        if level is Level.JUST_DO_IT:
+        if level is Level.JUST_DO_IT or raw == self.setting_values[key]:
             self.setting_values[key] = raw
             self.setting_sources[key] = "you"
             return SetOutcome(key, raw, Route.APPLY, None)

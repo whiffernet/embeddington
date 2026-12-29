@@ -177,7 +177,16 @@ def test_status_json_has_schema_1_and_all_keys(capsys):
     assert run(["status", "--json"], Recorder(state=ALL_GOOD)) == 0
     doc = json.loads(capsys.readouterr().out)  # the whole of stdout is one document
     assert doc["schema"] == 1
-    assert set(doc) == {"schema", "install_path", "version", "stack", "updates", "claude", "fix"}
+    assert set(doc) == {
+        "schema",
+        "install_path",
+        "version",
+        "stack",
+        "updates",
+        "claude",
+        "fix",
+        "notices",
+    }
     desktop = doc["claude"]["desktop"]  # this machine's real answer: unsupported off macOS
     documented = ("unsupported", "not installed", "not wired", "wired, never connected")
     assert desktop in documented or desktop.startswith("connected ")

@@ -17,7 +17,7 @@ from pathlib import Path
 from rich.markup import escape
 
 from consumer import state_paths
-from installer import claude_step, desktop, mcp_clients, mcp_env, update_record
+from installer import claude_step, desktop, mcp_clients, mcp_env, network_access, update_record
 
 STATUS_SCHEMA = 1
 SCHEDULE_LABEL = "cron {time}"
@@ -201,12 +201,35 @@ def _releases(env, home):
     }
 
 
+def ports_notice(env_path, env, home, is_open):
+    """The text that tells an older install's owner that its ports closed, or None.
+
+    Args:
+        env_path: Path to ``consumer/.env``.
+        env / home: What the state directory (so the saved settings) resolves from.
+        is_open: What `network_access.open_to_network` said.
+
+    Returns:
+        The text, or None once they have chosen, or when there is nothing to tell.
+    """
+    from installer.engine import settings  # the engine is needed only here
+
+    chosen = settings.chosen(state_paths.resolve_state_dir(env, home), network_access.SETTING)
+    return network_access.notice(env_path, chosen=chosen, is_open=is_open)
+
+
+def _notices(env_path, env, home, is_open):
+    """The ``notices`` section: news that needs no fixing, each ``{"id", "text"}``."""
+    text = ports_notice(env_path, env, home, is_open)
+    return [{"id": "local-ports", "text": text}] if text else []
+
+
 def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
     """Gather the install's status without changing anything.
 
     Args:
         deps: the step-function bundle (needs detect_state, read_update_record,
-            cron_present, registration).
+            cron_present, registration, network_open).
         run: runner.run-compatible callable (for the clone's version).
         repo_root: the clone root.
         env: environment mapping (default: os.environ).
@@ -216,7 +239,8 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
 
     Returns:
         A JSON-serializable dict with keys schema, install_path, version, stack, updates,
-        claude and fix (a list of plain-language next steps, empty when all is well), plus
+        claude, fix (a list of plain-language next steps, empty when all is well) and
+        notices (news that needs no fixing), plus
         ``releases`` (held, default, newest, repeated_failures, kept) on an install with a
         release state or kept backups.
     """
@@ -301,6 +325,12 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
             "Run: embeddington update, and follow the card it shows"
         )
 
+    is_open = deps["network_open"]() if st.docker_reachable else None
+    env_path = repo_root / "consumer" / ".env"
+    still_open = network_access.still_open(env_path, is_open=is_open)
+    if still_open:
+        fix.append(still_open)
+
     doc = {
         "schema": STATUS_SCHEMA,
         "install_path": str(repo_root),
@@ -311,10 +341,12 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
             "arango": arango,
             "embed": embed,
             "stores_populated": stores_populated,
+            "network_open": is_open,
         },
         "updates": updates,
         "claude": claude,
         "fix": fix,
+        "notices": _notices(env_path, env, home, is_open),
     }
     if releases is not None:
         doc["releases"] = releases
@@ -388,6 +420,8 @@ def render_status(console, status, now=None):
     else:
         graph = "populated" if stack["stores_populated"] else "empty"
     console.print(f"  Graph:    {graph}")
+    if stack["network_open"] is not None:
+        console.print(f"  Network:  {network_access.who_can_connect(stack['network_open'])}")
     if updates["last"]:
         age = relative_time(updates["last"], now)
         if age is None:
@@ -409,3 +443,5 @@ def render_status(console, status, now=None):
     _render_releases(console, status.get("releases"))
     for line in status["fix"]:
         console.print(f"  [yellow]→ {line}[/yellow]")
+    for item in status["notices"]:
+        console.print(f"  [cyan]• {item['text']}[/cyan]")

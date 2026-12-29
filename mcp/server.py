@@ -539,13 +539,37 @@ def _refused() -> bool:
     return "error" in _service_state.values()
 
 
+def _other_computer_hint(urls: list[str]) -> str:
+    """What to do about embeddington running on another computer that doesn't answer.
+
+    By default its ports accept only the computer it runs on, which from here looks exactly
+    like a host that is down.
+
+    Args:
+        urls: The addresses that never answered.
+
+    Returns:
+        A sentence naming each host that isn't this computer and the setting to change
+        there, or an empty string when there is none.
+    """
+    hosts = dict.fromkeys(urlparse(u).hostname or "" for u in urls if not _is_loopback_host(u))
+    named = " and ".join(host for host in hosts if host)
+    if not named:
+        return ""
+    return (
+        f"If embeddington runs on {named}, it may accept only that computer. To let this one "
+        f"connect, run there: `embeddington settings set stack.network_access on`"
+    )
+
+
 def _unmanaged_fix() -> str:
     """The fix line for a stack that is not installer-managed: name what to check.
 
     Returns:
-        ``check that <url> [and <url>] is reachable`` for each service not known ok, or,
-        when one answered but refused, to check its address and login: those are read once,
-        when the server starts.
+        ``check that <url> [and <url>] is reachable`` for each service not known ok, with
+        the setting to change when it is on another computer, or, when one answered but
+        refused, to check its address and login: those are read once, when the server
+        starts.
     """
     refused = _refused()
     urls = []
@@ -559,7 +583,13 @@ def _unmanaged_fix() -> str:
     named = " and ".join(urls) or "the stack"
     if refused:
         return f"check the address and login set for {named}, then restart this MCP server"
-    return f"check that {named} is reachable"
+    silent = []
+    if _service_state.get("qdrant") == "down" and config.STORE != "neo4j":
+        silent.append(config.QDRANT_URL)
+    if _service_state.get("embed") == "down":
+        silent.append(config.EMBED_URL)
+    hint = _other_computer_hint(silent)
+    return f"check that {named} is reachable" + (f". {hint}" if hint else "")
 
 
 def _limited_message() -> str:
@@ -715,7 +745,13 @@ async def _isolation_sanity_check() -> None:
         if config.LIMITED_MODE and recoverable:
             _enter_limited_mode(leaks, qdrant_details, embed_ok, embed_detail)
             return
-        msg = "Refusing to start:\n  " + "\n  ".join(leaks)
+        silent = []
+        if config.STORE != "neo4j" and any(probe.is_unreachable(d) for _, d in qdrant_details):
+            silent.append(config.QDRANT_URL)
+        if not embed_ok and probe.is_unreachable(embed_detail):
+            silent.append(config.EMBED_URL)
+        hint = _other_computer_hint(silent)
+        msg = "Refusing to start:\n  " + "\n  ".join([*leaks, hint] if hint else leaks)
         logger.error(msg)
         raise SystemExit(msg)
 

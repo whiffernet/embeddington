@@ -31,7 +31,6 @@ from textual.widgets import Button, DataTable, Input, Static, Switch
 
 from installer.tui.bridge import (
     BridgeError,
-    Route,
     SettingView,
     elapsed_text,
     normalize_time,
@@ -40,8 +39,8 @@ from installer.tui.bridge import (
 from installer.tui.control import common
 from installer.tui.control.common import (
     TIER_CLASSES,
-    FlowFinished,
     FlowRunMixin,
+    SaveSettingMixin,
     broken_panel,
     card_line,
     count,
@@ -50,12 +49,10 @@ from installer.tui.control.common import (
     unexpected_card,
 )
 from installer.tui.install.choices import TIME_MESSAGE
-from installer.tui.review import ReviewModal
 from installer.tui.widgets import CardView, history_glyph
 
 HISTORY_READ = 30
 READING = "Reading…"
-WAITING_TEXT = "The change is waiting in Pending. Press p to review it."
 ENABLED_KEY = "updates.enabled"
 TIME_KEY = "updates.time"
 SOURCES = ("status", "history", "settings")
@@ -108,7 +105,7 @@ def result_text(run: dict) -> tuple[str, str]:
     return f"{glyph} {word}", css
 
 
-class UpdatesTab(FlowRunMixin, VerticalScroll):
+class UpdatesTab(FlowRunMixin, SaveSettingMixin, VerticalScroll):
     """Updates: last run, schedule, history and Update now.
 
     Attributes:
@@ -155,7 +152,6 @@ class UpdatesTab(FlowRunMixin, VerticalScroll):
         self._again: set[str] = set()
         self._enabled = False  # what the engine says; a switch change equal to it is ours
         self._time = ""
-        self._saving = False
         self._read_card = False
         self.init_run()
 
@@ -359,7 +355,7 @@ class UpdatesTab(FlowRunMixin, VerticalScroll):
         event.stop()
         if event.switch.id != "enabled" or self._saving or event.value == self._enabled:
             return
-        self._save(ENABLED_KEY, "on" if event.value else "off")
+        self.save_setting(ENABLED_KEY, "on" if event.value else "off")
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         """The person pressed Enter on the time: check it, then ask the engine."""
@@ -375,51 +371,18 @@ class UpdatesTab(FlowRunMixin, VerticalScroll):
         error.update("")
         event.input.value = when
         if when != self._time:
-            self._save(TIME_KEY, when)
+            self.save_setting(TIME_KEY, when)
 
-    def _save(self, key: str, raw: str) -> None:
-        """Start the engine write; the controls stay off until the read after it."""
-        self._saving = True
+    def save_started(self) -> None:
+        """The controls stay off until the read after the write."""
         self.query_one("#sched-card").remove_children()
         for control in self.query("#enabled, #time"):
             control.disabled = True
-        self._write(key, raw)
 
-    @work(thread=True, group="updates-save")
-    def _write(self, key: str, raw: str) -> None:
-        """Make the engine write off the event loop and hand the outcome back."""
-        try:
-            outcome: Any = self.bridge.set_setting(key, raw)
-        except BridgeError as err:
-            outcome = err
-        except Exception as exc:  # noqa: BLE001 - the bridge only raises BridgeError; be sure
-            outcome = BridgeError(unexpected_card(exc))
-        with contextlib.suppress(RuntimeError):
-            self.app.call_from_thread(self._saved, outcome)
-
-    def _saved(self, outcome: Any) -> None:
-        """The engine answered: show a card, open the review, or say it is saved."""
-        if not self.is_attached:
-            return
-        self._saving = False
-        if isinstance(outcome, BridgeError):
-            if self.query("#panel-schedule"):  # gone as the app closes: nowhere to show it
-                self._show_schedule_card(outcome.card)
-        elif outcome.route is Route.QUEUE and outcome.proposal_id:
-            self.app.push_screen(ReviewModal(self.bridge, outcome.proposal_id), self._review_closed)
-        elif outcome.route is Route.QUEUE:
-            self.app.notify(WAITING_TEXT, markup=False)
-        else:
-            self.app.notify("Saved.", markup=False)
-        self.refresh_data()
-
-    def _review_closed(self, result: str | None) -> None:
-        """The review closed: read again, and tell the other tabs when something was decided."""
-        if not self.is_attached:
-            return
-        self.refresh_data()
-        if result is not None:
-            self.post_message(FlowFinished("review"))
+    def save_failed(self, card: dict) -> None:
+        """Show the engine's card under the schedule."""
+        if self.query("#panel-schedule"):  # gone as the app closes: nowhere to show it
+            self._show_schedule_card(card)
 
     # ---- the history table --------------------------------------------------------
 

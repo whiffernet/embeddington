@@ -372,6 +372,73 @@ def test_no_releases_block_counts_as_single_release():
     run_app(app, scenario)
 
 
+# ---- the notice about the ports ----------------------------------------------------------
+
+PORTS_NOTICE = {"id": "local-ports", "text": "the status command's wording, with commands"}
+
+
+def test_the_ports_notice_leads_to_the_switch():
+    bridge = FakeBridge()
+    bridge.status_data["notices"] = [PORTS_NOTICE]
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        notices = texts(home.query_one("#notices"))
+        assert "Only this computer can connect to embeddington's databases now." in notices
+        assert PORTS_NOTICE["text"] not in notices  # the app has buttons, not commands
+        home.query_one("#ports-open", Button).press()
+        tabs = app.screen.query_one(TabbedContent)
+        await wait_until(pilot, lambda: tabs.active == "tab-containers")
+
+    run_app(app, scenario)
+
+
+def test_keep_it_this_way_saves_the_choice_and_the_notice_goes():
+    bridge = FakeBridge()
+    bridge.status_data["notices"] = [PORTS_NOTICE]
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        bridge.status_data["notices"] = []  # what the engine says once a choice is saved
+        home.query_one("#ports-keep", Button).press()
+        await wait_until(pilot, lambda: not home.query("#ports-keep"))
+        asked = [c for c in bridge.calls if c[0] == "set_setting"]
+        assert asked == [("set_setting", ("stack.network_access", "off"))]
+        assert app.screen is not None and not home.query("#ports-open")
+
+    run_app(app, scenario)
+
+
+def test_a_choice_that_cannot_be_saved_says_so_and_the_notice_stays():
+    bridge = FakeBridge()
+    bridge.status_data["notices"] = [PORTS_NOTICE]
+    bridge.queue("set_setting", "EMB-82")
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        home.query_one("#ports-keep", Button).press()
+        await wait_until(pilot, lambda: "EMB-82" in str([n.message for n in app._notifications]))
+        await wait_until(pilot, lambda: not home.query_one("#ports-keep", Button).disabled)
+
+    run_app(app, scenario)
+
+
+@pytest.mark.parametrize("odd", [None, "text", [3, {"id": "local-ports-2"}, {"text": "x"}]])
+def test_odd_or_unknown_notices_show_nothing_and_break_nothing(odd):
+    bridge = FakeBridge()
+    bridge.status_data["notices"] = odd
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        assert not home.query("#ports-keep")
+
+    run_app(app, scenario)
+
+
 # ---- text from files is never markup --------------------------------------------------
 
 

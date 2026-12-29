@@ -396,9 +396,9 @@ def _build_parser():
         action="store_true",
         help="ignore the local cursor and re-restore the full baseline (~1 GB)",
     )
-    p_up.add_argument("--qdrant-url", default="http://localhost:6333")
+    p_up.add_argument("--qdrant-url", default="http://127.0.0.1:6333")
     p_up.add_argument("--collection", default="technology")
-    p_up.add_argument("--arango-url", default="http://localhost:8529")
+    p_up.add_argument("--arango-url", default="http://127.0.0.1:8529")
     p_up.add_argument("--arango-db", default="technology_kg")
     p_up.add_argument("--arango-user", default="root")
     p_up.add_argument(
@@ -429,7 +429,7 @@ def _build_parser():
             "status ('building', 'absent', or 'unavailable')."
         ),
     )
-    p_ei.add_argument("--qdrant-url", default="http://localhost:6333")
+    p_ei.add_argument("--qdrant-url", default="http://127.0.0.1:6333")
     p_ei.add_argument("--collection", default="technology")
     p_ei.set_defaults(func=_cmd_ensure_index)
     return parser

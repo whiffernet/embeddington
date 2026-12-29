@@ -57,8 +57,8 @@ Qdrant and ArangoDB it's pointed at. Where it's pointed is controlled entirely b
 
 | Flag           | Default                 | What it targets                           |
 | -------------- | ----------------------- | ----------------------------------------- |
-| `--qdrant-url` | `http://localhost:6333` | the Qdrant instance written to            |
-| `--arango-url` | `http://localhost:8529` | the ArangoDB instance written to          |
+| `--qdrant-url` | `http://127.0.0.1:6333` | the Qdrant instance written to            |
+| `--arango-url` | `http://127.0.0.1:8529` | the ArangoDB instance written to          |
 | `--cursor`     | your per-user state dir | which position-in-the-chain gets advanced |
 
 The environment supplies exactly one thing: the Arango password, via `ARANGO_ROOT_PASSWORD`
@@ -91,6 +91,6 @@ Afterwards, confirm the stack you _didn't_ mean to touch is still what you expec
 checking your default collection's point count is the fastest sanity check:
 
 ```sh
-curl -s http://localhost:6333/collections/technology | python3 -c \
+curl -s http://127.0.0.1:6333/collections/technology | python3 -c \
   "import sys, json; print(json.load(sys.stdin)['result']['points_count'])"
 ```

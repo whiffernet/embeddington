@@ -23,7 +23,7 @@ from tests.installer.test_cli import ALL_GOOD, Recorder, make_deps
 
 CANARY = "CANARY-secret-words"
 UBUNTU = 'ID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n'
-STATUS_KEYS = {"schema", "install_path", "version", "stack", "updates", "claude", "fix"}
+STATUS_KEYS = {"schema", "install_path", "version", "stack", "updates", "claude", "fix", "notices"}
 RESULT_KEYS = {"schema", "kind", "ok", "exit_code", "errors", "pending", "status"}
 LONG_AGO = datetime(2020, 1, 1, 12, 0, tzinfo=timezone.utc)
 

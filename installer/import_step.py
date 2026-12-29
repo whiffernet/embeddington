@@ -71,8 +71,8 @@ from embeddington.errors import ChecksumError, EmbeddingtonError, SchemaVersionE
 from installer.engine import display
 from installer.errors import SetupError, anchor
 
-QDRANT_URL = "http://localhost:6333"
-ARANGO_URL = "http://localhost:8529"
+QDRANT_URL = "http://127.0.0.1:6333"
+ARANGO_URL = "http://127.0.0.1:8529"
 COLLECTION = "technology"
 ARANGO_DB = "technology_kg"
 

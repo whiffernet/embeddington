@@ -9,7 +9,9 @@ import os
 import re
 
 # --- Connectivity ---------------------------------------------------------
-QDRANT_URL = os.environ.get("QDRANT_URL", "http://localhost:6333")
+# 127.0.0.1, not localhost: the containers listen on that address only. localhost can mean
+# ::1 as well, where an SSH tunnel to another server may be the one that answers.
+QDRANT_URL = os.environ.get("QDRANT_URL", "http://127.0.0.1:6333")
 # Optional API key, for a Qdrant that requires authentication (Qdrant Cloud, or a
 # self-hosted instance with `service.api_key` set). Sent as the `api-key` header.
 #
@@ -20,12 +22,12 @@ QDRANT_URL = os.environ.get("QDRANT_URL", "http://localhost:6333")
 # become a puzzling 401 instead of the keyless behaviour the user intended.
 QDRANT_API_KEY = (os.environ.get("QDRANT_API_KEY") or "").strip() or None
 
-ARANGO_URL = os.environ.get("ARANGO_URL", "http://localhost:8529")
+ARANGO_URL = os.environ.get("ARANGO_URL", "http://127.0.0.1:8529")
 ARANGO_DATABASE = os.environ.get("ARANGO_DATABASE", "technology_kg")
 ARANGO_USER = os.environ.get("ARANGO_USER", "root")
 ARANGO_PASSWORD = os.environ.get("ARANGO_PASSWORD", "")
 
-EMBED_URL = os.environ.get("EMBED_URL", "http://localhost:8100/embed")
+EMBED_URL = os.environ.get("EMBED_URL", "http://127.0.0.1:8100/embed")
 
 HTTP_TIMEOUT = float(os.environ.get("EMBEDDINGTON_TIMEOUT", "30"))
 

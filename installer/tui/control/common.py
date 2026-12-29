@@ -24,11 +24,13 @@ from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Button, Static
 
-from installer.tui.bridge import UPDATE_STEPS, BridgeError, clean, make_card, one_line
+from installer.tui.bridge import UPDATE_STEPS, BridgeError, Route, clean, make_card, one_line
 from installer.tui.install.run import UNEXPECTED_FIX, receipt_lines
+from installer.tui.review import ReviewModal
 from installer.tui.widgets import STEP_MARKS, CardView, format_size
 
 NAME_WIDTH = 18
+WAITING_TEXT = "The change is waiting in Pending. Press p to review it."
 STOP_RUN_QUESTION = "A run is still going. Stop it?"
 TIER_CLASSES = {"fresh": "ok", "stale": "warn", "very-stale": "bad", "unknown": "info"}
 
@@ -441,6 +443,75 @@ class FlowRunMixin:
 
 
 BUNDLE_BUSY_TEXT = "Already copying the bundle."
+
+
+class SaveSettingMixin:
+    """Changing one setting from a tab, through ``bridge.set_setting``, one at a time.
+
+    The engine decides: a just-do-it setting is saved, a preview-first one is queued in
+    Pending and its review opens at once, on Not now. The tab is read again after either, so
+    a control goes back to what the engine says. The tab needs ``bridge`` and
+    ``refresh_data()``, and may define ``save_started()`` and ``save_failed(card)``.
+    """
+
+    _saving = False
+
+    def save_started(self) -> None:
+        """A write starts: the tab turns its controls off until the read after it."""
+
+    def save_failed(self, card: dict) -> None:
+        """The engine refused: say so. A tab with a place for the card shows it there."""
+        text = f"{card.get('friendly') or ''} ({card.get('code') or 'EMB-99'})"
+        self.app.notify(one_line(text, limit=300), severity="error", markup=False)
+
+    def save_setting(self, key: str, raw: str) -> None:
+        """Ask the engine to change ``key`` to ``raw``, unless a change is being saved.
+
+        Args:
+            key: The setting's key.
+            raw: The new value.
+        """
+        if self._saving:
+            return
+        self._saving = True
+        self.save_started()
+        self._write_setting(key, raw)
+
+    @work(thread=True, group="save-setting")
+    def _write_setting(self, key: str, raw: str) -> None:
+        """Make the engine write off the event loop and hand the outcome back."""
+        try:
+            outcome: Any = self.bridge.set_setting(key, raw)
+        except BridgeError as err:
+            outcome = err
+        except Exception as exc:  # noqa: BLE001 - the bridge only raises BridgeError; be sure
+            outcome = BridgeError(unexpected_card(exc))
+        with contextlib.suppress(RuntimeError):  # the app is closing
+            self.app.call_from_thread(self._setting_saved, outcome)
+
+    def _setting_saved(self, outcome: Any) -> None:
+        """The engine answered: show a card, open the review, or say it is saved."""
+        if not self.is_attached:
+            return
+        self._saving = False
+        if isinstance(outcome, BridgeError):
+            self.save_failed(outcome.card)
+        elif outcome.route is Route.QUEUE and outcome.proposal_id:
+            review = ReviewModal(self.bridge, outcome.proposal_id)
+            self.app.push_screen(review, self._setting_reviewed)
+        elif outcome.route is Route.QUEUE:
+            self.app.notify(WAITING_TEXT, markup=False)
+        else:
+            self.app.notify("Saved.", markup=False)
+        self.refresh_data()
+
+    def _setting_reviewed(self, result: str | None) -> None:
+        """The review closed: read again, and tell the other tabs when something was decided."""
+        if not self.is_attached:
+            return
+        self.refresh_data()
+        if result is not None:
+            self.post_message(FlowFinished("review"))
 
 
 class BundleCopyMixin:

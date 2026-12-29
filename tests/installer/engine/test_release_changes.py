@@ -844,17 +844,17 @@ def test_connect_wires_this_machines_stack_and_the_published_index(ctx_factory, 
     assert seen["env"] == ctx.repo_root / "consumer" / ".env"
     assert seen["repo"] == fx.REPO and isinstance(seen["fetcher"], Fetcher)
     e = w.endpoints
-    assert (e.qdrant_url, e.collection) == ("http://localhost:6333", "technology")
+    assert (e.qdrant_url, e.collection) == ("http://127.0.0.1:6333", "technology")
     assert (e.arango_url, e.database, e.username) == (
-        "http://localhost:8529",
+        "http://127.0.0.1:8529",
         "technology_kg",
         "root",
     )
     assert (e.password, e.kg_schema) == (fx.CANARY, "v3")
-    assert w.qdrant == ("q", ("http://localhost:6333", "technology"), {})
+    assert w.qdrant == ("q", ("http://127.0.0.1:6333", "technology"), {})
     assert w.arango == (
         "a",
-        ("http://localhost:8529", "technology_kg", "root", fx.CANARY),
+        ("http://127.0.0.1:8529", "technology_kg", "root", fx.CANARY),
         {"entities": v3["entities"], "relationships": v3["relationships"]},
     )
     assert w.work_dir == ctx.state_dir() / "work"

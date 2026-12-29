@@ -2,7 +2,7 @@
 
 > _"Or His Dudeness, or Duder, or El Duderino, if you're not into the whole brevity thing."_
 
-Flags, pointing it at other services, the ArangoDB settings, and storage. Back to the
+Flags, who can connect, pointing it at other services, the ArangoDB settings, and storage. Back to the
 [README](../README.md).
 
 ## Flags
@@ -28,9 +28,9 @@ defaults to `whiffernet/embeddington`; override it only if you've forked):
 | `--cursor`          | `<state dir>/.cursor`     | Local cursor file                                          |
 | `--work-dir`        | `<state dir>/work`        | Scratch dir for downloads                                  |
 | `--force-baseline`  | off                       | Ignore the cursor and re-restore the full baseline (~1 GB) |
-| `--qdrant-url`      | `http://localhost:6333`   | Local Qdrant                                               |
+| `--qdrant-url`      | `http://127.0.0.1:6333`   | Local Qdrant                                               |
 | `--collection`      | `technology`              | Qdrant collection name                                     |
-| `--arango-url`      | `http://localhost:8529`   | Local ArangoDB                                             |
+| `--arango-url`      | `http://127.0.0.1:8529`   | Local ArangoDB                                             |
 | `--arango-db`       | `technology_kg`           | Target database                                            |
 | `--arango-user`     | `root`                    | ArangoDB user                                              |
 | `--arango-password` | `$ARANGO_ROOT_PASSWORD`   | ArangoDB password                                          |
@@ -103,6 +103,42 @@ hold.
 > On an install that holds releases, never answer that refusal with `--force-baseline`: from the
 > wrong state directory it can't see your releases, and would re-restore the
 > single-release baseline into your stores.
+
+## Who can connect
+
+The databases answer **this computer only**: Qdrant on ports 6333 and 6334, ArangoDB on 8529
+and the search model on 8100. Qdrant and the search model have no login, so if other
+computers could connect, anyone on your network could read, change or delete what Qdrant
+holds.
+
+If you use them from another computer, turn on **Let other computers connect** in the app
+(Containers, under "Who can connect"), or run this on the computer that has embeddington:
+
+```bash
+embeddington settings set stack.network_access on   # off closes it again
+```
+
+It shows what will change and asks first. Then it recreates the containers, so the databases
+are away for a few seconds; your data stays. Only do it on a network you trust.
+
+An SSH tunnel does the same without opening anything. Run it on the other computer, if that
+one has no embeddington of its own using the same ports:
+
+```bash
+ssh -N -L 6333:127.0.0.1:6333 -L 8529:127.0.0.1:8529 -L 8100:127.0.0.1:8100 you@that-computer
+```
+
+- **Where it's kept:** `EMBEDDINGTON_BIND_ADDRESS` in `consumer/.env`, `127.0.0.1` for this
+  computer only (also when it's missing or empty) and `0.0.0.0` for everyone. After changing
+  it by hand, run `embeddington start`. Another address there cuts off embeddington's own
+  tools, which use `127.0.0.1`.
+- **Installed before this existed?** Every computer on your network could connect. The next
+  update closes that, and `embeddington status` and the app tell you so until you choose.
+- **Your own containers** on Linux count as other computers: one that reaches the databases
+  through the host needs this on.
+- **Docker Engine older than 28.0.0** lets computers on the same network segment reach ports
+  meant for this computer only
+  ([Docker's note](https://docs.docker.com/engine/network/port-publishing/)). Update it.
 
 ## Pointing it somewhere else
 

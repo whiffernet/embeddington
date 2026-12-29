@@ -19,6 +19,23 @@ def test_ensure_env_file_generates_600_and_never_echoes(tmp_path, capsys):
     assert "sekrit-token" not in capsys.readouterr().out
 
 
+def test_a_new_env_file_keeps_the_stores_to_this_computer(tmp_path):
+    env = stack.ensure_env_file(tmp_path, token_fn=lambda n: "t")
+    assert "EMBEDDINGTON_BIND_ADDRESS=127.0.0.1\n" in env.read_text()
+
+
+def test_an_exported_address_never_opens_the_ports(tmp_path, monkeypatch):
+    """Compose prefers the shell's value to .env's, so a forgotten export would win."""
+    monkeypatch.setenv("EMBEDDINGTON_BIND_ADDRESS", "0.0.0.0")
+    monkeypatch.setenv("EMBEDDINGTON_TEST_OTHER", "kept")
+    stack.ensure_env_file(tmp_path, token_fn=lambda n: "t")
+    run = FakeRun()
+    stack.compose_up(run, tmp_path)
+    assert run.calls[0]["cmd"][:3] == ["docker", "compose", "up"]
+    assert run.calls[0]["env"]["EMBEDDINGTON_BIND_ADDRESS"] == "127.0.0.1"
+    assert run.calls[0]["env"]["EMBEDDINGTON_TEST_OTHER"] == "kept"
+
+
 def test_ensure_env_file_never_overwrites_an_existing_one(tmp_path):
     existing = tmp_path / ".env"
     existing.write_text("ARANGO_ROOT_PASSWORD=old-password\n")

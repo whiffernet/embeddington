@@ -11,7 +11,7 @@ import secrets
 import subprocess
 import time
 
-from installer import docker_ladder, docker_probe
+from installer import docker_ladder, docker_probe, network_access
 from installer.errors import Evidence, SetupError, anchor, docs_url
 from installer.waiting import Waiting
 
@@ -49,7 +49,8 @@ def ensure_env_file(consumer_dir, *, token_fn=None, memory_cap=None):
     cap = f"ARANGO_MEMORY_CAP={memory_cap()}\n" if memory_cap is not None else ""
     fd = os.open(env_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     with os.fdopen(fd, "w") as handle:
-        handle.write(ENV_HEADER + f"ARANGO_ROOT_PASSWORD={token_fn(24)}\n{cap}")
+        bind = f"{network_access.BIND_KEY}={network_access.THIS_COMPUTER}\n"
+        handle.write(ENV_HEADER + f"ARANGO_ROOT_PASSWORD={token_fn(24)}\n{cap}{bind}")
     return env_file
 
 
@@ -200,7 +201,10 @@ def compose_up(run, consumer_dir, *, note=None):
     Every installer path that brings the stack up comes through here, so it checks first.
     """
     read_password(consumer_dir / ".env")
-    result = run(["docker", "compose", "up", "-d", "--build"], cwd=consumer_dir, stream=True)
+    env = network_access.compose_env(os.environ, consumer_dir / ".env")
+    result = run(
+        ["docker", "compose", "up", "-d", "--build"], cwd=consumer_dir, env=env, stream=True
+    )
     if result.rc != 0:
         detail = _redact(_failure_diagnostics(run, consumer_dir), _known_passwords(consumer_dir))
         if note is not None and detail:
@@ -507,8 +511,8 @@ def wait_for_services(
     with Waiting(console, "Waiting for the databases to start.", "the databases") as waiting:
         start = clock()
         while not (
-            _up(http_get, "http://localhost:6333/collections", {200})
-            and _up(http_get, "http://localhost:8529/_api/version", {200, 401})
+            _up(http_get, "http://127.0.0.1:6333/collections", {200})
+            and _up(http_get, "http://127.0.0.1:8529/_api/version", {200, 401})
         ):
             if clock() - start > store_timeout:
                 raise SetupError(
@@ -525,7 +529,7 @@ def wait_for_services(
         start = clock()
         watch = _EmbedWatch(run, consumer_dir) if run is not None else None
         next_look = start
-        while not _up(http_get, "http://localhost:8100/", {200, 404, 405}):
+        while not _up(http_get, "http://127.0.0.1:8100/", {200, 404, 405}):
             if watch is not None and clock() >= next_look:
                 watch.look()
                 next_look = clock() + EMBED_LOOK_SECONDS

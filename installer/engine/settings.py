@@ -22,6 +22,7 @@ import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 from installer.engine import pending
 from installer.engine.context import EngineContext
@@ -178,6 +179,13 @@ def _default_memory_cap(ctx):
     return stack.adaptive_memory_cap(stack.container_memory_bytes(ctx.run))
 
 
+def _detect_network_access(ctx):
+    from installer import network_access
+
+    value = network_access.setting(_env_file(ctx))
+    return (value, f"{network_access.BIND_KEY} in consumer/.env") if value else None
+
+
 def _detect_state_dir(ctx):
     if ctx.env.get("EMBEDDINGTON_HOME"):
         why = "set by EMBEDDINGTON_HOME"
@@ -332,6 +340,17 @@ _SPECS = (
         "How much memory the graph database may use, like 2G (at least 1G).",
     ),
     _spec(
+        "stack.network_access",
+        "Let other computers connect",
+        Level.PREVIEW_FIRST,
+        True,
+        lambda ctx: "off",
+        _detect_network_access,
+        _one_of(("on", "off")),
+        "network-access",
+        "Whether other computers on your network can connect to your databases (on or off).",
+    ),
+    _spec(
         "install.path",
         "Install folder",
         Level.PREVIEW_FIRST,
@@ -386,6 +405,11 @@ APPLIERS: dict[str, Callable[[EngineContext, str], object]] = {"updates.time": _
 
 # Settings whose live value is read from the crontab: it outranks anything saved.
 _CRONTAB_TRUTH = ("updates.enabled", "updates.time")
+
+
+# Settings whose live value is the line in consumer/.env: a saved value that no longer
+# matches it must never hide that the ports are open.
+_ENV_TRUTH = ("stack.network_access",)
 
 
 # ---- the file ---------------------------------------------------------------------
@@ -463,6 +487,21 @@ def load_or_defaults(ctx):
         return {}, f"{err.friendly} Using defaults."
     except Exception as exc:  # noqa: BLE001 - this function's contract is to never raise
         return {}, f"Settings were ignored ({type(exc).__name__}). Using defaults."
+
+
+def chosen(state_dir, key):
+    """The value a person saved for one setting, for callers with no EngineContext.
+
+    Args:
+        state_dir: The install's state directory.
+        key: The setting's key.
+
+    Returns:
+        The saved value when it is allowed, or None (nobody chose, or the file can't be
+        read).
+    """
+    where = SimpleNamespace(state_dir=lambda: state_dir)
+    return _stored_valid(SETTINGS[key], load_or_defaults(where)[0])
 
 
 def _key(name):
@@ -613,8 +652,18 @@ def _view_from_crontab(ctx, spec, stored):
     return None
 
 
+def _view_from_env(ctx, spec, stored):
+    """View of a setting whose truth is consumer/.env; it is "you" when you chose what is there."""
+    value, evidence = spec.detect(ctx) or (spec.default(ctx), None)
+    if _stored_valid(spec, stored) == value:
+        return _make_view(spec, value, "you", None)
+    return _make_view(spec, value, "detected" if evidence else "default", evidence)
+
+
 def _view_one(ctx, spec, stored):
     note = None
+    if spec.key in _ENV_TRUTH:
+        return _view_from_env(ctx, spec, stored)
     if spec.key in _CRONTAB_TRUTH:
         crontab_view = _view_from_crontab(ctx, spec, stored)
         if crontab_view is not None:

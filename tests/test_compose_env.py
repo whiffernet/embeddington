@@ -65,8 +65,8 @@ def layout(tmp_path):
     return consumer
 
 
-def _arango_service(consumer, extra_env):
-    """The arango service as `docker compose config` resolves it, parsed and never printed."""
+def _services(consumer, extra_env):
+    """The services as `docker compose config` resolves them, parsed and never printed."""
     result = subprocess.run(
         ["docker", "compose", "config", "--format", "json"],
         cwd=consumer,
@@ -79,7 +79,12 @@ def _arango_service(consumer, extra_env):
     if result.returncode != 0:
         said = result.stderr.replace(_FILE_VALUE, "***").replace(_SHELL_VALUE, "***")
         pytest.fail(f"docker compose config exited {result.returncode}: {said[-500:]}")
-    return json.loads(result.stdout)["services"]["arango"]
+    return json.loads(result.stdout)["services"]
+
+
+def _arango_service(consumer, extra_env):
+    """The arango service as `docker compose config` resolves it."""
+    return _services(consumer, extra_env)["arango"]
 
 
 def test_an_exported_password_does_not_reach_the_arango_container(layout):
@@ -184,3 +189,33 @@ def test_the_guard_runs_the_images_entrypoint_with_arangod_when_set(layout, tmp_
     result, ran_with, _ = _run_guard(layout, tmp_path, body, exported=_SHELL_VALUE)
     assert result.returncode == 0
     assert ran_with == ["arangod"]
+
+
+# --- who can connect ----------------------------------------------------------------------
+# Qdrant and the search model have no login, so by default the ports answer this computer
+# only. EMBEDDINGTON_BIND_ADDRESS=0.0.0.0 in .env opens them.
+
+_PORTS = {"6333", "6334", "8529", "8100"}
+
+
+def _listens_on(consumer, line=None):
+    """{published port: host address} with ``line`` added to .env."""
+    if line is not None:
+        with open(consumer / ".env", "a") as handle:
+            handle.write(line + "\n")
+    ports = [p for svc in _services(consumer, {}).values() for p in svc.get("ports", [])]
+    return {p["published"]: p.get("host_ip") for p in ports}
+
+
+@pytest.mark.parametrize(
+    "line", [None, "EMBEDDINGTON_BIND_ADDRESS=", "EMBEDDINGTON_BIND_ADDRESS=127.0.0.1"]
+)
+def test_only_this_computer_can_connect_by_default(layout, line):
+    """A blank value stays closed too: a slip in .env must never open the stores."""
+    assert _listens_on(layout, line) == dict.fromkeys(_PORTS, "127.0.0.1")
+
+
+def test_one_line_in_the_env_file_lets_other_computers_connect(layout):
+    assert _listens_on(layout, "EMBEDDINGTON_BIND_ADDRESS=0.0.0.0") == dict.fromkeys(
+        _PORTS, "0.0.0.0"
+    )

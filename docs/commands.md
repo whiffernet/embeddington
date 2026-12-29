@@ -46,7 +46,10 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 
 `embeddington` on its own opens the wizard in a terminal and prints `status` anywhere else.
 
-- `embeddington status` (`--json`): what's running, how fresh the data is, who has connected.
+- `embeddington status` (`--json`): what's running, how fresh the data is, who has connected,
+  and whether other computers can connect to your databases (`stack.network_open` under
+  `--json`: `true`, `false`, or `null` when the containers aren't running). `fix` lists what
+  to do about a problem; `notices` is news that needs no fixing, each with an `id` and `text`.
   On an install that holds releases it adds a `Releases:` line (the releases held, which one
   searches use, and the newest on offer), a `Still to add:` line while an interrupted install
   has releases left to add, and a `Kept:` line for each migrate backup or drop journal on
@@ -56,8 +59,9 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   code), `kept` and `pending_adds`.
 - `embeddington check` (`--json`): the health check. Changes nothing; exit 0 when healthy.
   On an install that holds releases, the `cursor` row reads "every held release has a
-  cursor" or names the ones that don't. Two rows are advisory and never change the exit
-  code. `feed`, on a single-release install, says "the single-release feed stops updating on"
+  cursor" or names the ones that don't. Three rows are advisory and never change the exit
+  code. `network` says whether other computers can connect to your databases, and turns red
+  only when they can though [your setting](configuration.md#who-can-connect) says no. `feed`, on a single-release install, says "the single-release feed stops updating on"
   its last day ("stopped" once it has come), and the command that moves the install
   ([the day](updates.md#moving-off-the-single-release-feed)).
   `store disk` compares the free space where the container runtime keeps the stores' data
@@ -106,7 +110,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 
 - `embeddington settings` (`--json`, `--yes`): show your settings and where each value
   came from. `embeddington settings set KEY VALUE` changes one; a setting that needs a
-  preview waits in Pending (exit 3) when nobody can approve it.
+  preview waits in Pending (exit 3) when nobody can approve it. `stack.network_access` (`on`
+  or `off`) is [who can connect to your databases](configuration.md#who-can-connect).
 - `embeddington releases` (`--json`, `--yes`): the releases this install holds (each one's
   mode, position, last update and size in your stores) and the ones the index offers (their
   status, frozen date and sizes), plus any backup or drop journal kept on disk and the

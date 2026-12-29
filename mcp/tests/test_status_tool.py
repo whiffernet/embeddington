@@ -3,6 +3,7 @@
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from urllib.parse import urlparse
 
 import pytest
 import server as srv
@@ -68,11 +69,62 @@ async def test_gate_message_and_status_fix_name_the_same_url(monkeypatch):
     _set_state(monkeypatch, "limited", qdrant="ok", consumer_managed=False)
     monkeypatch.setitem(srv._service_state, "embed", "down")
     monkeypatch.setattr(srv.config, "EMBED_URL", "http://embed.example/embed")
-    assert srv._unmanaged_fix() == "check that http://embed.example/embed is reachable"
+    assert srv._unmanaged_fix().startswith("check that http://embed.example/embed is reachable")
     status_fix = (await srv.embeddington_status())["fix"]
     assert status_fix == [srv._unmanaged_fix()]
     assert srv._unmanaged_fix() in srv._limited_message()
     assert srv.config.QDRANT_URL not in srv._unmanaged_fix()
+
+
+# --- another computer's embeddington accepts only that computer, until told otherwise -------
+
+_SWITCH = "embeddington settings set stack.network_access on"
+
+
+@pytest.mark.parametrize(
+    ("url", "service", "hinted"),
+    [
+        ("http://studio.example:6333", "QDRANT_URL", True),
+        ("http://192.168.1.20:6333", "QDRANT_URL", True),
+        ("http://127.0.0.1:6333", "QDRANT_URL", False),
+        ("http://localhost:6333", "QDRANT_URL", False),
+        ("http://studio.example:8100/embed", "EMBED_URL", True),
+    ],
+)
+def test_an_unreachable_other_computer_names_the_switch(monkeypatch, url, service, hinted):
+    down = "qdrant" if service == "QDRANT_URL" else "embed"
+    _set_state(monkeypatch, "limited", qdrant="ok", consumer_managed=False)
+    monkeypatch.setitem(srv._service_state, "embed", "ok")
+    monkeypatch.setitem(srv._service_state, down, "down")
+    monkeypatch.setattr(srv.config, service, url)
+    said = srv._unmanaged_fix()
+    assert (_SWITCH in said) is hinted
+    if hinted:
+        assert urlparse(url).hostname in said.split(_SWITCH)[0].split("reachable")[1]
+
+
+def test_one_that_answered_but_refused_is_not_told_about_the_switch(monkeypatch):
+    """It answered, so its ports are open."""
+    _set_state(monkeypatch, "limited", qdrant="error", consumer_managed=False)
+    monkeypatch.setattr(srv.config, "QDRANT_URL", "http://studio.example:6333")
+    assert _SWITCH not in srv._unmanaged_fix()
+
+
+def test_one_without_its_data_yet_is_not_told_about_the_switch(monkeypatch):
+    """It answered that the collection is missing, so its ports are open."""
+    _set_state(monkeypatch, "limited", qdrant="not-restored", consumer_managed=False)
+    monkeypatch.setattr(srv.config, "QDRANT_URL", "http://studio.example:6333")
+    assert _SWITCH not in srv._unmanaged_fix()
+
+
+def test_a_neo4j_store_is_not_told_about_the_switch(monkeypatch):
+    """embeddington doesn't run Neo4j, so its switch can't open that port."""
+    _set_state(monkeypatch, "limited", qdrant="down", consumer_managed=False)
+    monkeypatch.setitem(srv._service_state, "embed", "ok")
+    monkeypatch.setattr(srv.config, "STORE", "neo4j")
+    monkeypatch.setattr(srv.config, "NEO4J_URI", "bolt://studio.example:7687")
+    monkeypatch.setattr(srv.config, "QDRANT_URL", "http://studio.example:6333")  # unused then
+    assert _SWITCH not in srv._unmanaged_fix()
 
 
 @pytest.mark.asyncio

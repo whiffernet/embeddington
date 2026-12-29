@@ -40,15 +40,15 @@ def _answers_like(port, service, http_get):
     """Whether what listens there answers the way ``service`` does (ours, or another one)."""
     try:
         if service == "qdrant":
-            status, body = http_get(f"http://localhost:{port}/collections")
+            status, body = http_get(f"http://127.0.0.1:{port}/collections")
             return status == 200 and '"result"' in body
         if service == "qdrant-grpc":
             # gRPC can't be asked over HTTP: it goes by the REST port beside it.
             return _answers_like(6333, "qdrant", http_get)
         if service == "arango":
-            status, _ = http_get(f"http://localhost:{port}/_api/version")
+            status, _ = http_get(f"http://127.0.0.1:{port}/_api/version")
             return status in (200, 401)
-        status, _ = http_get(f"http://localhost:{port}/")
+        status, _ = http_get(f"http://127.0.0.1:{port}/")
         return True  # embed: any HTTP answer will do
     except OSError:
         return False  # listening but not speaking HTTP

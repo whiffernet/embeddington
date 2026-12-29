@@ -86,7 +86,8 @@ On a machine with no install, the app walks you through it in four screens.
   test. If Claude Desktop is installed and not connected, a button prepares the change that
   connects it and shows it to you to approve.
 - **Containers**: the container runtimes the installer found, the one in use, each service
-  with its state, memory and CPU, and the latest log lines of one service.
+  with its state, memory and CPU, the switch that lets other computers connect to your
+  databases (off unless you turn it on), and the latest log lines of one service.
 - **Paths**: the install folder and its checks, the state folder (read-only, with how it was
   found) and the data volumes.
 - **Releases**: the releases this install holds and the ones you could add, with sizes.
