@@ -17,7 +17,7 @@ from tests.installer.test_cli import ALL_GOOD, Recorder, make_deps
 
 ALL = frozenset({"qdrant", "arango", "embed"})
 UP = replace(ALL_GOOD, services=ALL, services_known=True, stores_read=True)
-KEYS = {"schema", "install_path", "version", "stack", "updates", "claude", "fix"}
+KEYS = {"schema", "install_path", "version", "stack", "updates", "claude", "fix", "notices"}
 
 
 def claude_on_path(tmp_path):
@@ -43,7 +43,14 @@ def test_all_keys_present_and_json_serializable(tmp_path):
     got = collect(tmp_path)
     assert set(got) == KEYS
     assert got["schema"] == status.STATUS_SCHEMA == 1
-    assert set(got["stack"]) == {"docker", "qdrant", "arango", "embed", "stores_populated"}
+    assert set(got["stack"]) == {
+        "docker",
+        "qdrant",
+        "arango",
+        "embed",
+        "stores_populated",
+        "network_open",
+    }
     assert set(got["updates"]) == {"last", "tier", "days", "schedule"}
     assert set(got["claude"]) == {
         "code",
@@ -68,8 +75,9 @@ def test_healthy_stack_has_nothing_to_fix(tmp_path):
         "arango": "running",
         "embed": "running",
         "stores_populated": True,
+        "network_open": False,
     }
-    assert got["fix"] == []
+    assert got["fix"] == [] and got["notices"] == []
 
 
 def test_unreachable_docker_reports_unknown_not_down(tmp_path):
@@ -569,3 +577,53 @@ def test_status_reads_the_kept_backups_where_drop_keeps_them(tmp_path, monkeypat
     )
     (kept,) = collect(tmp_path)["releases"]["kept"]
     assert kept["path"].startswith(str(elsewhere))
+
+
+# ---- who can connect --------------------------------------------------------------------
+
+
+def _old_install(tmp_path):
+    """An install made before ports were local-only: its .env has no line about them."""
+    env = tmp_path / "consumer" / ".env"
+    env.parent.mkdir()
+    env.write_text("ARANGO_ROOT_PASSWORD=CANARY\n")
+
+
+def _shown(got):
+    out = io.StringIO()
+    status.render_status(Console(file=out, width=400, no_color=True), got)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("is_open", "said"),
+    [
+        (False, "Network:  only this computer can connect"),
+        (True, "Network:  other computers can connect too"),
+        (None, None),
+    ],
+)
+def test_status_says_who_can_connect(tmp_path, is_open, said):
+    got = collect(tmp_path, overrides={"network_open": lambda: is_open})
+    assert got["stack"]["network_open"] is is_open
+    assert (said in _shown(got)) if said else ("Network:" not in _shown(got))
+
+
+def test_an_older_install_gets_the_notice_until_its_owner_chooses(tmp_path):
+    _old_install(tmp_path)
+    got = collect(tmp_path)
+    assert [n["id"] for n in got["notices"]] == ["local-ports"]
+    assert "settings set stack.network_access on" in got["notices"][0]["text"]
+    assert got["notices"][0]["text"] in _shown(got)
+    assert got["fix"] == []  # nothing is wrong
+
+    (tmp_path / "state").mkdir(exist_ok=True)
+    (tmp_path / "state" / "settings.toml").write_text('[stack]\nnetwork_access = "off"\n')
+    assert collect(tmp_path)["notices"] == []
+
+
+def test_containers_still_open_are_a_thing_to_fix(tmp_path):
+    _old_install(tmp_path)
+    got = collect(tmp_path, overrides={"network_open": lambda: True})
+    assert got["notices"] == []
+    assert any("can still connect" in line for line in got["fix"])

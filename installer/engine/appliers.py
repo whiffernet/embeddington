@@ -675,6 +675,166 @@ class MemoryCap:
         return f"Set ARANGO_MEMORY_CAP to {value} ({was}) and recreated the containers."
 
 
+class NetworkAccess:
+    """Choose who can connect to the stores: only this computer, or others on the network too.
+
+    Params: ``{"value": "on"}`` lets other computers connect, ``{"value": "off"}`` doesn't. It
+    sets one line in ``consumer/.env`` and recreates the containers; the data stays as it is.
+    """
+
+    kind = "network-access"
+    level = Level.PREVIEW_FIRST
+    one_waiting = True
+
+    _CLOSED = "Only this computer can connect to embeddington's databases."
+    _OPEN = "Other computers on your network can connect to embeddington's databases too."
+    _RISK = (
+        "Qdrant (ports 6333 and 6334) and the search model (8100) have no login: anyone on "
+        "the same network can read, change or delete what Qdrant holds. ArangoDB (8529) asks "
+        "for its password."
+    )
+
+    def _value(self, params):
+        """``"on"`` or ``"off"`` from params, after checking nothing else was passed."""
+        from installer import network_access
+
+        value = params.get("value")
+        if set(params) != {"value"} or value not in network_access.ADDRESSES:
+            raise SetupError(
+                "EMB-72",
+                "The network-access change needs on or off and nothing else.",
+                f"Propose it with one of them: {network_access.SET_COMMAND} on",
+                fix_command=f"{network_access.SET_COMMAND} on",
+            )
+        return value
+
+    def setting(self, params):
+        """The setting an approved change saves: ``(key, value)``."""
+        from installer import network_access
+
+        return network_access.SETTING, self._value(params)
+
+    @staticmethod
+    def _now(ctx):
+        """``(what .env says, whether the running containers are open or None)``."""
+        from installer import network_access
+
+        consumer = Path(ctx.repo_root) / "consumer"
+        said = network_access.setting(consumer / ".env") or "off"
+        return said, network_access.open_to_network(ctx.run, consumer)
+
+    def preview(self, ctx, params):
+        """Describe who can connect now, who could afterwards, and what that exposes.
+
+        Args:
+            ctx: The EngineContext.
+            params: ``{"value": "on"}`` or ``{"value": "off"}``.
+
+        Returns:
+            The Preview; with nothing to do its ``steps`` is empty.
+
+        Raises:
+            SetupError: EMB-72 for other params.
+        """
+        from installer import network_access
+
+        value = self._value(params)
+        said, is_open = self._now(ctx)
+        open_now = is_open if is_open is not None else said == "on"
+        title = (
+            "Let other computers connect to embeddington's databases"
+            if value == "on"
+            else "Let only this computer connect to embeddington's databases"
+        )
+        after = [self._OPEN, self._RISK] if value == "on" else [self._CLOSED]
+        before = [self._OPEN if open_now else self._CLOSED]
+        if is_open is None:
+            before.append("That is the setting: the containers aren't running or didn't say.")
+        if self.is_done(ctx, params):
+            return Preview(title, before, after, [], None, "Nothing to undo: no change is needed.")
+        address = network_access.ADDRESSES[value]
+        other = "off" if value == "on" else "on"
+        return Preview(
+            title=title,
+            before=before,
+            after=after,
+            steps=[
+                f"Set {network_access.BIND_KEY}={address} in consumer/.env (no backup: only "
+                "that one line changes).",
+                "Run docker compose up -d in consumer/ to recreate the containers. The data "
+                "stays; the databases are away for a few seconds.",
+            ],
+            backup=None,
+            undo=f"Run {network_access.SET_COMMAND} {other}, then approve.",
+        )
+
+    def is_done(self, ctx, params):
+        """True when ``.env`` says so and the running containers don't disagree.
+
+        "off" also needs them to show it: containers that aren't running may come back with
+        the open ports they were made with.
+
+        Args:
+            ctx: The EngineContext.
+            params: ``{"value": "on"}`` or ``{"value": "off"}``.
+
+        Returns:
+            Whether there is nothing left to do.
+
+        Raises:
+            SetupError: EMB-72 for other params.
+        """
+        value = self._value(params)
+        said, is_open = self._now(ctx)
+        return said == value and (is_open is False if value == "off" else is_open is not False)
+
+    def apply(self, ctx, params):
+        """Set the line, then recreate the containers with ``docker compose up -d``.
+
+        Args:
+            ctx: The EngineContext.
+            params: ``{"value": "on"}`` or ``{"value": "off"}``.
+
+        Returns:
+            One line saying who can connect now.
+
+        Raises:
+            SetupError: EMB-82 when the line couldn't be written; compose's own error,
+                saying the line is already changed and what it was, when compose fails.
+        """
+        from consumer import env_file
+        from installer import network_access, stack
+
+        value = self._value(params)
+        address = network_access.ADDRESSES[value]
+        env = Path(ctx.repo_root) / "consumer" / ".env"
+        key = network_access.BIND_KEY
+        old = env_file.read_key(env, key)
+        try:
+            env_file.set_key(env, key, address)
+        except (OSError, UnicodeDecodeError) as exc:
+            raise SetupError(
+                "EMB-82",
+                f"Couldn't write {key} in {env}: {exc.__class__.__name__}. Nothing was changed.",
+                f"Make sure you can write {env}, then propose the change again.",
+                fix_command=f"{network_access.SET_COMMAND} {value}",
+            ) from exc
+        try:
+            stack.compose_up(ctx.run, env.parent)
+        except SetupError as exc:
+            back = f"put {key} back to {old}" if old else f"remove the {key} line"
+            raise SetupError(
+                exc.code,
+                f"{exc.friendly} {key} in consumer/.env is already changed to {address}.",
+                f"{exc.fix} To undo the change, {back} in consumer/.env.",
+                fix_command=exc.fix_command,
+                evidence=exc.evidence,
+            ) from exc
+        if value == "on":
+            return "Other computers can connect now, on ports 6333, 6334, 8529 and 8100."
+        return "Only this computer can connect now."
+
+
 class CompanyCertificate:
     """Let the search model's container trust the certificate this network signs HTTPS with.
 
@@ -1006,5 +1166,6 @@ register(ScheduleInstall())
 register(ScheduleRemove())
 register(DesktopConfig())
 register(MemoryCap())
+register(NetworkAccess())
 register(CompanyCertificate())
 register(RuntimeInstall())

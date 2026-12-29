@@ -19,13 +19,17 @@
 #   cp .env.example .env        # then set ARANGO_ROOT_PASSWORD
 #   docker compose up -d
 #   # ...then run the consumer import-baseline / update commands.
+#
+# Who can connect: only this computer, unless .env sets EMBEDDINGTON_BIND_ADDRESS=0.0.0.0.
+# Qdrant and the embed server have no login, so with that line anyone on the same network
+# can read, change or delete what Qdrant holds. A blank value stays closed (:- not -).
 services:
   qdrant:
     image: qdrant/qdrant:v1.16.3
     restart: unless-stopped
     ports:
-      - "6333:6333"   # REST + snapshot upload
-      - "6334:6334"   # gRPC
+      - "${EMBEDDINGTON_BIND_ADDRESS:-127.0.0.1}:6333:6333"   # REST + snapshot upload
+      - "${EMBEDDINGTON_BIND_ADDRESS:-127.0.0.1}:6334:6334"   # gRPC
     volumes:
       - qdrant_storage:/qdrant/storage
 
@@ -66,7 +70,7 @@ services:
     environment:
       - ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY=${ARANGO_MEMORY_CAP:-4G}
     ports:
-      - "8529:8529"
+      - "${EMBEDDINGTON_BIND_ADDRESS:-127.0.0.1}:8529:8529"
     volumes:
       - arango_data:/var/lib/arangodb3
 
@@ -74,7 +78,7 @@ services:
     build: ./embed
     restart: unless-stopped
     ports:
-      - "8100:8100"   # /embed — bge-m3 query embedding for vector_search
+      - "${EMBEDDINGTON_BIND_ADDRESS:-127.0.0.1}:8100:8100"   # /embed — bge-m3 query embedding for vector_search
     volumes:
       - embed_models:/root/.cache/huggingface   # cache the model across restarts
 

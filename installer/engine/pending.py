@@ -495,6 +495,8 @@ def _settle(ctx, proposal, result):
     _resolve(ctx, proposal, "applied", result)
     _withdraw_rivals(ctx, proposal)
     setting = getattr(_change(proposal.kind), "setting", None)
+    if callable(setting):  # one that depends on what was approved
+        setting = setting(proposal.params)
     if setting is not None:
         settings.remember(ctx, *setting)
 

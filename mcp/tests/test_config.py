@@ -178,3 +178,13 @@ def test_neo4j_connection_defaults(monkeypatch):
     assert config.NEO4J_USER == "neo4j"
     assert config.NEO4J_PASSWORD == ""
     assert config.NEO4J_DATABASE == "neo4j"
+
+
+def test_the_default_addresses_are_the_ones_the_containers_listen_on(monkeypatch):
+    """localhost can also mean ::1, where a tunnel to another server may answer instead."""
+    for k in ("QDRANT_URL", "ARANGO_URL", "EMBED_URL"):
+        monkeypatch.delenv(k, raising=False)
+    importlib.reload(config)
+    assert config.QDRANT_URL == "http://127.0.0.1:6333"
+    assert config.ARANGO_URL == "http://127.0.0.1:8529"
+    assert config.EMBED_URL == "http://127.0.0.1:8100/embed"

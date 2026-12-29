@@ -117,7 +117,8 @@ One rug, not a stack of them.
 
 No account, no token, no access request — the download is a plain HTTPS GET.
 
-Linux, macOS (Intel **and** Apple Silicon), and Windows via WSL2; it all runs in containers.
+Linux, macOS (Intel **and** Apple Silicon), and Windows via WSL2; it all runs in containers that
+answer only your own computer ([a private residence, man](docs/configuration.md#who-can-connect)).
 Room for it: about 11 GB of disk with all three releases (on a Mac, start with 35 GB free: the
 first install is a hungry one) and 6–8 GB of RAM ([itemized](docs/configuration.md#how-much-room-youll-need-storage)).
 
@@ -282,8 +283,8 @@ manual commands if you want them gone too.
 - [docs/updates.md](docs/updates.md): staying current, the daily job, and how updating works.
 - [docs/claude.md](docs/claude.md): Claude Code and Claude Desktop in depth, the tools, the
   slash commands, and more example prompts.
-- [docs/configuration.md](docs/configuration.md): flags, pointing it at other services, the
-  ArangoDB settings, and storage.
+- [docs/configuration.md](docs/configuration.md): flags, who can connect, pointing it at other
+  services, the ArangoDB settings, and storage.
 - [docs/troubleshooting.md](docs/troubleshooting.md): the run log, and the full entry for
   every `[EMB-nn]` code, plus the ones without a code, like embeddington not showing up in Claude.
 - [docs/manual-install.md](docs/manual-install.md): every install step, by hand.

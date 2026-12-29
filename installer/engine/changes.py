@@ -56,8 +56,8 @@ class Change(Protocol):
     thing. Applying it withdraws a waiting rival with the same params (`pending.approve`).
     ``one_waiting = True`` says only the newest proposal of the kind waits: a new one
     withdraws those with other params (`pending.propose`). ``setting`` is the
-    ``(key, value)`` the change stands for, saved once it is applied, so that later runs
-    know what the person chose.
+    ``(key, value)`` the change stands for, or a method that returns it for the params, saved
+    once it is applied, so that later runs know what the person chose.
     """
 
     kind: str

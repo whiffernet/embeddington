@@ -1,7 +1,7 @@
 """The Claude, Containers and Paths tabs: words, the check child, Desktop, logs, folders, cards."""
 
 import pytest
-from textual.widgets import Button, Input, Log, Select, Static
+from textual.widgets import Button, Input, Log, Select, Static, Switch
 
 from installer.tui.app import EmbeddingtonApp
 from installer.tui.bridge import make_card
@@ -15,6 +15,7 @@ from installer.tui.demo import DEMO_NOW, FakeBridge, FakeFlowRunner, block, resu
 from installer.tui.review import ReviewModal
 from installer.tui.widgets import CardView, StateWord
 from tests.installer.tui.conftest import (
+    focus_and_press,
     mounted,
     on_top,
     press_within,
@@ -604,6 +605,105 @@ def test_containers_odd_service_rows_do_not_crash():
         tab = await open_containers(pilot, app)
         services = texts(tab.query_one("#panel-services"))
         assert "[bold]q" in services and "down" in services and "cpu —" in services
+
+    run_app(app, scenario)
+
+
+# ---- who can connect --------------------------------------------------------------------
+
+NETWORK_KEY = "stack.network_access"
+
+
+@pytest.mark.parametrize(
+    ("value", "word", "said"),
+    [
+        ("off", "off", "Only this computer can connect"),
+        ("on", "on", "no login"),
+    ],
+)
+def test_containers_says_who_can_connect(value, word, said):
+    app, _, _ = make_app(FakeBridge(setting_values={NETWORK_KEY: value}))
+
+    async def scenario(pilot):
+        tab = await open_containers(pilot, app)
+        assert tab.query_one("#network", Switch).value is (value == "on")
+        shown = texts(tab.query_one("#panel-network"))
+        assert "Let other computers connect" in shown and said in shown
+        assert str(tab.query_one("#network-word", Static).render()) == word
+
+    run_app(app, scenario)
+
+
+def test_letting_others_connect_opens_the_review_on_not_now():
+    app, bridge, _ = make_app()
+
+    async def scenario(pilot):
+        tab = await open_containers(pilot, app)
+        switch = tab.query_one("#network", Switch)
+        assert not calls(bridge, "set_setting")  # drawing it asked for nothing
+        await focus_and_press(pilot, switch, "enter")
+        await wait_until(pilot, lambda: on_top(app, ReviewModal))
+        assert calls(bridge, "set_setting") == [("set_setting", (NETWORK_KEY, "on"))]
+        assert app.screen.proposal_id == bridge.proposals[-1].id
+        await wait_until(pilot, lambda: app.screen.query_one("#not-now", Button).has_focus)
+        await press_within(pilot, "escape")
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
+        await wait_until(pilot, lambda: not tab._inflight and not switch.disabled)
+        assert switch.value is False  # back to what the engine says
+        assert len(calls(bridge, "set_setting")) == 1
+
+    run_app(app, scenario)
+
+
+def test_a_switch_the_engine_refuses_shows_its_card_and_goes_back():
+    bridge = FakeBridge()
+    bridge.queue("set_setting", "EMB-82")
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_containers(pilot, app)
+        switch = tab.query_one("#network", Switch)
+        await focus_and_press(pilot, switch, "enter")
+        await wait_until(pilot, lambda: tab.query("#network-card CardView"))
+        assert "EMB-82" in texts(tab.query_one("#network-card"))
+        await wait_until(pilot, lambda: not tab._inflight and not switch.disabled)
+        assert switch.value is False
+        assert tab.query("#network-card CardView")  # the read after it keeps the card
+
+    run_app(app, scenario)
+
+
+def test_the_switch_is_off_limits_while_the_settings_cannot_be_read():
+    bridge = FakeBridge(fail={"settings": "EMB-72"})
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_containers(pilot, app)
+        assert tab.query_one("#network", Switch).disabled
+        assert "Not available." in texts(tab.query_one("#panel-network"))
+
+    run_app(app, scenario)
+
+
+def test_an_error_card_on_the_switch_goes_once_the_settings_can_be_read_again():
+    bridge = FakeBridge(fail={"settings": "EMB-72"})
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_containers(pilot, app)
+        assert "EMB-72" in texts(tab.query_one("#network-card"))
+        del bridge.fail["settings"]
+        await press_within(pilot, "r")
+        await wait_until(pilot, lambda: not tab.query_one("#network", Switch).disabled)
+        assert not tab.query("#network-card CardView")
+        # A refused change's card is news about that change: reading again keeps it.
+        bridge.queue("set_setting", "EMB-82")
+        await focus_and_press(pilot, tab.query_one("#network", Switch), "enter")
+        await wait_until(pilot, lambda: "EMB-82" in texts(tab.query_one("#network-card")))
+        await wait_until(pilot, lambda: not tab.query_one("#network", Switch).disabled)
+        await press_within(pilot, "r")
+        await wait_until(pilot, lambda: not tab._inflight)
+        assert "EMB-82" in texts(tab.query_one("#network-card"))
 
     run_app(app, scenario)
 

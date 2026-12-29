@@ -88,12 +88,12 @@ information is welcome to come to light here:
 
 | Variable                       | Example                       | What it points at                                                                                                                             |
 | ------------------------------ | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `QDRANT_URL`                   | `http://localhost:6333`       | Your Qdrant instance (holds the `technology` collection).                                                                                     |
-| `ARANGO_URL`                   | `http://localhost:8529`       | Your ArangoDB instance (holds the ServiceNow graph).                                                                                          |
+| `QDRANT_URL`                   | `http://127.0.0.1:6333`       | Your Qdrant instance (holds the `technology` collection).                                                                                     |
+| `ARANGO_URL`                   | `http://127.0.0.1:8529`       | Your ArangoDB instance (holds the ServiceNow graph).                                                                                          |
 | `ARANGO_DATABASE`              | `technology_kg`               | The database with `entities_v2`, `relationships_v2`, `servicenow_graph_v2`.                                                                   |
 | `ARANGO_USER`                  | `root`                        | The Arango user the server authenticates as.                                                                                                  |
 | `ARANGO_PASSWORD`              | _(required)_                  | That user's password. Unset, it's read from `ARANGO_ROOT_PASSWORD` in the clone's `consumer/.env`; with neither, the server refuses to start. |
-| `EMBED_URL`                    | `http://localhost:8100/embed` | The local embedding service, producing 1024-dim `bge-m3` vectors.                                                                             |
+| `EMBED_URL`                    | `http://127.0.0.1:8100/embed` | The local embedding service, producing 1024-dim `bge-m3` vectors.                                                                             |
 | `EXTRA_QDRANT_COLLECTIONS`     | _(unset)_                     | Optional. Additional collections to allow, as `name:embed_index` pairs.                                                                       |
 | `EMBEDDINGTON_KG_SCHEMA`       | `v2` (default)                | Which physical Arango collection/graph generation to read. See below.                                                                         |
 | `EMBEDDINGTON_DEFAULT_RELEASE` | _(unset)_                     | Optional. Overrides the install's saved default release for a call that names none; `all` searches every release.                             |
@@ -148,8 +148,10 @@ un-encoded.
 Set the collection in the allowlist before pointing `DEFAULT_QDRANT_COLLECTION` at it — the
 server refuses to start if its default names a collection that is not allowed.
 
-Use LAN hostnames instead of `localhost` if Claude runs on a different machine
-than the data services.
+Use LAN hostnames instead of `127.0.0.1` if Claude runs on a different machine
+than the data services. An embeddington install answers only its own computer until you run
+`embeddington settings set stack.network_access on` there
+([who can connect](../docs/configuration.md#who-can-connect)).
 
 **Remote root is refused by default.** If `ARANGO_USER` is `root` (the
 default) and `ARANGO_URL` is a non-loopback host — including a LAN

@@ -84,6 +84,26 @@ async def test_unreachable_stack_still_fatal_when_not_opted_in(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("url", "detail", "hinted"),
+    [
+        ("http://studio.example:6333", UNREACHABLE, True),
+        ("http://127.0.0.1:6333", UNREACHABLE, False),
+        ("http://studio.example:6333", UNAUTHORIZED, False),
+    ],
+)
+async def test_the_refusal_names_the_switch_on_an_unreachable_other_computer(
+    monkeypatch, url, detail, hinted
+):
+    monkeypatch.setattr(srv.config, "LIMITED_MODE", False)
+    monkeypatch.setattr(srv.config, "QDRANT_URL", url)
+    _fake_stack(monkeypatch, qdrant=(False, detail))
+    with pytest.raises(SystemExit) as exc:
+        await srv._isolation_sanity_check()
+    assert ("embeddington settings set stack.network_access on" in str(exc.value)) is hinted
+
+
+@pytest.mark.asyncio
 async def test_missing_collection_is_limited_not_restored(monkeypatch):
     _fake_stack(monkeypatch, qdrant=(False, NOT_RESTORED))
     await srv._isolation_sanity_check()

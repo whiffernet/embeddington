@@ -635,7 +635,7 @@ def _production_list_databases(repo_root):
         from installer import stack
 
         password = stack.read_password(repo_root / "consumer" / ".env")
-        sys_db = ArangoClient(hosts="http://localhost:8529").db(
+        sys_db = ArangoClient(hosts="http://127.0.0.1:8529").db(
             "_system", username="root", password=password
         )
         return sys_db.databases()

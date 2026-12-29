@@ -145,6 +145,13 @@ Developer if the installer used the config file. Not there? Run `embeddington-se
 --desktop`, then quit Desktop fully (Cmd+Q) and open it again. If it's there but never
 connects, see [EMB-55](#emb-55).
 
+### "Another computer can't connect to my embeddington any more"
+
+The databases now answer only the computer they run on. They used to answer every computer on
+your network, with no login on Qdrant. If you do use them from another computer, run
+`embeddington settings set stack.network_access on` on the one that has embeddington, or use
+an SSH tunnel: [who can connect](configuration.md#who-can-connect) has both.
+
 ### "I moved the folder, and now nothing finds embeddington"
 
 Run the one-line installer again and tell it where the folder is now
