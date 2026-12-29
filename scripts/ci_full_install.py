@@ -250,7 +250,9 @@ def update(m):
     tree = m.git(m.origin, "rev-parse", "main^{tree}")
     newer = m.git(m.origin, "commit-tree", tree, "-p", "main", "-m", "a newer commit")
     m.git(m.origin, "update-ref", "refs/heads/main", newer)
-    m.document(m.command, "update", "--yes", "--json", timeout=INSTALL_TIMEOUT)
+    # 3 is done too, with offers left for a person, such as nightly updates.
+    doc = m.document(m.command, "update", "--yes", "--json", timeout=INSTALL_TIMEOUT, ok=(0, 3))
+    print(f"    waiting for a person: {[offer['title'] for offer in doc.get('pending', [])]}")
     if m.git(m.clone, "rev-parse", "HEAD") != newer:
         raise Wrong("the update didn't pull the newer commit")
     check(m)

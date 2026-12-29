@@ -84,7 +84,8 @@ elif me == "embeddington":
         if fault != "update-pulls-nothing":
             subprocess.run(["git", "-C", clone, "pull", "-q", "--ff-only"], check=True)
         (world / "updated").touch()
-        say({{"kind": "update-result"}}, 1 if fault == "update-fails" else 0)
+        waiting = [{{"id": "schedule-install-1", "title": "Update every night"}}]
+        say({{"kind": "update-result", "pending": waiting}}, 1 if fault == "update-fails" else 3)
     if args[0] == "uninstall":
         if fault != "data-stays":
             stack.unlink()
