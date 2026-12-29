@@ -28,6 +28,10 @@ pytest
 cd ..
 ```
 
+Both suites play the machine. The one test that installs embeddington for real, searches it,
+updates it and uninstalls it is `scripts/ci_full_install.py`. It ends by deleting
+embeddington's data, so it runs on GitHub's own runners and refuses every other machine.
+
 ## Changing the README
 
 The README is a landing page of 300 lines or fewer (a test holds it there); reference
