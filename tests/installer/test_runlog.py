@@ -152,17 +152,32 @@ def test_a_password_made_after_the_wrap_is_still_redacted(tmp_path):
     assert "CANARYPASS" not in text(tmp_path)
 
 
-def test_the_redactor_reads_the_passwords_once_it_has_them(tmp_path):
-    calls = []
+def test_a_redactor_hides_a_secret_made_during_the_run_and_forgets_none():
+    """An older install has its password when the run starts, and gets Qdrant's key halfway."""
+    held = [["CANARYPASS"], ["CANARYPASS", "CANARYKEY"], [], OSError("unreadable")]
 
     def find():
-        calls.append(1)
-        return ["CANARYPASS"]
+        now = held.pop(0)
+        if isinstance(now, OSError):
+            raise now
+        return now
 
     redact = runlog.redactor(find)
-    assert redact("a CANARYPASS b") == f"a {runlog.REDACTED} b"
-    assert redact("CANARYPASS again") == f"{runlog.REDACTED} again"
-    assert calls == [1]
+    hidden = f"{runlog.REDACTED} {runlog.REDACTED}"
+    assert redact("CANARYPASS") == runlog.REDACTED
+    for _ in range(3):  # there, then gone from the file, then a file that can't be read
+        assert redact("CANARYPASS CANARYKEY") == hidden
+
+
+def test_the_log_of_the_run_that_makes_qdrants_key_hides_it(tmp_path):
+    from installer import stack
+
+    folder = consumer(tmp_path)
+    redact = passwords(folder)
+    assert redact("CANARYPASS") == runlog.REDACTED
+    assert stack.ensure_qdrant_key(folder / ".env") is True
+    key = stack.env_file.read_key(folder / ".env", stack.qdrant_key.KEY)
+    assert key not in redact(f"started with {key}")
 
 
 def test_a_redactor_that_cannot_find_its_passwords_still_scrubs_urls():

@@ -253,26 +253,23 @@ def redactor(find_secrets):
 
     Args:
         find_secrets: A callable taking no arguments that returns the values to blank, such
-            as the install's passwords (``stack._known_passwords``). It is asked on first
-            use, and again on later uses until it finds a value; after that the values are
-            kept. So an install that has its passwords reads them once, and a fresh install
-            is covered from the moment it generates one. If it raises, nothing is found
-            that time; the URLs are still scrubbed.
+            as the install's passwords (``stack._known_passwords``). It is asked on every
+            use, because a run can make one halfway (a fresh install its password, an older
+            one Qdrant's key), and what it ever found stays hidden. If it raises, nothing
+            is found that time; the URLs and the values found before are still scrubbed.
 
     Returns:
         A callable taking text and returning it redacted.
     """
-    found = []
+    found = set()
 
     def redact(text):
-        if not found:
-            try:
-                values = {value for value in find_secrets() if value}
-            except Exception:  # noqa: BLE001 - rule 1: the journal never stops an install
-                values = set()
-            found.extend(sorted(values, key=len, reverse=True))  # longest first: no tails
+        try:
+            found.update(value for value in find_secrets() if value)
+        except Exception:  # noqa: BLE001 - rule 1: the journal never stops an install
+            pass
         text = redact_urls(text)
-        for value in found:
+        for value in sorted(found, key=len, reverse=True):  # longest first: no tails
             text = text.replace(value, REDACTED)
         return text
 
