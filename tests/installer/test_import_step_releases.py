@@ -6,6 +6,7 @@ fresh one adds the chosen releases, the current one following. Every store and f
 (``fx.Stack``), every state directory is a ``tmp_path``, and nothing reaches a network.
 """
 
+import copy
 import dataclasses
 import io
 import json
@@ -21,7 +22,8 @@ from consumer import cursor_store, lexical_index
 from consumer.releases import errors as rel_errors
 from consumer.releases import state as state_mod
 from consumer.releases.drop import backups_dir
-from installer import import_step
+from consumer.releases.index import parse_index
+from installer import import_step, release_import
 from installer.errors import SetupError
 from tests.installer.engine.test_release_changes import sized_stack, wiring
 from tests.releases import fixtures as fx
@@ -925,3 +927,132 @@ def test_a_failed_legacy_releases_write_says_the_claude_tools_need_no_restart(
     assert "read-only file system" in err
     assert "the Claude tools pick it up on their next search, with no restart" in err
     assert "Restart" not in err
+
+
+def test_bookkeeping_in_an_mcp_env_that_is_not_text_is_a_warning(tmp_path, capsys):
+    """Both writes promise never to be fatal: the data is already in."""
+    (tmp_path / "mcp").mkdir()
+    env = tmp_path / "mcp" / ".env"
+    env.write_bytes(b"# caf\xe9\n")
+    import_step.persist_legacy_releases(tmp_path, True)
+    import_step._persist_kg_schema(tmp_path, "v3")
+    said = capsys.readouterr().err
+    assert "EMBEDDINGTON_LEGACY_RELEASES" in said and "EMBEDDINGTON_KG_SCHEMA" in said
+    assert env.read_bytes() == b"# caf\xe9\n"
+
+
+# --- only a held install or an unfinished migrate means "waiting" (issue 210) ---
+
+
+def test_an_error_that_is_not_a_wait_fails_the_adds_and_keeps_the_updates_result(
+    tmp_path, monkeypatch
+):
+    from consumer.releases import update as update_mod
+    from installer import pending_adds
+
+    stack = sized_stack(tmp_path, "a")
+    pending_adds.write(stack.state_dir, ["a", "b"])  # a landed, but the record wasn't updated
+    real_update, real_load = update_mod.update_releases, state_mod.load
+
+    def then_unreadable(**kw):
+        """The update goes through; the next read of the release state doesn't."""
+        run = real_update(**kw)
+        reads = iter([rel_errors.ReleaseStateError("releases/state.json is damaged")])
+
+        def load(state_dir):
+            for failure in reads:
+                raise failure
+            return real_load(state_dir)
+
+        monkeypatch.setattr(release_import.release_state, "load", load)
+        return run
+
+    monkeypatch.setattr(update_mod, "update_releases", then_unreadable)
+    result = _run(tmp_path, stack.state_dir, release_wiring_fn=lambda: wiring(stack))
+
+    rows = {r["release"]: r for r in result["releases"]["outcomes"]}
+    assert rows["a"]["outcome"] in ("up-to-date", "updated")
+    assert rows["b"]["outcome"] == "failed" and rows["b"]["card"].code == "EMB-92"
+    assert "b wasn't added" in rows["b"]["card"].friendly
+    assert not [w for w in result["releases"]["warnings"] if "next run" in w]
+    assert [p for p in result["releases"]["proposals"] if p["release"] == "b"] == []
+    assert "b" in _still_to_add(stack.state_dir)
+
+
+def _also_offering_c(stack):
+    """``stack`` whose index offers a third release, c (enough to try it, not to add it)."""
+    doc = copy.deepcopy(fx.INDEX_DOC)
+    doc["releases"].append({**doc["releases"][1], "name": "c", "label": "C"})
+    stack.index = parse_index(doc)
+    return stack
+
+
+def test_releases_added_before_the_install_was_busy_keep_their_rows(tmp_path):
+    from installer import pending_adds
+
+    stack = _also_offering_c(sized_stack(tmp_path, "a"))
+    pending_adds.write(stack.state_dir, ["zz", "b", "c"])
+    w = wiring(stack)
+
+    def blocked(entry):
+        if entry.name == "c":
+            raise rel_errors.InstallBusy()
+        return w.client_for(entry)
+
+    result = _run(
+        tmp_path,
+        stack.state_dir,
+        release_wiring_fn=lambda: dataclasses.replace(w, client_for=blocked),
+    )
+
+    rows = {r["release"]: r for r in result["releases"]["outcomes"]}
+    assert set(rows) == {"a", "b"} and rows["b"]["outcome"] == "added"
+    (note,) = [w for w in result["releases"]["warnings"] if "still to add" in w]
+    assert "(c)" in note
+    assert any(w.startswith("zz was chosen") for w in result["releases"]["warnings"])
+    assert not [p for p in result["releases"]["proposals"] if p["release"] in ("b", "c")]
+    assert _still_to_add(stack.state_dir) == ["c"]
+
+
+def test_a_release_that_failed_before_the_install_was_busy_is_not_also_waiting(tmp_path):
+    from installer import pending_adds
+
+    stack = _also_offering_c(sized_stack(tmp_path, "a"))
+    pending_adds.write(stack.state_dir, ["b", "c"])
+    w = wiring(stack)
+
+    def blocked(entry):
+        if entry.name == "b":
+            raise urllib.error.URLError("no route to host")
+        if entry.name == "c":
+            raise rel_errors.InstallBusy()
+        return w.client_for(entry)
+
+    result = _run(
+        tmp_path,
+        stack.state_dir,
+        release_wiring_fn=lambda: dataclasses.replace(w, client_for=blocked),
+    )
+    rows = {r["release"]: r for r in result["releases"]["outcomes"]}
+    assert rows["b"]["outcome"] == "failed"
+    (note,) = [w for w in result["releases"]["warnings"] if "still to add" in w]
+    assert "(c)" in note
+
+
+def test_a_fresh_install_that_finds_the_install_busy_still_stops_with_its_card(tmp_path):
+    stack, legacy = _fresh(tmp_path)
+    w = wiring(stack)
+
+    def blocked(entry):
+        if entry.name == "b":
+            raise rel_errors.InstallBusy()
+        return w.client_for(entry)
+
+    with pytest.raises(SetupError) as exc:
+        _run(
+            tmp_path,
+            stack.state_dir,
+            wiring_fn=legacy,
+            release_wiring_fn=lambda: dataclasses.replace(w, client_for=blocked),
+        )
+    assert exc.value.code == "EMB-94"

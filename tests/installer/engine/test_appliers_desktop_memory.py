@@ -219,6 +219,17 @@ def test_memory_cap_with_no_usable_password_stops_before_compose(ctx_factory):
     assert "already changed to 4G" in exc.value.friendly
 
 
+def test_memory_cap_in_an_env_that_is_not_text_changes_nothing(ctx_factory):
+    run = FakeRun()
+    ctx = ctx_factory(run=run)
+    env = _env(ctx)
+    env.write_bytes(b"# caf\xe9\n")
+    with pytest.raises(SetupError) as exc:
+        MemoryCap().apply(ctx, {"value": "4G"})
+    assert exc.value.code == "EMB-82" and "Nothing was changed" in exc.value.friendly
+    assert env.read_bytes() == b"# caf\xe9\n" and run.calls == []
+
+
 def test_memory_cap_unset_key_undo_and_preview(ctx_factory):
     ctx = ctx_factory()
     _env(ctx, "OTHER=1\n")

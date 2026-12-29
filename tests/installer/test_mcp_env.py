@@ -1,6 +1,9 @@
 """The MCP server's own environment, .mcp-venv (issue #122)."""
 
-from installer import mcp_env
+import subprocess
+import sys
+
+from installer import mcp_env, runner
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
 
@@ -100,3 +103,31 @@ def test_server_env_makes_a_relative_state_dir_absolute(tmp_path, monkeypatch):
 def test_server_env_defaults_to_the_process_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "elsewhere"))
     assert mcp_env.server_env()["EMBEDDINGTON_HOME"] == str(tmp_path / "elsewhere")
+
+
+def test_an_env_whose_setup_was_cut_off_before_pip_arrived_is_finished(tmp_path):
+    """Creating an environment puts its python there first and pip last. A real run: the
+    cut-off environment, then the same call again, which must be able to repair it."""
+    (tmp_path / "mcp").mkdir()
+    (tmp_path / "mcp" / "requirements.txt").write_text("")
+    (tmp_path / ".venv" / "bin").mkdir(parents=True)
+    (tmp_path / ".venv" / "bin" / "python").symlink_to(sys.executable)
+    env = tmp_path / mcp_env.MCP_ENV_DIR
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(env)], check=True)
+    kept = env / "keep.txt"
+    kept.write_text("someone's own file")
+
+    assert mcp_env.ensure_mcp_env(runner.run, tmp_path) == "synced"
+
+    pip = runner.run([str(mcp_env.mcp_python(tmp_path)), "-P", "-m", "pip", "--version"])
+    assert pip.rc == 0 and str(env) in pip.out
+    assert kept.read_text() == "someone's own file"
+
+
+def test_an_install_that_fails_for_another_reason_is_not_tried_twice(tmp_path):
+    py = tmp_path / ".mcp-venv" / "bin" / "python"
+    py.parent.mkdir(parents=True)
+    py.write_text("")
+    run = FakeRun([RunResult(1, "", "ERROR: No matching distribution found for fastmcp")])
+    assert mcp_env.ensure_mcp_env(run, tmp_path) == "failed"
+    assert len(run.calls) == 1

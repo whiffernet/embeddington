@@ -159,10 +159,50 @@ def test_a_hung_server_is_a_timeout_not_a_crash(tmp_path):
 def test_every_failure_status_maps_to_a_registered_error(tmp_path):
     statuses = ("deps", "password", "stack", "no-interpreter", "timeout", "unknown")
     for status in (*statuses, "handshake-timeout", "missing-tools", "failed"):
-        err = claude_step.mcp_verification_error(status, "detail here")
+        err = claude_step.mcp_verification_error(status, "detail here", repo_root=tmp_path)
         assert err.code == "EMB-52"
         assert err.fix  # every one tells the user what to do next
-    assert claude_step.mcp_verification_error("verified", "") is None
+    assert claude_step.mcp_verification_error("verified", "", repo_root=tmp_path) is None
+
+
+@pytest.mark.parametrize("status", ["deps", "timeout", "handshake-timeout", "failed", "unknown"])
+def test_the_commands_in_a_server_card_run_from_any_folder(tmp_path, status):
+    root = tmp_path / "my clone"
+    fix = claude_step.mcp_verification_error(status, "", repo_root=root).fix
+    assert f"'{root}/.mcp-venv/bin/python'" in fix
+    assert " .mcp-venv" not in fix and " mcp/" not in fix and " installer/" not in fix
+
+
+# The three places that install the server's packages, so that can say it failed.
+_INSTALLS = {
+    "wizard": lambda c, root: claude_step.offer_claude_wiring(
+        c, FakeRun(), root, assume_yes=True, which=lambda _n: "/bin/claude", home=root.parent
+    ),
+    "desktop": lambda c, root: claude_step.offer_desktop_only(
+        c, FakeRun(), root, input_fn=lambda: "y", platform="darwin", home=root.parent
+    ),
+    "update": lambda c, root: claude_step.ensure_claude_wiring(c, FakeRun(), root),
+}
+
+
+@pytest.mark.parametrize("place", sorted(_INSTALLS))
+def test_the_emb51_commands_run_from_any_folder(tmp_path, monkeypatch, place):
+    root = tmp_path / "my clone"
+    (root / "mcp").mkdir(parents=True)
+    monkeypatch.setattr(claude_step.mcp_env, "ensure_mcp_env", lambda run, root: "failed")
+    monkeypatch.setattr(claude_step.mcp_env, "mcp_deps_installed", lambda run, root: False)
+    monkeypatch.setattr(claude_step.mcp_env, "legacy_mcp_deps", lambda run, root: True)
+    monkeypatch.setattr(
+        claude_step.desktop,
+        "detect_desktop",
+        lambda **kw: claude_step.desktop.DesktopInfo(True, True, tmp_path / "c.json"),
+    )
+    out = Console(file=io.StringIO(), width=1000)
+    _INSTALLS[place](out, root)
+    text = " ".join(out.file.getvalue().split())
+    assert "EMB-51" in text
+    assert f"'{root}/.mcp-venv/bin/python' -m pip install -r '{root}/mcp/requirements.txt'" in text
+    assert f"'{root}/.venv/bin/python' -m venv '{root}/.mcp-venv'" in text
 
 
 # --- reach beyond the clone (issue #85, Part C) -----------------------------

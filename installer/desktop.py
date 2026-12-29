@@ -76,8 +76,15 @@ ENTER_THREAD_NAME = "embeddington-desktop-enter"
 
 _UNCHANGED = "(unchanged)"
 _HIDDEN = "(hidden)"
-# Env keys of our own entry the preview may print: a path, never a secret.
+# What the preview may print of our own entry, which someone may have edited by hand: only
+# values the installer writes. Env keys that hold a path, never a secret:
 _SHOWN_ENV = ("EMBEDDINGTON_HOME",)
+# and absolute paths that end in one of these (a python of a clone's, or its server).
+_SHOWN_PATHS = (
+    f"/{mcp_env.MCP_ENV_DIR}/bin/python",
+    f"/{mcp_env.LEGACY_ENV_DIR}/bin/python",
+    "/mcp/server.py",
+)
 
 
 @dataclass(frozen=True)
@@ -500,29 +507,43 @@ def _our_entry_present(plan):
         return False
 
 
-def _shown(text):
-    """The config as the preview shows it: our entry in full, every other value hidden.
+def _shown_path(value):
+    ours = isinstance(value, str) and value.startswith("/") and value.endswith(_SHOWN_PATHS)
+    return value if ours else _HIDDEN
 
-    Other entries can hold passwords and tokens, so only their names reach the screen.
-    In our own old entry, env values other than the limited-mode flag and the state dir
-    are hidden too.
+
+def _shown_env(key, value):
+    ours = mcp_env.LIMITED_ENV.get(key) == value or key in _SHOWN_ENV and isinstance(value, str)
+    return value if ours else _HIDDEN
+
+
+def _shown_entry(spec):
+    """Our own entry with every value the installer doesn't write hidden (an allowlist)."""
+    if not isinstance(spec, dict):
+        return _HIDDEN
+    shown = dict.fromkeys(spec, _HIDDEN)
+    if "command" in spec:
+        shown["command"] = _shown_path(spec["command"])
+    if isinstance(spec.get("args"), list):
+        shown["args"] = [_shown_path(arg) for arg in spec["args"]]
+    if isinstance(spec.get("env"), dict):
+        shown["env"] = {key: _shown_env(key, value) for key, value in spec["env"].items()}
+    return shown
+
+
+def _shown(text):
+    """The config as the preview shows it: our entry's own values, every other one hidden.
+
+    Other entries can hold passwords and tokens, so only their names reach the screen. So
+    can our own old entry, if someone edited it: see `_shown_entry`.
     """
     data = _load(text)
     shown = {key: _UNCHANGED for key in data if key != "mcpServers"}
     if "mcpServers" in data:
-        servers = {}
-        for name, spec in data["mcpServers"].items():
-            if name != DESKTOP_KEY:
-                servers[name] = _UNCHANGED
-                continue
-            spec = dict(spec) if isinstance(spec, dict) else spec
-            if isinstance(spec, dict) and isinstance(spec.get("env"), dict):
-                spec["env"] = {
-                    k: v if mcp_env.LIMITED_ENV.get(k) == v or k in _SHOWN_ENV else _HIDDEN
-                    for k, v in spec["env"].items()
-                }
-            servers[name] = spec
-        shown["mcpServers"] = servers
+        shown["mcpServers"] = {
+            name: _shown_entry(spec) if name == DESKTOP_KEY else _UNCHANGED
+            for name, spec in data["mcpServers"].items()
+        }
     return json.dumps(shown, indent=2, ensure_ascii=False)
 
 
@@ -892,9 +913,13 @@ def offer_declined(env=None, home=None):
         home: the user's home directory (default: Path.home()).
 
     Returns:
-        Whether the decline marker is in the state dir.
+        Whether the decline marker is in the state dir. False when it can't be looked for
+        (a folder this user may not open): being asked again is harmless.
     """
-    return _decline_path(env, home).is_file()
+    try:
+        return _decline_path(env, home).is_file()
+    except OSError:
+        return False
 
 
 def remember_decline(env=None, home=None, now=None):

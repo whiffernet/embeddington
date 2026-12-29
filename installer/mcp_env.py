@@ -4,13 +4,14 @@ The server's dependencies (fastmcp and friends) live apart from the clone's `.ve
 which holds the installer. Every config the installer writes names this interpreter by
 absolute path, so the server starts the same way no matter who launches it. The
 in-clone `.mcp.json` is the exception: it is committed, so it names `mcp/run-server`, a
-launcher that picks the interpreter at start time (see `launcher_python`).
+launcher that picks the interpreter at start time (see `has_python`).
 
 Real installs may already have a hand-made `.mcp-venv`. This module adopts it: an
 existing interpreter is never recreated and its packages are never force-upgraded.
 """
 
 import os
+import re
 from pathlib import Path
 
 from consumer import state_paths
@@ -64,23 +65,22 @@ def mcp_python(repo_root: Path) -> Path:
     return repo_root / MCP_ENV_DIR / "bin" / "python"
 
 
-def launcher_python(repo_root: Path) -> Path | None:
-    """The interpreter `mcp/run-server` would start the server with, or None.
+def has_python(repo_root: Path, env_dir: str) -> bool:
+    """Whether an environment in the clone has a python that can be run.
 
-    Mirrors the launcher: `.mcp-venv`'s python when it is executable, else the clone's
-    older `.venv` python, else nothing.
+    `mcp/run-server` starts the server with `.mcp-venv`'s python when the server's packages
+    are installed there (`mcp_deps_installed`), else with the older `.venv`'s when they are
+    there (`legacy_mcp_deps`), else not at all. This says whether an environment that lacks
+    them was at least begun.
 
     Args:
         repo_root: the clone root.
+        env_dir: `MCP_ENV_DIR` or `LEGACY_ENV_DIR`.
 
     Returns:
-        The chosen interpreter's path, or None when neither is executable.
+        True when `<root>/<env_dir>/bin/python` is executable.
     """
-    for env_dir in (MCP_ENV_DIR, LEGACY_ENV_DIR):
-        python = Path(repo_root) / env_dir / "bin" / "python"
-        if os.access(python, os.X_OK):
-            return python
-    return None
+    return os.access(Path(repo_root) / env_dir / "bin" / "python", os.X_OK)
 
 
 def _imports_fastmcp(run, interpreter: Path) -> bool:
@@ -120,12 +120,17 @@ def legacy_mcp_deps(run, repo_root: Path) -> bool:
     return _imports_fastmcp(run, repo_root / LEGACY_ENV_DIR / "bin" / "python")
 
 
+# What python says when an environment has no pip, or only part of one.
+_NO_PIP = re.compile(r"No module named '?pip\b")
+
+
 def ensure_mcp_env(run, repo_root: Path) -> str:
     """Create `.mcp-venv` if absent, then install the server's requirements into it.
 
     The env is built from the clone's `.venv` interpreter, the same base `install.sh`
     chose. An existing `.mcp-venv` is adopted as-is (never recreated), and pip is never
-    run with `-U`, so a hand-tuned environment keeps its pinned versions.
+    run with `-U`, so a hand-tuned environment keeps its pinned versions. One that was cut
+    off before pip arrived (its python comes first) is finished in place.
 
     Args:
         run: runner.run-compatible callable.
@@ -136,11 +141,16 @@ def ensure_mcp_env(run, repo_root: Path) -> str:
     """
     python = mcp_python(repo_root)
     created = not python.exists()
-    if created:
-        base = repo_root / ".venv" / "bin" / "python"
-        if run([str(base), "-P", "-m", "venv", str(repo_root / MCP_ENV_DIR)]).rc != 0:
-            return "failed"
+    base = repo_root / ".venv" / "bin" / "python"
+    # Run on an environment that is there, `venv` adds what is missing and removes nothing.
+    build = [str(base), "-P", "-m", "venv", str(repo_root / MCP_ENV_DIR)]
+    if created and run(build).rc != 0:
+        return "failed"
     requirements = repo_root / "mcp" / "requirements.txt"
-    if run([str(python), "-P", "-m", "pip", "install", "-r", str(requirements)]).rc != 0:
+    install = [str(python), "-P", "-m", "pip", "install", "-r", str(requirements)]
+    res = run(install)
+    if res.rc != 0 and not created and _NO_PIP.search(res.err) and run(build).rc == 0:
+        res = run(install)
+    if res.rc != 0:
         return "failed"
     return "created" if created else "synced"

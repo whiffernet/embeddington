@@ -1,10 +1,12 @@
 """Stack step: env generation (password hygiene), compose, readiness waits."""
 
+import os
 import types
 
 import pytest
 
 from installer import cli, errors, stack
+from installer.errors import SetupError
 from installer.runner import RunResult
 from tests.installer.conftest import FakeHttp, FakeRun
 
@@ -501,3 +503,25 @@ def test_an_exported_password_does_not_stand_in_for_an_empty_file(tmp_path, monk
         stack.compose_up(run, tmp_path)
     assert exc.value.code == "EMB-33" and run.calls == []
     assert "CANARY" not in exc.value.friendly + exc.value.fix
+
+
+def test_read_password_says_when_the_file_is_not_text(tmp_path):
+    """Its password may be the only copy, so the fix must never be to delete the file."""
+    env = tmp_path / ".env"
+    env.write_bytes(b"# caf\xe9\nARANGO_ROOT_PASSWORD=x\n")
+    with pytest.raises(SetupError) as exc:
+        stack.read_password(env)
+    assert exc.value.code == "EMB-33"
+    assert "UTF-8" in exc.value.friendly and "doesn't exist" not in exc.value.friendly
+    assert "Don't delete it" in exc.value.fix
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read everything")
+def test_read_password_says_when_this_user_may_not_read_the_file(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("ARANGO_ROOT_PASSWORD=x\n")
+    env.chmod(0)
+    with pytest.raises(SetupError) as exc:
+        stack.read_password(env)
+    assert "PermissionError" in exc.value.friendly
+    assert "doesn't exist" not in exc.value.friendly and "Don't delete it" in exc.value.fix

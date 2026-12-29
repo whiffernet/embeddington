@@ -115,7 +115,7 @@ def _persist_kg_schema(repo_root, kg_schema):
     for env_path in (repo_root / "consumer" / ".env", repo_root / "mcp" / ".env"):
         try:
             env_file.set_key(env_path, KG_SCHEMA_ENV_KEY, kg_schema)
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError) as exc:
             print(
                 f"warning: could not record {KG_SCHEMA_ENV_KEY}={kg_schema} in "
                 f"{env_path} ({exc}). The next update run re-derives it from the "
@@ -143,7 +143,7 @@ def persist_legacy_releases(repo_root, held):
             env_file.set_key(env_path, LEGACY_RELEASES_ENV_KEY, "")
         else:
             env_file.remove_key(env_path, LEGACY_RELEASES_ENV_KEY)
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         print(
             f"warning: could not update {LEGACY_RELEASES_ENV_KEY} in {env_path} ({exc}). "
             "Once it is fixed, the Claude tools pick it up on their next search, with no restart.",

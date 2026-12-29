@@ -13,6 +13,22 @@ from installer import import_step, pending_adds
 from installer.errors import SetupError
 
 
+class _AddsWait(Exception):
+    """The install can't take an add now: another change holds it, or a migrate is unfinished.
+
+    Raised by `_add_chosen` part way, so it carries what the run did before.
+
+    Attributes:
+        card: The SetupError that says which of the two it is.
+        outcomes: The outcomes of the releases tried before.
+        warnings: The notes so far.
+    """
+
+    def __init__(self, card, outcomes, warnings):
+        super().__init__(str(card))
+        self.card, self.outcomes, self.warnings = card, outcomes, warnings
+
+
 def _named_card(name, err, *, how):
     """A failed release's card, naming the release (R81): it is journaled and shown alone.
 
@@ -118,12 +134,14 @@ def _update_releases(console, repo_root, state_dir, release_wiring_fn, now):
     Then the releases an interrupted fresh install still had to add (R84) are added as the
     fresh install would have, without a proposal: a release that fails stays on the record
     for the next run, and one the feed no longer offers is taken off it, and said. When
-    those adds can't start at all (another change took the install once the update let go
-    of it, or a migrate is unfinished), they wait on the record for the next run, a note
-    says why, and the update's own result still stands (NB4).
+    the install can't take an add (another change took it once the update let go of it, or a
+    migrate is unfinished), the ones left wait on the record for the next run, a note says
+    why, and the update's own result still stands (NB4), with a row for each release added
+    or tried before. Anything else that stops the adds is a failure: each one left is a
+    failed release, with the card (#210).
     """
     from consumer.releases.add import add_release
-    from consumer.releases.update import update_releases
+    from consumer.releases.update import ReleaseOutcome, update_releases
     from installer.engine import release_cards
 
     with release_cards.as_cards():
@@ -152,13 +170,21 @@ def _update_releases(console, repo_root, state_dir, release_wiring_fn, now):
                 console, repo_root, state_dir, wiring, now, recorded
             )
             unproposed = adds
-        except SetupError as card:  # InstallBusy or MigrateUnfinished: the whole add waits
+        except _AddsWait as wait:
             # Still recorded (the record is rewritten after each add that lands), so the next
             # run adds them unasked: nothing to propose either.
-            waiting = pending_adds.read(state_dir) or recorded
-            more, unproposed = [], waiting
+            more, notes, card = wait.outcomes, wait.warnings, wait.card
+            adds = [o.release for o in more]
+            waiting = [n for n in pending_adds.read(state_dir) or recorded if n not in adds]
+            unproposed = adds + waiting
             why = card.friendly.removesuffix(" Nothing was changed.")
-            notes = [_WAITING.format(names=", ".join(waiting), code=card.code, why=why)]
+            notes.append(_WAITING.format(names=", ".join(waiting), code=card.code, why=why))
+        except SetupError as card:
+            # A release the update just had a row for is held: its add did land.
+            updated = {o.release for o in run.outcomes}
+            adds = [n for n in pending_adds.read(state_dir) or recorded if n not in updated]
+            unproposed = adds
+            more, notes = [ReleaseOutcome(name, "failed", 0, card) for name in adds], []
         outcomes += more
         warnings = notes + warnings
         proposals = [
@@ -177,6 +203,10 @@ def _add_still_to_add(console, repo_root, state_dir, wiring, now, recorded):
 
     Returns:
         (the releases tried, their outcomes, the notes to put first).
+
+    Raises:
+        _AddsWait: The install can't take an add now.
+        SetupError: The release state can't be read.
     """
     from installer.engine import release_cards
 
@@ -193,9 +223,13 @@ def _add_still_to_add(console, repo_root, state_dir, wiring, now, recorded):
         _record_still_to_add(state_dir, [], notes)
         return [], [], notes
     partial = [n for n in partial if n in offered]
-    order, outcomes, warnings, _modes = _add_chosen(
-        console, repo_root, state_dir, wiring, now, chosen, partial
-    )
+    try:
+        order, outcomes, warnings, _modes = _add_chosen(
+            console, repo_root, state_dir, wiring, now, chosen, partial
+        )
+    except _AddsWait as wait:
+        wait.warnings[:0] = notes
+        raise
     return order, outcomes, notes + warnings
 
 
@@ -248,9 +282,12 @@ def _fresh_install(console, repo_root, state_dir, release_wiring_fn, now, releas
     if names is None:  # the picker asks a person: what it raises is theirs, not a card
         names = list(choose(index)) if choose is not None else index.names()
     names = names or index.names()
-    order, outcomes, warnings, modes = _add_chosen(
-        console, repo_root, state_dir, wiring, now, names, partial
-    )
+    try:
+        order, outcomes, warnings, modes = _add_chosen(
+            console, repo_root, state_dir, wiring, now, names, partial
+        )
+    except _AddsWait as wait:
+        raise wait.card from wait.__cause__
     if not modes:
         # Nothing was added: the first release's card stops the run, and carries every other
         # release's card for the caller to show and journal (R83).
@@ -284,7 +321,7 @@ def _add_chosen(console, repo_root, state_dir, wiring, now, chosen, partial):
         (the order tried, the outcomes, the warnings, each added release's mode).
 
     Raises:
-        SetupError: Another change holds the install, or a migrate is unfinished.
+        _AddsWait: Another change holds the install, or a migrate is unfinished.
     """
     from consumer.releases import errors as rel
     from consumer.releases.add import add_release
@@ -320,7 +357,7 @@ def _add_chosen(console, repo_root, state_dir, wiring, now, chosen, partial):
                 ops=narrated,
             )
         except (rel.InstallBusy, rel.MigrateUnfinished) as exc:  # the whole install waits
-            raise release_cards.release_error(exc) from exc
+            raise _AddsWait(release_cards.release_error(exc), outcomes, warnings) from exc
         except Exception as exc:  # noqa: BLE001 - one release failing stops only that one
             outcomes.append(ReleaseOutcome(name, "failed", 0, exc))
             continue

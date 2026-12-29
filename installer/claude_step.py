@@ -103,16 +103,13 @@ def offer_claude_wiring(
     ):
         return WiringResult("skipped", "not-run", "not-offered")
 
-    req = repo_root / "mcp" / "requirements.txt"
     if mcp_env.ensure_mcp_env(run, repo_root) == "failed":
         ui.show_error(
             console,
             errors.SetupError(
                 "EMB-51",
                 "Installing the MCP server's dependencies failed (the graph itself is fine).",
-                f"Run `.mcp-venv/bin/python -m pip install -r {req}` manually to see why. If "
-                f"`.mcp-venv` doesn't exist yet, first run "
-                f"`.venv/bin/python -m venv {repo_root / mcp_env.MCP_ENV_DIR}`.",
+                _install_by_hand(repo_root),
             ),
         )
         return WiringResult("failed", "not-run", "not-offered")
@@ -121,7 +118,7 @@ def offer_claude_wiring(
     if verify_status != "verified":
         # Shown, never raised: a server that won't start costs the user nothing they
         # already had, and the data update that preceded this is worth keeping.
-        ui.show_error(console, mcp_verification_error(verify_status, detail))
+        ui.show_error(console, mcp_verification_error(verify_status, detail, repo_root=repo_root))
         return WiringResult("installed", verify_status, "not-offered")
 
     console.print("\n[green]✓[/green] MCP server verified — it starts and answers.")
@@ -166,6 +163,22 @@ def offer_claude_wiring(
     return WiringResult("installed", verify_status, registration, desktop_result)
 
 
+def _by_hand(repo_root, *parts):
+    """A path in the clone as a command names it: absolute and quoted, so it runs anywhere."""
+    return shlex.quote(str(Path(repo_root).absolute().joinpath(*parts)))
+
+
+def _install_by_hand(repo_root):
+    """EMB-51's fix: the server's package install, to run in a terminal and read."""
+    python = _by_hand(repo_root, mcp_env.MCP_ENV_DIR, "bin", "python")
+    env = _by_hand(repo_root, mcp_env.MCP_ENV_DIR)
+    return (
+        f"To see why, run `{python} -m pip install -r "
+        f"{_by_hand(repo_root, 'mcp', 'requirements.txt')}`. If {env} doesn't exist yet, first "
+        f"run `{_by_hand(repo_root, mcp_env.LEGACY_ENV_DIR, 'bin', 'python')} -m venv {env}`."
+    )
+
+
 def _offer_desktop(console, run, repo_root, *, assume_yes, **wiring):
     """Gate the Desktop offer on a real handshake, run once, then make the offer.
 
@@ -178,7 +191,7 @@ def _offer_desktop(console, run, repo_root, *, assume_yes, **wiring):
         desktop.DesktopResult.
     """
     if not assume_yes:
-        error = mcp_verification_error(*smoke_test_server(run, repo_root))
+        error = mcp_verification_error(*smoke_test_server(run, repo_root), repo_root=repo_root)
         if error is not None:
             ui.show_error(console, error)
             return desktop.DesktopResult("skipped", False)
@@ -236,20 +249,17 @@ def offer_desktop_only(
 
     if not mcp_env.mcp_deps_installed(run, repo_root):
         if mcp_env.ensure_mcp_env(run, repo_root) == "failed":
-            req = repo_root / "mcp" / "requirements.txt"
             ui.show_error(
                 console,
                 errors.SetupError(
                     "EMB-51",
                     "Installing the MCP server's dependencies failed (the graph itself is fine).",
-                    f"Run `.mcp-venv/bin/python -m pip install -r {req}` manually to see why. If "
-                    f"`.mcp-venv` doesn't exist yet, first run "
-                    f"`.venv/bin/python -m venv {repo_root / mcp_env.MCP_ENV_DIR}`.",
+                    _install_by_hand(repo_root),
                 ),
             )
             return desktop.DesktopResult("failed", False)
 
-    error = mcp_verification_error(*smoke_test_server(run, repo_root))
+    error = mcp_verification_error(*smoke_test_server(run, repo_root), repo_root=repo_root)
     if error is not None:
         ui.show_error(console, error)
         return desktop.DesktopResult("failed", False)
@@ -302,8 +312,7 @@ def ensure_claude_wiring(console, run, repo_root):
                     "EMB-51",
                     "Moving the MCP server to its own environment failed (the graph "
                     "itself is fine).",
-                    "Run `.venv/bin/python -m venv .mcp-venv` then "
-                    "`.mcp-venv/bin/python -m pip install -r mcp/requirements.txt` to see why.",
+                    _install_by_hand(repo_root),
                 ),
             )
             return WiringResult("failed", "not-run", "not-offered")
@@ -314,7 +323,7 @@ def ensure_claude_wiring(console, run, repo_root):
         # resolves itself; anything else is worth a word. And the registration is left
         # exactly as it is: repointing it at a server that just failed to start would
         # trade whatever the user has for something known to be broken.
-        ui.show_error(console, mcp_verification_error(verify_status, detail))
+        ui.show_error(console, mcp_verification_error(verify_status, detail, repo_root=repo_root))
         return WiringResult("present", verify_status, "not-offered")
 
     return WiringResult("present", verify_status, refresh_user_scope(run, repo_root))
@@ -441,6 +450,7 @@ def smoke_test_server(run, repo_root, *, timeout=MCP_VERIFY_TIMEOUT):
     return "ok", ""
 
 
+# {python}, {server}, {smoke} and {requirements} are filled in with this clone's own paths.
 _VERIFY_FIXES = {
     "no-interpreter": (
         "The server's .mcp-venv is missing or incomplete. Re-run embeddington-setup and "
@@ -448,8 +458,8 @@ _VERIFY_FIXES = {
     ),
     "deps": (
         "Re-run embeddington-setup and accept the Claude step, or install them yourself "
-        "with the server's own interpreter: .mcp-venv/bin/python -m pip install "
-        "-r mcp/requirements.txt"
+        "with the server's own interpreter: {python} -m pip install "
+        "-r {requirements}"
     ),
     "password": (
         "The server reads ARANGO_ROOT_PASSWORD from consumer/.env, so this usually means "
@@ -462,34 +472,29 @@ _VERIFY_FIXES = {
     ),
     "timeout": (
         "The server started but never exited when its input closed. Run it by hand to "
-        "watch it: .mcp-venv/bin/python mcp/server.py < /dev/null"
+        "watch it: {python} {server} < /dev/null"
     ),
     "handshake-timeout": (
         "The server didn't finish the MCP handshake in time; a stack that is still "
         "starting can be slow. Run the check yourself to watch it: "
-        ".mcp-venv/bin/python installer/mcp_smoke.py mcp/server.py"
+        "{python} {smoke} {server}"
     ),
     "missing-tools": (
         "The server started but doesn't offer every tool, so the code and the install "
         "are out of step. Run embeddington-setup again to update, then reopen Claude."
     ),
-    "failed": (
-        "Run the check yourself to see the whole error: "
-        ".mcp-venv/bin/python installer/mcp_smoke.py mcp/server.py"
-    ),
-    "unknown": (
-        "Run the probe yourself to see the whole error: "
-        ".mcp-venv/bin/python mcp/server.py < /dev/null"
-    ),
+    "failed": ("Run the check yourself to see the whole error: {python} {smoke} {server}"),
+    "unknown": ("Run the probe yourself to see the whole error: {python} {server} < /dev/null"),
 }
 
 
-def mcp_verification_error(status, detail):
+def mcp_verification_error(status, detail, *, repo_root):
     """Turn a non-verified probe status into a SetupError; None when it verified.
 
     Args:
         status: a status from verify_mcp_server or smoke_test_server.
         detail: the accompanying detail (the server's own words, when it had any).
+        repo_root: the clone root, so that the commands in the fix run from any folder.
 
     Returns:
         errors.SetupError (EMB-52), or None when status is "verified" or "ok".
@@ -504,7 +509,12 @@ def mcp_verification_error(status, detail):
     return errors.SetupError(
         "EMB-52",
         f"The MCP server {what} ({status}).{said}",
-        _VERIFY_FIXES.get(status, _VERIFY_FIXES["unknown"]),
+        _VERIFY_FIXES.get(status, _VERIFY_FIXES["unknown"]).format(
+            python=_by_hand(repo_root, mcp_env.MCP_ENV_DIR, "bin", "python"),
+            server=_by_hand(repo_root, "mcp", "server.py"),
+            smoke=_by_hand(repo_root, "installer", "mcp_smoke.py"),
+            requirements=_by_hand(repo_root, "mcp", "requirements.txt"),
+        ),
     )
 
 

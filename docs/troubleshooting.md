@@ -102,6 +102,11 @@ command to run. Ask Claude to call `embeddington_status` for the same picture fr
 the chat. If `embeddington` isn't found, your shell can't see `~/.local/bin`: run the
 one-line installer again, choose **Repair** and say yes to the PATH offer.
 
+**If it says the stack answered, but it can't use it**, waiting and `embeddington start`
+won't help: a service refused the login, or something else is answering at its address. The
+message quotes what came back, and `embeddington_status` lists that service as `error`. Run
+`embeddington check` to see which part is wrong.
+
 ### "I installed it, but I don't see embeddington in Claude"
 
 **Look under `/mcp`, in a new session.** embeddington is an MCP server, not a plugin: Claude
@@ -376,6 +381,11 @@ embeddington: ARANGO_ROOT_PASSWORD is empty or unset in consumer/.env; set it, t
 
 The container keeps restarting until you do.
 
+**If it says the file can't be read**, it's there, but either it isn't UTF-8 text (an
+editor saved it in another encoding: open it and save it as UTF-8) or your user may not open
+it. Don't delete it: it may hold the only copy of the password your graph database was
+created with.
+
 <a id="emb-34"></a>
 ### EMB-34 — nothing installed here yet
 
@@ -539,9 +549,19 @@ while its backup is kept. The single-release feed stops updating on a set day
 
 `pip install -r mcp/requirements.txt` failed while wiring up Claude — the graph
 itself is unaffected and fully usable without it. The server has its own environment,
-`.mcp-venv`, separate from the installer's `.venv`. Run that `pip install` manually with
-the server's own interpreter (`.mcp-venv/bin/python -m pip`) to see why. If `.mcp-venv` doesn't
-exist yet, create it first with `.venv/bin/python -m venv .mcp-venv`.
+`.mcp-venv`, separate from the installer's `.venv`. The message gives the command to run by
+hand to see why, with this install's own paths, so it works from any folder. It is this one,
+run from your embeddington folder:
+
+```bash
+# run from: repo root
+.mcp-venv/bin/python -m pip install -r mcp/requirements.txt
+```
+
+If `.mcp-venv` doesn't exist yet, create it first with `.venv/bin/python -m venv .mcp-venv`.
+Once the cause is gone, `embeddington-setup --repair` finishes the job. Until then
+`embeddington check` shows `.mcp.json` in red, saying that the server's packages aren't
+installed in `.mcp-venv`.
 
 <a id="emb-52"></a>
 ### EMB-52 — the MCP server didn't start or answer when probed

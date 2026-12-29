@@ -1105,6 +1105,8 @@ def _update_body(console, deps, args, input_fn, cards, steps):
 
     try:
         did["env"] = bool(deps["merge_env"](console))
+    except UnicodeDecodeError as exc:
+        raise stack.unreadable_env_error(_repo_root() / "consumer" / ".env", exc) from exc
     except OSError as exc:
         raise errors.SetupError(
             "EMB-33",
@@ -1154,7 +1156,7 @@ def _update_body(console, deps, args, input_fn, cards, steps):
     smoke = None
     if deps["mcp_deps_installed"]():
         smoke = deps["smoke_test_server"]()
-        error = claude_step.mcp_verification_error(*smoke)
+        error = claude_step.mcp_verification_error(*smoke, repo_root=_repo_root())
         if error is not None:
             ui.show_error(console, error)
     desktop_result = _offer_desktop_on_update(console, deps, args, input_fn, smoke)
@@ -1501,27 +1503,33 @@ def _launcher_row(deps, st, root):
     Reports which interpreter `mcp/run-server` would pick. Falling back to the legacy
     `.venv` is what an install looks like after its first update under the previous
     release's code: the server still starts, and the next update moves it to `.mcp-venv`.
+    A `.mcp-venv` without the server's packages, and nothing to fall back to, is a setup
+    that never finished: the server can't start, so it is never "not set up".
     """
     if not (root / mcp_env.LAUNCHER).exists():
         return (".mcp.json", False, f"names {mcp_env.LAUNCHER}, which isn't there")
-    python = mcp_env.launcher_python(root)
-    if python is None:
+    if st.mcp_deps:
+        return (".mcp.json", True, f"{mcp_env.LAUNCHER} runs {mcp_env.MCP_ENV_DIR}/bin/python")
+    if deps["legacy_mcp_deps"]():
         return (
             ".mcp.json",
             False,
-            f"{mcp_env.LAUNCHER} finds no Python environment — run embeddington-setup",
+            f"{mcp_env.LAUNCHER} falls back to the legacy .venv — run `embeddington update`",
         )
-    if python == mcp_env.mcp_python(root):
-        if not st.mcp_deps:
-            return (".mcp.json", True, _NOT_SET_UP)
-        return (".mcp.json", True, f"{mcp_env.LAUNCHER} runs {mcp_env.MCP_ENV_DIR}/bin/python")
-    if not deps["legacy_mcp_deps"]():
+    if mcp_env.has_python(root, mcp_env.MCP_ENV_DIR):
+        return (
+            ".mcp.json",
+            False,
+            f"{mcp_env.MCP_ENV_DIR} is there, but the server's packages aren't installed in it "
+            "— run embeddington-setup --repair",
+        )
+    if mcp_env.has_python(root, mcp_env.LEGACY_ENV_DIR):
         # .venv without the server's deps is the installer's own env: nobody set MCP up.
         return (".mcp.json", True, _NOT_SET_UP)
     return (
         ".mcp.json",
         False,
-        f"{mcp_env.LAUNCHER} falls back to the legacy .venv — run `embeddington update`",
+        f"{mcp_env.LAUNCHER} finds no Python environment — run embeddington-setup",
     )
 
 
@@ -1625,6 +1633,19 @@ def _desktop_rows(deps):
     return [("desktop", True, state)]
 
 
+def _env_row(st):
+    """The doctor's `consumer/.env` row: there, missing, or there but unreadable."""
+    if not st.env_present:
+        return ("consumer/.env", False, "missing (EMB-33)")
+    if st.env_unreadable:
+        return (
+            "consumer/.env",
+            False,
+            "can't be read: it isn't UTF-8 text, or your user may not open it (EMB-33)",
+        )
+    return ("consumer/.env", True, "present")
+
+
 def _doctor_rows(deps):
     """Gather everything --check reports, without printing it.
 
@@ -1640,7 +1661,7 @@ def _doctor_rows(deps):
     results = deps["run_preflight"](None)
     cursor_row, feed_row = _cursor_row(st), _feed_row(st)
     rows = [
-        ("consumer/.env", st.env_present, "present" if st.env_present else "missing (EMB-33)"),
+        _env_row(st),
         (
             "containers",
             st.containers_running,
@@ -1686,6 +1707,7 @@ def _doctor_rows(deps):
     ]
     install_ok = (
         st.env_present
+        and not st.env_unreadable
         and st.containers_running
         and st.embed_running
         and st.stores_populated

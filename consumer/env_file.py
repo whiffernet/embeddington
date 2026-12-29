@@ -27,8 +27,8 @@ def read_key(path, key, default=None):
     Args:
         path: Path to the file. Need not exist.
         key: The ``KEY`` name to look up (matched at the start of a line as ``KEY=``).
-        default: Returned when the file is unreadable, the key is absent, or its
-            value is empty/whitespace-only (the shape ``cp .env.example .env``
+        default: Returned when the file is unreadable (or isn't UTF-8), the key is absent,
+            or its value is empty/whitespace-only (the shape ``cp .env.example .env``
             leaves behind for an unset value).
 
     Returns:
@@ -36,7 +36,7 @@ def read_key(path, key, default=None):
     """
     try:
         lines = path.read_text().splitlines()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return default
     for line in lines:
         if line.startswith(f"{key}="):

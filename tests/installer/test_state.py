@@ -1,5 +1,9 @@
 """InstallState detection — pure reads, everything injected."""
 
+import os
+
+import pytest
+
 from installer import state
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun, arango_error, refusing_entity_count
@@ -407,3 +411,31 @@ def test_a_running_arango_is_asked_even_when_qdrant_fails(tmp_path):
     entities, calls = _counting()
     st = detect(tmp_path, points=_qdrant_down, entities=entities)
     assert calls == ["entity_count"] and not st.stores_read
+
+
+NOT_TEXT = b"# caf\xe9\nARANGO_ROOT_PASSWORD=x\n"  # saved as Latin-1, not UTF-8
+
+
+def test_an_env_file_that_is_not_text_is_reported_not_a_crash(tmp_path):
+    for folder in ("consumer", "mcp"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / ".env").write_bytes(NOT_TEXT)
+    st = detect(tmp_path)
+    assert st.env_present and st.env_unreadable
+    assert not st.mcp_password_resolvable
+
+
+def test_a_readable_or_missing_env_file_is_not_called_unreadable(tmp_path):
+    assert not detect(tmp_path).env_unreadable
+    (tmp_path / "consumer").mkdir()
+    (tmp_path / "consumer" / ".env").write_text("ARANGO_ROOT_PASSWORD=x\n")
+    assert not detect(tmp_path).env_unreadable
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read everything")
+def test_an_env_file_this_user_may_not_read_is_reported(tmp_path):
+    (tmp_path / "consumer").mkdir()
+    env = tmp_path / "consumer" / ".env"
+    env.write_text("ARANGO_ROOT_PASSWORD=x\n")
+    env.chmod(0)
+    assert detect(tmp_path).env_unreadable

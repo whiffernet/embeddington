@@ -79,7 +79,9 @@ def test_smoke_timeout_is_a_result_not_a_crash(tmp_path):
 
 def test_a_handshake_timeout_has_its_own_words():
     """Not verify's "never exited when its input closed": the handshake never answered."""
-    err = claude_step.mcp_verification_error("handshake-timeout", "no answer after 60s")
+    err = claude_step.mcp_verification_error(
+        "handshake-timeout", "no answer after 60s", repo_root=Path("/opt/emb")
+    )
     assert err.code == "EMB-52"
     assert "handshake" in err.friendly
     assert "input closed" not in err.fix and "mcp_smoke.py" in err.fix
