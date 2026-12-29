@@ -1,0 +1,50 @@
+name: full-install
+
+# Installs embeddington for real, uses it, updates it and uninstalls it. All of the logic is
+# in scripts/ci_full_install.py, which refuses to run anywhere but on GitHub's own runners.
+on:
+  pull_request:
+    paths:
+      - "install.sh"
+      - "installer/**"
+      - "consumer/**"
+      - "mcp/**"
+      - "pyproject.toml"
+      - ".mcp.json"
+      - "scripts/ci_full_install.py"
+      - ".github/workflows/full-install.yml"
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-install-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      # So that connecting Claude Code is part of the test. It needs no login for that.
+      - run: npm install -g @anthropic-ai/claude-code
+      - run: python3 scripts/ci_full_install.py
+
+  # Intel only: GitHub's Apple silicon runners can't run a container runtime.
+  mac-intel:
+    if: github.event_name != 'pull_request'
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5.8.0
+        env:
+          LIMA_START_ARGS: --cpus 4 --memory 8
+      - run: npm install -g @anthropic-ai/claude-code
+      - run: python3 scripts/ci_full_install.py
