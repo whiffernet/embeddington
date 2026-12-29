@@ -7,6 +7,8 @@ a bad bundle whole, before writing), and only then is the release's cursor in th
 on. A failure stops the chain with the cursor at the last diff that fully applied.
 """
 
+from functools import partial
+
 from consumer.fetcher import discard
 from consumer.releases import state as state_mod
 from consumer.releases.errors import ReleaseNotHeld
@@ -76,7 +78,7 @@ def _apply_chain_locked(release, diffs, *, client, qdrant, arango, state_dir, wo
         dest = asset_path(work_dir, diff["asset"])
         dest.parent.mkdir(parents=True, exist_ok=True)
         client.download_asset(client.diffs_tag, diff["asset"], dest, diff["sha256"])
-        apply_release_diff(lambda d=dest: bundle.read_bundle(d), release, qdrant, arango)
+        apply_release_diff(partial(bundle.read_bundle, dest), release, qdrant, arango)
         latest = state_mod.load(state_dir)
         if latest is None or release not in latest.held:
             raise ReleaseNotHeld(release)
