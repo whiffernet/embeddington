@@ -38,7 +38,7 @@ each download and the disk space: pass that on. On top come the containers and t
 and a container runtime if there is none. On a Mac, a first install can take 30 GB at its fullest, and that room
 doesn't come back by itself. Three also take the person's own words: `install_dir` (a full path), `releases` (names,
 with commas between) and `updates_time` (24-hour, like 07:30: write the time, not `other`, and leave it out when
-`updates` is `off`). A Mac that was asleep then catches up when it wakes; other computers skip that night.
+`updates` is `off`). Where launchd runs the update, a Mac catches up after sleeping; cron skips that night.
 
 Write one JSON object to `~/embeddington-answers.json`: the `id` of each question the plan asked, with the
 `value` they chose. Keep it until the install is done. An example; your plan may ask and offer other things:

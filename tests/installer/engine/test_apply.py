@@ -1132,6 +1132,16 @@ def test_updates_on_ends_an_earlier_off_on_a_macs_cron(box, answers, fail_write)
     assert not settings.nightly_turned_off(b.ctx)
 
 
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_updates_on_that_nobody_said_keeps_an_earlier_off(box, platform):
+    mac = {"run": MacRun(HALF_SEVEN)} if platform == "darwin" else {"crontab": HALF_SEVEN.strip()}
+    b = box(platform=platform, state=ALL_GOOD, **mac)
+    make_existing(b)
+    settings.remember(b.ctx, "updates.enabled", "off")
+    apply(b, "mode=update", "path_entry=no")
+    assert settings.nightly_turned_off(b.ctx)
+
+
 def test_a_named_time_goes_to_a_macs_agent_and_line_both(box):
     b = box(platform="darwin", run=MacRun(HALF_SEVEN))
     write_agent(b.ctx.home)  # at 06:00: the line's own time still leaves it to change
