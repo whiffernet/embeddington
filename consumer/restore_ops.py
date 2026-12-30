@@ -155,60 +155,67 @@ def restore_qdrant_bundle(qdrant_url, collection, bundle_path, coll_cfg):
 REDACTED = "***"
 
 
-def redact_argv(cmd, secret_flags):
-    """A copy of `cmd` with the value after each secret-bearing flag replaced.
+def _tool_config(password):
+    """The configuration an ArangoDB client tool reads its password from.
+
+    It stands in for the one in the image, so it also says where the tool's messages go.
 
     Args:
-        cmd: the argv list.
-        secret_flags: flags whose FOLLOWING element is a secret.
+        password: The ArangoDB password; may be empty.
 
     Returns:
-        A new list, safe to put in an error message or a log.
-    """
-    safe, redact_next = [], False
-    for part in cmd:
-        safe.append(REDACTED if redact_next else part)
-        redact_next = part in secret_flags
-    return safe
-
-
-def _run_without_leaking_secrets(cmd, *, secret_flags):
-    """Run `cmd`, raising an error whose text carries no credential.
-
-    `subprocess.run(check=True)` raises CalledProcessError, and that exception's string
-    contains the ENTIRE argv — including any password in it. The installer turns an
-    unexpected exception into EMB-45 by interpolating the exception, and the nightly job
-    redirects that into ~/embeddington-update.log. So one ordinary restore failure wrote
-    the ArangoDB root password, in plaintext, into a file that then sits there.
-
-    Raising our own error with a redacted command keeps everything that made the original
-    message useful — the failing command and the tool's own stderr — and drops only the
-    part nobody needed to see.
-
-    Args:
-        cmd: argv list to execute.
-        secret_flags: flags whose following argument must never appear in an error.
+        The configuration file's text.
 
     Raises:
-        RuntimeError: on a non-zero exit, with the command redacted.
+        RuntimeError: The password can't be written in one: spaces at its ends are dropped,
+            and a line break ends it.
     """
-    result = subprocess.run(cmd, capture_output=True)
+    if password != password.strip() or any(c in password for c in "\r\n\0"):
+        raise RuntimeError(
+            "ArangoDB's tools can't be given this password: it starts or ends with a space, or "
+            "holds a line break. Change it, in ArangoDB and in consumer/.env."
+        )
+    # `+` is stderr, and below `warning` are lines of progress, which don't explain a failure.
+    # `@NAME@` would be replaced by an environment variable; `@@` is one `@`.
+    escaped = password.replace("@", "@@")
+    return f"[log]\noutput = +\nlevel = warning\n\n[server]\npassword = {escaped}\n"
+
+
+def _run_without_leaking_secrets(cmd, *, password):
+    """Run an ArangoDB client tool that reads its password from its input.
+
+    A command line shows in the process list for as long as the tool runs, and what
+    `docker run -e` sets shows in `docker inspect`. Its input shows in neither, and leaves no
+    file behind.
+
+    `subprocess.run(check=True)` raises CalledProcessError, whose string holds the whole
+    command. The installer puts an unexpected exception's text into EMB-45, and the nightly
+    job writes that into a log. So a failure raises our own error, with the tool's reason in
+    it and any password it repeats taken out.
+
+    Args:
+        cmd: argv list to execute; its tool has to be run with ``_CONFIG_FROM_INPUT``.
+        password: The ArangoDB password.
+
+    Raises:
+        RuntimeError: on a non-zero exit, or for a password the tool would misread.
+    """
+    config = _tool_config(password)
+    result = subprocess.run(cmd, input=config.encode(), capture_output=True)
     if result.returncode == 0:
         return result
 
-    safe_cmd = redact_argv(cmd, secret_flags)
-    stderr = (result.stderr or b"").decode("utf-8", errors="replace").strip()
-    # The tool can echo its own arguments back at us, so scrub the secrets out of its
-    # output too rather than trusting it to be quiet about them.
-    for flag in secret_flags:
-        if flag in cmd:
-            value = cmd[cmd.index(flag) + 1]
-            if value:
-                stderr = stderr.replace(value, REDACTED)
-    detail = f": {stderr}" if stderr else ""
-    raise RuntimeError(
-        f"{safe_cmd[0]} exited {result.returncode} running {' '.join(safe_cmd)}{detail}"
-    )
+    reason = (result.stderr or b"").decode("utf-8", errors="replace").strip()
+    if password:
+        for secret in (password.replace("@", "@@"), password):  # the longer one first
+            reason = reason.replace(secret, REDACTED)
+    detail = f": {reason}" if reason else ""
+    raise RuntimeError(f"{cmd[0]} exited {result.returncode} running {' '.join(cmd)}{detail}")
+
+
+# What `docker run` and the tool in it need for `_run_without_leaking_secrets`.
+_PASS_INPUT = "-i"
+_CONFIG_FROM_INPUT = ("--configuration", "/dev/stdin")
 
 
 def restore_arango_dump(
@@ -219,6 +226,10 @@ def restore_arango_dump(
     Runs a one-shot ``arangorestore`` from the pinned Arango image on the host network,
     so it works against the published 8529 port without a persistent helper container.
 
+    It replaces: a collection the dump holds is dropped and made again. A baseline is the
+    whole graph, so what an older one left must not stay beside it. ``--overwrite true`` is
+    the tool's default too, and is passed so that this doesn't hang on a default.
+
     Args:
         arango_url: Base URL of the local Arango (e.g. http://localhost:8529).
         db: Target database name (created via ``--create-database``).
@@ -227,6 +238,10 @@ def restore_arango_dump(
         image: Arango image providing ``arangorestore`` (pinned to the stack version).
         import_data: When False, restore structure only (collections, views, analyzers)
             and no documents (``--import-data false``).
+
+    Raises:
+        RuntimeError: arangorestore exited non-zero, or it can't be given this password; the
+            message carries no password.
     """
     host = arango_url.replace("http://", "").replace("https://", "")
     data_flags = [] if import_data else ["--import-data", "false"]
@@ -235,27 +250,29 @@ def restore_arango_dump(
             "docker",
             "run",
             "--rm",
+            _PASS_INPUT,
             "--network",
             "host",
             "-v",
             f"{Path(dump_dir).resolve()}:/dump:ro",
             image,
             "arangorestore",
+            *_CONFIG_FROM_INPUT,
             "--server.endpoint",
             f"tcp://{host}",
             "--server.username",
             username,
-            "--server.password",
-            password,
             "--server.database",
             db,
             "--create-database",
+            "true",
+            "--overwrite",
             "true",
             *data_flags,
             "--input-directory",
             "/dump",
         ],
-        secret_flags=("--server.password",),
+        password=password,
     )
 
 
@@ -266,10 +283,6 @@ def dump_arango_database(arango_url, db, username, password, dest_dir, image=ARA
     container runs as the calling user, so the dump's files are that user's to read and later
     delete (the image's default user is root). ``dest_dir`` is made here before the container
     starts, for the same reason. arangodump 3.12 gzips each collection's data file.
-
-    The password goes to the tool on its command line, as for ``restore_arango_dump``, and
-    never into an error: a failure is raised with the command redacted and the tool's output
-    scrubbed of it.
 
     Args:
         arango_url: Base URL of the local Arango (e.g. http://localhost:8529).
@@ -283,7 +296,8 @@ def dump_arango_database(arango_url, db, username, password, dest_dir, image=ARA
         ``dest_dir``, as a Path.
 
     Raises:
-        RuntimeError: arangodump exited non-zero; the message carries no password.
+        RuntimeError: arangodump exited non-zero, or it can't be given this password; the
+            message carries no password.
     """
     dest = Path(dest_dir)
     dest.mkdir(parents=True, exist_ok=True)
@@ -293,6 +307,7 @@ def dump_arango_database(arango_url, db, username, password, dest_dir, image=ARA
             "docker",
             "run",
             "--rm",
+            _PASS_INPUT,
             "--network",
             "host",
             "--user",
@@ -301,12 +316,11 @@ def dump_arango_database(arango_url, db, username, password, dest_dir, image=ARA
             f"{dest.resolve()}:/dump",
             image,
             "arangodump",
+            *_CONFIG_FROM_INPUT,
             "--server.endpoint",
             f"tcp://{host}",
             "--server.username",
             username,
-            "--server.password",
-            password,
             "--server.database",
             db,
             "--output-directory",
@@ -314,7 +328,7 @@ def dump_arango_database(arango_url, db, username, password, dest_dir, image=ARA
             "--overwrite",
             "true",
         ],
-        secret_flags=("--server.password",),
+        password=password,
     )
     return dest
 

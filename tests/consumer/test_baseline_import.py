@@ -1,6 +1,9 @@
 """Tests for the consumer baseline-import orchestration (Plan 3b / Phase D)."""
 
+import pytest
+
 from consumer import baseline_import
+from embeddington.errors import ManifestError
 
 
 def _entry():
@@ -92,3 +95,31 @@ def test_import_baseline_surfaces_a_degraded_lexical_status(tmp_path):
     )
 
     assert result["chunk_text_status"] == "building"
+
+
+def _refused(entry, tmp_path):
+    """Import `entry`, expecting it to stop before anything ran or was written."""
+
+    def never(*args, **_kwargs):
+        raise AssertionError(f"ran with {args}")
+
+    work = tmp_path / "work"
+    work.mkdir()
+    with pytest.raises(ManifestError, match="not a plain file name"):
+        baseline_import.import_baseline(entry, work, never, never, never, never, never, never)
+    assert list(tmp_path.rglob("*")) == [work]
+
+
+@pytest.mark.parametrize("name", ["../x", "/etc/x", "a/b", "", ".", "..", "a\\b", None])
+@pytest.mark.parametrize("store", ["qdrant", "arango"])
+def test_an_asset_name_that_is_no_plain_file_name_stops_it_first(tmp_path, name, store):
+    """The manifest is published data, and these names become paths (issue #191)."""
+    entry = _entry()
+    entry["assets"][store] = name
+    _refused(entry, tmp_path)
+
+
+@pytest.mark.parametrize("tag", ["x/../../../y", "/../../y", "a\\b"])
+def test_a_tag_that_leaves_the_work_folder_stops_it_first(tmp_path, tag):
+    """The folder named after the tag is deleted whole at the end."""
+    _refused({**_entry(), "tag": tag}, tmp_path)

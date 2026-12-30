@@ -29,6 +29,7 @@ from consumer.cursor_store import read_cursor, write_cursor
 from consumer.fetcher import discard
 from consumer.releases import state as release_state
 from consumer.releases.errors import MigratedInstall
+from consumer.releases.index import asset_path
 from consumer.releases.lock import install_lock
 from embeddington import apply_diff, plan_update
 from embeddington.apply.cursor import SUPPORTED_SCHEMA_MAJOR
@@ -327,6 +328,7 @@ def _update_locked(
         BaselineRefused: A baseline is needed, no cursor was found anywhere, and both stores
             already hold data (and force_baseline is False).
         ChainGapError / SchemaVersionError: From plan_update (re-baseline signals).
+        ManifestError: A diff's asset name is not a plain file name.
     """
     manifest = release_client.fetch_manifest()
     _save_current_release(
@@ -357,6 +359,8 @@ def _update_locked(
             _clear_restore_sentinel(cursor_path)
 
     plan = plan_update(cursor, manifest, supported_major)
+    for diff in plan.diffs:  # every name, before the first download
+        asset_path(work_dir, diff["asset"])
 
     if plan.mode == "up_to_date":
         return {
@@ -402,7 +406,7 @@ def _update_locked(
 
     applied = 0
     for diff in plan.diffs:
-        dest = Path(work_dir) / diff["asset"]
+        dest = asset_path(work_dir, diff["asset"])
         release_client.download_asset(diffs_tag, diff["asset"], dest, diff["sha256"])
         apply_diff(bundle_mod.read_bundle(dest), qdrant, arango)
         write_cursor(cursor_path, diff["head_sha"])  # advance only after full apply
