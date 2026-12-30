@@ -1110,6 +1110,24 @@ def test_the_wizard_says_what_else_keeps_new_code_out():
     assert "could not pull new code" not in ran.text
 
 
+@pytest.mark.parametrize(
+    ("argv", "count", "why"),
+    [
+        ((), 2, None),
+        ((), 0, "git still counts a as unsettled: `git -C /x/:art: add a`."),
+        ((), 0, None),
+        (("--update", "--yes"), 0, "git still counts a as unsettled: `git -C /x/:art: add a`."),
+        (("--update", "--yes"), 2, None),
+    ],
+    ids=["edits", "reason", "try again", "reason after a pull", "edits after a pull"],
+)
+def test_a_command_with_an_emoji_code_in_its_path_is_shown_as_it_is(monkeypatch, argv, count, why):
+    monkeypatch.setattr(path_shim, "_own_script", lambda: Path("/x/:art:/embeddington"))
+    monkeypatch.setenv("PATH", "")
+    ran = _stuck_on_edits(count, why=why, queued="edits-aside-0a1b2c", argv=argv)
+    assert "/x/:art:" in ran.text and "\N{ARTIST PALETTE}" not in ran.text
+
+
 def test_the_wizard_when_nothing_is_in_the_way_any_more():
     ran = _stuck_on_edits(0, argv=())
     assert "To try again, run: " in ran.text and "embeddington update" in ran.text

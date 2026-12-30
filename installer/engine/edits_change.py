@@ -73,9 +73,12 @@ def looked(ctx, *, pulled=False):
     return _met(ctx, here, set(filter(None, names.split("\0"))))
 
 
+OWN_EDITS = "Your own edits in "  # how `keep_out` starts, by which `status` knows it
+
+
 def keep_out(count):
     """The sentence every surface says while edits in ``count`` files keep new code out."""
-    return f"Your own edits in {count_files(count)} keep new code out."
+    return f"{OWN_EDITS}{count_files(count)} keep new code out."
 
 
 def advice(waiting, env=None):

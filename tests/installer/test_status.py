@@ -13,7 +13,7 @@ from rich.console import Console
 
 from installer import background, claude_step, mcp_clients, mcp_env, status
 from installer.claude_step import Registration
-from installer.engine import history
+from installer.engine import edits_change, history
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
 from tests.installer.test_cli import ALL_GOOD, Recorder, make_deps
@@ -103,6 +103,13 @@ def test_edits_that_keep_new_code_out(tmp_path, waiting, todo):
     assert line.startswith("Your own edits in 3 files keep new code out. To set them aside, run: ")
     assert todo[0] in line and line.endswith(todo[1])
     assert status.code_line(got) == line
+
+
+def test_the_line_about_edits_is_found_however_it_is_worded(monkeypatch):
+    monkeypatch.setattr(edits_change, "OWN_EDITS", "Edits of yours in ")
+    line = edits_change.keep_out(3)
+    assert line.startswith("Edits of yours in 3 files")
+    assert status.code_line({"fix": ["Something else", line]}) == line
 
 
 @pytest.mark.parametrize(

@@ -304,8 +304,10 @@ def code_line(status):
     Returns:
         The line, or None when the last update brought what there was.
     """
+    from installer.engine import edits_change
+
     fix = status.get("fix") if isinstance(status, dict) else None
-    starts = ("Your own edits in ", _NO_NEW_CODE)
+    starts = (edits_change.OWN_EDITS, _NO_NEW_CODE)
     lines = (line for line in (fix or []) if isinstance(line, str) and line.startswith(starts))
     return next(lines, None)
 

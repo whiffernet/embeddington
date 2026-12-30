@@ -396,7 +396,7 @@ def _said_what_stopped(kept, console, deps, steps):
     if why:
         line = f"git pull failed: {why} Your data is still updated."
         kept.keep(line)
-        console.print(line, style="yellow", markup=False, soft_wrap=True)
+        console.print(line, style="yellow", markup=False, emoji=False, soft_wrap=True)
         return True
     if not count:
         return False
@@ -1816,9 +1816,9 @@ def _notice_if_stale(console, deps, *, updating=False):
         from installer.engine import edits_change
 
         line = f"{edits_change.keep_out(count)} {edits_change.advice(waiting)}"
-        console.print(line, style="yellow", markup=False, soft_wrap=True)
+        console.print(line, style="yellow", markup=False, emoji=False, soft_wrap=True)
     elif why:
-        console.print(why, style="yellow", markup=False, soft_wrap=True)
+        console.print(why, style="yellow", markup=False, emoji=False, soft_wrap=True)
     elif stuck:
         update = path_shim.person_command("update")
         console.print(
@@ -1826,6 +1826,7 @@ def _notice_if_stale(console, deps, *, updating=False):
             f"To try again, run: {update}",
             style="yellow",
             markup=False,
+            emoji=False,
             soft_wrap=True,
         )
     tier, days = update_record.staleness(record)
