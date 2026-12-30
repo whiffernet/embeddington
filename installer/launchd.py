@@ -211,11 +211,12 @@ def install(
 
     Raises:
         SetupError: EMB-62 when the file can't be written or `launchctl` fails. The file
-            that was there before is put back.
+            that was there before is put back, and our old agent is loaded again.
         ValueError: When ``time`` isn't a 24-hour time.
     """
     data = plistlib.dumps(agent(repo_root, which=which, time=time, env=env, home=home))
     path = agent_path(home)
+    ours = present(home)
     try:
         before = path.read_bytes() if path.exists() else None
         _write(path, data)
@@ -223,12 +224,15 @@ def install(
         raise _file_error(path, err) from err
     try:
         return _load(run, path, _domain(uid), sleep)
-    except SetupError:
+    except SetupError as err:
         with contextlib.suppress(OSError):
             if before is None:
                 path.unlink()
             else:
                 _write(path, before)
+                # A failed bootstrap means `bootout` already unloaded the old job.
+                if ours and err.evidence.command == "launchctl bootstrap":
+                    run(["launchctl", "bootstrap", _domain(uid), str(path)])
         raise
 
 

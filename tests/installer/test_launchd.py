@@ -324,3 +324,57 @@ def test_a_failed_refresh_raises_only_when_strict(tmp_path):
         refresh(Launchctl(bootstrap=broken), tmp_path, time="09:15", strict=True)
     assert raised.value.code == "EMB-62"
     assert launchd.installed_time(tmp_path) == "06:00"
+
+
+class ReadsTheFile(Launchctl):
+    """A Launchctl that also keeps what the agent's file held at each `bootstrap`."""
+
+    def __init__(self, home, **answers):
+        super().__init__(**answers)
+        self.home, self.loaded = home, []
+
+    def __call__(self, cmd, **kw):
+        if cmd[1] == "bootstrap":
+            self.loaded.append(launchd.agent_path(self.home).read_bytes())
+        return super().__call__(cmd, **kw)
+
+
+def test_a_failed_change_loads_the_old_agent_again(tmp_path):
+    install(Launchctl(), tmp_path)
+    old = launchd.agent_path(tmp_path).read_bytes()
+    run = ReadsTheFile(tmp_path, bootstrap=[RunResult(5, "", "Input/output error")])
+    with pytest.raises(SetupError):
+        install(run, tmp_path, time="09:00")
+    assert launchd.agent_path(tmp_path).read_bytes() == old
+    assert run.calls[-1] == ["launchctl", "bootstrap", DOMAIN, str(launchd.agent_path(tmp_path))]
+    assert len(run.loaded) == 2 and run.loaded[0] != old and run.loaded[-1] == old
+
+
+def test_a_failed_reload_of_the_old_agent_keeps_the_first_error(tmp_path):
+    install(Launchctl(), tmp_path)
+    run = Launchctl(
+        bootstrap=[RunResult(5, "", "first failure"), RunResult(125, "", "second failure")]
+    )
+    with pytest.raises(SetupError) as raised:
+        install(run, tmp_path, time="09:00")
+    assert run.verbs().count("bootstrap") == 2
+    assert raised.value.evidence.exit_code == 5
+    assert raised.value.evidence.output_tail == "first failure"
+
+
+def test_a_failed_first_install_loads_nothing_again(tmp_path):
+    run = Launchctl(bootstrap=RunResult(5, "", "Input/output error"))
+    with pytest.raises(SetupError):
+        install(run, tmp_path)
+    assert run.verbs().count("bootstrap") == 1
+    assert not launchd.agent_path(tmp_path).exists()
+
+
+def test_a_file_that_was_not_ours_is_put_back_and_not_loaded(tmp_path):
+    other = plistlib.dumps({"Label": "com.example.other"})
+    path = put(tmp_path, other)
+    run = Launchctl(bootstrap=RunResult(5, "", "Input/output error"))
+    with pytest.raises(SetupError):
+        install(run, tmp_path)
+    assert run.verbs().count("bootstrap") == 1
+    assert path.read_bytes() == other
