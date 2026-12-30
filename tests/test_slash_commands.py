@@ -15,6 +15,14 @@ from pathlib import Path
 import pytest
 
 from installer import cli, command
+from installer.runner import RunResult
+from tests.installer.conftest import _state_dir_in_tmp, pauses  # noqa: F401 - autouse
+from tests.installer.engine.conftest import ctx_factory  # noqa: F401 - machine uses it
+from tests.installer.engine.test_json_purity import (  # noqa: F401 - fixtures
+    _nothing_of_this_clone_is_masked_with,
+    machine,
+    run_json,
+)
 from tests.test_install_sh import _BASH, _logged, _rig, _second_start_rig, _world
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -42,6 +50,7 @@ MAINTENANCE = {
     "embeddington-update": [
         ".venv/bin/embeddington status --json",
         ".venv/bin/embeddington update --background --json",
+        ".venv/bin/embeddington pending --json",
     ],
     "embeddington-install": [
         'EMBEDDINGTON_INSTALL_DIR="$PWD" bash install.sh --plan --json',
@@ -152,6 +161,27 @@ def test_update_quotes_the_receipt_as_the_code_prints_it():
     assert "see EMB-52 above" in body and "see EMB-52 above" in failed
 
 
+def test_update_tells_when_the_new_code_could_not_be_fetched(machine, capfd):  # noqa: F811
+    m = machine()
+    m.deps["git_pull"] = lambda _console: RunResult(1, "", "no")
+    first = run_json(["update", "--json"], m.deps, capfd)[1]["receipt"][0]
+    body = _prose(_COMMANDS / "embeddington-update.md")
+    assert (
+        first.startswith("git pull failed") and "**A line begins with `git pull failed`**" in body
+    )
+
+
+def test_update_hands_over_the_command_the_program_gives():
+    """The short name isn't found on every computer, so neither command writes it itself."""
+    for stem in ("embeddington-update", "embeddington-install"):
+        body = _prose(_COMMANDS / f"{stem}.md")
+        assert "`approve_with`" in body and "embeddington approve" not in body
+
+
+def test_update_knows_that_the_run_that_is_going_may_not_be_its_own():
+    assert "`already_running`" in _prose(_COMMANDS / "embeddington-update.md")
+
+
 def _install_lines():
     """The launcher commands in /embeddington-install: the plan, then the start."""
     text = _body(_COMMANDS / "embeddington-install.md")
@@ -213,6 +243,8 @@ def test_install_leaves_the_rest_to_the_guide():
     steps = dict(re.findall(r"^## (\d+)\. (.+)$", guide, re.M))
     assert (steps["2"], steps["4"]) == ("Make a plan", "Start it")
     assert "step 2" in body.lower() and "step 4" in body.lower()
+    assert '"When something fails" and "Never"' in body  # not only the steps of an install
+    assert {steps["10"], "Never"} <= set(re.findall(r"^## (?:\d+\. )?(.+)$", guide, re.M))
     assert "approve" in body
 
 

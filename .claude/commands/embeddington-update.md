@@ -1,6 +1,6 @@
 ---
 description: "Bring the local install current and explain the receipt"
-allowed-tools: Bash(.venv/bin/embeddington status --json), Bash(.venv/bin/embeddington update --background --json)
+allowed-tools: Bash(.venv/bin/embeddington status --json), Bash(.venv/bin/embeddington update --background --json), Bash(.venv/bin/embeddington pending --json)
 ---
 
 # Update the install
@@ -12,10 +12,14 @@ From the clone root, note the `version` there is now, then start the update:
 .venv/bin/embeddington update --background --json
 ```
 
-The update runs on by itself and the second command returns at once. This is the same Update the
-wizard runs interactively: it pulls code, re-syncs dependencies only if packaging changed, brings
-container config current, applies data diffs, and keeps the keyword index complete. Every step
-no-ops when it is already current, and the user's data stays queryable throughout.
+The update runs on by itself and the second command returns at once. If it says that
+`already_running` is `true`, another run was going, and it may be an install (its `flow` says so):
+follow that one to its end, then start the update again.
+
+This is the same Update the wizard runs interactively: it pulls code, re-syncs dependencies only if
+packaging changed, brings container config current, applies data diffs, and keeps the keyword index
+complete. Every step no-ops when it is already current, and the user's data stays queryable
+throughout.
 
 Run the status command again about once a minute, each time as a short command of its own, until
 `run.state` is no longer `running`. `run.step` says where it is. A first run after a long gap may
@@ -25,6 +29,9 @@ letting the user wonder why it is taking minutes.
 Then read the receipt, `run.result.receipt`, back in plain language: what actually changed, and
 what it means for them. Say which `version` they had and have now. In particular:
 
+- **A line begins with `git pull failed`**: the code is still the old one, often because of local
+  changes in the clone; only the rest was updated. Say so, also when all the rest is "already
+  current", and offer to look at `git status` with them. Don't undo or stash their changes yourself.
 - **"One-time upgrades applied"**: enumerate what comes under it; these are the things that only
   happen once.
 - **"Claude search tools updated"**: their data works immediately, but Claude Desktop needs
@@ -33,9 +40,9 @@ what it means for them. Say which `version` they had and have now. In particular
   the `version` is the same and the data, or every release, is "already current" too, nothing
   changed: say that plainly. A quiet update is the normal case and is not a failure.
 - **The receipt is empty**: the update stopped before its end. `errors` says why.
-- **Something is in `pending`** (`exit_code` 3): it waits for the user. They look at it in
-  `embeddington`, under Pending, or run `embeddington approve ID` in their own terminal. Never
-  approve it for them.
+- **Something is in `pending`** (`exit_code` 3): it waits for the user. Run
+  `.venv/bin/embeddington pending --json`, say what each change does, and hand over its
+  `approve_with` as given, for their own terminal. Never approve it for them.
 - **`run.state` is `stopped`**: the update ended before it could finish. Starting it again is safe.
 
 If there is a card in `errors`, or an `error`, quote its `fix`; its `code` (`EMB-nn`) has an entry in

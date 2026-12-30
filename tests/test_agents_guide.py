@@ -12,11 +12,14 @@ import re
 import shlex
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from installer import cli, command
-from installer.engine import cards, jsonout, plan, progress
+from installer import cli, command, docker_ladder, docker_probe
+from installer.engine import cards, findings, jsonout, plan, progress, settings
+from installer.engine.levels import Level
+from installer.errors import SetupError
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun, _state_dir_in_tmp, pauses  # noqa: F401 - autouse
 from tests.installer.engine.conftest import ctx_factory  # noqa: F401 - the fixtures below use it
@@ -34,9 +37,9 @@ _ROOT = Path(__file__).resolve().parents[1]
 _GUIDE = _ROOT / "docs" / "agents.md"
 _ADDRESS = "https://raw.githubusercontent.com/whiffernet/embeddington/main/docs/agents.md"
 _RAW = _ADDRESS.removesuffix("docs/agents.md")
-_MOST_LINES = 120
-# How the guide may name the command: by name, by its link, and by its full path in the clone.
-_PROGRAMS = ("embeddington", "~/.local/bin/embeddington", "FOLDER/.venv/bin/embeddington")
+_MOST_LINES = 140
+# How the guide may name the command: by name, and by its link.
+_PROGRAMS = ("embeddington", "~/.local/bin/embeddington")
 _FENCE = re.compile(r"^```(\w*)\n(.*?)^```$", re.S | re.M)
 _SPAN = re.compile(r"`([^`\n]+)`")
 _NAME = re.compile(r"[a-z][a-z_]*(\.[a-z][a-z_]*)*")
@@ -137,6 +140,22 @@ def _plans(ctx_factory, tmp_path):  # noqa: F811
     ]
 
 
+def _raises(code):
+    def step(*_args):
+        raise SetupError(code, "it didn't work", "do this")
+
+    return step
+
+
+def _with_a_dead_server(m):
+    """An install in good order whose server for Claude doesn't answer; one row is unknown."""
+    m.deps["smoke_test_server"] = lambda: ("timeout", "no answer")
+    m.deps["largest_release_disk"] = lambda: None
+    m.rec.state = dataclasses.replace(m.rec.state, mcp_deps=True, container_free_bytes=None)
+    m.deps["detect_state"] = lambda _console: m.rec.state
+    return m
+
+
 @pytest.fixture
 def documents(ctx_factory, machine, standin, tmp_path, capfd):  # noqa: F811
     """One of each document the guide has its reader open, printed by the real code."""
@@ -157,7 +176,10 @@ def documents(ctx_factory, machine, standin, tmp_path, capfd):  # noqa: F811
     installed = printed(m, "install", "--answer", "updates=on")
     updated = printed(m, "update")
     waiting = printed(m, "pending")
-    checked = printed(m, "check")
+    checked = [printed(m, "check"), printed(_with_a_dead_server(machine()), "check")]
+    broken = machine()
+    broken.deps["detect_state"] = _raises("EMB-33")
+    checked.append(printed(broken, "check"))
     bundled = printed(m, "bundle", "--no-copy")
     failed = printed(machine(run=FakeRun([RunResult(1, "", "no")])), "stop")
     return {
@@ -179,18 +201,20 @@ _READS = {
     "Ask the person, and write down the answers": ("plan",),
     "Start it": ("started", "card"),
     "Look at how it is going": ("started", "status"),
-    "Read the result": ("status", "result"),
+    "Read the result": ("status", "result", "plan"),
     "Hand over what waits": ("pending", "result"),
     "Prove that it works": ("check", "plan"),
     "Upgrade": ("status", "result", "plan"),
-    "When something fails": ("card", "result", "bundle"),
+    "When something fails": ("card", "check", "result", "bundle"),
     "Never": (),
 }
 # What else the guide may set in `code`, each with a test of its own or nothing to get wrong.
 _ELSEWHERE = {
     "consumer/.env", "script", "expect",  # the "Never" test
+    "git pull failed",  # the test of an upgrade without the new code
+    "mcp tools", "approve", "warning:", "APPROVE_WITH",  # each has its test
     "/mcp", "embeddington-local",  # the Claude Code test
-    "~/.cache/embeddington", "~/embeddington-answers.json", "ID", "FOLDER",
+    "~/.cache/embeddington", "~/embeddington-answers.json",
 }  # fmt: skip
 
 
@@ -210,6 +234,7 @@ def _strangers(text, documents):
     known = _ELSEWHERE | set(_PROGRAMS) | {"true", "false", "null"}
     known |= {str(code) for name, code in vars(jsonout).items() if name.startswith("EXIT_")}
     known |= {doc["run"]["state"] for doc in statuses}
+    known |= {str(level) for level in Level} | {findings.WARN}
     known |= set(progress.INSTALL_STEPS) | set(progress.UPDATE_STEPS)
     known |= {documents["started"]["kind"]} | _values(plans)
     out = []
@@ -266,7 +291,8 @@ def test_only_the_person_gets_the_commands_that_decide_or_delete():
     text = _text()
     for line in _block_commands(text):
         assert not re.search(r"approve|reject|uninstall|--yes|--really|--force", line), line
-    assert "embeddington approve ID" in _commands(text)
+    assert "`approve_with` as given" in _prose("Hand over what waits")
+    assert not [line for line in _commands(text) if "approve" in line]
 
 
 def test_every_name_in_the_guide_is_in_a_document_the_code_makes(documents):
@@ -342,6 +368,135 @@ def test_exit_3_at_the_receipt_is_a_finished_install(  # and anywhere else it is
     assert "If `run.step` is `receipt`, the install is done." in said
 
 
+def _blocked_docker(b):
+    """The real ladder on a Docker that is installed and running, and refuses this user."""
+    said = (
+        "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock"
+    )
+
+    def run(cmd, **_kwargs):
+        return RunResult(1, "", said) if cmd[:2] == ["docker", "info"] else RunResult(0, "", "")
+
+    b.deps["ensure_docker"] = lambda console, yes, input_fn: docker_ladder.ensure_docker(
+        console, run, platform="linux", assume_yes=yes, which=lambda n: f"/usr/bin/{n}",
+        input_fn=input_fn, sleep=lambda _s: None, exists=lambda _p: False,
+        env={"PATH": "/usr/bin"}, home=b.ctx.home, propose=b.deps["propose"],
+        os_release_text="ID=ubuntu\n",
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("first", "platform", "same_again_stops"),
+    [
+        ("other", "darwin", True),
+        ("install:colima", "darwin", True),
+        ("install:orbstack", "darwin", False),
+        ("install:docker-engine", "linux", True),
+    ],
+)
+def test_after_a_stop_for_a_container_runtime_only_use_goes_on(
+    box, monkeypatch, capsys, first, platform, same_again_stops  # noqa: F811
+):  # fmt: skip
+    b = box(platform=platform, have=("brew", "claude", "sudo"), runtimes=[])
+    blocked = platform == "linux"
+    if blocked:
+        _blocked_docker(b)
+    up = [rt("docker-engine" if blocked else "orbstack", answering=not blocked)]
+
+    def start(runtime, found):
+        monkeypatch.setattr(plan, "find_runtimes", lambda _ctx: found)
+        monkeypatch.setattr(docker_probe, "find_runtimes", lambda _ctx: found)
+        argv = ["install", "--answer", f"runtime={runtime}", "--answer", "updates=off", "--json"]
+        code = answers_main(b, monkeypatch, argv)
+        return code, json.loads(capsys.readouterr().out)
+
+    code, doc = start(first, [])
+    assert (code, doc["errors"], "import" in b.rec.order) == (3, [], False)
+    start(first, up)  # why the guide has its reader change the answer
+    assert ("import" in b.rec.order) is not same_again_stops
+    b.rec.order.clear()
+    code, doc = start("use", up)
+    said = _prose("Read the result")
+    assert "set `runtime` to `use` in the answers file" in said
+    if not blocked:
+        assert code in (0, 3) and "import" in b.rec.order
+        return
+    # Docker runs, but not for this person: a card that says so and what to do about it, which
+    # is why the guide has no words of its own for it. And nothing new to approve.
+    assert (code, doc["pending"]) == (1, [])
+    [card] = doc["errors"]
+    assert card["code"] == "EMB-21" and "refuses your user" in card["summary"]
+    assert "usermod -aG docker" in card["fix"] and "AI assistant" in card["fix"]
+
+
+def test_a_server_that_does_not_answer_claude_shows_only_in_its_row(machine, capfd):  # noqa: F811
+    """`healthy` leaves Claude out on purpose, so it can't be what the reader goes by."""
+    doc = run_json(["check", "--json"], _with_a_dead_server(machine()).deps, capfd)[1]
+    [row] = [row for row in doc["rows"] if row["name"] == "mcp tools"]
+    assert doc["healthy"] is True and row["ok"] is False and "no answer" in row["detail"]
+    said = _prose("Prove that it works")
+    assert "`mcp tools`" in said and "also when `healthy` is `true`" in said
+
+
+def test_too_little_room_shows_only_in_preflight(machine, capfd):  # noqa: F811
+    from installer.preflight import CheckResult
+
+    m = machine()
+    m.deps["run_preflight"] = lambda _console: [CheckResult("disk", False, "2 GB free")]
+    doc = run_json(["check", "--json"], m.deps, capfd)[1]
+    assert doc["healthy"] is False and doc["preflight"][0]["ok"] is False
+    assert "2 GB free" not in json.dumps(doc["rows"])
+    assert "every row of `preflight` and `rows`" in _prose("Prove that it works")
+
+
+def test_an_upgrade_without_the_new_code_is_told_by_its_receipt(machine, capfd):  # noqa: F811
+    m = machine()
+    m.deps["git_pull"] = lambda _console: RunResult(1, "", "no")
+    doc = run_json(["update", "--json"], m.deps, capfd)[1]
+    assert doc["receipt"][0].startswith("git pull failed") and doc["ok"] is True
+    assert "begins with `git pull failed`" in _prose("Upgrade")
+
+
+def test_a_time_counts_only_with_the_nightly_update_on(box, monkeypatch, capsys):  # noqa: F811
+    """`other` is no time, and one given with `updates` off is not used: so says step 3."""
+    b = box()
+    argv = ["install", "--answer", "updates=off", "--answer", "updates_time=07:30", "--json"]
+    answers_main(b, monkeypatch, argv)
+    capsys.readouterr()
+    assert settings.load_or_defaults(b.ctx)[0].get("updates.time") != "07:30"
+    doc = plan.build_install_plan(b.ctx, launcher=False)
+    assert plan.parse_answers(doc, ["updates=on", "updates_time=other"])["updates_time"] == "other"
+    said = _prose("Ask the person, and write down the answers")
+    assert "write the time, not `other`" in said
+    assert "leave it out when `updates` is `off`" in said
+
+
+def test_a_warning_on_stderr_is_one_the_launcher_gives():
+    assert "`warning:`" in _text()
+    assert re.search(r'^\s*say "warning: ', (_ROOT / "install.sh").read_text(), re.M)
+
+
+def test_a_finding_that_only_warns_has_no_false_to_go_by(ctx_factory):  # noqa: F811
+    found = findings._disk_finding(SimpleNamespace(ok=True, warn=True, detail="16 GB free"))
+    assert (found.state, found.ok) == ("WARN", None)
+    assert "whose `state` is `WARN`" in _prose("Make a plan")
+
+
+def test_a_fix_can_be_an_approval_which_is_the_persons():
+    source = (_ROOT / "installer" / "cli.py").read_text(encoding="utf-8")
+    assert "fix_command=approve," in source
+    assert "`approve` is the person's to run" in _prose("When something fails")
+
+
+def test_what_comes_on_top_of_the_releases_is_what_the_docs_list():
+    """The plan has only the releases' sizes; the rest is in the table of configuration.md."""
+    table = (_ROOT / "docs" / "configuration.md").read_text(encoding="utf-8")
+    parts = ("`bge-m3` model", "`embed` service image", "Qdrant + ArangoDB engine images")
+    sizes = [re.search(rf"^\| {re.escape(p)}.*~([\d.]+) GB", table, re.M)[1] for p in parts]
+    asked = _prose("Ask the person, and write down the answers")
+    assert f"about {sum(map(float, sizes)):.0f} GB on disk" in asked
+
+
 def test_every_address_is_the_launchers_or_a_file_of_this_repo():
     addresses = set(re.findall(r"https?://[^\s)`>|]+", _text()))
     launcher = _ONE_LINER.split()[2]
@@ -380,8 +535,6 @@ def test_the_way_to_see_it_in_claude_code_is_the_real_one():
 
 
 def test_a_card_has_the_fields_the_guide_reads_out():
-    from installer.errors import SetupError
-
     fields = set(cards.card(SetupError("EMB-99", "a", "b")))
     named = set(_SPAN.findall(_sections(_text())["When something fails"]))
     assert {"code", "summary", "fix", "fix_command", "evidence", "anchor"} <= fields & named
