@@ -651,9 +651,9 @@ _DESKTOP_RECEIPT = {
     ("extension", True): "connected through its extension",
     ("extension", False): "extension offered, not connected yet — `embeddington status` "
     "shows when it is",
-    ("config", True): "connected (added to its config file)",
-    ("config", False): "added to its config file — restart Claude Desktop to load it",
-    ("manual", False): "not wired — add the entry printed above by hand",
+    ("config", True): "connected (through its config file)",
+    ("config", False): "in its config file — restart Claude Desktop to load it",
+    ("manual", False): "not wired — to do it by hand, follow the steps above",
 }
 
 

@@ -2259,3 +2259,16 @@ def test_the_run_that_gives_qdrant_a_key_says_so(flow, made):
     said = " ".join(con.file.getvalue().split())
     assert ("Qdrant asks for a key now" in said) is made
     assert ("QDRANT__SERVICE__API_KEY" in said) is made
+
+
+def test_the_desktop_receipt_is_true_for_an_added_entry_and_for_a_changed_one():
+    """The config route adds our entry, or points one from another folder here."""
+    said = [
+        cli._desktop_detail(DesktopResult(route, connected))
+        for route, connected in (("config", True), ("config", False), ("manual", False))
+    ]
+    assert said == [
+        "connected (through its config file)",
+        "in its config file — restart Claude Desktop to load it",
+        "not wired — to do it by hand, follow the steps above",
+    ]

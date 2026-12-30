@@ -1373,7 +1373,8 @@ def apply_install(ctx, plan, answers, *, deps=None, on_step=None):
       does).
     - ``claude_desktop``: ``extension`` opens Claude Desktop's install window after the
       server passes its check, without waiting (a defaulted one skips a Desktop already
-      wired or said no to); ``config`` proposes ``desktop-config``.
+      wired, said no to, or set to run another folder's server); ``config`` proposes
+      ``desktop-config``.
     - ``updates=on`` proposes ``schedule-install`` at ``updates_time`` (one given by name
       is saved as ``updates.time``). A Mac whose crontab has our line keeps it, and a time
       given by name is set there at once. ``updates=off`` given by name proposes
