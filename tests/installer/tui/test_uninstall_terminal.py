@@ -82,12 +82,20 @@ class Terminal:
         while not done():
             if time.monotonic() > deadline:
                 pytest.fail(f"not in time; the terminal has: {self.after_the_app()[-1500:]!r}")
-            if select.select([self.ours], [], [], 0.05)[0]:
-                try:
-                    self.shown += os.read(self.ours, 65536).decode("utf-8", "replace")
-                except OSError:  # nobody has the terminal open: the child is ending
-                    self.child.wait(10)
-                    assert done(), self.after_the_app()[-1500:]
+            if not self._read():  # the child is ending
+                self.child.wait(10)
+                assert done(), self.after_the_app()[-1500:]
+
+    def _read(self):
+        """Take in what is new on the screen; False once nobody has the terminal open."""
+        if not select.select([self.ours], [], [], 0.05)[0]:
+            return True
+        try:
+            new = os.read(self.ours, 65536)
+        except OSError:
+            return False
+        self.shown += new.decode("utf-8", "replace")
+        return bool(new)
 
     def question(self):
         """Wait for the next question; returns what is shown so far."""
@@ -102,6 +110,8 @@ class Terminal:
     def end(self):
         """Wait for the end; returns the exit code and the child's report."""
         self.until(lambda: self.child.poll() is not None)
+        while self._read():
+            pass
         refused = self.folder / "refused"
         assert not refused.exists(), refused.read_text()
         return self.child.returncode, json.loads((self.folder / "report.json").read_text())
@@ -143,9 +153,22 @@ def test_after_the_app_the_first_question_shows_what_is_typed(tmp_path):
     assert all(call.startswith(tuple(READS)) for call in report["calls"])
 
 
+def test_a_reading_the_app_still_had_is_over_at_the_first_question(tmp_path):
+    with Terminal(tmp_path, "slow") as terminal:
+        shown = terminal.question()
+        assert shown.endswith(FIRST) and "ended late" not in terminal.shown
+        for _ in range(QUESTIONS):
+            terminal.type("\n")
+        code, report = terminal.end()
+    assert code == 0 and report["still_reading"] and report["held"] == report["let_go"] > 0
+    assert report["reading"] == 0 and report["echo"] and report["questions"] == QUESTIONS
+    assert report["same_files"] and report["deleted"] == [] and report["strangers"] == []
+
+
 def test_ctrl_c_at_the_first_question_ends_it_with_everything_there(tmp_path):
     with Terminal(tmp_path, "app") as terminal:
         terminal.question()
+        time.sleep(0.3)  # Python misses a signal that comes just before it starts to read
         terminal.type("\x03")
         code, report = terminal.end()
         assert code == 130 and "Stopped." in terminal.after_the_app()

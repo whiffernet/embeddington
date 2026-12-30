@@ -1,9 +1,9 @@
 """``embeddington`` on a real terminal and a made-up machine, for the test that uninstalls from it.
 
 Usage: ``uninstall_terminal.py FOLDER MODE``. MODE is ``app`` (open the app, choose Uninstall
-there and go on), ``slow`` (the same, while a reading of the app hangs), ``command`` (``embeddington
-uninstall`` as typed), or ``program`` or ``file``, which try the guard. The questions are answered
-on the terminal. ``FOLDER/report.json`` says at the end how it went.
+there and go on), ``slow`` (the same, while the app still reads something), ``command``
+(``embeddington uninstall`` as typed), or ``program`` or ``file``, which try the guard. The
+questions are answered on the terminal. ``FOLDER/report.json`` says at the end how it went.
 
 Nothing real is in reach. The first thing here is a guard that ends this process on a program that
 is started, a connection, and a file written or removed outside FOLDER; it writes down which.
@@ -91,12 +91,14 @@ let_go = threading.Event()
 
 
 class SlowBridge(FakeBridge):
-    """The demo's bridge; one reading hangs until the first question is answered, then fails."""
+    """The demo's bridge; one reading ends only after the app was told to close, and fails."""
 
     def metrics(self):
-        """Hang, then fail."""
+        """Wait, then fail."""
+        report["held"] = report.get("held", 0) + 1
         let_go.wait(20)
-        raise RuntimeError("a reading of the app that nobody waits for")
+        report["let_go"] = report.get("let_go", 0) + 1
+        raise RuntimeError("a reading that ended late")
 
 
 def refuse(*_args, **_kwargs):
@@ -115,7 +117,9 @@ async def choose_uninstall(pilot):
         await wait_until(pilot, lambda: mounted(app.screen, ".uninstall-row"))
         await press_within(pilot, "shift+tab")
         await wait_until(pilot, lambda: app.focused is app.screen.query_one("#yes", Button))
+        report["still_reading"] = _readers()
         await press_within(pilot, "enter")
+        threading.Timer(0.5, let_go.set).start()
     except BaseException as exc:  # `pytest.fail` too: the app would stay open for good
         report["failed"] = repr(exc)
         app.exit(return_code=96)
@@ -129,18 +133,11 @@ def answer():
         report["lines"] = bool(termios.tcgetattr(0)[3] & termios.ICANON)
         report["ctrl_z"] = signal.getsignal(signal.SIGTSTP) is signal.SIG_DFL
         report["reading"] = _readers()
-    else:
-        let_go.set()
-        for thread in threading.enumerate():
-            if thread.name.startswith(getattr(app_module, "READERS", "asyncio")):
-                thread.join(5)
-        report["reading_later"] = _readers()
     return input()
 
 
 def _readers():
-    own = getattr(app_module, "READERS", "asyncio")
-    return sum(thread.name.startswith(own) for thread in threading.enumerate())
+    return sum(thread.name.startswith("asyncio") for thread in threading.enumerate())
 
 
 runner.run = refuse
@@ -150,7 +147,6 @@ tui.choose_front_end = lambda **_how: "tui"
 EngineContext.production = classmethod(lambda cls, *_a, **_k: None)
 bridge_module.Bridge = lambda _ctx: SlowBridge() if MODE == "slow" else FakeBridge()
 flows_module.FlowRunner = FakeFlowRunner
-app_module.READS_GRACE = 0.3
 real_run = app_module.EmbeddingtonApp.run
 app_module.EmbeddingtonApp.run = lambda self: real_run(self, auto_pilot=choose_uninstall)
 
@@ -164,5 +160,4 @@ report |= {
 }
 with open(os.path.join(FOLDER, "report.json"), "w", encoding="utf-8") as f:
     json.dump(report, f)
-let_go.set()
 raise SystemExit(code)
