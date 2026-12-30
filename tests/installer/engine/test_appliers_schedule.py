@@ -598,7 +598,7 @@ def test_mac_an_agent_that_was_there_stays_and_both_are_named(ctx_factory):
 
 def test_mac_a_new_agent_that_cant_be_taken_away_is_named(ctx_factory, monkeypatch):
     def stuck(*_a, **_k):
-        raise SetupError("EMB-62", "stopped", "delete it")
+        raise SetupError("EMB-62", "stopped", "delete it", fix_command="stop it")
 
     monkeypatch.setattr(launchd, "remove", stuck)
     before = cron_job(ctx_factory)
@@ -608,6 +608,7 @@ def test_mac_a_new_agent_that_cant_be_taken_away_is_named(ctx_factory, monkeypat
     assert "your crontab line keeps running" in error.friendly
     assert str(launchd.agent_path(ctx.home)) in error.friendly
     assert "stopped" not in error.friendly
+    assert (error.fix, error.fix_command) == ("delete it", "stop it")
     assert run.tab == before and agent_of(ctx)
 
 

@@ -269,16 +269,30 @@ def test_remove_deletes_the_file_of_a_job_that_was_not_loaded(tmp_path, asked):
 def test_remove_keeps_the_file_of_a_job_that_stays_loaded(tmp_path):
     install(Launchctl(), tmp_path)
     run = Launchctl(bootout=RunResult(5, "", "Input/output error"))
+    waits = []
     with pytest.raises(SetupError) as raised:
-        launchd.remove(run, home=tmp_path, uid=UID)
+        launchd.remove(run, home=tmp_path, uid=UID, sleep=waits.append)
     error = raised.value
     assert error.code == "EMB-62"
     assert "macOS still runs the nightly update" in error.friendly
     assert str(launchd.agent_path(tmp_path)) in error.friendly
-    assert f"launchctl bootout {TARGET}" in error.fix
+    path = launchd.agent_path(tmp_path)
+    assert error.fix == f"Run `launchctl bootout {TARGET}`, then delete {path}."
     assert error.fix_command == f"launchctl bootout {TARGET}"
     assert error.evidence.exit_code == 5
     assert launchd.present(tmp_path)
+    assert run.calls.count(["launchctl", "print", TARGET]) == 5
+    assert waits == [1] * 4
+
+
+def test_remove_waits_for_a_job_that_is_just_ending(tmp_path):
+    install(Launchctl(), tmp_path)
+    busy = RunResult(37, "", "Operation already in progress")
+    run = Launchctl(bootout=busy, print=[OK, OK, RunResult(113, "", "")])
+    waits = []
+    assert launchd.remove(run, home=tmp_path, uid=UID, sleep=waits.append) == "removed"
+    assert waits == [1, 1]
+    assert not launchd.agent_path(tmp_path).exists()
 
 
 def test_remove_without_our_file_touches_nothing(tmp_path):
@@ -295,7 +309,10 @@ def test_remove_without_launchctl_keeps_the_file(tmp_path):
     with pytest.raises(SetupError) as raised:
         launchd.remove(run, home=tmp_path, uid=UID)
     assert raised.value.code == "EMB-62"
-    assert str(launchd.agent_path(tmp_path)) in raised.value.friendly
+    path = launchd.agent_path(tmp_path)
+    assert str(path) in raised.value.friendly
+    assert "the launchd agent wasn't changed" in raised.value.friendly
+    assert raised.value.fix == f"Delete {path} yourself, then log out of the Mac and in again."
     assert launchd.present(tmp_path)
 
 
@@ -511,3 +528,13 @@ def test_the_desktop_login_is_read_from_the_exit_code_alone(rc, there):
     run = Launchctl(print=RunResult(rc, "state = not an interface", "no"))
     assert launchd.desktop_login(run, uid=UID) is there
     assert run.calls == [["launchctl", "print", DOMAIN]]
+
+
+@pytest.mark.parametrize("how", ["launchctl", "file"])
+def test_a_change_that_didnt_happen_speaks_of_the_agent_alone(tmp_path, how):
+    if how == "file":
+        (tmp_path / "Library").write_text("a file where the folder should be")
+    with pytest.raises(SetupError) as raised:
+        install(Launchctl(bootstrap=RunResult(5, "", "Input/output error")), tmp_path)
+    assert "so the launchd agent wasn't changed." in raised.value.friendly
+    assert "nightly schedule" not in raised.value.friendly

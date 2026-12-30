@@ -281,15 +281,16 @@ def _line_stayed(run, time, had_agent, home, err):
         return SetupError("EMB-62", said, _REMOVE_LINE, evidence=err.evidence)
     try:
         launchd.remove(run, home=home)
-    except SetupError:
+    except SetupError as stuck:
         path = launchd.agent_path(home)
         said = (
             "Your crontab couldn't be changed, so your crontab line keeps running, and the new "
             f"launchd agent couldn't be taken away: {path} is still there, so macOS may run the "
             "update too."
         )
-        fix = f"Delete {path} yourself."
-        return SetupError("EMB-62", said, fix, evidence=err.evidence)
+        return SetupError(
+            "EMB-62", said, stuck.fix, fix_command=stuck.fix_command, evidence=err.evidence
+        )
     return SetupError(
         "EMB-62",
         "Your crontab couldn't be changed, so the nightly schedule wasn't changed and your "
@@ -407,7 +408,8 @@ def _line_kept(evidence=None):
     """The error for a Mac's crontab line that couldn't be written anew."""
     return SetupError(
         "EMB-62",
-        "Couldn't write the crontab, so your crontab line is as it was and keeps running.",
+        "Couldn't write the crontab, so your crontab line is as it was. It may still name an "
+        "old folder or container runtime.",
         "See that `crontab -e` can save (on macOS the Terminal app may need Full Disk "
         "Access), then try again.",
         evidence=evidence,

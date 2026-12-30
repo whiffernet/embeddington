@@ -996,7 +996,7 @@ def _update_receipt(
         heavy.append(f"  Auto-updates: enabled (daily 06:00). {schedule.NEXT_LOGIN}")
     if cron_outcome == "refreshed":
         heavy.append(
-            "  Auto-updates: the launchd agent was renewed"
+            "  Auto-updates: the nightly schedule was renewed"
             if scheduler == "launchd"
             else "  Auto-updates: cron refreshed to the current self-upgrading form"
         )
@@ -1009,14 +1009,14 @@ def _update_receipt(
     if did.get("retiring"):
         lines.append(did["retiring"])
     # Only a Mac has a line for this: elsewhere the receipt says what it always did.
-    not_changed = cron_outcome == "failed" and (platform or sys.platform) == "darwin"
+    went_wrong = cron_outcome == "failed" and (platform or sys.platform) == "darwin"
     if heavy:
         lines.append("  One-time upgrades applied:")
         lines.extend(heavy)
-    elif not not_changed:
+    elif not went_wrong:
         lines.append("  Stack, index, and settings already current.")
-    if not_changed:
-        lines.append("  Auto-updates: not changed, see the error above")
+    if went_wrong:
+        lines.append("  Auto-updates: something went wrong, see the error above")
     if smoke is not None:
         status, _detail = smoke
         if status == "ok":
@@ -1474,12 +1474,20 @@ def _moved_flow(console, deps):
     wiring = deps["ensure_claude_wiring"](console)
     if wiring.deps != "absent" and wiring.registration != "absent":
         done.append(("Claude Code", wiring.registration in ("refreshed", "current")))
-    if deps["cron_present"]():
-        done.append(("Nightly updates", deps["refresh_cron"](console) != "failed"))
+    # A Mac always renews: a crontab that can't be read looks like none to `cron_present`,
+    # and its line may still name the old folder.
+    mac = sys.platform == "darwin"
+    if mac or deps["cron_present"]():
+        outcome = deps["refresh_cron"](console)
+        if outcome != "absent" or not mac:
+            done.append(("Nightly updates", outcome != "failed"))
     done.append(("The embeddington command", deps["write_shim"]() in ("written", "current")))
     for what, ok in done:
         if ok:
             console.print(f"  [green]✓[/green] {what} uses the new folder")
+        elif mac and what == "Nightly updates":
+            # One of the agent and the line may have been pointed here: the error says which.
+            console.print(f"  [red]✗[/red] {what}: something went wrong, see the error above")
         else:
             console.print(f"  [red]✗[/red] {what} couldn't be pointed at the new folder")
     failed = not all(ok for _what, ok in done)

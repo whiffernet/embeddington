@@ -212,6 +212,12 @@ class Machine:
 NO_DOCKER = {"which": lambda _n: None}
 
 
+LINE_KEPT = (
+    "Couldn't write the crontab, so your crontab line is as it was. It may still name an "
+    "old folder or container runtime."
+)
+
+
 def renew(machine, home, platform="darwin", env=None):
     console = Console(file=io.StringIO(), width=1000)
     outcome = schedule.refresh(
@@ -287,7 +293,8 @@ def test_refresh_a_line_that_cant_be_written_is_shown(tmp_path, has_agent):
     machine = Machine(LINE, unwritable=True)
     outcome, said = renew(machine, tmp_path)
     assert outcome == "failed" and "EMB-62" in said
-    assert "your crontab line is as it was and keeps running" in said
+    assert LINE_KEPT in said
+    assert "keeps running" not in said
     assert ("The launchd agent was renewed." in said) is has_agent
     assert machine.tab == LINE
 

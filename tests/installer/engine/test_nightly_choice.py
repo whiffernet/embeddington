@@ -342,5 +342,5 @@ def test_a_renewal_over_ssh_that_fails_says_the_line_still_runs(ctx_factory):
     outcome = cli.offer_nightly(console, ctx, assume_yes=False, input_fn=lambda: "y")
     text = console.file.getvalue()
     assert outcome == "failed" and run.tab == LINE
-    assert "your crontab line is as it was and keeps running" in text
+    assert "your crontab line is as it was. It may still name an old folder" in text
     assert "weren't enabled" not in text and "receipt" not in text

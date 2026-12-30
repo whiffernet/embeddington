@@ -763,6 +763,7 @@ def test_a_no_keeps_the_agent_and_lists_it_as_kept(tmp_path):
 @pytest.mark.parametrize("how", ["still loaded", "no launchctl", "file stays"])
 def test_an_agent_that_cant_be_removed_is_shown_and_listed_as_failed(tmp_path, monkeypatch, how):
     write_agent(tmp_path)
+    monkeypatch.setitem(launchd.remove.__kwdefaults__, "sleep", lambda _s: None)
     mapping = {}
     if how == "still loaded":
         mapping["launchctl bootout"] = RunResult(5, "", "Input/output error")
@@ -791,3 +792,31 @@ def test_off_a_mac_no_agent_is_looked_for(tmp_path, monkeypatch, platform):
     monkeypatch.setattr(launchd, "remove", no)
     _, _, out = drive(tmp_path, [], assume_yes=True, platform=platform)
     assert "launchd" not in out
+
+
+UNREAD = (
+    "Your crontab couldn't be read, so an embeddington line may still be in it. "
+    "Look with `crontab -e`."
+)
+
+
+@pytest.mark.parametrize(
+    "platform, listed, said",
+    [
+        ("darwin", RunResult(1, "", "crontab: permission denied"), True),
+        ("darwin", RunResult(0, "", ""), False),
+        ("darwin", RunResult(1, "", "crontab: no crontab for me"), False),
+        ("darwin", RunResult(127, "", "not found"), False),
+        ("linux", RunResult(1, "", "crontab: permission denied"), False),
+        ("wsl2", RunResult(1, "", "crontab: permission denied"), False),
+    ],
+)
+def test_a_mac_hears_of_a_crontab_that_couldnt_be_read(tmp_path, platform, listed, said):
+    run = MapRun({"crontab -l": listed})
+    _, _, out = drive(tmp_path, ["n"] * 5, run=run, platform=platform, crontab=None)
+    text = " ".join(out.split())
+    assert (UNREAD in text) is said
+    assert CRON_ASK not in text
+    if said:
+        assert text.index(UNREAD) < text.index("Stop and remove") < text.index("Receipt")
+        assert text.index(UNREAD) < text.index("docker containers")

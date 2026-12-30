@@ -22,7 +22,7 @@ _SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # `bootstrap` right after `bootout` answers 37 while the old job is still on its way out.
 _IN_PROGRESS = 37
 _RETRIES = 5
-_UNCHANGED = "so the nightly schedule wasn't changed."
+_UNCHANGED = "so the launchd agent wasn't changed."
 # `bootout` came first, so a failed reload of the old agent leaves nothing loaded.
 _OFF = (
     "and the old schedule couldn't be loaded again: the launchd agent is off until the next "
@@ -160,7 +160,7 @@ def _write(path, data):
 def _file_error(path, err):
     return SetupError(
         "EMB-62",
-        f"Couldn't change {path} ({err.strerror}), so the nightly schedule wasn't changed.",
+        f"Couldn't change {path} ({err.strerror}), {_UNCHANGED}",
         "Check that the file and its folder are yours and can be written, then try again.",
     )
 
@@ -278,13 +278,24 @@ def install(
         raise SetupError(err.code, friendly, err.fix, evidence=err.evidence) from err
 
 
-def remove(run, *, home=None, uid=None):
+def _stays_loaded(run, target, sleep):
+    """Whether launchd still has the job after the looks a job that is ending needs."""
+    for look in range(_RETRIES):
+        if look:
+            sleep(1)
+        if run(["launchctl", "print", target]).rc != 0:
+            return False
+    return True
+
+
+def remove(run, *, home=None, uid=None, sleep=clock.sleep):
     """Stop the agent and delete its file. A file that isn't ours is left alone.
 
     Args:
         run: runner.run-compatible callable.
         home: The user's home directory (default: Path.home()).
         uid: The user's id (default: os.getuid()).
+        sleep: time.sleep-compatible; injected in tests.
 
     Returns:
         "removed", or "absent" when there is no agent of ours.
@@ -301,16 +312,17 @@ def remove(run, *, home=None, uid=None):
     if res.rc == 127:
         err = _launchctl_error("launchctl bootout", res)
         said = f"{err.friendly} Its file is still at {path}."
-        raise SetupError(err.code, said, err.fix, evidence=err.evidence)
+        fix = f"Delete {path} yourself, then log out of the Mac and in again."
+        raise SetupError(err.code, said, fix, evidence=err.evidence)
     # `bootout` also fails for a job that isn't loaded. One that is must keep its file, or
     # it would go on running with nothing left to show it.
-    if res.rc != 0 and run(["launchctl", "print", target]).rc == 0:
+    if res.rc != 0 and _stays_loaded(run, target, sleep):
         fix = f"launchctl bootout {target}"
         raise SetupError(
             "EMB-62",
             f"`launchctl bootout` exited {res.rc} and the launchd agent is still loaded, so "
             f"macOS still runs the nightly update. Its file is still at {path}.",
-            f"Run `{fix}`, then try again.",
+            f"Run `{fix}`, then delete {path}.",
             fix_command=fix,
             evidence=_launchctl_error("launchctl bootout", res).evidence,
         )

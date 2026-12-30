@@ -285,7 +285,7 @@ def test_emb20_without_an_installable_runtime_proposes_nothing():
     assert err.code == "EMB-20" and calls == []
 
 
-NOT_CHANGED = "Auto-updates: not changed, see the error above"
+WENT_WRONG = "Auto-updates: something went wrong, see the error above"
 MAC_LINE = "30 7 * * * cd /x && .venv/bin/embeddington-setup --yes\n"
 
 
@@ -307,7 +307,8 @@ def test_a_macs_refused_schedule_is_not_called_not_set_up(ctx_factory, monkeypat
     code, text = run_unattended(ctx, UNATTENDED)
     assert code == 0
     assert "EMB-62" in text
-    assert NOT_CHANGED in text and "not set up" not in text
+    assert "Auto-updates: not changed, see the error above" in text
+    assert "not set up" not in text
     assert "schedule-install" not in [p.kind for p in pending.list_proposals(ctx)]
 
 
@@ -334,10 +335,10 @@ def test_a_macs_update_whose_schedule_failed_is_not_called_current(monkeypatch, 
     assert cli.main(["--update", "--yes"], console=out, deps=deps, input_fn=lambda: "") == 0
     text = out.file.getvalue()
     if platform == "darwin":
-        assert NOT_CHANGED in text and "already current" not in text
+        assert WENT_WRONG in text and "already current" not in text
         assert "One-time upgrades applied" not in text
     else:
-        assert NOT_CHANGED not in text and "already current" in text
+        assert WENT_WRONG not in text and "already current" in text
 
 
 # --- a Mac's update: renew what is there, offer the move off cron -------------------------
@@ -347,7 +348,8 @@ MOVE_WHY = (
     "macOS's own scheduler catches up."
 )
 CRON_RENEWED = "Auto-updates: cron refreshed to the current self-upgrading form"
-AGENT_RENEWED = "Auto-updates: the launchd agent was renewed"
+AGENT_RENEWED = "Auto-updates: the nightly schedule was renewed"
+MOVED_WRONG = "✗ Nightly updates: something went wrong, see the error above"
 
 
 def mac_update(monkeypatch, ctx, argv=("--update", "--yes")):
@@ -491,7 +493,7 @@ def test_a_failed_refresh_is_shown_and_the_update_ends(ctx_factory, monkeypatch,
         stale_agent(ctx)
     code, text, steps = mac_update(monkeypatch, ctx)
     assert code == 0 and "EMB-62" in text
-    assert NOT_CHANGED in text and "renewed" not in text and "refreshed" not in text
+    assert WENT_WRONG in text and "renewed" not in text and "refreshed" not in text
     assert ("receipt", "start", None) in steps
     assert len(moves(ctx)) == (1 if broken == "line" else 0)
 
@@ -512,7 +514,7 @@ def test_a_refused_move_is_shown_and_the_update_goes_on(ctx_factory, monkeypatch
     ctx = mac(ctx_factory, leaves_after_the_first_look)
     code, text, steps = mac_update(monkeypatch, ctx)
     assert code == 0 and "EMB-62" in text and "already current" not in text
-    assert (NOT_CHANGED in text) is current
+    assert (WENT_WRONG in text) is current
     assert (CRON_RENEWED in text) is not current
     assert moves(ctx) == [] and marked(steps) == []
 
@@ -525,6 +527,33 @@ def test_moved_points_a_macs_agent_at_the_new_folder(ctx_factory, monkeypatch, w
     code, text, _steps = mac_update(monkeypatch, ctx, argv=("--moved",))
     assert code == (0 if works else 1)
     assert ("✓ Nightly updates uses the new folder" in text) is works
-    assert ("✗ Nightly updates couldn't" in text) is not works
+    assert (MOVED_WRONG in text) is not works
     assert (str(ctx.repo_root) in agent_of(ctx).decode()) is works
     assert moves(ctx) == []
+
+
+def test_moved_proposes_no_move_though_an_update_would(ctx_factory, monkeypatch):
+    run = MacRun(cron_job(ctx_factory))
+    ctx = mac(ctx_factory, run)
+    code, text, _steps = mac_update(monkeypatch, ctx, argv=("--moved",))
+    assert code == 0 and "✓ Nightly updates uses the new folder" in text
+    assert moves(ctx) == []
+
+
+@pytest.mark.parametrize("agent", [True, False], ids=["agent too", "line only"])
+def test_moved_never_passes_over_an_unreadable_crontab(ctx_factory, monkeypatch, agent):
+    run = MacRun(cron_job(ctx_factory), fail_read=True)
+    ctx = mac(ctx_factory, run)
+    if agent:
+        stale_agent(ctx)
+    code, text, _steps = mac_update(monkeypatch, ctx, argv=("--moved",))
+    assert code == 1 and MOVED_WRONG in text and "so it was left alone" in text
+    assert "couldn't be pointed" not in text and "✓ Nightly updates" not in text
+    if agent:
+        assert str(ctx.repo_root) in agent_of(ctx).decode()
+
+
+def test_moved_says_nothing_about_a_schedule_a_mac_hasnt_got(ctx_factory, monkeypatch):
+    ctx = mac(ctx_factory, MacRun(OTHERS))
+    code, text, _steps = mac_update(monkeypatch, ctx, argv=("--moved",))
+    assert code == 0 and "Nightly updates" not in text
