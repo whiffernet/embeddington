@@ -254,6 +254,26 @@ def test_a_repair_connects_a_claude_code_that_was_turned_down_before(broken):
     assert len(mcp_adds(b.run)) == 1
 
 
+# ---- a Qdrant that gets its key from a repair ------------------------------------------------
+
+
+@pytest.mark.parametrize("ends", [0, 1], ids=["clean", "stopped-later"])
+def test_a_repair_that_gives_qdrant_its_key_says_so_in_the_receipt(broken, ends):
+    """An install from before the key: other programs that use Qdrant need it from now on."""
+    b = broken()
+    b.deps["compose_up"] = lambda _console: True
+    b.rec.fail_at = "wait" if ends else None
+    doc = apply(b, *REPAIR)
+    assert doc["exit_code"] == ends
+    assert doc["receipt"].count(stack.KEY_NOTE) == 1
+
+
+def test_a_repair_that_makes_no_key_does_not_mention_one(broken):
+    b = broken()
+    b.deps["compose_up"] = lambda _console: False
+    assert stack.KEY_NOTE not in apply(b, *REPAIR)["receipt"]
+
+
 # ---- a run the app didn't start ------------------------------------------------------------
 
 

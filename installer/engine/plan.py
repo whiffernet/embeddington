@@ -766,6 +766,7 @@ class _Job:
         self.held = False  # stopped to wait for a person, with nothing to approve
         self.wiring = None  # Claude Code's WiringResult, when the answers connect it
         self.import_result = None  # the wizard's last run_import result, kept by the run
+        self.new_qdrant_key = False  # starting the containers gave Qdrant its key
         self.releases_answer = None  # the releases answer, to say when the run didn't use it
 
     def error(self, err):
@@ -970,7 +971,13 @@ def _for_this_run(ctx, answers, steps, run, job):
         job.import_result = run_import(*a, **kw)  # which releases failed, for the receipt
         return job.import_result
 
+    def start_containers(console):
+        new_key = steps["compose_up"](console)
+        job.new_qdrant_key = job.new_qdrant_key or bool(new_key)
+        return new_key
+
     inner["run_import"] = import_and_keep
+    inner["compose_up"] = start_containers
     inner["propose"] = _no_proposal
     inner["waiting"] = lambda: []
     inner["has_terminal"] = lambda: False
@@ -1417,6 +1424,10 @@ def apply_install(ctx, plan, answers, *, deps=None, on_step=None):
             inner = _for_this_run(ctx, answers, steps, run, job)
             if _run_wizard(ctx, job, argv, inner, mode, log, on_step):
                 _after_the_run(ctx, plan, answers, inner, run, job)
+            if job.new_qdrant_key:  # also when a later step stopped the run: Qdrant asks for it
+                from installer import stack
+
+                job.receipt.append(stack.KEY_NOTE)
         status_doc = _status(ctx, steps, run, job)
     finally:
         _close(log)
