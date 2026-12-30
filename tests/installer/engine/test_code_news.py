@@ -469,12 +469,21 @@ WAITING = News("v0.14.53", "v0.14.60", True, ["NEW: [red]a[/red]", "FIX: b"], 4,
             ],
         ),
         (
+            News("v0.14.53", "v0.14.60", True, ["FIX: b"], 0, None, edits=2),
+            [
+                "embeddington v0.14.53 is installed; v0.14.60 is out.",
+                "- FIX: b",
+                "To get it: embeddington update",
+                "Your own edits in 2 files stop it; the update offers to set them aside.",
+            ],
+        ),
+        (
             News("v0.14.60", "v0.14.60", False, [], 0, None),
             ["embeddington v0.14.60 is the newest version."],
         ),
         (News("v0.14.60", None, False, [], 0, "It can't."), ["It can't."]),
     ],
-    ids=["waiting", "waiting-short", "newest", "reason"],
+    ids=["waiting", "waiting-short", "edits", "newest", "reason"],
 )
 def test_the_command_says_it(ctx_factory, monkeypatch, news, lines):
     monkeypatch.setattr(code_news, "look", lambda _ctx: news)
@@ -495,6 +504,7 @@ def test_the_document(ctx_factory, monkeypatch, capsys):
         "notes": ["NEW: [red]a[/red]", "FIX: b"],
         "more": 4,
         "reason": None,
+        "edits": 0,
     }
 
 
@@ -520,4 +530,5 @@ def test_the_apps_read_is_the_same_facts(ctx, repos):
         "notes": ["NEW: a thing"],
         "more": 0,
         "reason": None,
+        "edits": 0,
     }

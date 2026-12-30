@@ -541,6 +541,26 @@ def test_putting_back_deletes_nothing_that_git_ignores(person, repos):
     assert repos.status() == before
 
 
+# --- the news that finds them --------------------------------------------------------------
+
+
+def test_the_news_counts_the_edits_that_stop_the_version_that_is_out(ctx, repos):
+    assert code_news.look(ctx).edits == 0
+    repos.edit("a", "b", "c")
+    repos.release("a", "b", fetch=False)
+    news = code_news.look(ctx)
+    assert (news.waiting, news.edits) == (True, 2)
+
+
+def test_the_news_counts_no_edits_that_the_update_would_not_offer_to_move(ctx, repos):
+    repos.edit("a")
+    repos.release("b", fetch=False)
+    assert code_news.look(ctx).edits == 0
+    repos.write(repos.clone, {"new": "mine"})
+    repos.release("a", "new", fetch=False)
+    assert code_news.look(ctx).edits == 0
+
+
 # --- the update that finds them ------------------------------------------------------------
 
 SAID = "keep new code out. Your data is still updated."

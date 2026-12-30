@@ -300,6 +300,7 @@ NEWS = {
     ],
     "more": 4,
     "reason": None,
+    "edits": 0,
 }
 
 MiB = 1024 * 1024

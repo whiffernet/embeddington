@@ -40,6 +40,8 @@ class News:
         notes: The headlines of what it brings, newest first, `MOST_NOTES` at most.
         more: How many headlines were left out.
         reason: Why an update can't bring new code, and how to see more, or None.
+        edits: In how many files somebody's own edits stop the waiting version. The update
+            offers to set them aside.
     """
 
     installed: str
@@ -48,6 +50,7 @@ class News:
     notes: list[str]
     more: int
     reason: str | None
+    edits: int = 0
 
 
 def look(ctx) -> News:
@@ -131,7 +134,16 @@ def told(doc: dict, *, get_it: str) -> list[str]:
     lines += [f"- {note}" for note in doc["notes"]]
     if doc["more"]:
         lines.append(f"…and {doc['more']} more: {CHANGELOG_URL}")
-    return [*lines, f"To get it: {get_it}"]
+    lines.append(f"To get it: {get_it}")
+    if doc["edits"]:
+        files = count_files(doc["edits"])
+        lines.append(f"Your own edits in {files} stop it; the update offers to set them aside.")
+    return lines
+
+
+def count_files(count) -> str:
+    """``1 file`` or ``N files``."""
+    return "1 file" if count == 1 else f"{count} files"
 
 
 def _git(ctx, *args, **how):
@@ -197,10 +209,12 @@ def _compared(ctx, mine, theirs):
     if mine == theirs:
         return News(installed, newest, False, [], 0, None)
     if _git(ctx, "merge-base", "--is-ancestor", mine, theirs).rc == 0:
+        from installer.engine import edits_change  # imports this module
+
         notes = _notes(ctx, mine, theirs)
-        return News(
-            installed, newest, True, notes[:MOST_NOTES], max(0, len(notes) - MOST_NOTES), None
-        )
+        more = max(0, len(notes) - MOST_NOTES)
+        edits = len(edits_change.to_set_aside(ctx, theirs))
+        return News(installed, newest, True, notes[:MOST_NOTES], more, None, edits)
     if _git(ctx, "merge-base", "--is-ancestor", theirs, mine).rc == 0:
         reason = (
             f"Nothing newer is out, but {UNPUBLISHED}, so an update can't bring the next version."

@@ -17,6 +17,7 @@ from typing import NamedTuple
 from installer import path_shim
 from installer.engine import code_news, display
 from installer.engine.changes import Preview, register
+from installer.engine.code_news import count_files
 from installer.engine.levels import Level
 from installer.errors import Evidence, SetupError
 
@@ -69,7 +70,7 @@ def to_set_aside(ctx, theirs=None):
 
 def keep_out(count):
     """The sentence every surface says while edits in ``count`` files keep new code out."""
-    return f"Your own edits in {_files(count)} keep new code out."
+    return f"Your own edits in {count_files(count)} keep new code out."
 
 
 def advice(waiting, env=None):
@@ -131,7 +132,7 @@ class EditsAside:
         return Preview(
             title=title,
             before=[
-                f"Your edits in {_files(count)} that the new version changes too:",
+                f"Your edits in {count_files(count)} that the new version changes too:",
                 *names,
                 f"Checksum of these edits: {_checksum(ctx, files)}",
             ],
@@ -177,8 +178,8 @@ class EditsAside:
         if not (files and _stash(ctx, files)):
             return "None of your edits keeps new code out any more."
         return (
-            f"Your edits in {_files(len(files))} are set aside in git's stash. The next update "
-            "can bring the new code."
+            f"Your edits in {count_files(len(files))} are set aside in git's stash. "
+            "The next update can bring the new code."
         )
 
     def _files(self, ctx, params):
@@ -391,10 +392,6 @@ def _parents(name):
 
 def _shown(name):
     return display.one_line(display.clean(name), limit=_NAME_LIMIT)
-
-
-def _files(count):
-    return "1 file" if count == 1 else f"{count} files"
 
 
 register(EditsAside())
