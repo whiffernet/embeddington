@@ -101,8 +101,9 @@ def test_repair_asks_first_and_then_starts_one_child_run():
         said = " ".join(texts(app.screen).split())
         assert "Repair embeddington?" in said
         assert (
-            "This re-checks every part and fixes what is broken. Your data stays. It can take a "
-            "few minutes, longer if something has to be downloaded again."
+            "This re-checks every part and fixes what is broken. Your data stays and is brought up "
+            "to date, as in an update. It can take a few minutes, longer if something has to be "
+            "downloaded again."
         ) in said
         assert "If Claude Code is on this computer and isn't connected yet, it connects it." in said
         assert "On a Mac, Claude Desktop may open and ask you to add embeddington." in said

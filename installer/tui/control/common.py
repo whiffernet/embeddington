@@ -45,8 +45,9 @@ UNSURE_SERVER_NOTE = "I can't tell to which embeddington."
 STOP_RUN_QUESTION = "A run is still going. Stop it?"
 REPAIR_QUESTION = "Repair embeddington?"
 REPAIR_DOES = (
-    "This re-checks every part and fixes what is broken. Your data stays. It can take a few "
-    "minutes, longer if something has to be downloaded again."
+    "This re-checks every part and fixes what is broken. Your data stays and is brought up to "
+    "date, as in an update. It can take a few minutes, longer if something has to be downloaded "
+    "again."
 )
 # An unattended repair registers Claude Code itself, also for someone who said no to that before
 # (nothing records it), but only opens Claude Desktop's own window.

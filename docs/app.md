@@ -5,7 +5,7 @@
 The app is a terminal screen for looking after your install: what is running, what the
 graph holds, when it last updated, and what is waiting for your OK. It changes nothing
 by itself. Anything that would change your computer is shown to you first and happens
-only when you press **Approve**. Everything the app does has a command that does the same
+only after your yes. Everything the app does has a command that does the same
 job; the list is [below](#every-screen-and-its-command).
 
 ## Opening it
@@ -78,8 +78,8 @@ On a machine with no install, the app walks you through it in four screens.
 - **Home**: the whole install at a glance: notices, the local stack and its memory, the
   knowledge graph, Claude, updates, the recent runs and how the graph grew. **Update now**,
   **Health check**, **Repair** and **Copy for Claude** are its four buttons. **Repair**
-  re-checks every part and fixes what is broken, and your data stays. It says what it will do
-  and asks before it starts.
+  re-checks every part and fixes what is broken. Your data stays and is brought up to date, as
+  in an update. It says what it will do and asks before it starts.
 - **Data**: what the graph holds for each release (vectors, entities, relationships and the
   most common types), the volumes and the free disk.
 - **Updates**: the last run, how fresh the data is, the run history and the daily schedule.

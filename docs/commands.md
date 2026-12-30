@@ -108,8 +108,9 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   repeated `--answer KEY=VALUE` installs with your answers to the plan's questions: changes
   that are Just do it run, the rest wait in Pending (exit 3). `--json` goes with `--plan` or
   `--answers`. Answers that don't match the plan are [EMB-73](troubleshooting.md#emb-73).
-  On a finished install, `--answer mode=repair` repairs it without asking anything. It is what
-  **Repair** in [the app](app.md#the-tabs) runs.
+  On a finished install, `--answer mode=repair` repairs it without asking anything. Your data
+  stays and is brought up to date, as in an update. It is what **Repair** in
+  [the app](app.md#the-tabs) runs.
   Without a `runtime` answer it uses the container runtime you have. If that one is closed, it
   asks for it to be started, waits two minutes and stops with
   [EMB-21](troubleshooting.md#emb-21); it only proposes to install one when you have none.
@@ -318,7 +319,7 @@ The installer and menu. All flags are optional.
 | `--check`              | Doctor mode: report health, change nothing, exit 0 (healthy) or 1          |
 | `--json`               | With `--check`: print one JSON document, nothing else                      |
 | `--update`             | Run the **Update** directly, no menu (what `embeddington update` runs)     |
-| `--repair`             | Run the **Repair** directly, no menu: re-check every part and fix what's broken |
+| `--repair`             | Run the **Repair** directly, no menu: re-check every part and fix what's broken. Your data stays and is brought up to date, as in an update |
 | `--start`              | Bring the local stack up (what `embeddington start` runs)                  |
 | `--desktop`            | Add embeddington to Claude Desktop (macOS), nothing else                   |
 | `--moved`              | Point Claude, the daily job and the command at this folder, after [moving it](updates.md#moving-the-install-folder) |
