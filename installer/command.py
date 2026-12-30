@@ -35,6 +35,7 @@ import json
 import os
 import signal
 import sys
+import termios
 
 from installer import cli, runner, status, stopping, ui
 from installer.engine import bundle, jsonout
@@ -304,6 +305,9 @@ def _run_app(repo_root, *, start, console, deps, input_fn):
         return app.return_code or 0
     for s, handler in before.items():
         signal.signal(s, handler)
+    # The app's last readings can take a minute. A "y" typed meanwhile was for no question.
+    if _stdin_is_terminal():
+        termios.tcflush(sys.stdin, termios.TCIFLUSH)
     return main(["uninstall"], console=console, deps=deps, input_fn=input_fn)
 
 

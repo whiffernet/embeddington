@@ -2,6 +2,8 @@
 
 import io
 import json
+import os
+import select
 import signal
 
 import pytest
@@ -180,6 +182,42 @@ def test_the_questions_dont_inherit_the_apps_answer_to_ctrl_z(monkeypatch):
     finally:
         for s, handler in zip(stops, before, strict=True):
             signal.signal(s, handler)
+
+
+@pytest.mark.parametrize("argv, left", [([], ""), (["uninstall"], "y\n")], ids=["app", "typed"])
+def test_only_the_apps_uninstall_drops_what_was_typed_before_it(monkeypatch, argv, left):
+    _app_that_ends(monkeypatch, "uninstall", 0)
+    seen = []
+
+    def main(_argv, **_how):
+        waiting = select.select([theirs], [], [], 0)[0]
+        seen.append(os.read(theirs, 100).decode() if waiting else "")
+        return 0
+
+    monkeypatch.setattr(cli, "main", main)
+    ours, theirs = os.openpty()
+    try:
+        os.write(ours, b"y\n")
+        assert select.select([theirs], [], [], 5)[0]
+        with open(theirs, closefd=False) as terminal:
+            monkeypatch.setattr("sys.stdin", terminal)
+            assert run(argv, Recorder(state=ALL_GOOD)) == 0
+    finally:
+        os.close(ours)
+        os.close(theirs)
+    assert seen == [left]
+
+
+@pytest.mark.parametrize("kind", ["none", "no file", "a file"])
+def test_the_apps_uninstall_starts_without_a_terminal_on_stdin_too(monkeypatch, tmp_path, kind):
+    asked = _app_that_ends(monkeypatch, "uninstall", 0)
+    (tmp_path / "answers").write_text("n\n")
+    with open(tmp_path / "answers") as answers:
+        stdin = {"none": None, "no file": io.StringIO("n\n")}.get(kind, answers)
+        monkeypatch.setattr("sys.stdin", stdin)
+        assert run([], Recorder(state=ALL_GOOD)) == 7
+        assert stdin is None or stdin.read() == "n\n"
+    assert len(asked) == 1
 
 
 def test_install_in_plain_mode_is_todays_wizard(monkeypatch):

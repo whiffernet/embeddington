@@ -181,6 +181,27 @@ def test_a_reading_the_app_still_had_is_over_at_the_first_question(tmp_path):
     assert report["same_files"] and report["deleted"] == [] and report["strangers"] == []
 
 
+@pytest.mark.parametrize("early", ["y\n", "y", "y\ny\ndelete\n"])
+def test_what_is_typed_during_the_wait_answers_no_question(tmp_path, early):
+    with Terminal(tmp_path, "slow") as terminal:
+        waits_for_the_reading(terminal)
+        terminal.type(early)
+        there = early.replace("\n", "\r\n")
+        terminal.until(lambda: terminal.after_the_app().endswith(there))
+        terminal.let_the_reading_end()
+        shown = terminal.question()
+        assert shown.endswith(FIRST)
+        quiet = time.monotonic() + 0.5
+        terminal.until(lambda: time.monotonic() > quiet)
+        assert terminal.after_the_app() == shown  # it still waits for an answer
+        for _ in range(QUESTIONS):
+            terminal.type("\n")
+        code, report = terminal.end()
+        assert code == 0 and "Removed: nothing" in terminal.after_the_app()
+    assert report["questions"] == QUESTIONS and report["same_files"] and report["deleted"] == []
+    assert report["strangers"] == []
+
+
 def test_ctrl_c_while_the_app_finishes_its_reading_asks_nothing(tmp_path):
     with Terminal(tmp_path, "slow") as terminal:
         waits_for_the_reading(terminal)
