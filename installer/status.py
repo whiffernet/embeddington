@@ -36,15 +36,16 @@ def schedule_label(deps):
     """The nightly-update schedule as shown by status and doctor, or None when there is none.
 
     Args:
-        deps: The step-function bundle (cron_present, cron_time, scheduler).
+        deps: The step-function bundle (cron_time, scheduler).
 
     Returns:
         ``"cron HH:MM"`` or ``"launchd HH:MM"``, with ``(time unknown)`` when the schedule
         doesn't have one plain hour and minute, or None with no schedule.
     """
-    if not deps["cron_present"]():
+    name = deps["scheduler"]()
+    if name is None:
         return None
-    name, time = deps["scheduler"](), deps["cron_time"]()
+    time = deps["cron_time"]()
     return (SCHEDULE_LABEL if time else _TIME_UNKNOWN).format(name=name, time=time)
 
 

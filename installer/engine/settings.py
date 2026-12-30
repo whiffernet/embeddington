@@ -657,12 +657,9 @@ def _view_from_schedule(ctx, spec, stored):
         # No schedule means off, whatever was saved; a saved "on" is out of date.
         note = None
         if saved == "on":
-            missing = (
-                "this Mac has no nightly update"
-                if ctx.platform == "darwin"
-                else "your crontab has no embeddington line"
-            )
-            note = f"settings.toml says on, but {missing}"
+            from installer import schedule
+
+            note = f"settings.toml says on, but {schedule.missing(ctx.platform)}"
         return _make_view(spec, "off", "default", note)
     if saved is not None:
         return _make_view(spec, saved, "you", None)

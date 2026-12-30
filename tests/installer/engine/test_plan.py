@@ -11,7 +11,7 @@ from installer.docker_probe import Runtime
 from installer.engine import appliers, plan
 from installer.engine.levels import Level
 from installer.errors import SetupError
-from tests.installer.test_schedule import write_agent
+from tests.installer.conftest import write_agent
 
 UBUNTU = 'ID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n'
 

@@ -25,9 +25,8 @@ from installer.engine import appliers, cards, jsonout, pending, plan, settings
 from installer.engine.context import EngineContext
 from installer.errors import SetupError
 from installer.runner import RunResult
-from tests.installer.conftest import FakeRun
+from tests.installer.conftest import FakeRun, write_agent
 from tests.installer.test_cli import ALL_GOOD, FRESH, Recorder, make_deps
-from tests.installer.test_schedule import write_agent
 
 UBUNTU = 'ID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n'
 RESULT_KEYS = {"schema", "kind", "ok", "exit_code", "receipt", "pending", "errors", "status"}

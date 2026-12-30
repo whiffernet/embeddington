@@ -1,8 +1,10 @@
 """Shared fakes for installer tests. No real subprocess/network/docker anywhere."""
 
+import plistlib
+
 import pytest
 
-from installer import port_owner, runner
+from installer import launchd, port_owner, runner
 from installer.runner import RunResult
 
 
@@ -59,6 +61,14 @@ class FakeRun:
         if self.results:
             return self.results.pop(0)
         return RunResult(0, "", "")
+
+
+def write_agent(home, **keys):
+    """Put an agent of ours under ``home``; ``keys`` add to or replace its keys."""
+    path = launchd.agent_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    job = {"Label": launchd.LABEL, "StartCalendarInterval": {"Hour": 6, "Minute": 0}, **keys}
+    path.write_bytes(plistlib.dumps(job))
 
 
 class FakeHttp:

@@ -1540,13 +1540,13 @@ def _store_disk_row(st, largest):
     return ("store disk", True, f"{where}; {need}")
 
 
-def _staleness_row(record, schedule=None):
+def _staleness_row(record, label=None):
     """Render the doctor's `updates` row from a record. Advisory: a machine that is behind
     is not a machine that is broken, so this never changes the exit code.
 
     Args:
         record: The last-update record, or None.
-        schedule: The nightly schedule label (for example ``"cron 06:00"``), or None.
+        label: The nightly schedule label (for example ``"cron 06:00"``), or None.
 
     Returns:
         ``(name, ok, detail)``; the detail ends with the schedule when there is one.
@@ -1560,7 +1560,7 @@ def _staleness_row(record, schedule=None):
     else:
         name, ok = "updates", False
         detail = f"last successful run {days}d ago ({version}) — {tier}"
-    return (name, ok, f"{detail} · {schedule}" if schedule else detail)
+    return (name, ok, f"{detail} · {label}" if label else detail)
 
 
 def _notice_if_stale(console, deps):
@@ -1817,7 +1817,7 @@ def _doctor_rows(deps):
             if st.mcp_password_resolvable
             else "no password in mcp/.env or consumer/.env — Claude can't authenticate",
         ),
-        _staleness_row(deps["read_update_record"](), schedule=status.schedule_label(deps)),
+        _staleness_row(deps["read_update_record"](), label=status.schedule_label(deps)),
         (
             "mcp reach",
             st.mcp_registered,

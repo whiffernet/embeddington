@@ -412,6 +412,12 @@ def test_status_label_names_the_scheduler(tmp_path, name, time, label):
     assert collect(tmp_path, overrides=overrides)["updates"]["schedule"] == label
 
 
+def test_status_label_is_none_when_the_scheduler_finds_nothing(tmp_path):
+    """One read decides: a crontab that answered a moment ago doesn't name a scheduler."""
+    overrides = {"cron_present": lambda: True, "scheduler": lambda: None}
+    assert collect(tmp_path, overrides=overrides)["updates"]["schedule"] is None
+
+
 # --- releases (issue 179) ------------------------------------------------------------------
 
 

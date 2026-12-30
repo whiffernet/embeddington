@@ -66,7 +66,7 @@ def make_deps(rec):
     """The dependency bundle main() threads through the flow."""
     from installer.runner import RunResult
 
-    return {
+    deps = {
         # Unattended runs queue changes for a person; here nothing is ever queued.
         "propose": lambda kind, params, why: rec.proposed.append((kind, params, why)),
         "waiting": lambda: [],
@@ -113,7 +113,7 @@ def make_deps(rec):
         "index_absent": lambda: rec._record("index_absent") or False,
         "cron_present": lambda: rec._record("cron_present") or False,
         "cron_time": lambda: None,
-        "scheduler": lambda: "cron",
+        "scheduler": lambda: "cron" if deps["cron_present"]() else None,
         "record_install_path": lambda: rec._record("record_install") or True,
         "record_update": lambda mode, pull_ok=None: (
             rec.recorded_pull.append(pull_ok) or rec._record("record_update") or True
@@ -137,6 +137,7 @@ def make_deps(rec):
         "desktop_declined": lambda: rec.desktop_declined,
         "remember_desktop_decline": lambda: rec.desktop_calls.append("remember"),
     }
+    return deps
 
 
 def run_main(argv, rec):
@@ -580,18 +581,13 @@ def test_production_merge_env_writes_memory_cap(tmp_path):
 
 @pytest.mark.parametrize("platform, expected", [("darwin", "launchd"), ("linux", None)])
 def test_production_deps_read_the_agent_only_on_a_mac(tmp_path, monkeypatch, platform, expected):
-    import plistlib
     import types
 
-    from installer import launchd
-    from tests.installer.conftest import FakeRun
+    from tests.installer.conftest import FakeRun, write_agent
 
     monkeypatch.setattr(cli.Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setattr(cli.sys, "platform", platform)
-    path = launchd.agent_path(tmp_path)
-    path.parent.mkdir(parents=True)
-    when = {"Hour": 7, "Minute": 30}
-    path.write_bytes(plistlib.dumps({"Label": launchd.LABEL, "StartCalendarInterval": when}))
+    write_agent(tmp_path, StartCalendarInterval={"Hour": 7, "Minute": 30})
 
     deps = cli._production_deps(tmp_path, types.SimpleNamespace(), FakeRun())
 
@@ -925,7 +921,7 @@ def test_the_doctor_row_reports_age_and_version():
 
 
 def test_the_doctor_row_shows_the_installed_time():
-    _name, _ok, detail = cli._staleness_row(None, schedule="cron 07:30")
+    _name, _ok, detail = cli._staleness_row(None, label="cron 07:30")
     assert detail.endswith("cron 07:30")
     assert "cron" not in cli._staleness_row(None)[2]
 

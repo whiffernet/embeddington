@@ -15,10 +15,9 @@ from installer.engine import changes, jsonout, settings, verbs
 from installer.engine.levels import Level, Route
 from installer.errors import SetupError
 from installer.runner import RunResult
-from tests.installer.conftest import FakeRun
+from tests.installer.conftest import FakeRun, write_agent
 from tests.installer.engine.conftest import FakeChange
 from tests.installer.test_cli import ALL_GOOD, Recorder, make_deps
-from tests.installer.test_schedule import write_agent
 
 
 class ByCommand(FakeRun):

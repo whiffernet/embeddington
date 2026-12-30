@@ -328,10 +328,8 @@ def _updates_questions(ctx, existing):
         if name:
             place = schedule.place(name)
             where = f"{place}, {installed}" if installed else place
-        elif ctx.platform == "darwin":
-            default_on, where = "off", "this Mac has no nightly update"
         else:
-            default_on, where = "off", "your crontab has no embeddington line"
+            default_on, where = "off", schedule.missing(ctx.platform)
         source = {"source": where}
         default_time = installed or saved or DEFAULT_UPDATE_TIME
         time_source = (

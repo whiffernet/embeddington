@@ -86,6 +86,20 @@ def on_cron_on_a_mac(run, *, platform=None, home=None):
     return _is_mac(platform) and cron.cron_line_present(run)
 
 
+def missing(platform):
+    """How to say that no nightly update is scheduled.
+
+    Args:
+        platform: See the module docstring.
+
+    Returns:
+        ``"this Mac has no nightly update"`` or ``"your crontab has no embeddington line"``.
+    """
+    if _is_mac(platform):
+        return "this Mac has no nightly update"
+    return "your crontab has no embeddington line"
+
+
 def place(name):
     """Where the schedule lives, in words that fit after "from" or "in".
 

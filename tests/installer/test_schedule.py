@@ -1,12 +1,10 @@
 """schedule.py: one door for the nightly schedule. The crontab is a fake and home is tmp_path."""
 
-import plistlib
-
 import pytest
 
 from installer import launchd, schedule
 from installer.runner import RunResult
-from tests.installer.conftest import FakeRun
+from tests.installer.conftest import FakeRun, write_agent
 
 LINE = "15 7 * * * cd /x && .venv/bin/embeddington-setup --yes\n"
 
@@ -14,14 +12,6 @@ LINE = "15 7 * * * cd /x && .venv/bin/embeddington-setup --yes\n"
 def crontab(text):
     """A run whose every answer is this crontab."""
     return FakeRun([RunResult(0, text, "")] * 10)
-
-
-def write_agent(home, **keys):
-    """Put an agent of ours under ``home``; ``keys`` add to or replace its keys."""
-    path = launchd.agent_path(home)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    job = {"Label": launchd.LABEL, "StartCalendarInterval": {"Hour": 6, "Minute": 0}, **keys}
-    path.write_bytes(plistlib.dumps(job))
 
 
 @pytest.mark.parametrize("line", ["", LINE])
@@ -95,3 +85,15 @@ def test_a_move_is_due_while_a_mac_has_a_cron_line(tmp_path, platform, line, age
 def test_place_names_where_the_schedule_is():
     assert schedule.place("launchd") == "a launchd agent"
     assert schedule.place("cron") == "your crontab"
+
+
+@pytest.mark.parametrize(
+    "platform, words",
+    [
+        ("darwin", "this Mac has no nightly update"),
+        ("linux", "your crontab has no embeddington line"),
+        ("wsl2", "your crontab has no embeddington line"),
+    ],
+)
+def test_missing_words_the_absent_schedule(platform, words):
+    assert schedule.missing(platform) == words
