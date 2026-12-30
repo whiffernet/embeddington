@@ -361,6 +361,26 @@ def test_a_clone_on_no_branch(ctx_factory, repos):
     assert not [cmd for cmd, _ in calls if "fetch" in cmd]
 
 
+def test_a_clone_on_no_branch_when_git_has_more_to_say(ctx_factory, repos):
+    """A warning, or a trace that somebody switched on, doesn't mean that git can't run."""
+    repos.git(repos.clone, "checkout", "-q", "--detach")
+    ctx = ctx_factory(run=run, env={**repos.env, "GIT_TRACE": "1"})
+    assert look(ctx).reason.startswith("This clone isn't on a branch, ")
+
+
+@pytest.mark.parametrize(
+    ("platform", "todo"), [("darwin", " Try `xcode-select --install`."), ("linux", "")]
+)
+def test_a_git_that_cannot_run(ctx_factory, repos, platform, todo):
+    """As on a Mac after a system upgrade. git's own words are text from outside."""
+    said = "xcrun: error: \x1b[31mno developer path\nmore of it\n"
+    ctx = ctx_factory(run=lambda cmd, **_: RunResult(1, "", said), platform=platform)
+    assert look(ctx).reason == (
+        "git can't run (\"xcrun: error: [31mno developer path\"), so an update can't bring new "
+        f"code.{todo}"
+    )
+
+
 def test_a_branch_that_follows_none(ctx, repos):
     repos.git(repos.clone, "checkout", "-q", "-b", "mine")
     news = look(ctx)

@@ -6,14 +6,14 @@ They are those of the news' tests: a published repository and a shallow clone of
 
 import io
 import os
-import shutil
 from dataclasses import asdict
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
 from rich.console import Console
 
-from installer import cli, path_shim
+from installer import cli, path_shim, status
 from installer.engine import changes, code_news, edits_change, pending
 from installer.errors import SetupError
 from installer.runner import RunResult, run
@@ -428,6 +428,7 @@ def test_commits_of_their_own(ctx, repos):
 def test_a_folder_that_git_cannot_read(ctx, repos):
     (repos.clone / ".git").rename(repos.clone / "not-git")
     assert refused(ctx) == "git can't read this folder, so an update can't bring new code."
+    assert way_out(ctx).startswith("Get git to work here, then run `")
 
 
 def test_a_merge_that_is_not_finished(ctx, repos):
@@ -523,11 +524,14 @@ def test_something_else_in_a_files_place(ctx, repos, place):
     assert way_out(ctx).startswith("Move it out of the way, then run `")
 
 
-def test_the_commands_work_in_this_persons_terminal(repos, ctx_factory):
-    """Here ``embeddington`` isn't on the PATH."""
-    env = {**repos.bare, "PATH": os.path.dirname(shutil.which("git"))}
+@pytest.mark.parametrize("on_path", [False, True])
+def test_the_commands_work_in_this_persons_terminal(repos, ctx_factory, monkeypatch, on_path):
+    """What counts is the PATH of the person, which this process may not share."""
+    monkeypatch.setattr(path_shim, "_shell_finds_us", lambda env: "FINDS_US" in env)
+    env = {**repos.bare, **({"FINDS_US": "1"} if on_path else {})}
     ctx = ctx_factory(run=run, env=env, interactive=True)
-    propose = path_shim.own_command("propose", KIND)
+    name = "embeddington" if on_path else path_shim.own_command()
+    propose = f"{name} propose {KIND}"
     with pytest.raises(SetupError) as caught:
         pending.propose(ctx, KIND, {"file": "a"}, why="")
     assert caught.value.fix.endswith(propose) and caught.value.fix_command == propose
@@ -536,7 +540,7 @@ def test_the_commands_work_in_this_persons_terminal(repos, ctx_factory):
     assert failed(ctx).fix_command == propose
     (repos.clone / ".git" / "index.lock").unlink()
     repos.git(repos.clone, "checkout", "-q", "--detach")
-    assert way_out(ctx).endswith(f"then run `{path_shim.own_command('update')}`.")
+    assert way_out(ctx).endswith(f"then run `{name} update`.")
 
 
 @pytest.mark.parametrize(
@@ -819,6 +823,60 @@ def test_an_offer_that_cannot_be_kept_does_not_stop_the_update(update, person, r
         folder.chmod(0o700)
     assert text.count(f"Your own edits in 1 file {SAID}") == 1
     assert "approve" not in text and "Data:" in text
+
+
+XCRUN = "xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools)"
+
+
+@pytest.fixture
+def broken_git(ctx_factory, repos, monkeypatch):
+    """An install after a pull that failed, whose every git command gives this answer."""
+
+    def make(answer):
+        def git(_cmd, **_how):
+            return answer
+
+        ctx = ctx_factory(run=git, env=repos.bare, platform="darwin")
+        monkeypatch.setattr(cli, "_engine_context", lambda *_a: ctx)
+        real = cli._production_deps(ctx.repo_root, SimpleNamespace(yes=True), git)
+        record = {"at": datetime.now(timezone.utc).isoformat(), "pull": "failed"}
+        up = InstallState(True, True, True, True, True, True)
+        deps = make_deps(Recorder(state=up, update_record=record))
+        deps["own_edits"], deps["git_pull"] = real["own_edits"], real["git_pull"]
+        return ctx, deps
+
+    return make
+
+
+NO_GIT = RunResult(127, "", "command not found: git")
+
+
+def test_status_without_git(broken_git):
+    ctx, deps = broken_git(NO_GIT)
+    doc = status.collect_status(
+        deps, run=ctx.run, repo_root=ctx.repo_root, env=ctx.env, home=ctx.home, platform="linux"
+    )
+    assert doc["updates"]["code_stuck"] == "other"
+
+
+@pytest.mark.parametrize("argv", [[], ["--start", "--yes"], ["--uninstall"], ["--update", "--yes"]])
+def test_the_wizard_without_git(broken_git, argv):
+    _ctx, deps = broken_git(NO_GIT)
+    out = Console(file=io.StringIO(), width=1000)
+    assert cli.main(argv, console=out, deps=deps, input_fn=lambda: "q") == 0
+    assert "EMB-11" not in out.file.getvalue()
+
+
+@pytest.mark.parametrize("argv", [["--start", "--yes"], ["--update", "--yes"]])
+def test_the_wizard_with_a_git_that_cannot_run(broken_git, argv):
+    """Neither the clone nor an edit is blamed."""
+    _ctx, deps = broken_git(RunResult(1, "", XCRUN))
+    out = Console(file=io.StringIO(), width=1000)
+    assert cli.main(argv, console=out, deps=deps, input_fn=lambda: "q") == 0
+    text = out.file.getvalue()
+    assert text.count(f"git can't run (\"{XCRUN}\"), so an update can't bring new code.") == 1
+    assert "Try `xcode-select --install`. Get git to work here, then run `" in text
+    assert "isn't on a branch" not in text and "local changes" not in text
 
 
 class Other(edits_change.EditsAside):

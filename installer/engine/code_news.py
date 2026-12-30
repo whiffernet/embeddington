@@ -101,6 +101,12 @@ def followed(ctx):
             "then try again.",
         )
     if head.rc == 1:
+        # A Mac also answers 1 when a system upgrade took the tools that its git needs.
+        broken = _git(ctx, "version")
+        if broken.rc != 0:
+            said = display.one_line(broken.err.partition("\n")[0], limit=NOTE_LIMIT)
+            todo = " Try `xcode-select --install`." if ctx.platform == "darwin" else ""
+            return None, f'git can\'t run ("{said}"), {NO_NEW_CODE}{todo}'
         return None, f"This clone isn't on a branch, {NO_NEW_CODE}{see_more(ctx)}"
     if head.rc != 0:
         return None, f"git can't read this folder, {NO_NEW_CODE}"

@@ -348,10 +348,14 @@ def _own_edits(ctx, *, pulled=False):
     Returns:
         ``(count, id, why)``: in how many files edits can be set aside, the id of the change
         that waits to do so or None, and what else is in the way and how to solve it or None.
+        Without git nothing is known, and what asks this goes on.
     """
     from installer.engine import edits_change, pending
 
-    files, why_not = edits_change.looked(ctx, pulled=pulled)
+    try:
+        files, why_not = edits_change.looked(ctx, pulled=pulled)
+    except errors.SetupError:
+        return 0, None, None
     waiting = (p.id for p in pending.list_proposals(ctx) if p.kind == edits_change.KIND)
     return (
         len(files),

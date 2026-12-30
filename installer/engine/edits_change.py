@@ -55,12 +55,14 @@ def looked(ctx, *, pulled=False):
         if state in _UNMERGED:
             said = f"git still counts {_shown(name)} as unsettled, {code_news.NO_NEW_CODE}"
             return _stopped(ctx, said + code_news.see_more(ctx), f"Edit it, run {_add(ctx, name)}")
-    # Not earlier: with a merge or such a file in the clone, git stops before it asks anybody.
-    if pulled and _commit(ctx, "FETCH_HEAD") is None:
-        return [], None
     where, reason = code_news.followed(ctx)
     if where is None:
-        return _stopped(ctx, reason, "Get this folder back on the published branch")
+        works = _commit(ctx, "HEAD") is not None
+        back = "Get this folder back on the published branch"
+        return _stopped(ctx, reason, back if works else "Get git to work here")
+    # Not earlier: what is above stops a pull whether or not it reaches anybody.
+    if pulled and _commit(ctx, "FETCH_HEAD") is None:
+        return [], None
     theirs = _published(ctx)
     if theirs is None:
         return [], None
