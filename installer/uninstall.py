@@ -144,7 +144,8 @@ def desktop_removal_steps(home, platform, read_clients, repo_root):
     Uninstall never edits Desktop's config: these are steps for a person. Claude Desktop
     counts as wired when its config has our `embeddington-local` entry, or when it has
     connected to this clone or to a server the record doesn't name (an extension install
-    leaves no trace in the config). macOS only.
+    leaves no trace in the config). One that connected to a folder that is gone counts too: it
+    points nowhere, whoever it belonged to. macOS only.
 
     Args:
         home: the user's home directory.
@@ -159,7 +160,12 @@ def desktop_removal_steps(home, platform, read_clients, repo_root):
         return []
     config_path = Path(home) / desktop.CONFIG_RELPATH
     has_entry = desktop.config_has_our_entry(config_path)
-    if not (has_entry or desktop.desktop_server(read_clients, repo_root)):
+    clients = read_clients()
+    connected = desktop.desktop_server(lambda: clients, repo_root) or any(
+        mcp_clients.names_a_gone_folder(clients.get(name, {}))
+        for name in desktop.DESKTOP_CLIENT_NAMES
+    )
+    if not (has_entry or connected):
         return []
     steps = ["In Claude Desktop, open Settings > Extensions; if embeddington is there, remove it."]
     if has_entry:

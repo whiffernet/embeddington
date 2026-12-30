@@ -201,3 +201,26 @@ def test_a_moved_clones_old_connections_are_no_longer_its_own(tmp_path):
 def test_a_folder_no_path_can_hold_is_only_another_server():
     entry = {"last_seen": NOW.isoformat(), "servers": {"/clones/\0": NOW.isoformat()}}
     assert mcp_clients.seen_by(entry, "/clones/one") is None
+
+
+def test_an_entry_names_a_gone_folder_only_when_it_surely_is(tmp_path, monkeypatch):
+    here = tmp_path / "here"
+    here.mkdir()
+    (tmp_path / "file").write_text("")
+
+    def gone(*folders):
+        return mcp_clients.names_a_gone_folder({"servers": {str(f): NOW for f in folders}})
+
+    assert not gone(here)
+    assert gone(tmp_path / "moved") and gone(here, tmp_path / "moved")
+    assert gone(tmp_path / "file" / "clone")
+    assert not mcp_clients.names_a_gone_folder({}), "it names none"
+    assert not mcp_clients.names_a_gone_folder({"servers": ["/moved"]}), "it names none"
+
+    def refuse(path, *args, **kwargs):
+        raise PermissionError(13, "Operation not permitted", str(path))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mcp_clients.os, "stat", refuse)
+        unsure = gone(here)
+    assert not unsure, "a folder we may not look into can still be there"

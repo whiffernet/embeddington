@@ -8,7 +8,7 @@ can import it.
 
 Several installs can share one state folder, so an entry also says which of them answered:
 ``servers`` maps each clone's root to when it last did. An entry without it was written by
-a server from before that, and can't tell; `seen_by` is the one place that reads it.
+a server from before that, and can't tell; only `seen_by` and `names_a_gone_folder` read it.
 
 Everything is advisory: writing never raises, and a missing, unreadable or corrupt file
 reads as "no clients seen".
@@ -125,6 +125,26 @@ def seen_by(entry, repo_root):
     here = _folder(repo_root)
     stamps = [str(stamp) for root, stamp in servers.items() if _folder(root) == here]
     return (max(stamps, key=_time), True) if stamps else None
+
+
+def names_a_gone_folder(entry):
+    """Whether an install that an entry names is no longer in the folder it answered from.
+
+    Args:
+        entry: one client's entry from `read_clients`.
+
+    Returns:
+        True when one of the folders is gone, as after a move; False when the entry names
+        none, or when a folder can't be looked into, since it may still be there.
+    """
+    for root in _servers(entry):
+        try:
+            os.stat(root)
+        except (FileNotFoundError, NotADirectoryError):
+            return True
+        except (OSError, ValueError):
+            continue
+    return False
 
 
 def record_client(name, version, *, server=None, env=None, home=None, now=None):

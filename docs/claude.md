@@ -81,8 +81,9 @@ wired. If your state dir isn't the default, the entry carries `EMBEDDINGTON_HOME
 because Desktop started from the Dock doesn't see your shell's variables.
 
 On a Mac, uninstall doesn't change Claude Desktop's settings. When Claude Desktop still has
-this embeddington, it prints the steps to remove it there (Settings > Extensions, and the
-`embeddington-local` entry in its config file if there is one).
+this embeddington, or one whose folder is gone (as after a move), it prints the steps to remove
+it there (Settings > Extensions, and the `embeddington-local` entry in its config file if there
+is one).
 
 ## The tools
 
