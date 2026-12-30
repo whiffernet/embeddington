@@ -13,17 +13,30 @@ import shlex
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
-from installer import cli, command, docker_ladder, docker_probe
+from installer import cli, command, desktop, disk_room, docker_ladder, docker_probe
+from installer.claude_step import WiringResult
 from installer.engine import cards, findings, jsonout, plan, progress, settings
 from installer.engine.levels import Level
 from installer.errors import SetupError
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun, _state_dir_in_tmp, pauses  # noqa: F401 - autouse
 from tests.installer.engine.conftest import ctx_factory  # noqa: F401 - the fixtures below use it
-from tests.installer.engine.test_apply import answers_main, box  # noqa: F401 - a fixture
+from tests.installer.engine.test_apply import (  # noqa: F401 - fixtures
+    QUIET,
+    answers_main,
+    apply,
+    box,
+    desktop_box,
+)
+from tests.installer.engine.test_company_certificate import (  # noqa: F401 - fixtures
+    MacRun,
+    _untrusted,
+    mac,
+)
 from tests.installer.engine.test_json_purity import (  # noqa: F401 - fixtures
     _nothing_of_this_clone_is_masked_with,
     machine,
@@ -127,13 +140,13 @@ def _holds(doc, path):
 
 def _plans(ctx_factory, tmp_path):  # noqa: F811
     """The plans of a new Mac, a Mac with nothing to run containers, and an existing install."""
-    mac = with_index(ctx_factory, platform="darwin", have=("brew", "claude"))
+    new_mac = with_index(ctx_factory, platform="darwin", have=("brew", "claude"))
     desktop = tmp_path / "home" / "Library" / "Application Support" / "Claude"
     bare = make(ctx_factory, platform="darwin", have=("brew", "claude"), exists=[desktop])
     linux = make(ctx_factory)
     old = make(ctx_factory, exists=finished(tmp_path))
     return [
-        plan.build_install_plan(mac, launcher=True, runtimes=[rt()]),
+        plan.build_install_plan(new_mac, launcher=True, runtimes=[rt()]),
         plan.build_install_plan(bare, launcher=True, runtimes=[]),
         plan.build_install_plan(linux, launcher=False, runtimes=[]),
         plan.build_install_plan(old, launcher=False, runtimes=[rt()]),
@@ -202,7 +215,7 @@ _READS = {
     "Start it": ("started", "card"),
     "Look at how it is going": ("started", "status"),
     "Read the result": ("status", "result", "plan"),
-    "Hand over what waits": ("pending", "result"),
+    "Hand over what waits": ("pending", "result", "started"),
     "Prove that it works": ("check", "plan"),
     "Upgrade": ("status", "result", "plan"),
     "When something fails": ("card", "check", "result", "bundle"),
@@ -368,6 +381,85 @@ def test_exit_3_at_the_receipt_is_a_finished_install(  # and anywhere else it is
     assert "If `run.step` is `receipt`, the install is done." in said
 
 
+def _words_for_a_fault():
+    """What the guide quotes as the signs of a receipt line that did go wrong."""
+    [sentence] = re.findall(r"a line with ([^.]*) did go wrong", _prose("Read the result"))
+    return re.findall(r'"([^"]+)"', sentence)
+
+
+def _faulty(line):
+    return any(words in line for words in _words_for_a_fault())
+
+
+@pytest.mark.parametrize(
+    ("answers", "code"), [(["updates=on"], 3), (list(QUIET), 0)], ids=["3", "0"]
+)
+@pytest.mark.parametrize(
+    "wiring",
+    [WiringResult("installed", "deps", "not-offered"), WiringResult("installed", "verified", "?")],
+    ids=["the-server-fails", "claude-refuses"],
+)
+def test_a_connection_that_went_wrong_shows_only_in_its_receipt_line(
+    box, monkeypatch, capsys, answers, code, wiring  # noqa: F811
+):  # fmt: skip
+    b = box()
+    b.deps["claude_wiring"] = lambda *_a: wiring
+    monkeypatch.setattr("installer.claude_step.register_user_scope", lambda *_a: False)
+    argv = [part for answer in ["claude_code=yes", *answers] for part in ("--answer", answer)]
+    assert answers_main(b, monkeypatch, ["install", *argv, "--json"]) == code
+    doc = json.loads(capsys.readouterr().out)
+    assert (doc["ok"], doc["errors"], doc["exit_code"]) == (True, [], code)
+    [line] = [line for line in doc["receipt"] if _faulty(line)]
+    assert line.startswith("Claude Code: ") and "Run embeddington-setup to try again." in line
+    said = _prose("Read the result")
+    assert "Whatever the `exit_code`, a line with" in said and "Nothing failed" not in said
+    assert "with what it says to do" in said
+
+
+@pytest.mark.parametrize("fault", ["deps", "check", "write", "open"])
+def test_a_claude_desktop_that_was_not_set_up_shows_only_there_too(
+    box, monkeypatch, fault  # noqa: F811
+):  # fmt: skip
+    b, _config = desktop_box(box)
+    if fault == "deps":
+        b.deps["mcp_deps_installed"] = lambda: False
+        b.deps["resync_mcp_deps"] = lambda _console: "failed"
+    elif fault == "check":
+        b.deps["smoke_test_server"] = lambda: ("deps", "no module named mcp")
+    elif fault == "write":
+        monkeypatch.setattr(desktop, "build_bundle", Mock(side_effect=OSError("full")))
+    else:
+        monkeypatch.setattr(desktop, "open_bundle", lambda *_a: False)
+    result = apply(b, "claude_desktop=extension", *QUIET)
+    assert (result["exit_code"], result["errors"]) == (0, [])
+    [line] = [line for line in result["receipt"] if _faulty(line)]
+    assert line.startswith("Claude Desktop: ") and "Later, run: " in line
+
+
+def test_a_good_install_has_no_such_line_but_for_what_was_chosen(box):  # noqa: F811
+    b, _config = desktop_box(box)
+    result = apply(b, "claude_code=yes", "claude_desktop=extension", "updates=on")
+    assert result["exit_code"] == 3
+    assert [line for line in result["receipt"] if _faulty(line)] == []
+    refused = apply(box(), "claude_code=no", *QUIET)
+    assert [line for line in refused["receipt"] if _faulty(line)] == [
+        "Claude Code: not connected, as answered."
+    ]
+    assert "unless it's what they chose" in _prose("Read the result")
+
+
+def test_a_certificate_that_waits_is_no_fault_of_the_model(box, mac):  # noqa: F811
+    b = box(platform="darwin")
+    b.ctx.run.__class__, b.ctx.run.cert = MacRun, mac().run.cert
+    b.deps["wait_for_services"] = _untrusted(9)
+    b.deps["trust_certificate"] = lambda *_a: False
+    result = apply(b, *QUIET)
+    assert (result["exit_code"], result["errors"]) == (3, [])
+    [line] = [line for line in result["receipt"] if line.startswith("The search model")]
+    said = '"The search model can\'t download" then means that it waits for the certificate'
+    assert line.startswith("The search model can't download") and said in _prose("Read the result")
+
+
 def _blocked_docker(b):
     """The real ladder on a Docker that is installed and running, and refuses this user."""
     said = (
@@ -472,8 +564,11 @@ def test_a_time_counts_only_with_the_nightly_update_on(box, monkeypatch, capsys)
 
 
 def test_a_warning_on_stderr_is_one_the_launcher_gives():
-    assert "`warning:`" in _text()
-    assert re.search(r'^\s*say "warning: ', (_ROOT / "install.sh").read_text(), re.M)
+    """Most go on over more lines, and only the first has the word."""
+    launcher = (_ROOT / "install.sh").read_text(encoding="utf-8")
+    assert re.search(r'^\s*say "warning: [^\n]*\n\s*say "         ', launcher, re.M)
+    said = " ".join(_text().split())
+    assert "that starts with `warning:` is for the person, with the lines under it" in said
 
 
 def test_a_finding_that_only_warns_has_no_false_to_go_by(ctx_factory):  # noqa: F811
@@ -495,6 +590,49 @@ def test_what_comes_on_top_of_the_releases_is_what_the_docs_list():
     sizes = [re.search(rf"^\| {re.escape(p)}.*~([\d.]+) GB", table, re.M)[1] for p in parts]
     asked = _prose("Ask the person, and write down the answers")
     assert f"about {sum(map(float, sizes)):.0f} GB on disk" in asked
+
+
+def test_the_room_a_first_install_takes_on_a_mac_is_the_measured_one():
+    """On a Mac all of it lands in the container runtime's own disk, which only grows."""
+    asked = _prose("Ask the person, and write down the answers")
+    most = disk_room.FIRST_ON_A_MAC.can_take_gb
+    assert f"On a Mac, a first install can take {most} GB at its fullest" in asked
+    assert "that room doesn't come back by itself" in asked
+    assert disk_room.USUAL.can_take_gb is None  # nowhere else was it measured to
+
+
+def test_not_every_preview_first_action_ends_up_among_what_waits(box):  # noqa: F811
+    """The extension opens its own window, and Colima's steps are only in the receipt."""
+    said = "`preview-first` ones need the person (step 7 or the receipt)"
+    assert said in _prose("Make a plan")
+    for machine_of, answer, action, line in (
+        (
+            lambda: desktop_box(box)[0],
+            "claude_desktop=extension",
+            "desktop-config",
+            plan.DESKTOP_CLICK,
+        ),
+        (
+            lambda: box(platform="darwin", have=("brew", "claude"), runtimes=[]),
+            "runtime=install:colima",
+            "runtime:colima",
+            plan.colima_steps()[0],
+        ),
+    ):
+        b = machine_of()
+        doc = plan.build_install_plan(b.ctx, launcher=False)
+        answers = plan.parse_answers(doc, [answer, *QUIET])
+        actions = plan.actions_for_answers(b.ctx, answers, launcher=False)
+        assert {a["id"]: a["level"] for a in actions}[action] == Level.PREVIEW_FIRST
+        result = apply(b, answer, *QUIET)
+        assert line in result["receipt"] and result["pending"] == []
+
+
+def test_the_person_has_a_way_out_when_their_terminal_lacks_the_command(documents):  # noqa: F811
+    said = _prose("Hand over what waits")
+    assert "or with the path in `check_with` if their terminal doesn't find `embeddington`" in said
+    program = shlex.split(documents["started"]["check_with"])[0]
+    assert Path(program).is_absolute() and Path(program).name == "embeddington"
 
 
 def test_every_address_is_the_launchers_or_a_file_of_this_repo():

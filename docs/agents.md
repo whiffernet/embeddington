@@ -5,7 +5,7 @@ ServiceNow docs there, in containers, and connects it to Claude. It runs on macO
 everything inside WSL2). Take the steps in order. Each command prints one JSON document on stdout and the rest
 on stderr. An `error` in a document means that it failed: go to step 10. If stdout is empty, the command
 wasn't found or fetched, or its version is too old to know an option (exit code `2`). A line on stderr that
-starts with `warning:` is for the person: pass it on.
+starts with `warning:` is for the person, with the lines under it.
 
 ## 1. Is it installed already?
 
@@ -14,10 +14,9 @@ embeddington status --json
 ~/.local/bin/embeddington status --json
 ```
 
-Try the second if the shell can't find the first. If it finds neither, go to step 2. If one answers, `version`
-is what is installed and `install_path` is where; to upgrade it, go to step 9. If `run.state` is `running`, an
-install or upgrade is going on: follow it from step 5, with the command that answered. An old version has no
-`run`: then nothing is running.
+Try the second if the first isn't found. If neither is, go to step 2. If one answers, `version` is what is
+installed and `install_path` is where; to upgrade it, go to step 9. If `run.state` is `running`, an install or
+upgrade is going on: follow it from step 5, with the command that answered. Without a `run`, nothing is.
 
 ## 2. Make a plan
 
@@ -26,9 +25,9 @@ curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/instal
 ```
 
 Give it a few minutes: the first time, it may download a Python. It changes nothing but its own cache,
-`~/.cache/embeddington`. Of the `findings`, tell the person each one whose `ok` is `false`, which blocks the
-install or hurts it, and each one whose `state` is `WARN`. `actions` is what would happen with the `default`
-answers: the install does those with the `level` `just-do-it`; `preview-first` ones wait for step 7.
+`~/.cache/embeddington`. Of the `findings`, tell the person each whose `ok` is `false`, which blocks the
+install or hurts it, and each whose `state` is `WARN`. `actions` is what happens with the `default` answers,
+by `level`: the install does `just-do-it` ones; `preview-first` ones need the person (step 7 or the receipt).
 
 ## 3. Ask the person, and write down the answers
 
@@ -36,9 +35,10 @@ Put every question to the person; in Claude Code, use your question tool, in bat
 Show the `prompt` and the `options` in their order, each `label` with its `reason`: the recommended one comes
 first. Never take a `default` without asking. Pass on what an answer costs: `releases` gives each download and
 the disk space. On top come the containers and the search model, about 4 GB on disk, and a container runtime
-if there is none. Three also take the person's own words: `install_dir` (a full path), `releases` (names with
-commas between them) and `updates_time` (24-hour, like 07:30: write the time, not `other`, and leave it out
-when `updates` is `off`). A computer that is asleep at that time skips that night.
+if there is none. On a Mac, a first install can take 30 GB at its fullest, and that room doesn't come back by
+itself. Three also take the person's own words: `install_dir` (a full path), `releases` (names with commas
+between them) and `updates_time` (24-hour, like 07:30: write the time, not `other`, and leave it out when
+`updates` is `off`). A computer that is asleep at that time skips that night.
 
 Write one JSON object to `~/embeddington-answers.json`: the `id` of each question the plan asked, with the
 `value` they chose. Keep it until the install is done. An example; your plan may ask and offer other things:
@@ -75,24 +75,26 @@ every step, where the shell doesn't find `embeddington`, use the full path that 
 
 ## 6. Read the result
 
-`stopped`: the run was cut off, for example because the computer was turned off. Give the command that started
-it again, with the same answers. `finished`: read `run.result`. Its `receipt` is what the run did, line by
-line: read it back in plain words. The `exit_code`:
+`stopped`: the run was cut off, for example by a restart. Start it again, with the same answers. `finished`:
+read `run.result`. Its `receipt` is what the run did, line by line: read it back in plain words. Whatever the
+`exit_code`, a line with "not connected", "not set up", "failed", "couldn't", "wouldn't" or "didn't stick" did
+go wrong, unless it's what they chose: tell the person, with what it says to do. The `exit_code`:
 
 - `0`: done.
-- `3`: something waits for the person (step 7). A good install usually ends like this. Nothing failed, even if
-  a line sounds like it. If `run.step` is `receipt`, the install is done. If it is another step or `null`, it
-  stopped to wait: the person does what the receipt asks, then you run step 4 again. After a stop for a
-  container runtime, first set `runtime` to `use` in the answers file: the old answer can stop it there again.
+- `3`: something waits for the person (step 7). A good install usually ends like this, with `errors` empty.
+  "The search model can't download" then means that it waits for the certificate. If `run.step` is `receipt`,
+  the install is done. If it is another step or `null`, it stopped to wait: the person does what the receipt
+  asks, then you run step 4 again. After a stop for a container runtime, first set `runtime` to `use` in the
+  answers file: the old answer can stop it there again.
 - `1`: something failed. `errors` has a card for each problem (step 10).
 
 ## 7. Hand over what waits
 
 `embeddington pending --json` lists it: each change under `pending` has a `why`, the command `approve_with`
-and a `preview` with a `title`, `steps` and what is true `before` and `after`. It can be a container runtime
-to install, a company certificate, daily updates, a line in the shell profile or Claude Desktop's config. Tell
-the person what each one does and all that it asks of them: OrbStack, for one, has to be opened once. Then
-hand over `approve_with` as given:
+and a `preview` with a `title`, `steps` and what is true `before` and `after`. It can be a container runtime,
+a company certificate, daily updates, a line in the shell profile or Claude Desktop's config. Tell the person
+what each one does and all it asks of them: OrbStack, for one, has to be opened once. Then hand over
+`approve_with` as given, or with the path in `check_with` if their terminal doesn't find `embeddington`:
 
 > This needs your OK. Run this in your own terminal: `APPROVE_WITH`. It shows what will change and asks you.
 
@@ -133,7 +135,6 @@ status, recent errors and logs. Secrets are masked, but the person should look t
 ## Never
 
 - Delete or overwrite data: no `embeddington uninstall`, `--really-delete-data` or `--force-baseline`.
-- Approve for the person, or answer a question about a certificate for them. Don't fake a terminal to do it,
-  with `script`, `expect` or a pseudo-terminal.
+- Approve or answer about a certificate for the person, or fake a terminal to do it (`script`, `expect`).
 - Edit `consumer/.env`, or show what is in it: it holds the passwords.
 - Change the settings of a container runtime without asking.
