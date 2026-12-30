@@ -129,6 +129,19 @@ def _domain(uid):
     return f"gui/{os.getuid() if uid is None else uid}"
 
 
+def desktop_login(run, *, uid=None):
+    """True while the user is logged in on the Mac's desktop, where launchd can load a job.
+
+    Args:
+        run: runner.run-compatible callable.
+        uid: The user's id (default: os.getuid()).
+
+    Returns:
+        Whether ``gui/<uid>`` exists. Only the exit code is read.
+    """
+    return run(["launchctl", "print", _domain(uid)]).rc == 0
+
+
 def _write(path, data):
     """Put ``data`` at ``path`` in one step, mode 0644. Raises OSError."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -176,16 +189,16 @@ def _bootstrap(run, path, domain, sleep):
     return res
 
 
-def _load(run, path, domain, sleep):
+def _load(run, path, uid, sleep):
     """Make launchd use the file at ``path``; return the outcome. Raises EMB-62."""
+    domain = _domain(uid)
     target = f"{domain}/{LABEL}"
     # A label that was ever disabled can't be bootstrapped until it is enabled again.
     enabled = run(["launchctl", "enable", target])
     if enabled.rc == 127:
         raise _launchctl_error("launchctl enable", enabled)
-    # gui/<uid> exists only while the person is logged in on the desktop. Without it,
-    # launchd loads the file by itself at the next login.
-    if run(["launchctl", "print", domain]).rc != 0:
+    # Without a desktop login, launchd loads the file by itself at the next one.
+    if not desktop_login(run, uid=uid):
         return "installed-next-login"
     run(["launchctl", "bootout", target])  # fails when the job isn't loaded: fine
     res = _bootstrap(run, path, domain, sleep)
@@ -256,7 +269,7 @@ def install(
     except OSError as err:
         raise _file_error(path, err) from err
     try:
-        return _load(run, path, _domain(uid), sleep)
+        return _load(run, path, uid, sleep)
     except SetupError as err:
         # Only `bootstrap` fails after `bootout` has unloaded the old job.
         unloaded = err.evidence.command == "launchctl bootstrap"

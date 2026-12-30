@@ -46,7 +46,7 @@ from installer import (
     ui,
     update_record,
 )
-from installer.cron import cron_line, install_cron, refresh_cron_line
+from installer.cron import cron_line, refresh_cron_line
 
 
 def _state_dir():
@@ -248,11 +248,11 @@ def offer_nightly(console, ctx, *, assume_yes, input_fn):
     Args:
         console: rich Console.
         ctx: The EngineContext.
-        assume_yes: True for an unattended run, which never touches the crontab here.
+        assume_yes: True for an unattended run, which never touches the schedule here.
         input_fn: prompt reader.
 
     Returns:
-        `cron.install_cron`'s outcome, or "turned-off" for an unattended run that leaves
+        `schedule.offer`'s outcome, or "turned-off" for an unattended run that leaves
         a turned-off nightly update alone.
     """
     from installer.engine import settings
@@ -260,7 +260,7 @@ def offer_nightly(console, ctx, *, assume_yes, input_fn):
     turned_off = settings.nightly_turned_off(ctx)
     if assume_yes and turned_off:
         return "turned-off"
-    outcome = install_cron(
+    outcome = schedule.offer(
         console,
         ctx.run,
         ctx.repo_root,
@@ -271,7 +271,7 @@ def offer_nightly(console, ctx, *, assume_yes, input_fn):
         env=ctx.env,
         home=ctx.home,
     )
-    if outcome in ("installed", "installed-cron-down"):
+    if outcome in ("installed", "installed-cron-down", "installed-next-login"):
         settings.remember(ctx, "updates.enabled", "on")
     elif outcome == "declined":
         settings.remember(ctx, "updates.enabled", "off")
@@ -518,18 +518,21 @@ def _render_rows(console, results):
             console.print(f"  [yellow]{r.name}:[/yellow] {escape(r.fix)}")
 
 
-def _cron_receipt(outcome, repo_root):
+def _cron_receipt(outcome, repo_root, platform=None):
     """Render the receipt's auto-updates line for an offer_nightly outcome.
 
     Args:
         outcome: the string offer_nightly returned.
         repo_root: the clone root (for the manual line when not enabled).
+        platform: "darwin", "linux" or "wsl2" (default: sys.platform).
 
     Returns:
         A ready-to-print receipt fragment.
     """
-    if outcome in ("installed", "installed-cron-down"):
+    if outcome in ("installed", "installed-cron-down", "installed-next-login"):
         line = "  Auto-updates: enabled (daily 06:00). Remove with embeddington-setup --uninstall."
+        if outcome == "installed-next-login":
+            line += f"\n    {schedule.NEXT_LOGIN}"
         if outcome == "installed-cron-down":
             # Generic-correct: do NOT hardcode a start command — macOS has no `service`,
             # and WSL2 needs more than starting cron. Point at the per-platform notes.
@@ -542,6 +545,11 @@ def _cron_receipt(outcome, repo_root):
     if outcome == "turned-off":
         return (
             "  Auto-updates: off, as you chose. To turn them on: "
+            "embeddington settings set updates.enabled on"
+        )
+    if (sys.platform if platform is None else platform) == "darwin":
+        return (
+            "  Auto-updates: not set up. To enable later: "
             "embeddington settings set updates.enabled on"
         )
     return (
@@ -882,7 +890,7 @@ def _update_receipt(
             single-release feed's retirement line) when there are any.
         points, entities: proof-of-life counts.
         mcp_changed: True if mcp/ changed in this pull (drives the restart hint).
-        cron_outcome: install_cron's or refresh_cron_line's return, or None if not
+        cron_outcome: offer_nightly's or refresh_cron_line's return, or None if not
             offered.
         repo_root: the clone root (unused today; kept for symmetry with _cron_receipt).
         wiring: the WiringResult from the Claude step, or None.
@@ -919,6 +927,8 @@ def _update_receipt(
         )
     if cron_outcome in ("installed", "installed-cron-down"):
         heavy.append("  Auto-updates: enabled (daily 06:00)")
+    if cron_outcome == "installed-next-login":
+        heavy.append(f"  Auto-updates: enabled (daily 06:00). {schedule.NEXT_LOGIN}")
     if cron_outcome == "refreshed":
         heavy.append("  Auto-updates: cron refreshed to the current self-upgrading form")
     if wiring is not None and wiring.registration == "refreshed":

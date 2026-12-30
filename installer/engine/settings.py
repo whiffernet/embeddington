@@ -268,29 +268,22 @@ def _default_updates_time(_ctx):
 
 
 def _apply_updates_time(ctx, value):
-    """Rewrite the time on an existing crontab line, at once; with none, do nothing.
+    """Rewrite the time of the schedule that is there, at once; with none, do nothing.
 
     Raises:
-        SetupError: EMB-62 when the crontab couldn't be read (with what ``crontab -l``
-            said as evidence) or rewritten.
+        SetupError: EMB-62 when the crontab or a Mac's agent couldn't be read or rewritten.
     """
-    from installer import cron
+    from installer import schedule
 
-    outcome = cron.refresh_cron_line(
+    schedule.set_time(
         ctx.run,
         ctx.repo_root,
-        time=value,
+        value,
         which=ctx.which,
-        strict=True,
+        platform=ctx.platform,
         env=ctx.env,
         home=ctx.home,
     )
-    if outcome == "failed":
-        raise SetupError(
-            "EMB-62",
-            "Couldn't write the crontab, so the update time wasn't changed.",
-            "Change the time yourself with `crontab -e`, or try again.",
-        )
 
 
 def _spec(
@@ -412,7 +405,7 @@ _SPECS = (
 SETTINGS: dict[str, SettingSpec] = {spec.key: spec for spec in _SPECS}
 
 # key -> callable(ctx, value) run before a just-do-it value is saved. A key with none is
-# just saved. ``updates.time`` rewrites the time on an existing crontab line.
+# just saved. ``updates.time`` rewrites the time of an existing schedule.
 APPLIERS: dict[str, Callable[[EngineContext, str], object]] = {"updates.time": _apply_updates_time}
 
 # Settings whose live value is read from the schedule: it outranks anything saved.

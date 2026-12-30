@@ -478,3 +478,10 @@ def test_a_file_that_was_not_ours_is_put_back_and_not_loaded(tmp_path):
         install(run, tmp_path)
     assert run.verbs().count("bootstrap") == 1
     assert path.read_bytes() == other
+
+
+@pytest.mark.parametrize("rc, there", [(0, True), (125, False), (127, False)])
+def test_the_desktop_login_is_read_from_the_exit_code_alone(rc, there):
+    run = Launchctl(print=RunResult(rc, "state = not an interface", "no"))
+    assert launchd.desktop_login(run, uid=UID) is there
+    assert run.calls == [["launchctl", "print", DOMAIN]]

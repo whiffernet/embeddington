@@ -1,8 +1,8 @@
-"""One door for reading the nightly schedule, whichever of the two schedulers holds it.
+"""One door for the nightly schedule, whichever of the two schedulers holds it.
 
 A Mac can have our launchd agent (`installer.launchd`) or, from before that existed, our
 crontab line (`installer.cron`). Linux and WSL2 only ever have the line, and nothing here
-looks for an agent there. Everything here reads; nothing changes a schedule.
+looks for an agent there. A Mac is turned on with the agent alone, and its cron line goes.
 
 ``platform`` is "darwin", "linux" or "wsl2" (from an EngineContext) or a `sys.platform`
 name; None means `sys.platform`. ``home`` is the user's home directory (None: Path.home()).
@@ -10,7 +10,11 @@ name; None means `sys.platform`. ``home`` is the user's home directory (None: Pa
 
 import sys
 
-from installer import cron, launchd
+from installer import cron, launchd, ui
+from installer.errors import SetupError
+
+NEXT_LOGIN = "They start the next time you log in on this Mac's desktop."
+_REMOVE_LINE = "Remove the embeddington line yourself with `crontab -e`."
 
 
 def _is_mac(platform):
@@ -110,3 +114,236 @@ def place(name):
         ``"a launchd agent"`` or ``"your crontab"``.
     """
     return "a launchd agent" if name == "launchd" else "your crontab"
+
+
+def _line_there(run):
+    """Whether a Mac's crontab has our line, read so that an unreadable one stops the change."""
+    text = cron.read_crontab(run)
+    return bool(text) and cron.has_live_line(text)
+
+
+def install(run, repo_root, *, time, which=None, platform=None, env=None, home=None):
+    """Turn the nightly update on, without asking anything.
+
+    A Mac gets the agent, and only then loses its crontab line, so that a failure on the
+    way leaves something running.
+
+    Args:
+        run: runner.run-compatible callable.
+        repo_root: the clone root the job cd's into.
+        time: The daily run time as ``"HH:MM"``.
+        which: shutil.which-compatible; injected in tests.
+        platform: See the module docstring.
+        env: Environment mapping the state folder is resolved from (default: os.environ).
+        home: The user's home directory (default: Path.home()).
+
+    Returns:
+        "installed"; elsewhere than on a Mac also "installed-cron-down"; on a Mac where
+        nobody is logged in on the desktop "installed-next-login".
+
+    Raises:
+        SetupError: EMB-62. The message says what is scheduled afterwards.
+        ValueError: When ``time`` isn't a 24-hour time.
+    """
+    if not _is_mac(platform):
+        return cron.install_cron_line(
+            run,
+            repo_root,
+            time=time,
+            which=which,
+            platform=platform,
+            env=env,
+            home=home,
+        )
+    line = _line_there(run)
+    # A Mac used only over SSH has a working cron job; an agent there would wait for a
+    # login that may never come.
+    if line and not launchd.desktop_login(run):
+        raise SetupError(
+            "EMB-62",
+            "macOS's scheduler can only take over while someone is logged in on this Mac's "
+            "desktop, so nothing was changed and your crontab line keeps running.",
+            "Approve it again from a Terminal window on the Mac's desktop.",
+        )
+    had_agent = launchd.present(home)
+    outcome = launchd.install(run, repo_root, time=time, which=which, env=env, home=home)
+    if line:
+        try:
+            cron.remove_cron_lines(run)
+        except SetupError as err:
+            raise _line_stayed(run, time, had_agent, home, err) from err
+    return outcome
+
+
+def _line_stayed(run, time, had_agent, home, err):
+    """The error for a crontab line that couldn't go; a new agent is taken away first."""
+    if had_agent:
+        said = (
+            f"Both are set up now: the launchd agent, at {time}, and the embeddington line in "
+            "your crontab, which couldn't be removed."
+        )
+        return SetupError("EMB-62", said, _REMOVE_LINE, evidence=err.evidence)
+    try:
+        launchd.remove(run, home=home)
+    except SetupError:
+        path = launchd.agent_path(home)
+        said = (
+            "Your crontab couldn't be changed, so your crontab line keeps running, and the new "
+            f"launchd agent couldn't be taken away: {path} is still there, so macOS may run the "
+            "update too."
+        )
+        fix = f"Delete {path} yourself."
+        return SetupError("EMB-62", said, fix, evidence=err.evidence)
+    return SetupError(
+        "EMB-62",
+        "Your crontab couldn't be changed, so the nightly schedule wasn't changed and your "
+        "crontab line keeps running.",
+        "See that `crontab -e` can save (on macOS the Terminal app may need Full Disk Access), "
+        "then try again.",
+        evidence=err.evidence,
+    )
+
+
+def remove(run, *, platform=None, home=None):
+    """Turn the nightly update off: on a Mac the agent first, then a crontab line.
+
+    Args:
+        run: runner.run-compatible callable.
+        platform: See the module docstring.
+        home: The user's home directory (default: Path.home()).
+
+    Returns:
+        "removed", or "absent" when there was nothing to remove.
+
+    Raises:
+        SetupError: EMB-62. The message says what is left.
+    """
+    if not _is_mac(platform):
+        return cron.remove_cron_lines(run)
+    agent = launchd.remove(run, home=home)
+    try:
+        line = cron.remove_cron_lines(run)
+    except SetupError as err:
+        if agent == "absent":
+            raise
+        raise SetupError(
+            "EMB-62",
+            "The launchd agent is gone, but your crontab couldn't be checked and cleared, so "
+            "an embeddington line in it would still run the update.",
+            "Look with `crontab -e` and remove any embeddington line.",
+            evidence=err.evidence,
+        ) from err
+    return "removed" if "removed" in (agent, line) else "absent"
+
+
+def _set_line_time(run, repo_root, time, *, which, env, home):
+    outcome = cron.refresh_cron_line(
+        run, repo_root, time=time, which=which, strict=True, env=env, home=home
+    )
+    if outcome == "failed":
+        raise SetupError(
+            "EMB-62",
+            "Couldn't write the crontab, so the update time wasn't changed.",
+            "Change the time yourself with `crontab -e`, or try again.",
+        )
+    return outcome
+
+
+def set_time(run, repo_root, time, *, which=None, platform=None, env=None, home=None):
+    """Give the schedule that is there a new time; with none, do nothing.
+
+    Args:
+        run: runner.run-compatible callable.
+        repo_root: the clone root the job cd's into.
+        time: The new ``"HH:MM"``.
+        which: shutil.which-compatible; injected in tests.
+        platform: See the module docstring.
+        env: Environment mapping the state folder is resolved from (default: os.environ).
+        home: The user's home directory (default: Path.home()).
+
+    Returns:
+        "refreshed", "unchanged", or "absent" when nothing is scheduled.
+
+    Raises:
+        SetupError: EMB-62. On a Mac with both, the message says when only the agent has
+            the new time.
+    """
+    kw = {"which": which, "env": env, "home": home}
+    if not _is_mac(platform):
+        return _set_line_time(run, repo_root, time, **kw)
+    line = _line_there(run)
+    agent = launchd.refresh(run, repo_root, time=time, strict=True, **kw)
+    if not line:
+        return agent
+    try:
+        outcome = _set_line_time(run, repo_root, time, **kw)
+    except SetupError as err:
+        if agent == "absent":
+            raise
+        raise SetupError(
+            "EMB-62",
+            f"The launchd agent runs at {time}, but your crontab couldn't be changed, so the "
+            "embeddington line there keeps its old time.",
+            _REMOVE_LINE,
+            evidence=err.evidence,
+        ) from err
+    return "refreshed" if "refreshed" in (agent, outcome) else outcome
+
+
+def offer(
+    console,
+    run,
+    repo_root,
+    *,
+    assume_yes,
+    input_fn=input,
+    platform=None,
+    default=True,
+    env=None,
+    home=None,
+):
+    """Offer to turn the nightly update on; return the outcome. Never raises.
+
+    Args:
+        console: rich Console.
+        run: runner.run-compatible callable.
+        repo_root: the clone root the job cd's into.
+        assume_yes: unattended: skip the whole step (no prompt, nothing read or changed).
+        input_fn: prompt reader.
+        platform: See the module docstring.
+        default: What Enter answers (False for someone who turned the updates off).
+        env: Environment mapping the state folder is resolved from (default: os.environ).
+        home: The user's home directory (default: Path.home()).
+
+    Returns:
+        `cron.install_cron`'s outcomes, or on a Mac "installed-next-login".
+    """
+    if not _is_mac(platform):
+        return cron.install_cron(
+            console,
+            run,
+            repo_root,
+            assume_yes=assume_yes,
+            input_fn=input_fn,
+            platform=platform,
+            default=default,
+            env=env,
+            home=home,
+        )
+    if assume_yes:
+        return "skipped-unattended"
+    question = f"Set up daily auto-updates at {cron.DEFAULT_TIME}?"
+    if not ui.confirm(console, question, default=default, input_fn=input_fn):
+        return "declined"
+    try:
+        return install(
+            run,
+            repo_root,
+            time=cron.DEFAULT_TIME,
+            platform=platform,
+            env=env,
+            home=home,
+        )
+    except SetupError as err:
+        ui.show_error(console, err)
+        return "failed"

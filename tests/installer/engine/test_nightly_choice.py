@@ -7,10 +7,10 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from rich.console import Console
 
-from installer import cli, cron
+from installer import cli, cron, launchd
 from installer.engine import pending, settings
 from installer.state import InstallState
-from tests.installer.engine.test_appliers_schedule import CrontabRun
+from tests.installer.engine.test_appliers_schedule import CrontabRun, MacRun
 from tests.installer.test_cli import Recorder, StepRecorder, make_deps
 
 READY = InstallState(True, True, True, True, True, True)
@@ -256,3 +256,43 @@ def test_every_edit_to_the_line_names_this_installs_state_folder(ctx_factory, tm
     assert part in run.tab
     settings.set_value(ctx, "updates.time", "07:30")
     assert part in run.tab and run.tab.startswith("30 7 ")
+
+
+# --- a Mac (#213) ----------------------------------------------------------------------
+
+
+def offer_on_a_mac(ctx, *, assume_yes=False, answer="y"):
+    console = Console(file=io.StringIO(), width=200)
+    return cli.offer_nightly(console, ctx, assume_yes=assume_yes, input_fn=lambda: answer)
+
+
+def test_an_unattended_run_on_a_mac_touches_no_schedule(ctx_factory):
+    run = MacRun("")
+    ctx = ctx_factory(run=run, platform="darwin", assume_yes=True)
+    assert offer_on_a_mac(ctx, assume_yes=True) == "skipped-unattended"
+    assert run.calls == [] and not launchd.present(ctx.home) and saved(ctx) is None
+
+
+def test_a_yes_that_waits_for_the_next_login_is_remembered(ctx_factory):
+    ctx = ctx_factory(run=MacRun("", login=False), platform="darwin", interactive=True)
+    assert offer_on_a_mac(ctx) == "installed-next-login"
+    assert saved(ctx) == "on" and launchd.present(ctx.home)
+
+
+@pytest.mark.parametrize("receipt", ["install", "update"])
+def test_the_receipt_says_when_a_mac_starts(receipt):
+    if receipt == "install":
+        text = cli._cron_receipt("installed-next-login", "/opt/emb", platform="darwin")
+    else:
+        did = {"data_mode": "up_to_date"}
+        text = cli._update_receipt(did, 1, 1, False, "installed-next-login", "/opt/emb")
+    assert "enabled (daily 06:00)" in text
+    assert "They start the next time you log in on this Mac's desktop." in text
+
+
+@pytest.mark.parametrize("outcome", ["declined", "skipped-unattended", "failed"])
+def test_a_macs_receipt_names_the_setting_and_no_crontab_line(outcome):
+    text = cli._cron_receipt(outcome, "/opt/emb", platform="darwin")
+    assert text == (
+        "  Auto-updates: not set up. To enable later: embeddington settings set updates.enabled on"
+    )
