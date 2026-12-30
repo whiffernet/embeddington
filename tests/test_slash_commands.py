@@ -171,6 +171,18 @@ def test_update_tells_when_the_new_code_could_not_be_fetched(machine, capfd):  #
     )
 
 
+def test_update_tells_which_packages_could_not_be_refreshed(machine, capfd):  # noqa: F811
+    m = machine()
+    m.deps["git_changed_files"] = lambda _pre: ["pyproject.toml", "mcp/requirements.txt"]
+    m.deps["mcp_deps_installed"] = lambda: True
+    m.deps["resync_venv"] = lambda _console: RunResult(1, "", "no")
+    m.deps["resync_mcp_deps"] = lambda _console: "failed"
+    receipt = run_json(["update", "--json"], m.deps, capfd)[1]["receipt"]
+    body = _prose(_COMMANDS / "embeddington-update.md")
+    quoted = re.search(r"\*\*Packages couldn't be refreshed\*\* \(\"(.+?)\", \"(.+?)\"\)", body)
+    assert [line.startswith(said) for line, said in zip(receipt, quoted.groups())] == [True, True]
+
+
 def test_update_hands_over_the_command_the_program_gives():
     """The short name isn't found on every computer, so neither command writes it itself."""
     for stem in ("embeddington-update", "embeddington-install"):

@@ -1132,8 +1132,10 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     steps.begin("code")
     pre = deps["git_head"]()
     pull = deps["git_pull"](console)
-    kept = _Kept(console)  # what a program gets as the receipt
-    if pull.rc != 0:  # kept too: without it, the receipt of a stuck clone reads as a quiet update
+    # What a program gets as the receipt. What went wrong on the way is kept too, here and
+    # below: without it, the receipt of a stuck clone reads as a quiet update.
+    kept = _Kept(console)
+    if pull.rc != 0:
         kept.print("[yellow]git pull failed (local changes?) — updating what I can.[/yellow]")
     changed = deps["git_changed_files"](pre)  # [] when the pull failed or moved nothing
 
@@ -1154,7 +1156,7 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     ):
         resync_result = deps["resync_venv"](console)
         if resync_result.rc != 0:
-            console.print(
+            kept.print(
                 "[yellow]Dependency re-sync failed — data update continues; re-run the "
                 "installer if the wizard misbehaves.[/yellow]"
             )
@@ -1168,7 +1170,7 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     if "mcp/requirements.txt" in changed and deps["mcp_deps_installed"]():
         did["mcp_deps"] = deps["resync_mcp_deps"](console) != "failed"
         if not did["mcp_deps"]:
-            console.print(
+            kept.print(
                 "[yellow]Couldn't update the Claude server's dependencies — the graph is "
                 "unaffected; re-run and choose Repair to retry.[/yellow]"
             )

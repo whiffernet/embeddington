@@ -264,6 +264,51 @@ def test_an_update_that_could_not_get_the_new_code_says_so_first(machine, capfd)
     assert m.ctx.console.file.getvalue().count(line) == 1
 
 
+_NOT_RESYNCED = (
+    "Dependency re-sync failed — data update continues; re-run the installer if the wizard "
+    "misbehaves."
+)
+_SERVER_NOT_RESYNCED = (
+    "Couldn't update the Claude server's dependencies — the graph is unaffected; re-run and "
+    "choose Repair to retry."
+)
+
+
+@pytest.mark.parametrize(
+    ("changed", "lines"),
+    [
+        (["pyproject.toml"], [_NOT_RESYNCED]),
+        (["mcp/requirements.txt"], [_SERVER_NOT_RESYNCED]),
+        (["pyproject.toml", "mcp/requirements.txt"], [_NOT_RESYNCED, _SERVER_NOT_RESYNCED]),
+    ],
+    ids=["its-own", "the-claude-servers", "both"],
+)
+def test_an_update_that_could_not_refresh_packages_says_which_first(machine, capfd, changed, lines):
+    """New code with old packages can misbehave, and the rest of the receipt sounds fine."""
+    m = machine()
+    m.deps["run_import"] = lambda *_a, **_k: {"mode": "diffs", "applied": 0}
+    m.deps["git_changed_files"] = lambda _pre: changed
+    m.deps["mcp_deps_installed"] = lambda: True
+    m.deps["resync_venv"] = lambda _console: RunResult(1, "", "no")
+    m.deps["resync_mcp_deps"] = lambda _console: "failed"
+    code, doc = _update(m, capfd)
+    assert doc["receipt"][: len(lines)] == lines
+    assert doc["receipt"][len(lines)].startswith("Data:")
+    assert (code, doc["ok"], doc["errors"]) == (0, True, [])
+    # Printed as before: once, and where it happened, ahead of the first heading.
+    said = " ".join(m.ctx.console.file.getvalue().split())
+    for line in lines:
+        assert said.count(line) == 1 and said.index(line) < said.index("Local stack")
+
+
+def test_an_update_that_refreshed_its_packages_has_no_such_line(machine, capfd):
+    m = machine()
+    m.deps["git_changed_files"] = lambda _pre: ["pyproject.toml", "mcp/requirements.txt"]
+    m.deps["mcp_deps_installed"] = lambda: True
+    receipt = _update(m, capfd)[1]["receipt"]
+    assert not {_NOT_RESYNCED, _SERVER_NOT_RESYNCED} & set(receipt)
+
+
 def test_a_failed_pull_does_not_make_a_receipt_for_a_run_that_stops(machine, capfd):
     m = machine()
     m.deps["git_pull"] = lambda _console: RunResult(1, "", "no")
