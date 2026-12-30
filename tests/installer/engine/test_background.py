@@ -566,3 +566,37 @@ def test_read_never_raises(runs, monkeypatch):
     monkeypatch.setattr(fcntl, "flock", broken)
     unknown = runs.read()
     assert unknown["state"] is None and unknown["result"] is None
+
+
+def test_prepare_runs_under_the_held_lock_before_the_run(runs):
+    seen = []
+
+    def prepare(place):
+        seen.append((place, _free(runs.state), runs.pids()))
+
+    background.start(runs.ctx(), "install", [sys.executable, STANDIN, "wait"], prepare=prepare)
+    assert seen == [(runs.state / "background", False, [])]
+    runs.up()
+    again = background.start(runs.ctx(), "install", [sys.executable], prepare=prepare)
+    assert again["already_running"] is True and len(seen) == 1
+
+
+@pytest.mark.parametrize("error", [RuntimeError, OSError])
+def test_a_prepare_that_fails_starts_nothing_and_keeps_the_last_run(runs, error):
+    def prepare(_place):
+        raise error("no")
+
+    def start():
+        background.start(runs.ctx(), "update", [sys.executable, STANDIN, "wait"], prepare=prepare)
+
+    expected = SetupError if error is OSError else error
+    with pytest.raises(expected):
+        start()
+    assert runs.read() is None and runs.pids() == []
+
+    runs.start("wait")
+    runs.go()
+    last = runs.over()
+    with pytest.raises(expected):
+        start()
+    assert runs.read() == last and len(runs.pids()) == 1

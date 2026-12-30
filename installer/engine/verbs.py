@@ -1,11 +1,13 @@
 """Handlers for the engine's ``embeddington`` verbs (argparse namespace -> exit code)."""
 
 import contextlib
+import json
+import os
 import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from installer import ui
+from installer import background, ui
 from installer.engine import (
     bundle,
     cards,
@@ -20,6 +22,11 @@ from installer.engine import (
 )
 from installer.engine.levels import Route
 from installer.errors import Evidence, SetupError
+
+# What a background run is started with: this Python itself, never a shell (a shell would hand
+# the run's lock on to what it starts). -P: an `installer` folder where the caller stands must
+# not run instead.
+BACKGROUND_COMMAND = (sys.executable, "-P", "-m", "installer.command")
 
 
 def _say(ctx, text):
@@ -397,6 +404,13 @@ def install_verb(args, ctx):
     return jsonout.EXIT_OK
 
 
+def _checked_answers(args, ctx):
+    """The install plan and the answers given to it, checked (EMB-73 when they don't fit)."""
+    doc = plan.build_install_plan(ctx, launcher=False)
+    path = Path(args.answers) if args.answers else None
+    return doc, plan.parse_answers(doc, args.answer, path)
+
+
 def install_answers_verb(args, ctx, *, deps=None):
     """Apply install answers (``embeddington install --answers FILE | --answer KEY=VALUE``).
 
@@ -420,9 +434,7 @@ def install_answers_verb(args, ctx, *, deps=None):
     quiet = jsonout.stdout_to_stderr() if args.json else contextlib.nullcontext()
     with quiet:
         try:
-            doc = plan.build_install_plan(ctx, launcher=False)
-            path = Path(args.answers) if args.answers else None
-            answers = plan.parse_answers(doc, args.answer, path)
+            doc, answers = _checked_answers(args, ctx)
             result = plan.apply_install(
                 ctx, doc, answers, deps=deps, on_step=progress.from_env(ctx.env, now=ctx.now)
             )
@@ -436,6 +448,79 @@ def install_answers_verb(args, ctx, *, deps=None):
     if args.json:
         jsonout.emit(result)
     return result["exit_code"]
+
+
+def install_background_verb(args, ctx):
+    """Check the answers, then install in a process of its own (``--background``).
+
+    The answers are checked here as `install_answers_verb` checks them, so a wrong one
+    starts nothing. The run reads its own copy of what was answered, so the answers file
+    may change or go afterwards.
+
+    Args:
+        args: Parsed arguments: ``answers`` (a JSON file or None), ``answer`` (a list of
+            ``key=value``), ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        0 when started or already going, 1 on an error card (EMB-73 for answers that don't
+        fit the plan, EMB-99 when it can't be started).
+    """
+    failure = None
+    quiet = jsonout.stdout_to_stderr() if args.json else contextlib.nullcontext()
+    with quiet:
+        try:
+            _, answers = _checked_answers(args, ctx)
+            plan.check_folder(ctx, answers, answers.given)
+            # Only what was answered: the run tells its own defaults from answers.
+            given = {k: v for k, v in answers.items() if k in answers.given}
+            copy = background.place_in(ctx.state_dir()) / "answers.json"
+
+            def keep(_place):
+                with os.fdopen(background.fresh(copy), "w", encoding="utf-8") as f:
+                    json.dump(given, f)
+
+            command = [*BACKGROUND_COMMAND, "install", "--answers", str(copy), "--json"]
+            started = background.start(ctx, "install", command, prepare=keep)
+        except SetupError as err:
+            failure = err
+    if failure is not None:
+        return _fail(ctx, args, failure, "install-result")
+    return _say_started(args, ctx, started)
+
+
+def update_background_verb(args, ctx):
+    """Start ``update --yes`` in a process of its own (``--background``).
+
+    Args:
+        args: Parsed arguments: ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        0 when started or already going, 1 on an error card (EMB-99 when it can't be
+        started).
+    """
+    try:
+        command = [*BACKGROUND_COMMAND, "update", "--yes", "--json"]
+        started = background.start(ctx, "update", command)
+    except SetupError as err:
+        return _fail(ctx, args, err, "update-result")
+    return _say_started(args, ctx, started)
+
+
+def _say_started(args, ctx, started):
+    """Print the ``run-started`` document, or the same in two lines; return exit 0."""
+    if args.json:
+        jsonout.emit(started)
+        return jsonout.EXIT_OK
+    flow = started["flow"]
+    if started["already_running"]:
+        going = {"install": "An install", "update": "An update"}.get(flow, "A run")
+        _say(ctx, f"{going} is already running in the background, so nothing new was started.")
+    else:
+        _say(ctx, f"The {flow} has started in the background.")
+    _say(ctx, "To see how it is going, run: embeddington status")
+    return jsonout.EXIT_OK
 
 
 def bundle_verb(args, ctx):

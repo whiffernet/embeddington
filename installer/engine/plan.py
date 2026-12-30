@@ -814,8 +814,17 @@ class _Job:
         return proposal
 
 
-def _check_folder(ctx, answers, given):
-    """EMB-73 when a given ``install_dir`` isn't this clone; this never moves or clones."""
+def check_folder(ctx, answers, given):
+    """Check that a given ``install_dir`` is this clone; this never moves or clones.
+
+    Args:
+        ctx: The EngineContext.
+        answers: From `parse_answers`.
+        given: The ids the caller answered.
+
+    Raises:
+        SetupError: EMB-73 when it is another folder.
+    """
     if _FOLDER_ANSWER not in given:
         return
     folder = answers[_FOLDER_ANSWER]
@@ -1326,7 +1335,7 @@ def apply_install(ctx, plan, answers, *, deps=None, on_step=None):
         SetupError: EMB-73 when a given ``install_dir`` isn't this clone; nothing has run.
     """
     given = getattr(answers, "given", frozenset(answers))
-    _check_folder(ctx, answers, given)
+    check_folder(ctx, answers, given)
     job = _Job(ctx, given)
     mode = answers.get("mode")
     argv = {"update": ["--update", "--yes"], "repair": ["--repair", "--yes"]}.get(mode, ["--yes"])

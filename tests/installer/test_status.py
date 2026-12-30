@@ -1,7 +1,9 @@
 """collect_status: the contract `embeddington status --json` prints. Read-only, tmp_path only."""
 
+import fcntl
 import io
 import json
+import os
 import stat
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -9,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from rich.console import Console
 
-from installer import claude_step, mcp_clients, mcp_env, status
+from installer import background, claude_step, mcp_clients, mcp_env, status
 from installer.claude_step import Registration
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
@@ -17,7 +19,7 @@ from tests.installer.test_cli import ALL_GOOD, Recorder, make_deps
 
 ALL = frozenset({"qdrant", "arango", "embed"})
 UP = replace(ALL_GOOD, services=ALL, services_known=True, stores_read=True)
-KEYS = {"schema", "install_path", "version", "stack", "updates", "claude", "fix", "notices"}
+KEYS = {"schema", "install_path", "version", "stack", "updates", "claude", "fix", "notices", "run"}
 
 
 def claude_on_path(tmp_path):
@@ -627,3 +629,86 @@ def test_containers_still_open_are_a_thing_to_fix(tmp_path):
     got = collect(tmp_path, overrides={"network_open": lambda: True})
     assert got["notices"] == []
     assert any("can still connect" in line for line in got["fix"])
+
+
+@pytest.fixture
+def last_run(tmp_path, monkeypatch):
+    """Write what a background run leaves in the state folder; no process is made."""
+    monkeypatch.setattr(background, "_REPO_ROOT", tmp_path / "clone")
+    held = []
+
+    def write(*, result=None, running=False):
+        place = background.folder(tmp_path / "state")
+        described = {"flow": "install", "started_at": "2026-12-05T12:00:00+00:00"}
+        (place / "run.lock").write_text(json.dumps(described))
+        steps = ("check", "docker", "stack", "graph")
+        lines = [json.dumps({"step": s, "state": "start"}) for s in steps]
+        (place / "progress.jsonl").write_text("\n".join(lines) + "\n")
+        if result is not None:
+            (place / "result.json").write_text(json.dumps(result))
+        if running:
+            fd = os.open(place / "run.lock", os.O_RDONLY)
+            held.append(fd)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+
+    yield write
+    for fd in held:
+        os.close(fd)
+
+
+def rendered(tmp_path):
+    out = Console(file=io.StringIO(), force_terminal=False, width=300)
+    status.render_status(out, collect(tmp_path))
+    return [line.strip() for line in out.file.getvalue().splitlines() if "Run:" in line]
+
+
+def test_no_background_run_is_null_and_prints_nothing(tmp_path):
+    assert collect(tmp_path)["run"] is None
+    assert rendered(tmp_path) == []
+
+
+def test_a_finished_run_is_in_the_document_without_its_own_status(tmp_path, last_run):
+    result = {"schema": 1, "kind": "install-result", "ok": True, "status": {"run": "running"}}
+    last_run(result=result)
+    run = collect(tmp_path)["run"]
+    finished_at = run.pop("finished_at")
+    assert finished_at.endswith("+00:00")
+    assert run == {
+        "flow": "install",
+        "state": "finished",
+        "step": "graph",
+        "number": 4,
+        "of": 10,
+        "started_at": "2026-12-05T12:00:00+00:00",
+        "last_line": None,
+        "log": str(tmp_path / "state" / "run.log"),
+        "result": {"schema": 1, "kind": "install-result", "ok": True},
+    }
+
+
+def test_a_run_that_is_going_gets_one_line(tmp_path, last_run):
+    last_run(running=True)
+    assert rendered(tmp_path) == [
+        "Run:      an install is running in the background, step 4 of 10 (graph)"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("result", "how"),
+    [
+        (None, "stopped before it finished"),
+        ({"kind": "install-result", "ok": False, "exit_code": 1}, "failed"),
+        ({"kind": "install-result", "error": {"code": "EMB-73"}}, "failed"),
+    ],
+    ids=["stopped", "failed", "error-card"],
+)
+def test_a_run_that_did_not_go_well_gets_one_line(tmp_path, last_run, result, how):
+    last_run(result=result)
+    log = tmp_path / "state" / "run.log"
+    assert rendered(tmp_path) == [f"Run:      ✗ the last background install {how}; see {log}"]
+
+
+@pytest.mark.parametrize("exit_code", [0, 3], ids=["done", "waiting"])
+def test_a_run_that_went_well_prints_nothing(tmp_path, last_run, exit_code):
+    last_run(result={"kind": "install-result", "ok": True, "exit_code": exit_code})
+    assert rendered(tmp_path) == []

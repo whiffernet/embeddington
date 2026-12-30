@@ -49,7 +49,13 @@ def result():
         "progress": os.environ.get(progress.ENV_VAR),
         "own_session": os.getsid(0) == os.getpid(),
         "stdin": sys.stdin.read(),
+        "argv": sys.argv[1:],
+        "claude": os.environ.get("CLAUDECODE"),
+        "status": {"run": "what the run saw of itself"},
     }
+    if "--answers" in sys.argv:
+        copy = Path(sys.argv[sys.argv.index("--answers") + 1])
+        doc["answers"] = json.loads(copy.read_text())
     print(json.dumps(doc, indent=2))
 
 

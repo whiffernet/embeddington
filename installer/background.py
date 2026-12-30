@@ -18,7 +18,7 @@ import os
 import re
 import subprocess
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,6 +34,18 @@ _TAIL_BYTES = 65_536
 _LINE_LIMIT = 200
 
 
+def place_in(state_dir: Path) -> Path:
+    """Return where the background run's folder is, without making it.
+
+    Args:
+        state_dir: The install's state directory.
+
+    Returns:
+        ``<state_dir>/background``.
+    """
+    return Path(state_dir) / "background"
+
+
 def folder(state_dir: Path) -> Path:
     """Return the background run's folder, made private.
 
@@ -46,7 +58,7 @@ def folder(state_dir: Path) -> Path:
     Raises:
         OSError: When it can't be created or made private.
     """
-    path = Path(state_dir) / "background"
+    path = place_in(state_dir)
     path.mkdir(parents=True, exist_ok=True)
     path.chmod(0o700)
     return path
@@ -63,10 +75,19 @@ def _gate(place: Path, how: int) -> Iterator[None]:
         os.close(fd)
 
 
-def _fresh(path: Path) -> int:
+def fresh(path: Path) -> int:
     """Open a new, owner-only file at ``path`` to write.
 
     Never the last run's file emptied: what that run left behind may still be writing to it.
+
+    Args:
+        path: The file; one that is there is removed first.
+
+    Returns:
+        The open file descriptor.
+
+    Raises:
+        OSError: When it can't be made.
     """
     path.unlink(missing_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -87,7 +108,9 @@ def _description(place: Path) -> dict:
     return doc if isinstance(doc, dict) else {}
 
 
-def start(ctx, flow: str, command: list[str]) -> dict:
+def start(
+    ctx, flow: str, command: list[str], *, prepare: Callable[[Path], None] | None = None
+) -> dict:
     """Start ``command`` as a process of its own, unless a run is already going.
 
     The run gets its own session, no input, its output in the background folder, and the
@@ -98,13 +121,16 @@ def start(ctx, flow: str, command: list[str]) -> dict:
         ctx: The EngineContext.
         flow: ``install`` or ``update``.
         command: The program and its arguments.
+        prepare: Called with the background folder, the lock held, before the run starts;
+            not called when a run is already going. When it raises, nothing is started.
 
     Returns:
         The ``run-started`` document. When a run was already going, ``already_running`` is
         true, ``flow`` is that run's, and nothing is started or changed.
 
     Raises:
-        SetupError: The folder can't be written or the program can't be started.
+        SetupError: The folder can't be written or the program can't be started. Anything
+            else ``prepare`` raises comes through as it is.
     """
     state_dir = ctx.state_dir()
     try:
@@ -117,6 +143,8 @@ def start(ctx, flow: str, command: list[str]) -> dict:
                 except BlockingIOError:
                     going = _text(_description(place).get("flow"))
                     return _started(state_dir, going, already_running=True)
+                if prepare is not None:
+                    prepare(place)
                 _spawn(ctx, place, lock, flow, command)
             finally:
                 # Closing, never unlocking: the lock is the run's as much as ours.
@@ -141,10 +169,10 @@ def _spawn(ctx, place: Path, lock: int, flow: str, command: list[str]) -> None:
     env = {**ctx.env, progress.ENV_VAR: str(steps)}
     if levels.actor(ctx.env, interactive=ctx.interactive) == "you":
         env[levels.ACTOR_VAR] = levels.ACTOR_APP  # the run has no terminal to tell it by
-    os.close(_fresh(steps))
+    os.close(fresh(steps))
     with (
-        os.fdopen(_fresh(place / "result.json"), "wb") as result,
-        os.fdopen(_fresh(place / "output.log"), "wb") as output,
+        os.fdopen(fresh(place / "result.json"), "wb") as result,
+        os.fdopen(fresh(place / "output.log"), "wb") as output,
     ):
         try:
             run = subprocess.Popen(
@@ -192,15 +220,17 @@ def read(state_dir: Path) -> dict | None:
         ``started_at``, ``finished_at``, ``last_line``, ``log`` and ``result``. What can't
         be read is None. It never raises.
     """
-    place = Path(state_dir) / "background"
+    place = place_in(state_dir)
     run = dict.fromkeys(
         ("flow", "state", "step", "number", "of", "started_at", "finished_at", "last_line")
     )
     run["log"] = str(runlog.log_path(state_dir))
     run["result"] = None
     try:
-        if not (place / "run.lock").exists():
-            return None
+        if not (place / "run.lock").stat().st_size:
+            return None  # never described: no run got as far as starting
+    except (FileNotFoundError, NotADirectoryError):
+        return None
     except OSError:
         return run
     tail = None

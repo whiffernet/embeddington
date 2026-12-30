@@ -17,7 +17,15 @@ from pathlib import Path
 from rich.markup import escape
 
 from consumer import state_paths
-from installer import claude_step, desktop, mcp_clients, mcp_env, network_access, update_record
+from installer import (
+    background,
+    claude_step,
+    desktop,
+    mcp_clients,
+    mcp_env,
+    network_access,
+    update_record,
+)
 
 STATUS_SCHEMA = 1
 SCHEDULE_LABEL = "cron {time}"
@@ -201,6 +209,15 @@ def _releases(env, home):
     }
 
 
+def _run(env, home):
+    """The ``run`` section: the last background run, or None when there never was one."""
+    run = background.read(state_paths.resolve_state_dir(env, home))
+    if run and run["result"]:
+        # The run's own picture is older than this one, and says "running" about itself.
+        run["result"] = {k: v for k, v in run["result"].items() if k != "status"}
+    return run
+
+
 def ports_notice(env_path, env, home, is_open):
     """The text that tells an older install's owner that its ports closed, or None.
 
@@ -239,8 +256,8 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
 
     Returns:
         A JSON-serializable dict with keys schema, install_path, version, stack, updates,
-        claude, fix (a list of plain-language next steps, empty when all is well) and
-        notices (news that needs no fixing), plus
+        claude, fix (a list of plain-language next steps, empty when all is well),
+        notices (news that needs no fixing) and run (the last background run, or None), plus
         ``releases`` (held, default, newest, repeated_failures, kept) on an install with a
         release state or kept backups.
     """
@@ -347,6 +364,7 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
         "claude": claude,
         "fix": fix,
         "notices": _notices(env_path, env, home, is_open),
+        "run": _run(env, home),
     }
     if releases is not None:
         doc["releases"] = releases
@@ -384,6 +402,31 @@ def _render_releases(console, releases):
         console.print(f"  Still to add: {names} (an install stopped part way; the next run adds)")
     for item in releases["kept"]:
         console.print(f"  Kept:     {escape(item['path'])} ({item['kind']}, {item['size']})")
+
+
+def _render_run(console, run):
+    """A line for a background run that is going, or didn't go well; else nothing."""
+    if run is None:
+        return
+    flow = run["flow"] or "run"
+    if run["state"] == "running":
+        article = "a" if flow == "run" else "an"
+        at = ""
+        if run["number"]:
+            at = f", step {run['number']} of {run['of']} ({run['step']})"
+        console.print(f"  Run:      {article} {escape(flow)} is running in the background{at}")
+        return
+    result = run["result"] or {}
+    if run["state"] == "stopped":
+        how = "stopped before it finished"
+    elif result.get("error") or result.get("ok") is False:
+        how = "failed"
+    else:
+        return
+    console.print(
+        f"  Run:      [red]✗[/red] the last background {escape(flow)} {how}; "
+        f"see {escape(run['log'])}"
+    )
 
 
 def _render_claude_code(console, claude):
@@ -441,6 +484,7 @@ def render_status(console, status, now=None):
         when = relative_time(claude["last_connected"], now) or claude["last_connected"]
         console.print(f"  Last client connection: {when}")
     _render_releases(console, status.get("releases"))
+    _render_run(console, status.get("run"))
     for line in status["fix"]:
         console.print(f"  [yellow]→ {line}[/yellow]")
     for item in status["notices"]:

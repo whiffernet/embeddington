@@ -6,15 +6,18 @@ print, stream a child's output, raise a SetupError, or raise something nobody ex
 
 import dataclasses
 import json
+import subprocess
+import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from installer import cli, command, docker_probe, stack, status
+from installer import background, cli, command, docker_probe, stack, status
 from installer.docker_probe import Runtime
-from installer.engine import appliers, bundle, cards, pending, plan, settings
+from installer.engine import appliers, bundle, cards, pending, plan, settings, verbs
 from installer.engine.context import EngineContext
 from installer.errors import SetupError
 from installer.runner import RunResult
@@ -23,7 +26,17 @@ from tests.installer.test_cli import ALL_GOOD, Recorder, make_deps
 
 CANARY = "CANARY-secret-words"
 UBUNTU = 'ID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n'
-STATUS_KEYS = {"schema", "install_path", "version", "stack", "updates", "claude", "fix", "notices"}
+STATUS_KEYS = {
+    "schema",
+    "install_path",
+    "version",
+    "stack",
+    "updates",
+    "claude",
+    "fix",
+    "notices",
+    "run",
+}
 RESULT_KEYS = {"schema", "kind", "ok", "exit_code", "errors", "pending", "status"}
 LONG_AGO = datetime(2020, 1, 1, 12, 0, tzinfo=timezone.utc)
 
@@ -425,3 +438,242 @@ def test_update_json_and_the_errors_journal_name_a_failed_release_once(machine, 
 
     code, listed, _ = run_json(["errors", "--json"], m.deps, capfd)
     assert [e["summary"] for e in listed["errors"]] == [card["summary"]]
+
+
+# --- --background --------------------------------------------------------------------------
+
+STANDIN = Path(__file__).with_name("background_standin.py")
+ROOT = Path(__file__).resolve().parents[3]
+LIMIT = 30.0
+
+
+def started_doc(m, flow, *, already_running=False):
+    return {
+        "schema": 1,
+        "kind": "run-started",
+        "flow": flow,
+        "already_running": already_running,
+        "log": str(m.ctx.state_dir() / "run.log"),
+        "check_with": "embeddington status --json",
+    }
+
+
+@pytest.fixture(autouse=True)
+def _nothing_of_this_clone_is_masked_with(tmp_path, monkeypatch):
+    monkeypatch.setattr(background, "_REPO_ROOT", tmp_path / "clone")
+
+
+@pytest.fixture
+def spawned(monkeypatch):
+    """Record what a background start would run; no process is made."""
+    calls = []
+
+    class Recorded:
+        def __init__(self, command, **kwargs):
+            calls.append(SimpleNamespace(command=command, env=kwargs["env"]))
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(background.subprocess, "Popen", Recorded)
+    return calls
+
+
+@pytest.fixture
+def standin(machine, tmp_path, monkeypatch):
+    """A machine whose background runs are real processes of the stand-in, ended afterwards."""
+    box = tmp_path / "box"
+    box.mkdir()
+    ours = []
+
+    class Kept(subprocess.Popen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            ours.append(self)
+
+    monkeypatch.setattr(background.subprocess, "Popen", Kept)
+    monkeypatch.setattr(verbs, "BACKGROUND_COMMAND", (sys.executable, str(STANDIN), "wait"))
+    m = machine(env={"PYTHONPATH": str(ROOT), "STANDIN_DIR": str(box), "CLAUDECODE": "1"})
+    m.started = ours
+
+    def over():
+        (box / "go").touch()
+        deadline = time.monotonic() + LIMIT
+        while time.monotonic() < deadline:
+            run = background.read(m.ctx.state_dir())
+            if run["state"] != "running":
+                return run
+            time.sleep(0.02)
+        pytest.fail("the run never ended")
+
+    m.over = over
+    yield m
+    for proc in ours:
+        proc.kill()
+        proc.wait()
+
+
+def copy_of(m):
+    return m.ctx.state_dir() / "background" / "answers.json"
+
+
+def test_install_background_starts_the_command_with_its_own_answers(
+    machine, spawned, tmp_path, capfd
+):
+    m = machine(env={"CLAUDECODE": "1"})
+    given = tmp_path / "answers.json"
+    given.write_text('{"updates": "on", "updates_time": "05:00"}')
+    argv = ["install", "--background", "--answers", str(given), "--answer", "updates_time=7:30"]
+    code, doc, _ = run_json([*argv, "--json"], m.deps, capfd)
+    assert (code, doc) == (0, started_doc(m, "install"))
+    assert json.loads(copy_of(m).read_text()) == {"updates": "on", "updates_time": "07:30"}
+    assert copy_of(m).stat().st_mode & 0o777 == 0o600
+    [run] = spawned
+    assert run.command == [
+        sys.executable,
+        "-P",
+        "-m",
+        "installer.command",
+        "install",
+        "--answers",
+        str(copy_of(m)),
+        "--json",
+    ]
+    assert run.env["CLAUDECODE"] == "1"
+    assert m.rec.order == []
+
+    code, result, _ = run_json(run.command[4:], m.deps, capfd)
+    assert result["kind"] == "install-result" and "error" not in result
+
+
+def test_update_background_starts_update_yes(machine, spawned, capfd):
+    m = machine()
+    code, doc, _ = run_json(["update", "--background", "--json"], m.deps, capfd)
+    assert (code, doc) == (0, started_doc(m, "update"))
+    [run] = spawned
+    assert run.command == [
+        sys.executable,
+        "-P",
+        "-m",
+        "installer.command",
+        "update",
+        "--yes",
+        "--json",
+    ]
+    assert m.rec.order == [] and not copy_of(m).exists()
+
+
+def test_the_command_a_run_gets_is_python_and_ignores_the_folder_it_starts_in(tmp_path):
+    (tmp_path / "installer").mkdir()
+    (tmp_path / "installer" / "__init__.py").write_text("raise SystemExit('the wrong one')\n")
+    assert verbs.BACKGROUND_COMMAND[0] == sys.executable
+    done = subprocess.run(
+        [*verbs.BACKGROUND_COMMAND, "--help"],
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin"},
+        capture_output=True,
+        text=True,
+        timeout=LIMIT,
+    )
+    assert done.returncode == 0 and "usage: embeddington" in done.stdout
+
+
+@pytest.mark.parametrize(
+    "argv", [["install", "--answer", "updates=off"], ["update"]], ids=["install", "update"]
+)
+def test_background_in_words(machine, spawned, argv, capsys):
+    m = machine()
+    assert command.main([*argv, "--background"], deps=m.deps) == 0
+    said = m.ctx.console.file.getvalue().splitlines()
+    assert said == [
+        f"The {argv[0]} has started in the background.",
+        "To see how it is going, run: embeddington status",
+    ]
+
+
+def test_background_in_words_when_a_run_is_already_going(standin, capfd):
+    assert command.main(["update", "--background"], deps=standin.deps) == 0
+    standin.ctx.console.file.seek(0)
+    standin.ctx.console.file.truncate()
+    assert command.main(["install", "--answer", "updates=off", "--background"]) == 0
+    assert standin.ctx.console.file.getvalue().splitlines() == [
+        "An update is already running in the background, so nothing new was started.",
+        "To see how it is going, run: embeddington status",
+    ]
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        ["--answer", "nope=1"],
+        ["--answer", "updates=perhaps"],
+        ["--answer", "install_dir=/somewhere/else"],
+        ["--answers", "/no/such/file"],
+    ],
+    ids=["no-such-question", "no-such-option", "another-folder", "no-file"],
+)
+def test_wrong_answers_give_the_same_card_and_start_nothing(machine, spawned, capfd, answers):
+    m = machine()
+    without = run_json(["install", *answers, "--json"], m.deps, capfd)
+    code, doc, _ = run_json(["install", *answers, "--background", "--json"], m.deps, capfd)
+    assert (code, doc) == without[:2]
+    assert (code, doc["kind"], doc["error"]["code"]) == (1, "install-result", "EMB-73")
+    assert spawned == [] and background.read(m.ctx.state_dir()) is None
+    assert not copy_of(m).exists()
+
+
+@pytest.mark.parametrize(
+    ("argv", "kind"),
+    [
+        (["install", "--answer", "updates=off"], "install-result"),
+        (["update"], "update-result"),
+    ],
+    ids=["install", "update"],
+)
+def test_a_run_that_cannot_start_is_one_error_document(machine, monkeypatch, capfd, argv, kind):
+    def broken(*_args, **_kwargs):
+        raise OSError("no more processes")
+
+    monkeypatch.setattr(background.subprocess, "Popen", broken)
+    m = machine()
+    code, doc, _ = run_json([*argv, "--background", "--json"], m.deps, capfd)
+    assert (code, doc["kind"], doc["error"]["code"]) == (1, kind, "EMB-99")
+    assert command.main([*argv, "--background"], deps=m.deps) == 1
+    assert "EMB-99" in m.ctx.console.file.getvalue()
+
+
+@pytest.mark.parametrize("then", ["changed", "deleted"])
+def test_the_answers_file_no_longer_matters_once_the_run_started(standin, tmp_path, capfd, then):
+    given = tmp_path / "answers.json"
+    given.write_text('{"updates": "off"}')
+    argv = ["install", "--background", "--answers", str(given), "--json"]
+    assert run_json(argv, standin.deps, capfd)[0] == 0
+    given.write_text("not json") if then == "changed" else given.unlink()
+    result = standin.over()["result"]
+    assert result["answers"] == {"updates": "off"}
+    assert result["argv"] == ["wait", "install", "--answers", str(copy_of(standin)), "--json"]
+    assert result["claude"] == "1"
+
+
+def test_a_second_start_leaves_the_first_runs_answers_alone(standin, capfd):
+    def start(answer):
+        argv = ["install", "--background", "--answer", answer, "--json"]
+        return run_json(argv, standin.deps, capfd)[:2]
+
+    assert start("updates=off") == (0, started_doc(standin, "install"))
+    assert start("updates=on") == (0, started_doc(standin, "install", already_running=True))
+    assert json.loads(copy_of(standin).read_text()) == {"updates": "off"}
+    assert len(standin.started) == 1
+    assert standin.over()["result"]["answers"] == {"updates": "off"}
+
+
+def test_status_says_how_a_run_is_going_and_how_it_ended(standin, capfd):
+    assert run_json(["update", "--background", "--json"], standin.deps, capfd)[0] == 0
+    code, doc, _ = run_json(["status", "--json"], standin.deps, capfd)
+    run = doc["run"]
+    assert code == 0 and set(doc) == STATUS_KEYS
+    assert (run["flow"], run["state"], run["result"]) == ("update", "running", None)
+    standin.over()
+    run = run_json(["status", "--json"], standin.deps, capfd)[1]["run"]
+    assert run["state"] == "finished"
+    assert run["result"]["kind"] == "install-result" and "status" not in run["result"]

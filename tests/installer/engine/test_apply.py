@@ -30,7 +30,9 @@ from tests.installer.test_cli import ALL_GOOD, FRESH, Recorder, make_deps
 
 UBUNTU = 'ID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n'
 RESULT_KEYS = {"schema", "kind", "ok", "exit_code", "receipt", "pending", "errors", "status"}
-STATUS_KEYS = {"schema", "install_path", "version", "stack", "updates", "claude", "fix", "notices"}
+STATUS_KEYS = {
+    "schema", "install_path", "version", "stack", "updates", "claude", "fix", "notices", "run",
+}  # fmt: skip
 PROFILES = (".zshrc", ".zprofile", ".bashrc", ".bash_profile")
 QUIET = ("updates=off", "path_entry=no")
 NIGHTLY = "0 6 * * * cd /srv/embeddington && .venv/bin/embeddington-setup --update --yes"
