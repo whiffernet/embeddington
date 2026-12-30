@@ -172,19 +172,21 @@ def test_mac_offer_without_a_login_starts_at_the_next(tmp_path):
     assert offer(run, tmp_path)[0] == "installed-next-login"
 
 
-def test_mac_offer_shows_why_it_failed(tmp_path):
-    run = FakeRun([RunResult(1, "", "crontab: permission denied")])
-    outcome, text, _asked = offer(run, tmp_path)
-    assert outcome == "failed" and "EMB-62" in text
+def test_mac_offer_a_yes_with_an_unreadable_crontab_shows_why_it_failed(tmp_path):
+    outcome, text, asked = offer(Machine(LINE, unreadable=True), tmp_path)
+    assert outcome == "failed" and "EMB-62" in text and asked == [True]
     assert not launchd.present(tmp_path)
 
 
-@pytest.mark.parametrize("answer", ["y", "n"])
-def test_mac_offer_asks_nothing_about_a_crontab_it_cant_read(tmp_path, answer):
-    run = FakeRun([RunResult(1, "", "crontab: permission denied")])
-    outcome, text, asked = offer(run, tmp_path, answer=answer)
-    assert outcome == "failed" and "EMB-62" in text and asked == []
-    assert "Set up daily auto-updates" not in text
+def test_mac_offer_a_no_with_an_unreadable_crontab_says_a_line_may_run(tmp_path):
+    outcome, text, _asked = offer(Machine(LINE, unreadable=True), tmp_path, answer="n")
+    assert outcome == "declined" and "EMB-62" not in text
+    assert "an embeddington line in it may still run" in " ".join(text.split())
+
+
+def test_mac_offer_under_yes_asks_nothing_about_a_crontab_it_cant_read(tmp_path):
+    machine = Machine(LINE, unreadable=True)
+    assert offer(machine, tmp_path, assume_yes=True) == ("skipped-unattended", "", [])
 
 
 @pytest.mark.parametrize("assume_yes", [True, False], ids=["unattended", "attended"])

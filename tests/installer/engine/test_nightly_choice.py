@@ -11,7 +11,7 @@ from installer import cli, cron, launchd
 from installer.engine import pending, settings
 from installer.state import InstallState
 from tests.installer.conftest import write_agent
-from tests.installer.engine.test_appliers_schedule import CrontabRun, MacRun
+from tests.installer.engine.test_appliers_schedule import MAY_RUN, CrontabRun, MacRun
 from tests.installer.test_cli import Recorder, StepRecorder, make_deps
 
 READY = InstallState(True, True, True, True, True, True)
@@ -319,17 +319,22 @@ def test_a_macs_receipt_after_a_failed_offer(ctx_factory):
     )
 
 
-@pytest.mark.parametrize("answer", ["y", "n"])
-def test_a_mac_with_an_unreadable_crontab_saves_no_answer(ctx_factory, answer):
-    """A line may still run: a saved "off" would be wrong, and a yes would only fail."""
-    ctx = ctx_factory(run=MacRun(LINE, fail_read=True), platform="darwin", interactive=True)
+@pytest.mark.parametrize("answer, outcome, kept", [("y", "failed", None), ("n", "declined", "off")])
+def test_a_mac_with_an_unreadable_crontab_is_asked_and_a_no_is_saved(
+    ctx_factory, answer, outcome, kept
+):
+    """A line may still run: a no is saved and says so, and a yes can't be carried out."""
+    run = MacRun(LINE, fail_read=True)
+    ctx = ctx_factory(run=run, platform="darwin", interactive=True)
     console = Console(file=io.StringIO(), width=200)
     asked = []
-    outcome = cli.offer_nightly(
+    got = cli.offer_nightly(
         console, ctx, assume_yes=False, input_fn=lambda *_: asked.append(True) or answer
     )
-    assert outcome == "failed" and saved(ctx) is None and asked == []
-    assert "EMB-62" in console.file.getvalue()
+    said = " ".join(console.file.getvalue().split())
+    assert (got, saved(ctx), asked) == (outcome, kept, [True])
+    assert (MAY_RUN in said) is (answer == "n") and ("EMB-62" in said) is (answer == "y")
+    assert run.verbs() == [] and not launchd.present(ctx.home)
 
 
 @pytest.mark.parametrize("before", [None, "on", "off"])

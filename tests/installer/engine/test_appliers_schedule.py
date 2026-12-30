@@ -310,7 +310,10 @@ NONE_ON_A_MAC = "embeddington has no nightly update on this Mac."
 NEXT_LOGIN = "They start the next time you log in on this Mac's desktop."
 TURN_ON = "embeddington settings set updates.enabled on"
 LOG_IN = f"Log in on the Mac's desktop, then run `{TURN_ON}` there."
-LOOK = "Look for an embeddington line in your crontab and remove it."
+MAY_RUN = (
+    "Your crontab couldn't be read, so an embeddington line in it may still run: look with "
+    "`crontab -e`."
+)
 UNREADABLE = "Your crontab couldn't be read, so an embeddington line may still be in it."
 EITHER = " Your crontab couldn't be changed either: look with `crontab -e`."
 NOBODY = "Nobody is logged in on this Mac's desktop."
@@ -673,10 +676,9 @@ def test_mac_remove_previews_and_removes_what_is_there(ctx_factory, agent, lined
     assert ScheduleRemove().is_done(ctx, {})
 
 
-@pytest.mark.parametrize("broken", ["fail_read", "fail_write"])
-def test_mac_remove_says_the_agent_is_gone_when_the_crontab_fails(ctx_factory, broken):
+def test_mac_remove_says_the_agent_is_gone_when_the_crontab_cant_be_written(ctx_factory):
     before = cron_job(ctx_factory)
-    run = MacRun(before, **{broken: True})
+    run = MacRun(before, fail_write=True)
     ctx = mac(ctx_factory, run)
     write_agent(ctx.home)
     error = failed(ScheduleRemove(), ctx, {})
@@ -809,32 +811,45 @@ def test_mac_a_preview_of_an_unreadable_crontab_raises(ctx_factory, change, para
     assert "so it was left alone" in refused(lambda: change.preview(ctx, params)).friendly
 
 
-def test_mac_the_remove_preview_says_the_crontab_couldnt_be_read(ctx_factory):
+@pytest.mark.parametrize("agent", [True, False], ids=["agent", "no agent"])
+def test_mac_the_remove_preview_of_an_unreadable_crontab_says_what_is_known(ctx_factory, agent):
     ctx = mac(ctx_factory, MacRun("", fail_read=True))
-    write_agent(ctx.home)
+    before, after, steps = [UNREADABLE], [], []
+    if agent:
+        write_agent(ctx.home)
+        before = ["macOS updates embeddington every night at 06:00.", UNREADABLE]
+        after = ["macOS's scheduler no longer runs the update."]
+        steps = ["Unload the launchd agent.", f"Delete {PLIST}."]
     preview = ScheduleRemove().preview(ctx, {})
-    assert preview.before == ["macOS updates embeddington every night at 06:00.", UNREADABLE]
-    assert preview.steps == ["Unload the launchd agent.", f"Delete {PLIST}.", LOOK]
+    assert preview.before == before
+    assert preview.after == [
+        *after,
+        "embeddington remembers that you turned nightly updates off.",
+        "An embeddington line in your crontab would still run: look with `crontab -e`.",
+    ]
+    assert preview.steps == [*steps, "Save that nightly updates are off."]
+    assert preview.undo == f"Once your crontab can be read, run `{TURN_ON}`, then approve."
 
 
-def test_mac_the_remove_preview_of_an_unreadable_crontab_has_the_look_as_its_step(ctx_factory):
-    ctx = mac(ctx_factory, MacRun("", fail_read=True))
-    preview = ScheduleRemove().preview(ctx, {})
-    assert preview.before == [UNREADABLE]
-    assert preview.steps == [LOOK]
-    assert "embeddington settings set updates.enabled on" in preview.undo
-
-
-@pytest.mark.parametrize("agent", [True, False], ids=["agent", "line only"])
-def test_mac_turning_off_with_an_unreadable_crontab_never_saves_off(ctx_factory, agent):
+@pytest.mark.parametrize("agent", [True, False], ids=["agent", "no agent"])
+def test_mac_an_off_is_saved_though_the_crontab_cant_be_read(ctx_factory, agent):
     run = MacRun(cron_job(ctx_factory), fail_read=True)
     ctx = person(ctx_factory, run)
     if agent:
         write_agent(ctx.home)
-    for _ in range(2):
-        refused(lambda: settings.set_value(ctx, "updates.enabled", "off"))
-        assert settings.load(ctx).get("updates.enabled") != "off"
-    assert run.writes == []
+    outcome = settings.set_value(ctx, "updates.enabled", "off")
+    assert outcome.route is Route.CONFIRM and waiting(ctx) == []
+    assert settings.load(ctx)["updates.enabled"] == "off"
+    assert pending.get(ctx, outcome.proposal_id).result == f"Nightly updates are off. {MAY_RUN}"
+    assert agent_of(ctx) is None and run.writes == []
+    assert run.verbs() == (["bootout"] if agent else [])
+
+
+def test_mac_an_off_that_cant_write_the_crontab_is_not_saved(ctx_factory):
+    run = MacRun(cron_job(ctx_factory), fail_write=True)
+    ctx = person(ctx_factory, run)
+    refused(lambda: settings.set_value(ctx, "updates.enabled", "off"))
+    assert settings.load(ctx).get("updates.enabled") is None
 
 
 def test_mac_a_move_that_ran_is_applied_though_the_crontab_turns_unreadable(ctx_factory):

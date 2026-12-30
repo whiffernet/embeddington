@@ -171,7 +171,6 @@ def _no_params(kind, params):
 _NO_SCHEDULE_ON_A_MAC = "embeddington has no nightly update on this Mac."
 _UNREADABLE = "Your crontab couldn't be read, so an embeddington line may still be in it."
 _REMOVE_LINE = "Remove the embeddington line from your crontab."
-_LOOK_FOR_LINE = "Look for an embeddington line in your crontab and remove it."
 _PRIVATE_FOLDER = (
     f"This clone is in {paths.MAC_PRIVATE}, so macOS may not let the update read it. "
     "Move the folder first."
@@ -428,17 +427,27 @@ class ScheduleRemove:
 
     def _mac_preview(self, ctx, title, undo):
         agent, line = _mac_found(ctx)
-        unread = _UNREADABLE if schedule.crontab_unreadable(ctx.run) else None
-        steps = []
-        if agent:
-            steps += ["Unload the launchd agent.", f"Delete {schedule.AGENT_PATH}."]
+        steps = ["Unload the launchd agent.", f"Delete {schedule.AGENT_PATH}."] if agent else []
+        if _unsure(ctx):
+            gone = ["macOS's scheduler no longer runs the update."] if agent else []
+            return Preview(
+                title=title,
+                before=[agent, _UNREADABLE] if agent else [_UNREADABLE],
+                after=[
+                    *gone,
+                    "embeddington remembers that you turned nightly updates off.",
+                    "An embeddington line in your crontab would still run: look with `crontab -e`.",
+                ],
+                steps=[*steps, "Save that nightly updates are off."],
+                backup=None,
+                undo="Once your crontab can be read, run `embeddington settings set "
+                "updates.enabled on`, then approve.",
+            )
         if line:
             steps += [_REMOVE_LINE, _NO_BACKUP]
-        if unread:
-            steps.append(_LOOK_FOR_LINE)
         return Preview(
             title=title,
-            before=[said for said in (agent, line, unread) if said] or [_NO_SCHEDULE_ON_A_MAC],
+            before=[said for said in (agent, line) if said] or [_NO_SCHEDULE_ON_A_MAC],
             after=[_NO_SCHEDULE_ON_A_MAC],
             steps=steps,
             backup=None,
@@ -482,15 +491,17 @@ class ScheduleRemove:
             params: Must be empty.
 
         Returns:
-            One line saying the updates are off.
+            One line saying the updates are off, and that a line in a Mac's crontab may still
+            run when that can't be read.
 
         Raises:
             SetupError: EMB-62 when the schedule couldn't be changed; EMB-72 for params.
         """
         if params:
             _no_params(self.kind, params)
-        schedule.remove(ctx.run, platform=ctx.platform, home=ctx.home)
-        return "Nightly updates are off."
+        outcome = schedule.turn_off(ctx.run, platform=ctx.platform, home=ctx.home)
+        off = "Nightly updates are off."
+        return f"{off} {schedule.LINE_MAY_RUN}" if outcome == "unread" else off
 
 
 class ScheduleMove:

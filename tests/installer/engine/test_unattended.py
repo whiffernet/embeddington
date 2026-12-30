@@ -639,6 +639,26 @@ def test_no_move_is_offered_in_a_folder_macos_keeps_private(ctx_factory, monkeyp
     assert str(inside.repo_root) in run.tab and launchctl_calls(run) == []
 
 
+@pytest.mark.parametrize("how", ["approved", "wizard"])
+def test_updates_are_quiet_after_an_off_with_an_unreadable_crontab(ctx_factory, monkeypatch, how):
+    run = MacRun(cron_job(ctx_factory), fail_read=True)
+    ctx = mac(ctx_factory, run, interactive=True, input_fn=lambda _p="": "y")
+    if how == "approved":
+        stale_agent(ctx)
+        settings.set_value(ctx, "updates.enabled", "off")
+    else:
+        mac_update(monkeypatch, ctx, ("--update",), input_fn=lambda *_: "n")
+    unattended = dataclasses.replace(ctx, interactive=False)
+    asked = []
+    for _ in range(2):
+        code, text, steps = mac_update(
+            monkeypatch, unattended, input_fn=lambda *_: asked.append(True) or ""
+        )
+        assert code == 0 and "EMB-62" not in text and "crontab" not in text
+        assert asked == [] and marked(steps) == [] and pending.list_proposals(ctx) == []
+    assert settings.load(ctx)["updates.enabled"] == "off"
+
+
 @pytest.mark.parametrize("platform", ["linux", "wsl2"])
 def test_a_repair_off_a_mac_looks_for_no_move(ctx_factory, monkeypatch, platform):
     run = MacRun(cron_job(ctx_factory))

@@ -19,6 +19,11 @@ AGENT_PATH = f"~/Library/LaunchAgents/{launchd.LABEL}.plist"
 _REMOVE_LINE = "Remove the embeddington line yourself with `crontab -e`."
 _LINE_THERE = "The embeddington line in your crontab is still there."
 _TURN_ON = "embeddington settings set updates.enabled on"
+LINE_MAY_RUN = (
+    "Your crontab couldn't be read, so an embeddington line in it may still run: look with "
+    "`crontab -e`."
+)
+_NOR_THE_LINE = "Your crontab couldn't be changed either: look with `crontab -e`."
 
 
 def _is_mac(platform):
@@ -325,8 +330,7 @@ def remove(run, *, platform=None, home=None):
         try:
             line = cron.remove_cron_lines(run)
         except SetupError:
-            either = "Your crontab couldn't be changed either: look with `crontab -e`."
-            raise _also(err, either) from err
+            raise _also(err, _NOR_THE_LINE) from err
         if line == "removed":
             raise _also(err, "The embeddington line in your crontab was removed.") from err
         raise
@@ -343,6 +347,33 @@ def remove(run, *, platform=None, home=None):
             evidence=err.evidence,
         ) from err
     return "removed" if "removed" in (agent, line) else "absent"
+
+
+def turn_off(run, *, platform=None, home=None):
+    """`remove` for a person's "off", which a Mac's unreadable crontab doesn't stop.
+
+    Where an administrator doesn't allow `crontab`, no "off" could ever be carried out.
+
+    Args:
+        run: runner.run-compatible callable.
+        platform: See the module docstring.
+        home: The user's home directory (default: Path.home()).
+
+    Returns:
+        `remove`'s outcome, or "unread" for a Mac whose crontab can't be read: any agent is
+        gone, and nobody knows about a line (`LINE_MAY_RUN`).
+
+    Raises:
+        SetupError: EMB-62, as `remove` does: an agent that can't be removed, or a crontab
+            that can be read and not written.
+    """
+    if not (_is_mac(platform) and crontab_unreadable(run)):
+        return remove(run, platform=platform, home=home)
+    try:
+        launchd.remove(run, home=home)
+    except SetupError as err:
+        raise _also(err, _NOR_THE_LINE) from err
+    return "unread"
 
 
 def _set_line_time(run, repo_root, time, *, which, env, home):
@@ -493,8 +524,8 @@ def offer(
 
     Returns:
         `cron.install_cron`'s outcomes; on a Mac also "installed-next-login", and `refresh`'s
-        for a schedule that was there. A Mac whose crontab can't be read is shown why and
-        isn't asked: "failed".
+        for a schedule that was there. On a Mac whose crontab can't be read a yes fails and
+        shows why; a no counts, and says that a line may still run.
     """
     if not _is_mac(platform):
         return cron.install_cron(
@@ -508,20 +539,19 @@ def offer(
             env=env,
             home=home,
         )
-    unread = None
+    line = unread = False
     try:
         line = _line_there(run)
-    except SetupError as err:
-        line, unread = False, err
+    except SetupError:
+        unread = True
     if line or launchd.present(home):
         return refresh(console, run, repo_root, platform=platform, env=env, home=home)
     if assume_yes:
         return "skipped-unattended"
     try:
-        # Before the question: a saved "no" would be wrong while a line may still run.
-        if unread:
-            raise unread
         if not ui.confirm(console, cron.OFFER_QUESTION, default=default, input_fn=input_fn):
+            if unread:
+                console.print(LINE_MAY_RUN)
             return "declined"
         return install(
             run,
