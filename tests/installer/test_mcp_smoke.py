@@ -96,6 +96,16 @@ def test_registration_parses_real_claude_output():
     )
 
 
+def test_registration_reads_the_environment_it_was_made_with():
+    text = (Path(__file__).parent / "fixtures" / "claude_mcp_get_env.txt").read_text()
+    got = claude_step.registration(FakeRun([RunResult(0, text, "")]))
+    assert got.env == {
+        "EMBEDDINGTON_LIMITED_MODE": "1",
+        "EMBEDDINGTON_HOME": "/home/user/a state = dir",
+    }
+    assert got.args == "/home/user/embeddington/mcp/server.py"
+
+
 def test_registration_keeps_a_path_with_spaces_whole():
     text = "x:\n  Command: /a b/python\n  Args: /my clone/mcp/server.py\n"
     assert claude_step.registration(FakeRun([RunResult(0, text, "")]))[:2] == (

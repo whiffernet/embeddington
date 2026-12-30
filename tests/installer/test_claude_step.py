@@ -680,6 +680,107 @@ def test_a_failed_legacy_migration_shows_emb51_and_never_touches_the_registratio
     ]
 
 
+# --- a registration that is right already is left alone (#248) -------------------------
+
+
+class Claude:
+    """A `claude` that keeps one user-scope registration, as the real one prints it."""
+
+    def __init__(self, command=None, args="", env=None, scope="User config"):
+        self.has = command and (str(command), str(args), dict(env or {}))
+        self.scope, self.changes = scope, []
+
+    def __call__(self, argv, **_kwargs):
+        what = argv[2]
+        if what == "get":
+            if not self.has:
+                return RunResult(1, "", "No MCP server found")
+            command, args, env = self.has
+            lines = [f"  Scope: {self.scope} (available in all your projects)", "  Type: stdio"]
+            lines += [f"  Command: {command}", f"  Args: {args}"]
+            lines += ["  Environment:", *(f"    {k}={v}" for k, v in env.items())] if env else []
+            return RunResult(0, "\n".join(["embeddington-local:", *lines, ""]), "")
+        self.changes.append(what)
+        if what == "remove":
+            self.has = None
+        else:
+            cut = argv.index("--")
+            env = dict(argv[i + 1].split("=", 1) for i in range(cut) if argv[i] == "-e")
+            self.has = (argv[cut + 1], " ".join(argv[cut + 2 :]), env)
+        return RunResult(0, "", "")
+
+
+LIMITED = {"EMBEDDINGTON_LIMITED_MODE": "1"}
+
+
+def _refreshed(run, root, how):
+    if how == "update":
+        return claude_step.refresh_user_scope(run, root)
+    return claude_step.offer_user_scope(console(), run, root, assume_yes=False, input_fn=None)
+
+
+@pytest.mark.parametrize("how", ["update", "wizard"])
+def test_a_registration_that_is_right_is_left_alone(tmp_path, monkeypatch, how):
+    monkeypatch.setattr(claude_step.mcp_env, "server_env", lambda: dict(LIMITED))
+    root = tmp_path / "my clone"
+    python, server = root / ".mcp-venv/bin/python", root / "mcp/server.py"
+    claude = Claude(python, server, {**LIMITED, "SOMETHING_OF_THEIRS": "kept"})
+    assert _refreshed(claude, root, how) == "current"
+    assert claude.changes == [] and "SOMETHING_OF_THEIRS" in claude.has[2]
+
+
+@pytest.mark.parametrize("how", ["update", "wizard"])
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        {"command": "/elsewhere/.mcp-venv/bin/python"},
+        {"command": ".venv/bin/python"},  # how it was registered before .mcp-venv
+        {"args": "/elsewhere/mcp/server.py"},
+        {"env": {}},
+        {"env": {"EMBEDDINGTON_LIMITED_MODE": "0"}},
+        {"env": {**LIMITED, "EMBEDDINGTON_HOME": "/where/the/data/was"}},
+        {"scope": "Local config"},
+    ],
+    ids=["clone", "old-command", "server", "no-env", "full-mode", "old-state", "scope"],
+)
+def test_one_that_is_wrong_in_any_part_is_repointed(tmp_path, monkeypatch, how, wrong):
+    monkeypatch.setattr(claude_step.mcp_env, "server_env", lambda: dict(LIMITED))
+    python, server = tmp_path / ".mcp-venv/bin/python", tmp_path / "mcp/server.py"
+    claude = Claude(**{"command": python, "args": server, "env": LIMITED, **wrong})
+    assert _refreshed(claude, tmp_path, how) == "refreshed"
+    assert claude.changes == ["remove", "add"]
+    assert claude.has == (str(python), str(server), LIMITED)
+
+
+def test_one_with_another_state_folder_is_right_only_when_it_is_this_installs(
+    tmp_path, monkeypatch
+):
+    here = {**LIMITED, "EMBEDDINGTON_HOME": "/my data"}
+    monkeypatch.setattr(claude_step.mcp_env, "server_env", lambda: dict(here))
+    python, server = tmp_path / ".mcp-venv/bin/python", tmp_path / "mcp/server.py"
+    assert claude_step.refresh_user_scope(Claude(python, server, here), tmp_path) == "current"
+    without = Claude(python, server, LIMITED)
+    assert claude_step.refresh_user_scope(without, tmp_path) == "refreshed"
+    assert without.has[2] == here
+
+
+def test_the_wizard_says_where_to_find_one_that_was_right_already(tmp_path, monkeypatch):
+    """To the person nothing is different: it is registered, and this is where to see it."""
+    monkeypatch.setattr(claude_step, "offer_user_scope", lambda *_a, **_k: "current")
+    con = console()
+    got = claude_step.offer_claude_wiring(
+        con,
+        FakeRun(),
+        tmp_path,
+        assume_yes=False,
+        which=lambda n: "/usr/local/bin/claude" if n == "claude" else None,
+        input_fn=lambda: "y",
+        platform="linux",
+    )
+    assert got.registration == "current"
+    assert "Registered as embeddington-local" in con.file.getvalue()
+
+
 # --- claude never inherits the installer's stdin (#226) --------------------------------
 #
 # install.sh starts the installer with `< /dev/tty`. Claude Code's macOS build exits 1 with

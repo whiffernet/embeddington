@@ -127,7 +127,7 @@ def offer_claude_wiring(
         registration = offer_user_scope(
             console, run, repo_root, assume_yes=assume_yes, input_fn=input_fn
         )
-        if registration in ("registered", "refreshed"):
+        if registration in ("registered", "refreshed", "current"):
             console.print(
                 f"  Registered as [bold]{USER_SCOPE_NAME}[/bold]: run [bold]claude[/bold] from "
                 "anywhere and type [bold]/mcp[/bold] to see it."
@@ -564,6 +564,8 @@ class Registration(NamedTuple):
     # True or False when Claude Code tried the server, None when it didn't: it only does
     # that from a folder the person has trusted.
     connected: bool | None
+    scope: str = ""  # "User config (available in all your projects)", as Claude Code words it
+    env: dict = {}
 
 
 def registration(run):
@@ -581,12 +583,23 @@ def registration(run):
         Command line.
     """
     res = _run_claude(run, ["claude", "mcp", "get", USER_SCOPE_NAME])
-    if res.rc != 0:
-        return None
+    return _parsed(res.out) if res.rc == 0 else None
+
+
+def _parsed(text):
+    """The Registration in what `claude mcp get` printed, or None without a Command line."""
     command = args = connected = None
-    for line in res.out.splitlines():
+    scope, env, in_env = "", {}, False
+    for line in text.splitlines():
+        if in_env and line.startswith("    ") and "=" in line:
+            name, _, value = line.strip().partition("=")
+            env[name] = value
+            continue
         key, _, value = line.strip().partition(":")
-        if key == "Command" and command is None:
+        in_env = key == "Environment"
+        if key == "Scope" and not scope:
+            scope = value.strip()
+        elif key == "Command" and command is None:
             command = value.strip()
         elif key == "Args" and args is None:
             args = value.strip()
@@ -595,7 +608,23 @@ def registration(run):
             connected = {"Connected": True, "Failed to connect": False}.get(*words or [""])
     if not command:
         return None
-    return Registration(command, args or "", connected)
+    return Registration(command, args or "", connected, scope, env)
+
+
+def _points_here(found, repo_root):
+    """Whether a registration is the one `_mcp_add_argv` would make for this clone.
+
+    A variable we never set is the person's own and may stay. One of ours must be as we would
+    set it, and a state dir from an install that kept its data elsewhere must not be there.
+    """
+    ours = {"EMBEDDINGTON_HOME": None, **mcp_env.server_env()}
+    return (
+        found is not None
+        and found.scope.startswith("User")
+        and found.command == str(mcp_env.mcp_python(repo_root))
+        and found.args == str(repo_root / "mcp" / "server.py")
+        and all(found.env.get(name) == value for name, value in ours.items())
+    )
 
 
 def settings_file(env, home, *, account_home=None):
@@ -652,17 +681,18 @@ def remove_user_scope(run):
 def offer_user_scope(console, run, repo_root, *, assume_yes, input_fn=input):
     """Offer to make the server reachable from every directory.
 
-    An existing registration is refreshed silently rather than re-offered — the same
+    An existing registration is put right silently rather than re-offered — the same
     never-re-nag contract the cron step follows. Unattended runs cannot consent, so they
     neither prompt nor register.
 
     Returns:
-        "registered" | "refreshed" | "declined" | "skipped-unattended" | "failed".
+        "registered" | "current" | "refreshed" | "declined" | "skipped-unattended" | "failed".
     """
     if assume_yes:
         return "skipped-unattended"
-    if user_scope_present(run):
-        return "refreshed" if register_user_scope(run, repo_root) else "failed"
+    existing = refresh_user_scope(run, repo_root)
+    if existing != "absent":
+        return existing
     if not ui.confirm(
         console,
         "Make the graph queryable from every directory, not just this clone?",
@@ -674,16 +704,19 @@ def offer_user_scope(console, run, repo_root, *, assume_yes, input_fn=input):
 
 
 def refresh_user_scope(run, repo_root):
-    """Update path: repoint an existing registration; never create one.
+    """Update path: repoint an existing registration that is wrong; never create one.
 
     Adding a registration is a consent-bearing act, and an unattended nightly update is
     the wrong place to perform one.
 
     Returns:
-        "refreshed" | "absent" | "failed".
+        "current" (it is right already, and wasn't touched) | "refreshed" | "absent" | "failed".
     """
-    if not user_scope_present(run):
+    res = _run_claude(run, ["claude", "mcp", "get", USER_SCOPE_NAME])
+    if res.rc != 0:
         return "absent"
+    if _points_here(_parsed(res.out), repo_root):
+        return "current"
     return "refreshed" if register_user_scope(run, repo_root) else "failed"
 
 
@@ -693,8 +726,9 @@ class WiringResult:
 
     deps: str  # installed | skipped | failed | no-claude
     verify: str  # verified | deps | password | stack | ... | not-run
-    # registered | refreshed | declined | skipped-unattended | failed | not-offered |
-    # no-cli (Claude Desktop only: there is no Claude Code to register with)
+    # registered | current | refreshed | declined | skipped-unattended | failed |
+    # not-offered | absent | no-cli (Claude Desktop only: there is no Claude Code to register
+    # with)
     registration: str
     # The Claude Desktop part: a desktop.DesktopResult, or None when Desktop wasn't found
     # or the server never verified.

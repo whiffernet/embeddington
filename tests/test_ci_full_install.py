@@ -45,6 +45,13 @@ def say(doc, rc=0):
 if me == "docker":
     if fault == "no-runtime":
         sys.exit(1)
+    if "label=com.docker.compose.service=embed" in args:
+        def rev(what):
+            return subprocess.check_output(["git", "-C", clone, "rev-parse", what], text=True)
+        if fault != "embed-gone":
+            same = "" if fault == "embed-never-new" else rev("HEAD:consumer/embed")
+            print("embed-" + same.strip() + (rev("HEAD") if fault == "embed-restarts" else ""))
+        sys.exit(0)
     if stack.exists() or fault == "somebody-elses":
         print("consumer-qdrant-1" if args[0] == "ps" else "consumer_qdrant_storage")
 elif me == "claude":
@@ -140,6 +147,8 @@ def world(tmp_path, monkeypatch):
     """A machine to try it on: a checkout as CI makes one (shallow, on no branch), a home."""
     source, checkout = tmp_path / "source", tmp_path / "checkout"
     (source / "mcp").mkdir(parents=True)
+    (source / "consumer" / "embed").mkdir(parents=True)
+    (source / "consumer" / "embed" / "app.py").write_text("app = None\n")
     _git(tmp_path, "init", "-q", "-b", "feature", source)
     tool = tmp_path / "bin" / "installer"
     (source / "install.sh").write_text(f'exec "{tool}" "$@"\n')
@@ -209,7 +218,7 @@ def test_a_good_install_passes_every_step(world, capfd):
         "updates": "off",
     }
     mine = [args[0] for args in _calls(world, "embeddington")]
-    assert mine == ["check", "update", "check", "uninstall"]
+    assert mine == ["check", "update", "check", "update", "check", "uninstall"]
     assert _calls(world, "embeddington")[-1] == ["uninstall", "--yes", "--really-delete-data"]
 
 
@@ -268,6 +277,9 @@ FAULTS = {
     "update-fails": "exit code 1",
     "asks-again": "Update every night",
     "update-pulls-nothing": "pull",
+    "embed-gone": "no container",
+    "embed-restarts": "nothing in it had changed",
+    "embed-never-new": "consumer/embed had changed",
     "red-after-update": "stores: empty",
     "data-stays": "consumer_qdrant_storage",
     "clone-stays": "embeddington",

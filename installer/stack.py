@@ -237,6 +237,9 @@ def compose_up(run, consumer_dir, *, note=None):
     env = network_access.compose_env(os.environ, consumer_dir / ".env")
     # The file's own, whatever the shell exports: it is what every tool here will send.
     env[qdrant_key.KEY] = env_file.read_key(consumer_dir / ".env", qdrant_key.KEY)
+    # Builds put their own time in the image otherwise. Compose before 5.5 then takes an
+    # unchanged image for a new one, and restarts the search model on every update (#247).
+    env["BUILDX_NO_DEFAULT_ATTESTATIONS"] = "1"
     result = run(
         ["docker", "compose", "up", "-d", "--build"], cwd=consumer_dir, env=env, stream=True
     )

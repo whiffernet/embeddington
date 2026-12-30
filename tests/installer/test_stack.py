@@ -88,6 +88,15 @@ def test_a_failed_start_never_shows_the_key(tmp_path):
     assert "CANARY" not in noted[0] + err.value.evidence.output_tail
 
 
+def test_the_images_are_built_without_a_build_time_in_them(tmp_path, monkeypatch):
+    """It made each build a new image, so every update restarted the search model (#247)."""
+    monkeypatch.setenv("BUILDX_NO_DEFAULT_ATTESTATIONS", "0")
+    stack.ensure_env_file(tmp_path, token_fn=lambda n: "t")
+    run = FakeRun()
+    stack.compose_up(run, tmp_path)
+    assert run.calls[0]["env"]["BUILDX_NO_DEFAULT_ATTESTATIONS"] == "1"
+
+
 def test_an_exported_address_never_opens_the_ports(tmp_path, monkeypatch):
     """Compose prefers the shell's value to .env's, so a forgotten export would win."""
     monkeypatch.setenv("EMBEDDINGTON_BIND_ADDRESS", "0.0.0.0")

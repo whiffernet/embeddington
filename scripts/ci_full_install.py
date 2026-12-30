@@ -9,6 +9,7 @@ and stops at the first thing that isn't right:
 2. ``embeddington check``: every row must be ok;
 3. a search and a graph lookup, through the MCP server as Claude Code starts it;
 4. ``embeddington update`` onto a newer commit, which may not ask again, and the check again;
+   then once more onto one that changes the search model, whose container alone is replaced;
 5. ``embeddington uninstall`` with the data: nothing may be left.
 
 It ends by deleting embeddington's data, so it runs on a throwaway machine and nowhere else: a
@@ -250,10 +251,40 @@ def search(m):
 
 
 def update(m):
+    """Update onto a commit that changes no file, then onto one that changes the search model.
+
+    Only the second may replace the search model's container: search doesn't work until the
+    new one has loaded the model again.
+    """
+    before = _embed(m)
+    _update_onto(m, "a newer commit")
+    if _embed(m) != before:
+        raise Wrong("the update replaced the embed container, and nothing in it had changed")
+    _update_onto(m, "a newer search model", "consumer/embed/app.py")
+    if _embed(m) == before:
+        raise Wrong("the update kept the embed container, and consumer/embed had changed")
+
+
+def _embed(m):
+    """The id of the search model's running container."""
+    service = "label=com.docker.compose.service=embed"
+    found = m.run("docker", "ps", "-q", "--no-trunc", "--filter", PROJECT, "--filter", service)
+    if not found:
+        raise Wrong("there is no container of the search model (embed)")
+    return found
+
+
+def _update_onto(m, message, changed=None):
     """Put a newer commit in the repo, update, and look that the install is on it and well."""
-    tree = m.git(m.origin, "rev-parse", "main^{tree}")
-    newer = m.git(m.origin, "commit-tree", tree, "-p", "main", "-m", "a newer commit")
-    m.git(m.origin, "update-ref", "refs/heads/main", newer)
+    edit = m.work / "edit"
+    if not edit.exists():
+        m.run("git", "clone", "-q", f"file://{m.origin}", edit)
+    if changed is not None:
+        with open(edit / changed, "a", encoding="utf-8") as file:
+            file.write(f"# {message}\n")
+    m.git(edit, "commit", "-q", "-a", "--allow-empty", "-m", message)
+    m.git(edit, "push", "-q", "origin", "HEAD:main")
+    newer = m.git(edit, "rev-parse", "HEAD")
     # Not 3 (an offer is waiting for a person): the install's answers turned them all down.
     m.document(m.command, "update", "--yes", "--json", timeout=INSTALL_TIMEOUT)
     if m.git(m.clone, "rev-parse", "HEAD") != newer:
