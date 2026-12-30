@@ -155,7 +155,7 @@ def test_mac_offer_a_no_changes_nothing(tmp_path):
     run = FakeRun()
     outcome, text, _asked = offer(run, tmp_path, answer="n")
     assert outcome == "declined" and "Set up daily auto-updates at 06:00?" in text
-    assert run.calls == [] and not launchd.present(tmp_path)
+    assert [c["cmd"] for c in run.calls] == [["crontab", "-l"]] and not launchd.present(tmp_path)
 
 
 def test_mac_offer_a_yes_installs_the_agent(tmp_path):
@@ -177,6 +177,14 @@ def test_mac_offer_shows_why_it_failed(tmp_path):
     outcome, text, _asked = offer(run, tmp_path)
     assert outcome == "failed" and "EMB-62" in text
     assert not launchd.present(tmp_path)
+
+
+@pytest.mark.parametrize("answer", ["y", "n"])
+def test_mac_offer_asks_nothing_about_a_crontab_it_cant_read(tmp_path, answer):
+    run = FakeRun([RunResult(1, "", "crontab: permission denied")])
+    outcome, text, asked = offer(run, tmp_path, answer=answer)
+    assert outcome == "failed" and "EMB-62" in text and asked == []
+    assert "Set up daily auto-updates" not in text
 
 
 def test_linux_offer_is_crons(tmp_path):
@@ -282,7 +290,7 @@ def test_refresh_a_failed_agent_still_renews_the_line_and_says_it_runs(tmp_path)
     machine = Machine(LINE, bootstrap=5)
     outcome, said = renew(machine, tmp_path)
     assert outcome == "failed" and "EMB-62" in said
-    assert "The embeddington line in your crontab still runs the update." in said
+    assert "The embeddington line in your crontab is still there." in said
     assert "/new/emb" in machine.tab
 
 
@@ -294,7 +302,7 @@ def test_refresh_a_line_that_cant_be_written_is_shown(tmp_path, has_agent):
     outcome, said = renew(machine, tmp_path)
     assert outcome == "failed" and "EMB-62" in said
     assert LINE_KEPT in said
-    assert "keeps running" not in said
+    assert "keeps running" not in said and "is still there" not in said
     assert ("The launchd agent was renewed." in said) is has_agent
     assert machine.tab == LINE
 
@@ -306,14 +314,14 @@ def test_refresh_an_unreadable_crontab_is_not_taken_for_an_empty_one(tmp_path, h
     outcome, said = renew(Machine(LINE, unreadable=True), tmp_path)
     assert outcome == "failed"
     assert "Couldn't read your crontab" in said and "so it was left alone" in said
-    assert "still runs" not in said
+    assert "is still there" not in said
 
 
 def test_refresh_both_failing_shows_both(tmp_path):
     old_agent(tmp_path)
     outcome, said = renew(Machine(LINE, unwritable=True, bootstrap=5), tmp_path)
     assert outcome == "failed" and said.count("EMB-62") >= 2
-    assert "was renewed" not in said and "still runs the update" not in said
+    assert "was renewed" not in said and "is still there" not in said
 
 
 @pytest.mark.parametrize("platform", ["linux", "wsl2"])

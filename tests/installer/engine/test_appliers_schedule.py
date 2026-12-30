@@ -313,7 +313,7 @@ LOOK = "Look for an embeddington line in your crontab and remove it."
 UNREADABLE = "Your crontab couldn't be read, so an embeddington line may still be in it."
 EITHER = " Your crontab couldn't be changed either: look with `crontab -e`."
 NOBODY = "Nobody is logged in on this Mac's desktop."
-STILL_RUNS = "The embeddington line in your crontab still runs the update."
+LINE_THERE = "The embeddington line in your crontab is still there."
 
 
 class MacRun(CrontabRun):
@@ -530,7 +530,7 @@ def test_mac_with_a_cron_line_and_no_desktop_login_changes_nothing(ctx_factory):
     error = failed(ScheduleMove(), ctx, {})
     assert error.friendly == (
         "macOS's scheduler can only take over while someone is logged in on this Mac's desktop, "
-        "so nothing was changed and your crontab line keeps running."
+        "so nothing was changed and your crontab line is still there."
     )
     assert error.fix == LOG_IN
     assert error.fix_command == TURN_ON
@@ -562,7 +562,7 @@ def test_mac_a_crontab_that_cant_be_written_takes_the_new_agent_away(ctx_factory
     error = failed(ScheduleMove(), ctx, {})
     assert error.friendly == (
         "Your crontab couldn't be changed, so the nightly schedule wasn't changed and your "
-        "crontab line keeps running."
+        "crontab line is as it was."
     )
     assert run.tab == before and agent_of(ctx) is None
     assert run.verbs()[-2:] == ["crontab", "bootout"]
@@ -605,7 +605,7 @@ def test_mac_a_new_agent_that_cant_be_taken_away_is_named(ctx_factory, monkeypat
     run = MacRun(before, fail_write=True)
     ctx = mac(ctx_factory, run)
     error = failed(ScheduleMove(), ctx, {})
-    assert "your crontab line keeps running" in error.friendly
+    assert "your crontab line is as it was" in error.friendly
     assert str(launchd.agent_path(ctx.home)) in error.friendly
     assert "stopped" not in error.friendly
     assert (error.fix, error.fix_command) == ("delete it", "stop it")
@@ -863,7 +863,7 @@ def test_mac_a_login_that_comes_after_the_preview_is_noticed(ctx_factory):
 def test_mac_a_failed_load_says_when_the_line_still_runs(ctx_factory, lined):
     run = MacRun(cron_job(ctx_factory) if lined else OTHERS, bootstrap=5)
     error = failed(ScheduleInstall(), mac(ctx_factory, run), {"time": "06:00"})
-    assert error.friendly.endswith(STILL_RUNS) is lined
+    assert error.friendly.endswith(LINE_THERE) is lined
     assert error.friendly.startswith("`launchctl bootstrap` exited 5")
     assert error.evidence.exit_code == 5 and "Terminal window" in error.fix
 
@@ -874,7 +874,7 @@ def test_mac_a_failed_set_time_says_when_the_line_still_runs(ctx_factory, lined)
     ctx = mac(ctx_factory, run)
     write_agent(ctx.home)
     error = refused(lambda: settings.set_value(ctx, "updates.time", "07:45"))
-    assert error.friendly.endswith(STILL_RUNS) is lined
+    assert error.friendly.endswith(LINE_THERE) is lined
     assert error.evidence.exit_code == 5
 
 

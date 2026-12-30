@@ -350,7 +350,9 @@ def run_uninstall(
     repo_root = Path(repo_root)
 
     # Not known isn't empty: the list below would leave a line out without a word.
-    unread = platform == "darwin" and crontab_text is None and schedule.crontab_unreadable(run)
+    crontab_unread = (
+        platform == "darwin" and crontab_text is None and schedule.crontab_unreadable(run)
+    )
     if crontab_text is None:
         res = run(["crontab", "-l"])
         crontab_text = res.out if res.rc == 0 else ""
@@ -373,7 +375,7 @@ def run_uninstall(
         platform=platform,
         read_clients=read_clients,
     )
-    if unread:
+    if crontab_unread:
         console.print(
             "[yellow]Your crontab couldn't be read, so an embeddington line may still be in "
             "it. Look with `crontab -e`.[/yellow]"

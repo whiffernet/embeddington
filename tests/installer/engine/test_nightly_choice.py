@@ -325,6 +325,19 @@ def test_a_macs_receipt_after_a_failed_offer(ctx_factory):
     )
 
 
+@pytest.mark.parametrize("answer", ["y", "n"])
+def test_a_mac_with_an_unreadable_crontab_saves_no_answer(ctx_factory, answer):
+    """A line may still run: a saved "off" would be wrong, and a yes would only fail."""
+    ctx = ctx_factory(run=MacRun(LINE, fail_read=True), platform="darwin", interactive=True)
+    console = Console(file=io.StringIO(), width=200)
+    asked = []
+    outcome = cli.offer_nightly(
+        console, ctx, assume_yes=False, input_fn=lambda *_: asked.append(True) or answer
+    )
+    assert outcome == "failed" and saved(ctx) is None and asked == []
+    assert "EMB-62" in console.file.getvalue()
+
+
 def test_a_reinstall_over_ssh_renews_the_macs_cron_line(ctx_factory):
     run = MacRun("30 7 * * * cd /old && .venv/bin/embeddington-setup --yes\n", login=False)
     ctx = ctx_factory(run=run, platform="darwin", interactive=True)

@@ -17,7 +17,7 @@ NEXT_LOGIN = "They start the next time you log in on this Mac's desktop."
 # The agent's file as a preview names it, whoever's home it is.
 AGENT_PATH = f"~/Library/LaunchAgents/{launchd.LABEL}.plist"
 _REMOVE_LINE = "Remove the embeddington line yourself with `crontab -e`."
-_LINE_RUNS = "The embeddington line in your crontab still runs the update."
+_LINE_THERE = "The embeddington line in your crontab is still there."
 _TURN_ON = "embeddington settings set updates.enabled on"
 
 
@@ -198,7 +198,7 @@ def check_takeover(run):
         raise SetupError(
             "EMB-62",
             "macOS's scheduler can only take over while someone is logged in on this Mac's "
-            "desktop, so nothing was changed and your crontab line keeps running.",
+            "desktop, so nothing was changed and your crontab line is still there.",
             f"Log in on the Mac's desktop, then run `{_TURN_ON}` there.",
             fix_command=_TURN_ON,
         )
@@ -261,7 +261,7 @@ def install(run, repo_root, *, time, which=None, platform=None, env=None, home=N
         outcome = launchd.install(run, repo_root, time=time, which=which, env=env, home=home)
     except SetupError as err:
         if line:
-            raise _also(err, _LINE_RUNS) from err
+            raise _also(err, _LINE_THERE) from err
         raise
     if line:
         try:
@@ -284,7 +284,7 @@ def _line_stayed(run, time, had_agent, home, err):
     except SetupError as stuck:
         path = launchd.agent_path(home)
         said = (
-            "Your crontab couldn't be changed, so your crontab line keeps running, and the new "
+            "Your crontab couldn't be changed, so your crontab line is as it was, and the new "
             f"launchd agent couldn't be taken away: {path} is still there, so macOS may run the "
             "update too."
         )
@@ -294,7 +294,7 @@ def _line_stayed(run, time, had_agent, home, err):
     return SetupError(
         "EMB-62",
         "Your crontab couldn't be changed, so the nightly schedule wasn't changed and your "
-        "crontab line keeps running.",
+        "crontab line is as it was.",
         "See that `crontab -e` can save (on macOS the Terminal app may need Full Disk Access), "
         "then try again.",
         evidence=err.evidence,
@@ -385,7 +385,7 @@ def set_time(run, repo_root, time, *, which=None, platform=None, env=None, home=
         agent = launchd.refresh(run, repo_root, time=time, strict=True, **kw)
     except SetupError as err:
         if line:
-            raise _also(err, _LINE_RUNS) from err
+            raise _also(err, _LINE_THERE) from err
         raise
     if not line:
         return agent
@@ -452,7 +452,7 @@ def refresh(console, run, repo_root, *, which=None, platform=None, env=None, hom
         line_error = err
     if agent_error:
         if line in ("refreshed", "unchanged"):
-            agent_error = _also(agent_error, _LINE_RUNS)
+            agent_error = _also(agent_error, _LINE_THERE)
         ui.show_error(console, agent_error)
     if line_error:
         if agent == "refreshed":
@@ -502,7 +502,8 @@ def offer(
 
     Returns:
         `cron.install_cron`'s outcomes, or on a Mac "installed-next-login". A Mac with our
-        crontab line and no desktop login keeps cron: a yes renews the line.
+        crontab line and no desktop login keeps cron: a yes renews the line. A Mac whose
+        crontab can't be read is shown why and isn't asked: "failed".
     """
     if not _is_mac(platform):
         return cron.install_cron(
@@ -518,10 +519,12 @@ def offer(
         )
     if assume_yes:
         return "skipped-unattended"
-    if not ui.confirm(console, cron.OFFER_QUESTION, default=default, input_fn=input_fn):
-        return "declined"
     try:
-        if _line_there(run) and not desktop_login(run):
+        # Before the question: a saved "no" would be wrong while a line may still run.
+        line = _line_there(run)
+        if not ui.confirm(console, cron.OFFER_QUESTION, default=default, input_fn=input_fn):
+            return "declined"
+        if line and not desktop_login(run):
             # Running the installer again over SSH must go on working.
             return _renew_line(run, repo_root, env=env, home=home)
         return install(
