@@ -208,11 +208,11 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   update: your version, the newest one, the headlines of up to ten changelog lines you don't
   have yet, and how many more there are. It asks the repository your clone came from, and
   installs nothing. When an update can't bring new code, because the clone isn't on a branch, its
-  branch follows none or it has commits of its own, it says that instead. A repository it can't
-  reach is [EMB-13](troubleshooting.md#emb-13). `--json` prints
+  branch follows none or it has commits the published branch doesn't have, it says that instead.
+  A repository it can't reach is [EMB-13](troubleshooting.md#emb-13). `--json` prints
   `{"schema": 1, "kind": "news", "installed": "v...", "newest": "v...", "waiting": true,
   "notes": [...], "more": N, "reason": null}`, where `newest` is `null` when there was nothing to
-  compare with, and `reason` is the sentence that says why an update can't bring new code.
+  compare with, and `reason` says why an update can't bring new code.
 - `embeddington metrics` (`--json`): what the graph and the containers hold right now:
   vectors, entities and edges per release (with the most common entity types and
   relationship predicates), each service's state, memory and CPU, each volume's size, and

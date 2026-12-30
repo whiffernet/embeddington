@@ -9,6 +9,7 @@ somebody's clone:
 """
 
 import re
+import shlex
 from dataclasses import dataclass
 
 from installer import runlog, runner
@@ -25,6 +26,7 @@ _SAID_LIMIT = 500
 _USAGE = 129  # what git exits with for an option it doesn't know
 _BOLD_START = re.compile(r"\*\*(.+?)\*\*")
 _NO_NEW_CODE = "so an update can't bring new code."
+_UNPUBLISHED = "this clone has commits the published branch doesn't have"
 
 
 @dataclass(frozen=True)
@@ -37,7 +39,7 @@ class News:
         waiting: True when an update would bring new code.
         notes: The headlines of what it brings, newest first, `MOST_NOTES` at most.
         more: How many headlines were left out.
-        reason: Why an update can't bring new code, as one sentence, or None.
+        reason: Why an update can't bring new code, and how to see more, or None.
     """
 
     installed: str
@@ -69,7 +71,7 @@ def look(ctx) -> News:
             "then try again.",
         )
     if head.rc == 1:
-        return _stuck(ctx, f"This clone isn't on a branch, {_NO_NEW_CODE}")
+        return _stuck(ctx, f"This clone isn't on a branch, {_NO_NEW_CODE}{_see_more(ctx)}")
     if head.rc != 0:
         return _stuck(ctx, f"git can't read this folder, {_NO_NEW_CODE}")
     branch = head.out.strip()
@@ -82,7 +84,7 @@ def look(ctx) -> News:
         return _stuck(
             ctx,
             f"This clone is on the branch {shown}, which follows no published branch, "
-            f"{_NO_NEW_CODE}",
+            f"{_NO_NEW_CODE}{_see_more(ctx)}",
         )
     if not _fetched(ctx, remote, follows):
         return _stuck(
@@ -118,7 +120,12 @@ def _git(ctx, *args, **how):
     # In English, because `_fetched` reads one message; and never a question to answer.
     env = {**ctx.env, "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0"}
     cmd = ["git", "-C", str(ctx.repo_root), *args]
-    return ctx.run(cmd, env=env, stdin_devnull=True, **how)
+    return ctx.run(cmd, env=env, stdin_devnull=True, errors="replace", **how)
+
+
+def _see_more(ctx):
+    command = display.copyable(f"git -C {shlex.quote(str(ctx.repo_root))} status")
+    return f" `{command}` shows more." if command else ""
 
 
 def _described(ctx, commit):
@@ -173,14 +180,11 @@ def _compared(ctx, mine, theirs):
         )
     if _git(ctx, "merge-base", "--is-ancestor", theirs, mine).rc == 0:
         reason = (
-            "Nothing newer is out, but this clone has commits of its own, "
-            "so an update can't bring the next version."
+            f"Nothing newer is out, but {_UNPUBLISHED}, so an update can't bring the next version."
         )
     else:
-        reason = (
-            f"{newest} is out, but this clone has commits of its own, so an update can't bring it."
-        )
-    return News(installed, newest, False, [], 0, reason)
+        reason = f"{newest} is out, but {_UNPUBLISHED}, so an update can't bring it."
+    return News(installed, newest, False, [], 0, reason + _see_more(ctx))
 
 
 def _notes(ctx, mine, theirs):

@@ -42,6 +42,7 @@ def run(
     stream=False,
     stdin_devnull=False,
     own_session=False,
+    errors=None,
 ):
     """Run a command and return a RunResult.
 
@@ -57,6 +58,8 @@ def run(
             block reading a request that is never coming, and hang the installer.
         own_session: when True, the child has no terminal to ask anything on, and when an
             exception (the timeout, Ctrl-C) ends the wait, all it started ends with it.
+        errors: what to do with output that can't be decoded, as for ``bytes.decode``
+            (default: raise UnicodeDecodeError).
 
     Returns:
         RunResult(rc, out, err).
@@ -77,6 +80,7 @@ def run(
                 stdout=pipe,
                 stderr=pipe,
                 text=True,
+                errors=errors,
                 start_new_session=True,
             ) as proc:
                 try:
@@ -96,6 +100,7 @@ def run(
             stdin=stdin,
             capture_output=True,
             text=True,
+            errors=errors,
         )
         return RunResult(proc.returncode, proc.stdout, proc.stderr)
     except FileNotFoundError:

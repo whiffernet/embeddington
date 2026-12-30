@@ -5,8 +5,10 @@ uses a network or the clone the tests run from.
 """
 
 import contextlib
+import dataclasses
 import json
 import os
+import shlex
 import signal
 import subprocess
 import time
@@ -217,6 +219,22 @@ def test_no_ssh_outlives_the_time_limit(ctx_factory, repos, tmp_path, monkeypatc
             os.kill(int(note.read_text()), signal.SIGKILL)
 
 
+def test_bytes_that_are_not_utf_8(ctx, repos, tmp_path):
+    old = (repos.origin / "CHANGELOG.md").read_bytes()
+    (repos.origin / "CHANGELOG.md").write_bytes(b"- **NEW: caf\xe9**\n" + old)
+    repos.git(repos.origin, "commit", "-q", "-a", "-m", "a change")
+    assert look(ctx).notes == ["NEW: caf\ufffd"]
+
+    ssh = tmp_path / "ssh"
+    ssh.write_text("#!/bin/sh\nprintf 'refus\\351\\n' >&2\nexit 1\n")
+    ssh.chmod(0o755)
+    repos.git(repos.clone, "remote", "set-url", "origin", "ssh://example.invalid/r.git")
+    repos.git(repos.clone, "config", "core.sshCommand", str(ssh))
+    with pytest.raises(SetupError) as info:
+        look(ctx)
+    assert "refus\ufffd" in info.value.evidence.output_tail
+
+
 def test_an_older_git_without_the_newest_flag(ctx_factory, repos):
     def answer(cmd):
         if "--no-write-fetch-head" in cmd:
@@ -267,20 +285,47 @@ def test_an_update_at_the_same_moment(ctx, repos, tmp_path, first):
 # --- clones an update can't bring forward --------------------------------------------------
 
 
+def more(repos):
+    return f" `git -C {repos.clone} status` shows more."
+
+
 def test_a_clone_with_commits_of_its_own(ctx, repos):
     repos.commit(repos.clone, **{"mine.txt": "mine"})
     news = look(ctx)
     assert (news.waiting, news.notes, news.more) == (False, [], 0)
     assert news.reason == (
-        "Nothing newer is out, but this clone has commits of its own, "
-        "so an update can't bring the next version."
+        "Nothing newer is out, but this clone has commits the published branch doesn't have, "
+        "so an update can't bring the next version." + more(repos)
     )
     repos.publish(changelog("- **NEW: a thing**"), tag="v1.1.0")
     news = look(ctx)
     assert (news.newest, news.waiting, news.notes, news.more) == ("v1.1.0", False, [], 0)
     assert news.reason == (
-        "v1.1.0 is out, but this clone has commits of its own, so an update can't bring it."
+        "v1.1.0 is out, but this clone has commits the published branch doesn't have, "
+        "so an update can't bring it." + more(repos)
     )
+
+
+def test_a_published_branch_that_was_rewritten(ctx, repos):
+    repos.git(repos.origin, "commit", "-q", "--amend", "-m", "said better")
+    repos.git(repos.origin, "tag", "v1.0.1")
+    news = look(ctx)
+    assert (news.newest, news.waiting) == ("v1.0.1", False)
+    assert "this clone has commits the published branch doesn't have" in news.reason
+
+
+@pytest.mark.parametrize(
+    ("folder", "shown"),
+    [("my clone", True), ("it's [red]mine", True), ("a\x1b[2Jclone", False)],
+)
+def test_the_command_that_shows_more_can_be_copied(ctx_factory, repos, tmp_path, folder, shown):
+    """Quoted for a shell, and left out when the screen would have to change it."""
+    moved = repos.clone.rename(tmp_path / folder)
+    repos.git(moved, "checkout", "-q", "--detach")
+    ctx = dataclasses.replace(ctx_factory(run=run, env=repos.env), repo_root=moved)
+    said = "This clone isn't on a branch, so an update can't bring new code."
+    command = f" `git -C {shlex.quote(str(moved))} status` shows more." if shown else ""
+    assert look(ctx).reason == said + command
 
 
 def test_a_clone_on_no_branch(ctx_factory, repos):
@@ -292,7 +337,7 @@ def test_a_clone_on_no_branch(ctx_factory, repos):
         False,
         [],
         0,
-        "This clone isn't on a branch, so an update can't bring new code.",
+        "This clone isn't on a branch, so an update can't bring new code." + more(repos),
     )
     assert not [cmd for cmd, _ in calls if "fetch" in cmd]
 
@@ -303,7 +348,7 @@ def test_a_branch_that_follows_none(ctx, repos):
     assert (news.newest, news.waiting) == (None, False)
     assert news.reason == (
         "This clone is on the branch mine, which follows no published branch, "
-        "so an update can't bring new code."
+        "so an update can't bring new code." + more(repos)
     )
 
 

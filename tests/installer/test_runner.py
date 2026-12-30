@@ -143,6 +143,15 @@ def test_a_missing_executable_in_a_session_of_its_own_returns_rc_127():
     assert runner.run(["definitely-not-a-real-binary-xyz"], own_session=True).rc == 127
 
 
+@pytest.mark.parametrize("own_session", [False, True])
+def test_bytes_that_are_not_utf_8_when_asked_for(own_session):
+    result = runner.run(
+        ["printf", r"a\377b"], env={**os.environ, "LC_ALL": "C.UTF-8"},
+        own_session=own_session, errors="replace",
+    )  # fmt: skip
+    assert result.out == "a\ufffdb"
+
+
 def test_a_server_that_doesnt_speak_http_counts_as_no_answer():
     """An SSH server on one of our ports crashed the port check instead of failing it."""
     with socket.create_server(("127.0.0.1", 0)) as server:
