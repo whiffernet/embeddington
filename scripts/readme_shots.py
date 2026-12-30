@@ -580,6 +580,7 @@ def demo_machine(machine):
                 SimpleNamespace(
                     staleness=lambda record, now=None: update_record.staleness(record, DEMO_NOW),
                     clone_version=update_record.clone_version,
+                    code_is_stuck=update_record.code_is_stuck,
                     read_time=update_record.read_time,
                 ),
             )

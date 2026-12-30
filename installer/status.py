@@ -28,6 +28,7 @@ from installer import (
 )
 
 STATUS_SCHEMA = 1
+_NO_NEW_CODE = "The last update couldn't bring new code. To see what is out, run: embeddington news"
 SCHEDULE_LABEL = "{name} {time}"
 _TIME_UNKNOWN = "{name} (time unknown)"
 
@@ -283,11 +284,36 @@ def _notices(env_path, env, home, is_open):
     return [{"id": "local-ports", "text": text}] if text else []
 
 
+def _code_stuck(deps, env):
+    """What keeps new code out since the last update, and the line about it for ``fix``."""
+    from installer.engine import edits_change
+
+    count, waiting = deps["own_edits"]()
+    if not count:
+        return "other", _NO_NEW_CODE
+    return "edits", f"{edits_change.keep_out(count)} {edits_change.advice(waiting, env)}"
+
+
+def code_line(status):
+    """The line of a status document's ``fix`` that says why there is no new code.
+
+    Args:
+        status: The status document (any type).
+
+    Returns:
+        The line, or None when the last update brought what there was.
+    """
+    fix = status.get("fix") if isinstance(status, dict) else None
+    starts = ("Your own edits in ", _NO_NEW_CODE)
+    lines = (line for line in (fix or []) if isinstance(line, str) and line.startswith(starts))
+    return next(lines, None)
+
+
 def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
     """Gather the install's status without changing anything.
 
     Args:
-        deps: the step-function bundle (needs detect_state, read_update_record,
+        deps: the step-function bundle (needs detect_state, read_update_record, own_edits,
             cron_time, scheduler, registration, network_open).
         run: runner.run-compatible callable (for the clone's version).
         repo_root: the clone root.
@@ -300,7 +326,9 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
         A JSON-serializable dict with keys schema, install_path, version, stack, updates,
         claude, fix (a list of plain-language next steps, empty when all is well),
         notices (news that needs no fixing) and run (the last background run, or None), plus
-        ``claude.desktop_server`` ("this install" or "unknown") while Desktop is connected, and
+        ``claude.desktop_server`` ("this install" or "unknown") while Desktop is connected,
+        ``updates.code_stuck`` while the last update couldn't bring new code ("edits" when only
+        the person's own edits stop it, else "other"), and
         ``releases`` (held, default, newest, repeated_failures, kept) on an install with a
         release state or kept backups.
     """
@@ -337,6 +365,9 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
         "days": days,
         "schedule": schedule_label(deps),
     }
+    code_line = None
+    if update_record.code_is_stuck(record):
+        updates["code_stuck"], code_line = _code_stuck(deps, env)
 
     claude = _claude(deps, repo_root, env, home, platform)
 
@@ -353,6 +384,8 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
         fix.append("The graph looks empty. Run: embeddington-setup (choose Repair)")
     if tier in ("stale", "very-stale"):
         fix.append(f"Updates are {days} days old. Run: embeddington update")
+    if code_line:
+        fix.append(code_line)
     if claude["mcp_python_ok"] is False:
         fix.append(
             "Claude points at a different or missing Python for the server. "

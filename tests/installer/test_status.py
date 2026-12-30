@@ -83,6 +83,52 @@ def test_healthy_stack_has_nothing_to_fix(tmp_path):
     assert got["fix"] == [] and got["notices"] == []
 
 
+def _stuck(tmp_path, count, waiting=None):
+    record = {"at": "2020-01-01T00:00:00Z", "pull": "failed"}
+    own_edits = {"own_edits": lambda: (count, waiting)}
+    return collect(tmp_path, rec=Recorder(state=UP, update_record=record), overrides=own_edits)
+
+
+@pytest.mark.parametrize(
+    ("waiting", "todo"),
+    [
+        ("edits-aside-0a1b2c", ("approve edits-aside-0a1b2c, then: ", "embeddington update")),
+        (None, ("run: ", "embeddington propose edits-aside")),
+    ],
+)
+def test_edits_that_keep_new_code_out(tmp_path, waiting, todo):
+    got = _stuck(tmp_path, 3, waiting)
+    assert got["updates"]["code_stuck"] == "edits"
+    (line,) = [line for line in got["fix"] if "new code" in line]
+    assert line.startswith("Your own edits in 3 files keep new code out. To set them aside, run: ")
+    assert todo[0] in line and line.endswith(todo[1])
+    assert status.code_line(got) == line
+
+
+def test_new_code_that_did_not_come_for_another_reason(tmp_path):
+    """Offline, on a branch of their own, or since the edits were set aside: true in each."""
+    got = _stuck(tmp_path, 0)
+    assert got["updates"]["code_stuck"] == "other"
+    line = "The last update couldn't bring new code. To see what is out, run: embeddington news"
+    assert line in got["fix"]
+    assert status.code_line(got) == line
+
+
+@pytest.mark.parametrize("pull", ["ok", None])
+def test_code_that_is_not_stuck_is_not_in_the_document(tmp_path, pull):
+    record = {"at": "2020-01-01T00:00:00Z", **({"pull": pull} if pull else {})}
+    asked = {"own_edits": lambda: pytest.fail("asked git about the clone")}
+    got = collect(tmp_path, rec=Recorder(state=UP, update_record=record), overrides=asked)
+    assert "code_stuck" not in got["updates"]
+    assert not any("new code" in line for line in got["fix"])
+    assert status.code_line(got) is None
+
+
+@pytest.mark.parametrize("doc", [None, {}, {"fix": None}, {"fix": [3, "Something else"]}])
+def test_a_document_without_a_line_about_the_code(doc):
+    assert status.code_line(doc) is None
+
+
 def test_unreachable_docker_reports_unknown_not_down(tmp_path):
     rec = Recorder(
         state=replace(UP, containers_running=False, embed_running=False, docker_reachable=False)
