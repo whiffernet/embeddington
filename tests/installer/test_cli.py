@@ -99,6 +99,8 @@ def make_deps(rec):
         "network_notice": lambda: None,
         "registration": lambda: None,
         "desktop_status": lambda: "unsupported",
+        "desktop_server": lambda: "this install",
+        "desktop_before_move": lambda: "unsupported",
         "install_cron": rec.step("install_cron", "skipped-unattended"),
         "refresh_cron": rec.step("refresh_cron", "unchanged"),
         "run_uninstall": rec.step("uninstall", 0),
@@ -1115,16 +1117,26 @@ def test_doctor_passes_when_wired_to_this_clones_interpreter(tmp_path, monkeypat
     assert _rows(deps)[0]["mcp python"][0] is True
 
 
-def test_install_receipt_never_claims_a_connection_another_entry_could_have_made():
+def _desktop_receipt(*result, **more):
     from installer.desktop import DesktopResult
 
-    for route in ("extension", "config"):
-        desktop = DesktopResult(route, True, ("embeddington-prod",))
-        text = cli._claude_receipt(WiringResult("installed", "verified", "no-cli", desktop))
-        line = text.splitlines()[-1]
-        assert line.startswith("  Desktop:")
-        assert "connected" not in line
-        assert "embeddington-prod" in line and "embeddington-local" in line
+    wiring = WiringResult("installed", "verified", "no-cli", DesktopResult(*result, **more))
+    line = cli._claude_receipt(wiring).splitlines()[-1]
+    assert line.startswith("  Desktop:")
+    return line
+
+
+@pytest.mark.parametrize("route", ["extension", "config"])
+def test_the_receipt_says_connected_only_when_this_install_answered(route):
+    plain = _desktop_receipt(route, True)
+    assert "connected" in plain
+    assert _desktop_receipt(route, True, ("embeddington-prod",)) == plain
+
+    beside = _desktop_receipt(route, False, ("embeddington-prod",), unsure=True)
+    assert "embeddington-prod" in beside and "embeddington-local" in beside
+    alone = _desktop_receipt(route, False, unsure=True)
+    assert "I can't tell which one answered" in alone and "embeddington status" in alone
+    assert "connected" not in beside + alone
 
 
 def test_doctor_desktop_row_is_advisory_and_only_where_desktop_exists(tmp_path, monkeypatch):
@@ -1140,6 +1152,11 @@ def test_doctor_desktop_row_is_advisory_and_only_where_desktop_exists(tmp_path, 
 
     deps["desktop_status"] = lambda: "connected 2026-12-04T12:00:00+00:00"
     assert _rows(deps)[0]["desktop"] == (True, "connected 2026-12-04T12:00:00+00:00")
+    deps["desktop_server"] = lambda: "unknown"
+    assert _rows(deps)[0]["desktop"] == (
+        True,
+        "connected 2026-12-04T12:00:00+00:00, but I can't tell to which embeddington",
+    )
     deps["desktop_status"] = lambda: "not wired"
     assert _rows(deps)[0]["desktop"][0] is True
 
@@ -2066,9 +2083,33 @@ def test_moved_says_what_it_could_not_point_here():
 @pytest.mark.parametrize("status", ["connected 2026-12-23T10:00:00Z", "wired, never connected"])
 def test_moved_says_how_to_bring_claude_desktop_along(status):
     """Desktop's settings change only with a person's yes, so this names the command."""
-    code, said = _moved(Recorder(), desktop_status=lambda: status)
+    code, said = _moved(Recorder(), desktop_before_move=lambda: status)
     assert code == 0 and "embeddington-setup --desktop" in said
-    assert "--desktop" not in _moved(Recorder(), desktop_status=lambda: "not wired")[1]
+    assert "--desktop" not in _moved(Recorder(), desktop_before_move=lambda: "not wired")[1]
+
+
+def test_a_moved_install_knows_that_desktop_connected_to_the_old_folder(tmp_path, monkeypatch):
+    """The record names the old folder, so by this folder's name Desktop isn't connected."""
+    from installer import desktop, install_record, mcp_clients
+
+    old, new, home = tmp_path / "old", tmp_path / "new", tmp_path / "home"
+    old.mkdir()
+    (home / desktop.CONFIG_RELPATH).parent.mkdir(parents=True)
+    monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(cli.sys, "platform", "darwin")
+    install_record.record_install_path(old)
+    mcp_clients.record_client("claude-ai", "1", server=str(old.resolve()))
+    old.rename(new)
+
+    args = cli._build_parser().parse_args(["--moved"])
+    deps = cli._production_deps(new, args, lambda *_a, **_k: pytest.fail("runs nothing"))
+    assert deps["desktop_status"]() == "not wired"
+    assert deps["desktop_before_move"]().startswith("connected ")
+    assert deps["desktop_server"]() is None
+
+    install_record.pointer_path().unlink()  # with no old folder on record, this one's answer
+    assert deps["desktop_before_move"]() == "not wired"
 
 
 def test_the_update_syncs_the_environment_through_its_python(tmp_path, monkeypatch):
@@ -2094,7 +2135,7 @@ def test_moved_prints_commands_that_survive_a_long_folder_name(monkeypatch):
     monkeypatch.setattr(cli, "_repo_root", lambda: root)
     out = io.StringIO()
     deps = {**make_deps(Recorder()), "write_shim": lambda: "failed"}
-    deps["desktop_status"] = lambda: "wired, never connected"
+    deps["desktop_before_move"] = lambda: "wired, never connected"
     console = Console(file=out, force_terminal=False, width=60)
     assert cli.main(["--moved"], console=console, deps=deps) == 1
     assert f"embeddington now lives in {root}." in out.getvalue()

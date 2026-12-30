@@ -967,3 +967,21 @@ def test_b_with_a_plain_exception_is_a_card_notice(monkeypatch):
         assert not any("CANARY" in n.message for n in app._notifications)
 
     run_app(app, scenario)
+
+
+@pytest.mark.parametrize("server, noted", [("this install", False), ("unknown", True)])
+def test_home_notes_a_desktop_connection_that_names_no_install(server, noted):
+    bridge = FakeBridge()
+    bridge.status_data["claude"].update(
+        desktop="connected 2026-12-12T07:30:00+00:00", desktop_server=server
+    )
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        panel = home.query_one("#claude-body")
+        assert "connected 2026" in texts(panel)
+        said = [str(w.render()) for w in panel.query(".note")]
+        assert said == (["I can't tell to which embeddington."] if noted else [])
+
+    run_app(app, scenario)

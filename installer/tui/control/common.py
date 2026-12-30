@@ -31,6 +31,7 @@ from installer.tui.widgets import STEP_MARKS, CardView, format_size
 
 NAME_WIDTH = 18
 WAITING_TEXT = "The change is waiting in Pending. Press p to review it."
+UNSURE_SERVER_NOTE = "I can't tell to which embeddington."
 STOP_RUN_QUESTION = "A run is still going. Stop it?"
 TIER_CLASSES = {"fresh": "ok", "stale": "warn", "very-stale": "bad", "unknown": "info"}
 
@@ -112,6 +113,20 @@ def line(label: str, value: str, word_class: str | None = None) -> Static:
     # The space is outside the padding, so a label longer than the column keeps it too.
     shown = f"{label:<{NAME_WIDTH - 1}} {one_line(value, limit=70)}"
     return Static(Text(shown), classes=f"line w-{word_class or 'none'}", markup=False)
+
+
+def desktop_note(claude: dict) -> list[Static]:
+    """The note under Claude Desktop's connection when the record doesn't name its server.
+
+    Args:
+        claude: The status document's ``claude`` block.
+
+    Returns:
+        The one note, or nothing when this install answered or Desktop isn't connected.
+    """
+    if claude.get("desktop_server") != "unknown":
+        return []
+    return [Static(UNSURE_SERVER_NOTE, classes="note", markup=False)]
 
 
 def runtime_memory(metrics: dict) -> list[Static]:

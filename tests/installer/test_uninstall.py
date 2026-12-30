@@ -547,19 +547,27 @@ def test_unattended_uninstall_prints_the_same_desktop_steps(tmp_path):
     assert path.read_text() == OUR_DESKTOP_CONFIG
 
 
-def test_darwin_with_a_desktop_connection_but_no_entry_gives_the_extension_step(tmp_path):
+@pytest.mark.parametrize(
+    "servers, listed",
+    [(["."], True), (None, True), (["elsewhere"], False)],
+    ids=["this install", "unknown", "another install"],
+)
+def test_a_desktop_connection_without_an_entry_gives_the_extension_step(tmp_path, servers, listed):
+    """Not when only another install answered: that extension isn't ours to remove."""
     import json
 
     from installer import desktop
 
     state = tmp_path / "state"
     state.mkdir(parents=True, exist_ok=True)
-    (state / "mcp_clients.json").write_text(
-        json.dumps({desktop.DESKTOP_CLIENT_NAMES[0]: {"last_seen": "2026-12-04T12:00:00+00:00"}})
-    )
+    entry = {"last_seen": "2026-12-04T12:00:00+00:00"}
+    if servers is not None:
+        entry["servers"] = {str(tmp_path / name): entry["last_seen"] for name in servers}
+    (state / "mcp_clients.json").write_text(json.dumps({desktop.DESKTOP_CLIENT_NAMES[0]: entry}))
     rc, _, out = drive(tmp_path, ["n", "n", "n", "n", "n"], platform="darwin")
     assert rc == 0
-    assert "Settings > Extensions" in out
+    assert ("Settings > Extensions" in out) is listed
+    assert ("embeddington in Claude Desktop" in out) is listed
     assert DESKTOP_CONFIG not in out, "no config entry to point at"
 
 

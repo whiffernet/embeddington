@@ -688,6 +688,8 @@ you said you didn't, it offers the config entry instead. Desktop may need a
 restart, so quit it fully (Cmd+Q) and open it again, and check in its Settings >
 Extensions that embeddington is there and turned on. If the installer added the config
 entry instead, the same restart applies. `embeddington status` shows when it connects.
+If the installer or status can't tell which embeddington answered, that one is older, or has
+been running since before an update: update it, then quit and reopen Desktop.
 If it still doesn't, Claude Desktop's Settings > Developer shows the server's own error,
 and this check runs the same server by hand. To be offered Claude Desktop again later, run
 `embeddington-setup --desktop`.

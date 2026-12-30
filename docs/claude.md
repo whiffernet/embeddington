@@ -42,8 +42,10 @@ In a new Claude Code session, `/mcp` lists the server as `embeddington-local`, a
 are named `mcp__embeddington-local__…`. It isn't a plugin, so `/plugin` never lists it.
 `embeddington status` shows which settings file Claude Code has it in (and whether it
 connects, when Claude Code will say), Claude Desktop as connected or not wired, and when a
-client last connected. `embeddington-setup --uninstall` removes the registration along with
-everything else.
+client last connected. A connection to another embeddington on the same computer doesn't count.
+An older one, or a server still running from before an update, doesn't say which it is: status then
+says that it can't tell to which embeddington Claude Desktop connected.
+`embeddington-setup --uninstall` removes the registration along with everything else.
 
 The in-clone `.mcp.json` starts `mcp/run-server`, a small launcher that runs the server with
 the clone's `.mcp-venv` (or the older `.venv` while the server's packages aren't in
@@ -79,7 +81,7 @@ wired. If your state dir isn't the default, the entry carries `EMBEDDINGTON_HOME
 because Desktop started from the Dock doesn't see your shell's variables.
 
 On a Mac, uninstall doesn't change Claude Desktop's settings. When Claude Desktop still has
-embeddington, it prints the steps to remove it there (Settings > Extensions, and the
+this embeddington, it prints the steps to remove it there (Settings > Extensions, and the
 `embeddington-local` entry in its config file if there is one).
 
 ## The tools

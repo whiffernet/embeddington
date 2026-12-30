@@ -57,3 +57,21 @@ def record_install_path(repo_root, *, env=None, home=None):
         return True
     except OSError:
         return False
+
+
+def recorded_install_path(*, env=None, home=None):
+    """The clone root on record: after the folder was moved, the one it was in before.
+
+    Args:
+        env / home: forwarded to `pointer_path` (injected in tests).
+
+    Returns:
+        The path, or None when none is recorded or it can't be read.
+    """
+    from pathlib import Path
+
+    try:
+        recorded = pointer_path(env=env, home=home).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return Path(recorded) if recorded else None
