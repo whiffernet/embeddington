@@ -255,13 +255,14 @@ one document too. `embeddington approve` has no `--json`: approving always needs
     [the run log](troubleshooting.md#the-run-log) too; percent-encoded (`%20`, `%2F`), as
     URLs expect, each is hidden in both.
 - `embeddington uninstall` (`--yes`, `--really-delete-data`): remove embeddington, asking
-  about each item. With `--yes` it removes these without asking: the daily-update crontab
-  line (on a Mac, its launchd agent too), the Claude MCP registration, the `embeddington`
-  command (not the PATH lines in your shell profile, which you delete by hand), the
-  containers, the embed_models volume and the state directory. Deleting your data needs a
-  typed word; unattended, only `--yes --really-delete-data` together deletes the data volumes
-  and the clone (a clone with local changes, or with edits in git's stash, is kept, and so is
-  data embeddington didn't put there, or that a running database wouldn't let it look at).
+  about each item. **Uninstall…** on the app's Paths tab starts it too. With `--yes` it
+  removes these without asking: the daily-update crontab line (on a Mac, its launchd agent
+  too), the Claude MCP registration, the `embeddington` command (not the PATH lines in
+  your shell profile, which you delete by hand), the containers, the embed_models volume
+  and the state directory. Deleting your data needs a typed word; unattended, only
+  `--yes --really-delete-data` together deletes the data volumes and the clone (a clone
+  with local changes, or with edits in git's stash, is kept, and so is data embeddington
+  didn't put there, or that a running database wouldn't let it look at).
 
 ## The change levels
 

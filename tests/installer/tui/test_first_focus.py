@@ -12,6 +12,8 @@ from textual.widgets import Button
 
 from installer.tui.control.common import RepairConfirm, StopRunConfirm
 from installer.tui.control.releases import DropConfirm
+from installer.tui.control.uninstall import UninstallScreen
+from installer.tui.demo import FakeBridge
 from installer.tui.install.run import StopConfirm
 from tests.installer.tui.conftest import on_top, press_within, run_app, wait_until
 
@@ -22,9 +24,10 @@ from tests.installer.tui.conftest import on_top, press_within, run_app, wait_unt
         (StopConfirm, "no"),
         (StopRunConfirm, "no"),
         (RepairConfirm, "no"),
+        (lambda: UninstallScreen(FakeBridge()), "no"),
         (lambda: DropConfirm("Drop zurich?", ["7 points are gone"]), "cancel"),
     ],
-    ids=["stop an install", "stop a run", "repair", "drop a release"],
+    ids=["stop an install", "stop a run", "repair", "uninstall", "drop a release"],
 )
 def test_the_safe_answer_is_the_only_one_selected_while_the_window_opens(monkeypatch, window, safe):
     selected, answers = [], []

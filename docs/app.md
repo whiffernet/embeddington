@@ -97,7 +97,9 @@ On a machine with no install, the app walks you through it in four screens.
   with its state, memory and CPU, the switch that lets other computers connect to your
   databases (off unless you turn it on), and the latest log lines of one service.
 - **Paths**: the install folder and its checks, the state folder (read-only, with how it was
-  found) and the data volumes.
+  found) and the data volumes. **Uninstall…** lists what embeddington has on this computer and
+  removes nothing. If you go on, the app closes and your terminal asks about each part, as
+  `embeddington uninstall` does.
 - **Releases**: the releases this install holds and the ones you could add, with sizes.
   **Add…**, **Drop…**, **Set default**, **Pin** and **Migrate** run the matching
   `embeddington releases` command; a change that needs your yes opens the review.
@@ -125,18 +127,17 @@ Whatever a screen shows, a command prints it, and most take `--json`
 | Updates         | `embeddington news` and `history` (`--json`), `settings` and `settings set`, `update`                                                             |
 | Claude          | `embeddington check` (`--json`) and `embeddington-setup --desktop`                                                                                |
 | Containers      | `embeddington metrics`, `logs` and `settings`                                                                                                     |
-| Paths           | `embeddington status` and `settings`                                                                                                              |
+| Paths           | `embeddington status` and `settings`; **Uninstall…** is `embeddington uninstall`                                                                  |
 | Releases        | `embeddington releases` and its `add`, `drop`, `default`, `pin` and `migrate`                                                                     |
 | Errors          | `embeddington errors` (`--json`) and `bundle`; **Repair** as on Home                                                                              |
 | Pending         | `embeddington pending`, `approve ID` and `reject ID`                                                                                              |
 
 ## What the app doesn't do yet
 
-Three things are in the command line only for now:
+Two things are in the command line only for now:
 
 - moving the install folder ([the steps](updates.md#moving-the-install-folder));
-- switching container apps in place (run the installer again and pick another);
-- uninstall (`embeddington uninstall`).
+- switching container apps in place (run the installer again and pick another).
 
 ## See it without installing anything
 
