@@ -98,7 +98,8 @@ class _ProposalQueue:
             offered (`declined`).
 
         Raises:
-            SetupError: EMB-72 when the change doesn't fit this machine.
+            SetupError: EMB-72 when the change doesn't fit this machine; EMB-62 when a
+                Mac's schedule can't be changed from here.
         """
         from installer.engine import pending, settings
 
@@ -283,19 +284,25 @@ def _queue_schedule(console, deps, outcome):
 
     A Mac whose schedule can't be changed from here (EMB-62) is told why, and the run goes on.
 
+    Args:
+        console: rich Console.
+        deps: the step-function bundle (needs "propose").
+        outcome: offer_nightly's return.
+
     Returns:
-        True when the run now waits for a person about it.
+        ``(outcome, waiting)``: the outcome for the receipt ("failed" when the proposal was
+        refused), and whether the run now waits for a person about it.
     """
     if outcome != "skipped-unattended":
-        return False
+        return outcome, False
     try:
         deps["propose"]("schedule-install", {}, "Keep embeddington up to date every night.")
     except errors.SetupError as err:
         if err.code != "EMB-62":
             raise
         ui.show_error(console, err)
-        return False
-    return True
+        return "failed", False
+    return outcome, True
 
 
 def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
@@ -899,6 +906,7 @@ def _update_receipt(
     wiring=None,
     smoke=None,
     desktop_result=None,
+    platform=None,
 ):
     """Render a two-shape Update receipt: light when nothing structural changed,
     heavy (enumerated) when one-time upgrades landed.
@@ -916,6 +924,7 @@ def _update_receipt(
         smoke: (status, detail) from smoke_test_server, or None when it did not run.
         desktop_result: the desktop.DesktopResult of this run's Claude Desktop offer, or
             None when none was made.
+        platform: "darwin", "linux" or "wsl2" (default: sys.platform).
 
     Returns:
         A ready-to-print receipt string.
@@ -958,11 +967,15 @@ def _update_receipt(
         lines += _release_lines(did["releases"], "  Releases: ")
     if did.get("retiring"):
         lines.append(did["retiring"])
+    # Only a Mac has a line for this: elsewhere the receipt says what it always did.
+    not_changed = cron_outcome == "failed" and (platform or sys.platform) == "darwin"
     if heavy:
         lines.append("  One-time upgrades applied:")
         lines.extend(heavy)
-    else:
+    elif not not_changed:
         lines.append("  Stack, index, and settings already current.")
+    if not_changed:
+        lines.append("  Auto-updates: not changed, see the error above")
     if smoke is not None:
         status, _detail = smoke
         if status == "ok":
@@ -1275,7 +1288,8 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     else:
         ui.rule(console, "Auto-updates")
         cron_outcome = deps["install_cron"](console, args.yes, input_fn)
-        if _queue_schedule(console, deps, cron_outcome):
+        cron_outcome, waiting = _queue_schedule(console, deps, cron_outcome)
+        if waiting:
             steps.mark("waiting", "schedule-install")
 
     steps.begin("command")
@@ -2124,7 +2138,8 @@ def _install_body(console, deps, st, args, input_fn, cards, steps):
     steps.begin("updates")
     ui.rule(console, "Auto-updates")
     cron_outcome = deps["install_cron"](console, args.yes, input_fn)
-    if _queue_schedule(console, deps, cron_outcome):
+    cron_outcome, waiting = _queue_schedule(console, deps, cron_outcome)
+    if waiting:
         steps.mark("waiting", "schedule-install")
 
     steps.begin("command")

@@ -286,7 +286,7 @@ def test_remove_says_the_update_is_stopped_when_the_file_stays(tmp_path, monkeyp
     error = raised.value
     path = str(launchd.agent_path(tmp_path))
     assert error.code == "EMB-62"
-    assert "nightly update is stopped" in error.friendly
+    assert error.friendly.startswith("The launchd agent is stopped, but ")
     assert "macOS loads it again at the next login" in error.friendly
     assert path in error.friendly and path in error.fix
     assert "wasn't changed" not in error.friendly
@@ -381,8 +381,9 @@ def test_a_failed_reload_of_the_old_agent_keeps_the_first_error(tmp_path):
     assert raised.value.evidence.output_tail == "first failure"
     said = raised.value.friendly
     assert "first failure" in said
-    assert "the nightly update is off until the next login on the Mac's desktop" in said
+    assert "the launchd agent is off until the next login on the Mac's desktop" in said
     assert "macOS loads the old schedule again" in said
+    assert "nightly update is off" not in said
     assert "wasn't changed" not in said
 
 
@@ -438,7 +439,7 @@ def test_an_old_file_that_cannot_be_written_back_is_named(tmp_path, monkeypatch)
     writes_only_once(monkeypatch)
     run = Launchctl(bootstrap=RunResult(5, "", "first failure"))
     said = left_behind(run, tmp_path, time="09:00")
-    assert "the nightly update is off until the next login on the Mac's desktop" in said
+    assert "the launchd agent is off until the next login on the Mac's desktop" in said
     assert run.verbs().count("bootstrap") == 1
     assert launchd.installed_time(tmp_path) == "09:00"
 
@@ -449,7 +450,7 @@ def test_a_new_file_that_cannot_be_removed_is_named(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Path, "unlink", refuse)
     said = left_behind(Launchctl(bootstrap=RunResult(5, "", "first failure")), tmp_path)
-    assert "the nightly update is off until the next login on the Mac's desktop" in said
+    assert "the launchd agent is off until the next login on the Mac's desktop" in said
 
 
 def test_a_file_left_before_bootout_does_not_claim_the_update_is_off(tmp_path, monkeypatch):

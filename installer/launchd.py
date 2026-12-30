@@ -25,7 +25,7 @@ _RETRIES = 5
 _UNCHANGED = "so the nightly schedule wasn't changed."
 # `bootout` came first, so a failed reload of the old agent leaves nothing loaded.
 _OFF = (
-    "and the old schedule couldn't be loaded again: the nightly update is off until the next "
+    "and the old schedule couldn't be loaded again: the launchd agent is off until the next "
     "login on the Mac's desktop, when macOS loads the old schedule again."
 )
 
@@ -218,7 +218,7 @@ def _take_back(run, path, before, ours, unloaded, domain, sleep):
         loads = f"and the new file {path} couldn't be taken back: "
         if unloaded:
             return loads + (
-                "the nightly update is off until the next login on the Mac's desktop, when "
+                "the launchd agent is off until the next login on the Mac's desktop, when "
                 "macOS loads the new schedule."
             )
         return loads + "macOS loads the new schedule at the next login."
@@ -303,7 +303,7 @@ def remove(run, *, home=None, uid=None):
     except OSError as err:
         raise SetupError(
             "EMB-62",
-            f"The nightly update is stopped, but {path} couldn't be deleted ({err.strerror}), "
+            f"The launchd agent is stopped, but {path} couldn't be deleted ({err.strerror}), "
             "so macOS loads it again at the next login.",
             f"Delete {path} yourself.",
         ) from err

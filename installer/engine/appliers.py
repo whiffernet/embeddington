@@ -171,6 +171,7 @@ def _no_params(kind, params):
 _NO_SCHEDULE_ON_A_MAC = "embeddington has no nightly update on this Mac."
 _UNREADABLE = "Your crontab couldn't be read, so an embeddington line may still be in it."
 _REMOVE_LINE = "Remove the embeddington line from your crontab."
+_LOOK_FOR_LINE = "Look for an embeddington line in your crontab and remove it."
 
 
 def _crontab_runs(run):
@@ -290,7 +291,8 @@ class ScheduleInstall:
             The Preview. Its before lines name the installed time, never other crontab lines.
 
         Raises:
-            SetupError: EMB-72 for params other than a valid time.
+            SetupError: EMB-72 for params other than a valid time; EMB-62 on a Mac whose
+                schedule can't be changed from here.
         """
         time = self._time(params)
         title = f"Update embeddington every night at {time}"
@@ -426,13 +428,15 @@ class ScheduleRemove:
             steps += ["Unload the launchd agent.", f"Delete {schedule.AGENT_PATH}."]
         if line:
             steps += [_REMOVE_LINE, _NO_BACKUP]
+        if unread:
+            steps.append(_LOOK_FOR_LINE)
         return Preview(
             title=title,
             before=[said for said in (agent, line, unread) if said] or [_NO_SCHEDULE_ON_A_MAC],
             after=[_NO_SCHEDULE_ON_A_MAC],
             steps=steps,
             backup=None,
-            undo=undo if steps or unread else "Nothing to undo: no change is needed.",
+            undo=undo if steps else "Nothing to undo: no change is needed.",
         )
 
     def is_done(self, ctx, params):
@@ -518,7 +522,8 @@ class ScheduleMove:
             The Preview.
 
         Raises:
-            SetupError: EMB-72 for params, or outside a Mac.
+            SetupError: EMB-72 for params, or outside a Mac; EMB-62 when the crontab can't
+                be read, or has the line while nobody is logged in on the desktop.
         """
         self._check(ctx, params)
         title = "Let macOS run the nightly update"

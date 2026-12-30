@@ -7,6 +7,7 @@ import pytest
 from rich.console import Console
 
 from installer import cli, docker_ladder, errors
+from installer.claude_step import WiringResult
 from installer.engine import pending, settings
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
@@ -273,3 +274,58 @@ def test_emb20_without_an_installable_runtime_proposes_nothing():
         None, platform="macos", brew=False, propose=lambda *a: calls.append(a) or "x-000000"
     )
     assert err.code == "EMB-20" and calls == []
+
+
+NOT_CHANGED = "Auto-updates: not changed, see the error above"
+MAC_LINE = "30 7 * * * cd /x && .venv/bin/embeddington-setup --yes\n"
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        # crontab -l, then `launchctl print gui/<uid>`: a line and nobody logged in.
+        {"crontab": RunResult(0, MAC_LINE, ""), "launchctl": RunResult(125, "", "")},
+        {"crontab": RunResult(1, "", "crontab: permission denied")},
+    ],
+    ids=["no desktop login", "unreadable crontab"],
+)
+def test_a_macs_refused_schedule_is_not_called_not_set_up(ctx_factory, monkeypatch, answers):
+    def run(cmd, **_kw):
+        return answers.get(cmd[0], RunResult(0, "", ""))
+
+    monkeypatch.setattr(cli.sys, "platform", "darwin")
+    ctx = ctx_factory(assume_yes=True, run=run, platform="darwin")
+    code, text = run_unattended(ctx, UNATTENDED)
+    assert code == 0
+    assert "EMB-62" in text
+    assert NOT_CHANGED in text and "not set up" not in text
+    assert "schedule-install" not in [p.kind for p in pending.list_proposals(ctx)]
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+@pytest.mark.parametrize("how", ["refresh failed", "queue refused"])
+def test_a_macs_update_whose_schedule_failed_is_not_called_current(monkeypatch, platform, how):
+    from installer.state import InstallState
+
+    monkeypatch.setattr(cli.sys, "platform", platform)
+    rec = Recorder(state=InstallState(True, True, True, True, True, True))
+    deps = make_deps(rec)
+    # Nothing else to report, so that the "already current" sentence is due.
+    deps["ensure_claude_wiring"] = lambda _c: WiringResult("present", "verified", "current")
+    if how == "refresh failed":
+        deps["cron_present"] = lambda: True
+        deps["refresh_cron"] = lambda _c: "failed"
+    else:
+
+        def refuse(*_a):
+            raise errors.SetupError("EMB-62", "can't from here", "log in")
+
+        deps["propose"] = refuse
+    out = Console(file=io.StringIO(), force_terminal=False, width=200)
+    assert cli.main(["--update", "--yes"], console=out, deps=deps, input_fn=lambda: "") == 0
+    text = out.file.getvalue()
+    if platform == "darwin":
+        assert NOT_CHANGED in text and "already current" not in text
+        assert "One-time upgrades applied" not in text
+    else:
+        assert NOT_CHANGED not in text and "already current" in text

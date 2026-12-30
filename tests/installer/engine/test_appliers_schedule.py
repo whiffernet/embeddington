@@ -309,6 +309,7 @@ NONE_ON_A_MAC = "embeddington has no nightly update on this Mac."
 NEXT_LOGIN = "They start the next time you log in on this Mac's desktop."
 TURN_ON = "embeddington settings set updates.enabled on"
 LOG_IN = f"Log in on the Mac's desktop, then run `{TURN_ON}` there."
+LOOK = "Look for an embeddington line in your crontab and remove it."
 UNREADABLE = "Your crontab couldn't be read, so an embeddington line may still be in it."
 EITHER = " Your crontab couldn't be changed either: look with `crontab -e`."
 NOBODY = "Nobody is logged in on this Mac's desktop."
@@ -784,6 +785,15 @@ def test_mac_the_remove_preview_says_the_crontab_couldnt_be_read(ctx_factory):
     write_agent(ctx.home)
     preview = ScheduleRemove().preview(ctx, {})
     assert preview.before == ["macOS updates embeddington every night at 06:00.", UNREADABLE]
+    assert preview.steps == ["Unload the launchd agent.", f"Delete {PLIST}.", LOOK]
+
+
+def test_mac_the_remove_preview_of_an_unreadable_crontab_has_the_look_as_its_step(ctx_factory):
+    ctx = mac(ctx_factory, MacRun("", fail_read=True))
+    preview = ScheduleRemove().preview(ctx, {})
+    assert preview.before == [UNREADABLE]
+    assert preview.steps == [LOOK]
+    assert "embeddington settings set updates.enabled on" in preview.undo
 
 
 @pytest.mark.parametrize("agent", [True, False], ids=["agent", "line only"])
