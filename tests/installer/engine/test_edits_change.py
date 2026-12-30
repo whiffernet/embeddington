@@ -404,6 +404,7 @@ def test_not_on_a_branch(ctx, repos):
     in_the_way_of(repos)
     repos.git(repos.clone, "checkout", "-q", "--detach")
     assert refused(ctx) == "This clone isn't on a branch, so an update can't bring new code."
+    assert way_out(ctx).startswith("Get this folder back on the published branch, then run `")
 
 
 def test_on_a_branch_of_their_own(ctx, repos):
