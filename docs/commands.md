@@ -50,9 +50,9 @@ original shape with no `kind`:
 lines. For an update they are the lines it prints at its end, and the list is empty when it
 stopped before that; a release that failed has its card in `errors`. When an update couldn't get
 the new code, the list starts with "git pull failed": the code stayed as it was, and the rest of
-the update went on. When your own edits stopped it, that line says so
-([EMB-38](troubleshooting.md#emb-38)). The list starts in the same way with the packages it
-couldn't refresh.
+the update went on. When something in the clone stopped it, such as your own edits
+([EMB-38](troubleshooting.md#emb-38)), that line says what. The list starts in the same way with
+the packages it couldn't refresh.
 
 When a verb fails under `--json`, you still get one document: the same `kind` with an
 `error` card in place of the result, and exit code 1. An unexpected problem becomes
@@ -211,14 +211,14 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 - `embeddington news` (`--json`): which newer version is out and what it brings, before you
   update: your version, the newest one, the headlines of up to ten changelog lines you don't
   have yet, and how many more there are. It asks the repository your clone came from, and
-  installs nothing. When an update can't bring new code, because the clone isn't on a branch, its
-  branch follows none or it has commits the published branch doesn't have, it says that instead.
-  When only your own edits stop it, it says in how many files they are.
+  installs nothing. When something in the clone keeps new code out, such as a branch or commits of
+  your own, it says what. When only your own edits do, it says in how many files they are, and
+  which command sets them aside.
   A repository it can't reach is [EMB-13](troubleshooting.md#emb-13). `--json` prints
   `{"schema": 1, "kind": "news", "installed": "v...", "newest": "v...", "waiting": true,
   "notes": [...], "more": N, "reason": null, "edits": N}`, where `newest` is `null` when there was
-  nothing to compare with, `reason` says why an update can't bring new code, and `edits` is the
-  number of files with edits that stop it.
+  nothing to compare with, `reason` says why an update can't bring new code (also a version that
+  is `waiting`), and `edits` is the number of files with edits that stop it and can be set aside.
 - `embeddington metrics` (`--json`): what the graph and the containers hold right now:
   vectors, entities and edges per release (with the most common entity types and
   relationship predicates), each service's state, memory and CPU, each volume's size, and

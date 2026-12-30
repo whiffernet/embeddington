@@ -515,8 +515,10 @@ The update leaves a change waiting for you that sets just these edits aside. Run
 `embeddington update`. Your other edits stay in effect, and files that git doesn't track are
 never touched.
 
-The edits go into git's stash. `git stash pop`, run in the install folder, puts them back. If
-the update changed the same lines, git marks both versions in the file and keeps the stash.
+The edits go into git's stash. `git stash pop`, run in the install folder, puts them back. It
+takes the newest entry: if you have stashed something since, `git stash list` shows which is which.
+If the update changed the same lines, git marks both versions in the file and keeps the entry. Edit
+the file, then run `git add` on it: until you do, no update can bring new code.
 
 If you say no (`embeddington reject`), updates don't ask again while the same edits are in the
 way. To set them aside later, run `embeddington propose edits-aside`.

@@ -48,8 +48,16 @@ too, no new code arrives, while your data is still updated. The update then says
 `embeddington approve` command it shows, or with **Review** in the app, then update again.
 
 The change sets aside just the edits in those files, with `git stash`, and lists the files before
-you say yes. `git stash pop`, run in the install folder, puts them back. If you say no, updates
-don't ask again while the same edits are in the way; `embeddington propose edits-aside` does.
+you say yes. If you say no, updates don't ask again while the same edits are in the way;
+`embeddington propose edits-aside` does.
+
+`git stash pop`, run in the install folder, puts the edits back. It takes the newest entry: if you
+have stashed something since, `git stash list` shows which is which. If the update changed the same
+lines, git marks both in the file. Edit it, then run `git add` on it: until you do, no update can
+bring new code.
+
+Other things in the folder can keep new code out too, such as commits of your own.
+`embeddington update` and `embeddington news` then say what it is and what to do.
 
 ## Each release on its own feed
 
