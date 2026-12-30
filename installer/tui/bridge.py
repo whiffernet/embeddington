@@ -25,7 +25,7 @@ from rich.console import Console
 from consumer import state_paths
 from consumer.releases import state as release_state_mod
 from consumer.releases.sizes import human_size
-from installer import disk_room, import_step, install_record, release_choice
+from installer import disk_room, import_step, install_record, release_choice, uninstall
 from installer.claude_step import USER_SCOPE_NAME
 from installer.cron import normalize_time
 from installer.engine import (
@@ -495,6 +495,30 @@ class Bridge:
             for `import_step.legacy_retires_on`.
         """
         return import_step.legacy_retires_on(self.ctx.env, self.ctx.home)
+
+    @_guarded
+    def uninstall_list(self) -> dict:
+        """What ``embeddington uninstall`` lists before its questions. Changes nothing.
+
+        Returns:
+            ``{"items": [{"label", "detail", "kind", "word"}], "unseen": [sentence]}``: the
+            command's own list, and a sentence for each thing that couldn't be read.
+        """
+        found = uninstall.survey(
+            self.ctx.run,
+            self.ctx.repo_root,
+            env=self.ctx.env,
+            home=self.ctx.home,
+            platform=self.ctx.platform,
+        )
+        items = [
+            {"label": i.label, "detail": i.detail, "kind": i.kind, "word": i.word}
+            for i in found.items
+        ]
+        return {
+            "items": items,
+            "unseen": [uninstall.CRONTAB_UNREAD] if found.crontab_unread else [],
+        }
 
     @_guarded
     def installed(self) -> bool:

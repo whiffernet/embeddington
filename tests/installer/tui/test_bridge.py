@@ -4,14 +4,17 @@ import dataclasses
 
 import pytest
 
+from installer import uninstall
 from installer.engine import changes, history, pending, settings
 from installer.engine.levels import Level, Route
 from installer.errors import SetupError
 from installer.runner import RunResult
 from installer.tui import bridge
 from installer.tui.bridge import Bridge, BridgeError, quiet_context
+from installer.tui.demo import FakeBridge
 from tests.installer.conftest import FakeRun
 from tests.installer.engine.conftest import FIXED_NOW
+from tests.installer.uninstall_box import Box
 
 
 def _boom(_prompt=""):
@@ -89,10 +92,50 @@ def test_every_read_is_guarded(ctx_factory, monkeypatch):
         ("installer.engine.pending.list_proposals", "pending"),
         ("installer.engine.cards.recent_cards", "cards"),
         ("installer.release_choice.read_offered", "offered_releases"),
+        ("installer.uninstall.survey", "uninstall_list"),
     ]:
         monkeypatch.setattr(target, explode)
         with pytest.raises(BridgeError):
             getattr(b, name)()
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_the_uninstall_list_is_the_commands_own(tmp_path, ctx_factory, nothing_real, platform):
+    box = Box(tmp_path)
+    found = uninstall.survey(box.run, box.repo, **box.where(platform))
+    listed = Bridge(ctx_factory(run=box.run, platform=platform)).uninstall_list()
+    assert listed == {
+        "items": [
+            {"label": i.label, "detail": i.detail, "kind": i.kind, "word": i.word}
+            for i in found.items
+        ],
+        "unseen": [],
+    }
+    assert f"the clone at {box.repo}" in {item["label"] for item in listed["items"]}
+    assert box.run.strangers == []
+
+
+def test_the_uninstall_list_names_what_it_couldnt_see(tmp_path, ctx_factory, nothing_real):
+    box = Box(tmp_path, {"crontab -l": RunResult(1, "", "crontab: permission denied")})
+    listed = Bridge(ctx_factory(run=box.run, platform="darwin")).uninstall_list()
+    assert listed["unseen"] == [uninstall.CRONTAB_UNREAD]
+
+
+def test_the_crontab_stays_with_the_engine(tmp_path, ctx_factory, nothing_real):
+    mine = "5 5 * * * mine --token canary\n"
+    box = Box(tmp_path, {"crontab -l": RunResult(0, mine, "")})
+    listed = Bridge(ctx_factory(run=box.run)).uninstall_list()
+    assert "canary" not in repr(listed)
+
+
+def test_the_demos_uninstall_list_reads_like_a_real_one(tmp_path, ctx_factory, nothing_real):
+    box = Box(tmp_path, {"claude mcp get": RunResult(0, "embeddington: here", "")})
+    real = Bridge(ctx_factory(run=box.run, platform="darwin")).uninstall_list()
+    canned = FakeBridge().uninstall_list()
+    assert canned.keys() == real.keys()
+    both = [item for item in canned["items"] if item in real["items"]]
+    assert len(both) >= 5  # the rest names folders, or is on the demo's Mac only
+    assert all(item.keys() == real["items"][0].keys() for item in canned["items"])
 
 
 def test_quiet_context_forces_stream_false(ctx_factory):

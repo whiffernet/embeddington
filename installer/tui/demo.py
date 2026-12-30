@@ -489,6 +489,60 @@ _SETTINGS = (
 )
 
 
+UNINSTALL_LIST: dict[str, list] = {
+    "items": [
+        {"label": label, "detail": detail, "kind": kind, "word": word}
+        for label, detail, kind, word in (
+            (
+                "Claude MCP registration (embeddington-local)",
+                "1 entry, user scope",
+                "safe",
+                "recoverable",
+            ),
+            (
+                "the embeddington command and its PATH line",
+                "~/.local/bin/embeddington, PATH line in ~/.zshrc",
+                "safe",
+                "recoverable",
+            ),
+            (
+                "docker containers (qdrant, arango, embed)",
+                "stopped & removed, images kept",
+                "safe",
+                "recoverable",
+            ),
+            (
+                "embed_models volume (bge-m3 model cache)",
+                "~2 GB (estimate), re-downloads on reinstall",
+                "safe",
+                "recoverable",
+            ),
+            (
+                "qdrant_storage + arango_data volumes (THE knowledge graph)",
+                "re-import costs ~1 GB",
+                "data",
+                "irreversible",
+            ),
+            ("state dir ~/.local/share/embeddington", "148K", "safe", "recoverable"),
+            (
+                "MCP server deps (inside the clone's .venv)",
+                "removed with the clone",
+                "info",
+                "info",
+            ),
+            (
+                "embeddington in Claude Desktop",
+                "remove it in Claude Desktop yourself; steps at the end",
+                "info",
+                "info",
+            ),
+            ("the clone at ~/embeddington", "412M", "data", "irreversible"),
+        )
+    ],
+    "unseen": [],
+}
+
+
 def _proposal(pid, kind, title, *, why="", params=None):
     preview = Preview(
         title=title,
@@ -528,7 +582,8 @@ class FakeBridge:
         installed_value: What `installed` answers.
         retires_on_value: What `retires_on` answers (None: the feed has no end date).
         findings_data, plan_data, status_data, metrics_data, history_data, cards_data,
-        offered_data, logs_data: The canned answers (tests may replace them).
+        offered_data, logs_data, uninstall_data: The canned answers (tests may replace
+            them).
         dir_checks: Path as typed -> its checks; unlisted paths get `ok_checks`.
         scripted: Method name -> outcomes still to play, one per call (see `queue`).
         setting_evidence: Setting key -> the note that explains a detected value.
@@ -580,6 +635,7 @@ class FakeBridge:
         self.offered_data = list(OFFERED)
         self.release_state_data: dict = copy.deepcopy(RELEASE_STATE)
         self.logs_data = dict(LOGS)
+        self.uninstall_data: dict = copy.deepcopy(UNINSTALL_LIST)
         self.dir_checks: dict[str, list[PathCheck]] = {}
         self.ok_checks = [
             PathCheck("writable", "ok", "You can write here."),
@@ -803,6 +859,11 @@ class FakeBridge:
         """The canned end date of a single-release feed (None unless a test sets one)."""
         self._call("retires_on")
         return self.retires_on_value
+
+    def uninstall_list(self) -> dict:
+        """What an uninstall would list on the demo's made-up Mac."""
+        self._call("uninstall_list")
+        return copy.deepcopy(self.uninstall_data)
 
     def installed(self) -> bool:
         """Whether this clone counts as installed."""
