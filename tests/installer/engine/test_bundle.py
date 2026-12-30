@@ -1456,6 +1456,6 @@ def test_the_default_status_deps_get_real_args(ctx_factory, monkeypatch):
     monkeypatch.setattr(cli, "_production_deps", production_deps)
     monkeypatch.setattr(status, "collect_status", lambda deps, **_kw: {"claude": {}})
     ctx = make_ctx(ctx_factory)
-    assert bundle._status_doc(ctx, None) == {"claude": {}}
+    assert bundle.status_document(ctx) == {"claude": {}}
     [args] = seen
     assert isinstance(args, argparse.Namespace) and args.yes is False

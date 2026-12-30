@@ -319,9 +319,10 @@ def collect(ctx, *, disk_usage=shutil.disk_usage) -> dict:
         "disk_free_bytes", "unavailable"}``. ``unavailable`` maps each unreadable section's
         name to its error card; ``mem_total_bytes`` has none, and is None when the services
         can't be read either. Never raises for a down stack. What doesn't answer in time is
-        unreadable, so this always ends.
+        unreadable, so this always ends. The container runtime isn't asked again then: what
+        it would have been asked for gets the same card.
     """
-    ctx = reading.limited(ctx)
+    ctx = reading.Reading(ctx).ctx
     unavailable: dict[str, dict] = {}
 
     def section(name, read, shape):

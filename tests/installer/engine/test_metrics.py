@@ -291,26 +291,30 @@ SECTIONS = {"graph", "services", "volumes", "disk_free_bytes"}
 
 
 @pytest.mark.parametrize(
-    ("hung", "section", "seconds"),
+    ("hung", "sections", "seconds"),
     [
-        ("docker stats", "services", 30),
-        ("docker inspect", "services", 30),
-        ("docker system df", "volumes", 120),
+        ("docker stats", {"services", "volumes"}, 30),
+        ("docker inspect", {"services", "volumes"}, 30),
+        ("docker info", {"volumes"}, 20),
+        ("docker system df", {"volumes"}, 120),
     ],
 )
-def test_a_command_that_hangs_costs_its_own_section(ctx_factory, stores, hung, section, seconds):
+def test_a_command_that_hangs_costs_its_section_and_the_runtimes_next_ones(
+    ctx_factory, stores, hung, sections, seconds
+):
     run = Hangs(_stack_run(), hung)
     doc = metrics.collect(ctx_factory(run=run), disk_usage=_disk)
-    assert {name for name in SECTIONS if doc[name] is None} == {section}
-    assert set(doc["unavailable"]) == {section}
-    card = doc["unavailable"][section]
-    assert card["code"] == "EMB-21"
-    assert f"didn't answer within {seconds} seconds ({hung})" in card["summary"]
-    assert "try again" in card["fix"]
+    assert {name for name in SECTIONS if doc[name] is None} == sections
+    assert set(doc["unavailable"]) == sections
+    for card in doc["unavailable"].values():
+        assert card["code"] == "EMB-21"
+        assert f"didn't answer within {seconds} seconds ({hung})" in card["summary"]
+        assert "try again" in card["fix"]
+    assert run.calls[-1][0].startswith(hung)  # nothing more was asked of a runtime that hangs
 
     run.hung = ()
     again = metrics.collect(ctx_factory(run=run), disk_usage=_disk)
-    assert again["unavailable"] == {} and again[section]
+    assert again["unavailable"] == {} and all(again[section] for section in sections)
 
 
 def test_every_command_has_a_limit_and_takes_its_children_along(ctx_factory, stores):
@@ -373,7 +377,7 @@ def test_a_program_that_ran_out_is_gone_and_so_is_what_it_started(
     monkeypatch.setattr(subprocess.Popen, "communicate", communicate)
     try:
         with pytest.raises(runner.TimeoutExpired):
-            reading.limited(ctx_factory(run=runner.run)).run(["docker", "stats"])
+            reading.Reading(ctx_factory(run=runner.run)).ctx.run(["docker", "stats"])
         deadline = time.monotonic() + 5
         with pytest.raises(ProcessLookupError):
             while time.monotonic() < deadline:

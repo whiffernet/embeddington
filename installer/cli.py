@@ -468,6 +468,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
             (``install --answers`` does).
         reading: the `installer.engine.reading.Reading` these steps look for, whose limits
             the stores get too (default: none, and the stores may take as long as they need).
+            `run` is its context's.
     """
     from consumer import writers
     from embeddington.apply import schema_names
@@ -498,7 +499,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
             **limit,
         )
         if reading is not None:
-            return reading.watch(qdrant.point_count), reading.watch(arango.entity_count)
+            return reading.count(qdrant.point_count), reading.count(arango.entity_count)
         return qdrant.point_count, arango.entity_count
 
     def detect(_console):

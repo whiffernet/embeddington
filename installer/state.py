@@ -70,6 +70,9 @@ class InstallState:
     qdrant_unauthorized: bool = False
     # consumer/.env is there but can't be read: not UTF-8 text, or not this user's to read.
     env_unreadable: bool = False
+    # `docker info` ran out of the time a reading gives it: the runtime may be busy or stopped.
+    # docker_reachable is False then. Never True in a flow, which waits.
+    docker_late: bool = False
 
 
 def _has_key(env_file, key):
@@ -293,7 +296,7 @@ def detect_state(
     # missing binary (runner.run's contract); any other non-zero is a daemon that is not
     # answering. Querying compose in that state buys a guaranteed failure and a confusing
     # error line, so skip it and report the container state as unknown-hence-not-running.
-    # Only what is read for a screen gives its `run` a time limit; the flows wait.
+    # Only what is read for a person gives its `run` a time limit; the flows wait.
     no_answer = RunResult(docker_probe.RC_TIMEOUT, "", "")
     info = in_time(lambda: run(["docker", "info"]), no_answer)
     docker_present = info.rc != 127
@@ -360,5 +363,6 @@ def detect_state(
         exported_password_differs=exported_password_differs,
         qdrant_unauthorized=qdrant_unauthorized,
         env_unreadable=_unreadable(repo_root / "consumer" / ".env"),
+        docker_late=info is no_answer,
         **releases,
     )

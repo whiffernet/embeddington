@@ -70,7 +70,10 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   While `claude.desktop` starts with `connected`, `claude.desktop_server` says which
   embeddington Claude Desktop reached: `this install`, or `unknown` when the record can't tell.
   While the last update couldn't bring new code, `updates.code_stuck` is `edits` when only your own
-  edits stop it, and `other` for any other reason.
+  edits stop it, `unknown` when git didn't answer in time, and `other` for any other reason.
+  When something doesn't answer in time, what it would have said is `unknown` or `null`, which
+  doesn't mean missing or off, and `unavailable` holds a card for that section (`stack`, `claude`
+  or `updates`) with what didn't answer and what to do. The key is there only then.
   On an install that holds releases it adds a `Releases:` line (the releases held, which one
   searches use, and the newest on offer), a `Still to add:` line while an interrupted install
   has releases left to add, and a `Kept:` line for each migrate backup or drop journal on

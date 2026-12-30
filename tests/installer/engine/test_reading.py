@@ -8,8 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from installer import cli, mcp_env, network_access, state, status, update_record
-from installer.engine import bundle, reading
+from installer import cli, command, mcp_env, network_access, runner, state, update_record
+from installer.engine import bundle
+from installer.engine.context import EngineContext
 from installer.runner import RunResult
 from tests.installer.conftest import Hangs, StoreWire
 
@@ -70,14 +71,11 @@ def changed(doc, healthy):
     return {key: value for key, value in leaves(doc).items() if before.get(key, "-") != value}
 
 
-NO_RUNTIME = {
-    "stack.docker": "not answering",
+NO_CONTAINERS = {
     **{f"stack.{name}": "unknown" for name in ("qdrant", "arango", "embed")},
     "stack.stores_populated": None,
     "stack.network_open": None,
-    "fix": ["Start Docker, then run: embeddington start"],
 }
-NO_CONTAINERS = {k: v for k, v in NO_RUNTIME.items() if k not in ("stack.docker", "fix")}
 NO_CLAUDE = {
     "claude.code": "unknown",
     "claude.code_connected": None,
@@ -88,34 +86,42 @@ NO_CLAUDE = {
 @pytest.mark.parametrize(
     ("hung", "says", "section", "code", "who"),
     [
-        ("docker info", NO_RUNTIME, "stack", "EMB-21", "The container runtime didn't answer "
-         "within 30 seconds (docker info)."),
-        ("docker compose ps", NO_CONTAINERS, "stack", "EMB-21", "The container runtime didn't "
-         "answer within 20 seconds (docker compose ps)."),
-        ("claude", NO_CLAUDE, "claude", "EMB-52", "Claude Code didn't answer within 30 seconds "
-         "(claude mcp get embeddington-local)."),
-        ("crontab", {"updates.schedule": "unknown"}, "updates", "EMB-62", "Your crontab couldn't "
-         "be read within 30 seconds."),
-        ("git", {"version": "unknown"}, "updates", "EMB-99", "git didn't answer within 30 "
-         "seconds."),
+        ("docker info", {"stack.docker": "unknown", **NO_CONTAINERS}, "stack", "EMB-21",
+         "The container runtime didn't answer within 30 seconds (docker info)."),
+        ("docker compose ps", NO_CONTAINERS, "stack", "EMB-21",
+         "The container runtime didn't answer within 20 seconds (docker compose ps)."),
+        ("claude", NO_CLAUDE, "claude", "EMB-52",
+         "Claude Code didn't answer within 30 seconds (claude mcp get embeddington-local)."),
+        ("crontab", {"updates.schedule": "unknown"}, "updates", "EMB-62",
+         "Your crontab couldn't be read within 30 seconds."),
+        ("git", {"version": "unknown"}, "updates", "EMB-99",
+         "git didn't answer within 30 seconds."),
     ],
 )  # fmt: skip
 def test_a_program_that_hangs_is_unknown_and_nothing_else_changes(
     machine, monkeypatch, hung, says, section, code, who
 ):
-    StoreWire(monkeypatch)
+    """Unknown isn't missing: ``fix`` stays empty, so nothing is offered as if it weren't there."""
+    wire = StoreWire(monkeypatch)
     ctx, _run = machine()
     healthy = bundle.status_document(ctx)
     assert healthy["claude"]["code"] == "registered" and healthy["fix"] == []
     assert healthy["updates"]["schedule"] == "cron 06:00" and healthy["version"] == "v1.2.3"
+    assert "unavailable" not in healthy
 
+    wire.asked.clear()
     ctx, run = machine(hung)
-    late = reading.Reading(ctx)
-    assert changed(bundle._read_status(late), healthy) == says
-    assert set(late.unavailable) == {section}
-    card = late.unavailable[section]
-    assert (card["code"], card["summary"]) == (code, who)
-    assert "try again" in card["fix"]
+    doc = bundle.status_document(ctx)
+    cards = doc.pop("unavailable")
+    assert changed(doc, healthy) == says and doc["schema"] == 1
+    assert set(cards) == {section}
+    assert (cards[section]["code"], cards[section]["summary"]) == (code, who)
+    assert "try again" in cards[section]["fix"]
+    # One wait for one program, and none for stores whose answer couldn't be shown.
+    program = hung.split()[0]
+    asked = [cmd for cmd, _limit, _own in run.calls if cmd.split()[0] == program]
+    assert [cmd.startswith(hung) for cmd in asked] == [False] * (len(asked) - 1) + [True]
+    assert any(limit == 60 for _store, limit in wire.asked) is (section != "stack")
 
     run.hung = ()
     assert bundle.status_document(ctx) == healthy  # the next reading asks again
@@ -128,31 +134,39 @@ def test_a_store_that_hangs_leaves_only_the_contents_unknown(machine, monkeypatc
     healthy = bundle.status_document(ctx)
     assert healthy["stack"]["stores_populated"] is True
 
-    wire.hung, wire.asked = {hung}, []
-    late = reading.Reading(ctx)
-    assert changed(bundle._read_status(late), healthy) == {"stack.stores_populated": None}
-    assert late.unavailable["stack"]["summary"] == f"{hung} didn't answer within 60 seconds."
-    assert wire.asked.count((hung, 60)) == 1
+    wire.hung, wire.asked = {"Qdrant", "ArangoDB"} if hung == "Qdrant" else {hung}, []
+    doc = bundle.status_document(ctx)
+    card = doc.pop("unavailable")["stack"]
+    assert changed(doc, healthy) == {"stack.stores_populated": None}
+    assert card["summary"] == f"{hung} didn't answer within 60 seconds."
+    waits = [store for store, limit in wire.asked if limit == 60 and store in wire.hung]
+    assert waits == [hung]  # after the first wait the other store isn't asked
 
 
-def test_the_card_is_about_what_ran_out_first(machine, monkeypatch):
-    """With the runtime stuck the stores don't answer either; the runtime is what to look at."""
-    StoreWire(monkeypatch, "Qdrant", "ArangoDB")
-    ctx, _run = machine("docker")
-    late = reading.Reading(ctx)
-    bundle._read_status(late)
-    assert "docker info" in late.unavailable["stack"]["summary"]
+def test_a_runtime_that_is_stopped_is_still_told_to_start(machine, monkeypatch):
+    """It answers at once that it can't be reached. A slow store changes nothing about that."""
+    StoreWire(monkeypatch, "Qdrant")
+    ctx, run = machine()
+    answers = run.run
+    run.run = lambda cmd, **how: (
+        RunResult(1, "", "no daemon") if cmd[:2] == ["docker", "info"] else answers(cmd, **how)
+    )
+    doc = bundle.status_document(ctx)
+    assert doc["stack"]["docker"] == "not answering"
+    assert doc["fix"] == ["Start Docker, then run: embeddington start"]
+    assert "Qdrant" in doc["unavailable"]["stack"]["summary"]
 
 
-def test_git_that_hangs_while_new_code_is_stuck_claims_no_edits(machine, monkeypatch):
+def test_git_that_hangs_while_new_code_is_stuck_gives_no_reason(machine, monkeypatch):
+    """The last update brought no code: that is known. Whose fault it was isn't."""
     StoreWire(monkeypatch)
     stuck = {"at": "2026-12-05T00:00:00Z", "pull": "failed"}
     monkeypatch.setattr(update_record, "read_record", lambda *_, **__: stuck)
     ctx, _run = machine("git")
     doc = bundle.status_document(ctx)
-    assert doc["updates"]["code_stuck"] == "other"
+    assert doc["updates"]["code_stuck"] == "unknown"
     assert [line for line in doc["fix"] if "new code" in line] == [
-        "The last update couldn't bring new code. To try again, run: embeddington update"
+        "The last update couldn't bring new code. To see why, run: embeddington news"
     ]
 
 
@@ -183,11 +197,44 @@ def test_the_flows_give_their_steps_no_limit(machine, monkeypatch):
     }
 
 
-def test_status_in_a_terminal_reads_as_before(machine, monkeypatch):
+# ---- the commands that print the document ------------------------------------------------
+
+
+@pytest.fixture
+def commands(machine, monkeypatch, capsys):
+    """``commands(argv, *hung)`` runs ``embeddington`` here: what it printed, and its run."""
     StoreWire(monkeypatch)
-    ctx, _run = machine()
-    args = type("Args", (), {"yes": False})()
-    deps = cli._production_deps(ctx.repo_root, args, ctx.run)
-    where = {"env": ctx.env, "home": ctx.home, "platform": "linux"}
-    direct = status.collect_status(deps, run=ctx.run, repo_root=ctx.repo_root, **where)
-    assert direct == bundle.status_document(ctx)
+    monkeypatch.setattr(cli, "main", lambda *_, **__: 0)  # the update or start itself
+
+    def go(argv, *hung):
+        ctx, run = machine(*hung)
+        monkeypatch.setattr(EngineContext, "production", classmethod(lambda *_, **__: ctx))
+        monkeypatch.setattr(runner, "run", run)  # nothing here may ask the real computer
+        monkeypatch.setattr(cli, "_repo_root", lambda: ctx.repo_root)
+        code = command.main(argv)
+        assert code == 0
+        return capsys.readouterr().out, run
+
+    return go
+
+
+@pytest.mark.parametrize(
+    "argv", [["status", "--json"], ["stop", "--json"], ["start", "--json"], ["update", "--json"]]
+)
+def test_every_command_prints_the_apps_document(commands, machine, argv):
+    printed, run = commands(argv, "claude")
+    doc = json.loads(printed)
+    assert doc.get("status", doc) == bundle.status_document(machine("claude")[0])
+    assert set(doc.get("status", doc)["unavailable"]) == {"claude"}
+    # What does something has no limit: stopping the containers may take a while.
+    assert [cmd for cmd, limit, _own in run.calls if limit is None] == (
+        ["docker compose stop"] if argv[0] == "stop" else []
+    )
+
+
+def test_status_in_a_terminal_says_what_did_not_answer_and_what_to_do(commands):
+    printed = " ".join(commands(["status"], "crontab")[0].split())
+    assert "Schedule: unknown" in printed and "not scheduled" not in printed
+    assert "Your crontab couldn't be read within 30 seconds. It may only be busy" in printed
+    assert "run `crontab -l` in a terminal" in printed
+    assert "couldn't be read within" not in commands(["status"])[0]

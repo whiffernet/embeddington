@@ -92,6 +92,7 @@ def test_bare_command_routes_by_front_end(monkeypatch, choice, installed, wizard
     """tui opens the app (control center once installed), plain the wizard, status the report."""
     _patch_front_end(monkeypatch, choice, installed=installed)
     calls = {"wizard": [], "status": 0}
+    monkeypatch.setattr(command.bundle, "status_document", lambda ctx, deps: {})
     monkeypatch.setattr(cli, "main", lambda argv, **kw: calls["wizard"].append(argv) or 0)
     monkeypatch.setattr(
         command.status,
@@ -458,7 +459,8 @@ def test_production_deps_get_an_args_object_the_queue_can_read(monkeypatch, argv
     assert args is not None and args.yes is yes
 
 
-def test_production_deps_carry_the_runs_unattended_flag(monkeypatch, capfd):
+def test_the_status_after_an_unattended_update_says_yes_to_nothing(monkeypatch, capfd):
+    """The update has its own ``--yes``. The document after it only reads."""
     seen = []
 
     def fake_production_deps(repo_root, args, run=None, note=None, **kw):
@@ -468,7 +470,7 @@ def test_production_deps_carry_the_runs_unattended_flag(monkeypatch, capfd):
     monkeypatch.setattr(cli, "_production_deps", fake_production_deps)
     monkeypatch.setattr(cli, "main", lambda *a, **k: 0)
     command.main(["update", "--yes", "--json"], console=console())
-    assert [a.yes for a in seen] == [True]
+    assert [a.yes for a in seen] == [False]
 
 
 def test_history_json_is_one_document(capsys, tmp_path):

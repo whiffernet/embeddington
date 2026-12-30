@@ -36,7 +36,7 @@ import os
 import sys
 import termios
 
-from installer import cli, runner, status, stopping, ui
+from installer import cli, status, stopping, ui
 from installer.engine import bundle, jsonout
 
 
@@ -376,12 +376,6 @@ def _answer(args, console, deps, input_fn):
 def _dispatch(args, console, repo_root, deps, input_fn):
     """Run the verb ``args`` names; `main` wraps this so ``--json`` always gets a document."""
 
-    def get_deps(unattended=False):
-        # _engine_context reads args.yes when a step proposes a change, so ``None`` won't do.
-        if deps is not None:
-            return deps
-        return cli._production_deps(repo_root, argparse.Namespace(yes=unattended), runner.run)
-
     if getattr(args, "background", False):
         from installer.engine import verbs
         from installer.engine.context import EngineContext
@@ -428,7 +422,7 @@ def _dispatch(args, console, repo_root, deps, input_fn):
             module = importlib.import_module(_VERB_MODULES[args.command])
         handler = getattr(module, ENGINE_VERBS[args.command])
         if args.command == "stop":
-            return handler(args, ctx, get_deps=get_deps)
+            return handler(args, ctx, deps=deps)
         return handler(args, ctx)
 
     if args.command in (None, "status"):
@@ -440,11 +434,14 @@ def _dispatch(args, console, repo_root, deps, input_fn):
                 )
             if front_end == "plain":
                 return cli.main([], console=console, deps=deps, input_fn=input_fn)
+        from installer.engine.context import EngineContext
+
         as_json = getattr(args, "json", False)
+        ctx = EngineContext.production(repo_root, json_mode=as_json)
         # Steps may print or stream; under --json that must not reach stdout.
         quiet = jsonout.stdout_to_stderr() if as_json else contextlib.nullcontext()
         with quiet:
-            report = status.collect_status(get_deps(), run=runner.run, repo_root=repo_root)
+            report = bundle.status_document(ctx, deps=deps)
         if as_json:
             print(json.dumps(report, indent=2))
         else:
@@ -485,7 +482,6 @@ def _dispatch(args, console, repo_root, deps, input_fn):
             kind=f"{args.command}-result",
             argv=forwarded,
             deps=deps,
-            get_deps=lambda: get_deps(unattended),
             input_fn=input_fn,
         )
     return cli.main(forwarded, console=console, deps=deps, input_fn=input_fn)

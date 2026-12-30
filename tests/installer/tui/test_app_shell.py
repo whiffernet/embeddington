@@ -412,7 +412,7 @@ class Stuck:
     ("command", "source", "tabs", "late"),
     [
         ("docker system df", "metrics", METRICS_TABS, {"volumes": None}),
-        ("docker info", "status", STATUS_TABS, {"docker": "not answering"}),
+        ("docker info", "status", STATUS_TABS, {"docker": "unknown"}),
     ],
 )
 def test_one_hanging_command_never_keeps_the_app_reading(

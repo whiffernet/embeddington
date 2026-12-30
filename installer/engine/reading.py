@@ -7,7 +7,7 @@ worth waiting for: they never come through this module.
 
 A reading that runs out of time is an error like any other, and `ran_out` makes its card. The
 metrics document has a place for each section's. For the status document, whose steps go on when
-one answer is missing, a `Reading` keeps them.
+one answer is missing, the `Reading` keeps them.
 """
 
 from __future__ import annotations
@@ -59,24 +59,6 @@ _PROGRAMS = {
 }
 
 
-def limited(ctx):
-    """``ctx`` for a reading: every command it runs ends, and so does all that it started.
-
-    Args:
-        ctx: The EngineContext.
-
-    Returns:
-        A copy whose ``run`` gives a command `COMMAND_SECONDS`, or the limit it is called with,
-        and raises `runner.TimeoutExpired` when that is over.
-    """
-
-    def run(cmd, *, timeout=None, **how):
-        limit = COMMAND_SECONDS if timeout is None else timeout
-        return ctx.run(cmd, timeout=limit, **{**how, "own_session": True})
-
-    return dataclasses.replace(ctx, run=run)
-
-
 def ran_out(exc: BaseException) -> SetupError | None:
     """The card of a reading that ran out of time.
 
@@ -92,13 +74,18 @@ def ran_out(exc: BaseException) -> SetupError | None:
 
 
 class Reading:
-    """One reading under time limits, and the card of each section that ran out of them.
+    """One document's reading under time limits. Nobody waits twice for what doesn't answer.
+
+    Once a program has run out of time, this reading doesn't start it again: whatever asks for
+    it gets the same error at once, and so the same card. The next reading starts afresh.
 
     Attributes:
-        ctx: The context to read with (see `limited`).
+        ctx: The context to read with. Every command it runs ends, and so does all that it
+            started: after `COMMAND_SECONDS`, or the limit it is called with, ``run`` raises
+            `runner.TimeoutExpired`.
         store_seconds: How long one call to a store may take.
         unavailable: The card of what ran out, by section of the status document. A section
-            has one, for what ran out first: the rest often follows from it.
+            has one, for what ran out first.
     """
 
     def __init__(self, ctx) -> None:
@@ -107,31 +94,42 @@ class Reading:
         Args:
             ctx: The EngineContext.
         """
-        within = limited(ctx)
-        self.ctx = dataclasses.replace(within, run=self.watch(within.run))
+
+        def run(cmd, *, timeout=None, **how):
+            how |= {"timeout": COMMAND_SECONDS if timeout is None else timeout}
+            return self._ask([cmd[0]], lambda: ctx.run(cmd, **{**how, "own_session": True}))
+
+        self.ctx = dataclasses.replace(ctx, run=run)
         self.store_seconds = STORE_SECONDS
         self.unavailable: dict[str, dict] = {}
+        self._over: dict[str, Exception] = {}
 
-    def watch(self, ask):
-        """``ask``, with a note taken when it runs out of time; it raises as before.
+    def count(self, ask):
+        """A store's count for the status document, which shows one answer for both stores.
 
         Args:
-            ask: Any callable of the reading.
+            ask: Callable without arguments that asks a store.
 
         Returns:
-            The callable to use in its place.
+            The callable to use in its place. It asks nothing once the other store or the
+            container runtime ran out of time: then the answer couldn't be shown.
         """
+        return lambda: self._ask(["a store", "docker"], ask)
 
-        def watched(*args, **how):
-            try:
-                return ask(*args, **how)
-            except Exception as exc:
-                found = _late(exc)
-                if found is not None:
-                    self.unavailable.setdefault(found[0], cards.card(found[1]))
-                raise
-
-        return watched
+    def _ask(self, whom, ask):
+        """``ask()``, unless one of `whom` ran out before; the first of them is who is asked."""
+        for name in whom:
+            if name in self._over:
+                raise self._over[name]
+        try:
+            return ask()
+        except Exception as exc:
+            found = _late(exc)
+            if found is not None:
+                self.unavailable.setdefault(found[0], cards.card(found[1]))
+            if found is not None or isinstance(exc, runner.TimeoutExpired):
+                self._over[whom[0]] = exc
+            raise
 
 
 def _late(exc: BaseException) -> tuple[str, SetupError] | None:
