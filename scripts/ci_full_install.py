@@ -42,10 +42,13 @@ CORE_ROWS = {"consumer/.env", "containers", "embed", "stores", "cursor", "mcp de
 CLAUDE_ROW = "mcp reach"
 CLAUDE_NAME = "embeddington-local"
 # The first start builds the search model's image and downloads the model and the release.
-INSTALL_TIMEOUT = 50 * 60
-COMMAND_TIMEOUT = 15 * 60
-SEARCH_TIMEOUT = 3 * 60
-GONE_TIMEOUT = 30  # the uninstall leaves its own folder to a script that starts a second later
+# GitHub's Intel Mac took twelve times as long as its Linux machine to restore the graph.
+PATIENCE = 5 if sys.platform == "darwin" else 1
+INSTALL_TIMEOUT = PATIENCE * 50 * 60
+COMMAND_TIMEOUT = PATIENCE * 15 * 60
+SEARCH_TIMEOUT = PATIENCE * 3 * 60
+# The uninstall leaves its own folder to a script that starts a second later.
+GONE_TIMEOUT = PATIENCE * 30
 
 
 class Wrong(Exception):

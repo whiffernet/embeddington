@@ -339,3 +339,15 @@ def test_the_script_says_what_it_does_to_someone_who_runs_it_by_hand():
         env=env,
     )
     assert done.returncode == 1 and "throwaway" in textwrap.dedent(done.stdout)
+
+
+def test_a_mac_gets_more_time(monkeypatch):
+    limits = {}
+    for platform in ("linux", "darwin"):
+        monkeypatch.setattr(sys, "platform", platform)
+        spec = importlib.util.spec_from_file_location("ci_on_" + platform, ci.__file__)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        limits[platform] = [getattr(module, n) for n in dir(module) if n.endswith("_TIMEOUT")]
+    assert len(limits["linux"]) == 4
+    assert limits["darwin"] == [5 * seconds for seconds in limits["linux"]]
