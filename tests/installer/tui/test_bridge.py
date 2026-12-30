@@ -2,7 +2,8 @@
 
 import copy
 import dataclasses
-from concurrent.futures import ThreadPoolExecutor
+import threading
+from concurrent.futures import Future
 
 import pytest
 
@@ -385,39 +386,49 @@ SHARED = {
 
 @pytest.fixture
 def held():
-    """Reads the test holds."""
-    return HeldReads({"graph": [{"release": "a", "points": 5}]})
+    """Reads the test holds; they end with it, also when it fails half-way."""
+    reads = HeldReads({"graph": [{"release": "a", "points": 5}]})
+    yield reads
+    reads.open_all()
 
 
-@pytest.fixture
-def threads(held):
-    """Threads to ask from; a test that failed half-way leaves none of them waiting."""
-    with ThreadPoolExecutor(8) as pool:
-        yield pool
-        held.open_all()
+def in_a_thread(call):
+    """Make ``call`` in a thread of its own, as a tab does; a future for what comes of it.
+
+    A daemon thread: a caller that waits for ever fails its test, and doesn't keep pytest from
+    ending.
+    """
+    outcome = Future()
+
+    def run():
+        try:
+            outcome.set_result(call())
+        except BaseException as exc:  # noqa: BLE001 - the test looks at it
+            outcome.set_exception(exc)
+
+    threading.Thread(target=run, daemon=True).start()
+    return outcome
 
 
-def ask_together(b, name, threads, held, joined, callers=5):
+def ask_together(b, name, held, joined, callers=5):
     """Ask for ``name`` from ``callers`` threads while its first read is held.
 
     Returns:
         One future per caller, the one that reads first. All of them are waiting.
     """
-    asked = [threads.submit(getattr(b, name))]
+    asked = [in_a_thread(getattr(b, name))]
     assert held.began[0].wait(WAIT)
-    asked += [threads.submit(getattr(b, name)) for _ in range(callers - 1)]
+    asked += [in_a_thread(getattr(b, name)) for _ in range(callers - 1)]
     assert joined.wait_for(callers - 1), "a caller didn't wait for the read that is going"
     return asked
 
 
 @pytest.mark.parametrize("name", SHARED)
-def test_whoever_asks_in_one_round_shares_one_read(
-    ctx_factory, monkeypatch, held, threads, joined, name
-):
+def test_whoever_asks_in_one_round_shares_one_read(ctx_factory, monkeypatch, held, joined, name):
     monkeypatch.setattr(SHARED[name], held)
     b = Bridge(ctx_factory())
     b.new_round()
-    asked = ask_together(b, name, threads, held, joined)
+    asked = ask_together(b, name, held, joined)
     held.let_go[0].set()
     answers = [one.result(WAIT) for one in asked]
     answers.append(getattr(b, name)())  # a tab that is opened late, in the same round
@@ -444,14 +455,14 @@ def test_what_one_caller_changes_no_other_sees(ctx_factory, monkeypatch, held, n
 
 @pytest.mark.parametrize("name", SHARED)
 def test_a_new_round_never_gets_the_answer_of_a_read_from_before_it(
-    ctx_factory, monkeypatch, held, threads, joined, name
+    ctx_factory, monkeypatch, held, joined, name
 ):
     monkeypatch.setattr(SHARED[name], held)
     b = Bridge(ctx_factory())
     b.new_round()
-    before = ask_together(b, name, threads, held, joined, callers=3)
+    before = ask_together(b, name, held, joined, callers=3)
     b.new_round()  # something changed, and the read from before it is still going
-    after = threads.submit(getattr(b, name))
+    after = in_a_thread(getattr(b, name))
     assert held.began[1].wait(WAIT), "the new round didn't read for itself"
     held.let_go[1].set()
     assert after.result(WAIT)["n"] == 2
@@ -483,13 +494,13 @@ def test_a_finished_read_is_not_kept_longer_than_its_round(ctx_factory, monkeypa
     ],
 )
 def test_a_failed_read_is_everyones_card_until_the_next_round(
-    ctx_factory, monkeypatch, capsys, held, threads, joined, name, raised, code
+    ctx_factory, monkeypatch, capsys, held, joined, name, raised, code
 ):
     monkeypatch.setattr(SHARED[name], held)
     held.fail[1] = raised
     b = Bridge(ctx_factory())
     b.new_round()
-    asked = ask_together(b, name, threads, held, joined)
+    asked = ask_together(b, name, held, joined)
     held.let_go[0].set()
     errors = [one.exception(WAIT) for one in asked]
     with pytest.raises(BridgeError) as late:
@@ -523,28 +534,26 @@ def test_what_one_caller_does_to_a_card_no_other_sees(ctx_factory, monkeypatch, 
 
 
 def test_a_read_that_ends_in_no_ordinary_way_leaves_nobody_waiting(
-    ctx_factory, monkeypatch, held, threads, joined
+    ctx_factory, monkeypatch, held, joined
 ):
     monkeypatch.setattr(SHARED["metrics"], held)
     held.fail[1] = SystemExit(2)
     b = Bridge(ctx_factory())
     b.new_round()
-    asked = ask_together(b, "metrics", threads, held, joined)
+    asked = ask_together(b, "metrics", held, joined)
     held.let_go[0].set()
     assert [type(one.exception(WAIT)) for one in asked] == [SystemExit] * 5
 
 
-def test_only_who_asks_for_the_same_waits_for_a_shared_read(
-    ctx_factory, monkeypatch, held, threads
-):
+def test_only_who_asks_for_the_same_waits_for_a_shared_read(ctx_factory, monkeypatch, held):
     monkeypatch.setattr(SHARED["metrics"], held)
     monkeypatch.setattr(SHARED["status"], lambda ctx, deps=None: {"status": True})
     b = Bridge(ctx_factory())
     b.new_round()
-    metrics = threads.submit(b.metrics)
+    metrics = in_a_thread(b.metrics)
     assert held.began[0].wait(WAIT)
-    assert threads.submit(b.status).result(WAIT) == {"status": True}
-    threads.submit(b.new_round).result(WAIT)  # the event loop calls this: it may never block
+    assert in_a_thread(b.status).result(WAIT) == {"status": True}
+    in_a_thread(b.new_round).result(WAIT)  # the event loop calls this: it may never block
     assert not metrics.done()
 
 

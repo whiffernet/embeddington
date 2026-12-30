@@ -199,6 +199,9 @@ def reads_in_flight(app: App) -> bool:
 WAIT = 5
 """Seconds a step of a test with threads may take before the test gives up."""
 
+HOLD = 15
+"""Seconds a held read lasts when nobody lets it go: longer than the steps of a slow test."""
+
 
 class HeldReads:
     """An engine read that ends only when the test lets it. Call number N answers ``n: N``.
@@ -230,7 +233,7 @@ class HeldReads:
             self.count += 1
             number = self.count
         self.began[number - 1].set()
-        assert self.let_go[number - 1].wait(WAIT), f"read {number} was never let go"
+        assert self.let_go[number - 1].wait(HOLD), f"read {number} was never let go"
         if number in self.fail:
             raise self.fail[number]
         return {**copy.deepcopy(self._answer), "n": number}

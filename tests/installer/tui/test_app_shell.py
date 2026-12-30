@@ -349,8 +349,10 @@ def read_numbers(app, source, tabs):
     return [one.card["code"] if isinstance(one, BridgeError) else one["n"] for one in shown]
 
 
-async def all_read(pilot):
-    """Wait until the control center is up and no tab waits for a read."""
+async def all_read(pilot, engine=None, rounds=1):
+    """Wait until the control center is up, so many rounds have read, and no tab waits."""
+    if engine is not None:
+        await wait_until(pilot, lambda: engine.metrics.count >= rounds)
     await wait_until(pilot, lambda: on_top(pilot.app, ControlCenter))
     tabs = {*METRICS_TABS, *STATUS_TABS}
     await wait_until(pilot, lambda: all(pilot.app.screen.query_one(tab).data for tab in tabs))
@@ -369,10 +371,10 @@ def test_r_asks_the_engine_once_for_the_whole_app(engine):
     engine.status.open_all()
 
     async def scenario(pilot):
-        await all_read(pilot)
+        await all_read(pilot, engine)
         assert engine.reads() == (1, 1)
         await press_within(pilot, "r")
-        await all_read(pilot)
+        await all_read(pilot, engine, rounds=2)
         assert engine.reads() == (2, 2)
         assert read_numbers(app, "metrics", METRICS_TABS) == [2] * 5
         assert read_numbers(app, "status", STATUS_TABS) == [2] * 4
@@ -386,10 +388,9 @@ def test_a_finished_run_makes_the_whole_app_read_once(engine):
     engine.status.open_all()
 
     async def scenario(pilot):
-        await all_read(pilot)
+        await all_read(pilot, engine)
         await press_within(pilot, "c")
-        await wait_until(pilot, lambda: engine.metrics.count > 1)
-        await all_read(pilot)
+        await all_read(pilot, engine, rounds=2)
         assert engine.reads() == (2, 2)
         assert read_numbers(app, "metrics", METRICS_TABS) == [2] * 5
 
@@ -429,12 +430,12 @@ def test_a_failed_shared_read_shows_on_every_tab_and_r_asks_again(engine):
         return [t for t in tabs if any("EMB-21" in str(s.render()) for s in t.query(Static))]
 
     async def scenario(pilot):
-        await all_read(pilot)
+        await all_read(pilot, engine)
         assert read_numbers(app, "metrics", METRICS_TABS) == ["EMB-21"] * 5
         await wait_until(pilot, lambda: len(tabs_with_the_card()) == 5)
         assert engine.metrics.count == 1
         await press_within(pilot, "r")
-        await all_read(pilot)
+        await all_read(pilot, engine, rounds=2)
         assert read_numbers(app, "metrics", METRICS_TABS) == [2] * 5
         await wait_until(pilot, lambda: not tabs_with_the_card())
 
@@ -489,7 +490,8 @@ async def open_review(pilot, tab):
         tab.save_setting("updates.enabled", "off")
     await wait_until(pilot, lambda: on_top(app, ReviewModal))
     await wait_until(pilot, lambda: not app.screen.query_one("#approve", Button).disabled)
-    # The run that led here, or the save, has made its own tabs read: let that end first.
+    # The run that led here, or the save, starts the second round: let its reads end first.
+    await wait_until(pilot, lambda: app.bridge.calls.count(("new_round", ())) == 2)
     await wait_until(pilot, lambda: not any(t._inflight for t in app.screen_stack[0]._tabs))
 
 
