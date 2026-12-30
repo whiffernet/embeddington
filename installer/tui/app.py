@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import signal
-from typing import Literal
+from typing import Any, Literal
 
 from textual import work
 from textual.app import App, ComposeResult
@@ -41,6 +41,8 @@ from installer.tui.themes import DEFAULT_THEME, THEMES
 MIN_WIDTH, MIN_HEIGHT = 80, 24
 CONTROL_MODE = "control"
 UNINSTALL = "uninstall"
+# Some readings take a minute, and by then nothing else is on the screen.
+CLOSED = "The app has closed. It finishes what it was still reading, then the questions start."
 """What the app returns when the command is to ask about an uninstall now."""
 SIZE_NOTICE = "Make the window at least 80×24 — it's {width}×{height} now."
 
@@ -110,18 +112,27 @@ class EmbeddingtonApp(App[str]):
         Binding("t", "pick_theme", "Themes"),
     ]
 
-    def __init__(self, bridge, flows, *, start: Literal["install", "control"] = "control"):
+    def __init__(
+        self,
+        bridge,
+        flows,
+        *,
+        start: Literal["install", "control"] = "control",
+        parting: str = CLOSED,
+    ):
         """Build the app; nothing is read until it mounts.
 
         Args:
             bridge: The engine bridge.
             flows: The flow runner.
             start: The screen to open on.
+            parting: What the terminal says when the app has ended with `UNINSTALL`.
         """
         super().__init__()
         self.bridge = bridge
         self.flows = flows
         self.start = start
+        self.parting = parting
         self._theme_picked_here = False
         self._ending: asyncio.Future | None = None
         for theme in THEMES.values():
@@ -185,6 +196,23 @@ class EmbeddingtonApp(App[str]):
                 screen.ask_to_stop()
                 return
         self.exit()
+
+    async def run_async(self, **how: Any) -> str | None:
+        """Run the app; when it ended with `UNINSTALL`, say in the terminal what comes now.
+
+        Textual has given the terminal back by the end of this. `run` returns later: the event
+        loop first waits for the threads of the readings that still go on.
+
+        Args:
+            how: As for `textual.app.App.run_async`.
+
+        Returns:
+            What the app ended with.
+        """
+        ended = await super().run_async(**how)
+        if ended == UNINSTALL and not self.return_code:
+            print(self.parting, flush=True)
+        return ended
 
     def close_for_uninstall(self) -> None:
         """End the app with `UNINSTALL`: the command asks its questions in the terminal."""

@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[3]
 CHILD = "tests.installer.tui.uninstall_terminal"
 ASKED = re.compile(r"\[y/N\] $|to confirm: $")
 FIRST = "Stop and remove the containers (docker compose down)? [y/N] "
+CLOSED = "The app has closed. It finishes what it was still reading, then the questions start."
 SCREEN_ON, SCREEN_OFF = "\x1b[?1049h", "\x1b[?1049l"
 
 
@@ -107,6 +108,10 @@ class Terminal:
         """Type ``text``."""
         os.write(self.ours, text.encode())
 
+    def let_the_reading_end(self):
+        """End what the app still reads in the mode ``slow``."""
+        Path(f"{self.folder}.go-on").touch()
+
     def end(self):
         """Wait for the end; returns the exit code and the child's report."""
         self.until(lambda: self.child.poll() is not None)
@@ -124,6 +129,14 @@ def answer_all(terminal, words):
         terminal.type(word + "\n")
     terminal.end()
     return terminal.after_the_app()
+
+
+def waits_for_the_reading(terminal):
+    """The terminal says why nothing happens yet, and says nothing more for half a second."""
+    terminal.until(lambda: CLOSED in terminal.after_the_app())
+    quiet = time.monotonic() + 0.5
+    terminal.until(lambda: time.monotonic() > quiet)
+    assert terminal.after_the_app().strip() == CLOSED
 
 
 @pytest.mark.parametrize("reach, said", [("program", "os.exec"), ("file", "os.remove")])
@@ -155,14 +168,28 @@ def test_after_the_app_the_first_question_shows_what_is_typed(tmp_path):
 
 def test_a_reading_the_app_still_had_is_over_at_the_first_question(tmp_path):
     with Terminal(tmp_path, "slow") as terminal:
+        waits_for_the_reading(terminal)
+        terminal.let_the_reading_end()
         shown = terminal.question()
-        assert shown.endswith(FIRST) and "ended late" not in terminal.shown
+        assert shown.endswith(FIRST) and shown.count(CLOSED) == 1
         for _ in range(QUESTIONS):
             terminal.type("\n")
         code, report = terminal.end()
-    assert code == 0 and report["still_reading"] and report["held"] == report["let_go"] > 0
+        assert "ended late" not in terminal.shown
+    assert code == 0 and report["held"] == report["let_go"] > 0
     assert report["reading"] == 0 and report["echo"] and report["questions"] == QUESTIONS
     assert report["same_files"] and report["deleted"] == [] and report["strangers"] == []
+
+
+def test_ctrl_c_while_the_app_finishes_its_reading_asks_nothing(tmp_path):
+    with Terminal(tmp_path, "slow") as terminal:
+        waits_for_the_reading(terminal)
+        terminal.type("\x03")
+        terminal.until(lambda: "Stopped." in terminal.after_the_app())
+        terminal.let_the_reading_end()
+        code, report = terminal.end()
+        assert code == 130 and "Uninstall — the manifest" not in terminal.after_the_app()
+    assert report["questions"] == 0 and report["same_files"] and report["deleted"] == []
 
 
 def test_ctrl_c_at_the_first_question_ends_it_with_everything_there(tmp_path):
@@ -181,4 +208,4 @@ def test_the_terminal_shows_what_the_typed_command_shows(tmp_path):
         from_the_app = answer_all(terminal, words)
     with Terminal(tmp_path, "command") as terminal:
         typed = answer_all(terminal, words)
-    assert from_the_app.split() == typed.split()
+    assert from_the_app.split() == [*CLOSED.split(), *typed.split()]

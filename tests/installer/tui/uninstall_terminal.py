@@ -1,7 +1,7 @@
 """``embeddington`` on a real terminal and a made-up machine, for the test that uninstalls from it.
 
 Usage: ``uninstall_terminal.py FOLDER MODE``. MODE is ``app`` (open the app, choose Uninstall
-there and go on), ``slow`` (the same, while the app still reads something), ``command``
+there and go on), ``slow`` (the same, and a reading ends once FOLDER.go-on is there), ``command``
 (``embeddington uninstall`` as typed), or ``program`` or ``file``, which try the guard. The
 questions are answered on the terminal. ``FOLDER/report.json`` says at the end how it went.
 
@@ -62,6 +62,7 @@ import json  # noqa: E402 - the guard comes first
 import signal  # noqa: E402
 import termios  # noqa: E402
 import threading  # noqa: E402
+import time  # noqa: E402
 
 from textual.widgets import Button  # noqa: E402
 
@@ -87,16 +88,17 @@ MODE = sys.argv[2]
 box = Box(FOLDER)
 before = box.files()
 report = {"questions": 0}
-let_go = threading.Event()
 
 
 class SlowBridge(FakeBridge):
-    """The demo's bridge; one reading ends only after the app was told to close, and fails."""
+    """The demo's bridge; one reading ends only when the test says so, and fails."""
 
     def metrics(self):
         """Wait, then fail."""
         report["held"] = report.get("held", 0) + 1
-        let_go.wait(20)
+        deadline = time.monotonic() + 20
+        while not os.path.exists(FOLDER + ".go-on") and time.monotonic() < deadline:
+            time.sleep(0.05)
         report["let_go"] = report.get("let_go", 0) + 1
         raise RuntimeError("a reading that ended late")
 
@@ -117,9 +119,7 @@ async def choose_uninstall(pilot):
         await wait_until(pilot, lambda: mounted(app.screen, ".uninstall-row"))
         await press_within(pilot, "shift+tab")
         await wait_until(pilot, lambda: app.focused is app.screen.query_one("#yes", Button))
-        report["still_reading"] = _readers()
         await press_within(pilot, "enter")
-        threading.Timer(0.5, let_go.set).start()
     except BaseException as exc:  # `pytest.fail` too: the app would stay open for good
         report["failed"] = repr(exc)
         app.exit(return_code=96)

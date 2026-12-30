@@ -3,6 +3,7 @@
 import asyncio
 
 import pytest
+from textual.app import App
 
 from installer.tui import demo
 from installer.tui.app import EmbeddingtonApp
@@ -151,6 +152,10 @@ def test_queue_scripts_the_next_calls_then_behaves_as_usual():
     ],
 )
 def test_the_demo_never_leads_to_an_uninstall(monkeypatch, nothing_real, capsys, end, printed):
-    monkeypatch.setattr(EmbeddingtonApp, "run", lambda self: end)
+    async def ended(self, **_how):
+        self.exit(end)
+        return self.return_value
+
+    monkeypatch.setattr(App, "run_async", ended)
     assert demo.main([]) == 0
     assert capsys.readouterr().out == printed

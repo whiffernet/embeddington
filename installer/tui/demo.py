@@ -1177,7 +1177,8 @@ def build_app(argv: list[str] | None = None):
     bridge.offered_data.append(
         Offered("brazil", "Brazil", "updated", 580_000_000, 2_300_000_000, None)
     )
-    return EmbeddingtonApp(bridge, FakeFlowRunner(delay=0.4, bridge=bridge), start=args.start)
+    flows = FakeFlowRunner(delay=0.4, bridge=bridge)
+    return EmbeddingtonApp(bridge, flows, start=args.start, parting=UNINSTALL_END)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1189,10 +1190,7 @@ def main(argv: list[str] | None = None) -> int:
     Returns:
         The exit code.
     """
-    from installer.tui.app import UNINSTALL
-
-    if build_app(argv).run() == UNINSTALL:
-        print(UNINSTALL_END)
+    build_app(argv).run()
     return 0
 
 
