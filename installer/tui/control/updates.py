@@ -12,9 +12,9 @@ preview-first) the review modal opens at once, on Not now. **Update now** runs t
 child through the flow runner with its step lane, as Home's ``u`` does, one run at a time.
 
 **What's new** is a fourth read, ``bridge.news()``. It asks GitHub, so only the button makes it:
-not the tab opening, not ``r``, not the end of a run. Its panel is hidden until then and keeps
-the last answer until the next press. An update, started on any tab, drops the answer and hides
-the panel, and an answer that was still on its way then is never shown.
+not the tab opening, not ``r``, not the end of a run. Its panel is hidden until then. An update
+that starts, on any tab, drops the answer and hides the panel, and so does every refresh: ``r``,
+the end of a run, a decided review. An answer that was still on its way then is never shown.
 
 Every worker result and every callback first checks the tab is still attached, so a late
 answer after the tab is gone changes nothing. All text from the engine is untrusted: it is
