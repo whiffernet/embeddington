@@ -227,6 +227,43 @@ def test_update_json_lists_this_runs_errors_and_pending(machine, capfd):
     assert set(entry) == {"id", "title"} and entry["title"]
 
 
+def _another_run_was_refused(state_dir):
+    """What a second update leaves in the journal when the first still holds the lock."""
+    script = (
+        "import sys; from installer.engine import cards; from installer.errors import SetupError;"
+        "cards.record(sys.argv[1], SetupError('EMB-94', 'another run', 'wait'), flow='update')"
+    )
+    subprocess.run([sys.executable, "-c", script, str(state_dir)], cwd=ROOT, check=True)
+
+
+def test_an_update_does_not_report_the_error_of_another_run(machine, capfd):
+    """Somebody started a second one meanwhile. That one failed; this one did its work."""
+    m = machine()
+    state = m.ctx.state_dir()
+    m.deps["run_import"] = lambda *_a, **_k: (
+        _another_run_was_refused(state) or {"mode": "diffs", "applied": 0}
+    )
+    code, doc, _ = run_json(["update", "--json", "--yes"], m.deps, capfd)
+    assert [c["code"] for c in cards.recent_cards(state)] == ["EMB-94"]
+    assert (code, doc["ok"], doc["errors"]) == (0, True, [])
+
+
+def test_an_update_reports_its_own_error_beside_that_of_another_run(machine, capfd):
+    m = machine()
+    state = m.ctx.state_dir()
+
+    def fail(*_a, **_k):
+        _another_run_was_refused(state)
+        raise SetupError("EMB-41", "the import went wrong", "retry")
+
+    m.deps["run_import"] = fail
+    code, doc, _ = run_json(["update", "--json", "--yes"], m.deps, capfd)
+    assert (code, [e["code"] for e in doc["errors"]]) == (1, ["EMB-41"])
+    [error] = doc["errors"]
+    assert error == next(c for c in cards.recent_cards(state) if c["code"] == "EMB-41")
+    assert len(cards.recent_cards(state)) == 2
+
+
 # --- the update's receipt ------------------------------------------------------------------
 
 CURRENT = WiringResult("present", "verified", "current")

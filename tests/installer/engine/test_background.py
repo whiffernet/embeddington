@@ -5,6 +5,7 @@ installer flow runs. Secrets here are CANARY words, never key-shaped literals.
 """
 
 import contextlib
+import errno
 import fcntl
 import gc
 import json
@@ -528,6 +529,22 @@ def test_a_start_that_cannot_write_says_so(runs):
         runs.start("wait")
     assert caught.value.code == "EMB-99"
     assert "free space" in caught.value.fix
+
+
+def test_a_start_in_a_folder_that_cannot_lock_asks_for_a_local_disk(runs, monkeypatch):
+    """Some network drives: the folder can be written and has room, and still nothing starts."""
+
+    def no_locks(_fd, _how):
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    monkeypatch.setattr(background.fcntl, "flock", no_locks)
+    with pytest.raises(SetupError) as caught:
+        runs.start("wait")
+    assert caught.value.code == "EMB-99" and "No locks available" in caught.value.friendly
+    assert caught.value.fix == (
+        f"Check that {runs.state} can be written, has free space and is on a local disk, then "
+        "run it again."
+    )
 
 
 def test_a_program_that_cannot_start_says_so_and_holds_nothing(runs):

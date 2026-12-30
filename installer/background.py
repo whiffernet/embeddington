@@ -153,7 +153,8 @@ def start(
         raise SetupError(
             "EMB-99",
             f"Couldn't start the run in the background: {exc}",
-            f"Check that {state_dir} can be written and has free space, then run it again.",
+            f"Check that {state_dir} can be written, has free space and is on a local disk, "
+            "then run it again.",
             rerun=True,
         ) from exc
     return _started(state_dir, flow, already_running=False)
