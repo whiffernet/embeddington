@@ -99,17 +99,21 @@ class Terminal:
         return bool(new)
 
     def question(self):
-        """Wait for the next question; returns what is shown so far."""
+        """Wait for the next question, and a moment as a person would; returns what is shown.
+
+        A key in the instant between a question and the reading of its answer is dropped.
+        """
         asked = len(self.after_the_app())
         self.until(lambda: ASKED.search(self.after_the_app()[asked:] or ""))
+        time.sleep(0.2)
         return self.after_the_app()
 
     def type(self, text):
         """Type ``text``."""
         os.write(self.ours, text.encode())
 
-    def let_the_reading_end(self):
-        """End what the app still reads in the mode ``slow``."""
+    def let_it_go_on(self):
+        """End what the child waits for in the modes ``slow`` and ``listing``."""
         Path(f"{self.folder}.go-on").touch()
 
     def end(self):
@@ -137,6 +141,14 @@ def waits_for_the_reading(terminal):
     quiet = time.monotonic() + 0.5
     terminal.until(lambda: time.monotonic() > quiet)
     assert terminal.after_the_app().strip() == CLOSED
+
+
+def waits_for_the_list(terminal):
+    """The command has started, and is still looking at what there is."""
+    terminal.until(lambda: "Uninstall — the manifest" in terminal.after_the_app())
+    quiet = time.monotonic() + 0.5
+    terminal.until(lambda: time.monotonic() > quiet)
+    assert terminal.after_the_app().rstrip().endswith("─")
 
 
 @pytest.mark.parametrize("reach, said", [("program", "os.exec"), ("file", "os.remove")])
@@ -169,7 +181,7 @@ def test_after_the_app_the_first_question_shows_what_is_typed(tmp_path):
 def test_a_reading_the_app_still_had_is_over_at_the_first_question(tmp_path):
     with Terminal(tmp_path, "slow") as terminal:
         waits_for_the_reading(terminal)
-        terminal.let_the_reading_end()
+        terminal.let_it_go_on()
         shown = terminal.question()
         assert shown.endswith(FIRST) and shown.count(CLOSED) == 1
         for _ in range(QUESTIONS):
@@ -182,20 +194,22 @@ def test_a_reading_the_app_still_had_is_over_at_the_first_question(tmp_path):
 
 
 @pytest.mark.parametrize("early", ["y\n", "y", "y\ny\ndelete\n"])
-def test_what_is_typed_during_the_wait_answers_no_question(tmp_path, early):
-    with Terminal(tmp_path, "slow") as terminal:
-        waits_for_the_reading(terminal)
+@pytest.mark.parametrize(
+    "mode, waits", [("slow", waits_for_the_reading), ("listing", waits_for_the_list)]
+)
+def test_what_is_typed_before_the_first_question_answers_none(tmp_path, mode, waits, early):
+    with Terminal(tmp_path, mode) as terminal:
+        waits(terminal)
         terminal.type(early)
         there = early.replace("\n", "\r\n")
         terminal.until(lambda: terminal.after_the_app().endswith(there))
-        terminal.let_the_reading_end()
+        terminal.let_it_go_on()
         shown = terminal.question()
         assert shown.endswith(FIRST)
         quiet = time.monotonic() + 0.5
         terminal.until(lambda: time.monotonic() > quiet)
         assert terminal.after_the_app() == shown  # it still waits for an answer
-        for _ in range(QUESTIONS):
-            terminal.type("\n")
+        terminal.type("\n" * QUESTIONS)  # from here on, a quick answer counts
         code, report = terminal.end()
         assert code == 0 and "Removed: nothing" in terminal.after_the_app()
     assert report["questions"] == QUESTIONS and report["same_files"] and report["deleted"] == []
@@ -207,7 +221,7 @@ def test_ctrl_c_while_the_app_finishes_its_reading_asks_nothing(tmp_path):
         waits_for_the_reading(terminal)
         terminal.type("\x03")
         terminal.until(lambda: "Stopped." in terminal.after_the_app())
-        terminal.let_the_reading_end()
+        terminal.let_it_go_on()
         code, report = terminal.end()
         assert code == 130 and "Uninstall — the manifest" not in terminal.after_the_app()
     assert report["questions"] == 0 and report["same_files"] and report["deleted"] == []
@@ -216,7 +230,6 @@ def test_ctrl_c_while_the_app_finishes_its_reading_asks_nothing(tmp_path):
 def test_ctrl_c_at_the_first_question_ends_it_with_everything_there(tmp_path):
     with Terminal(tmp_path, "app") as terminal:
         terminal.question()
-        time.sleep(0.3)  # Python misses a signal that comes just before it starts to read
         terminal.type("\x03")
         code, report = terminal.end()
         assert code == 130 and "Stopped." in terminal.after_the_app()

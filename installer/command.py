@@ -270,6 +270,24 @@ def _front_end(args):
     )
 
 
+def _from_now_on(input_fn):
+    """``input_fn``, but nothing typed before the first question can answer it.
+
+    The app's last readings and the list of what there is can take a minute. What is typed
+    meanwhile waits in the terminal, and is thrown away once the first question is there.
+    """
+    asked = False
+
+    def ask():
+        nonlocal asked
+        if not asked and _stdin_is_terminal():
+            termios.tcflush(sys.stdin, termios.TCIFLUSH)
+        asked = True
+        return input_fn()
+
+    return ask
+
+
 def _run_app(repo_root, *, start, console, deps, input_fn):
     """Run the Textual app on the real machine and return its exit code.
 
@@ -305,10 +323,7 @@ def _run_app(repo_root, *, start, console, deps, input_fn):
         return app.return_code or 0
     for s, handler in before.items():
         signal.signal(s, handler)
-    # The app's last readings can take a minute. A "y" typed meanwhile was for no question.
-    if _stdin_is_terminal():
-        termios.tcflush(sys.stdin, termios.TCIFLUSH)
-    return main(["uninstall"], console=console, deps=deps, input_fn=input_fn)
+    return main(["uninstall"], console=console, deps=deps, input_fn=_from_now_on(input_fn))
 
 
 def _json_kind(args):

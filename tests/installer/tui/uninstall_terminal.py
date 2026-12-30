@@ -1,9 +1,10 @@
 """``embeddington`` on a real terminal and a made-up machine, for the test that uninstalls from it.
 
-Usage: ``uninstall_terminal.py FOLDER MODE``. MODE is ``app`` (open the app, choose Uninstall
-there and go on), ``slow`` (the same, and a reading ends once FOLDER.go-on is there), ``command``
-(``embeddington uninstall`` as typed), or ``program`` or ``file``, which try the guard. The
-questions are answered on the terminal. ``FOLDER/report.json`` says at the end how it went.
+Usage: ``uninstall_terminal.py FOLDER MODE``. MODE is ``app`` (open the app, choose Uninstall there
+and go on), ``slow`` (the same, and a reading ends once FOLDER.go-on is there), ``listing`` (the
+same, and the command's list waits for that file), ``command`` (``embeddington uninstall`` as
+typed), or ``program`` or ``file``, which try the guard. The questions are answered on the terminal.
+``FOLDER/report.json`` says at the end how it went.
 
 Nothing real is in reach. The first thing here is a guard that ends this process on a program that
 is started, a connection, and a file written or removed outside FOLDER; it writes down which.
@@ -82,12 +83,29 @@ from tests.installer.tui.conftest import (  # noqa: E402
     press_within,
     wait_until,
 )
-from tests.installer.uninstall_box import Box  # noqa: E402
+from tests.installer.uninstall_box import READS, Box, StrictRun  # noqa: E402
 
 MODE = sys.argv[2]
 box = Box(FOLDER)
 before = box.files()
 report = {"questions": 0}
+
+
+def wait_for_the_test():
+    """Wait until the test says how it goes on."""
+    deadline = time.monotonic() + 20
+    while not os.path.exists(FOLDER + ".go-on") and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+
+class SlowRun(StrictRun):
+    """The made-up machine's programs; ``du`` ends only when the test says so."""
+
+    def __call__(self, cmd, **how):
+        """Wait, then answer."""
+        if cmd[0] == "du":
+            wait_for_the_test()
+        return super().__call__(cmd, **how)
 
 
 class SlowBridge(FakeBridge):
@@ -96,9 +114,7 @@ class SlowBridge(FakeBridge):
     def metrics(self):
         """Wait, then fail."""
         report["held"] = report.get("held", 0) + 1
-        deadline = time.monotonic() + 20
-        while not os.path.exists(FOLDER + ".go-on") and time.monotonic() < deadline:
-            time.sleep(0.05)
+        wait_for_the_test()
         report["let_go"] = report.get("let_go", 0) + 1
         raise RuntimeError("a reading that ended late")
 
@@ -140,6 +156,8 @@ def _readers():
     return sum(thread.name.startswith("asyncio") for thread in threading.enumerate())
 
 
+if MODE == "listing":
+    box.run = SlowRun(READS)
 runner.run = refuse
 cli._production_deps = refuse
 cli._repo_root = lambda: box.repo
