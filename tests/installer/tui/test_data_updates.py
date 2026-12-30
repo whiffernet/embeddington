@@ -767,7 +767,7 @@ async def press_news(pilot, tab):
     await wait_until(pilot, lambda: ready(tab))
 
 
-def test_whats_new_asks_only_when_pressed_and_keeps_its_answer():
+def test_whats_new_asks_only_when_pressed_and_r_drops_its_answer():
     bridge = _held(FakeBridge, "news")
     app, _, _ = make_app(bridge)
 
@@ -799,7 +799,7 @@ def test_whats_new_asks_only_when_pressed_and_keeps_its_answer():
         await wait_until(
             pilot, lambda: len(calls(bridge, "history")) > before and not tab._inflight
         )
-        assert news(tab) == shown
+        assert news(tab) is None  # an update may have run since, in the night or elsewhere
         assert len(calls(bridge, "news")) == 1
 
     run_app(app, scenario)
@@ -921,7 +921,7 @@ def test_an_answer_from_before_an_update_is_never_shown(press_again):
 
 
 @pytest.mark.parametrize(("key", "kept"), [("u", False), ("c", True)], ids=["update", "check"])
-def test_a_run_on_home_drops_the_news_only_when_it_updates(key, kept):
+def test_a_run_on_home_drops_the_news_at_its_end_and_an_update_at_its_start(key, kept):
     runner = FakeFlowRunner([scripted_update() if key == "u" else [block(), result(0, {})]])
     app, _, _ = make_app(flows=runner)
 
@@ -935,7 +935,7 @@ def test_a_run_on_home_drops_the_news_only_when_it_updates(key, kept):
         assert news(tab) == (before if kept else None)
         runner.release()
         await wait_until(pilot, lambda: not runner.running and not reads_in_flight(app))
-        assert news(tab) == (before if kept else None)
+        await wait_until(pilot, lambda: news(tab) is None)
 
     run_app(app, scenario)
 

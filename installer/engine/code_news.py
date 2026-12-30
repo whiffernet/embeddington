@@ -145,7 +145,7 @@ def told(doc: dict, *, get_it: str, env=None) -> list[str]:
     if doc["edits"]:
         aside = path_shim.person_command("propose", "edits-aside", env=env)
         files = count_files(doc["edits"])
-        lines.append(f"Your own edits in {files} stop it. `{aside}` sets them aside.")
+        lines.append(f"Your own edits in {files} stop it. `{aside}` offers to set them aside.")
     return lines
 
 

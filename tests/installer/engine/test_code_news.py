@@ -468,7 +468,8 @@ def test_no_git(ctx_factory, repos):
 
 # --- the command and the app's read --------------------------------------------------------
 
-ASIDE = path_shim.own_command("propose", "edits-aside")  # nothing is on the PATH there
+# Nothing is on the PATH there.
+ASIDE, UPDATE = path_shim.own_command("propose", "edits-aside"), path_shim.own_command("update")
 WAITING = News("v0.14.53", "v0.14.60", True, ["NEW: [red]a[/red]", "FIX: b"], 4, None)
 
 
@@ -482,7 +483,7 @@ WAITING = News("v0.14.53", "v0.14.60", True, ["NEW: [red]a[/red]", "FIX: b"], 4,
                 "- NEW: [red]a[/red]",
                 "- FIX: b",
                 "…and 4 more: https://github.com/whiffernet/embeddington/blob/main/CHANGELOG.md",
-                "To get it: embeddington update",
+                f"To get it: {UPDATE}",
             ],
         ),
         (
@@ -490,7 +491,7 @@ WAITING = News("v0.14.53", "v0.14.60", True, ["NEW: [red]a[/red]", "FIX: b"], 4,
             [
                 "embeddington v0.14.53 is installed; v0.14.60 is out.",
                 "- FIX: b",
-                "To get it: embeddington update",
+                f"To get it: {UPDATE}",
             ],
         ),
         (
@@ -498,8 +499,8 @@ WAITING = News("v0.14.53", "v0.14.60", True, ["NEW: [red]a[/red]", "FIX: b"], 4,
             [
                 "embeddington v0.14.53 is installed; v0.14.60 is out.",
                 "- FIX: b",
-                "To get it: embeddington update",
-                f"Your own edits in 2 files stop it. `{ASIDE}` sets them aside.",
+                f"To get it: {UPDATE}",
+                f"Your own edits in 2 files stop it. `{ASIDE}` offers to set them aside.",
             ],
         ),
         (
@@ -521,13 +522,15 @@ def test_the_command_says_it(ctx_factory, monkeypatch, news, lines):
     assert ctx.console.file.getvalue().splitlines() == lines
 
 
-def test_the_command_that_sets_edits_aside_is_for_this_persons_path(ctx_factory, monkeypatch):
+def test_the_commands_in_the_news_are_for_this_persons_path(ctx_factory, monkeypatch):
     monkeypatch.setattr(path_shim, "_shell_finds_us", lambda env: env["PATH"] == "theirs")
     monkeypatch.setattr(code_news, "look", lambda _ctx: dataclasses.replace(WAITING, edits=1))
     ctx = ctx_factory(env={"PATH": "theirs"})
     assert verbs.news_verb(SimpleNamespace(json=False), ctx) == 0
     assert ctx.console.file.getvalue().endswith(
-        "Your own edits in 1 file stop it. `embeddington propose edits-aside` sets them aside.\n"
+        "To get it: embeddington update\n"
+        "Your own edits in 1 file stop it. "
+        "`embeddington propose edits-aside` offers to set them aside.\n"
     )
 
 

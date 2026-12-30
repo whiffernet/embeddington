@@ -123,3 +123,23 @@ def test_two_quick_presses_open_one_review_and_it_opens_again(key, kind, panel):
             await wait_until(pilot, lambda: ready(tab))
 
     run_app(app, scenario)
+
+
+def test_the_news_blames_no_edits_once_they_are_set_aside():
+    bridge = machine("edits", EDITS)
+    bridge.news_data["edits"] = 3
+    app = EmbeddingtonApp(bridge, FakeFlowRunner(), start="control")
+
+    async def scenario(pilot):
+        tab = await opened(pilot, app, "3", UpdatesTab)
+        tab.query_one("#whats-new", Button).press()
+        await wait_until(pilot, lambda: "news" in tab.data and ready(tab))
+        assert "Your own edits in 3 files stop it." in " ".join(shown(tab, "#panel-news"))
+        await focus_and_press(pilot, tab.query_one("#edits-review", Button), "enter")
+        await wait_until(pilot, lambda: on_top(app, ReviewModal))
+        bridge.proposals.clear()
+        app.screen.dismiss("applied")
+        await wait_until(pilot, lambda: not tab.query("#edits-review"))
+        assert not tab.query_one("#panel-news").display and "news" not in tab.data
+
+    run_app(app, scenario)

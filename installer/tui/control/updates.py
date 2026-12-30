@@ -359,9 +359,8 @@ class UpdatesTab(EditsReviewMixin, FlowRunMixin, SaveSettingMixin, VerticalScrol
         self._request("news")
 
     def drop_news(self) -> None:
-        """Forget the news and hide its panel: an update starts."""
+        """Forget the news and hide its panel: it is from before something changed."""
         self._looking = False
-        self._again.discard("news")
         self.data.pop("news", None)
         self.query("#panel-news").remove_class("shown")
 

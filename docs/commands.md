@@ -213,7 +213,7 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   have yet, and how many more there are. It asks the repository your clone came from, and
   installs nothing. When something in the clone keeps new code out, such as a branch or commits of
   your own, it says what. When only your own edits do, it says in how many files they are, and
-  which command sets them aside.
+  which command offers to set them aside.
   A repository it can't reach is [EMB-13](troubleshooting.md#emb-13). `--json` prints
   `{"schema": 1, "kind": "news", "installed": "v...", "newest": "v...", "waiting": true,
   "notes": [...], "more": N, "reason": null, "edits": N}`, where `newest` is `null` when there was
