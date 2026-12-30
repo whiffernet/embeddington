@@ -176,6 +176,7 @@ def test_approve_without_a_terminal_is_refused(ctx_factory, capsys):
 
 def test_approve_command_refuses_without_a_terminal(monkeypatch, capsys):
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))  # the real check: no TTY on stdin
+    monkeypatch.setenv("PATH", "/nowhere")  # with the command on it, the text has its short name
     assert command.main(["approve", "path-entry-abcdef"]) == 3
     assert refusal("path-entry-abcdef") in capsys.readouterr().err
 
