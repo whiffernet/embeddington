@@ -128,6 +128,12 @@ elif me == "installer":
     start("install", result)
 elif me == "embeddington":
     updated = (world / "updated").exists()
+    if args[0] == "bundle":
+        if os.environ.get("BUNDLE") == "fails":
+            say({{"kind": "bundle", "error": {{"code": "EMB-74"}}}}, 1)
+        path = world / "bundle.md"
+        path.write_text("# the debug bundle\nwhat the run said last\n")
+        say({{"kind": "bundle", "path": str(path)}})
     if args[0] == "status":
         say({{"run": look()}})
     if args[0] == "check":
@@ -303,13 +309,32 @@ def test_it_waits_between_two_looks(world, monkeypatch):
     assert waited.count(0.0123) == 8  # four waits for five looks, in two runs
 
 
-def test_a_failed_run_shows_the_end_of_its_log_and_never_its_raw_output(world, capfd):
+def test_a_failed_run_shows_the_debug_bundle(world, capfd):
     assert _run(world, "run-fails") == 1
     out = capfd.readouterr().out
+    assert "# the debug bundle\nwhat the run said last\n" in out
+    asked = _calls(world, "embeddington")
+    assert asked[-1] == ["bundle", "--no-copy", "--json"]
+    # The bundle holds both logs, and the raw output is for the product alone to read.
+    assert "run log line" not in out and ["logs", "--lines", "60"] not in asked
+    assert "CANARY-not-masked" not in out
+
+
+def test_without_a_bundle_it_shows_the_end_of_the_logs(world, capfd):
+    assert _run(world, "run-fails", BUNDLE="fails") == 1
+    out = capfd.readouterr().out
+    assert "EMB-74" in out  # why there is none
     assert "run log line 99;" in out and "run log line 40;" in out
     assert "run log line 39;" not in out
     assert "CANARY-not-masked" not in out
     assert ["logs", "--lines", "60"] in _calls(world, "embeddington")
+
+
+def test_without_the_command_it_shows_the_end_of_the_run_log(world, capfd):
+    assert _run(world, "clone-stays") == 1  # the uninstall took the command with it
+    out = capfd.readouterr().out
+    assert "run log line 99;" in out
+    assert not [a for a in _calls(world, "embeddington") if a[0] in ("bundle", "logs")]
 
 
 def test_the_fields_it_reads_are_in_documents_the_real_code_makes(
@@ -337,6 +362,12 @@ def test_the_fields_it_reads_are_in_documents_the_real_code_makes(
     answers.write_text('{"releases": "nowhere"}')
     refused = run_json(["install", "--answers", str(answers), "--json"], m.deps, capfd)[1]
     assert refused["error"]["code"] == "EMB-73"
+
+    from installer.engine import bundle
+
+    monkeypatch.setattr(bundle, "build_bundle", lambda _ctx: "the bundle")
+    wrote = run_json(["bundle", "--no-copy", "--json"], m.deps, capfd)[1]
+    assert Path(wrote["path"]).read_text() == "the bundle"
 
     printed = tmp_path / "printed.json"
     printed.write_text(json.dumps(update))
@@ -383,9 +414,17 @@ def test_the_installed_command_takes_every_option_the_script_gives_it(world):
     """The stand-in takes anything, so ask the real parser: a renamed option must show here."""
     from installer import command
 
-    assert _run(world, "command-stays") == 1  # fails at the very end, then asks for the logs
+    # Fails at the very end, then asks for the bundle, and for the logs when it gets none.
+    assert _run(world, "command-stays", BUNDLE="fails") == 1
     asked = _calls(world, "embeddington")
-    assert {args[0] for args in asked} == {"status", "check", "update", "uninstall", "logs"}
+    assert {args[0] for args in asked} == {
+        "status",
+        "check",
+        "update",
+        "uninstall",
+        "bundle",
+        "logs",
+    }
     asked += [["install", *args] for args in _calls(world, "installer")]
     for args in asked:
         command._build_parser().parse_args(args)  # exits when it doesn't know one

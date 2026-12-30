@@ -16,7 +16,9 @@ and stops at the first thing that isn't right:
 5. ``embeddington uninstall`` with the data: nothing may be left.
 
 While a run is followed, the job's log gets a line with the time whenever its step or its last
-line changes. When a step fails, it gets the end of the run's log and of the containers' logs.
+line changes. When a step fails, it gets the debug bundle (``embeddington bundle``): the run
+journal, the background run's output and the containers' logs, all masked. Where there is no
+bundle to be had, it gets the end of the run's log and of the containers' logs.
 
 It ends by deleting embeddington's data, so it runs on a throwaway machine and nowhere else: a
 GitHub-hosted runner with no embeddington on it. There is no switch to override that. Standard
@@ -435,11 +437,19 @@ def main(checkout=CHECKOUT, env=None):
 
 
 def _show_logs(m):
-    """What the run and the containers said last, for whoever reads the job.
+    """What the product says happened, for whoever reads the job.
 
-    Both logs hide passwords and keys. A background run's raw output doesn't, so it is never
-    read here.
+    The debug bundle, or without one the end of the run's log and of the containers' logs.
+    They all hide passwords and keys. A background run's raw output doesn't, so only the
+    product reads it.
     """
+    if m.command.exists():
+        try:
+            bundle = m.document(m.command, "bundle", "--no-copy", "--json")
+            print(Path(bundle["path"]).read_text(encoding="utf-8", errors="replace"))
+            return
+        except (Wrong, KeyError, OSError) as exc:
+            print(f"(no debug bundle: {exc})")
     if m.run_log is not None:
         try:
             lines = m.run_log.read_text(encoding="utf-8", errors="replace").splitlines()
