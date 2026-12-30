@@ -1052,6 +1052,15 @@ def test_edits_that_change_before_they_are_offered_do_not_stop_the_update():
     assert "import" in rec.order
 
 
+def test_an_update_does_not_start_with_what_stopped_the_last_one():
+    """The edits may have been set aside since then; if not, this pull's own line says so."""
+    rec = Recorder(state=ALL_GOOD, update_record={"at": "2026-12-01T00:00:00Z", "pull": "failed"})
+    con = Console(record=True, width=200)
+    argv = ["--update", "--yes"]
+    assert cli.main(argv, console=con, deps=make_deps(rec), input_fn=lambda: "") == 0
+    assert "could not pull" not in con.export_text()
+
+
 def test_nobody_asks_about_edits_after_a_pull_that_worked():
     rec = Recorder(state=ALL_GOOD)
     deps = make_deps(rec)

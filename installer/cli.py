@@ -1755,8 +1755,8 @@ def _staleness_row(record, label=None):
 def _notice_if_stale(console, deps, *, updating=False):
     """Say plainly, at the start of a run, when updates have not been happening.
 
-    ``updating`` is True for a run that goes straight on to pull, and says itself that
-    somebody's edits are in the way.
+    ``updating`` is True for a run that goes straight on to pull: it says itself whether that
+    worked, so what stopped the last pull isn't repeated.
 
     Every way the nightly trigger fails is silent — no cron daemon, a macOS folder
     background jobs cannot read, a laptop asleep at 06:00, a WSL2 distro shut down. The
@@ -1764,14 +1764,14 @@ def _notice_if_stale(console, deps, *, updating=False):
     launchd?) rather than guessed at.
     """
     record = deps["read_update_record"]()
-    stuck = update_record.code_is_stuck(record)
+    stuck = update_record.code_is_stuck(record) and not updating
     count, waiting = deps["own_edits"]() if stuck else (0, None)
-    if count and not updating:
+    if count:
         from installer.engine import edits_change
 
         line = f"{edits_change.keep_out(count)} {edits_change.advice(waiting)}"
         console.print(line, style="yellow", markup=False, soft_wrap=True)
-    elif stuck and not count:
+    elif stuck:
         console.print(
             "[yellow]The last update could not pull new code (local changes in the clone, "
             "or a diverged branch) — your data is current but the code is not. "
