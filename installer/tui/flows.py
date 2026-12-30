@@ -8,7 +8,9 @@ own progress file (``EMBEDDINGTON_PROGRESS_FILE``, see `installer.engine.progres
 0.25 s, and its stdout, the one ``--json`` document, is parsed when it ends.
 
 The child is started in its own process group, so `FlowRunner.stop` stops whatever it
-started too (``docker compose`` and the like) and leaves no orphan behind. Children are
+started too (``docker compose`` and the like) and leaves no orphan behind. It also gets a
+session of its own, so a terminal that is closed doesn't reach it: the app stops it then
+(`installer.tui.app`). Children are
 spawned with ``asyncio.create_subprocess_exec`` (ruling R4).
 """
 
@@ -26,7 +28,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from consumer.state_paths import resolve_state_dir
+from installer.engine.levels import ACTOR_APP, ACTOR_VAR
 from installer.engine.progress import ENV_VAR, ProgressFile
+from installer.stopping import SIGNALS
 
 # -P: without it, an `installer` folder wherever the user started the app would run instead.
 DEFAULT_COMMAND = (
@@ -36,6 +40,8 @@ DEFAULT_COMMAND = (
     "from installer.command import main; raise SystemExit(main())",
 )
 POLL_SECONDS = 0.25
+# What ends the app from outside: `kill` and a terminal that is closed. A run is told by `stop`.
+END_SIGNALS = SIGNALS
 # Seconds `FlowRunner.stop` waits after SIGTERM before it sends SIGKILL.
 STOP_GRACE = 5.0
 # Seconds to keep reading the child's pipes after it exits (a grandchild may hold them).
@@ -62,7 +68,8 @@ class FlowRunner:
 
     Attributes:
         command: The argv the flow's own arguments are appended to.
-        env: The child's environment (the progress file's path is added per run).
+        env: The child's environment (added per run: the progress file's path, and that the
+            app started it, for the run history).
         state_dir: Where ``progress/<uuid>.jsonl`` files go.
     """
 
@@ -118,7 +125,7 @@ class FlowRunner:
         folder = self.state_dir / "progress"
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         progress = ProgressFile(folder / f"{uuid.uuid4().hex}.jsonl")
-        env = {**self.env, ENV_VAR: str(progress.path)}
+        env = {**self.env, ENV_VAR: str(progress.path), ACTOR_VAR: ACTOR_APP}
         seen = 0
 
         def poll() -> None:

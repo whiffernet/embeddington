@@ -14,6 +14,10 @@ Every verb that takes `--json` uses the same four exit codes.
 | 2    | Usage: the command line itself was wrong                    |
 | 3    | Waiting for a person: a change is in Pending                |
 
+Stopping a command, with Ctrl-C (130), `kill` (143) or by closing its terminal (129), ends it
+with that code and no document. An install or update that is stopped is in
+`embeddington history` as stopped.
+
 ## The `--json` documents
 
 With `--json`, stdout carries exactly one JSON document and nothing else: no banner, no
@@ -165,9 +169,10 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 - `embeddington errors` (`--json`): the most recent error cards, newest first.
 - `embeddington history` (`--limit N`, `--json`): your recent installs and updates, newest
   first: when, which flow, whether it worked (with the error code if not), how long it took,
-  who ran it, the vector and entity counts when the run proved them, and `waiting`: true
+  who ran it, the vector and entity counts when the run proved them, `waiting`: true
   when the run left a change for you in Pending (so a failed run with `waiting` was
-  paused, not broken). `--json` prints
+  paused, not broken), and `stopped`: true when somebody stopped it (Ctrl-C, the app's
+  Stop, or a terminal that was closed). `--json` prints
   `{"schema": 1, "kind": "history", "runs": [...]}`.
 - `embeddington metrics` (`--json`): what the graph and the containers hold right now:
   vectors, entities and edges per release (with the most common entity types and

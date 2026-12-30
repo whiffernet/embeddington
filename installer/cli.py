@@ -41,6 +41,7 @@ from installer import (
     stack,
     state,
     status,
+    stopping,
     ui,
     update_record,
 )
@@ -976,7 +977,8 @@ def _recorded(flow, deps, on_step, run):
 
     The proof of life and ``on_step`` are wrapped so the entry carries the counts when the
     proof ran, and ``waiting`` when any step ended by proposing a change. A SetupError (or
-    any other error) is recorded with ``ok`` false and re-raised. A run that returns
+    any other error) is recorded with ``ok`` false and re-raised, and so is a run that is
+    stopped (`installer.stopping`), as ``stopped``. A run that returns
     non-zero without raising (a failed release) records the first failed release's code,
     else EMB-48, so only a ``waiting`` run reads as paused for a person. Nothing in the
     recording can raise into the flow.
@@ -1011,7 +1013,7 @@ def _recorded(flow, deps, on_step, run):
         deps = {**deps, "proof_of_life": proof}
     started = datetime.now(timezone.utc)
 
-    def note(ok, code):
+    def note(ok, code, stopped=False):
         try:
             counts = seen.get("counts") or (None, None)
             history.record(
@@ -1025,6 +1027,7 @@ def _recorded(flow, deps, on_step, run):
                 points=counts[0],
                 entities=counts[1],
                 waiting=bool(seen.get("waiting")),
+                stopped=stopped,
             )
         except Exception as exc:  # noqa: BLE001 - history must never break a run
             print(f"couldn't record run history ({type(exc).__name__})", file=sys.stderr)
@@ -1033,6 +1036,9 @@ def _recorded(flow, deps, on_step, run):
         rc = run(deps, watch)
     except errors.SetupError as exc:
         note(False, exc.code)
+        raise
+    except KeyboardInterrupt:
+        note(False, None, stopped=True)
         raise
     except Exception:
         note(False, "EMB-99")
@@ -1086,7 +1092,7 @@ def _update_steps(console, deps, args, input_fn, cards, on_step=None):
     steps = _Steps(on_step)
     try:
         code = _update_body(console, deps, args, input_fn, cards, steps)
-    except Exception as exc:
+    except (Exception, KeyboardInterrupt) as exc:
         steps.fail(exc)
         raise
     steps.finish()
@@ -1907,7 +1913,8 @@ class _Steps:
 
     ``begin`` closes the open step as done (or as whatever `mark` set) and opens the next;
     `finish` closes the last. A SetupError, or any other error, that stops the flow closes
-    the open step as failed, with the EMB code as detail, before it propagates.
+    the open step as failed, with the EMB code as detail, before it propagates. So does
+    somebody stopping it, without a code.
     """
 
     def __init__(self, on_step):
@@ -1976,7 +1983,7 @@ def _install_steps(console, deps, st, args, input_fn, cards, on_step=None):
     steps = _Steps(on_step)
     try:
         code = _install_body(console, deps, st, args, input_fn, cards, steps)
-    except Exception as exc:
+    except (Exception, KeyboardInterrupt) as exc:
         steps.fail(exc)
         raise
     steps.finish()
@@ -2164,6 +2171,18 @@ def _flow_name(args):
         if getattr(args, flag, False):
             return name
     return "install"
+
+
+def setup(argv=None):
+    """``embeddington-setup``: `main`, with a calm end when somebody stops it.
+
+    Args:
+        argv: Arguments excluding the program name (default: sys.argv).
+
+    Returns:
+        The process exit code.
+    """
+    return stopping.run(lambda: main(argv))
 
 
 def main(argv=None, *, console=None, deps=None, input_fn=input, on_error=None, on_step=None):

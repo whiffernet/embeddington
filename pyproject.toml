@@ -37,7 +37,7 @@ installer = ["tui/*.tcss"]
 [project.scripts]
 embeddington = "installer.command:main"
 embeddington-consume = "consumer.cli:main"
-embeddington-setup = "installer.cli:main"
+embeddington-setup = "installer.cli:setup"
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

@@ -44,7 +44,7 @@ that session only.
 
 Colour is never the only sign: every state is also a word (`OK`, `HIGH`, `running`,
 `not registered`), and the run history uses different shapes (`■` worked, `✕` failed, `◆`
-paused for you). With `NO_COLOR` set the app draws without colour.
+paused for you, `□` stopped). With `NO_COLOR` set the app draws without colour.
 
 The window needs to be at least 80 by 24. Smaller than that, the app asks you to make it
 bigger and comes back as it was when you do; an install that is running keeps running.

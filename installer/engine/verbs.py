@@ -134,7 +134,10 @@ def history_verb(args, ctx):
     for col in ("When", "Flow", "Result", "Seconds", "Who", "Vectors", "Entities"):
         table.add_column(col)
     for r in runs:
-        result = "OK" if r.get("ok") else f"FAILED {r.get('code') or ''}".strip()
+        if r.get("ok"):
+            result = "OK"
+        else:
+            result = "stopped" if r.get("stopped") else f"FAILED {r.get('code') or ''}".strip()
         table.add_row(
             _cell(r.get("at", "")),
             _cell(r.get("flow", "")),

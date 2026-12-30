@@ -53,19 +53,25 @@ def route(level, *, interactive, assume_yes, override=False):
     return Route.APPLY if assume_yes and override else Route.REFUSE
 
 
+# The app sets this for the runs it starts: they have no terminal, and yet a person started them.
+ACTOR_VAR = "EMBEDDINGTON_ACTOR"
+ACTOR_APP = "app"
+
+
 def actor(env, *, interactive):
-    """Name who is running this, for logs and messages.
+    """Name who is running this, for logs and messages. It decides nothing.
 
     Args:
         env: Environment mapping.
         interactive: True when a person is at a terminal.
 
     Returns:
-        "Claude Code" inside Claude Code's shell, else "you" or "an unattended run".
+        "Claude Code" inside Claude Code's shell, else "you" (at a terminal, or in the app)
+        or "an unattended run".
     """
     if env.get("CLAUDECODE") == "1":
         return "Claude Code"
-    return "you" if interactive else "an unattended run"
+    return "you" if interactive or env.get(ACTOR_VAR) == ACTOR_APP else "an unattended run"
 
 
 def is_interactive(stdin=None, stdout=None):

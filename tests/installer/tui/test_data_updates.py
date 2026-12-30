@@ -351,6 +351,7 @@ def test_updates_history_table_rows():
     bridge.history_data = bridge.history_data + extra  # 40 runs
     bridge.history_data[1]["code"] = "[red]EMB-41[/]"
     bridge.history_data[1]["ok"] = False
+    bridge.history_data[2].update(ok=False, code=None, stopped=True)
     app, _, _ = make_app(bridge)
 
     async def scenario(pilot):
@@ -365,6 +366,8 @@ def test_updates_history_table_rows():
         assert first[2] == "■ ok" and first[4] == "1m 35s" and first[5] == "an unattended run"
         second = [str(c) for c in table.get_row_at(1)]
         assert second[2] == "✕ failed" and second[3] == "[red]EMB-41[/]"
+        stopped = [str(c) for c in table.get_row_at(2)]
+        assert stopped[2] == "□ stopped" and stopped[3] == ""
         paused = [str(c) for c in table.get_row_at(7)]
         assert paused[2] == "◆ paused for you"
 

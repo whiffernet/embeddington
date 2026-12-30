@@ -34,6 +34,15 @@ def test_actor_names_claude_code_from_its_shell_marker():
     assert actor({}, interactive=False) == "an unattended run"
 
 
+def test_actor_names_the_person_behind_a_run_the_app_started():
+    # The app starts a run with no terminal; somebody pressed the button all the same.
+    assert actor({"EMBEDDINGTON_ACTOR": "app"}, interactive=False) == "you"
+    assert actor({"EMBEDDINGTON_ACTOR": "app", "CLAUDECODE": "1"}, interactive=False) == (
+        "Claude Code"
+    )
+    assert actor({"EMBEDDINGTON_ACTOR": "cron"}, interactive=False) == "an unattended run"
+
+
 class _Tty(io.StringIO):
     def isatty(self):
         return True
