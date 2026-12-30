@@ -659,6 +659,8 @@ def test_the_never_list_names_the_real_dangers():
     assert command._parse(["uninstall", "--yes", "--really-delete-data"]).really_delete_data
     for said in ("`embeddington uninstall`", "`script`", "`expect`", "`consumer/.env`"):
         assert said in never
+    # Every approval is the person's, not the certificate's alone.
+    assert "- Approve for the person, answer about a certificate for them," in never
     ignored = subprocess.run(
         ["git", "check-ignore", "-q", "consumer/.env"], cwd=_ROOT, stdin=subprocess.DEVNULL
     )

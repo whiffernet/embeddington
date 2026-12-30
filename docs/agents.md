@@ -135,6 +135,6 @@ status, recent errors and logs. Secrets are masked, but the person should look t
 ## Never
 
 - Delete or overwrite data: no `embeddington uninstall`, `--really-delete-data` or `--force-baseline`.
-- Approve or answer about a certificate for the person, or fake a terminal to do it (`script`, `expect`).
+- Approve for the person, answer about a certificate for them, or fake a terminal for it (`script`, `expect`).
 - Edit `consumer/.env`, or show what is in it: it holds the passwords.
 - Change the settings of a container runtime without asking.
