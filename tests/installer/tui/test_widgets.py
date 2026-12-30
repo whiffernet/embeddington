@@ -129,6 +129,7 @@ def test_history_glyphs_not_colour_only():
     assert widget.text == "■◆✕■"
     assert {"■", "✕", "◆"} <= set(widget.text)
     assert HistorySquares([{"ok": False, "waiting": True}]).text == "✕"
+    assert HistorySquares([{"ok": False, "code": None, "stopped": True}]).text == "□"
 
 
 def test_history_shows_only_the_last_fourteen_newest_right():

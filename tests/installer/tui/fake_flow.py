@@ -5,6 +5,7 @@ Usage: ``fake_flow.py MODE [EXIT_CODE]``.
 - ``ok N``: prints lines to stderr, appends three progress events to
   ``$EMBEDDINGTON_PROGRESS_FILE``, prints one JSON document to stdout, exits N.
 - ``stdin``: checks that stdin is /dev/null (not a terminal, reads as empty), exits 0.
+- ``who``: prints who `levels.actor` says runs it, as one JSON document, exits 0.
 - ``garbage``: prints text that isn't JSON to stdout, exits 0.
 - ``sleep``: starts a grandchild, names both pids on stderr, then sleeps 60 s.
 - ``stubborn``: ignores SIGTERM, says so on stderr, then sleeps 60 s.
@@ -57,6 +58,12 @@ def main(argv):
         assert os.path.samestat(os.fstat(0), os.stat(os.devnull))
         assert sys.stdin.read() == ""
         print(json.dumps({"schema": 1, "kind": "fake", "stdin": "empty"}))
+        return 0
+    if mode == "who":
+        from installer.engine import levels
+
+        who = levels.actor(os.environ, interactive=levels.is_interactive())
+        print(json.dumps({"schema": 1, "kind": "fake", "who": who}))
         return 0
     if mode == "garbage":
         print("this is not json")

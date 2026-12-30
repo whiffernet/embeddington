@@ -15,6 +15,9 @@ No freezes: engine reads run in ``@work(thread=True)`` workers and post back wit
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import signal
 from typing import Literal
 
 from textual import work
@@ -28,6 +31,7 @@ from textual.widgets.option_list import Option
 
 from installer.tui.bridge import BridgeError
 from installer.tui.control import ControlCenter
+from installer.tui.flows import END_SIGNALS
 from installer.tui.install import InstallFlow
 from installer.tui.themes import DEFAULT_THEME, THEMES
 
@@ -114,6 +118,7 @@ class EmbeddingtonApp(App[None]):
         self.flows = flows
         self.start = start
         self._theme_picked_here = False
+        self._ending: asyncio.Future | None = None
         for theme in THEMES.values():
             self.register_theme(theme)
         self.theme = DEFAULT_THEME
@@ -130,9 +135,33 @@ class EmbeddingtonApp(App[None]):
 
     def on_mount(self) -> None:
         """Follow screen changes for the size notice, and read the saved theme."""
+        self._watch_for_the_end()
         self.screen_change_signal.subscribe(self, self._on_screen_change)
         self._sync_size_notice()
         self._load_saved_theme()
+
+    def _watch_for_the_end(self) -> None:
+        """Stop a run that is going when the terminal is closed, or the app is killed.
+
+        A run has a session of its own, so neither reaches it, and it would go on with nobody
+        to see it. A signal that is ignored stays ignored.
+        """
+        loop = asyncio.get_running_loop()
+        for sig in END_SIGNALS:
+            if signal.getsignal(sig) is not signal.SIG_IGN:
+                with contextlib.suppress(RuntimeError, ValueError):  # not in the main thread
+                    loop.add_signal_handler(sig, self._end, sig)
+
+    def _end(self, sig: int) -> None:
+        """Stop the run, if there is one, then leave without asking: nobody can answer."""
+        if self._ending is None:
+            self._ending = asyncio.ensure_future(self._stop_and_leave(sig))
+
+    async def _stop_and_leave(self, sig: int) -> None:
+        try:
+            await self.flows.stop()
+        finally:
+            self.exit(return_code=128 + sig)
 
     async def action_quit(self) -> None:
         """Quit, unless a flow is running: then its screen asks before stopping it.

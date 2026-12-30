@@ -196,16 +196,18 @@ class Meter(Static):
 
 
 def history_glyph(run: dict) -> str:
-    """Return the glyph for one run: ``■`` ok, ``✕`` failed, ``◆`` paused for a person.
+    """Return the glyph for one run: ``■`` ok, ``✕`` failed, ``◆`` paused for a person, ``□``
+    stopped by one.
 
     Args:
-        run: A history entry with ``ok`` and, optionally, ``waiting`` (missing reads False).
+        run: A history entry with ``ok`` and, optionally, ``waiting`` and ``stopped`` (missing
+            reads False).
 
     Returns:
         One character.
     """
     if run.get("ok") is not True:
-        return "✕"
+        return "□" if run.get("stopped") else "✕"
     return "◆" if run.get("waiting") else "■"
 
 

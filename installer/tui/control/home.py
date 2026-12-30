@@ -449,7 +449,7 @@ class HomeTab(BundleCopyMixin, FlowRunMixin, SaveSettingMixin, VerticalScroll):
             return [Static("No runs yet.", classes="note", markup=False)]
         return [
             HistorySquares(runs),
-            Static("■ ok   ✕ failed   ◆ paused for you", classes="note", markup=False),
+            Static("■ ok   ✕ failed   ◆ paused for you   □ stopped", classes="note", markup=False),
         ]
 
     def _build_growth(self) -> list[Widget]:

@@ -60,7 +60,12 @@ SOURCES = ("status", "history", "settings")
 PANEL_IDS = {"last": "#panel-last", "schedule": "#panel-schedule", "history": "#panel-history"}
 PANELS = {"last": ("status", "history"), "schedule": ("settings",), "history": ("history",)}
 COLUMNS = ("When", "Flow", "Result", "Code", "Duration", "Actor")
-RESULT_WORDS = {"■": ("ok", "ok"), "✕": ("failed", "bad"), "◆": ("paused for you", "warn")}
+RESULT_WORDS = {
+    "■": ("ok", "ok"),
+    "✕": ("failed", "bad"),
+    "◆": ("paused for you", "warn"),
+    "□": ("stopped", "info"),
+}
 
 
 def when_text(value: Any) -> str:
@@ -98,7 +103,8 @@ def result_text(run: dict) -> tuple[str, str]:
         run: A history entry.
 
     Returns:
-        ``("■ ok", "ok")``, ``("✕ failed", "bad")`` or ``("◆ paused for you", "warn")``.
+        ``("■ ok", "ok")``, ``("✕ failed", "bad")``, ``("◆ paused for you", "warn")`` or
+        ``("□ stopped", "info")``.
     """
     glyph = history_glyph(run)
     word, css = RESULT_WORDS[glyph]

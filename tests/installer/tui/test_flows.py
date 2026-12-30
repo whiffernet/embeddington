@@ -78,6 +78,13 @@ def test_flow_child_has_no_stdin(tmp_path):
     assert result == FlowResult(0, {"schema": 1, "kind": "fake", "stdin": "empty"}), lines
 
 
+def test_the_child_knows_that_a_person_started_it(tmp_path):
+    runner = _runner(tmp_path)
+    runner.env["PYTHONPATH"] = str(Path(__file__).resolve().parents[3])
+    result = _run(runner.run(["who"], on_line=print, on_step=print))
+    assert result.doc["who"] == "you"
+
+
 def test_default_command_runs_the_embeddington_entry_point(tmp_path):
     runner = FlowRunner(env={}, state_dir=tmp_path)
     assert runner.command == [

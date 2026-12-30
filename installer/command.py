@@ -32,7 +32,7 @@ import json
 import os
 import sys
 
-from installer import cli, runner, status, ui
+from installer import cli, runner, status, stopping, ui
 from installer.engine import bundle, jsonout
 
 
@@ -293,6 +293,7 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
 
     Under ``--json`` an exception that escapes a verb still prints one document, on
     stdout: the verb's error document (EMB-99 unless it was a SetupError), exit code 1.
+    A verb that is stopped (Ctrl-C, SIGTERM, SIGHUP) prints none: see `installer.stopping`.
 
     Args:
         argv: arguments excluding the program name (default: sys.argv).
@@ -306,6 +307,11 @@ def main(argv=None, *, console=None, deps=None, input_fn=input):
     """
     args = _parse(argv)
     console = ui.make_console() if console is None else console
+    return stopping.run(lambda: _answer(args, console, deps, input_fn))
+
+
+def _answer(args, console, deps, input_fn):
+    """Run the verb; under ``--json`` a failure that escapes it becomes its document."""
     repo_root = cli._repo_root()
     try:
         return _dispatch(args, console, repo_root, deps, input_fn)

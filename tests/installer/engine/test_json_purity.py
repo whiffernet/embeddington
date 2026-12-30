@@ -344,11 +344,12 @@ def test_the_launcher_plan_prints_one_emb99_document_for_an_unexpected_exception
     assert not ctx.state_dir().exists()
 
 
-def test_a_keyboard_interrupt_is_not_turned_into_a_document(machine, monkeypatch):
+def test_a_run_somebody_stops_prints_no_document(machine, capfd):
     m = machine()
     m.deps["detect_state"] = _boom(KeyboardInterrupt())
-    with pytest.raises(KeyboardInterrupt):
-        command.main(["update", "--json", "--yes"], deps=m.deps)
+    assert command.main(["update", "--json", "--yes"], deps=m.deps) == 130
+    out, err = capfd.readouterr()
+    assert out == "" and err.endswith("Stopped. Run it again when you're ready.\n")
 
 
 # --- update/start --json exit codes (R44) -------------------------------------------------
