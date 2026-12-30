@@ -406,6 +406,62 @@ def test_a_reload_still_in_progress_is_tried_again(tmp_path):
     assert "wasn't changed" in raised.value.friendly
 
 
+def writes_only_once(monkeypatch):
+    """Let the new file be written, then refuse every later write."""
+    real, done = launchd._write, []
+
+    def write(path, data):
+        if done:
+            raise PermissionError(13, "Permission denied", str(path))
+        done.append(path)
+        real(path, data)
+
+    monkeypatch.setattr(launchd, "_write", write)
+
+
+def left_behind(run, home, **kw):
+    """The EMB-62 of a failed install, checked for what every left-behind file needs."""
+    with pytest.raises(SetupError) as raised:
+        install(run, home, **kw)
+    error = raised.value
+    said = error.friendly
+    assert error.code == "EMB-62"
+    assert "wasn't changed" not in said
+    assert f"the new file {launchd.agent_path(home)} couldn't be taken back" in said
+    assert "loads the new schedule" in said
+    assert error.evidence.output_tail == "first failure"
+    return said
+
+
+def test_an_old_file_that_cannot_be_written_back_is_named(tmp_path, monkeypatch):
+    install(Launchctl(), tmp_path)
+    writes_only_once(monkeypatch)
+    run = Launchctl(bootstrap=RunResult(5, "", "first failure"))
+    said = left_behind(run, tmp_path, time="09:00")
+    assert "the nightly update is off until the next login on the Mac's desktop" in said
+    assert run.verbs().count("bootstrap") == 1
+    assert launchd.installed_time(tmp_path) == "09:00"
+
+
+def test_a_new_file_that_cannot_be_removed_is_named(tmp_path, monkeypatch):
+    def refuse(self, missing_ok=False):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    said = left_behind(Launchctl(bootstrap=RunResult(5, "", "first failure")), tmp_path)
+    assert "the nightly update is off until the next login on the Mac's desktop" in said
+
+
+def test_a_file_left_before_bootout_does_not_claim_the_update_is_off(tmp_path, monkeypatch):
+    install(Launchctl(), tmp_path)
+    writes_only_once(monkeypatch)
+    said = left_behind(
+        Launchctl(enable=RunResult(127, "", "first failure")), tmp_path, time="09:00"
+    )
+    assert "is off" not in said
+    assert "at the next login" in said
+
+
 def test_a_failed_first_install_loads_nothing_again(tmp_path):
     run = Launchctl(bootstrap=RunResult(5, "", "Input/output error"))
     with pytest.raises(SetupError):

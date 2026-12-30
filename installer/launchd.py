@@ -194,6 +194,26 @@ def _load(run, path, domain, sleep):
     return "installed"
 
 
+def _take_back(run, path, before, ours, unloaded, domain, sleep):
+    """Undo the new file after a failed load; return how the error's sentence ends."""
+    try:
+        if before is None:
+            path.unlink()
+        else:
+            _write(path, before)
+    except OSError:
+        loads = f"and the new file {path} couldn't be taken back: "
+        if unloaded:
+            return loads + (
+                "the nightly update is off until the next login on the Mac's desktop, when "
+                "macOS loads the new schedule."
+            )
+        return loads + "macOS loads the new schedule at the next login."
+    if ours and unloaded and _bootstrap(run, path, domain, sleep).rc != 0:
+        return _OFF
+    return _UNCHANGED
+
+
 def install(
     run,
     repo_root,
@@ -223,7 +243,8 @@ def install(
 
     Raises:
         SetupError: EMB-62 when the file can't be written or `launchctl` fails. The file
-            that was there before is put back, and our old agent is loaded again.
+            that was there before is put back, and our old agent is loaded again. The
+            message says when that didn't work.
         ValueError: When ``time`` isn't a 24-hour time.
     """
     data = plistlib.dumps(agent(repo_root, which=which, time=time, env=env, home=home))
@@ -237,19 +258,11 @@ def install(
     try:
         return _load(run, path, _domain(uid), sleep)
     except SetupError as err:
-        with contextlib.suppress(OSError):
-            if before is None:
-                path.unlink()
-            else:
-                _write(path, before)
-                # A failed bootstrap means `bootout` already unloaded the old job.
-                if ours and err.evidence.command == "launchctl bootstrap":
-                    if _bootstrap(run, path, _domain(uid), sleep).rc != 0:
-                        friendly = err.friendly.removesuffix(_UNCHANGED) + _OFF
-                        raise SetupError(
-                            err.code, friendly, err.fix, evidence=err.evidence
-                        ) from err
-        raise
+        # Only `bootstrap` fails after `bootout` has unloaded the old job.
+        unloaded = err.evidence.command == "launchctl bootstrap"
+        ending = _take_back(run, path, before, ours, unloaded, _domain(uid), sleep)
+        friendly = err.friendly.removesuffix(_UNCHANGED) + ending
+        raise SetupError(err.code, friendly, err.fix, evidence=err.evidence) from err
 
 
 def remove(run, *, home=None, uid=None):
