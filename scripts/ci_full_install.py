@@ -5,10 +5,10 @@ Every other test plays the machine: this one is the only proof that a new user e
 working install. It takes the checkout it is started from, installs it the way a person does,
 and stops at the first thing that isn't right:
 
-1. the plan, and an install with answers to it (one release, no nightly update);
+1. the plan, and an install with answers to it (one release, and no to every offer);
 2. ``embeddington check``: every row must be ok;
 3. a search and a graph lookup, through the MCP server as Claude Code starts it;
-4. ``embeddington update`` onto a newer commit, and the check again;
+4. ``embeddington update`` onto a newer commit, which may not ask again, and the check again;
 5. ``embeddington uninstall`` with the data: nothing may be left.
 
 It ends by deleting embeddington's data, so it runs on a throwaway machine and nowhere else: a
@@ -34,6 +34,9 @@ CHECKOUT = Path(__file__).resolve().parents[1]
 QDRANT_URL = "http://127.0.0.1:6333"
 # Compose names the project after the folder its file is in, and labels all it makes with it.
 PROJECT = "label=com.docker.compose.project=consumer"
+# What the plan may offer that waits for a person's yes (exit code 3), and the "no" to it. The
+# last one is only asked where the command's folder isn't on the PATH.
+TURNED_DOWN = {"updates": "off", "path_entry": "no"}
 CORE_ROWS = {"consumer/.env", "containers", "embed", "stores", "cursor", "mcp deps", "mcp tools"}
 CLAUDE_ROW = "mcp reach"
 CLAUDE_NAME = "embeddington-local"
@@ -135,7 +138,7 @@ def prepare(m):
 
 
 def install(m):
-    """Read the plan, answer it with one release and no nightly update, and install."""
+    """Read the plan, answer it with one release and no to every offer, and install."""
     source = {"EMBEDDINGTON_CLONE_URL": f"file://{m.origin}"}
     plan = m.document("bash", m.work / "install.sh", "--plan", "--json", **source)
     offered = next((q["options"] for q in plan["questions"] if q["id"] == "releases"), [])
@@ -143,9 +146,10 @@ def install(m):
     if not names:
         raise Wrong("the plan offers no single release: the list of releases can't be read")
     m.release = names[0]
+    asked = {question["id"] for question in plan["questions"]}
+    said = {question: no for question, no in TURNED_DOWN.items() if question in asked}
     answers = m.work / "answers.json"
-    # Turning the nightly update on waits for a person's yes, which is exit code 3.
-    answers.write_text(json.dumps({"releases": m.release, "updates": "off"}))
+    answers.write_text(json.dumps({"releases": m.release, **said}))
     command = ("bash", m.work / "install.sh", "--answers", answers, "--json")
     m.document(*command, timeout=INSTALL_TIMEOUT, **source)
 
@@ -250,9 +254,8 @@ def update(m):
     tree = m.git(m.origin, "rev-parse", "main^{tree}")
     newer = m.git(m.origin, "commit-tree", tree, "-p", "main", "-m", "a newer commit")
     m.git(m.origin, "update-ref", "refs/heads/main", newer)
-    # 3 is done too, with offers left for a person, such as nightly updates.
-    doc = m.document(m.command, "update", "--yes", "--json", timeout=INSTALL_TIMEOUT, ok=(0, 3))
-    print(f"    waiting for a person: {[offer['title'] for offer in doc.get('pending', [])]}")
+    # Not 3 (an offer is waiting for a person): the install's answers turned them all down.
+    m.document(m.command, "update", "--yes", "--json", timeout=INSTALL_TIMEOUT)
     if m.git(m.clone, "rev-parse", "HEAD") != newer:
         raise Wrong("the update didn't pull the newer commit")
     check(m)

@@ -48,7 +48,9 @@ release is one of two kinds, which `embeddington releases` shows:
   `--off` makes it follow again.
 
 Nothing else is added or dropped without your yes. A release on offer that you don't hold is
-proposed for adding. A release whose feed stops being offered keeps its data and is reported
+proposed for adding, unless you turned it down: you left it out of the install or the move to
+per-release feeds, dropped it, or rejected the offer. `embeddington releases add NAME` adds one of those
+whenever you like, and a release that is new since then is still proposed. A release whose feed stops being offered keeps its data and is reported
 as no longer offered; nothing is dropped. A frozen release (listed as `frozen since <date>`)
 gets no more updates from its feed. Proposals appear in `embeddington pending`.
 
@@ -122,8 +124,9 @@ it; in one you write by hand, put `EMBEDDINGTON_HOME=<that dir>` right before
 `.venv/bin/embeddington-setup`.
 
 **To turn it off or on, or change the time:** `embeddington settings set updates.enabled off`
-(or `on`), and `embeddington settings set updates.time 07:30`. Off stays off: an unattended
-run doesn't suggest it again, and when the installer asks in your terminal, Enter means no.
+(or `on`), and `embeddington settings set updates.time 07:30`. Off stays off, and so does a no
+when the installer asked: an unattended run doesn't suggest it again, and when the installer
+asks in your terminal, Enter means no.
 
 **How to tell whether any of that is actually happening.** Every way a scheduled update can
 fail is silent — the cron daemon isn't running, macOS won't let a background job read the

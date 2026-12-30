@@ -22,7 +22,7 @@ import re
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
-from installer import cron, disk_room, docker_ladder, path_shim, release_choice
+from installer import cron, declined, disk_room, docker_ladder, path_shim, release_choice
 from installer.docker_probe import find_runtimes, rank_runtimes, runtime_name
 from installer.engine import cards, jsonout, paths, settings
 from installer.engine.appliers import RuntimeInstall
@@ -209,7 +209,8 @@ def _releases_question(ctx):
     ]
     return _question(
         _RELEASES_ANSWER,
-        f"{prompt} {listed}. Answer all, one name, or names joined by commas.",
+        f"{prompt} {listed}. Answer all, one name, or names joined by commas. "
+        "To add one later: embeddington releases add NAME",
         options,
     )
 
@@ -327,7 +328,14 @@ def _updates_questions(ctx, existing):
     on = Option(
         "on", "Yes, every night", True, "keeps your graph fresh without you thinking about it", {}
     )
-    off = Option("off", "No, I'll update by hand", False, "nothing runs by itself", {})
+    off = Option(
+        "off",
+        "No, I'll update by hand",
+        False,
+        "nothing runs by itself; turn it on later with: "
+        "embeddington settings set updates.enabled on",
+        {},
+    )
     pick = on if default_on == "on" else off
     options = [
         Option(**{**asdict(o), "evidence": {**o.evidence, **source}}) if o is pick else o
@@ -770,6 +778,14 @@ class _Job:
         from installer.engine import pending
 
         explicit = any(key in self.given for key in answered)
+        if explicit:
+            declined.said_yes(self.ctx.state_dir(), kind, params)
+        elif declined.stands(self.ctx.state_dir(), kind, params):
+            self.receipt.append(
+                f"Not proposed again: you said no to {kind} before. Answer {answered[0]} "
+                "yourself to ask for it again."
+            )
+            return None
         try:
             proposal = pending.propose(
                 self.ctx, kind, params, why=why, skip_if_rejected=not explicit
@@ -1200,8 +1216,9 @@ def _update_time(plan, answers):
 def _after_the_run(ctx, plan, answers, steps, run, job):
     """After a run that finished: Claude, then the preview-first changes the answers ask for.
 
-    ``updates=on`` proposes the schedule; ``updates=off`` given by name, with an
-    embeddington line in the crontab, proposes removing it (the crontab is only read).
+    ``updates=on`` proposes the schedule; ``updates=off`` given by name is saved, or, with an
+    embeddington line in the crontab, proposes removing it (the crontab is only read). A
+    ``path_entry=no`` given by name is kept too, so that no update asks either again (#246).
     """
     _claude_code_line(answers, job)
     _desktop(ctx, answers, steps, run, job)
@@ -1218,18 +1235,28 @@ def _after_the_run(ctx, plan, answers, steps, run, job):
             "Keep embeddington up to date every night.",
             answered=("updates", _TIME_ANSWER),
         )
-    elif updates == "off" and "updates" in job.given and cron.cron_line_present(run):
-        # Only when said by name: a defaulted "off" leaves the crontab as it is.
-        job.propose(
-            "schedule-remove",
-            {},
-            "Stop the nightly update, as the install answers asked.",
-            answered=("updates",),
-        )
-    if answers.get("path_entry") == "yes":
+    elif updates == "off" and "updates" in job.given:
+        # Only when said by name: a defaulted "off" leaves the crontab as it is, and is no "no".
+        if cron.cron_line_present(run):
+            job.propose(
+                "schedule-remove",
+                {},
+                "Stop the nightly update, as the install answers asked.",
+                answered=("updates",),
+            )
+        else:
+            settings.remember(ctx, "updates.enabled", "off")
+            job.receipt.append(
+                "Nightly updates: off, as you chose. To turn them on: "
+                "embeddington settings set updates.enabled on"
+            )
+    path_entry = answers.get("path_entry")
+    if path_entry == "yes":
         job.propose(
             "path-entry", {}, "Put the embeddington command on your PATH.", answered=("path_entry",)
         )
+    elif path_entry == "no" and "path_entry" in job.given:
+        declined.said_no(ctx.state_dir(), "path-entry", {})
 
 
 def _status(ctx, steps, run, job):

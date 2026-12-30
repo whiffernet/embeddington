@@ -232,7 +232,7 @@ def test_write_failure_is_not_installed_and_warns_emb62():
     c = console()
     run = CronRun([RunResult(0, "", ""), RunResult(1, "", "crontab: cannot write")])
     out = cron.install_cron(c, run, "/opt/emb", assume_yes=False, input_fn=lambda: "y")
-    assert out == "declined"
+    assert out == "failed"  # not "declined": they said yes
     assert "EMB-62" in c.file.getvalue()
 
 
@@ -498,7 +498,7 @@ def test_wizard_install_cron_shows_emb62_and_writes_nothing():
     result = cron.install_cron(
         Console(file=out, width=120), run, "/x", assume_yes=False, input_fn=lambda _p="": "y"
     )
-    assert result == "declined" and run.writes == []
+    assert result == "failed" and run.writes == []
     assert "EMB-62" in out.getvalue()
 
 

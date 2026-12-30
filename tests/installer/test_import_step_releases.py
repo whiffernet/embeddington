@@ -504,7 +504,8 @@ def test_a_resumed_fresh_install_that_chose_the_half_added_release_says_nothing_
     )
 
     assert result["releases"]["chosen"] == ["b"]
-    assert result["releases"]["warnings"] == []
+    [note] = result["releases"]["warnings"]
+    assert note.startswith("Left out: a,") and "half added" not in note
 
 
 # --- pruning the migrate backups ---

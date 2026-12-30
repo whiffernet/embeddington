@@ -50,6 +50,7 @@ from installer.tui.widgets import CardView, StateWord
 DEBOUNCE_SECONDS = 0.3
 CANT_READ = "(can't read)"
 KEEP_ONE = "Keep at least one release."
+ADD_LATER = "To add one later: embeddington releases add NAME"
 USE_LABEL = "Use this folder"
 USE_ANYWAY_LABEL = "Use it anyway"
 _LEVEL_WORDS = {"ok": "OK", "warn": "WARN", "refuse": "REFUSE"}
@@ -391,6 +392,7 @@ class ReleasePicker(ModalScreen["str | None"]):
             )
             yield TickList(*self._items(), id="release-checklist")
             yield Static("", id="release-total", markup=False)
+            yield Static(ADD_LATER, id="release-later", markup=False)
             yield Static("", id="release-note", markup=False)
             with Horizontal(classes="picker-buttons"):
                 yield Button("Use this", id="use-releases", variant="primary")
@@ -410,6 +412,7 @@ class ReleasePicker(ModalScreen["str | None"]):
         """Start on All releases: the checklist waits until Pick… is chosen."""
         self.query_one(SelectionList).display = False
         self.query_one("#release-total").display = False
+        self.query_one("#release-later").display = False
         self.query_one("#release-mode").focus()
 
     @property
@@ -423,6 +426,7 @@ class ReleasePicker(ModalScreen["str | None"]):
         picking = self.picking
         self.query_one(SelectionList).display = picking
         self.query_one("#release-total").display = picking
+        self.query_one("#release-later").display = picking
         self.query_one("#release-all-words").display = not picking
         if picking:
             self._refresh_total()
