@@ -287,7 +287,7 @@ def find_runtimes(ctx, *, clock=None):
                     detail = "no answer in time"
                 if res is not None:
                     said = res.err or ""
-                # The version, not only rc: before 28, docker ends an `info` that has a format
+                # The version, not only rc: Docker 23 to 28.0 ends an `info` that has a format
                 # with 0 when nothing answered it, and says so on stderr alone.
                 if res is not None and res.rc == 0 and res.out.strip():
                     answering = True

@@ -284,7 +284,7 @@ def test_a_mac_whose_orbstack_was_never_opened_has_orbstack(ctx_factory):
 
 
 def test_an_answer_without_a_version_is_no_answer(ctx_factory, silent):
-    """Docker before 28 ends a formatted `info` with 0 when nothing answered it."""
+    """Docker 23 to 28.0 ends a formatted `info` with 0 when nothing answered it."""
     runtime = found(ctx_factory, Computer("linux", silent(STOPPED)))
     assert (runtime.answering, runtime.server_version) == (False, None)
     assert runtime.answer_ms is None and runtime.refuses_user is False
