@@ -7,7 +7,8 @@ Find yours below for the full story. If you are reporting a problem, run `embedd
 bundle` and hand the file it writes to your own Claude, or attach it to an issue: passwords,
 tokens and keys are masked, and your home folder and account name are hidden (the other
 verbs are in [commands.md](commands.md)). The run log is shorter, and the first section says
-where it is, but it still shows your home folder's path.
+where it is, but it still shows your home folder's path. In [the app](app.md), an error on the
+**Errors** tab has a **Repair** button when a repair can fix it.
 
 Back to the [README](../README.md).
 

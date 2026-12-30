@@ -853,6 +853,10 @@ CHECK_DOC = {
 }
 
 
+INSTALLED = "embeddington is installed and running."
+REPAIRED = "Repaired embeddington: every part was re-checked."
+
+
 def _default_script(args: list[str], delay: float) -> list[tuple[str, Any]]:
     """A run that walks every step to done and succeeds."""
     verb = args[0] if args else ""
@@ -868,7 +872,7 @@ def _default_script(args: list[str], delay: float) -> list[tuple[str, Any]]:
         "kind": f"{verb}-result" if verb else "result",
         "ok": True,
         "exit_code": 0,
-        "receipt": ["embeddington is installed and running.", "Claude Code is connected."],
+        "receipt": [REPAIRED if "mode=repair" in args else INSTALLED, "Claude Code is connected."],
         "pending": [],
         "errors": [],
     }

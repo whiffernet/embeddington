@@ -53,7 +53,7 @@ from installer.engine.paths import PathCheck
 from installer.engine.pending import PreparedApproval, Proposal
 from installer.engine.progress import INSTALL_STEPS, STATES, UPDATE_STEPS
 from installer.engine.settings import SetOutcome, SettingView
-from installer.errors import Evidence, SetupError
+from installer.errors import Evidence, SetupError, repair_helps
 from installer.release_choice import Offered, status_words
 from installer.status import code_line
 from installer.waiting import elapsed_text
@@ -89,6 +89,7 @@ __all__ = [
     "normalize_time",
     "one_line",
     "quiet_context",
+    "repair_helps",
     "status_words",
     "told",
     "write_private",

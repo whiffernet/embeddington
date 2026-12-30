@@ -825,7 +825,7 @@ def test_buttons_do_what_the_keys_do():
     async def scenario(pilot):
         home = await loaded(pilot, app)
         labels = [str(b.label) for b in home.query("#home-buttons Button")]
-        assert labels == ["Update now", "Health check", "Copy for Claude"]
+        assert labels == ["Update now", "Health check", "Repair", "Copy for Claude"]
         home.query_one("#check", Button).press()
         await wait_until(pilot, lambda: runner.runs == [["check", "--json"]])
 

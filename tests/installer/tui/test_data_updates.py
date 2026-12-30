@@ -622,7 +622,7 @@ def test_update_now_button_on_updates_while_home_runs_says_busy_and_starts_nothi
         await press_within(pilot, "3")
         app.screen.query_one(UpdatesTab).query_one("#update", Button).press()
         await wait_until(
-            pilot, lambda: any("Another update or check" in n.message for n in notes(app))
+            pilot, lambda: any("Another update, check or repair" in n.message for n in notes(app))
         )
         # Nothing more may start: a time window on purpose, not a wait for an event.
         await pilot.pause(0.1)
@@ -646,7 +646,7 @@ def test_update_button_on_home_while_updates_runs_says_busy_and_starts_nothing()
         await press_within(pilot, "1")
         app.screen.query_one(HomeTab).query_one("#update", Button).press()
         await wait_until(
-            pilot, lambda: any("Another update or check" in n.message for n in notes(app))
+            pilot, lambda: any("Another update, check or repair" in n.message for n in notes(app))
         )
         # Nothing more may start: a time window on purpose, not a wait for an event.
         await pilot.pause(0.1)
@@ -962,7 +962,7 @@ def test_whats_new_while_home_updates_says_busy_and_asks_nothing():
         await press_within(pilot, "3")
         tab.query_one("#whats-new", Button).press()
         await wait_until(
-            pilot, lambda: any("Another update or check" in n.message for n in notes(app))
+            pilot, lambda: any("Another update, check or repair" in n.message for n in notes(app))
         )
         assert news(tab) is None and not calls(bridge, "news")
         runner.release()

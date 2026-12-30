@@ -475,7 +475,7 @@ def test_one_run_at_a_time_across_tabs_for_the_claude_buttons():
         tab.query_one("#test-tools", Button).press()
         tab.query_one("#connect-desktop", Button).press()
         await wait_until(
-            pilot, lambda: any("Another update or check" in n.message for n in notes(app))
+            pilot, lambda: any("Another update, check or repair" in n.message for n in notes(app))
         )
         assert len(runner.runs) == 1
         runner.release()

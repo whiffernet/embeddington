@@ -26,6 +26,7 @@ from textual.widgets import Button, Static
 
 from installer.tui.bridge import (
     EDITS_ASIDE,
+    INSTALL_STEPS,
     UPDATE_STEPS,
     BridgeError,
     Route,
@@ -33,6 +34,7 @@ from installer.tui.bridge import (
     make_card,
     one_line,
 )
+from installer.tui.install.done import RECEIPT_LIMIT, waiting_items
 from installer.tui.install.run import UNEXPECTED_FIX, receipt_lines
 from installer.tui.review import ReviewModal
 from installer.tui.widgets import STEP_MARKS, CardView, format_size
@@ -41,6 +43,16 @@ NAME_WIDTH = 18
 WAITING_TEXT = "The change is waiting in Pending. Press p to review it."
 UNSURE_SERVER_NOTE = "I can't tell to which embeddington."
 STOP_RUN_QUESTION = "A run is still going. Stop it?"
+REPAIR_QUESTION = "Repair embeddington?"
+REPAIR_DOES = (
+    "This re-checks every part and fixes what is broken. Your data stays. It can take a few "
+    "minutes, longer if something has to be downloaded again."
+)
+# An unattended repair registers Claude Code itself, but only opens Claude Desktop's own window.
+REPAIR_CLAUDE = (
+    "If Claude Code is on this computer and not connected yet, it connects it. On a Mac, "
+    "Claude Desktop may open and ask you to add embeddington."
+)
 TIER_CLASSES = {"fresh": "ok", "stale": "warn", "very-stale": "bad", "unknown": "info"}
 
 
@@ -86,7 +98,7 @@ class CountsChanged(Message):
 
 
 class FlowStarted(Message):
-    """A tab's child flow (update, check) began.
+    """A tab's child flow (update, check, repair) began.
 
     Attributes:
         verb: The flow's verb, such as ``update``.
@@ -98,7 +110,7 @@ class FlowStarted(Message):
 
 
 class FlowFinished(Message):
-    """A tab's child flow (update, check) ended; every tab reads its data again.
+    """A tab's child flow (update, check, repair) ended; every tab reads its data again.
 
     Attributes:
         verb: The flow's verb, such as ``update``.
@@ -215,10 +227,58 @@ def flow_card(verb: str, code: int | None, doc: dict) -> dict:
     )
 
 
-class StopRunConfirm(ModalScreen[bool]):
-    """Ask before stopping a running update or check; True for Yes.
+def repair_cards(code: int | None, doc: dict) -> list[dict]:
+    """The cards of a repair that failed: every one it lists, not only the first.
 
-    It starts on No: a stray Enter must never stop a run.
+    Args:
+        code: The child's exit code.
+        doc: Its ``install-result`` or error document (empty when it gave none).
+
+    Returns:
+        The cards; none when the run raised no error and its receipt says why it ended.
+    """
+    listed = doc.get("errors")
+    cards = [c for c in listed if isinstance(c, dict)] if isinstance(listed, list) else []
+    error = doc.get("error")
+    if isinstance(error, dict) and error.get("code") == "EMB-73":
+        # The engine asks whether to update or repair only on a finished install, so on any
+        # other it refuses the app's own answer, in words about answers.
+        return [
+            make_card(
+                "EMB-34",
+                "This install isn't complete, so there is nothing to repair yet.",
+                "Run embeddington-setup in a terminal: it finishes the install.",
+                fix_command="embeddington-setup",
+            )
+        ]
+    if cards or (receipt_lines(doc) and not isinstance(error, dict)):
+        return cards
+    return [flow_card("repair", code, doc)]
+
+
+def lines_beside_cards(doc: dict, cards: list[dict]) -> list[str]:
+    """The receipt's lines without the ones that ``cards``, shown next to them, say already.
+
+    Args:
+        doc: An ``install-result`` document.
+        cards: The cards shown with it.
+
+    Returns:
+        The other lines.
+    """
+    told = ["Also failed in this run:"] if cards else []
+    for card in cards:
+        code, summary = card.get("code"), card.get("summary")
+        told += [f"The run stopped: {code} {summary}", f"{code}: {summary}"]
+        told.append(f"To fix it: {card.get('fix')}")
+    said = {one_line(text, limit=RECEIPT_LIMIT) for text in told}
+    return [text for text in receipt_lines(doc) if text not in said]
+
+
+class _Question(ModalScreen[bool]):
+    """A window with a **yes** and a **no** button; True for yes.
+
+    It starts on no: a stray Enter must never start or stop a run.
     """
 
     # As the window's own first selection, not from `on_mount`: that comes a moment later, and
@@ -226,6 +286,19 @@ class StopRunConfirm(ModalScreen[bool]):
     AUTO_FOCUS = "#no"
 
     BINDINGS = [Binding("escape", "no", "No")]
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Answer with the button that was pressed."""
+        event.stop()
+        self.dismiss(event.button.id == "yes")
+
+    def action_no(self) -> None:
+        """Escape is No."""
+        self.dismiss(False)
+
+
+class StopRunConfirm(_Question):
+    """Ask before stopping a running update, check or repair; True for Yes."""
 
     DEFAULT_CSS = """
     StopRunConfirm { align: center middle; }
@@ -248,14 +321,34 @@ class StopRunConfirm(ModalScreen[bool]):
                 yield Button("Yes", id="yes", variant="error")
                 yield Button("No", id="no", variant="primary")
 
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        """Yes stops the run; No leaves it going."""
-        event.stop()
-        self.dismiss(event.button.id == "yes")
 
-    def action_no(self) -> None:
-        """Escape is No."""
-        self.dismiss(False)
+class RepairConfirm(_Question):
+    """Say what a repair does before it starts; True for Repair."""
+
+    DEFAULT_CSS = """
+    RepairConfirm { align: center middle; }
+    #repair-ask {
+        width: 66;
+        height: auto;
+        border: round $primary;
+        background: $surface;
+        padding: 0 1;
+    }
+    #repair-ask .ask-title { text-style: bold; }
+    #repair-ask .ask-text { padding-top: 1; }
+    #repair-ask-buttons { height: auto; padding-top: 1; }
+    #repair-ask-buttons Button { margin-right: 2; }
+    """
+
+    def compose(self) -> ComposeResult:
+        """The question, what a repair does, and Repair / Not now."""
+        with Vertical(id="repair-ask"):
+            yield Static(REPAIR_QUESTION, classes="ask-title", markup=False)
+            yield Static(REPAIR_DOES, classes="ask-text", markup=False)
+            yield Static(REPAIR_CLAUDE, classes="ask-text", markup=False)
+            with Horizontal(id="repair-ask-buttons"):
+                yield Button("Repair", id="yes")
+                yield Button("Not now", id="no", variant="primary")
 
 
 def now() -> datetime:
@@ -295,11 +388,19 @@ def relative_time(value: Any, *, now: datetime | None = None) -> str | None:
     return None  # unreachable
 
 
-BUSY_TEXT = "Another update or check is running."
+BUSY_TEXT = "Another update, check or repair is running."
+REPAIR_WAITS = (
+    "The repair is done as far as it can go: a change is waiting for you. Press p to open Pending."
+)
+# It ends as waiting with nothing in Pending when there is no container runtime to use and none
+# that can be installed from here: the receipt says what to do.
+REPAIR_HELD = "The repair didn't start: there is something for you to do first."
 DESKTOP_WHY = "Connect Claude Desktop to embeddington (asked for in the app)."
 FLOW_ARGS = {
     "update": ["update", "--yes", "--json"],
     "check": ["check", "--json"],
+    # No other answer: the app decides nothing else for the person.
+    "repair": ["install", "--answer", "mode=repair", "--json"],
     # Queue the change that connects Claude Desktop; the person reviews it in the app.
     "desktop": ["propose", "desktop-config", "--why", DESKTOP_WHY, "--json"],
 }
@@ -307,13 +408,16 @@ FLOW_ARGS = {
 FLOW_TITLES = {
     "update": ("Update", "Updating…"),
     "check": ("Health check", "Checking…"),
+    "repair": ("Repair", "Repairing…"),
     "desktop": ("Claude Desktop", "Preparing the change…"),
     "release": ("Releases", "Working…"),
 }
+# verb -> the steps its run reports, for the verbs whose steps the run panel shows
+FLOW_STEPS = {"update": UPDATE_STEPS, "repair": INSTALL_STEPS}
 
 
 class FlowRunMixin:
-    """The one lifecycle of a child run (update or check) for every tab that starts one.
+    """The one lifecycle of a child run (update, check, repair) for every tab that starts one.
 
     A tab mixes this into a widget that has ``flows`` and the run panel's ids
     (``#run-panel``, ``#run-title``, ``#run-steps``, ``#run-result``), calls `init_run`
@@ -363,7 +467,7 @@ class FlowRunMixin:
         """Run a child flow (``update``, ``check``, ...), unless one already runs anywhere.
 
         Args:
-            verb: ``update``, ``check``, ``desktop`` or ``release``.
+            verb: ``update``, ``check``, ``repair``, ``desktop`` or ``release``.
             argv: The child's arguments; the verb's own in `FLOW_ARGS` when None (the
                 ``release`` verb always brings its own).
         """
@@ -376,7 +480,7 @@ class FlowRunMixin:
         border, title = FLOW_TITLES[verb]
         self.query_one("#run-panel").border_title = border
         self.query_one("#run-title", Static).update(Text(title))
-        self.query_one("#run-steps", Static).display = verb == "update"
+        self.query_one("#run-steps", Static).display = verb in FLOW_STEPS
         self._draw_steps()
         self.query_one("#run-result").remove_children()
         self.query_one("#run-panel").add_class("shown")
@@ -390,7 +494,7 @@ class FlowRunMixin:
         if not lane:
             return
         lines = []
-        for name in UPDATE_STEPS:
+        for name in FLOW_STEPS.get(self._verb or "", ()):
             mark, word = STEP_MARKS[self._states.get(name)]
             lines.append(f"{mark} {name:<8} {word}".rstrip())
         lane.first(Static).update(Text("\n".join(lines)))
@@ -415,12 +519,12 @@ class FlowRunMixin:
         """The child's stderr lines aren't shown (the receipt and cards say it)."""
 
     def _on_step(self, event: dict) -> None:
-        if not self.is_attached or not isinstance(event, dict) or self._verb != "update":
+        if not self.is_attached or not isinstance(event, dict):
             return
         step, state = event.get("step"), event.get("state")
         if not isinstance(step, str) or not isinstance(state, str):
             return  # a malformed event never ends the run
-        if step not in UPDATE_STEPS or state not in STEP_MARKS:
+        if step not in FLOW_STEPS.get(self._verb or "", ()) or state not in STEP_MARKS:
             return
         self._states[step] = state
         self._draw_steps()
@@ -444,6 +548,8 @@ class FlowRunMixin:
             widgets.append(CardView(card))
         elif verb == "check":
             widgets.extend(self._check_widgets(code, doc))
+        elif verb == "repair":
+            widgets.extend(self._repair_widgets(code, doc))
         elif verb == "desktop":
             widgets.extend(self._desktop_widgets(code, doc))
         elif verb == "release":
@@ -468,6 +574,31 @@ class FlowRunMixin:
             )
             return [head, *receipt]
         return [*receipt, CardView(flow_card("update", code, doc))]
+
+    def _repair_widgets(self, code: int | None, doc: dict) -> list[Widget]:
+        """How a repair ended: what it did, what waits for a person, or every card it raised."""
+        cards = [] if code in (0, 3) else repair_cards(code, doc)
+        said = lines_beside_cards(doc, cards)
+        receipt = [Static(Text(text), classes="line", markup=False) for text in said]
+        if code == 0:
+            return [Static("The repair finished.", classes="line w-ok", markup=False), *receipt]
+        if code == 3:
+            head = REPAIR_WAITS if waiting_items(doc) else REPAIR_HELD
+            return [Static(head, classes="line w-warn", markup=False), *receipt]
+        return [*receipt, *(CardView(card) for card in cards)]
+
+    def ask_to_repair(self) -> None:
+        """Ask `REPAIR_QUESTION` and start a repair on yes; say so when a run is going."""
+        if self._verb is not None:
+            self.app.notify(BUSY_TEXT, markup=False)
+        elif self._question is None and not self.refused_as_busy():
+            self._question = RepairConfirm()
+            self.app.push_screen(self._question, self._repair_answered)
+
+    def _repair_answered(self, yes: bool | None) -> None:
+        self._question = None
+        if yes:
+            self.start_flow("repair")
 
     def ask_to_stop(self) -> None:
         """Ask `STOP_RUN_QUESTION` (once at a time) while the child runs."""
