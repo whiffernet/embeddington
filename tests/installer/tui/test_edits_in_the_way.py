@@ -139,7 +139,7 @@ def test_the_news_blames_no_edits_once_they_are_set_aside():
         await wait_until(pilot, lambda: on_top(app, ReviewModal))
         bridge.proposals.clear()
         app.screen.dismiss("applied")
-        await wait_until(pilot, lambda: not tab.query("#edits-review"))
-        assert not tab.query_one("#panel-news").display and "news" not in tab.data
+        await wait_until(pilot, lambda: not tab.query("#edits-review") and "news" not in tab.data)
+        assert not tab.query_one("#panel-news").display
 
     run_app(app, scenario)

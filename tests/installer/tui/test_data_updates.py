@@ -767,6 +767,19 @@ async def press_news(pilot, tab):
     await wait_until(pilot, lambda: ready(tab))
 
 
+async def finish(pilot, app, runner, tab, reading=frozenset()):
+    """Let the run end, and wait until every tab has read again and only ``reading`` is open.
+
+    The app asks the tabs to read a moment after the run is over, and drops the news then.
+    """
+    before = len(calls(tab.bridge, "history"))
+    runner.release()
+    await wait_until(pilot, lambda: len(calls(tab.bridge, "history")) > before)
+    await wait_until(pilot, lambda: not tab.flow_running and tab._inflight <= reading)
+    if not reading:
+        await wait_until(pilot, lambda: not reads_in_flight(app))
+
+
 def test_whats_new_asks_only_when_pressed_and_r_drops_its_answer():
     bridge = _held(FakeBridge, "news")
     app, _, _ = make_app(bridge)
@@ -873,8 +886,7 @@ def test_whats_new_is_off_while_an_update_runs_and_gone_after_it():
         await wait_until(pilot, lambda: runner.blocked)
         assert tab.query_one("#whats-new", Button).disabled
         assert news(tab) is None
-        runner.release()
-        await wait_until(pilot, lambda: not tab.flow_running and not reads_in_flight(app))
+        await finish(pilot, app, runner, tab)
         assert "The update finished." in texts(tab.query_one("#run-result"))
         assert news(tab) is None and "news" not in tab.data
         await press_news(pilot, tab)
@@ -905,8 +917,7 @@ def test_an_answer_from_before_an_update_is_never_shown(press_again):
         if press_again == "after it landed":
             bridge.gate.set()
             await wait_until(pilot, lambda: "news" not in tab._inflight)
-        runner.release()
-        await wait_until(pilot, lambda: not tab.flow_running and tab._inflight <= {"news"})
+        await finish(pilot, app, runner, tab, {"news"})
         assert news(tab) is None and not shown
 
         button.press()
