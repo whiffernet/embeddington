@@ -629,6 +629,16 @@ def test_a_repair_after_an_off_offers_no_move(ctx_factory, monkeypatch):
     assert moves(ctx) == [] and marked(steps) == [] and run.tab == before
 
 
+@pytest.mark.parametrize("flow", ["--update", "--repair"])
+def test_no_move_is_offered_in_a_folder_macos_keeps_private(ctx_factory, monkeypatch, flow):
+    run = MacRun(old_line(ctx_factory))
+    ctx = mac(ctx_factory, run)
+    inside = dataclasses.replace(ctx, repo_root=ctx.home / "Documents" / "embeddington")
+    code, _text, steps = mac_update(monkeypatch, inside, (flow, "--yes"))
+    assert code == 0 and moves(ctx) == [] and marked(steps) == []
+    assert str(inside.repo_root) in run.tab and launchctl_calls(run) == []
+
+
 @pytest.mark.parametrize("platform", ["linux", "wsl2"])
 def test_a_repair_off_a_mac_looks_for_no_move(ctx_factory, monkeypatch, platform):
     run = MacRun(cron_job(ctx_factory))

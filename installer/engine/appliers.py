@@ -6,7 +6,7 @@ Importing this module registers each one in `installer.engine.changes.REGISTRY`.
 from pathlib import Path
 
 from installer import cron, docker_ladder, docker_probe, path_shim, schedule
-from installer.engine import display
+from installer.engine import display, paths
 from installer.engine.changes import Preview, register
 from installer.engine.levels import Level
 from installer.errors import SetupError
@@ -172,6 +172,10 @@ _NO_SCHEDULE_ON_A_MAC = "embeddington has no nightly update on this Mac."
 _UNREADABLE = "Your crontab couldn't be read, so an embeddington line may still be in it."
 _REMOVE_LINE = "Remove the embeddington line from your crontab."
 _LOOK_FOR_LINE = "Look for an embeddington line in your crontab and remove it."
+_PRIVATE_FOLDER = (
+    f"This clone is in {paths.MAC_PRIVATE}, so macOS may not let the update read it. "
+    "Move the folder first."
+)
 
 
 def _crontab_runs(run):
@@ -213,6 +217,8 @@ def _mac_install_preview(ctx, title, time, undo):
         f"macOS updates embeddington every night at {time}, or when the Mac wakes.",
         f"It runs: {command}",
     ]
+    if paths.protected_folder(ctx.repo_root, home=ctx.home, platform=ctx.platform):
+        after.append(_PRIVATE_FOLDER)
     before = [said for said in (agent, line) if said] or [_NO_SCHEDULE_ON_A_MAC]
     where = {"platform": ctx.platform, "home": ctx.home}
     if not line and agent and schedule.installed_time(ctx.run, **where) == time:

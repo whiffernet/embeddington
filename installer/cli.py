@@ -334,6 +334,22 @@ def _queue_move(console, deps, outcome):
     return outcome, proposed is not None
 
 
+def _move_due(run, repo_root):
+    """Whether to offer this machine the move to launchd: a Mac on cron where it would work.
+
+    That takes someone logged in on the desktop and a clone outside the folders macOS keeps
+    from background jobs.
+    """
+    from installer.engine import paths
+
+    home = Path.home()
+    return (
+        schedule.on_cron_on_a_mac(run, platform=sys.platform, home=home)
+        and not paths.protected_folder(repo_root, home=home, platform=sys.platform)
+        and schedule.desktop_login(run)
+    )
+
+
 def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
     """The real step functions, partially applied with production wiring.
 
@@ -507,10 +523,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
         "refresh_cron": lambda console: schedule.refresh(
             console, run, repo_root, platform=sys.platform, env=os.environ, home=Path.home()
         ),
-        "move_due": lambda: (
-            schedule.on_cron_on_a_mac(run, platform=sys.platform, home=Path.home())
-            and schedule.desktop_login(run)
-        ),
+        "move_due": lambda: _move_due(run, repo_root),
         "run_uninstall": run_uninstall_dep,
         "git_head": lambda: run(["git", "-C", str(repo_root), "rev-parse", "HEAD"]).out.strip(),
         "git_changed_files": lambda pre_sha: (lambda r: r.out.split() if r.rc == 0 else [])(

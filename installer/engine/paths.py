@@ -15,6 +15,7 @@ GB = 2**30
 MAX_PLAIN_PARTS = 8
 
 _MAC_PROTECTED = ("Documents", "Desktop", "Downloads", "Library/Mobile Documents")
+MAC_PRIVATE = "a folder macOS keeps private (Documents, Desktop, Downloads, iCloud Drive)"
 _CLOUD = ("Library/CloudStorage",)
 _CLOUD_NAMES = ("onedrive", "dropbox")
 
@@ -103,6 +104,41 @@ def _nearest_existing(path, exists):
     return path
 
 
+def _places(path, home, exists, realpath, cwd):
+    """``path`` in full, the same with its symlinks followed, and ``home`` both ways."""
+    target = _expand(str(path), home, cwd)
+    near = _nearest_existing(target, exists)
+    resolved = Path(realpath(near)) / target.relative_to(near)
+    return target, resolved, [home, Path(realpath(home))]
+
+
+def protected_folder(
+    path, *, home, platform, exists=Path.exists, realpath=os.path.realpath, cwd=Path.cwd
+):
+    """Where ``path`` lies in a folder macOS keeps from background jobs. Changes nothing.
+
+    Args:
+        path: The folder as typed.
+        home: The user's home directory.
+        platform: ``darwin``, ``linux`` or ``wsl2``.
+        exists: Path existence check.
+        realpath: ``os.path.realpath``-compatible, so a symlink into such a folder is seen.
+        cwd: Current-directory callable, used to anchor a relative path.
+
+    Returns:
+        The path in full, or where its symlinks lead when only that is inside; None when
+        neither is, and everywhere but on a Mac.
+    """
+    if platform != "darwin":
+        return None
+    target, resolved, homes = _places(path, Path(home), exists, realpath, cwd)
+    bases = [h / p for h in homes for p in _MAC_PROTECTED]
+    for place in (target, resolved):
+        if any(_under(place, base, fold=True) for base in bases):
+            return place
+    return None
+
+
 def _emptiness(target, exists, is_dir, listdir):
     """The ``empty`` check: a file, an unreadable folder or a non-clone with files refuses."""
     if not exists(target):
@@ -160,18 +196,14 @@ def check_install_dir(
         A list of PathCheck: a warning or refusal for each problem, a ``depth`` note for a
         very long path, and ``ok`` rows for the checks that passed.
     """
-    home = Path(home)
-    target = _expand(str(path), home, cwd)
-    near = _nearest_existing(target, exists)
-    resolved = Path(realpath(near)) / target.relative_to(near)
-    homes = [home, Path(realpath(home))]
+    target, resolved, homes = _places(path, Path(home), exists, realpath, cwd)
     fold = platform == "darwin"
     checks = []
 
     def where(place):
         return f"{target}" if place == target else f"{place} (where {target} points)"
 
-    def hit(bases, names=()):
+    def hit(bases, names):
         """The first of target/resolved that lies in one of ``bases``, else None."""
         for place in dict.fromkeys([target, resolved]):
             # Sliced, not relative_to: on macOS "/users/pat/x" is under "/Users/pat".
@@ -183,18 +215,18 @@ def check_install_dir(
                 return place
         return None
 
-    if fold:
-        place = hit([h / p for h in homes for p in _MAC_PROTECTED])
-        if place:
-            checks.append(
-                PathCheck(
-                    "protected-folder",
-                    "warn",
-                    f"{where(place)} is in a folder macOS keeps private (Documents, Desktop, "
-                    "Downloads, iCloud Drive), so background updates can't read it. "
-                    "A folder like ~/embeddington works better.",
-                )
+    place = protected_folder(
+        path, home=home, platform=platform, exists=exists, realpath=realpath, cwd=cwd
+    )
+    if place:
+        checks.append(
+            PathCheck(
+                "protected-folder",
+                "warn",
+                f"{where(place)} is in {MAC_PRIVATE}, so background updates can't read it. "
+                "A folder like ~/embeddington works better.",
             )
+        )
     place = hit([h / p for h in homes for p in _CLOUD], _CLOUD_NAMES)
     if place:
         checks.append(

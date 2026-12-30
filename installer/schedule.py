@@ -81,7 +81,7 @@ def installed_time(run, *, platform=None, home=None):
 
 
 def on_cron_on_a_mac(run, *, platform=None, home=None):
-    """True when a Mac still has our crontab line, so a move to launchd is due.
+    """True when a Mac still has our crontab line.
 
     Args:
         run: runner.run-compatible callable, to read the crontab.

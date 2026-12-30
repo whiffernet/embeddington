@@ -1,5 +1,6 @@
 """The schedule appliers and the updates.* settings, against a stored fake crontab."""
 
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -450,6 +451,33 @@ def test_mac_previews_name_the_cron_line_and_its_removal(ctx_factory, change, pa
         "Remove the embeddington line from your crontab.",
         appliers._NO_BACKUP,
     ]
+
+
+PRIVATE = (
+    "This clone is in a folder macOS keeps private (Documents, Desktop, Downloads, iCloud "
+    "Drive), so macOS may not let the update read it. Move the folder first."
+)
+
+
+@pytest.mark.parametrize(
+    "change, params",
+    [(ScheduleInstall(), {"time": "07:30"}), (ScheduleMove(), {})],
+    ids=["install", "move"],
+)
+def test_mac_previews_warn_last_about_a_folder_macos_keeps_private(ctx_factory, change, params):
+    ctx = mac(ctx_factory, MacRun(cron_job(ctx_factory)))
+    assert PRIVATE not in change.preview(ctx, params).after
+    inside = dataclasses.replace(ctx, repo_root=ctx.home / "Documents" / "embeddington")
+    after = change.preview(inside, params).after
+    assert after[-1] == PRIVATE and len(after) == 3
+
+
+@pytest.mark.parametrize("platform", ["linux", "wsl2"])
+def test_a_documents_folder_off_a_mac_changes_no_preview(ctx_factory, platform):
+    ctx = ctx_factory(run=CrontabRun(""), platform=platform)
+    inside = dataclasses.replace(ctx, repo_root=ctx.home / "Documents" / "embeddington")
+    [after] = ScheduleInstall().preview(inside, {"time": "07:30"}).after
+    assert after == line(inside, "07:30")
 
 
 def test_mac_install_is_done_only_with_the_agent_at_the_time_and_no_cron_line(ctx_factory):
