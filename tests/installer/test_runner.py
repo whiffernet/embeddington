@@ -1,7 +1,12 @@
 """runner.run contract: a missing executable is a result, not an exception."""
 
+import contextlib
 import json
+import os
+import signal
 import socket
+import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -65,6 +70,77 @@ def test_stdin_devnull_gives_the_child_eof_instead_of_our_terminal():
         timeout=15,
     )
     assert result.rc == 0
+
+
+@pytest.mark.parametrize("own_session", [False, True])
+def test_a_session_of_its_own_only_when_asked_for(own_session):
+    """Without a terminal to its session, a program can't ask anything on /dev/tty."""
+    program = "import os; print(os.getsid(0) == os.getpid())"
+    result = runner.run([sys.executable, "-c", program], own_session=own_session, timeout=15)
+    assert (result.rc, result.out.strip()) == (0, str(own_session))
+
+
+@pytest.fixture
+def helper(tmp_path):
+    """A program that starts a stubborn helper and waits for it, and how to get the helper's pid."""
+    note = tmp_path / "pid"
+    inner = f"trap '' TERM; echo $$ > {note}.new; mv {note}.new {note}; exec sleep 60"
+
+    def pid():
+        deadline = time.monotonic() + 10
+        while not note.exists():
+            assert time.monotonic() < deadline, "the helper never started"
+            time.sleep(0.01)
+        return int(note.read_text())
+
+    outer = f"trap 'echo > {note}.asked; exit' TERM; " + 'sh -c "$1" & wait'
+    yield ["sh", "-c", outer, "sh", inner], pid
+    if note.exists():
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(int(note.read_text()), signal.SIGKILL)
+
+
+def gone(pid, within=5.0):
+    deadline = time.monotonic() + within
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.02)
+    return False
+
+
+@pytest.mark.parametrize("left_by", [runner.TimeoutExpired, KeyboardInterrupt])
+def test_what_the_program_started_ends_with_it(monkeypatch, tmp_path, helper, left_by):
+    program, pid = helper
+    waiting = subprocess.Popen.communicate
+
+    def communicate(self, *args, timeout=None, **kwargs):
+        pid()  # the helper runs by now
+        if left_by is KeyboardInterrupt:
+            raise KeyboardInterrupt
+        return waiting(self, *args, timeout=timeout, **kwargs)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", communicate)
+    with pytest.raises(left_by):
+        runner.run(program, own_session=True, timeout=0.1)
+    assert gone(pid())
+    assert (tmp_path / "pid.asked").exists()  # the program itself could clean up first
+
+
+def test_a_program_that_is_gone_already_is_no_error(monkeypatch):
+    def communicate(self, *_args, **_kwargs):
+        self.wait()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", communicate)
+    with pytest.raises(KeyboardInterrupt):
+        runner.run(["true"], own_session=True)
+
+
+def test_a_missing_executable_in_a_session_of_its_own_returns_rc_127():
+    assert runner.run(["definitely-not-a-real-binary-xyz"], own_session=True).rc == 127
 
 
 def test_a_server_that_doesnt_speak_http_counts_as_no_answer():

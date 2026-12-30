@@ -114,11 +114,11 @@ def told(doc: dict, *, get_it: str) -> list[str]:
     return [*lines, f"To get it: {get_it}"]
 
 
-def _git(ctx, *args, timeout=None):
+def _git(ctx, *args, **how):
     # In English, because `_fetched` reads one message; and never a question to answer.
     env = {**ctx.env, "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0"}
     cmd = ["git", "-C", str(ctx.repo_root), *args]
-    return ctx.run(cmd, env=env, timeout=timeout, stdin_devnull=True)
+    return ctx.run(cmd, env=env, stdin_devnull=True, **how)
 
 
 def _described(ctx, commit):
@@ -135,10 +135,12 @@ def _fetched(ctx, remote, follows):
     # An update's `git pull` reads FETCH_HEAD, so the news stays out of that file too.
     apart = "--no-write-fetch-head"
     what = ["--refmap=", remote, f"+{follows}:{REF}"]
+    # ssh asks for a passphrase on the terminal, whatever GIT_TERMINAL_PROMPT says.
+    how = {"timeout": FETCH_SECONDS, "own_session": True}
     try:
-        res = _git(ctx, "fetch", "--quiet", apart, *what, timeout=FETCH_SECONDS)
+        res = _git(ctx, "fetch", "--quiet", apart, *what, **how)
         if res.rc == _USAGE:  # git before 2.29
-            res = _git(ctx, "fetch", "--quiet", *what, timeout=FETCH_SECONDS)
+            res = _git(ctx, "fetch", "--quiet", *what, **how)
     except runner.TimeoutExpired as exc:
         raise _unreachable(None, f"No answer in {FETCH_SECONDS} seconds.") from exc
     if res.rc == 0:

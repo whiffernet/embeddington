@@ -4,8 +4,10 @@ The clone is made as install.sh makes it (``--depth 1``), from a ``file://`` rem
 uses a network or the clone the tests run from.
 """
 
+import contextlib
 import json
 import os
+import signal
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -190,6 +192,29 @@ def test_the_fetch_is_bounded_and_asks_for_nothing(ctx_factory, repos):
     assert kwargs["timeout"] == 30 and kwargs["stdin_devnull"] is True
     assert kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0"
     assert kwargs["env"]["HOME"] == str(repos.home)
+    assert kwargs["own_session"] is True
+
+
+def test_no_ssh_outlives_the_time_limit(ctx_factory, repos, tmp_path, monkeypatch):
+    """ssh asks for a passphrase on the terminal itself, and would go on reading the keys."""
+    note, ssh = tmp_path / "pid", tmp_path / "ssh"
+    ssh.write_text(f"#!/bin/sh\ntrap '' TERM\necho $$ > '{note}'\nexec sleep 60\n")
+    ssh.chmod(0o755)
+    repos.git(repos.clone, "remote", "set-url", "origin", "ssh://example.invalid/r.git")
+    monkeypatch.setattr(code_news, "FETCH_SECONDS", 3)  # enough to start ssh
+    env = {**repos.env, "GIT_SSH_COMMAND": str(ssh)}
+    try:
+        with pytest.raises(SetupError) as info:
+            look(ctx_factory(run=run, env=env))
+        assert info.value.code == "EMB-13" and info.value.evidence.exit_code is None
+        deadline = time.monotonic() + 5
+        with pytest.raises(ProcessLookupError):
+            while time.monotonic() < deadline:
+                os.kill(int(note.read_text()), 0)
+                time.sleep(0.02)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(int(note.read_text()), signal.SIGKILL)
 
 
 def test_an_older_git_without_the_newest_flag(ctx_factory, repos):
