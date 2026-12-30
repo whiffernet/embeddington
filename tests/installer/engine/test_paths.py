@@ -110,6 +110,19 @@ def test_check_install_dir_refuses_non_empty_non_clone_and_offers_subfolder():
     got = _check(target, contents={target: ["photo.jpg"]}, existing=[HOME])
     assert got["empty"].level == "refuse"
     assert str(target / "embeddington") in got["empty"].message
+    assert got["empty"].suggestion == str(target / "embeddington")
+
+
+def test_only_a_folder_with_other_files_has_a_suggestion():
+    target = HOME / "stuff"
+    busy = _check(target, contents={target: ["photo.jpg"]}, existing=[HOME], writable=False)
+    assert [n for n, check in busy.items() if check.suggestion] == ["empty"]
+    for got in (
+        _check(target, existing=[HOME]),
+        _check(target, contents={target: []}, existing=[HOME]),
+        _check(HOME / "Documents" / "e", existing=[HOME], platform="darwin", writable=False),
+    ):
+        assert [check.suggestion for check in got.values()] == [None] * len(got)
 
 
 def test_check_install_dir_accepts_non_empty_clone():

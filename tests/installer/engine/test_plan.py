@@ -10,6 +10,7 @@ from consumer import state_paths
 from installer.docker_probe import Runtime
 from installer.engine import appliers, plan
 from installer.engine.levels import Level
+from installer.engine.paths import PathCheck
 from installer.errors import SetupError
 from tests.installer.conftest import write_agent
 
@@ -251,6 +252,23 @@ def test_launcher_plan_for_a_refused_folder_recommends_the_subfolder(ctx_factory
     assert options[0]["value"] == str(busy / "embeddington") and options[0]["recommended"]
     assert options[1]["value"] == str(busy) and not options[1]["recommended"]
     assert options[1]["evidence"]["empty"].startswith("refuse")
+
+
+def test_the_plan_takes_the_suggested_folder_from_the_check_not_its_words(
+    ctx_factory, tmp_path, monkeypatch
+):
+    def check(folder, **_):
+        if Path(folder) == tmp_path / "busy":
+            suggestion = str(tmp_path / "elsewhere")
+            return [PathCheck("empty", "refuse", "No folder is named here.", suggestion)]
+        return [PathCheck("empty", "ok", "The folder is empty.")]
+
+    monkeypatch.setattr(plan.paths, "check_install_dir", check)
+    doc = plan.build_install_plan(
+        make(ctx_factory), launcher=True, install_dir=tmp_path / "busy", runtimes=[rt()]
+    )
+    values = [o["value"] for o in q(doc, "install_dir")["options"]]
+    assert values == [str(tmp_path / "elsewhere"), str(tmp_path / "busy")]
 
 
 def test_plan_optional_questions_appear_only_when_they_apply(ctx_factory):

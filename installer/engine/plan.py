@@ -135,7 +135,7 @@ def _checks_evidence(checks):
 
 
 def _install_dir_question(ctx, install_dir):
-    """Ask where to put the clone, checking the candidate (and a subfolder if it is refused)."""
+    """Ask where to put the clone, checking the candidate (and any folder suggested instead)."""
     shown = str(install_dir) if install_dir else DEFAULT_INSTALL_DIR
     target = Path(install_dir) if install_dir else ctx.home / "embeddington"
 
@@ -157,13 +157,13 @@ def _install_dir_question(ctx, install_dir):
         _checks_evidence(checks),
     )
     options = [first]
-    if refused and any(c.name == "empty" for c in refused):
-        sub = target / "embeddington"
+    sub = next((c.suggestion for c in refused if c.suggestion), None)
+    if sub:
         sub_checks = check(sub)
         options.insert(
             0,
             Option(
-                str(sub),
+                sub,
                 f"Install into {sub}",
                 not any(c.level == "refuse" for c in sub_checks),
                 "a new folder inside it, so nothing already there is touched",

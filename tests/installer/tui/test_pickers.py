@@ -2,8 +2,10 @@
 
 import os
 import stat
+from pathlib import Path
 
 import pytest
+from rich.cells import cell_len
 from textual.app import App
 from textual.screen import ModalScreen
 from textual.widgets import (
@@ -17,11 +19,13 @@ from textual.widgets import (
 )
 from textual.worker import WorkerCancelled, WorkerFailed
 
+from installer.tui import app as tui_app
 from installer.tui.bridge import Offered, PathCheck
 from installer.tui.demo import FakeBridge
 from installer.tui.install.choices import ChoicesScreen
 from installer.tui.install.pickers import (
     DEBOUNCE_SECONDS,
+    SUGGESTION_CELLS,
     FolderPicker,
     ReleasePicker,
     RuntimePicker,
@@ -45,6 +49,12 @@ class Host(App):
 
     def on_mount(self):
         self.push_screen(self.make(), self.results.append)
+
+
+class StyledHost(Host):
+    """The same with the app's styles, for what has to fit a window."""
+
+    CSS_PATH = Path(tui_app.__file__).with_name("app.tcss")
 
 
 async def settle(pilot):
@@ -289,6 +299,186 @@ def test_unreadable_directory_does_not_crash(tmp_path):
         run_app(app, scenario)
     finally:
         locked.chmod(stat.S_IRWXU)
+
+
+# ---- the suggested folder --------------------------------------------------------
+
+
+def busy_folder(bridge, folder, suggestion):
+    """Make ``folder`` refused, with ``suggestion`` offered instead."""
+    bridge.dir_checks[folder] = [
+        PathCheck("empty", "refuse", f"{folder} already has other files in it.", suggestion)
+    ]
+
+
+def suggested(app):
+    return app.screen.query_one("#use-suggestion", Button)
+
+
+@pytest.mark.parametrize(
+    "checks",
+    [
+        [PathCheck("empty", "ok", "The folder is empty.")],
+        [PathCheck("disk", "warn", "Only 8 GB free.")],
+        [PathCheck("writable", "refuse", "You can't write to /srv.")],
+    ],
+)
+def test_a_folder_without_a_suggestion_offers_none(checks):
+    bridge = FakeBridge()
+    bridge.dir_checks["~/embeddington"] = checks
+    app = folder_host(bridge)
+
+    async def scenario(pilot):
+        await settle(pilot)
+        assert not suggested(app).display
+
+    run_app(app, scenario)
+
+
+def test_the_suggested_folder_is_a_button_that_types_and_checks_it():
+    bridge = FakeBridge()
+    busy_folder(bridge, "/srv/a", "/srv/a/embeddington")
+    app = folder_host(bridge, start="/srv/a")
+
+    async def scenario(pilot):
+        await settle(pilot)
+        field = app.screen.query_one(Input)
+        assert app.focused is field
+        offer = suggested(app)
+        assert offer.display and str(offer.label) == "Use /srv/a/embeddington"
+        await focus_and_press(pilot, offer, "enter")
+        await wait_until(pilot, lambda: field.value == "/srv/a/embeddington")
+        assert app.focused is field
+        assert not offer.display
+        await after_debounce(pilot, bridge)
+        assert not offer.display
+        assert app.results == []  # typed and checked, not yet chosen
+        use = app.screen.query_one("#use-folder", Button)
+        assert not use.disabled
+        await focus_and_press(pilot, use, "enter")
+        await closed(pilot)
+        assert app.results == ["/srv/a/embeddington"]
+
+    run_app(app, scenario)
+
+
+def test_a_suggestion_that_is_refused_shows_its_own_checks():
+    bridge = FakeBridge()
+    busy_folder(bridge, "/srv/a", "/srv/a/embeddington")
+    busy_folder(bridge, "/srv/a/embeddington", "/srv/a/embeddington/embeddington")
+    app = folder_host(bridge, start="/srv/a")
+
+    async def scenario(pilot):
+        await settle(pilot)
+        await focus_and_press(pilot, suggested(app), "enter")
+        await wait_until(pilot, lambda: app.screen.query_one(Input).value.endswith("ton"))
+        await after_debounce(pilot, bridge)
+        assert "/srv/a/embeddington already has other files" in texts(app)
+        assert app.screen.query_one("#use-folder", Button).disabled
+        assert str(suggested(app).label) == "Use …/embeddington/embeddington"
+
+    run_app(app, scenario)
+
+
+def test_typing_takes_the_suggestion_away_and_keeps_the_keyboard():
+    bridge = FakeBridge()
+    busy_folder(bridge, "/srv/a", "/srv/a/embeddington")
+    busy_folder(bridge, "/srv/ab", "/srv/ab/embeddington")
+    app = folder_host(bridge, start="/srv/a")
+
+    async def scenario(pilot):
+        await settle(pilot)
+        field = app.screen.query_one(Input)
+        await press_within(pilot, "b")
+        await wait_until(pilot, lambda: field.value == "/srv/ab")
+        assert not suggested(app).display  # it was for the folder typed before
+        await after_debounce(pilot, bridge)
+        assert suggested(app).display and app.focused is field
+        await press_within(pilot, "c")
+        await wait_until(pilot, lambda: field.value == "/srv/abc")
+        await after_debounce(pilot, bridge)
+        assert not suggested(app).display and app.focused is field
+
+    run_app(app, scenario)
+
+
+def test_a_failed_check_takes_the_suggestion_away():
+    bridge = FakeBridge()
+    busy_folder(bridge, "/srv/a", "/srv/a/embeddington")
+    app = folder_host(bridge, start="/srv/a")
+
+    async def scenario(pilot):
+        await settle(pilot)
+        assert suggested(app).display
+        bridge.queue("check_dir", "EMB-41")
+        app.screen._start_check()
+        await settle(pilot)
+        assert not suggested(app).display
+
+    run_app(app, scenario)
+
+
+def test_an_empty_field_offers_no_folder():
+    bridge = FakeBridge()
+    busy_folder(bridge, "", "/srv/a/embeddington")
+    app = folder_host(bridge, start="")
+
+    async def scenario(pilot):
+        await settle(pilot)
+        assert not suggested(app).display
+
+    run_app(app, scenario)
+
+
+def test_the_suggested_folder_is_reached_with_the_keyboard():
+    bridge = FakeBridge()
+    busy_folder(bridge, "/srv/a", "/srv/a/embeddington")
+    app = folder_host(bridge, start="/srv/a")
+
+    async def scenario(pilot):
+        await settle(pilot)
+        app.screen.query_one("#cancel-folder").focus()
+        await press_within(pilot, "shift+tab")
+        await wait_until(pilot, lambda: app.focused is suggested(app))
+
+    run_app(app, scenario)
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        "/home/pat/" + "a-long-folder-name/" * 6 + "embeddington",
+        "/home/pat/" + "\u5199\u771f\u96c6" * 12 + "/embeddington",
+        "/[b]x[/]/embeddington",
+        "/srv/two\nlines\x1b[31m/embeddington",
+    ],
+)
+def test_the_label_is_plain_short_text_and_the_whole_folder_is_used(folder):
+    bridge = FakeBridge()
+    busy_folder(bridge, "/srv/a", folder)
+    app = StyledHost(lambda: FolderPicker(bridge, "/srv/a"))
+
+    async def scenario(pilot):
+        await settle(pilot)
+        offer = suggested(app)
+        label = str(offer.label)
+        assert label.startswith("Use ") and label.endswith("/embeddington")
+        assert label.isprintable() and cell_len(label) <= SUGGESTION_CELLS
+        if "[b]" in folder:
+            assert label == f"Use {folder}"  # markup is shown, not read
+        # the whole row fits in the box of a narrow window, on one line
+        box = app.screen.query_one("#folder-picker").content_region
+        for button in (offer, app.screen.query_one("#cancel-folder", Button)):
+            assert box.contains_region(button.region) and button.region.height == 3
+        await focus_and_press(pilot, offer, "enter")
+        field = app.screen.query_one(Input)
+        await wait_until(pilot, lambda: field.value != "/srv/a")
+        await after_debounce(pilot, bridge)
+        assert checks_calls(bridge)[-1][1] == (field.value,)
+        if folder.isprintable():
+            assert field.value == folder
+
+    run_app(app, scenario, size=(80, 24))
 
 
 # ---- runtime picker --------------------------------------------------------------

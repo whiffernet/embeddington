@@ -3,8 +3,8 @@
 * `FolderPicker`: a typed path and a folder tree. Every pause in typing (300 ms) asks the
   engine (`bridge.check_dir`) about the path in a worker and lists its checks, each with
   its level word. A ``refuse`` disables **Use this folder**; a ``warn`` relabels it **Use
-  it anyway**. The engine's checks carry no suggested subfolder (the advice sits inside a
-  message sentence), so the app offers none: it would have to parse the sentence.
+  it anyway**. A check that carries a suggested folder adds a **Use <folder>** button, which
+  types that folder, so it gets its own checks.
 * `RuntimePicker`: one row per plan option (label, ``(Recommended)`` on the first, reason,
   evidence) and a last **Other…** row that takes a Docker context name or a socket path.
   The text goes back unchanged; the engine validates it when the install applies.
@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from rich.cells import cell_len
 from rich.segment import Segment
 from rich.text import Text
 from textual import work
@@ -55,6 +56,18 @@ USE_LABEL = "Use this folder"
 USE_ANYWAY_LABEL = "Use it anyway"
 _LEVEL_WORDS = {"ok": "OK", "warn": "WARN", "refuse": "REFUSE"}
 _LINE_LIMIT = 100
+SUGGESTION_CELLS = 31  # what the button row has left in a window 80 columns wide
+
+
+def _suggestion_label(folder: str) -> Text:
+    """``Use <folder>`` as plain text, losing the start of a folder too long for the button."""
+    shown = one_line(folder, limit=max(len(folder), 1))
+    room = SUGGESTION_CELLS - len("Use ")
+    if cell_len(shown) > room:
+        while cell_len(f"…{shown}") > room:
+            shown = shown[1:]
+        shown = f"…{shown}"
+    return Text(f"Use {shown}")
 
 
 class SafeDirectoryTree(DirectoryTree):
@@ -122,6 +135,7 @@ class FolderPicker(ModalScreen["str | None"]):
         self._debounce: Timer | None = None
         self._seen = start
         self._warned = False
+        self._suggestion: str | None = None
 
     def compose(self) -> ComposeResult:
         """The typed path, the tree, the checks and the buttons."""
@@ -132,6 +146,9 @@ class FolderPicker(ModalScreen["str | None"]):
             yield Vertical(id="folder-checks")
             with Horizontal(classes="picker-buttons"):
                 yield Button(USE_LABEL, id="use-folder", variant="primary", disabled=True)
+                offer = Button("", id="use-suggestion")
+                offer.display = False
+                yield offer
                 yield Button("Cancel", id="cancel-folder")
 
     def on_mount(self) -> None:
@@ -148,6 +165,7 @@ class FolderPicker(ModalScreen["str | None"]):
             return
         self._seen = event.value
         self.query_one("#use-folder", Button).disabled = True
+        self._offer(None)
         if self._debounce is not None:
             self._debounce.stop()
         self._debounce = self.set_timer(self.DEBOUNCE, self._start_check)
@@ -179,6 +197,7 @@ class FolderPicker(ModalScreen["str | None"]):
         box.remove_children()
         box.mount(CardView(card))
         self.query_one("#use-folder", Button).disabled = True
+        self._offer(None)
 
     def _show_checks(self, path: str, checks: list) -> None:
         if not self._current(path):
@@ -201,6 +220,16 @@ class FolderPicker(ModalScreen["str | None"]):
         use = self.query_one("#use-folder", Button)
         use.disabled = "refuse" in levels or not path.strip()
         use.label = USE_ANYWAY_LABEL if "warn" in levels else USE_LABEL
+        suggestions = (c.suggestion for c in checks if c.suggestion and path.strip())
+        self._offer(next(suggestions, None))
+
+    def _offer(self, folder: str | None) -> None:
+        """Show the button for the suggested ``folder``; hide it when there is none."""
+        self._suggestion = folder
+        offer = self.query_one("#use-suggestion", Button)
+        if folder:
+            offer.label = _suggestion_label(folder)
+        offer.display = bool(folder)
 
     # ---- choosing -----------------------------------------------------------------
 
@@ -212,10 +241,15 @@ class FolderPicker(ModalScreen["str | None"]):
         self.query_one(Input).value = str(event.path)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        """Use hands back the typed path; Cancel closes."""
+        """Use hands back the typed path; the suggestion is typed for you; Cancel closes."""
         event.stop()
         if event.button.id == "use-folder" and not event.button.disabled:
             self.dismiss(self.query_one(Input).value)
+        elif event.button.id == "use-suggestion" and self._suggestion:
+            field = self.query_one(Input)
+            field.focus()  # the button is about to go
+            field.value = self._suggestion
+            field.cursor_position = len(field.value)
         elif event.button.id == "cancel-folder":
             self.dismiss(None)
 
