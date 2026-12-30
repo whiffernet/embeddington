@@ -39,7 +39,9 @@ jobs:
   mac-intel:
     if: github.event_name != 'pull_request'
     runs-on: macos-15-intel
-    timeout-minutes: 120
+    # Ten to twenty times slower than the Linux job. The script's own limit on the install (250
+    # minutes) ends first and shows the containers' logs; this one would only cut it off.
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
