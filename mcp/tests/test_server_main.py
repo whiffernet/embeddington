@@ -519,6 +519,12 @@ class RecordingHttp:
     def __init__(self):
         self.calls = []
 
+    async def request(self, method, url, **kw):
+        if method not in ("GET", "POST"):
+            self.calls.append((method, url))  # before raising: see put() for why
+            raise AssertionError(f"WRITE detected: {method} {url}")
+        return await getattr(self, method.lower())(url, **kw)
+
     async def get(self, url, **kw):
         self.calls.append(("GET", url))
         return _Resp(200, {"result": {"status": "green", "payload_schema": {}}})
@@ -576,6 +582,7 @@ async def test_mcp_is_write_free_across_startup_and_tools(monkeypatch):
     await srv.vector_search(query="q")
     await srv.enrich(query="q")
 
+    assert rec.calls, "nothing was recorded, so nothing was checked"
     assert _writes(rec.calls) == []
 
 

@@ -21,10 +21,11 @@ from typing import Any, Optional
 import httpx
 
 try:
-    from .probe import RETRYABLE_TRANSPORT_ERRORS, probe_with_retry
+    from .probe import RETRYABLE_TRANSPORT_ERRORS, closed_without_answer, probe_with_retry
 except ImportError:  # pragma: no cover — flat-layout import fallback
     from probe import (  # type: ignore[no-redef,import-not-found] # noqa: F401
         RETRYABLE_TRANSPORT_ERRORS,
+        closed_without_answer,
         probe_with_retry,
     )
 
@@ -168,6 +169,34 @@ class QdrantSearchClient:
             )
         return self._client
 
+    async def _ask(self, method: str, path: str, **options: Any) -> httpx.Response:
+        """Send a request, and once more when the connection was closed without an answer.
+
+        Qdrant refuses a request without its key before it has read the body. On a busy
+        computer the body comes too late for it, and then it closes the connection without
+        saying so: the same request with the key (`_KeyAuth`) goes out on it and is lost. The
+        second time gets a connection of its own, and has the key from the start. Every
+        request here only reads, so it doesn't matter if the first one did arrive.
+
+        Args:
+            method: The HTTP method.
+            path: The path, from the leading slash on.
+            **options: Passed on to httpx (``json``, ``timeout``).
+
+        Returns:
+            The response, whatever its status.
+
+        Raises:
+            httpx.HTTPError: On a transport failure.
+        """
+        client = await self._http()
+        try:
+            return await client.request(method, f"{self.url}{path}", **options)
+        except httpx.HTTPError as exc:
+            if not closed_without_answer(exc):
+                raise
+        return await client.request(method, f"{self.url}{path}", **options)
+
     async def search(
         self,
         vector: list[float],
@@ -202,9 +231,8 @@ class QdrantSearchClient:
         return await self._post_search(path, body)
 
     async def _post_search(self, path: str, body: dict) -> list[dict[str, Any]]:
-        client = await self._http()
         try:
-            resp = await client.post(f"{self.url}{path}", json=body)
+            resp = await self._ask("POST", path, json=body)
         except httpx.HTTPError as exc:
             raise QdrantError(f"qdrant request failed: {exc}") from exc
 
@@ -255,10 +283,10 @@ class QdrantSearchClient:
         returns 200. In a future JWT-enabled version, it also serves as the
         isolation deny-check.
 
-        Retries (with exponential backoff) apply ONLY to
-        `RETRYABLE_TRANSPORT_ERRORS` — the request never reached a server or
-        the server never answered, the fingerprint of a Qdrant host that is
-        down or still starting up. Anything that produced a response, or that
+        Retries (with exponential backoff) apply ONLY to what `probe.never_answered`
+        accepts — the request never reached a server or the server never
+        answered, the fingerprint of a Qdrant host that is down or still
+        starting up. Anything that produced a response, or that
         failed for a permanent reason (a typo'd URL scheme, a redirect loop),
         is reported on the first attempt: retrying cannot change the outcome
         and would only delay the error.
@@ -287,13 +315,13 @@ class QdrantSearchClient:
             ``(ok, detail)``. ``detail`` is an operator-facing explanation of
             the failure, and is empty when ``ok`` is True.
         """
-        client = await self._http()
         path = f"/collections/{collection}/points/search"
         request_timeout = self.timeout if timeout is None else timeout
 
         async def attempt() -> tuple[bool, str]:
-            resp = await client.post(
-                f"{self.url}{path}",
+            resp = await self._ask(
+                "POST",
+                path,
                 json={"vector": [0.0] * 1024, "limit": 1},
                 timeout=request_timeout,
             )
@@ -353,9 +381,8 @@ class QdrantSearchClient:
             exist; "unavailable" if the probe itself failed. Anything but
             "ready" means the lexical lane must degrade (spec §5 PR 4/§6).
         """
-        client = await self._http()
         try:
-            resp = await client.get(f"{self.url}/collections/{self.collection}")
+            resp = await self._ask("GET", f"/collections/{self.collection}")
         except httpx.HTTPError:
             return "unavailable"
         if resp.status_code != 200:
@@ -383,10 +410,9 @@ class QdrantSearchClient:
         Raises:
             QdrantError: On a transport failure.
         """
-        client = await self._http()
-        base = f"{self.url}/collections/{self.collection}"
+        base = f"/collections/{self.collection}"
         try:
-            resp = await client.post(f"{base}/facet", json={"key": "release", "limit": 1000})
+            resp = await self._ask("POST", f"{base}/facet", json={"key": "release", "limit": 1000})
         except httpx.HTTPError as exc:
             raise QdrantError(f"qdrant request failed: {exc}") from exc
         if resp.status_code == 200:
@@ -403,7 +429,7 @@ class QdrantSearchClient:
             if offset is not None:
                 body["offset"] = offset
             try:
-                resp = await client.post(f"{base}/points/scroll", json=body)
+                resp = await self._ask("POST", f"{base}/points/scroll", json=body)
             except httpx.HTTPError as exc:
                 raise QdrantError(f"qdrant request failed: {exc}") from exc
             if resp.status_code != 200:
