@@ -14,7 +14,9 @@ and stops at the first thing that isn't right:
 4. ``embeddington update`` onto a newer commit, which may not ask again, and the check again,
    in the background and followed the same way; then once more, in the foreground, onto one
    that changes the search model, whose container alone is replaced;
-5. ``embeddington uninstall`` with the data: nothing may be left.
+5. on a Mac, the move of the nightly update from a crontab line to launchd, approved as a
+   person does it, and then one run that launchd starts;
+6. ``embeddington uninstall`` with the data: nothing may be left.
 
 While a run is followed, the job's log gets a line with the time whenever its step or its last
 line changes. When a step fails, it gets the debug bundle (``embeddington bundle``): the run
@@ -28,8 +30,12 @@ library only, for whatever ``python3`` the runner has.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import plistlib
+import pty
+import select
 import shlex
 import shutil
 import subprocess
@@ -67,6 +73,13 @@ ASK_EVERY = 10
 FAILED_LOOKS = 3
 # The uninstall leaves its own folder to a script that starts a second later.
 GONE_TIMEOUT = PATIENCE * 30
+# Only a Mac has launchd.
+MAC = sys.platform == "darwin"
+# The installer's own names, written out here: this script doesn't import it.
+LABEL = "com.github.whiffernet.embeddington.update"
+RECORD_NAME, HISTORY_NAME = "last_update", "history.jsonl"
+# A crontab line that isn't embeddington's: the move may not touch it.
+FOREIGN_LINE = "0 5 1 1 * /usr/bin/true"
 
 
 class Wrong(Exception):
@@ -112,6 +125,53 @@ class Machine:
             raise Wrong(f"`{shown}` ended with exit code {done.returncode}: {done.stdout[-2000:]}")
         return done.stdout.strip()
 
+    def answer(self, answer, *cmd, timeout=QUICK_TIMEOUT):
+        """Run a command in a terminal of its own and type one line at it.
+
+        Args:
+            answer: What to type, once, without its newline.
+            *cmd: The command. Its stdin, stdout and stderr are the terminal.
+            timeout: The seconds it may take.
+
+        Returns:
+            What the terminal showed, the typed line included.
+
+        Raises:
+            Wrong: As `run` does: it didn't start, took too long or ended with a failure.
+        """
+        shown = " ".join(map(str, cmd))
+        print(f"  $ {shown}  (answering {answer})", flush=True)
+        ours, its = pty.openpty()
+        try:
+            try:
+                process = subprocess.Popen(
+                    [str(part) for part in cmd],
+                    cwd=self.work,
+                    env=self.env,
+                    stdin=its,
+                    stdout=its,
+                    stderr=its,
+                    start_new_session=True,
+                )
+            except OSError as exc:
+                raise Wrong(f"`{shown}` didn't start: {exc}") from None
+            finally:
+                os.close(its)
+            try:
+                said = _talk(ours, process, f"{answer}\n".encode(), time.monotonic() + timeout)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+        finally:
+            os.close(ours)
+        if said is None:
+            raise Wrong(f"`{shown}` took more than {timeout} seconds")
+        print(said, flush=True)
+        if process.returncode != 0:
+            raise Wrong(f"`{shown}` ended with exit code {process.returncode}: {said[-2000:]}")
+        return said
+
     def document(self, *cmd, **kw):
         """Run a command that prints one JSON document, and return it."""
         said = self.run(*cmd, **kw)
@@ -137,6 +197,28 @@ class Machine:
         except Wrong as exc:
             raise Wrong(f"no container runtime answers: {exc}") from None
         return [*seen.split(), *kept.split()]
+
+
+def _talk(terminal, process, line, end):
+    """Type ``line`` and read until the command ends; None when it is still going at ``end``."""
+    said = b""
+    with contextlib.suppress(OSError):  # it may be over before it was typed at
+        os.write(terminal, line)
+    while time.monotonic() < end:
+        if select.select([terminal], [], [], 0.1)[0]:
+            try:
+                chunk = os.read(terminal, 4096)
+            except OSError:  # Linux says it this way that nothing holds the terminal
+                chunk = b""
+            if chunk:
+                said += chunk
+                continue
+        elif process.poll() is None:
+            continue
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(max(0, end - time.monotonic()))
+            return said.decode(errors="replace")
+    return None
 
 
 def is_throwaway(env):
@@ -418,6 +500,117 @@ def _update_onto(m, message, changed=None, background=False):
     check(m)
 
 
+def nightly(m):
+    """On a Mac, move the nightly update from cron to launchd and have launchd run it.
+
+    The crontab is first made what an older version leaves behind: our line, beside a line
+    that isn't ours. On Linux cron stays, and its job isn't tried.
+    """
+    if not MAC:
+        print("    nothing to do on this machine: cron's job isn't tried")
+        return
+    domain = f"gui/{os.getuid()}"
+    try:
+        m.run("launchctl", "print", domain, quiet=True)
+    except Wrong:
+        raise Wrong(
+            "nobody is logged in on this Mac's desktop, so launchd can't be tried"
+        ) from None
+    tab = m.work / "crontab"
+    tab.write_text(
+        f"{FOREIGN_LINE}\n30 3 * * * PATH=/usr/local/bin:$PATH; cd {shlex.quote(str(m.clone))} "
+        "&& set -a && . consumer/.env && set +a && .venv/bin/embeddington-setup --yes "
+        ">> $HOME/embeddington-update.log 2>&1\n"
+    )
+    m.run("crontab", tab)
+    proposed = m.document(m.command, "propose", "schedule-move", "--json", ok=(3,))
+    m.answer("y", m.command, "approve", proposed["proposal"]["id"])
+    _moved(m, f"{domain}/{LABEL}")
+    _run_by_launchd(m, f"{domain}/{LABEL}")
+    check(m)
+
+
+def _agent(m):
+    return m.home / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+
+
+def _moved(m, job):
+    """The agent is there and loaded, at the old line's time, and only that line is gone."""
+    path = _agent(m)
+    if not path.exists():
+        raise Wrong(f"the agent's file isn't there: {path}")
+    m.run("plutil", "-lint", path)
+    try:
+        when = plistlib.loads(path.read_bytes())["StartCalendarInterval"]
+    except (OSError, ValueError, KeyError) as exc:
+        raise Wrong(f"{path} can't be read: {exc}") from None
+    if when != {"Hour": 3, "Minute": 30}:
+        raise Wrong(f"the agent runs at {when}, not at 03:30 as the crontab line did")
+    if not _loaded(m, job):
+        raise Wrong(f"launchd has no job {job}")
+    lines = m.run("crontab", "-l").splitlines()
+    if FOREIGN_LINE not in lines:
+        raise Wrong(f"the crontab line that isn't embeddington's is gone: {lines}")
+    if any("embeddington" in line for line in lines):
+        raise Wrong(f"the old crontab line is still there: {lines}")
+
+
+def _loaded(m, job):
+    """Whether launchd has the job. Only the exit code of `launchctl print` is read."""
+    try:
+        m.run("launchctl", "print", job, quiet=True)
+    except Wrong:
+        return False
+    return True
+
+
+def _run_by_launchd(m, job):
+    """Have launchd start the update, wait until it is over, and look that it went well.
+
+    The run records the update before its last steps, the crontab among them, and writes
+    the run history when it ends. So the history is what is waited for.
+    """
+    state = _state_dir(m)
+    record, history = state / RECORD_NAME, state / HISTORY_NAME
+    updated, ran = _text(record), _text(history)
+    log = m.home / "embeddington-update.log"
+    m.run("launchctl", "kickstart", job)
+    end = time.monotonic() + COMMAND_TIMEOUT
+    while _text(history) == ran:
+        if time.monotonic() > end:
+            _show_end(log)
+            raise Wrong(f"the run launchd started didn't end in {COMMAND_TIMEOUT} seconds")
+        time.sleep(ASK_EVERY)
+    if _text(record) in (updated, None):
+        _show_end(log)
+        raise Wrong("the run launchd started ended and recorded no update")
+    if "EMB-62" in (_text(log) or ""):
+        _show_end(log)
+        raise Wrong("the run launchd started couldn't read the crontab (EMB-62)")
+
+
+def _state_dir(m):
+    """Where the install keeps its records, as the installer finds it."""
+    if m.env.get("EMBEDDINGTON_HOME"):
+        return Path(m.env["EMBEDDINGTON_HOME"])
+    base = m.env.get("XDG_DATA_HOME") or m.home / ".local" / "share"
+    return Path(base) / "embeddington"
+
+
+def _text(path):
+    """A file's text, or None without one."""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _show_end(log):
+    """Put the last 40 lines of the nightly log in the job's log."""
+    lines = (_text(log) or "(nothing)").splitlines()
+    print("\n".join([f"-- the end of {log}", *lines[-40:]]), flush=True)
+
+
 def uninstall(m):
     """Uninstall with the data, and look that nothing of embeddington is left."""
     print(m.embeddington("uninstall", "--yes", "--really-delete-data"))
@@ -428,6 +621,11 @@ def uninstall(m):
     left += [str(path) for path in (m.clone, m.command) if path.exists() or path.is_symlink()]
     if m.has_claude and _registered(m):
         left.append(f"{CLAUDE_NAME} in Claude Code")
+    if MAC:
+        if _agent(m).exists():
+            left.append(str(_agent(m)))
+        if _loaded(m, f"gui/{os.getuid()}/{LABEL}"):
+            left.append(f"the launchd job {LABEL}")
     if left:
         raise Wrong(f"the uninstall left: {', '.join(left)}")
 
@@ -446,6 +644,7 @@ STEPS = [
     ("check", check),
     ("search", search),
     ("update", update),
+    ("nightly", nightly),
     ("uninstall", uninstall),
 ]
 

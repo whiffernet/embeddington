@@ -795,7 +795,7 @@ def draw_status(machine, stills):
         },
         "cron_present": lambda: True,
         "cron_time": lambda: "06:00",
-        "scheduler": lambda: "cron",
+        "scheduler": lambda: "launchd",
         "network_open": lambda: False,
         "registration": lambda: claude_step.Registration(
             str(mcp_env.mcp_python(CLONE)), str(CLONE / "mcp" / "server.py"), None

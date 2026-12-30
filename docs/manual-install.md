@@ -155,5 +155,6 @@ Claude Desktop's own install window first.)
 
 The installer also puts the `embeddington` command in `~/.local/bin`, offers the nightly
 update, and records where it installed, so re-running the one-liner finds it. These steps
-do none of that. [The daily job](updates.md#the-daily-job) has the crontab line to write
-by hand.
+do none of that. On Linux and WSL2, [the daily job](updates.md#the-daily-job) has the crontab
+line to write by hand. On a Mac, run `embeddington settings set updates.enabled on` with the
+venv from step 3 active.

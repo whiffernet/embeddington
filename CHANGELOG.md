@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- **NEW: a Mac that was asleep catches up on its nightly update** (#213). On a Mac, macOS's own scheduler, launchd, now runs the update instead of cron: if the Mac sleeps through the time, it runs when it wakes. It runs while you are logged in on the desktop. A new install gets this when you say yes to daily updates. An older one is asked once: the next update puts the move in Pending, and if you say no, cron goes on as before. Linux and WSL2 keep cron. [The daily job](docs/updates.md#the-daily-job).
+- **FIX: on a Mac, uninstall says when it couldn't read your crontab** (#213). A line for the nightly update could stay behind without a word. It now tells you to look with `crontab -e`.
 - **FIX: a slow computer no longer loses an install while the graph is merged** (#262). ArangoDB had 60 seconds to answer, and reading a whole release's graph can take longer. The add then stopped with EMB-99 and had to start again from the download. ArangoDB now has 30 minutes per question.
 - **SECURITY: the ArangoDB password is no longer on a command line** (#192). While ArangoDB's own tools restored the graph or backed it up, the password was one of their arguments, so any user of the computer could read it in the process list. The tools now read it from their input.
 - **FIX: a failed restore or backup of the graph says why** (#192). The error named the command and `exited 1`; what ArangoDB's tool said about it got lost.

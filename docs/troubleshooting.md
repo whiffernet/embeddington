@@ -711,10 +711,20 @@ server on its port), the data volumes are kept, and the message says what to put
 nothing is running, they are deleted, as asked.
 
 <a id="emb-62"></a>
-### EMB-62 — crontab rewrite failed
+### EMB-62 — the nightly schedule couldn't be changed
 
-Uninstall couldn't rewrite your crontab to strip the embeddington line. Run
-`crontab -e` and remove the line yourself.
+embeddington couldn't read or change what runs your nightly update: your crontab, or on a Mac
+its launchd agent. The message says what is scheduled now, and the fix under it what to do. To
+do it by hand:
+
+- **The crontab** (Linux, WSL2, and a Mac still on cron): `crontab -e`, then remove or change
+  the embeddington line. If a Mac won't save it, give your terminal app Full Disk Access.
+- **A Mac's agent:** stop it with
+  `launchctl bootout gui/$(id -u)/com.github.whiffernet.embeddington.update`, then delete
+  `~/Library/LaunchAgents/com.github.whiffernet.embeddington.update.plist`, or macOS loads it
+  again at your next login.
+- **A Mac where nobody is logged in on the desktop** (over SSH, say): log in on the desktop,
+  and run `embeddington settings set updates.enabled on` there.
 
 <a id="emb-63"></a>
 ### EMB-63 — clone self-delete handoff failed

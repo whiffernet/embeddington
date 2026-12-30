@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -34,7 +35,7 @@ ON_A_RUNNER = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}
 
 # One program plays them all; FAULT names what goes wrong, WORLD is where it keeps its state.
 STAND_IN = r"""#!{python}
-import json, os, pathlib, shlex, shutil, subprocess, sys
+import json, os, pathlib, plistlib, shlex, shutil, subprocess, sys, time
 fault, world = os.environ.get("FAULT", ""), pathlib.Path(os.environ["WORLD"])
 home = pathlib.Path(os.environ["HOME"]); clone = home / "embeddington"
 me, args = pathlib.Path(sys.argv[0]).name, sys.argv[1:]
@@ -90,7 +91,46 @@ def look():
     return {{"flow": "update" if fault == "other-run" and looks >= 2 else run["flow"],
              "state": state, "step": step, "last_line": last_line, "result": result}}
 
-if me == "docker":
+# A Mac's own: the crontab, launchctl, and the file and job of the agent that replaces the line.
+tab, loaded = world / "crontab", world / "loaded"
+label = "com.github.whiffernet.embeddington.update"
+plist = home / "Library/LaunchAgents" / (label + ".plist")
+record = home / ".local/share/embeddington/last_update"
+
+if me == "crontab":
+    if args == ["-l"]:
+        if not tab.exists():
+            sys.exit(1)
+        print(tab.read_text(), end="")
+    else:
+        tab.write_text(pathlib.Path(args[0]).read_text())
+elif me == "plutil":
+    sys.exit(1 if fault == "plist-refused" else 0)
+elif me == "launchctl":
+    if args[0] == "print" and args[1].count("/") == 1:
+        sys.exit(125 if fault == "no-desktop" else 0)
+    if args[0] == "print":
+        sys.exit(0 if loaded.exists() else 113)
+    if args[0] == "kickstart":
+        if fault == "kickstart-fails":
+            sys.exit(3)
+        if fault != "run-never-starts":
+            # Goes on by itself, as launchd's job does: the record first, its last steps later.
+            job = [sys.executable, str(pathlib.Path(__file__).with_name("nightly-run"))]
+            subprocess.Popen(job, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+elif me == "nightly-run":
+    time.sleep(0.05)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    if fault != "record-unchanged":
+        record.write_text("updated by the run launchd started\n")
+    time.sleep(0.3)
+    with open(home / "embeddington-update.log", "a") as log:
+        log.write("".join(f"nightly line {{n}};\n" for n in range(100)))
+        if fault == "crontab-refused":
+            log.write("[EMB-62] Couldn't read your crontab\n")
+    (record.parent / "history.jsonl").write_text("a run that ended\n")
+elif me == "docker":
     if fault == "no-runtime":
         sys.exit(1)
     if "label=com.docker.compose.service=embed" in args:
@@ -142,6 +182,30 @@ elif me == "installer":
     start("install", result)
 elif me == "embeddington":
     updated = (world / "updated").exists()
+    if args[0] == "propose":
+        say({{"kind": "propose", "proposal": {{"id": "schedule-move-0a1b2c"}}}}, 3)
+    if args[0] == "approve":
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            sys.exit(3)
+        print("Apply this change? [y/N] ", end="", flush=True)
+        if input() != "y" or fault == "approve-fails":
+            print("not applied")
+            sys.exit(3)
+        (world / "crontab-before").write_text(tab.read_text())
+        lines = [ln for ln in tab.read_text().splitlines(True) if "embeddington" not in ln]
+        if fault == "foreign-line-gone":
+            lines = []
+        if fault == "old-line-left":
+            lines = tab.read_text().splitlines(True)
+        tab.write_text("".join(lines))
+        if fault != "no-plist":
+            plist.parent.mkdir(parents=True, exist_ok=True)
+            hour = 6 if fault == "wrong-time" else 3
+            when = {{"Hour": hour, "Minute": 30}}
+            plist.write_bytes(plistlib.dumps({{"Label": label, "StartCalendarInterval": when}}))
+        if fault != "not-loaded":
+            loaded.touch()
+        sys.exit(0)
     if args[0] == "bundle":
         if os.environ.get("BUNDLE") == "fails":
             say({{"kind": "bundle", "error": {{"code": "EMB-74"}}}}, 1)
@@ -186,6 +250,10 @@ elif me == "embeddington":
             start("update", result)
         say(result, result["exit_code"])
     if args[0] == "uninstall":
+        if fault != "agent-stays":
+            plist.unlink(missing_ok=True)
+        if fault != "job-stays":
+            loaded.unlink(missing_ok=True)
         if fault != "data-stays":
             stack.unlink()
         if fault != "registration-stays":
@@ -202,7 +270,7 @@ elif me == "run-server":
         if fault == "server-dies" and ask["method"] == "tools/call":
             sys.exit(1)
         if fault == "server-hangs" and ask["method"] == "tools/call":
-            import time; time.sleep(60)
+            time.sleep(60)
         name = ask.get("params", {{}}).get("name")
         if name == "vector_search":
             found = [] if fault == "search-empty" else [{{"text": "An incident is..."}}]
@@ -246,7 +314,9 @@ def world(tmp_path, monkeypatch):
     _git(checkout, "checkout", "-q", "--detach")
     _git(checkout, "branch", "-q", "-D", "feature")
     tool.parent.mkdir()
-    for name in ("installer", "docker", "claude"):
+    # The last four stand in for a Mac's own programs: the real `crontab` must never be found.
+    mac_tools = ("crontab", "launchctl", "plutil", "nightly-run")
+    for name in ("installer", "docker", "claude", *mac_tools):
         (tool.parent / name).write_text(STAND_IN.format(python=sys.executable))
         (tool.parent / name).chmod(0o755)
     # A space: `check_with` is quoted for a shell, and only splits back as one would do it.
@@ -276,6 +346,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(ci, "GONE_TIMEOUT", 0.3)
     monkeypatch.setattr(ci, "ASK_EVERY", 0.01)
     env = {"HOME": str(home), "WORLD": str(state), "PATH": f"{tool.parent}:{os.defpath}"}
+    for name in ("crontab", "launchctl", "plutil"):
+        assert shutil.which(name, path=env["PATH"]) == str(tool.parent / name)
     yield type("World", (), dict(checkout=checkout, home=home, state=state, env=env))
     # Closing the socket under a server that still runs leaves its thread spinning: it slowed
     # every later test so much that CI ran out of time.
@@ -599,3 +671,168 @@ def test_a_mac_gets_more_time(monkeypatch):
         limits[platform] = [getattr(module, n) for n in dir(module) if n.endswith("_TIMEOUT")]
     assert len(limits["linux"]) == 5
     assert limits["darwin"] == [5 * seconds for seconds in limits["linux"]]
+
+
+# --- a Mac: the nightly update ------------------------------------------------------------
+
+LABEL = "com.github.whiffernet.embeddington.update"
+FOREIGN = "0 5 1 1 * /usr/bin/true\n"
+
+
+@pytest.fixture
+def mac(world, monkeypatch):
+    """The same machine, taken for a Mac."""
+    monkeypatch.setattr(ci, "MAC", True)
+    monkeypatch.setattr(ci, "COMMAND_TIMEOUT", 20)
+    return world
+
+
+def _failure(capfd):
+    out = capfd.readouterr().out
+    failed = [ln for ln in out.splitlines() if ln.startswith("FAIL ")]
+    assert len(failed) == 1, out
+    return failed[0], out
+
+
+def test_on_linux_crons_job_isnt_tried(world, capfd, monkeypatch):
+    monkeypatch.setattr(ci, "MAC", False)
+    assert _run(world) == 0
+    assert "cron's job isn't tried" in capfd.readouterr().out
+    for program in ("crontab", "launchctl", "plutil"):
+        assert not _calls(world, program)
+
+
+def test_a_mac_moves_from_cron_and_launchd_runs_the_update(mac, capfd):
+    assert _run(mac) == 0
+    out = capfd.readouterr().out
+    for name, _step in ci.STEPS:
+        assert re.search(rf"^ok   {name} \(", out, re.M)
+    uid = os.getuid()
+    clone = shlex.quote(str(mac.home / "embeddington"))
+    old = (
+        f"30 3 * * * PATH=/usr/local/bin:$PATH; cd {clone} && set -a && . consumer/.env && "
+        "set +a && .venv/bin/embeddington-setup --yes >> $HOME/embeddington-update.log 2>&1\n"
+    )
+    assert (mac.state / "crontab-before").read_text() == FOREIGN + old
+    assert (mac.state / "crontab").read_text() == FOREIGN
+    asked = _calls(mac, "embeddington")
+    moving = asked.index(["propose", "schedule-move", "--json"])
+    assert asked[moving + 1] == ["approve", "schedule-move-0a1b2c"]
+    assert asked[moving + 2][0] == "check"  # after the run that launchd started
+    assert ["kickstart", f"gui/{uid}/{LABEL}"] in _calls(mac, "launchctl")
+    assert ["print", f"gui/{uid}/{LABEL}"] in _calls(mac, "launchctl")
+    plist = mac.home / "Library/LaunchAgents" / f"{LABEL}.plist"
+    assert _calls(mac, "plutil") == [["-lint", str(plist)]]
+
+
+NIGHTLY_FAULTS = {
+    "no-desktop": "nobody is logged in on this Mac's desktop, so launchd can't be tried",
+    "approve-fails": "exit code 3",
+    "no-plist": "the agent's file isn't there",
+    "plist-refused": "plutil -lint",
+    "wrong-time": "not at 03:30",
+    "not-loaded": "launchd has no job",
+    "foreign-line-gone": "the crontab line that isn't embeddington's is gone",
+    "old-line-left": "the old crontab line is still there",
+    "kickstart-fails": "kickstart",
+    "run-never-starts": "didn't end in",
+    "record-unchanged": "recorded no update",
+    "crontab-refused": "couldn't read the crontab (EMB-62)",
+}
+
+
+@pytest.mark.parametrize(("fault", "said"), NIGHTLY_FAULTS.items())
+def test_each_way_the_nightly_update_can_be_wrong_is_named(mac, capfd, monkeypatch, fault, said):
+    if fault == "run-never-starts":
+        monkeypatch.setattr(ci, "COMMAND_TIMEOUT", 1)
+        (mac.home / "embeddington-update.log").write_text(
+            "".join(f"nightly line {n};\n" for n in range(100))
+        )
+    assert _run(mac, fault) == 1
+    failed, out = _failure(capfd)
+    assert failed.startswith("FAIL nightly: ") and said in failed
+    if fault == "no-desktop":
+        assert not _calls(mac, "crontab")
+    if fault in ("run-never-starts", "record-unchanged", "crontab-refused"):
+        assert "nightly line 99;" in out and "nightly line 61;" in out
+        assert "nightly line 59;" not in out
+    else:
+        assert "nightly line" not in out
+
+
+@pytest.mark.parametrize(
+    "fault, said", [("agent-stays", f"{LABEL}.plist"), ("job-stays", "launchd job")]
+)
+def test_an_uninstall_that_leaves_the_agent_turns_a_mac_red(mac, capfd, fault, said):
+    assert _run(mac, fault) == 1
+    failed, _out = _failure(capfd)
+    assert failed.startswith("FAIL uninstall: the uninstall left: ") and said in failed
+
+
+def test_the_names_it_looks_for_are_the_installers_own():
+    from installer import launchd, update_record
+    from installer.engine import history
+
+    assert ci.LABEL == launchd.LABEL
+    assert (ci.RECORD_NAME, ci.HISTORY_NAME) == (update_record.RECORD_NAME, history.NAME)
+
+
+def test_the_real_parser_and_documents_fit_the_move(
+    machine,  # noqa: F811
+    capfd,
+):
+    from installer import command
+
+    command._build_parser().parse_args(["propose", "schedule-move", "--json"])
+    command._build_parser().parse_args(["approve", "schedule-move-0a1b2c"])
+    m = machine()
+    code, doc = run_json(["propose", "path-entry", "--json"], m.deps, capfd)[:2]
+    assert code == 3 and doc["proposal"]["id"].startswith("path-entry-")
+
+
+# --- answering at a terminal --------------------------------------------------------------
+
+ASKS_A_TERMINAL = """
+import sys
+if not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)):
+    sys.exit(9)
+print("Apply this change?", end=" ", flush=True)
+said = input()
+print("got", repr(said), file=sys.stderr)
+"""
+
+
+def _plain(tmp_path):
+    return ci.Machine(ROOT, {"HOME": str(tmp_path), "PATH": os.defpath}, tmp_path)
+
+
+def test_answer_types_at_a_command_that_asks_only_a_terminal(tmp_path, capfd):
+    said = _plain(tmp_path).answer("y", sys.executable, "-c", ASKS_A_TERMINAL)
+    assert "Apply this change?" in said and "got 'y'" in said
+    assert "got 'y'" in capfd.readouterr().out  # the job's log has it too
+
+
+def test_answer_fails_as_run_does(tmp_path):
+    m = _plain(tmp_path)
+    with pytest.raises(ci.Wrong, match="(?s)exit code 4: .*not today"):
+        m.answer("y", sys.executable, "-c", "print('not today'); raise SystemExit(4)")
+    with pytest.raises(ci.Wrong, match="didn't start"):
+        m.answer("y", tmp_path / "no-such-program")
+
+
+def test_answer_never_waits_longer_than_its_limit(tmp_path):
+    began = time.monotonic()
+    with pytest.raises(ci.Wrong, match="took more than 1 seconds"):
+        _plain(tmp_path).answer("y", sys.executable, "-c", "import time; time.sleep(30)", timeout=1)
+    assert time.monotonic() - began < 10
+
+
+def test_answer_ends_with_its_command_though_a_child_holds_the_terminal(tmp_path):
+    code = (
+        "import subprocess, sys\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(5)'])\n"
+        "print('done')\n"
+    )
+    began = time.monotonic()
+    assert "done" in _plain(tmp_path).answer("y", sys.executable, "-c", code)
+    assert time.monotonic() - began < 4
