@@ -31,6 +31,7 @@ from tests.installer.engine.test_release_changes import sized_stack
 from tests.installer.test_cli import ALL_GOOD, console
 from tests.installer.test_release_wizard import real_import
 from tests.releases import fixtures as fx
+from tests.releases.test_update import _deletes_in_a, _with_diffs
 
 REPAIR = ("mode=repair",)
 STACK_DOWN = InstallState(True, False, False, False, True, True)
@@ -252,6 +253,70 @@ def test_a_repair_connects_a_claude_code_that_was_turned_down_before(broken):
     assert mcp_adds(b.run) == []
     assert clean(apply(b, *REPAIR))
     assert len(mcp_adds(b.run)) == 1
+
+
+# ---- a repair that also brought newer data ---------------------------------------------------
+
+
+def _said_of_the_data(doc):
+    return [line for line in doc["receipt"] if line.startswith("Your data was brought up to date")]
+
+
+def _imported(*rows):
+    """The import's result on the feeds per release; a row is ``(release, outcome, applied)``."""
+    card = SetupError("EMB-41", "The download failed.", "Run it again.")
+    outcomes = [
+        {"release": name, "outcome": outcome, "applied": applied, "mode": "pinned"}
+        | {"card": card if outcome == "failed" else None}
+        for name, outcome, applied in rows
+    ]
+    return {"mode": "releases", "applied": 0, "cursor": None, "releases": {"outcomes": outcomes}}
+
+
+def test_a_repair_applies_what_was_published_since_and_says_so_once(broken, tmp_path):
+    b = broken()
+    held_stack = _release_install(b, tmp_path, "a")
+    assert _said_of_the_data(apply(b, *REPAIR)) == []
+    before = held_stack.qdrant.point_count()
+    _with_diffs(held_stack, tmp_path, "a", _deletes_in_a())
+    repaired = apply(b, *REPAIR)
+    assert clean(repaired) and held_stack.qdrant.point_count() == before - 1
+    assert _said_of_the_data(repaired) == ["Your data was brought up to date: a (1 update)."]
+    assert _said_of_the_data(apply(b, *REPAIR)) == []
+
+
+BRAZIL, ZURICH = ("brazil", "updated", 2), ("zurich", "updated", 1)
+
+
+@pytest.mark.parametrize(
+    "result, said",
+    [
+        (_imported(BRAZIL, ZURICH), ": brazil (2 updates), zurich (1 update)."),
+        (_imported(("brazil", "up-to-date", 0), ZURICH), ": zurich (1 update)."),
+        (_imported(("brazil", "up-to-date", 0)), None),
+        (_imported(("australia", "failed", 0), BRAZIL), ": brazil (2 updates)."),
+        (_imported(("australia", "failed", 1)), None),  # it broke off after its first update
+        (_imported(("australia", "added", 1)), None),  # it wasn't there to bring up to date
+        ({"mode": "diffs", "applied": 2, "cursor": "abc"}, " (2 updates)."),
+        ({"mode": "diffs", "applied": 1, "cursor": "abc"}, " (1 update)."),
+        ({"mode": "up_to_date", "applied": 0, "cursor": "abc"}, None),
+    ],
+)
+def test_a_repair_says_when_it_brought_newer_data(broken, result, said):
+    b = broken()
+    b.deps["run_import"] = lambda *_a, **_k: result
+    lines = [] if said is None else ["Your data was brought up to date" + said]
+    assert _said_of_the_data(apply(b, *REPAIR)) == lines
+    assert _said_of_the_data(apply(b, "mode=update")) == []
+
+
+def test_a_repair_that_stops_after_it_brought_newer_data_says_so_too(broken):
+    b = broken()
+    b.deps["run_import"] = lambda *_a, **_k: _imported(BRAZIL)
+    b.rec.fail_at = "proof"
+    doc = apply(b, *REPAIR)
+    assert doc["exit_code"] == 1 and not clean(doc)
+    assert _said_of_the_data(doc) == ["Your data was brought up to date: brazil (2 updates)."]
 
 
 # ---- a Qdrant that gets its key from a repair ------------------------------------------------

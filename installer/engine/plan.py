@@ -1036,6 +1036,7 @@ def _run_wizard(ctx, job, argv, steps, mode, log, on_step=None):
         _say_gathered_releases(job, raised)
     if code == 0 and not raised:
         job.receipt.append(_DONE.get(mode, _INSTALLED))
+        _say_newer_data(job, mode)
         _say_release_notes(job)
         return True
     failed_releases = [] if raised else _failed_releases(job.import_result)
@@ -1043,9 +1044,11 @@ def _run_wizard(ctx, job, argv, steps, mode, log, on_step=None):
         # R79: the run finished and only releases failed (the wizard exits 1 for that,
         # R76). Name each with its card; the steps after the run still go ahead.
         _say_failed_releases(job, mode, failed_releases)
+        _say_newer_data(job, mode)
         _say_release_notes(job)
         return True
     job.failed = True
+    _say_newer_data(job, mode)
     if not raised:
         job.receipt.append("The run didn't finish, and it gave no error.")
     if log is not None and log.enabled:
@@ -1089,6 +1092,28 @@ def _say_gathered_releases(job, raised):
         job.errors.append(cards.card(err))
         job.receipt.append(f"{err.code}: {err.friendly}")
         job.receipt.append(f"To fix it: {err.fix}")
+
+
+def _say_newer_data(job, mode):
+    """Receipt the updates a repair applied: it brings newer data as an update does.
+
+    Only a repair says it here; an update is run for its data. A release that failed isn't
+    named, also when it broke off after its first update: its own lines say what happened.
+    """
+    if mode != "repair":
+        return
+    result = job.import_result or {}
+    if result.get("releases"):
+        rows = [r for r in result["releases"].get("outcomes", []) if r["outcome"] == "updated"]
+        named = ", ".join(f"{row['release']} ({_updates(row['applied'])})" for row in rows)
+        if named:
+            job.receipt.append(f"Your data was brought up to date: {named}.")
+    elif result.get("applied"):
+        job.receipt.append(f"Your data was brought up to date ({_updates(result['applied'])}).")
+
+
+def _updates(count):
+    return f"{count} update" if count == 1 else f"{count} updates"
 
 
 def _say_release_notes(job):
