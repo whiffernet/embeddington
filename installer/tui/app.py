@@ -9,6 +9,9 @@ theme picked there lasts for this session only and is never saved.
 Below 80×24 a notice covers the current screen, as a layer on it: the screen underneath
 stays mounted and keeps working, and comes back as it was when the window grows.
 
+The app ends with `UNINSTALL` when the person chose to uninstall: `installer.command` then runs
+``embeddington uninstall`` in the same terminal. The app itself removes nothing.
+
 No freezes: engine reads run in ``@work(thread=True)`` workers and post back with
 ``call_from_thread``; nothing here changes screens from a timer.
 """
@@ -37,6 +40,8 @@ from installer.tui.themes import DEFAULT_THEME, THEMES
 
 MIN_WIDTH, MIN_HEIGHT = 80, 24
 CONTROL_MODE = "control"
+UNINSTALL = "uninstall"
+"""What the app returns when the command is to ask about an uninstall now."""
 SIZE_NOTICE = "Make the window at least 80×24 — it's {width}×{height} now."
 
 
@@ -89,7 +94,7 @@ class ThemePicker(ModalScreen[str | None]):
         self.dismiss(None)
 
 
-class EmbeddingtonApp(App[None]):
+class EmbeddingtonApp(App[str]):
     """The embeddington terminal app.
 
     Attributes:
@@ -180,6 +185,10 @@ class EmbeddingtonApp(App[None]):
                 screen.ask_to_stop()
                 return
         self.exit()
+
+    def close_for_uninstall(self) -> None:
+        """End the app with `UNINSTALL`: the command asks its questions in the terminal."""
+        self.exit(UNINSTALL)
 
     def show_control_center(self) -> None:
         """Make the control center the app's only screen, after the install's receipt.
