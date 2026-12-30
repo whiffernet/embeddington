@@ -49,7 +49,7 @@ class Router:
         self.compose_rc = compose_rc
         self.compose_err = compose_err
 
-    def __call__(self, cmd, *, cwd=None, env=None, timeout=None, stream=False, stdin_devnull=False):
+    def __call__(self, cmd, *, timeout=None, stream=False, **_how):
         self.calls.append({"cmd": list(cmd), "timeout": timeout, "stream": stream})
         if cmd[:3] == ["docker", "compose", "logs"]:
             if self.compose_error is not None:

@@ -16,6 +16,7 @@ from consumer import state_paths
 from installer import ui
 from installer.errors import Evidence, SetupError
 from installer.runlog import redact_urls
+from installer.runner import TimeoutExpired
 
 CRON_MARKER = "embeddington-consume"  # legacy name kept for back-compat imports
 CRON_MARKERS = ("embeddington-setup", "embeddington-consume")
@@ -227,7 +228,8 @@ def cron_line_present(run):
 
     Used to decide whether the wizard should OFFER auto-updates (it shouldn't
     re-nag a user who already enabled them). A missing crontab binary or an empty
-    crontab both read as "not present". Never raises.
+    crontab both read as "not present". Never raises, unless ``run`` has a time limit of its
+    own: a crontab that wasn't read in time isn't one without our line.
 
     Args:
         run: runner.run-compatible callable.
@@ -239,6 +241,8 @@ def cron_line_present(run):
     try:
         res = run(["crontab", "-l"])
         return res.rc == 0 and has_live_line(res.out)
+    except TimeoutExpired:
+        raise
     except Exception:  # noqa: BLE001 - best-effort detection must never raise
         return False
 
@@ -264,7 +268,7 @@ def installed_time(run):
     Reads ``crontab -l`` the way `cron_line_present` does and looks at the first
     embeddington line (any CRON_MARKERS entry) that is not commented out. Only plain
     integer minute and hour fields count: ``*/5``, ``*`` and lists give None, as do
-    out-of-range numbers. Never raises.
+    out-of-range numbers. Raises only what `cron_line_present` does.
 
     Args:
         run: runner.run-compatible callable.
@@ -276,6 +280,8 @@ def installed_time(run):
     try:
         res = run(["crontab", "-l"])
         return _time_in(res.out) if res.rc == 0 else None
+    except TimeoutExpired:
+        raise
     except Exception:  # noqa: BLE001 - best-effort detection must never raise
         return None
 

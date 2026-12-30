@@ -5,7 +5,8 @@
 so its keys are a contract: ``schema`` is bumped when one is renamed or removed.
 
 A field the machine cannot actually know says so ("unknown", None) instead of guessing:
-a daemon that did not answer means the containers' state is unknown, not "down".
+a daemon that did not answer means the containers' state is unknown, not "down". The same goes
+for a program that ran out of the time limit a caller's ``run`` can have.
 """
 
 import os
@@ -26,6 +27,7 @@ from installer import (
     network_access,
     update_record,
 )
+from installer.runner import in_time
 
 STATUS_SCHEMA = 1
 _NO_NEW_CODE = "The last update couldn't bring new code. "
@@ -100,9 +102,12 @@ def _claude(deps, repo_root, env, home, platform):
     """The ``claude`` section: Claude Code and Desktop wiring, interpreter health, contact."""
     expected = mcp_env.mcp_python(repo_root)
     on_path = shutil.which("claude", path=env.get("PATH")) is not None
-    registered = deps["registration"]() if on_path else None
+    late = object()
+    registered = in_time(deps["registration"], late) if on_path else None
     if not on_path:
         code = "not installed"
+    elif registered is late:
+        code, registered = "unknown", None
     else:
         code = "registered" if registered is not None else "not registered"
 
@@ -288,7 +293,7 @@ def _code_stuck(deps, env):
     """What keeps new code out since the last update, and the line about it for ``fix``."""
     from installer.engine import edits_change
 
-    count, waiting, why = deps["own_edits"]()
+    count, waiting, why = in_time(deps["own_edits"], (0, None, None))
     if count:
         return "edits", f"{edits_change.keep_out(count)} {edits_change.advice(waiting, env)}"
     todo = "see why, run: embeddington news" if why else "try again, run: embeddington update"
@@ -366,7 +371,7 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
         "last": (record or {}).get("at"),
         "tier": tier,
         "days": days,
-        "schedule": schedule_label(deps),
+        "schedule": in_time(lambda: schedule_label(deps), "unknown"),
     }
     code_line = None
     if update_record.code_is_stuck(record):
@@ -430,7 +435,7 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
     doc = {
         "schema": STATUS_SCHEMA,
         "install_path": str(repo_root),
-        "version": update_record.clone_version(repo_root, run),
+        "version": in_time(lambda: update_record.clone_version(repo_root, run), "unknown"),
         "stack": {
             "docker": docker,
             "qdrant": qdrant,

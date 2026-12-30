@@ -107,6 +107,24 @@ def run(
         return RunResult(127, "", f"command not found: {cmd[0]}")
 
 
+def in_time(ask, otherwise):
+    """What ``ask()`` returns, or ``otherwise`` when a time limit ended what it ran.
+
+    For what only looks. Without a limit on its ``run``, `ask` is waited for as ever.
+
+    Args:
+        ask: Callable without arguments.
+        otherwise: What to go on with when nothing is known.
+
+    Returns:
+        One of the two.
+    """
+    try:
+        return ask()
+    except TimeoutExpired:
+        return otherwise
+
+
 def _end_group(proc):
     """End the group ``proc`` leads: asked first, so git clears its lock files, then killed."""
     try:

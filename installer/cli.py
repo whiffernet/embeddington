@@ -448,7 +448,7 @@ def _move_due(run, repo_root):
     )
 
 
-def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
+def _production_deps(repo_root, args, run=None, note=None, *, propose=None, reading=None):
     """The real step functions, partially applied with production wiring.
 
     Args:
@@ -466,6 +466,8 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
             the steps are built, so replacing ``deps["propose"]`` afterwards, or in a copy,
             doesn't reach the ladder: a caller that wants no proposals passes one here
             (``install --answers`` does).
+        reading: the `installer.engine.reading.Reading` these steps look for, whose limits
+            the stores get too (default: none, and the stores may take as long as they need).
     """
     from consumer import writers
     from embeddington.apply import schema_names
@@ -473,10 +475,12 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
     run = runner.run if run is None else run
     note = (lambda _text: None) if note is None else note
 
+    limit = {} if reading is None else {"timeout": reading.store_seconds}
+
     def counters():
         password = stack.read_password(repo_root / "consumer" / ".env")
         qdrant = writers.QdrantConsumerWriter.connect(
-            import_step.QDRANT_URL, import_step.COLLECTION
+            import_step.QDRANT_URL, import_step.COLLECTION, **limit
         )
         # Doctor/proof-of-life must count the collections this install's stores are
         # CURRENTLY named for -- a v3 install's entities live in entities_v3, and
@@ -491,7 +495,10 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
             password,
             entities=names["entities"],
             relationships=names["relationships"],
+            **limit,
         )
+        if reading is not None:
+            return reading.watch(qdrant.point_count), reading.watch(arango.entity_count)
         return qdrant.point_count, arango.entity_count
 
     def detect(_console):

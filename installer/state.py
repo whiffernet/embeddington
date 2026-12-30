@@ -12,8 +12,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from consumer import state_paths
-from installer import claude_step, mcp_env, stack
+from installer import claude_step, docker_probe, mcp_env, stack
 from installer.errors import SetupError
+from installer.runner import RunResult, in_time
 
 
 @dataclass(frozen=True)
@@ -292,7 +293,9 @@ def detect_state(
     # missing binary (runner.run's contract); any other non-zero is a daemon that is not
     # answering. Querying compose in that state buys a guaranteed failure and a confusing
     # error line, so skip it and report the container state as unknown-hence-not-running.
-    info = run(["docker", "info"])
+    # Only what is read for a screen gives its `run` a time limit; the flows wait.
+    no_answer = RunResult(docker_probe.RC_TIMEOUT, "", "")
+    info = in_time(lambda: run(["docker", "info"]), no_answer)
     docker_present = info.rc != 127
     docker_reachable = info.rc == 0
 
@@ -336,7 +339,7 @@ def detect_state(
     # the one .mcp.json launches — and the repo's own `mcp/` directory (no __init__.py)
     # is importable as a namespace package, so find_spec("mcp") can report success on a
     # machine with no SDK installed at all. Ask the interpreter that does the work.
-    mcp_deps = mcp_env.mcp_deps_installed(run, repo_root)
+    mcp_deps = in_time(lambda: mcp_env.mcp_deps_installed(run, repo_root), False)
     return InstallState(
         env_present,
         containers_running,
@@ -347,7 +350,7 @@ def detect_state(
         docker_present,
         docker_reachable,
         _mcp_password_resolvable(repo_root),
-        claude_step.user_scope_present(run),
+        in_time(lambda: claude_step.user_scope_present(run), False),
         frozenset(services),
         services_known,
         stores_read,

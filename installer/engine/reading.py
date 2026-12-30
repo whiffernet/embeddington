@@ -5,7 +5,9 @@ would keep them all waiting. The limits are given here, on the reading's side. A
 update, a repair and an uninstall use many of the same functions, and there a slow answer is
 worth waiting for: they never come through this module.
 
-A reading that runs out of time is an error like any other. `ran_out` makes its card.
+A reading that runs out of time is an error like any other, and `ran_out` makes its card. The
+metrics document has a place for each section's. For the status document, whose steps go on when
+one answer is missing, a `Reading` keeps them.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ import dataclasses
 import itertools
 
 from installer import runner
+from installer.engine import cards
 from installer.errors import SetupError
 
 COMMAND_SECONDS = 30
@@ -25,6 +28,34 @@ _BUSY = "It may only be busy: try again in a few minutes. If it keeps happening,
 _STORES = {
     ("httpx", "TimeoutException"): ("Qdrant", "qdrant"),
     ("requests", "Timeout"): ("ArangoDB", "arango"),
+}
+# program -> (the status document's section it is asked for, the card's code, what happened,
+# what to do when it keeps happening). Any other program isn't asked for anything shown.
+_PROGRAMS = {
+    "docker": (
+        "stack",
+        "EMB-21",
+        "The container runtime didn't answer",
+        "restart your container runtime, then run `embeddington start`.",
+    ),
+    "claude": (
+        "claude",
+        "EMB-52",
+        "Claude Code didn't answer",
+        "run `{asked}` in a terminal to see what it waits for.",
+    ),
+    "crontab": (
+        "updates",
+        "EMB-62",
+        "Your crontab couldn't be read",
+        "run `crontab -l` in a terminal to see what it waits for.",
+    ),
+    "git": (
+        "updates",
+        "EMB-99",
+        "git didn't answer",
+        "run `git status` in the embeddington folder to see what it waits for.",
+    ),
 }
 
 
@@ -56,12 +87,64 @@ def ran_out(exc: BaseException) -> SetupError | None:
         The card, which says what didn't answer and after how many seconds; None when ``exc``
         is anything else.
     """
+    found = _late(exc)
+    return None if found is None else found[1]
+
+
+class Reading:
+    """One reading under time limits, and the card of each section that ran out of them.
+
+    Attributes:
+        ctx: The context to read with (see `limited`).
+        store_seconds: How long one call to a store may take.
+        unavailable: The card of what ran out, by section of the status document. A section
+            has one, for what ran out first: the rest often follows from it.
+    """
+
+    def __init__(self, ctx) -> None:
+        """Begin a reading.
+
+        Args:
+            ctx: The EngineContext.
+        """
+        within = limited(ctx)
+        self.ctx = dataclasses.replace(within, run=self.watch(within.run))
+        self.store_seconds = STORE_SECONDS
+        self.unavailable: dict[str, dict] = {}
+
+    def watch(self, ask):
+        """``ask``, with a note taken when it runs out of time; it raises as before.
+
+        Args:
+            ask: Any callable of the reading.
+
+        Returns:
+            The callable to use in its place.
+        """
+
+        def watched(*args, **how):
+            try:
+                return ask(*args, **how)
+            except Exception as exc:
+                found = _late(exc)
+                if found is not None:
+                    self.unavailable.setdefault(found[0], cards.card(found[1]))
+                raise
+
+        return watched
+
+
+def _late(exc: BaseException) -> tuple[str, SetupError] | None:
+    """The section and the card of what ran out of time, or None."""
     if isinstance(exc, runner.TimeoutExpired):
+        if exc.cmd[0] not in _PROGRAMS:
+            return None
+        section, code, what, advice = _PROGRAMS[exc.cmd[0]]
         asked = " ".join(itertools.takewhile(lambda word: not word.startswith("-"), exc.cmd))
-        return SetupError(
-            "EMB-21",
-            f"The container runtime didn't answer within {exc.timeout:g} seconds ({asked}).",
-            f"{_BUSY}restart your container runtime, then run `embeddington start`.",
+        return section, SetupError(
+            code,
+            f"{what} within {exc.timeout:g} seconds{f' ({asked})' if ' ' in asked else ''}.",
+            _BUSY + advice.format(asked=asked),
         )
     raised = getattr(exc, "source", exc)  # Qdrant's client wraps what its HTTP library raised
     for kind in type(raised).__mro__:
@@ -69,7 +152,7 @@ def ran_out(exc: BaseException) -> SetupError | None:
         if store:
             name, service = store
             command = f"embeddington logs --service {service}"
-            return SetupError(
+            return "stack", SetupError(
                 "EMB-31",
                 f"{name} didn't answer within {STORE_SECONDS:g} seconds.",
                 f"{_BUSY}see what it says: {command}",

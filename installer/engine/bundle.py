@@ -35,7 +35,7 @@ from datetime import timezone
 from pathlib import Path
 
 from installer import background, mcp_clients, mcp_env, runlog, update_record
-from installer.engine import cards, display, files, history, pending, personal, settings
+from installer.engine import cards, display, files, history, pending, personal, reading, settings
 from installer.engine.findings import collect_findings, findings_to_json
 from installer.errors import SetupError
 
@@ -594,15 +594,22 @@ def _settings(ctx):
 
 
 def _status_doc(ctx, deps):
+    return _read_status(reading.Reading(ctx), deps)
+
+
+def _read_status(late, deps=None):
+    """The status document as `late` lets it be read, which notes what ran out of time."""
     from installer import status
 
+    ctx = late.ctx
     if deps is None:
         import argparse
 
         from installer import cli
 
         # Shaped like parsed args: the proposal queue reads args.yes. A bundle never says yes.
-        deps = cli._production_deps(ctx.repo_root, argparse.Namespace(yes=False), ctx.run)
+        args = argparse.Namespace(yes=False)
+        deps = cli._production_deps(ctx.repo_root, args, ctx.run, reading=late)
     return status.collect_status(
         deps,
         run=ctx.run,
