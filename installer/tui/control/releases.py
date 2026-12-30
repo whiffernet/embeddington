@@ -56,11 +56,11 @@ from textual.widgets import Button, DataTable, Static
 from installer.tui.bridge import BridgeError, Offered, clean, human_size, one_line, status_words
 from installer.tui.control import common
 from installer.tui.control.common import (
-    FlowFinished,
     FlowRunMixin,
     broken_panel,
     count,
     flow_card,
+    read_after_review,
     relative_time,
     unexpected_card,
 )
@@ -686,10 +686,7 @@ class ReleasesTab(FlowRunMixin, VerticalScroll):
             self._begin("drop", name, ["releases", "drop", name, "--yes", "--json"])
 
     def _review_closed(self, result: str | None) -> None:
-        """The review closed: read again, and tell the other tabs when something was decided."""
+        """The review closed: read again."""
         self._reviewing = False
-        if not self.is_attached:
-            return
-        self.refresh_data()
-        if result is not None:
-            self.post_message(FlowFinished("review"))
+        if self.is_attached:
+            read_after_review(self, result)

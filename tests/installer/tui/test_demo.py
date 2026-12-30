@@ -7,7 +7,7 @@ from textual.app import App
 
 from installer.tui import demo
 from installer.tui.app import EmbeddingtonApp
-from installer.tui.bridge import BridgeError, Route
+from installer.tui.bridge import Bridge, BridgeError, Route
 from installer.tui.demo import FakeBridge, FakeFlowRunner, block, line, result, sleep, step
 from installer.tui.flows import FlowResult
 
@@ -31,6 +31,15 @@ def test_canned_data_covers_every_tab():
     assert b.check_dir("~/embeddington")
     assert b.installed() is True
     assert b.news()["waiting"] and b.news()["notes"]
+
+
+def test_the_double_has_every_method_of_the_bridge():
+    """A screen that calls one the double lacks would break in the demo and nowhere else."""
+    public = {name for name in vars(Bridge) if not name.startswith("_")}
+    assert "new_round" in public and public <= set(dir(FakeBridge))
+    b = FakeBridge()
+    b.new_round()
+    assert b.calls == []  # nothing to share: every call is answered from the canned data
 
 
 def test_calls_are_recorded_and_failures_injected():

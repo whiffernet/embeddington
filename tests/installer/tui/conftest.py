@@ -10,8 +10,11 @@ mounting, so a key pressed next lands where the test means it to.
 """
 
 import asyncio
+import copy
+import threading
 import time
 from collections.abc import Awaitable, Callable
+from concurrent.futures import Future
 
 import pytest
 from textual.app import App
@@ -19,6 +22,7 @@ from textual.pilot import Pilot
 from textual.screen import Screen
 from textual.widget import Widget
 
+from installer.tui import bridge as bridge_module
 from tests.installer.engine.conftest import ctx_factory, fake  # noqa: F401 - shared fixtures
 
 HARNESS_CLOSE = -1
@@ -188,3 +192,100 @@ def reads_in_flight(app: App) -> bool:
         Whether a tab has a read in flight.
     """
     return any(getattr(node, "_inflight", None) for node in app.screen.query("*"))
+
+
+# ---- reads that a test holds ---------------------------------------------------------------
+
+WAIT = 5
+"""Seconds a step of a test with threads may take before the test gives up."""
+
+
+class HeldReads:
+    """An engine read that ends only when the test lets it. Call number N answers ``n: N``.
+
+    Attributes:
+        began: One event per call, set once that call is under way.
+        let_go: One event per call; the call ends when it is set.
+        fail: What a call raises, by its number (from 1).
+        count: How many calls there were.
+    """
+
+    def __init__(self, answer: dict | None = None, *, calls: int = 20) -> None:
+        """Hold every read until it is let go.
+
+        Args:
+            answer: The rest of what each call answers.
+            calls: The most calls the test may see.
+        """
+        self.began = [threading.Event() for _ in range(calls)]
+        self.let_go = [threading.Event() for _ in range(calls)]
+        self.fail: dict[int, BaseException] = {}
+        self.count = 0
+        self._answer = answer or {}
+        self._counting = threading.Lock()
+
+    def __call__(self, *_args, **_how) -> dict:
+        """Be the engine's function: wait to be let go, then answer or fail."""
+        with self._counting:
+            self.count += 1
+            number = self.count
+        self.began[number - 1].set()
+        assert self.let_go[number - 1].wait(WAIT), f"read {number} was never let go"
+        if number in self.fail:
+            raise self.fail[number]
+        return {**copy.deepcopy(self._answer), "n": number}
+
+    def open_all(self) -> None:
+        """Let every read end, the ones to come too."""
+        for gate in self.let_go:
+            gate.set()
+
+
+class Joined:
+    """Who waits for a read of the bridge that somebody else is making (see `joined`)."""
+
+    def __init__(self) -> None:
+        """Nobody waits yet."""
+        self._reads: list[Future] = []
+        self._changed = threading.Condition()
+
+    def future(self) -> type[Future]:
+        """The class the bridge makes its reads from: it says who waits for one."""
+        outer = self
+
+        class Watched(Future):
+            waiting = 0
+
+            def exception(self, timeout=None):
+                if not self.done():
+                    with outer._changed:
+                        self.waiting += 1
+                        outer._reads.append(self)
+                        outer._changed.notify_all()
+                return super().exception(timeout)
+
+        return Watched
+
+    def waiting(self) -> int:
+        """The most callers that wait for one read right now."""
+        return max((read.waiting for read in self._reads if not read.done()), default=0)
+
+    def wait_for(self, callers: int) -> bool:
+        """Wait until so many wait for one read.
+
+        Args:
+            callers: How many, without the one that reads.
+
+        Returns:
+            Whether they do; False when it took too long.
+        """
+        with self._changed:
+            return self._changed.wait_for(lambda: self.waiting() == callers, WAIT)
+
+
+@pytest.fixture
+def joined(monkeypatch) -> Joined:
+    """Says how many callers wait for a read of the bridge that another caller is making."""
+    watch = Joined()
+    monkeypatch.setattr(bridge_module, "Future", watch.future())
+    return watch

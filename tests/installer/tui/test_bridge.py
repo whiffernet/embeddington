@@ -2,8 +2,7 @@
 
 import copy
 import dataclasses
-import threading
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -17,6 +16,7 @@ from installer.tui.bridge import Bridge, BridgeError, quiet_context
 from installer.tui.demo import FakeBridge
 from tests.installer.conftest import FakeRun
 from tests.installer.engine.conftest import FIXED_NOW
+from tests.installer.tui.conftest import WAIT, HeldReads
 from tests.installer.uninstall_box import Box
 
 
@@ -381,46 +381,12 @@ SHARED = {
     "metrics": "installer.engine.metrics.collect",
     "status": "installer.engine.bundle.status_document",
 }
-WAIT = 5  # seconds a step may take before the test gives up; no test waits this long to pass
-
-
-class HeldReads:
-    """An engine read that ends only when the test lets it; call number N answers ``n: N``.
-
-    Attributes:
-        began: One event per call, set once that call is under way.
-        let_go: One event per call; the call ends when it is set.
-        fail: What a call raises, by its number (from 1).
-        count: How many calls there were.
-    """
-
-    def __init__(self, calls=3):
-        self.began = [threading.Event() for _ in range(calls)]
-        self.let_go = [threading.Event() for _ in range(calls)]
-        self.fail = {}
-        self.count = 0
-        self._counting = threading.Lock()
-
-    def __call__(self, *_args, **_how):
-        with self._counting:
-            self.count += 1
-            number = self.count
-        self.began[number - 1].set()
-        assert self.let_go[number - 1].wait(WAIT), f"read {number} was never let go"
-        if number in self.fail:
-            raise self.fail[number]
-        return {"n": number, "graph": [{"release": "a", "points": number}]}
-
-    def open_all(self):
-        """Let every read end."""
-        for gate in self.let_go:
-            gate.set()
 
 
 @pytest.fixture
 def held():
     """Reads the test holds."""
-    return HeldReads()
+    return HeldReads({"graph": [{"release": "a", "points": 5}]})
 
 
 @pytest.fixture
@@ -429,21 +395,6 @@ def threads(held):
     with ThreadPoolExecutor(8) as pool:
         yield pool
         held.open_all()
-
-
-@pytest.fixture
-def joined(monkeypatch):
-    """Released once by each caller that waits for a read somebody else is making."""
-    waiting = threading.Semaphore(0)
-
-    class Watched(Future):
-        def exception(self, timeout=None):
-            if not self.done():
-                waiting.release()
-            return super().exception(timeout)
-
-    monkeypatch.setattr(bridge, "Future", Watched, raising=False)
-    return waiting
 
 
 def ask_together(b, name, threads, held, joined, callers=5):
@@ -455,8 +406,7 @@ def ask_together(b, name, threads, held, joined, callers=5):
     asked = [threads.submit(getattr(b, name))]
     assert held.began[0].wait(WAIT)
     asked += [threads.submit(getattr(b, name)) for _ in range(callers - 1)]
-    for _ in range(callers - 1):
-        assert joined.acquire(timeout=WAIT), "a caller didn't wait for the read that is going"
+    assert joined.wait_for(callers - 1), "a caller didn't wait for the read that is going"
     return asked
 
 

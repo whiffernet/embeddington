@@ -3,7 +3,7 @@
 A tab is a widget built by a function in `TAB_BUILDERS` (see `installer.tui.control`). It
 may define ``refresh_data()``, which the shell calls on mount, on ``r`` and whenever a flow
 finishes, and it may post `CountsChanged` to update the ``Errors (N)`` and ``Pending (N)``
-tab labels.
+tab labels. A tab that refreshes itself, after something it did, goes through `read_anew`.
 """
 
 from __future__ import annotations
@@ -121,6 +121,31 @@ class FlowFinished(Message):
     def __init__(self, verb: str) -> None:
         super().__init__()
         self.verb = verb
+
+
+def read_anew(tab: Any) -> None:
+    """Refresh one tab after something it did, in a round of its own.
+
+    The bridge answers a whole round from one read, and that can be from before what the tab did.
+
+    Args:
+        tab: The tab: it has ``bridge`` and ``refresh_data()``.
+    """
+    tab.bridge.new_round()
+    tab.refresh_data()
+
+
+def read_after_review(tab: Any, result: str | None) -> None:
+    """Refresh after a review closed: the whole app when something was decided, else this tab.
+
+    Args:
+        tab: The tab that opened the review.
+        result: What the review closed with: None when the change was left waiting.
+    """
+    if result is None:
+        read_anew(tab)
+    else:  # the control center then refreshes every tab, this one too: once, not twice
+        tab.post_message(FlowFinished("review"))
 
 
 class TabPlaceholder(Static):
@@ -680,15 +705,12 @@ class SaveSettingMixin:
             self.app.notify(WAITING_TEXT, markup=False)
         else:
             self.app.notify("Saved.", markup=False)
-        self.refresh_data()
+        read_anew(self)
 
     def _setting_reviewed(self, result: str | None) -> None:
-        """The review closed: read again, and tell the other tabs when something was decided."""
-        if not self.is_attached:
-            return
-        self.refresh_data()
-        if result is not None:
-            self.post_message(FlowFinished("review"))
+        """The review closed: read again."""
+        if self.is_attached:
+            read_after_review(self, result)
 
 
 class CodeLine(Horizontal):

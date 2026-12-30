@@ -2,13 +2,34 @@
 
 import pytest
 from textual.command import CommandList, CommandPalette
+from textual.widgets import Button, Static
 
+from installer.errors import SetupError
 from installer.tui.app import EmbeddingtonApp, SizeNotice, ThemePicker
+from installer.tui.bridge import Bridge, BridgeError
 from installer.tui.control import ControlCenter
-from installer.tui.demo import FakeBridge, FakeFlowRunner
+from installer.tui.control.claude import ClaudeTab
+from installer.tui.control.containers import ContainersTab
+from installer.tui.control.data import DataTab
+from installer.tui.control.home import HomeTab
+from installer.tui.control.paths import PathsTab
+from installer.tui.control.pending import PendingTab
+from installer.tui.control.releases import ReleasesTab
+from installer.tui.control.updates import UpdatesTab
+from installer.tui.demo import CHECK_DOC, FakeBridge, FakeFlowRunner, result
 from installer.tui.install import InstallFlow, WelcomeScreen
+from installer.tui.review import ReviewModal
 from installer.tui.themes import DEFAULT_THEME, THEMES
-from tests.installer.tui.conftest import mounted, on_top, press_within, ready, run_app, wait_until
+from tests.installer.tui.conftest import (
+    HeldReads,
+    mounted,
+    on_top,
+    press_within,
+    reads_in_flight,
+    ready,
+    run_app,
+    wait_until,
+)
 
 FIELDS = (
     "primary",
@@ -271,3 +292,275 @@ def test_q_quits_from_control():
 
     run_app(app, scenario)
     assert app.return_code == 0
+
+
+# ---- one read per refresh: the real bridge under the whole app -----------------------------
+
+METRICS_TABS = (HomeTab, DataTab, ContainersTab, PathsTab, ReleasesTab)
+STATUS_TABS = (HomeTab, UpdatesTab, ClaudeTab, ReleasesTab)
+
+
+class Engine:
+    """The real `Bridge` on an engine whose slow reads the test holds.
+
+    Attributes:
+        bridge: The bridge.
+        metrics: `metrics.collect`, held.
+        status: `bundle.status_document`, held.
+    """
+
+    def __init__(self, ctx, monkeypatch) -> None:
+        canned = FakeBridge()
+        self.bridge = Bridge(ctx)
+        self.metrics = HeldReads(canned.metrics())
+        self.status = HeldReads(canned.status())
+        # The rest would look at this computer, or at the network. What isn't here reads files
+        # under the state folder, which is the test's own.
+        for target, answer in {
+            "metrics.collect": self.metrics,
+            "bundle.status_document": self.status,
+            "bundle.logs_report": lambda *_, **__: canned.logs("qdrant", 5),
+            "findings.collect_findings": lambda *_: canned.findings(),
+            "settings.view": lambda *_: canned.settings(),
+            "paths.check_install_dir": lambda *_, **__: [],
+        }.items():
+            monkeypatch.setattr(f"installer.engine.{target}", answer)
+        monkeypatch.setattr(
+            "installer.release_choice.read_offered", lambda *_: canned.offered_releases()
+        )
+
+    def reads(self):
+        """How often metrics and status were read."""
+        return self.metrics.count, self.status.count
+
+
+@pytest.fixture
+def engine(ctx_factory, monkeypatch):
+    """An engine whose reads the test holds; none is left waiting when the test ends."""
+    made = Engine(ctx_factory(), monkeypatch)
+    yield made
+    made.metrics.open_all()
+    made.status.open_all()
+
+
+def read_numbers(app, source, tabs):
+    """Which read each tab shows for ``source``: its number, or a failed one's code."""
+    shown = [app.screen.query_one(tab).data.get(source) for tab in tabs]
+    return [one.card["code"] if isinstance(one, BridgeError) else one["n"] for one in shown]
+
+
+async def all_read(pilot):
+    """Wait until the control center is up and no tab waits for a read."""
+    await wait_until(pilot, lambda: on_top(pilot.app, ControlCenter))
+    tabs = {*METRICS_TABS, *STATUS_TABS}
+    await wait_until(pilot, lambda: all(pilot.app.screen.query_one(tab).data for tab in tabs))
+    await wait_until(pilot, lambda: not reads_in_flight(pilot.app))
+
+
+async def all_wait_again(pilot):
+    """Wait until every tab with metrics was told to read again while it still reads."""
+    tabs = [pilot.app.screen.query_one(tab) for tab in METRICS_TABS]
+    await wait_until(pilot, lambda: all("metrics" in tab._again for tab in tabs))
+
+
+def test_r_asks_the_engine_once_for_the_whole_app(engine):
+    app = EmbeddingtonApp(engine.bridge, FakeFlowRunner())
+    engine.metrics.open_all()
+    engine.status.open_all()
+
+    async def scenario(pilot):
+        await all_read(pilot)
+        assert engine.reads() == (1, 1)
+        await press_within(pilot, "r")
+        await all_read(pilot)
+        assert engine.reads() == (2, 2)
+        assert read_numbers(app, "metrics", METRICS_TABS) == [2] * 5
+        assert read_numbers(app, "status", STATUS_TABS) == [2] * 4
+
+    run_app(app, scenario)
+
+
+def test_a_finished_run_makes_the_whole_app_read_once(engine):
+    app = EmbeddingtonApp(engine.bridge, FakeFlowRunner([[result(0, CHECK_DOC)]]))
+    engine.metrics.open_all()
+    engine.status.open_all()
+
+    async def scenario(pilot):
+        await all_read(pilot)
+        await press_within(pilot, "c")
+        await wait_until(pilot, lambda: engine.metrics.count > 1)
+        await all_read(pilot)
+        assert engine.reads() == (2, 2)
+        assert read_numbers(app, "metrics", METRICS_TABS) == [2] * 5
+
+    run_app(app, scenario)
+
+
+@pytest.mark.parametrize("why", ["a run ends", "r"])
+def test_a_refresh_during_an_older_read_ends_with_the_newer_answer(engine, why):
+    flows = FakeFlowRunner([[result(0, CHECK_DOC)]])
+    app = EmbeddingtonApp(engine.bridge, flows)
+    engine.status.open_all()
+
+    async def scenario(pilot):
+        await wait_until(pilot, engine.metrics.began[0].is_set)
+        await press_within(pilot, "c" if why == "a run ends" else "r")
+        await all_wait_again(pilot)
+        assert not flows.running
+        engine.metrics.let_go[0].set()  # what was true before
+        await wait_until(pilot, lambda: engine.metrics.count == 2)
+        engine.metrics.let_go[1].set()  # what is true now
+        await all_read(pilot)
+        assert read_numbers(app, "metrics", METRICS_TABS) == [2] * 5
+        assert engine.metrics.count == 2
+
+    run_app(app, scenario)
+
+
+def test_a_failed_shared_read_shows_on_every_tab_and_r_asks_again(engine):
+    app = EmbeddingtonApp(engine.bridge, FakeFlowRunner())
+    engine.metrics.fail[1] = SetupError("EMB-21", "The runtime didn't answer.", "Start it.")
+    engine.metrics.open_all()
+    engine.status.open_all()
+
+    def tabs_with_the_card():
+        """The tabs that say it, as a card or (Releases) in a line under the table."""
+        tabs = [app.screen.query_one(tab) for tab in METRICS_TABS]
+        return [t for t in tabs if any("EMB-21" in str(s.render()) for s in t.query(Static))]
+
+    async def scenario(pilot):
+        await all_read(pilot)
+        assert read_numbers(app, "metrics", METRICS_TABS) == ["EMB-21"] * 5
+        await wait_until(pilot, lambda: len(tabs_with_the_card()) == 5)
+        assert engine.metrics.count == 1
+        await press_within(pilot, "r")
+        await all_read(pilot)
+        assert read_numbers(app, "metrics", METRICS_TABS) == [2] * 5
+        await wait_until(pilot, lambda: not tabs_with_the_card())
+
+    run_app(app, scenario)
+
+
+def test_the_app_closes_while_its_tabs_wait_for_one_read(engine, joined):
+    app = EmbeddingtonApp(engine.bridge, FakeFlowRunner())
+    engine.status.open_all()
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: joined.waiting() == 4)
+        await press_within(pilot, "q")
+        await wait_until(pilot, lambda: not app.is_running)
+        assert engine.metrics.count == 1 and not engine.metrics.let_go[0].is_set()
+        engine.metrics.let_go[0].set()  # one read ends, and with it every thread that is left
+
+    run_app(app, scenario)
+    assert app.return_code == 0
+    assert engine.metrics.count == 1
+
+
+# ---- a tab that refreshes itself after an action starts a round first ----------------------
+
+
+class Rounds(FakeBridge):
+    """The demo's bridge, with the start of each round in its ``calls``."""
+
+    def new_round(self):
+        super().new_round()
+        self.calls.append(("new_round", ()))
+
+
+SHARED_READS = ("status", "metrics")
+
+
+def reads_and_rounds(bridge, since):
+    """The rounds and the shared reads among the calls from number ``since`` on, in order."""
+    names = [name for name, _ in bridge.calls[since:]]
+    return [name for name in names if name in (*SHARED_READS, "new_round")]
+
+
+async def open_review(pilot, tab):
+    """Have ``tab`` put a change in Pending, and wait for its review."""
+    app = pilot.app
+    if isinstance(tab, ReleasesTab):
+        await wait_until(pilot, lambda: ready(tab))
+        tab._begin("add", "brazil", ["releases", "add", "brazil", "--yes", "--json"])
+    elif isinstance(tab, ClaudeTab):
+        tab.start_flow("desktop")
+    else:
+        tab.save_setting("updates.enabled", "off")
+    await wait_until(pilot, lambda: on_top(app, ReviewModal))
+    await wait_until(pilot, lambda: not app.screen.query_one("#approve", Button).disabled)
+    # The run that led here, or the save, has made its own tabs read: let that end first.
+    await wait_until(pilot, lambda: not any(t._inflight for t in app.screen_stack[0]._tabs))
+
+
+def app_with_a_change(tab):
+    """An app whose ``tab`` finds a change to review, once `open_review` is called."""
+    bridge = Rounds()
+    waiting = bridge.proposals[0].id
+    doc = {
+        ReleasesTab: {"kind": "release-change", "proposal_id": waiting},
+        ClaudeTab: {"kind": "propose", "proposal": {"id": waiting, "status": "pending"}},
+    }.get(tab)
+    flows = FakeFlowRunner([[result(3, {"schema": 1, **doc})]] if doc else None)
+    return EmbeddingtonApp(bridge, flows), bridge
+
+
+def test_a_saved_setting_starts_a_round_before_its_tab_reads():
+    bridge = Rounds()
+    app = EmbeddingtonApp(bridge, FakeFlowRunner())
+
+    async def scenario(pilot):
+        await all_read(pilot)
+        since = len(bridge.calls)
+        app.screen.query_one(UpdatesTab).save_setting("updates.time", "07:30")
+        await wait_until(pilot, lambda: reads_and_rounds(bridge, since)[-1:] == ["status"])
+        await all_read(pilot)
+        assert bridge.calls[since] == ("set_setting", ("updates.time", "07:30"))
+        assert reads_and_rounds(bridge, since) == ["new_round", "status"]
+
+    run_app(app, scenario)
+
+
+@pytest.mark.parametrize("kind", [UpdatesTab, ClaudeTab, ReleasesTab])
+def test_a_review_left_alone_starts_a_round_before_its_tab_reads(kind):
+    app, bridge = app_with_a_change(kind)
+
+    async def scenario(pilot):
+        await all_read(pilot)
+        tab = app.screen.query_one(kind)
+        await open_review(pilot, tab)
+        since = len(bridge.calls)
+        await press_within(pilot, "escape")
+        await wait_until(pilot, lambda: "status" in reads_and_rounds(bridge, since))
+        await all_read(pilot)
+        first, *reads = reads_and_rounds(bridge, since)
+        assert first == "new_round" and "new_round" not in reads
+        assert sorted(reads) == sorted(s for s in SHARED_READS if s in tab.data)
+
+    run_app(app, scenario)
+
+
+@pytest.mark.parametrize("kind", [UpdatesTab, ClaudeTab, ReleasesTab, PendingTab])
+def test_a_decided_review_is_one_round_for_the_whole_app(kind):
+    app, bridge = app_with_a_change(kind)
+
+    async def scenario(pilot):
+        await all_read(pilot)
+        tab = app.screen.query_one(kind)
+        if kind is PendingTab:
+            await wait_until(pilot, lambda: tab._selected_waiting() is not None)
+            tab._review()
+            await wait_until(pilot, lambda: on_top(app, ReviewModal))
+            await wait_until(pilot, lambda: not app.screen.query_one("#approve", Button).disabled)
+        else:
+            await open_review(pilot, tab)
+        since = len(bridge.calls)
+        app.screen.query_one("#approve", Button).press()
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
+        await wait_until(pilot, lambda: "metrics" in reads_and_rounds(bridge, since))
+        await all_read(pilot)
+        first, *reads = reads_and_rounds(bridge, since)
+        assert first == "new_round"
+        assert sorted(reads) == ["metrics"] * 5 + ["status"] * 4
+
+    run_app(app, scenario)

@@ -5,7 +5,8 @@ digit keys 1-9). Each tab's widget comes from `TAB_BUILDERS`, a mapping of nav i
 function ``(control_center) -> Widget``; a nav id with no entry gets a labelled placeholder.
 **To plug in a tab, add its builder here** (import its module, add one line to the dict); the
 widget may define ``refresh_data()`` and may post `CountsChanged`. Reads refresh on mount,
-on ``r`` and whenever a tab posts `FlowFinished`.
+on ``r`` and whenever a tab posts `FlowFinished`. Each refresh is a round of the bridge: tabs
+that show the same document share one read of it.
 
 Home keys: ``u`` update now, ``c`` health check, ``b`` copy for Claude (they work only
 while Home is the open tab; ``u`` also on Updates and ``b`` on Errors), ``r`` read
@@ -213,6 +214,7 @@ class ControlCenter(Screen):
         What was found before is dropped, because an update may have run since, or the edits
         that stopped one may be out of the way.
         """
+        self.bridge.new_round()
         if self.updates is not None:
             self.updates.drop_news()
         for widget in self._tab_widgets():

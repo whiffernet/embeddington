@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- **FIX: the app answers faster on a busy computer** (#203). On every refresh, each tab asked the databases and the container runtime for itself, so they had to answer the same questions up to five times at once. The app now asks once per refresh.
 - **NEW: repair embeddington from the app** (#216). Home has a **Repair** button that re-checks every part and fixes what is broken, without a command to look up. Your data stays and is brought up to date, as in an update. The **Errors** tab has it too, under each error that a repair can fix.
 - **NEW: uninstall embeddington from the app** (#216). **Uninstall…** on the Paths tab shows what embeddington has on your computer. If you go on, the app closes and your terminal asks before it removes anything, as `embeddington uninstall` does.
 - **FIX: a repair builds and starts the containers again, also when they are running** (#216). When a new version's image failed to build in an update, the old containers kept running, and a repair said it was finished without trying the build again.

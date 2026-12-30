@@ -646,6 +646,9 @@ class FakeBridge:
         self.scripted: dict[str, list[Any]] = {}
         self._next_id = 0
 
+    def new_round(self) -> None:
+        """Nothing to do: every call is answered from the canned data."""
+
     def add_proposal(
         self, pid: str, kind: str, title: str, *, params: dict | None = None
     ) -> Proposal:
