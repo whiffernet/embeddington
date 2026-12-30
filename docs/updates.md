@@ -118,9 +118,13 @@ macOS's scheduler, launchd, runs the update:
 
 The commands above set it up and change it. Don't write its agent file by hand.
 
-**A Mac set up by an older version is still on cron.** The next update puts the move to launchd
-in Pending: approve it with the command it prints, or in the app. A no is kept, and cron goes
-on. A Mac you use only over SSH stays on cron and isn't asked.
+**A Mac set up by an older version is still on cron.** The first update brings the new code,
+and the one after it puts the move to launchd in Pending: approve it with the command it
+prints, or in the app. A no is kept, and cron goes on. A Mac you use only over SSH stays on
+cron and isn't asked.
+
+**A new Mac you use only over SSH:** say no to daily updates there and write the crontab line
+from the next section by hand; `crontab` works without a desktop login.
 
 ### By hand, on Linux and WSL2
 
@@ -147,8 +151,8 @@ it; in one you write by hand, put `EMBEDDINGTON_HOME=<that dir>` right before
 ### Is it running?
 
 A scheduled update that fails does so silently: the cron daemon isn't running, macOS won't let a
-background job read the folder, the computer was asleep at that time (cron skips it) or off, the
-WSL2 distro was shut down. So the install records each successful run, and tells you when they
+background job read the folder, the computer was asleep at that time (cron skips it) or off,
+nobody is logged in on a Mac's desktop, the WSL2 distro was shut down. So the install records each successful run, and tells you when they
 stop:
 
 ```bash
@@ -179,10 +183,9 @@ Each platform has a wrinkle worth knowing:
   Drive**, the nightly `cd` into it can be blocked and the update does nothing. Install
   somewhere like `~/embeddington` or `~/code/embeddington`. The installer warns before cloning
   into one of those folders, and on every run if you are already in one; if that is you,
-  [move the folder](#moving-the-install-folder) (or grant Full Disk Access to the program that
-  runs the update), and until then update by hand. A Mac
-  [still on cron](#on-a-mac) may also see `crontab` itself refused: grant your terminal app
-  **Full Disk Access** (System Settings → Privacy & Security) and try again.
+  [move the folder](#moving-the-install-folder), and until then update by hand. A Mac may also
+  see `crontab` itself refused: grant your terminal app **Full Disk Access** (System Settings →
+  Privacy & Security) and try again.
 - **WSL2:** a crontab entry only fires while the distro is running, and WSL2 shuts the
   distro down when idle and does not launch it at boot. For reliable 06:00 updates you
   need `systemd=true` in `/etc/wsl.conf` **and** something keeping the distro alive (e.g.

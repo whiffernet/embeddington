@@ -82,7 +82,7 @@ it:
 | `install_path`                  | Where this clone is, so a re-run of the one-line install finds it                                                                                |
 | `mcp_clients.json`              | Which Claude apps have connected to the tools, and when                                                                                          |
 | `desktop/`                      | The Claude Desktop extension the installer builds                                                                                                |
-| `declined.json`                 | The offers you said no to (a release you left out, dropped or rejected, the `PATH` line), so that no update makes them again                     |
+| `declined.json`                 | The offers you said no to (a release you left out, dropped or rejected, the `PATH` line, the move to launchd), so no update offers them again    |
 | `desktop_offer_declined.json`   | Present once you said no to Claude Desktop on an update                                                                                          |
 | `bundles/`                      | The reports `embeddington bundle` writes                                                                                                         |
 
@@ -94,9 +94,8 @@ hold.
 > **Careful with `$EMBEDDINGTON_HOME` / `$XDG_DATA_HOME`.** If you export either one from
 > `.bashrc` (or a login profile), **cron does not inherit it** — cron starts a bare shell.
 > So the installer writes your state directory into the nightly crontab line, as
-> `EMBEDDINGTON_HOME=<dir>` right before the command. launchd doesn't inherit your shell's
-> variables either, so on a Mac the agent holds the state directory too.
-> A line from before it did that, or one you wrote without it, looks in `~/.local/share/embeddington/` and finds neither the cursor
+> `EMBEDDINGTON_HOME=<dir>` right before the command. A line from before it did that, or one
+> you wrote without it, looks in `~/.local/share/embeddington/` and finds neither the cursor
 > nor the release state (`releases/state.json`) your interactive shell has been maintaining.
 > On either kind of install it takes the single-release path and stops with the "already
 > has N points" refusal (exit 3, [EMB-43](troubleshooting.md#emb-43)); nothing is changed.
@@ -105,6 +104,8 @@ hold.
 > On an install that holds releases, never answer that refusal with `--force-baseline`: from the
 > wrong state directory it can't see your releases, and would re-restore the
 > single-release baseline into your stores.
+> launchd doesn't inherit your shell's variables either, so on a Mac the agent holds the state
+> directory too.
 
 ## Who can connect
 

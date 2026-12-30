@@ -559,6 +559,12 @@ def test_ordinary_folders_are_left_alone(path):
     assert not _protected(path)
 
 
+def test_a_protected_folder_is_only_ever_to_be_moved():
+    """Full Disk Access isn't a way out: nobody can tell which program would need it."""
+    lines = (Path(__file__).resolve().parents[1] / "install.sh").read_text().splitlines()
+    assert not [line for line in lines if line.lstrip().startswith("say ") and "Full Disk" in line]
+
+
 def test_the_check_is_macos_only():
     """Linux has no equivalent restriction; warning there would be noise."""
     assert not _protected(

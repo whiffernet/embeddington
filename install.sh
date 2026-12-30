@@ -837,8 +837,7 @@ if is_protected_macos_path "$DIR"; then
     say "     Background jobs can't read it, so the nightly auto-update never runs — you"
     say "     will need to re-run this installer by hand to get updates. To fix it: move"
     say "     the folder somewhere like \$HOME/embeddington and run this installer again (it"
-    say "     asks where the folder went), or grant Full Disk Access to the program that"
-    say "     runs the update (System Settings -> Privacy & Security)."
+    say "     asks where the folder went)."
     say ""
   elif [ "$INTERACTIVE" -eq 1 ] && [ -z "$YES" ] && [ -z "$ANSWERS" ]; then
     say ""
