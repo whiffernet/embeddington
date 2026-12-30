@@ -888,7 +888,7 @@ def offer_desktop_wiring(
             "config", server == THIS_INSTALL, tuple(plan.foreign), server == UNKNOWN_SERVER
         )
 
-    question = "Add embeddington to Claude Desktop?"
+    question, default = "Add embeddington to Claude Desktop?", True
     if plan.replaces is None:
         console.print(
             "Claude Desktop can search the graph too: I'll build a small extension and open "
@@ -896,6 +896,8 @@ def offer_desktop_wiring(
         )
     else:
         question = "Point Claude Desktop at this embeddington?"
+        # Enter alone never takes Desktop away from an install that is still there.
+        default = mcp_clients.is_gone(plan.replaces + _SERVER_PATH)
         console.print(
             f"Claude Desktop is set to run the embeddington in {plan.replaces}. I can change its "
             f"config to run this one, in {repo_root}.",
@@ -903,7 +905,7 @@ def offer_desktop_wiring(
             highlight=False,
             soft_wrap=True,
         )
-    if not ui.confirm(console, question, default=True, input_fn=input_fn):
+    if not ui.confirm(console, question, default=default, input_fn=input_fn):
         return DesktopResult("skipped", False)
 
     flow = {"input_fn": input_fn, "read_clients": read_clients, "sleep": sleep, "now": now}

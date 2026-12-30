@@ -1063,6 +1063,20 @@ def test_an_entry_for_another_folder_is_pointed_here_after_a_preview(tmp_path, k
     assert backup.read_text() == before
 
 
+@pytest.mark.parametrize("kind, outcome", [("another", "skipped"), ("gone", "manual")])
+def test_enter_takes_desktop_from_a_folder_that_is_gone_but_not_from_an_install(
+    tmp_path, kind, outcome
+):
+    spec, _folder = _entry_for(kind, tmp_path)
+    before = _config({"embeddington-local": spec})
+    home = mac_home(tmp_path, before)
+    got, out = offer(tmp_path, run=Mac(), term=Terminal(["", "n"]), home=home)
+    assert got == desktop.DesktopResult(outcome, False)
+    asked = "[y/N]" if kind == "another" else "[Y/n]"
+    assert f"Point Claude Desktop at this embeddington? {asked}" in " ".join(out.split())
+    assert (home / CONFIG_REL).read_text() == before
+
+
 def test_saying_no_to_the_new_folder_leaves_the_entry_and_says_what_to_replace(tmp_path):
     spec, _folder = _entry_for("another", tmp_path)
     before = _config({"embeddington-local": spec})
