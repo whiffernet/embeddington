@@ -4,7 +4,6 @@ import io
 import json
 import os
 import select
-import signal
 
 import pytest
 from rich.console import Console
@@ -159,30 +158,6 @@ def test_any_other_end_of_the_app_uninstalls_nothing(monkeypatch, result, code, 
     asked = _app_that_ends(monkeypatch, result, code)
     assert run([], Recorder(state=ALL_GOOD)) == exits
     assert asked == []
-
-
-def test_the_questions_dont_inherit_the_apps_answer_to_ctrl_z(monkeypatch):
-    """Textual leaves its handlers in place; a resumed question would start the screen again."""
-    _patch_front_end(monkeypatch, "tui", installed=True)
-    stops = (signal.SIGTSTP, signal.SIGCONT)
-    before = [signal.getsignal(s) for s in stops]
-    seen = []
-
-    def ends(self):
-        for s in stops:
-            signal.signal(s, lambda *_: None)
-        return "uninstall"
-
-    monkeypatch.setattr(_FakeApp, "run", ends)
-    monkeypatch.setattr(
-        cli, "main", lambda *_a, **_k: seen.extend(signal.getsignal(s) for s in stops) or 0
-    )
-    try:
-        assert run([], Recorder(state=ALL_GOOD)) == 0
-        assert seen == before
-    finally:
-        for s, handler in zip(stops, before, strict=True):
-            signal.signal(s, handler)
 
 
 @pytest.mark.parametrize("argv, left", [([], ""), (["uninstall"], "y\n")], ids=["app", "typed"])

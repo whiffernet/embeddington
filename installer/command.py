@@ -33,7 +33,6 @@ import contextlib
 import importlib
 import json
 import os
-import signal
 import sys
 import termios
 
@@ -316,13 +315,8 @@ def _run_app(repo_root, *, start, console, deps, input_fn):
         except BridgeError:
             start = "install"
     app = EmbeddingtonApp(bridge, FlowRunner(), start=start)
-    # Textual leaves its handlers for these in place. At one of the questions, Ctrl-Z and `fg`
-    # would then start the app's screen again.
-    before = {s: signal.getsignal(s) for s in (signal.SIGTSTP, signal.SIGCONT)}
     if app.run() != UNINSTALL or app.return_code:
         return app.return_code or 0
-    for s, handler in before.items():
-        signal.signal(s, handler)
     return main(["uninstall"], console=console, deps=deps, input_fn=_from_now_on(input_fn))
 
 

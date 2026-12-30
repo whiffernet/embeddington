@@ -4,6 +4,8 @@ Nothing here can reach a real uninstall: the app runs on the demo's doubles, and
 on through the command use the made-up machine of `tests.installer.uninstall_box`.
 """
 
+import contextlib
+import signal
 import threading
 
 import pytest
@@ -168,6 +170,30 @@ def test_only_an_end_that_leads_to_the_questions_says_so(monkeypatch, capsys, en
     assert make_app().run() == end
     line = "The app has closed. It finishes what it was still reading, then the questions start.\n"
     assert capsys.readouterr().out == (line if says else "")
+
+
+@pytest.mark.parametrize("end", ["uninstall", None, OSError("the terminal is gone")])
+def test_the_apps_answers_to_ctrl_z_and_to_going_on_end_with_it(monkeypatch, end):
+    """Textual leaves them in place: going on after the end would start the screen again."""
+    stops = (signal.SIGTSTP, signal.SIGCONT)
+    before = [signal.getsignal(s) for s in stops]
+
+    async def ended(self, **_how):
+        for s in stops:
+            signal.signal(s, lambda *_: None)
+        if isinstance(end, OSError):
+            raise end
+        self.exit(end)
+        return self.return_value
+
+    monkeypatch.setattr(App, "run_async", ended)
+    try:
+        with contextlib.suppress(OSError):
+            assert make_app().run() == end
+        assert [signal.getsignal(s) for s in stops] == before
+    finally:
+        for s, handler in zip(stops, before, strict=True):
+            signal.signal(s, handler)
 
 
 def test_quitting_from_the_window_is_no_way_on():

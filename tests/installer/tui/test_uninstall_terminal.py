@@ -4,12 +4,14 @@ A pty, the real app in it, and the command that follows; the machine is made up.
 environment is made from scratch and its first act is a guard (see ``uninstall_terminal.py``).
 """
 
+import contextlib
 import fcntl
 import json
 import os
 import pty
 import re
 import select
+import signal
 import struct
 import subprocess
 import sys
@@ -28,6 +30,8 @@ ASKED = re.compile(r"\[y/N\] $|to confirm: $")
 FIRST = "Stop and remove the containers (docker compose down)? [y/N] "
 CLOSED = "The app has closed. It finishes what it was still reading, then the questions start."
 SCREEN_ON, SCREEN_OFF = "\x1b[?1049h", "\x1b[?1049l"
+# A shell with the child as its job. Ctrl-Z stops the job, and the shell brings it back.
+SHELL = ["/bin/bash", "--noprofile", "--norc", "-c", 'set -m; "$@"; echo stopped; fg', "-"]
 
 
 def plain(text):
@@ -38,7 +42,7 @@ def plain(text):
 class Terminal:
     """A terminal with the child on it, read and typed at from here."""
 
-    def __init__(self, folder, mode):
+    def __init__(self, folder, mode, shell=()):
         self.folder, self.shown = folder, ""
         self.ours, theirs = pty.openpty()
         fcntl.ioctl(theirs, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 100, 0, 0))
@@ -53,7 +57,7 @@ class Terminal:
             "TERM": "xterm-256color",
         }
         self.child = subprocess.Popen(
-            [sys.executable, "-m", CHILD, str(folder), mode],
+            [*shell, sys.executable, "-m", CHILD, str(folder), mode],
             cwd=ROOT,
             env=env,
             stdin=theirs,
@@ -68,10 +72,21 @@ class Terminal:
         return self
 
     def __exit__(self, *_exc):
+        # A child that a failed test leaves behind could keep a processor busy for good.
+        with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+            pid = int((self.folder / "pid").read_text())
+            if os.getsid(pid) == self.child.pid:  # still ours, also behind a shell
+                os.kill(pid, signal.SIGKILL)
         if self.child.poll() is None:
             self.child.kill()
         self.child.wait()
+        if self.ours is not None:
+            os.close(self.ours)
+
+    def close_the_window(self):
+        """Hang up, as a terminal does when its window is closed."""
         os.close(self.ours)
+        self.ours = None
 
     def after_the_app(self):
         """What a person reads below the app, once its screen is gone."""
@@ -141,6 +156,14 @@ def waits_for_the_reading(terminal):
     quiet = time.monotonic() + 0.5
     terminal.until(lambda: time.monotonic() > quiet)
     assert terminal.after_the_app().strip() == CLOSED
+
+
+def waits_after_quitting(terminal):
+    """The app is off the screen, and the terminal says nothing for half a second."""
+    terminal.until(lambda: SCREEN_OFF in terminal.shown)
+    quiet = time.monotonic() + 0.5
+    terminal.until(lambda: time.monotonic() > quiet)
+    assert terminal.after_the_app().strip() == ""
 
 
 def waits_for_the_list(terminal):
@@ -214,6 +237,36 @@ def test_what_is_typed_before_the_first_question_answers_none(tmp_path, mode, wa
         assert code == 0 and "Removed: nothing" in terminal.after_the_app()
     assert report["questions"] == QUESTIONS and report["same_files"] and report["deleted"] == []
     assert report["strangers"] == []
+
+
+@pytest.mark.parametrize(
+    "mode, waits", [("slow", waits_for_the_reading), ("quit", waits_after_quitting)]
+)
+def test_a_window_closed_while_the_app_finishes_its_reading_ends_it(tmp_path, mode, waits):
+    with Terminal(tmp_path, mode) as terminal:
+        waits(terminal)
+        terminal.close_the_window()
+        terminal.let_it_go_on()
+        terminal.child.wait(10)
+    report = json.loads((tmp_path / "report.json").read_text())
+    assert report["held"] == report["let_go"] > 0 and report["questions"] == 0
+    assert report["same_files"] and report["deleted"] == [] and report["calls"] == []
+
+
+@pytest.mark.skipif(not os.access(SHELL[0], os.X_OK), reason="needs a shell with jobs")
+def test_ctrl_z_and_fg_while_the_app_finishes_its_reading_leave_the_questions(tmp_path):
+    with Terminal(tmp_path, "slow", SHELL) as terminal:
+        waits_for_the_reading(terminal)
+        terminal.type("\x1a")
+        terminal.until(lambda: "stopped" in terminal.after_the_app())
+        terminal.let_it_go_on()
+        assert terminal.question().endswith(FIRST)
+        terminal.type("\n" * QUESTIONS)
+        code, report = terminal.end()
+        assert code == 0 and "Removed: nothing" in terminal.after_the_app()
+        assert terminal.shown.count(SCREEN_ON) == terminal.shown.count(SCREEN_OFF) == 1
+    assert report["questions"] == QUESTIONS and report["echo"] and report["lines"]
+    assert report["same_files"] and report["deleted"] == [] and report["strangers"] == []
 
 
 def test_ctrl_c_while_the_app_finishes_its_reading_asks_nothing(tmp_path):

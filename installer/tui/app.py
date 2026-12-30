@@ -41,9 +41,9 @@ from installer.tui.themes import DEFAULT_THEME, THEMES
 MIN_WIDTH, MIN_HEIGHT = 80, 24
 CONTROL_MODE = "control"
 UNINSTALL = "uninstall"
+"""What the app returns when the command is to ask about an uninstall now."""
 # Some readings take a minute, and by then nothing else is on the screen.
 CLOSED = "The app has closed. It finishes what it was still reading, then the questions start."
-"""What the app returns when the command is to ask about an uninstall now."""
 SIZE_NOTICE = "Make the window at least 80×24 — it's {width}×{height} now."
 
 
@@ -201,7 +201,9 @@ class EmbeddingtonApp(App[str]):
         """Run the app; when it ended with `UNINSTALL`, say in the terminal what comes now.
 
         Textual has given the terminal back by the end of this. `run` returns later: the event
-        loop first waits for the threads of the readings that still go on.
+        loop first waits for the threads of the readings that still go on. Textual's handlers for
+        SIGTSTP and SIGCONT must not outlast the app: the second starts its screen again, on `fg`
+        and also when the window is closed, and then the process never ends.
 
         Args:
             how: As for `textual.app.App.run_async`.
@@ -209,7 +211,13 @@ class EmbeddingtonApp(App[str]):
         Returns:
             What the app ended with.
         """
-        ended = await super().run_async(**how)
+        before = {s: signal.getsignal(s) for s in (signal.SIGTSTP, signal.SIGCONT)}
+        try:
+            ended = await super().run_async(**how)
+        finally:
+            for s, handler in before.items():
+                if signal.getsignal(s) is not handler:
+                    signal.signal(s, handler)
         if ended == UNINSTALL and not self.return_code:
             print(self.parting, flush=True)
         return ended

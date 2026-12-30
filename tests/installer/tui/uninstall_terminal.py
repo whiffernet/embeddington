@@ -1,10 +1,11 @@
 """``embeddington`` on a real terminal and a made-up machine, for the test that uninstalls from it.
 
 Usage: ``uninstall_terminal.py FOLDER MODE``. MODE is ``app`` (open the app, choose Uninstall there
-and go on), ``slow`` (the same, and a reading ends once FOLDER.go-on is there), ``listing`` (the
-same, and the command's list waits for that file), ``command`` (``embeddington uninstall`` as
-typed), or ``program`` or ``file``, which try the guard. The questions are answered on the terminal.
-``FOLDER/report.json`` says at the end how it went.
+and go on), ``slow`` (the same, and a reading ends once FOLDER.go-on is there), ``quit`` (that
+reading too, but the app is quit the ordinary way), ``listing`` (as ``app``, and the command's list
+waits for that file), ``command`` (``embeddington uninstall`` as typed), or ``program`` or
+``file``, which try the guard. The questions are answered on the terminal. ``FOLDER/pid`` says
+which process this is, and ``FOLDER/report.json`` at the end how it went.
 
 Nothing real is in reach. The first thing here is a guard that ends this process on a program that
 is started, a connection, and a file written or removed outside FOLDER; it writes down which.
@@ -54,6 +55,8 @@ def _guard(event, args):
 
 
 sys.addaudithook(_guard)
+with open(os.path.join(FOLDER, "pid"), "w", encoding="utf-8") as own:
+    own.write(str(os.getpid()))
 if sys.argv[2] == "program":
     os.execv("/no/such/program", ["program"])
 if sys.argv[2] == "file":
@@ -144,6 +147,16 @@ async def choose_uninstall(pilot):
         app.exit(return_code=96)
 
 
+async def quit_while_reading(pilot):
+    """Quit the ordinary way, with the slow reading still going on."""
+    try:
+        await wait_until(pilot, lambda: report.get("held"))
+        await press_within(pilot, "q")
+    except BaseException as exc:  # as above
+        report["failed"] = repr(exc)
+        pilot.app.exit(return_code=96)
+
+
 def answer():
     """Read an answer from the terminal, as `input` does, and note how the terminal is."""
     report["questions"] += 1
@@ -166,10 +179,11 @@ cli._production_deps = refuse
 cli._repo_root = lambda: box.repo
 tui.choose_front_end = lambda **_how: "tui"
 EngineContext.production = classmethod(lambda cls, *_a, **_k: None)
-bridge_module.Bridge = lambda _ctx: SlowBridge() if MODE == "slow" else FakeBridge()
+bridge_module.Bridge = lambda _ctx: SlowBridge() if MODE in ("slow", "quit") else FakeBridge()
 flows_module.FlowRunner = FakeFlowRunner
 real_run = app_module.EmbeddingtonApp.run
-app_module.EmbeddingtonApp.run = lambda self: real_run(self, auto_pilot=choose_uninstall)
+pilot_of_the_app = quit_while_reading if MODE == "quit" else choose_uninstall
+app_module.EmbeddingtonApp.run = lambda self: real_run(self, auto_pilot=pilot_of_the_app)
 
 deps = make_deps(Recorder(state=ALL_GOOD)) | {"run_uninstall": box.uninstall}
 code = command.main(["uninstall"] if MODE == "command" else [], deps=deps, input_fn=answer)
