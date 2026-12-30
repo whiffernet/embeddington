@@ -77,6 +77,18 @@ class CountsChanged(Message):
         self.pending = pending
 
 
+class FlowStarted(Message):
+    """A tab's child flow (update, check) began.
+
+    Attributes:
+        verb: The flow's verb, such as ``update``.
+    """
+
+    def __init__(self, verb: str) -> None:
+        super().__init__()
+        self.verb = verb
+
+
 class FlowFinished(Message):
     """A tab's child flow (update, check) ended; every tab reads its data again.
 
@@ -361,6 +373,7 @@ class FlowRunMixin:
         self.query_one("#run-result").remove_children()
         self.query_one("#run-panel").add_class("shown")
         self.flow_started()
+        self.post_message(FlowStarted(verb))
         self.screen.refresh_bindings()
         self._run_flow(verb)
 

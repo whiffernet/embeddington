@@ -13,7 +13,8 @@ child through the flow runner with its step lane, as Home's ``u`` does, one run 
 
 **What's new** is a fourth read, ``bridge.news()``. It asks GitHub, so only the button makes it:
 not the tab opening, not ``r``, not the end of a run. Its panel is hidden until then and keeps
-the last answer until the next press.
+the last answer until the next press. An update, started on any tab, drops the answer and hides
+the panel, and an answer that was still on its way then is never shown.
 
 Every worker result and every callback first checks the tab is still attached, so a late
 answer after the tab is gone changes nothing. All text from the engine is untrusted: it is
@@ -174,6 +175,7 @@ class UpdatesTab(FlowRunMixin, SaveSettingMixin, VerticalScroll):
         self.data: dict[str, Any] = {}
         self._inflight: set[str] = set()
         self._again: set[str] = set()
+        self._looking = False  # What's new was pressed, and its answer isn't here yet
         self._enabled = False  # what the engine says; a switch change equal to it is ours
         self._time = ""
         self._read_card = False
@@ -262,10 +264,14 @@ class UpdatesTab(FlowRunMixin, SaveSettingMixin, VerticalScroll):
         if not self.is_attached:
             return
         self._inflight.discard(source)
-        self.data[source] = value
-        for name, sources in PANELS.items():
-            if source in sources:
-                self._draw(name)
+        # News nobody waits for, or that was asked for again, is from before an update.
+        if source != "news" or (self._looking and source not in self._again):
+            self.data[source] = value
+            for name, sources in PANELS.items():
+                if source in sources:
+                    self._draw(name)
+            if source == "news":
+                self._looking = False
         if source in self._again:
             self._again.discard(source)
             self._request(source)
@@ -337,13 +343,21 @@ class UpdatesTab(FlowRunMixin, SaveSettingMixin, VerticalScroll):
 
     def look_for_news(self) -> None:
         """Ask what is out, unless that is going on already or a run is."""
-        if "news" in self._inflight or self.flow_running or self.refused_as_busy():
+        if self._looking or self.flow_running or self.refused_as_busy():
             return
+        self._looking = True
         self._replace("#news-body", [Static(LOOKING, classes="note", markup=False)])
         panel = self.query_one("#panel-news")
         panel.add_class("shown")
         self.call_after_refresh(panel.scroll_visible, animate=False)
         self._request("news")
+
+    def drop_news(self) -> None:
+        """Forget the news and hide its panel: an update starts."""
+        self._looking = False
+        self._again.discard("news")
+        self.data.pop("news", None)
+        self.query("#panel-news").remove_class("shown")
 
     def _build_news(self) -> list[Widget]:
         news = self.data["news"]

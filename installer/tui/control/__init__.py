@@ -27,6 +27,7 @@ from installer.tui.control.common import (
     NAV,
     CountsChanged,
     FlowFinished,
+    FlowStarted,
     NavEntry,
     TabPlaceholder,
 )
@@ -45,6 +46,7 @@ __all__ = [
     "ControlCenter",
     "CountsChanged",
     "FlowFinished",
+    "FlowStarted",
     "NavEntry",
     "TabPlaceholder",
 ]
@@ -205,6 +207,12 @@ class ControlCenter(Screen):
             refresh = getattr(widget, "refresh_data", None)
             if callable(refresh):
                 refresh()
+
+    def on_flow_started(self, message: FlowStarted) -> None:
+        """An update started, on any tab: what was new before it is news no more."""
+        message.stop()
+        if message.verb == "update" and self.updates is not None:
+            self.updates.drop_news()
 
     def on_flow_finished(self, message: FlowFinished) -> None:
         """A child flow ended: every tab reads again."""
