@@ -568,6 +568,31 @@ def test_read_never_raises(runs, monkeypatch):
     assert unknown["state"] is None and unknown["result"] is None
 
 
+def test_read_waits_for_a_start_that_has_the_lock_file_empty(runs, monkeypatch):
+    """A start empties the file before it describes the run, holding the folder's lock."""
+    place = background.folder(runs.state)
+    (place / "run.lock").write_bytes(b"")
+    gate = background._gate
+    at_the_lock = threading.Event()
+
+    @contextlib.contextmanager
+    def watched(where, how):
+        at_the_lock.set()
+        with gate(where, how):
+            yield
+
+    monkeypatch.setattr(background, "_gate", watched)
+    seen = []
+    reader = threading.Thread(target=lambda: seen.append(runs.read()), daemon=True)
+    with gate(place, fcntl.LOCK_EX):
+        reader.start()
+        until(lambda: at_the_lock.is_set() or seen, "the reader at the lock, or back")
+        assert at_the_lock.is_set(), f"read answered during a start: {seen}"
+        (place / "run.lock").write_text('{"flow": "install"}')
+    reader.join(LIMIT)
+    assert not reader.is_alive() and seen[0]["flow"] == "install"
+
+
 def test_prepare_runs_under_the_held_lock_before_the_run(runs):
     seen = []
 

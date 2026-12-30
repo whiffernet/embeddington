@@ -645,9 +645,10 @@ def last_run(tmp_path, monkeypatch):
         steps = ("check", "docker", "stack", "graph")
         lines = [json.dumps({"step": s, "state": "start"}) for s in steps]
         (place / "progress.jsonl").write_text("\n".join(lines) + "\n")
+        ended = datetime(2026, 12, 5, 12, 10, tzinfo=timezone.utc).timestamp()
+        os.utime(place / "progress.jsonl", (ended, ended))  # where a stopped run got to
         if result is not None:
             (place / "result.json").write_text(json.dumps(result))
-            ended = datetime(2026, 12, 5, 12, 10, tzinfo=timezone.utc).timestamp()
             os.utime(place / "result.json", (ended, ended))
         if running:
             fd = os.open(place / "run.lock", os.O_RDONLY)
@@ -753,9 +754,11 @@ def test_a_good_run_before_it_leaves_the_line(tmp_path, last_run, result):
     assert len(rendered(tmp_path)) == 1
 
 
-def test_a_failed_runs_own_entry_does_not_end_its_line(tmp_path, last_run):
-    """Its update went well and a later step failed; the file's clock may lag the entry's."""
-    last_run(result=FAILED)
+@pytest.mark.parametrize("result", [FAILED, None], ids=["failed", "stopped"])
+def test_a_failed_runs_own_entry_does_not_end_its_line(tmp_path, last_run, result):
+    """Its update went well and a later step failed or was cut off; that entry began before
+    the run's end, or before a stopped run's last step was written."""
+    last_run(result=result)
     ran(tmp_path, 9, seconds=61)
     assert len(rendered(tmp_path)) == 1
 
@@ -779,7 +782,8 @@ def test_a_run_whose_time_cannot_be_read_leaves_the_line(tmp_path, last_run, lin
     assert len(rendered(tmp_path)) == 1
 
 
-def test_a_background_run_without_a_time_keeps_its_line(tmp_path, last_run):
-    last_run(started_at=None)
+def test_a_stopped_run_whose_end_cannot_be_told_keeps_its_line(tmp_path, last_run):
+    last_run()
+    (tmp_path / "state" / "background" / "progress.jsonl").unlink()
     ran(tmp_path, 20)
     assert len(rendered(tmp_path)) == 1

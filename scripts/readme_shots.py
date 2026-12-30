@@ -569,6 +569,7 @@ def demo_machine(machine):
                 SimpleNamespace(
                     staleness=lambda record, now=None: update_record.staleness(record, DEMO_NOW),
                     clone_version=update_record.clone_version,
+                    read_time=update_record.read_time,
                 ),
             )
         )

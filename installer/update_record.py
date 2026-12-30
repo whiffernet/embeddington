@@ -25,6 +25,25 @@ STALE_AFTER_DAYS = 7
 VERY_STALE_AFTER_DAYS = 30
 
 
+def read_time(value, *, zoneless=timezone.utc):
+    """An ISO 8601 time (``Z`` or an offset) as a datetime.
+
+    Args:
+        value: The recorded time; anything, read as its text.
+        zoneless: The zone a time that names none is in, or None to refuse such a time.
+
+    Returns:
+        An aware datetime, or None when ``value`` can't be read.
+    """
+    try:
+        at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if at.tzinfo is not None:
+        return at
+    return at.replace(tzinfo=zoneless) if zoneless else None
+
+
 def record_path(env=None, home=None):
     """Where the record lives, following the same ladder as every other state file."""
     import os

@@ -53,12 +53,9 @@ def _newest_seen(clients):
     newest, newest_at = None, None
     for entry in clients.values():
         raw = entry.get("last_seen")
-        try:
-            at = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
-        except ValueError:
+        at = update_record.read_time(raw)
+        if at is None:
             continue
-        if at.tzinfo is None:
-            at = at.replace(tzinfo=timezone.utc)
         if newest_at is None or at > newest_at:
             newest, newest_at = str(raw), at
     return newest
@@ -78,12 +75,9 @@ def relative_time(stamp, now=None):
     """
     if not stamp:
         return None
-    try:
-        at = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
-    except ValueError:
+    at = update_record.read_time(stamp)
+    if at is None:
         return None
-    if at.tzinfo is None:
-        at = at.replace(tzinfo=timezone.utc)
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     seconds = (current - at).total_seconds()
     if seconds < 60:
@@ -218,29 +212,35 @@ def _run(env, home):
     return run
 
 
-def _when(value):
-    """An ISO time that names its zone, or None."""
+def _ended(run):
+    """When this background run ended, or None when that can't be told.
+
+    A stopped run wrote no end, so it is the last time its steps were written: a history
+    entry of its own began before that, a later run after it.
+    """
+    if run["state"] != "stopped":
+        return update_record.read_time(run["finished_at"], zoneless=None)
+    # The state folder is the journal's, whose path the document carries.
+    steps = background.place_in(Path(run["log"]).parent) / "progress.jsonl"
     try:
-        at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
+        return datetime.fromtimestamp(steps.stat().st_mtime, timezone.utc)
+    except OSError:
         return None
-    return at if at.tzinfo else None
 
 
 def _superseded(run):
-    """True when an install or update that began after this background run went well.
+    """True when an install or update that began after this background run ended went well.
 
     The history, not ``updates.last``: that is written part way, by runs that then fail too.
-    A run that stopped has no end time, so its start has to do.
     """
     from installer.engine import history  # the engine is needed only here
 
-    ended = _when(run["finished_at"] or run["started_at"])
+    ended = _ended(run)
     if ended is None:
         return False
     # The history is beside the journal, whose path the document carries.
     for entry in history.read(Path(run["log"]).parent, limit=history.KEEP):
-        at = _when(entry.get("at"))
+        at = update_record.read_time(entry.get("at"), zoneless=None)
         if entry.get("ok") is not True or at is None:
             continue
         try:
@@ -487,6 +487,10 @@ def render_status(console, status, now=None):
         console: rich Console.
         status: the dict `collect_status` returned.
         now: datetime override for the relative times (injected in tests).
+
+    It reads the disk in one case: a background run that didn't go well gets no line once a
+    later run went well, which the history (and, for a stopped run, the progress file) says.
+    Both are found in the folder of the document's ``run.log`` path.
     """
     stack, updates, claude = status["stack"], status["updates"], status["claude"]
     console.print(

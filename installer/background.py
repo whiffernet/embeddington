@@ -247,14 +247,16 @@ def read(state_dir: Path) -> dict | None:
     run["log"] = str(runlog.log_path(state_dir))
     run["result"] = None
     try:
-        if not (place / "run.lock").stat().st_size:
-            return None  # never described: no run got as far as starting
+        (place / "run.lock").stat()
     except (FileNotFoundError, NotADirectoryError):
         return None
     except OSError:
         return run
     tail = None
     with contextlib.suppress(OSError), _gate(place, fcntl.LOCK_SH):
+        # Looked at under the folder's lock: a start empties the file before it writes it.
+        if not (place / "run.lock").stat().st_size:
+            return None  # never described: no run got as far as starting
         described = _description(place)
         run["flow"] = _text(described.get("flow"))
         run["started_at"] = _text(described.get("started_at"))

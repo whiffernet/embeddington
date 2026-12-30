@@ -30,7 +30,7 @@ import re
 import subprocess
 import urllib.parse
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import timezone
 from pathlib import Path
 
 from installer import mcp_clients, mcp_env, runlog, update_record
@@ -786,15 +786,6 @@ def shareable_proposals(ctx):
     return shown
 
 
-def _when(stamp):
-    """A recorded time as an aware datetime, or None when it can't be read."""
-    try:
-        at = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return at if at.tzinfo is not None else at.replace(tzinfo=timezone.utc)
-
-
 def recent_errors(state_dir, limit=ERROR_CARDS):
     """The last errors, newest first, each with the first good run that came after it.
 
@@ -812,11 +803,11 @@ def recent_errors(state_dir, limit=ERROR_CARDS):
     runs = [
         (when, f"{run.get('flow')} at {run.get('at')}")
         for run in reversed(history.read(state_dir, limit=history.KEEP))
-        if run.get("ok") is True and (when := _when(run.get("at"))) is not None
+        if run.get("ok") is True and (when := update_record.read_time(run.get("at"))) is not None
     ]
     found = []
     for entry in cards.recent_cards(state_dir, limit):
-        at = _when(entry.get("at"))
+        at = update_record.read_time(entry.get("at"))
         since = next((said for when, said in runs if at is not None and when >= at), None)
         found.append({**entry, "finished_since": since})
     return found
