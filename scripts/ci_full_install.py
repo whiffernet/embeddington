@@ -35,6 +35,7 @@ import json
 import os
 import plistlib
 import pty
+import re
 import select
 import shlex
 import shutil
@@ -158,16 +159,17 @@ class Machine:
             finally:
                 os.close(its)
             try:
-                said = _talk(ours, process, f"{answer}\n".encode(), time.monotonic() + timeout)
+                line = f"{answer}\n".encode()
+                said, ended = _talk(ours, process, line, time.monotonic() + timeout)
             finally:
                 if process.poll() is None:
                     process.kill()
                     process.wait()
         finally:
             os.close(ours)
-        if said is None:
-            raise Wrong(f"`{shown}` took more than {timeout} seconds")
         print(said, flush=True)
+        if not ended:
+            raise Wrong(f"`{shown}` took more than {timeout} seconds")
         if process.returncode != 0:
             raise Wrong(f"`{shown}` ended with exit code {process.returncode}: {said[-2000:]}")
         return said
@@ -200,11 +202,14 @@ class Machine:
 
 
 def _talk(terminal, process, line, end):
-    """Type ``line`` and read until the command ends; None when it is still going at ``end``."""
-    said = b""
+    """Type ``line`` and read until the command ends or it is ``end``.
+
+    Returns what the terminal showed, and whether the command ended.
+    """
+    said, ended = b"", False
     with contextlib.suppress(OSError):  # it may be over before it was typed at
         os.write(terminal, line)
-    while time.monotonic() < end:
+    while not ended and time.monotonic() < end:
         if select.select([terminal], [], [], 0.1)[0]:
             try:
                 chunk = os.read(terminal, 4096)
@@ -217,8 +222,8 @@ def _talk(terminal, process, line, end):
             continue
         with contextlib.suppress(subprocess.TimeoutExpired):
             process.wait(max(0, end - time.monotonic()))
-            return said.decode(errors="replace")
-    return None
+            ended = True
+    return said.decode(errors="replace"), ended
 
 
 def is_throwaway(env):
@@ -511,7 +516,7 @@ def nightly(m):
         return
     domain = f"gui/{os.getuid()}"
     try:
-        m.run("launchctl", "print", domain, quiet=True)
+        m.run("launchctl", "print", domain, quiet=True, timeout=QUICK_TIMEOUT)
     except Wrong:
         raise Wrong(
             "nobody is logged in on this Mac's desktop, so launchd can't be tried"
@@ -522,7 +527,7 @@ def nightly(m):
         "&& set -a && . consumer/.env && set +a && .venv/bin/embeddington-setup --yes "
         ">> $HOME/embeddington-update.log 2>&1\n"
     )
-    m.run("crontab", tab)
+    m.run("crontab", tab, timeout=QUICK_TIMEOUT)
     proposed = m.document(m.command, "propose", "schedule-move", "--json", ok=(3,))
     m.answer("y", m.command, "approve", proposed["proposal"]["id"])
     _moved(m, f"{domain}/{LABEL}")
@@ -539,7 +544,7 @@ def _moved(m, job):
     path = _agent(m)
     if not path.exists():
         raise Wrong(f"the agent's file isn't there: {path}")
-    m.run("plutil", "-lint", path)
+    m.run("plutil", "-lint", path, timeout=QUICK_TIMEOUT)
     try:
         when = plistlib.loads(path.read_bytes())["StartCalendarInterval"]
     except (OSError, ValueError, KeyError) as exc:
@@ -548,7 +553,7 @@ def _moved(m, job):
         raise Wrong(f"the agent runs at {when}, not at 03:30 as the crontab line did")
     if not _loaded(m, job):
         raise Wrong(f"launchd has no job {job}")
-    lines = m.run("crontab", "-l").splitlines()
+    lines = m.run("crontab", "-l", timeout=QUICK_TIMEOUT).splitlines()
     if FOREIGN_LINE not in lines:
         raise Wrong(f"the crontab line that isn't embeddington's is gone: {lines}")
     if any("embeddington" in line for line in lines):
@@ -558,7 +563,7 @@ def _moved(m, job):
 def _loaded(m, job):
     """Whether launchd has the job. Only the exit code of `launchctl print` is read."""
     try:
-        m.run("launchctl", "print", job, quiet=True)
+        m.run("launchctl", "print", job, quiet=True, timeout=QUICK_TIMEOUT)
     except Wrong:
         return False
     return True
@@ -567,26 +572,76 @@ def _loaded(m, job):
 def _run_by_launchd(m, job):
     """Have launchd start the update, wait until it is over, and look that it went well.
 
-    The run records the update before its last steps, the crontab among them, and writes
-    the run history when it ends. So the history is what is waited for.
+    The job's process is waited for, not a file: the run records the update and writes its
+    history before it is done, and the log is complete only when the process has ended.
+    Without a process id, the run history is what tells that it is over.
     """
     state = _state_dir(m)
     record, history = state / RECORD_NAME, state / HISTORY_NAME
     updated, ran = _text(record), _text(history)
-    log = m.home / "embeddington-update.log"
-    m.run("launchctl", "kickstart", job)
+    said = m.run("launchctl", "kickstart", "-p", job, timeout=QUICK_TIMEOUT)
+    numbers = re.findall(r"\b\d+\b", said)
+    pid = int(numbers[-1]) if numbers else 0
     end = time.monotonic() + COMMAND_TIMEOUT
-    while _text(history) == ran:
+    while _alive(pid) if pid else _text(history) == ran:
         if time.monotonic() > end:
-            _show_end(log)
+            _show_end(m)
             raise Wrong(f"the run launchd started didn't end in {COMMAND_TIMEOUT} seconds")
         time.sleep(ASK_EVERY)
-    if _text(record) in (updated, None):
-        _show_end(log)
+    try:
+        if _text(history) == ran:
+            raise Wrong("the run launchd started ended before it recorded anything")
+        _judge_run(m, updated)
+    except Wrong:
+        _show_end(m)
+        raise
+
+
+def _alive(pid):
+    """Whether there is still a process with this id."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _judge_run(m, updated):
+    """The run that is over must be an update that worked, got new code and read the crontab.
+
+    ``updated`` is the text of the update record from before the run.
+    """
+    state = _state_dir(m)
+    entries = (_text(state / HISTORY_NAME) or "").strip().splitlines()
+    last = _object(entries[-1] if entries else "", HISTORY_NAME)
+    # A run that sees no containers takes the machine for a new one and records an install.
+    if last.get("flow") != "update":
+        raise Wrong(
+            f'the run launchd started was recorded as "{last.get("flow")}", not as an update'
+        )
+    if last.get("ok") is not True:
+        raise Wrong(f"the run launchd started failed: {last.get('code')}")
+    record = _text(state / RECORD_NAME)
+    if record in (updated, None):
         raise Wrong("the run launchd started ended and recorded no update")
-    if "EMB-62" in (_text(log) or ""):
-        _show_end(log)
+    # git, like the container runtime, is what the agent's PATH has to supply.
+    if _object(record, RECORD_NAME).get("pull") != "ok":
+        raise Wrong("the run launchd started couldn't pull the new code")
+    if "EMB-62" in (_text(_log(m)) or ""):
         raise Wrong("the run launchd started couldn't read the crontab (EMB-62)")
+
+
+def _object(text, name):
+    """The JSON object in ``text``, a line or the whole of the file called ``name``."""
+    try:
+        found = json.loads(text)
+    except ValueError:
+        found = None
+    if not isinstance(found, dict):
+        raise Wrong(f"{name} isn't JSON: {text[:200]!r}")
+    return found
 
 
 def _state_dir(m):
@@ -605,10 +660,29 @@ def _text(path):
         return None
 
 
-def _show_end(log):
-    """Put the last 40 lines of the nightly log in the job's log."""
-    lines = (_text(log) or "(nothing)").splitlines()
-    print("\n".join([f"-- the end of {log}", *lines[-40:]]), flush=True)
+def _log(m):
+    return m.home / "embeddington-update.log"
+
+
+def _show_end(m):
+    """Put the last 40 lines of the nightly log in the job's log, which is public."""
+    log = _log(m)
+    text = _text(log) or "(nothing)"
+    for secret in _secrets(m):
+        text = text.replace(secret, "***")
+    print("\n".join([f"-- the end of {log}", *text.splitlines()[-40:]]), flush=True)
+
+
+def _secrets(m):
+    """The passwords and keys in the clone's ``.env`` files, the longest first."""
+    found = set()
+    for env_file in ("consumer/.env", "mcp/.env"):
+        for line in (_text(m.clone / env_file) or "").splitlines():
+            name, _, value = line.partition("=")
+            value = value.strip().strip("\"'")
+            if value and re.search("PASSWORD|KEY|TOKEN|SECRET", name.upper()):
+                found.add(value)
+    return sorted(found, key=len, reverse=True)
 
 
 def uninstall(m):

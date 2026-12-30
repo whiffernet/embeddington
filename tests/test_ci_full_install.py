@@ -117,19 +117,47 @@ elif me == "launchctl":
         if fault != "run-never-starts":
             # Goes on by itself, as launchd's job does: the record first, its last steps later.
             job = [sys.executable, str(pathlib.Path(__file__).with_name("nightly-run"))]
-            subprocess.Popen(job, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
+            gone = subprocess.Popen(job, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, start_new_session=True)
+            if "-p" in args and fault != "no-pid":
+                print(f"service spawned with pid: {{gone.pid}}")
 elif me == "nightly-run":
+    log = open(home / "embeddington-update.log", "a")
+    def say_lines():
+        secrets = {{90: " using CANARY-pass-long now;", 91: " and CANARY-pass now;",
+                   92: " token CANARY-token now;", 93: " bind visible-value now;"}}
+        log.write("".join(f"nightly line {{n}};{{secrets.get(n, '')}}\n" for n in range(100)))
+        log.flush()
+    def refused():
+        log.write("[EMB-62] Couldn't read your crontab\n")
+        log.flush()
+    if fault == "dies-early":
+        say_lines()
+        sys.exit(1)
+    if fault == "run-hangs":
+        time.sleep(4)
+        sys.exit(0)
     time.sleep(0.05)
     record.parent.mkdir(parents=True, exist_ok=True)
+    stamp = {{"at": "2030-01-01T03:30:00Z", "version": "v1", "mode": "none", "pull": "ok"}}
+    if fault == "pull-failed":
+        stamp["pull"] = "failed"
     if fault != "record-unchanged":
-        record.write_text("updated by the run launchd started\n")
+        record.write_text("not json" if fault == "record-garbled" else json.dumps(stamp))
     time.sleep(0.3)
-    with open(home / "embeddington-update.log", "a") as log:
-        log.write("".join(f"nightly line {{n}};\n" for n in range(100)))
-        if fault == "crontab-refused":
-            log.write("[EMB-62] Couldn't read your crontab\n")
-    (record.parent / "history.jsonl").write_text("a run that ended\n")
+    say_lines()
+    if fault == "crontab-refused":
+        refused()
+    entry = {{"at": "2030-01-01T03:31:00+00:00", "flow": "update", "ok": True, "code": None}}
+    if fault == "history-not-ok":
+        entry.update(ok=False, code="EMB-31")
+    if fault == "history-install":
+        entry["flow"] = "install"
+    with open(record.parent / "history.jsonl", "a") as history:
+        history.write(("not json" if fault == "history-garbled" else json.dumps(entry)) + "\n")
+    if fault == "late-log":
+        time.sleep(0.5)
+        refused()
 elif me == "docker":
     if fault == "no-runtime":
         sys.exit(1)
@@ -168,6 +196,11 @@ elif me == "installer":
         place.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(__file__, place); place.chmod(0o755)
     venv.write_text("made\n")
+    (clone / "consumer" / ".env").write_text(
+        'ARANGO_ROOT_PASSWORD="CANARY-pass"\nQDRANT_API_KEY=CANARY-pass-long\n'
+        "EMPTY_SECRET=\nBIND_ADDRESS=visible-value\n")
+    (clone / "mcp").mkdir(exist_ok=True)
+    (clone / "mcp" / ".env").write_text("export MCP_TOKEN='CANARY-token'\n")
     stack.touch(); (world / "registered").touch()
     result = {{"kind": "install-result", "exit_code": 0, "errors": [], "pending": [],
               "receipt": [] if fault == "no-receipt" else ["Installed."]}}
@@ -719,7 +752,7 @@ def test_a_mac_moves_from_cron_and_launchd_runs_the_update(mac, capfd):
     moving = asked.index(["propose", "schedule-move", "--json"])
     assert asked[moving + 1] == ["approve", "schedule-move-0a1b2c"]
     assert asked[moving + 2][0] == "check"  # after the run that launchd started
-    assert ["kickstart", f"gui/{uid}/{LABEL}"] in _calls(mac, "launchctl")
+    assert ["kickstart", "-p", f"gui/{uid}/{LABEL}"] in _calls(mac, "launchctl")
     assert ["print", f"gui/{uid}/{LABEL}"] in _calls(mac, "launchctl")
     plist = mac.home / "Library/LaunchAgents" / f"{LABEL}.plist"
     assert _calls(mac, "plutil") == [["-lint", str(plist)]]
@@ -736,15 +769,26 @@ NIGHTLY_FAULTS = {
     "old-line-left": "the old crontab line is still there",
     "kickstart-fails": "kickstart",
     "run-never-starts": "didn't end in",
+    "run-hangs": "didn't end in",
+    "dies-early": "ended before it recorded anything",
+    "history-not-ok": "failed: EMB-31",
+    "history-install": 'recorded as "install"',
+    "history-garbled": "history.jsonl isn't JSON",
     "record-unchanged": "recorded no update",
+    "record-garbled": "last_update isn't JSON",
+    "pull-failed": "couldn't pull the new code",
     "crontab-refused": "couldn't read the crontab (EMB-62)",
+    "late-log": "couldn't read the crontab (EMB-62)",
 }
+# Those where the run got as far as the launchd job: the log's end is shown.
+RUN_FAULTS = list(NIGHTLY_FAULTS)[list(NIGHTLY_FAULTS).index("run-never-starts") :]
 
 
 @pytest.mark.parametrize(("fault", "said"), NIGHTLY_FAULTS.items())
 def test_each_way_the_nightly_update_can_be_wrong_is_named(mac, capfd, monkeypatch, fault, said):
-    if fault == "run-never-starts":
+    if fault in ("run-never-starts", "run-hangs"):
         monkeypatch.setattr(ci, "COMMAND_TIMEOUT", 1)
+    if fault in ("run-never-starts", "run-hangs"):
         (mac.home / "embeddington-update.log").write_text(
             "".join(f"nightly line {n};\n" for n in range(100))
         )
@@ -753,9 +797,11 @@ def test_each_way_the_nightly_update_can_be_wrong_is_named(mac, capfd, monkeypat
     assert failed.startswith("FAIL nightly: ") and said in failed
     if fault == "no-desktop":
         assert not _calls(mac, "crontab")
-    if fault in ("run-never-starts", "record-unchanged", "crontab-refused"):
-        assert "nightly line 99;" in out and "nightly line 61;" in out
-        assert "nightly line 59;" not in out
+    if fault == "run-hangs":
+        assert "-- the end of" in out
+    elif fault in RUN_FAULTS:
+        assert "nightly line 99;" in out and "nightly line 65;" in out
+        assert "nightly line 55;" not in out
     else:
         assert "nightly line" not in out
 
@@ -767,6 +813,76 @@ def test_an_uninstall_that_leaves_the_agent_turns_a_mac_red(mac, capfd, fault, s
     assert _run(mac, fault) == 1
     failed, _out = _failure(capfd)
     assert failed.startswith("FAIL uninstall: the uninstall left: ") and said in failed
+
+
+def test_a_run_without_a_process_id_is_waited_for_by_its_history(mac, capfd):
+    assert _run(mac, "no-pid") == 0
+
+
+def test_no_secret_of_the_clone_reaches_the_jobs_log(mac, capfd):
+    assert _run(mac, "crontab-refused") == 1
+    out = capfd.readouterr().out
+    assert "CANARY" not in out
+    for line in ("using *** now;", "and *** now;", "token *** now;", "bind visible-value now;"):
+        assert line in out
+
+
+def test_the_macs_programs_get_a_short_time_limit(mac, monkeypatch):
+    limits, real = {}, ci.Machine.run
+
+    def noted(self, *cmd, **kw):
+        limits.setdefault(str(cmd[0]), set()).add(kw.get("timeout"))
+        return real(self, *cmd, **kw)
+
+    monkeypatch.setattr(ci.Machine, "run", noted)
+    assert _run(mac) == 0
+    for program in ("crontab", "launchctl", "plutil"):
+        assert limits[program] == {ci.QUICK_TIMEOUT}
+
+
+def test_it_judges_the_records_the_installer_writes(tmp_path):
+    """The stand-in's records are made up, so have the installer's own code write them."""
+    from datetime import datetime, timezone
+
+    from installer import update_record
+    from installer.engine import history
+    from installer.runner import RunResult
+
+    env = {"HOME": str(tmp_path), "PATH": os.defpath}
+    m = ci.Machine(ROOT, env, tmp_path)
+    state = ci._state_dir(m)
+    state.mkdir(parents=True)
+
+    def write(ok, pull_ok):
+        now = datetime.now(timezone.utc)
+        history.record(
+            state,
+            flow="update",
+            ok=ok,
+            code=None if ok else "EMB-31",
+            started=now,
+            finished=now,
+            actor="an unattended run",
+            points=None,
+            entities=None,
+        )
+        update_record.record_update(
+            ROOT,
+            "none",
+            lambda *_a, **_k: RunResult(0, "v1", ""),
+            pull_ok=pull_ok,
+            env=env,
+            home=tmp_path,
+        )
+
+    write(True, True)
+    ci._judge_run(m, None)
+    write(False, True)
+    with pytest.raises(ci.Wrong, match="failed: EMB-31"):
+        ci._judge_run(m, None)
+    write(True, False)
+    with pytest.raises(ci.Wrong, match="couldn't pull"):
+        ci._judge_run(m, None)
 
 
 def test_the_names_it_looks_for_are_the_installers_own():
@@ -825,6 +941,13 @@ def test_answer_never_waits_longer_than_its_limit(tmp_path):
     with pytest.raises(ci.Wrong, match="took more than 1 seconds"):
         _plain(tmp_path).answer("y", sys.executable, "-c", "import time; time.sleep(30)", timeout=1)
     assert time.monotonic() - began < 10
+
+
+def test_answer_shows_what_was_said_before_it_ran_out_of_time(tmp_path, capfd):
+    code = "import time; print('half a ' + 'question', flush=True); time.sleep(30)"
+    with pytest.raises(ci.Wrong, match="took more than"):
+        _plain(tmp_path).answer("y", sys.executable, "-c", code, timeout=1)
+    assert "half a question" in capfd.readouterr().out
 
 
 def test_answer_ends_with_its_command_though_a_child_holds_the_terminal(tmp_path):
