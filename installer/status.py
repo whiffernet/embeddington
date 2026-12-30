@@ -28,24 +28,24 @@ from installer import (
 )
 
 STATUS_SCHEMA = 1
-SCHEDULE_LABEL = "cron {time}"
-_TIME_UNKNOWN = "cron (time unknown)"
+SCHEDULE_LABEL = "{name} {time}"
+_TIME_UNKNOWN = "{name} (time unknown)"
 
 
 def schedule_label(deps):
     """The nightly-update schedule as shown by status and doctor, or None when there is none.
 
     Args:
-        deps: The step-function bundle (cron_present, cron_time).
+        deps: The step-function bundle (cron_present, cron_time, scheduler).
 
     Returns:
-        ``"cron HH:MM"`` with the time read from the crontab, ``"cron (time unknown)"`` when a
-        line exists but its time isn't a plain hour and minute, or None with no line.
+        ``"cron HH:MM"`` or ``"launchd HH:MM"``, with ``(time unknown)`` when the schedule
+        doesn't have one plain hour and minute, or None with no schedule.
     """
     if not deps["cron_present"]():
         return None
-    time = deps["cron_time"]()
-    return SCHEDULE_LABEL.format(time=time) if time else _TIME_UNKNOWN
+    name, time = deps["scheduler"](), deps["cron_time"]()
+    return (SCHEDULE_LABEL if time else _TIME_UNKNOWN).format(name=name, time=time)
 
 
 def _newest_seen(clients):
@@ -280,7 +280,7 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
 
     Args:
         deps: the step-function bundle (needs detect_state, read_update_record,
-            cron_present, registration, network_open).
+            cron_present, cron_time, scheduler, registration, network_open).
         run: runner.run-compatible callable (for the clone's version).
         repo_root: the clone root.
         env: environment mapping (default: os.environ).

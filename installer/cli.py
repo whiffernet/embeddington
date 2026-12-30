@@ -22,7 +22,6 @@ from consumer import lexical_index, state_paths
 from consumer.releases.sizes import human_size
 from installer import (
     claude_step,
-    cron,
     declined,
     desktop,
     disk_room,
@@ -39,6 +38,7 @@ from installer import (
     release_choice,
     runlog,
     runner,
+    schedule,
     stack,
     state,
     status,
@@ -479,8 +479,9 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
             lexical_index.chunk_text_status(import_step.QDRANT_URL, import_step.COLLECTION)
             == "absent"
         ),
-        "cron_present": lambda: cron.cron_line_present(run),
-        "cron_time": lambda: cron.installed_time(run),
+        "cron_present": lambda: schedule.present(run, platform=sys.platform, home=Path.home()),
+        "cron_time": lambda: schedule.installed_time(run, platform=sys.platform, home=Path.home()),
+        "scheduler": lambda: schedule.scheduler(run, platform=sys.platform, home=Path.home()),
         "record_install_path": lambda: install_record.record_install_path(repo_root),
         "record_update": lambda mode, pull_ok=None: update_record.record_update(
             repo_root, mode, run, pull_ok=pull_ok
@@ -1567,8 +1568,8 @@ def _notice_if_stale(console, deps):
 
     Every way the nightly trigger fails is silent — no cron daemon, a macOS folder
     background jobs cannot read, a laptop asleep at 06:00, a WSL2 distro shut down. The
-    cause is named from what can actually be checked (is a job even scheduled?) rather than
-    guessed at.
+    cause is named from what can actually be checked (is a job even scheduled, by cron or
+    launchd?) rather than guessed at.
     """
     record = deps["read_update_record"]()
     if update_record.code_is_stuck(record):

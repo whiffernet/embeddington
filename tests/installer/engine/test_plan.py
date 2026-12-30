@@ -11,6 +11,7 @@ from installer.docker_probe import Runtime
 from installer.engine import appliers, plan
 from installer.engine.levels import Level
 from installer.errors import SetupError
+from tests.installer.test_schedule import write_agent
 
 UBUNTU = 'ID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n'
 
@@ -346,7 +347,7 @@ def test_plan_findings_are_included_and_json_ready(ctx_factory):
 CRON_ON = "15 7 * * * /home/pat/embeddington/.venv/bin/embeddington-setup --update --yes\n"
 
 
-def _existing(ctx_factory, tmp_path, crontab):
+def _existing(ctx_factory, tmp_path, crontab, platform="linux"):
     from installer.runner import RunResult
 
     class Cron:
@@ -359,7 +360,7 @@ def _existing(ctx_factory, tmp_path, crontab):
                 return RunResult(0, crontab, "")
             return RunResult(1, "", "")
 
-    return make(ctx_factory, exists=finished(tmp_path), run=Cron())
+    return make(ctx_factory, platform=platform, exists=finished(tmp_path), run=Cron())
 
 
 def test_existing_install_with_updates_off_defaults_off_and_queues_nothing(ctx_factory, tmp_path):
@@ -381,6 +382,43 @@ def test_existing_install_uses_the_installed_time(ctx_factory, tmp_path):
     assert time_q["options"][0]["evidence"]["source"] == "your crontab, 07:15"
     schedule = next(a for a in doc["actions"] if a["id"] == "schedule")
     assert "07:15" in schedule["label"]
+
+
+def _sources(doc):
+    """What the updates and time questions say their defaults came from."""
+    updates, time_q = q(doc, "updates"), q(doc, "updates_time")
+    pick = next(o for o in updates["options"] if o["value"] == updates["default"])
+    return (
+        updates["default"],
+        pick["evidence"]["source"],
+        time_q["options"][0]["evidence"]["source"],
+    )
+
+
+@pytest.mark.parametrize(
+    "when, sources",
+    [
+        ({"Hour": 7, "Minute": 30}, ("on", "a launchd agent, 07:30", "a launchd agent, 07:30")),
+        ({"Hour": 7}, ("on", "a launchd agent", "the usual time")),
+    ],
+)
+def test_existing_mac_install_with_an_agent(ctx_factory, tmp_path, when, sources):
+    ctx = _existing(ctx_factory, tmp_path, CRON_ON, platform="darwin")
+    write_agent(ctx.home, StartCalendarInterval=when)
+    assert _sources(plan.build_install_plan(ctx, launcher=False, runtimes=[rt()])) == sources
+
+
+@pytest.mark.parametrize(
+    "platform, crontab, sources",
+    [
+        ("darwin", CRON_ON, ("on", "your crontab, 07:15", "your crontab, 07:15")),
+        ("darwin", "", ("off", "this Mac has no nightly update", "the usual time")),
+        ("linux", "", ("off", "your crontab has no embeddington line", "the usual time")),
+    ],
+)
+def test_existing_install_without_an_agent(ctx_factory, tmp_path, platform, crontab, sources):
+    ctx = _existing(ctx_factory, tmp_path, crontab, platform=platform)
+    assert _sources(plan.build_install_plan(ctx, launcher=False, runtimes=[rt()])) == sources
 
 
 def test_fresh_install_still_defaults_updates_on_at_six(ctx_factory):

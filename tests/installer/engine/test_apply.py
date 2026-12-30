@@ -27,6 +27,7 @@ from installer.errors import SetupError
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
 from tests.installer.test_cli import ALL_GOOD, FRESH, Recorder, make_deps
+from tests.installer.test_schedule import write_agent
 
 UBUNTU = 'ID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n'
 RESULT_KEYS = {"schema", "kind", "ok", "exit_code", "receipt", "pending", "errors", "status"}
@@ -437,6 +438,19 @@ def test_rejected_path_entry_is_requeued_only_when_asked_for_by_name(box):
     [again] = pending.list_proposals(b.ctx)
     assert again.kind == "path-entry" and again.id != first.id
     assert result["pending"] == [{"id": again.id, "title": again.preview["title"]}]
+
+
+def test_explicit_updates_off_proposes_removing_a_launchd_agent(box, monkeypatch):
+    # The plan's part only: the change itself is stubbed as having something to do.
+    monkeypatch.setattr(appliers.ScheduleRemove, "is_done", lambda *_a: False)
+    b = box(state=ALL_GOOD, platform="darwin", crontab="")
+    write_agent(b.ctx.home)
+    b.deps["cron_present"], b.deps["scheduler"] = lambda: True, lambda: "launchd"
+    make_existing(b)
+    result = apply(b, "updates=off", "path_entry=no")
+    [p] = pending.list_proposals(b.ctx)
+    assert (p.kind, p.params) == ("schedule-remove", {})
+    assert not any(line.startswith("Nightly updates: off") for line in result["receipt"])
 
 
 def test_a_change_already_in_place_is_said_and_not_queued(box):

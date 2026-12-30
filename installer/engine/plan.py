@@ -22,7 +22,15 @@ import re
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
-from installer import cron, declined, disk_room, docker_ladder, path_shim, release_choice
+from installer import (
+    cron,
+    declined,
+    disk_room,
+    docker_ladder,
+    path_shim,
+    release_choice,
+    schedule,
+)
 from installer.docker_probe import find_runtimes, installed, rank_runtimes, runtime_name
 from installer.engine import cards, jsonout, paths, settings
 from installer.engine.appliers import RuntimeInstall
@@ -309,25 +317,25 @@ def _yes_no(qid, prompt, yes_label, yes_reason, no_reason):
 
 
 def _updates_questions(ctx, existing):
-    """The nightly-update questions; an existing install defaults to what its crontab says."""
+    """The nightly-update questions; an existing install defaults to what its schedule says."""
     saved = settings.load_or_defaults(ctx)[0].get("updates.time")
     saved = saved if isinstance(saved, str) and saved else None
     default_on, default_time = "on", saved or DEFAULT_UPDATE_TIME
     source, time_source = {}, ""
     if existing:
-        installed = cron.installed_time(ctx.run)
-        if cron.cron_line_present(ctx.run):
-            where = f"your crontab, {installed}" if installed else "your crontab"
+        name = schedule.scheduler(ctx.run, platform=ctx.platform, home=ctx.home)
+        installed = schedule.installed_time(ctx.run, platform=ctx.platform, home=ctx.home)
+        if name:
+            place = schedule.place(name)
+            where = f"{place}, {installed}" if installed else place
+        elif ctx.platform == "darwin":
+            default_on, where = "off", "this Mac has no nightly update"
         else:
             default_on, where = "off", "your crontab has no embeddington line"
         source = {"source": where}
         default_time = installed or saved or DEFAULT_UPDATE_TIME
         time_source = (
-            f"your crontab, {installed}"
-            if installed
-            else f"your saved settings, {saved}"
-            if saved
-            else "the usual time"
+            where if installed else f"your saved settings, {saved}" if saved else "the usual time"
         )
     on = Option(
         "on", "Yes, every night", True, "keeps your graph fresh without you thinking about it", {}
@@ -1241,8 +1249,8 @@ def _update_time(plan, answers):
 def _after_the_run(ctx, plan, answers, steps, run, job):
     """After a run that finished: Claude, then the preview-first changes the answers ask for.
 
-    ``updates=on`` proposes the schedule; ``updates=off`` given by name is saved, or, with an
-    embeddington line in the crontab, proposes removing it (the crontab is only read). A
+    ``updates=on`` proposes the schedule; ``updates=off`` given by name is saved, or, with a
+    nightly update scheduled, proposes removing it (the schedule is only read). A
     ``path_entry=no`` given by name is kept too, so that no update asks either again (#246).
     """
     _claude_code_line(answers, job)
@@ -1261,8 +1269,8 @@ def _after_the_run(ctx, plan, answers, steps, run, job):
             answered=("updates", _TIME_ANSWER),
         )
     elif updates == "off" and "updates" in job.given:
-        # Only when said by name: a defaulted "off" leaves the crontab as it is, and is no "no".
-        if cron.cron_line_present(run):
+        # Only when said by name: a defaulted "off" leaves the schedule as it is, and is no "no".
+        if schedule.present(run, platform=ctx.platform, home=ctx.home):
             job.propose(
                 "schedule-remove",
                 {},
@@ -1322,7 +1330,7 @@ def apply_install(ctx, plan, answers, *, deps=None, on_step=None):
       wired or said no to); ``config`` proposes ``desktop-config``.
     - ``updates=on`` proposes ``schedule-install`` at ``updates_time`` (one given by name
       is saved as ``updates.time``); ``updates=off`` given by name proposes
-      ``schedule-remove`` when the crontab has the line; ``path_entry=yes`` proposes
+      ``schedule-remove`` when a nightly update is scheduled; ``path_entry=yes`` proposes
       ``path-entry``.
 
     Claude and the preview-first proposals follow only a run that finished. A run that

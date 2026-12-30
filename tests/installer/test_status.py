@@ -384,7 +384,7 @@ def test_human_status_says_when_in_friendly_words_but_json_keeps_the_iso(tmp_pat
 
 
 def test_status_label_shows_installed_time(tmp_path):
-    assert status.SCHEDULE_LABEL == "cron {time}"
+    assert status.SCHEDULE_LABEL == "{name} {time}"
     on = {"cron_present": lambda: True}
     got = collect(tmp_path, overrides={**on, "cron_time": lambda: "21:05"})
     assert got["updates"]["schedule"] == "cron 21:05"
@@ -393,6 +393,23 @@ def test_status_label_shows_installed_time(tmp_path):
         collect(tmp_path, overrides={**on, "cron_time": lambda: None})["updates"]["schedule"]
         == "cron (time unknown)"
     )
+
+
+@pytest.mark.parametrize(
+    "name, time, label",
+    [
+        ("launchd", "06:00", "launchd 06:00"),
+        ("launchd", None, "launchd (time unknown)"),
+        ("cron", "06:00", "cron 06:00"),
+    ],
+)
+def test_status_label_names_the_scheduler(tmp_path, name, time, label):
+    overrides = {
+        "cron_present": lambda: True,
+        "cron_time": lambda: time,
+        "scheduler": lambda: name,
+    }
+    assert collect(tmp_path, overrides=overrides)["updates"]["schedule"] == label
 
 
 # --- releases (issue 179) ------------------------------------------------------------------
