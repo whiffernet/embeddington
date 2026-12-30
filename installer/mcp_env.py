@@ -120,6 +120,45 @@ def legacy_mcp_deps(run, repo_root: Path) -> bool:
     return _imports_fastmcp(run, repo_root / LEGACY_ENV_DIR / "bin" / "python")
 
 
+# The one form mcp/requirements.txt gives fastmcp's versions in: a lowest one, and the major
+# it stays below. tests/test_version_pins.py fails when the file no longer matches.
+_FASTMCP = re.compile(r"^fastmcp(>=([\d.]+),<(\d+))\s*$", re.MULTILINE)
+_ASK_VERSION = "import importlib.metadata as m; print(m.version('fastmcp'))"
+
+
+def _numbers(version: str) -> tuple[int, ...]:
+    """The version's leading numbers, so 4.10 is more than 4.9; `4.3.0a1` counts as 4.3.0."""
+    return tuple(int(n) for n in re.match(r"[\d.]*", version).group().split(".") if n)
+
+
+def fastmcp_version(run, repo_root: Path) -> tuple[str | None, str | None, bool | None]:
+    """The fastmcp in `.mcp-venv`, and whether the server was tested with it.
+
+    pip changes an environment only when it is run, so one that missed an update keeps its
+    old fastmcp, and `import fastmcp` works with any version of it.
+
+    Args:
+        run: runner.run-compatible callable.
+        repo_root: the clone root.
+
+    Returns:
+        (installed version, the versions `mcp/requirements.txt` allows, whether it is one of
+        them). What can't be read is None, and so is the last one then.
+    """
+    res = run([str(mcp_python(repo_root)), "-P", "-c", _ASK_VERSION])
+    installed = (res.out.strip() or None) if res.rc == 0 else None
+    try:
+        needs = _FASTMCP.search((repo_root / "mcp" / "requirements.txt").read_text())
+    except (OSError, UnicodeDecodeError):
+        needs = None
+    if needs is None:
+        return installed, None, None
+    wanted, lowest, below = needs.groups()
+    if installed is None or not _numbers(installed):
+        return installed, wanted, None
+    return installed, wanted, _numbers(lowest) <= _numbers(installed) < _numbers(below)
+
+
 # What python says when an environment has no pip, or only part of one.
 _NO_PIP = re.compile(r"No module named '?pip\b")
 

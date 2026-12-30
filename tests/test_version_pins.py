@@ -20,6 +20,9 @@ import pytest
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
+from installer import mcp_env
+from installer.runner import RunResult
+
 _ROOT = Path(__file__).resolve().parents[1]
 _COMPOSE = _ROOT / "consumer" / "docker-compose.yml"
 _PYPROJECT = _ROOT / "pyproject.toml"
@@ -79,3 +82,33 @@ def test_the_clients_own_compatibility_rule_would_be_satisfied():
                 f"bound admits {candidate}, which the client itself calls incompatible "
                 f"with server {server}"
             )
+
+
+# --- fastmcp (issue #121) -----------------------------------------------------------------
+# It makes the tools' schemas and speaks the protocol, so a new major can change what the
+# server offers without an error anywhere. A fresh install takes the newest one allowed.
+
+_MCP_REQUIREMENTS = _ROOT / "mcp" / "requirements.txt"
+
+
+def _fastmcp_specifier():
+    """The fastmcp requirement of the server, as a SpecifierSet."""
+    match = re.search(r"^fastmcp(\S*)$", _MCP_REQUIREMENTS.read_text(), re.MULTILINE)
+    assert match, "no fastmcp requirement found in mcp/requirements.txt"
+    return SpecifierSet(match.group(1))
+
+
+def test_fastmcp_stays_within_the_major_the_tests_run_with():
+    spec = _fastmcp_specifier()
+    floor = Version(next(s.version for s in spec if s.operator == ">="))
+    assert spec.contains(floor)
+    assert spec.contains(f"{floor.major}.999.0")
+    assert not spec.contains(f"{floor.major + 1}.0.0")
+
+
+def test_the_health_check_can_read_the_fastmcp_requirement():
+    """It compares versions without the packaging library, so it knows this one form only."""
+    answers = lambda *_args, **_kwargs: RunResult(0, "4.999.0\n", "")  # noqa: E731
+    installed, wanted, fits = mcp_env.fastmcp_version(answers, _ROOT)
+    assert (installed, fits) == ("4.999.0", True)
+    assert SpecifierSet(wanted) == _fastmcp_specifier()

@@ -3,6 +3,8 @@
 import subprocess
 import sys
 
+import pytest
+
 from installer import mcp_env, runner
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
@@ -60,6 +62,53 @@ def test_deps_checks_name_their_own_interpreter(tmp_path):
         [str(tmp_path / ".mcp-venv/bin/python"), "-P", "-c", "import fastmcp"],
         [str(tmp_path / ".venv/bin/python"), "-P", "-c", "import fastmcp"],
     ]
+
+
+def _clone_wanting(tmp_path, requirement):
+    (tmp_path / "mcp").mkdir()
+    lines = f"# fastmcp makes the schemas\n{requirement}\nhttpx>=0.28.1\n"
+    (tmp_path / "mcp" / "requirements.txt").write_text(lines)
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    ("installed", "fits"),
+    [
+        ("4.2.10", False),
+        ("3.4.4", False),
+        ("4.2.11", True),
+        ("4.2.12", True),
+        ("4.10.0", True),  # a number, not text: 10 is more than 2
+        ("4.3", True),
+        ("4.3.0a1", True),
+        ("5.0.0", False),
+        ("5", False),
+        ("10.0.0", False),
+    ],
+)
+def test_the_installed_fastmcp_is_held_against_what_the_server_needs(tmp_path, installed, fits):
+    root = _clone_wanting(tmp_path, "fastmcp>=4.2.11,<5")
+    run = FakeRun([RunResult(0, f"{installed}\n", "")])
+    assert mcp_env.fastmcp_version(run, root) == (installed, ">=4.2.11,<5", fits)
+    assert _cmds(run)[0][:3] == [str(root / ".mcp-venv/bin/python"), "-P", "-c"]
+
+
+@pytest.mark.parametrize("answer", [RunResult(1, "", "PackageNotFoundError"), RunResult(0, "", "")])
+def test_a_fastmcp_without_a_version_is_unknown_not_wrong(tmp_path, answer):
+    root = _clone_wanting(tmp_path, "fastmcp>=4.2.11,<5")
+    assert mcp_env.fastmcp_version(FakeRun([answer]), root) == (None, ">=4.2.11,<5", None)
+
+
+@pytest.mark.parametrize("requirement", ["fastmcp", "fastmcp==4.2.11", "fastmcp-slim>=4,<5"])
+def test_a_requirement_of_another_form_is_not_guessed_at(tmp_path, requirement):
+    root = _clone_wanting(tmp_path, requirement)
+    run = FakeRun([RunResult(0, "4.2.12\n", "")])
+    assert mcp_env.fastmcp_version(run, root) == ("4.2.12", None, None)
+
+
+def test_a_clone_without_the_requirements_file_is_not_guessed_at(tmp_path):
+    run = FakeRun([RunResult(0, "4.2.12\n", "")])
+    assert mcp_env.fastmcp_version(run, tmp_path) == ("4.2.12", None, None)
 
 
 def test_contract_constants(tmp_path):
