@@ -19,6 +19,19 @@ UP = RunResult(0, "", "")
 OK = RunResult(0, "", "")
 FAILED = RunResult(100, "", "E: Unable to locate package")
 ABSENT = RunResult(127, "", "command not found: docker")
+# What docker says when it runs and the user may not open its socket: 29 and later, and before.
+REFUSED = RunResult(
+    1,
+    "",
+    "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock",
+)
+REFUSED_BEFORE_29 = RunResult(
+    1,
+    "",
+    "ERROR: Got permission denied while trying to connect to the Docker daemon socket at "
+    'unix:///var/run/docker.sock: Get "http://%2Fvar%2Frun%2Fdocker.sock/v1.24/info": dial unix '
+    "/var/run/docker.sock: connect: permission denied\nerrors pretty printing info",
+)
 
 # The two read-only probes diagnose() fires after a failing `docker info`
 # (`docker context inspect`, then `docker context ls`). Splice these in wherever the
@@ -319,6 +332,141 @@ def test_declined_diagnostic_raises_plain_emb21_without_sudo_info():
         )
     assert exc.value.code == "EMB-21"
     assert not any("sudo docker info" in c for c in joined(run))
+
+
+def waited(said, *, platform, first=None, assume_yes=True, answers=()):
+    """How the ladder ends when docker is installed and says this until the time is up."""
+    run = FakeRun([first or said, *NO_CONTEXT] + [said] * 50)
+    return ensure_with_console(
+        run, platform=platform, assume_yes=assume_yes, which=docker_and_systemctl, answers=answers
+    )[1]
+
+
+GROUP_COMMAND = "sudo usermod -aG docker $USER"
+STARTS_IT = (
+    "Start it manually (open OrbStack/Docker Desktop, or `colima start`, or "
+    "`sudo systemctl start docker`), then re-run the installer."
+)
+
+
+@pytest.mark.parametrize("platform", ["linux", "wsl2"])
+@pytest.mark.parametrize("said", [REFUSED, REFUSED_BEFORE_29], ids=["29", "before-29"])
+def test_a_docker_that_refuses_this_user_gets_the_group_and_not_a_start(platform, said):
+    err = waited(said, platform=platform)
+    assert err.code == "EMB-21"
+    assert err.friendly.startswith("Docker is running, but it refuses your user")
+    assert "didn't answer" not in err.friendly and "permission denied" in err.friendly
+    assert f"`{GROUP_COMMAND}`" in err.fix and "systemctl start" not in err.fix
+    # The two things that make people think it didn't work.
+    assert "log out and back in" in err.fix and "AI assistant" in err.fix
+
+
+@pytest.mark.parametrize("assume_yes", [True, False], ids=["unattended", "a-person"])
+def test_the_wait_for_a_docker_that_refuses_does_not_ask_for_a_start(assume_yes):
+    run = FakeRun([REFUSED, *NO_CONTEXT] + [REFUSED] * 50)
+    said, err = ensure_with_console(
+        run, platform="linux", assume_yes=assume_yes, which=docker_and_systemctl,
+        answers=("n", ""),
+    )  # fmt: skip
+    said = " ".join(said.split())
+    assert docker_ladder.REFUSES in said and "isn't answering" not in said
+    assert "Start it" not in said and "for up to 10 seconds" in said
+    assert ("Press Enter" in said) is not assume_yes and err.code == "EMB-21"
+    down = waited_words(DOWN, platform="linux")
+    assert "Start it (open OrbStack/Docker Desktop" in down and docker_ladder.REFUSES not in down
+
+
+def waited_words(said, *, platform):
+    """What the ladder prints while docker is installed and says this until the time is up."""
+    run = FakeRun([said, *NO_CONTEXT] + [said] * 50)
+    out = ensure_with_console(run, platform=platform, assume_yes=True, which=docker_and_systemctl)
+    return " ".join(out[0].split())
+
+
+def test_a_docker_that_refuses_after_it_was_started_is_told_by_its_last_words():
+    """The first answer is from before the start, and says that nothing runs."""
+    err = waited(REFUSED, platform="linux", first=DOWN, assume_yes=False, answers=("n", ""))
+    assert err.friendly.startswith("Docker is running, but it refuses your user")
+    assert "docker said: permission denied" in err.friendly and "Cannot connect" not in err.friendly
+
+
+@pytest.mark.parametrize(
+    ("platform", "said"),
+    [
+        ("macos", REFUSED),  # a Mac has no docker group
+        ("linux", DOWN),
+        ("wsl2", DOWN),
+        # Denied, but not at the socket the docker group is for.
+        (
+            "linux",
+            RunResult(
+                1,
+                "",
+                "WARNING: Error loading config file: open /home/t/.docker/config.json: "
+                "permission denied\nCannot connect to the Docker daemon at "
+                "unix:///var/run/docker.sock. Is the docker daemon running?",
+            ),
+        ),
+        ("linux", RunResult(1, "", "t@10.0.0.2: Permission denied (publickey).")),
+        (
+            "linux",
+            RunResult(
+                1,
+                "",
+                "permission denied while trying to connect to the docker API at "
+                "unix:///run/user/1000/docker.sock",
+            ),
+        ),
+    ],
+    ids=["a-mac", "down", "down-in-wsl", "its-config-file", "ssh", "somebody-elses-rootless"],
+)
+def test_every_other_daemon_that_does_not_answer_keeps_its_words(platform, said):
+    err = waited(said, platform=platform)
+    assert err.code == "EMB-21"
+    assert err.friendly == (
+        f"The Docker daemon didn't answer within 10 seconds.\n\ndocker said: {said.err}"
+    )
+    assert err.fix == STARTS_IT
+
+
+def test_a_no_to_the_check_with_sudo_still_ends_in_the_group():
+    """Docker said it itself, so that check isn't needed to know it."""
+    run = FakeRun([DOWN, *NO_CONTEXT, OK, REFUSED, REFUSED])
+    # info, two probes, start, poll, poll(timeout)
+    _, err = ensure_with_console(
+        run, platform="linux", which=docker_and_systemctl, answers=("y", "n")
+    )
+    assert err.friendly.startswith("Docker is running, but it refuses your user")
+    assert f"`{GROUP_COMMAND}`" in err.fix and "sudo docker info" not in joined(run)
+
+
+def test_a_refusal_is_waited_for_as_long_as_any_other():
+    """Somebody may be starting it just now, and its socket opens to them a moment later."""
+    run = FakeRun([REFUSED, *NO_CONTEXT, REFUSED, UP, OK])
+    ensure(run, platform="linux", assume_yes=True, which=docker_and_systemctl)
+    assert joined(run)[-1] == "docker compose version"
+
+
+def test_the_card_for_a_refused_user_is_in_the_troubleshooting_page():
+    page = (Path(__file__).resolve().parents[2] / "docs" / "troubleshooting.md").read_text()
+    entry = " ".join(page.split('<a id="emb-21"></a>')[1].split("<a id=")[0].split())
+    err = waited(REFUSED, platform="linux")
+    assert f'"{err.friendly.split(":")[0]}"' in entry
+    assert f"`{GROUP_COMMAND}`" in entry and "`newgrp docker`" in entry
+
+
+@pytest.mark.parametrize("added", [True, False])
+def test_the_group_offer_ends_in_the_same_words_as_the_unattended_card(added):
+    """With the command only for who hasn't just run it."""
+    run = FakeRun([REFUSED, *NO_CONTEXT, OK, REFUSED, REFUSED, OK, OK])
+    # info, two probes, start, poll, poll(timeout), sudo docker info, usermod
+    answers = ("y", "y", "y" if added else "n")  # start, diagnostic, usermod
+    _, err = ensure_with_console(run, platform="linux", which=docker_and_systemctl, answers=answers)
+    alone = waited(REFUSED, platform="linux")
+    assert err.friendly.splitlines()[0] == alone.friendly.splitlines()[0]
+    assert any("usermod" in c for c in joined(run)) is added
+    assert (GROUP_COMMAND in err.fix) is not added
+    assert alone.fix.endswith(err.fix) if added else alone.fix == err.fix
 
 
 def test_linux_unknown_distro_is_emb23():

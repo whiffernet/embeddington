@@ -118,7 +118,8 @@ class SetupError(Exception):
             error and raise ValueError immediately.
         friendly: One plain-English sentence saying what happened.
         fix: The concrete next action for the user (a command, a URL, a choice).
-        fix_command: A single command that carries out the fix, when there is one.
+        fix_command: A single command that carries out the fix, when there is one. It is text
+            for a shell, which people paste: quote every value in it that isn't fixed.
         evidence: What the failing command said (must already be free of secrets).
         rerun: The fix starts by running the same command again. A caller that shows the
             card on another command's behalf names that command (R88).

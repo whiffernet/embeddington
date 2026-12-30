@@ -6,6 +6,36 @@ Claude Code and Claude Desktop in depth, the tools, the slash commands, and more
 prompts. The short version is in the
 [README](../README.md#in-the-parlance-of-our-times-query-with-claude).
 
+## Asking Claude to install or upgrade
+
+Claude Code can do the whole install for you. Open it in any folder and say:
+
+> Install embeddington on this computer. Follow
+> https://raw.githubusercontent.com/whiffernet/embeddington/main/docs/agents.md
+
+To upgrade, say "Upgrade embeddington" with the same address. In a clone of the repo you don't
+need the address: `/embeddington-install` and `/embeddington-update` do the same. What to expect:
+
+1. **It looks first.** It makes a plan, which changes nothing, and tells you what it found.
+2. **It asks you.** Which container runtime to use, which releases to hold (with what each one
+   downloads and takes on disk), whether to connect Claude Code, and whether to update every
+   night. The recommended answer comes first, with the reason. If your container runtime is
+   closed, it asks you to start it.
+3. **It starts the install and leaves it running.** It goes on when Claude is done talking or you
+   close the terminal. A first install takes half an hour or so; Claude looks now and then and
+   tells you how it is going. So does `embeddington status`, once the install has set up the
+   command.
+4. **It checks the result,** and says where to find embeddington in Claude.
+
+**What stays yours to approve:** installing a container runtime, trusting your company's
+certificate, turning on nightly updates, a line in your shell profile, and changes to Claude
+Desktop's config. Claude can only put those in Pending. Look at them in the app, under Pending, or
+run the command it gives you, in your own terminal; you see what will change before you say yes,
+and afterwards what is left to do, such as opening OrbStack once.
+([It's a guardrail, not a security boundary](commands.md#the-change-levels).)
+
+What Claude is told to do, and never to do, is one short page: [agents.md](agents.md).
+
 ## How it's wired
 
 In a new Claude Code session, `/mcp` lists the server as `embeddington-local`, and its tools
@@ -120,8 +150,9 @@ call too.
 
 ## Slash commands
 
-Launch Claude Code from the clone and nine commands come with it — thin wrappers over the
-MCP tools that carry the caveats you would otherwise have to remember:
+Launch Claude Code from the clone and ten commands come with it. Seven are thin wrappers over
+the MCP tools that carry the caveats you would otherwise have to remember; three look after the
+install:
 
 | Command                          | What it does                                                                                                  |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------- |
@@ -133,7 +164,8 @@ MCP tools that carry the caveats you would otherwise have to remember:
 | `/embeddington-path <a> <b>`     | How two things connect, with the hub caveat applied (see below).                                              |
 | `/embeddington-schema`           | The entity types and predicate vocabulary — what you can actually ask for.                                    |
 | `/embeddington-doctor`           | Runs the health check and translates the rows.                                                                |
-| `/embeddington-update`           | Runs the unattended update and reads the receipt back.                                                        |
+| `/embeddington-update`           | Starts the update in the background, follows it and reads the receipt back.                                   |
+| `/embeddington-install`          | Installs from this clone: asks you the questions, starts the install and follows it.                          |
 
 Three of these encode things that are easy to get wrong. `/embeddington-ask` carries
 `enrich`'s do-not-fabricate contract: when the `grounding` signal says the retrieval was

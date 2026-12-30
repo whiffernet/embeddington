@@ -56,6 +56,21 @@ def escaped(value):
     return escape(clean(value))
 
 
+def copyable(command):
+    """Return ``command`` when a screen can show it exactly as it is, else None.
+
+    A person copies a command from the screen and runs it. One that `clean` has to change (a
+    folder's name can hold a line break) would be another command there, so none is offered.
+
+    Args:
+        command: The command, or None.
+
+    Returns:
+        The same command, or None.
+    """
+    return command if command and clean(command) == command else None
+
+
 def one_line(value, *, limit):
     """Normalize free text for storage: one line, no control characters, capped.
 

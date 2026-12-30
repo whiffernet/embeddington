@@ -68,9 +68,10 @@ def receipt_lines(doc: dict | None) -> list[str]:
     raw = doc.get("receipt") if isinstance(doc, dict) else None
     if not isinstance(raw, list):
         return []
-    commands = tuple(f"embeddington approve {item['id']}" for item in waiting_items(doc))
-    lines = (one_line(text, limit=RECEIPT_LIMIT) for text in raw)
-    return [text for text in lines if text and not text.endswith(commands)]
+    commands = tuple(f" approve {item['id']}" for item in waiting_items(doc))
+    kept = (text for text in raw if not str(text).endswith(commands))
+    lines = (one_line(text, limit=RECEIPT_LIMIT) for text in kept)
+    return [text for text in lines if text]
 
 
 class WaitingItems(Vertical):
@@ -78,7 +79,8 @@ class WaitingItems(Vertical):
 
     Attributes:
         bridge: The engine bridge the review modal uses.
-        items: ``{"id", "title", "status"}`` per change; ``status`` starts ``pending``.
+        items: ``{"id", "title", "status", "said"}`` per change; ``status`` starts ``pending``,
+            and ``said`` is what the change said when it was applied here.
     """
 
     DEFAULT_CSS = """
@@ -125,7 +127,7 @@ class WaitingItems(Vertical):
         self.bridge = bridge
         self.prefix = prefix
         self.take_focus = take_focus
-        self.items = [{**item, "status": "pending"} for item in items]
+        self.items = [{**item, "status": "pending", "said": ""} for item in items]
 
     @property
     def all_applied(self) -> bool:
@@ -155,13 +157,13 @@ class WaitingItems(Vertical):
         event.stop()
         index = int(button.removeprefix("review-"))
         pid = self.items[index]["id"]
-        self.app.push_screen(
-            ReviewModal(self.bridge, pid), lambda result: self._reviewed(index, result)
-        )
+        modal = ReviewModal(self.bridge, pid)
+        self.app.push_screen(modal, lambda result: self._reviewed(index, result, modal.said))
 
-    def _reviewed(self, index: int, result: str | None) -> None:
+    def _reviewed(self, index: int, result: str | None, said: str) -> None:
         if not still_here(self):
             return
+        self.items[index]["said"] = said
         if result in _RESOLVED:
             self._set_status(index, result)
         self._read_statuses()  # whatever the modal said, ask the engine what is true now

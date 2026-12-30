@@ -30,7 +30,9 @@ from tests.installer.test_cli import ALL_GOOD, FRESH, Recorder, make_deps
 
 UBUNTU = 'ID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n'
 RESULT_KEYS = {"schema", "kind", "ok", "exit_code", "receipt", "pending", "errors", "status"}
-STATUS_KEYS = {"schema", "install_path", "version", "stack", "updates", "claude", "fix", "notices"}
+STATUS_KEYS = {
+    "schema", "install_path", "version", "stack", "updates", "claude", "fix", "notices", "run",
+}  # fmt: skip
 PROFILES = (".zshrc", ".zprofile", ".bashrc", ".bash_profile")
 QUIET = ("updates=off", "path_entry=no")
 NIGHTLY = "0 6 * * * cd /srv/embeddington && .venv/bin/embeddington-setup --update --yes"
@@ -671,6 +673,16 @@ def test_plan_wins_over_answers_and_installs_nothing(box, monkeypatch, capsys):
     code = answers_main(b, monkeypatch, ["install", "--plan", "--json", "--answer", "updates=off"])
     assert code == 0
     assert json.loads(capsys.readouterr().out)["kind"] == "install-plan"
+
+
+def test_a_run_that_fails_without_an_error_points_at_nothing_the_reader_lacks(box, monkeypatch):
+    """A result read from a background run has no output "above" it."""
+    b = box()
+    monkeypatch.setattr(cli, "main", lambda *_a, **_k: 1)
+    doc = apply(b)
+    assert (doc["exit_code"], doc["errors"]) == (1, [])
+    assert "The run didn't finish, and it gave no error." in doc["receipt"]
+    assert not any("above" in line for line in doc["receipt"])
 
 
 # --- R79: an update that finished with a failed release is not a stopped run --------------

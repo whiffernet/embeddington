@@ -1,11 +1,13 @@
 """Handlers for the engine's ``embeddington`` verbs (argparse namespace -> exit code)."""
 
 import contextlib
+import json
+import os
 import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from installer import ui
+from installer import background, path_shim, ui
 from installer.engine import (
     bundle,
     cards,
@@ -21,6 +23,11 @@ from installer.engine import (
 from installer.engine.levels import Route
 from installer.errors import Evidence, SetupError
 
+# What a background run is started with: this Python itself, never a shell (a shell would hand
+# the run's lock on to what it starts). -P: an `installer` folder where the caller stands must
+# not run instead.
+BACKGROUND_COMMAND = (sys.executable, "-P", "-m", "installer.command")
+
 
 def _say(ctx, text):
     display.say(ctx.console, text)
@@ -35,16 +42,17 @@ def _fail(ctx, args, err, kind):
     """Record an error card, show it (as JSON under ``--json``), and return exit 1.
 
     The card is not recorded for plan mode (``install-plan``), which writes nothing. The
-    panel renders Rich markup, and the error's text can quote a hand-edited pending
-    file, so it is shown `display.escaped`. The card and the JSON keep the raw text.
+    error's text can quote a hand-edited pending file, so what a person sees of it is
+    `display.clean`; its command is shown as it is or not at all (`ui.show_error`). The card
+    and the JSON keep the raw text.
     """
     if kind not in _UNRECORDED:
         cards.record(ctx.state_dir(), err, flow=kind, at=ctx.now().isoformat(timespec="seconds"))
     if getattr(args, "json", False):
         jsonout.emit({"schema": 1, "kind": kind, "error": cards.card(err)})
     else:
-        shown = SetupError(err.code, display.escaped(err.friendly), display.escaped(err.fix))
-        ui.show_error(ctx.console, shown)
+        said, fix = display.clean(err.friendly), display.clean(err.fix)
+        ui.show_error(ctx.console, SetupError(err.code, said, fix, fix_command=err.fix_command))
     return jsonout.EXIT_FAILED
 
 
@@ -244,10 +252,17 @@ def propose_verb(args, ctx):
         jsonout.emit({"schema": 1, "kind": "propose", "proposal": proposal.public()})
     elif waiting:
         _say(ctx, proposal.preview.get("title", proposal.kind))
-        _say(ctx, f"waiting for you: embeddington approve {proposal.id}")
+        _say(ctx, f"waiting for you: {path_shim.approve_command(proposal.id, ctx.env)}")
     else:
         _say(ctx, f"Already done: nothing to change for {proposal.kind}.")
     return jsonout.EXIT_WAITING if waiting else jsonout.EXIT_OK
+
+
+def _approve_with(ctx, proposal):
+    """The command a person approves ``proposal`` with; None once it is decided."""
+    if proposal.status != "pending":
+        return None
+    return path_shim.approve_command(proposal.id, ctx.env)
 
 
 def pending_verb(args, ctx):
@@ -262,7 +277,8 @@ def pending_verb(args, ctx):
     """
     found = pending.list_proposals(ctx, include_resolved=args.all)
     if args.json:
-        jsonout.emit({"schema": 1, "kind": "pending", "pending": [p.public() for p in found]})
+        changes = [{**p.public(), "approve_with": _approve_with(ctx, p)} for p in found]
+        jsonout.emit({"schema": 1, "kind": "pending", "pending": changes})
         return jsonout.EXIT_OK
     if not found:
         _say(ctx, "Nothing is waiting for you.")
@@ -367,7 +383,7 @@ def _settings_set(args, ctx):
         )
     elif waiting:
         _say(ctx, f"{out.key} will become {out.value} once you approve it.")
-        _say(ctx, f"waiting for you: embeddington approve {out.proposal_id}")
+        _say(ctx, f"waiting for you: {path_shim.approve_command(out.proposal_id, ctx.env)}")
     else:
         _say(ctx, f"{out.key} is now {out.value}.")
     return jsonout.EXIT_WAITING if waiting else jsonout.EXIT_OK
@@ -397,6 +413,13 @@ def install_verb(args, ctx):
     return jsonout.EXIT_OK
 
 
+def _checked_answers(args, ctx):
+    """The install plan and the answers given to it, checked (EMB-73 when they don't fit)."""
+    doc = plan.build_install_plan(ctx, launcher=False)
+    path = Path(args.answers) if args.answers else None
+    return doc, plan.parse_answers(doc, args.answer, path)
+
+
 def install_answers_verb(args, ctx, *, deps=None):
     """Apply install answers (``embeddington install --answers FILE | --answer KEY=VALUE``).
 
@@ -420,9 +443,7 @@ def install_answers_verb(args, ctx, *, deps=None):
     quiet = jsonout.stdout_to_stderr() if args.json else contextlib.nullcontext()
     with quiet:
         try:
-            doc = plan.build_install_plan(ctx, launcher=False)
-            path = Path(args.answers) if args.answers else None
-            answers = plan.parse_answers(doc, args.answer, path)
+            doc, answers = _checked_answers(args, ctx)
             result = plan.apply_install(
                 ctx, doc, answers, deps=deps, on_step=progress.from_env(ctx.env, now=ctx.now)
             )
@@ -436,6 +457,83 @@ def install_answers_verb(args, ctx, *, deps=None):
     if args.json:
         jsonout.emit(result)
     return result["exit_code"]
+
+
+def install_background_verb(args, ctx):
+    """Check the answers, then install in a process of its own (``--background``).
+
+    With a run already going, that is all it says, whatever the answers: a plan made in the
+    middle of an install asks other things. Otherwise the answers are checked here as
+    `install_answers_verb` checks them, so a wrong one starts nothing. The run reads its own
+    copy of what was answered, so the answers file may change or go afterwards.
+
+    Args:
+        args: Parsed arguments: ``answers`` (a JSON file or None), ``answer`` (a list of
+            ``key=value``), ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        0 when started or already going, 1 on an error card (EMB-73 for answers that don't
+        fit the plan, EMB-99 when it can't be started).
+    """
+    going = background.going(ctx.state_dir())
+    if going is not None:
+        return _say_started(args, ctx, going)
+    failure = None
+    quiet = jsonout.stdout_to_stderr() if args.json else contextlib.nullcontext()
+    with quiet:
+        try:
+            _, answers = _checked_answers(args, ctx)
+            plan.check_folder(ctx, answers, answers.given)
+            # Only what was answered: the run tells its own defaults from answers.
+            given = {k: v for k, v in answers.items() if k in answers.given}
+            copy = background.place_in(ctx.state_dir()) / "answers.json"
+
+            def keep(_place):
+                with os.fdopen(background.fresh(copy), "w", encoding="utf-8") as f:
+                    json.dump(given, f)
+
+            command = [*BACKGROUND_COMMAND, "install", "--answers", str(copy), "--json"]
+            started = background.start(ctx, "install", command, prepare=keep)
+        except SetupError as err:
+            failure = err
+    if failure is not None:
+        return _fail(ctx, args, failure, "install-result")
+    return _say_started(args, ctx, started)
+
+
+def update_background_verb(args, ctx):
+    """Start ``update --yes`` in a process of its own (``--background``).
+
+    Args:
+        args: Parsed arguments: ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        0 when started or already going, 1 on an error card (EMB-99 when it can't be
+        started).
+    """
+    try:
+        command = [*BACKGROUND_COMMAND, "update", "--yes", "--json"]
+        started = background.start(ctx, "update", command)
+    except SetupError as err:
+        return _fail(ctx, args, err, "update-result")
+    return _say_started(args, ctx, started)
+
+
+def _say_started(args, ctx, started):
+    """Print the ``run-started`` document, or the same in two lines; return exit 0."""
+    if args.json:
+        jsonout.emit(started)
+        return jsonout.EXIT_OK
+    flow = started["flow"]
+    if started["already_running"]:
+        going = {"install": "An install", "update": "An update"}.get(flow, "A run")
+        _say(ctx, f"{going} is already running in the background, so nothing new was started.")
+    else:
+        _say(ctx, f"The {flow} has started in the background.")
+    _say(ctx, f"To see how it is going, run: {path_shim.own_command('status')}")
+    return jsonout.EXIT_OK
 
 
 def bundle_verb(args, ctx):
@@ -548,8 +646,10 @@ def flow_json_verb(args, ctx, *, kind, argv, deps, get_deps, input_fn):
 
     The flow runs exactly as without ``--json`` (``--json`` is not forwarded), with its
     words and everything its steps print or stream going to stderr. The document lists the
-    errors the run journaled (cards whose ``at`` is at or after the run's start, to the
-    second), what is waiting in Pending, and the status afterwards.
+    errors this run journaled (never those of another one that ran meanwhile), what is
+    waiting in Pending, and the status afterwards. An update's also has its
+    ``receipt``: what it printed at the end, as plain lines, and empty when it stopped before
+    that. A start prints no receipt, so its document has none.
 
     Args:
         args: Parsed arguments.
@@ -567,21 +667,17 @@ def flow_json_verb(args, ctx, *, kind, argv, deps, get_deps, input_fn):
     """
     from installer import cli
 
-    started = ctx.now().isoformat(timespec="seconds")
-    with jsonout.stdout_to_stderr():
+    receipt: list[str] = []
+    with jsonout.stdout_to_stderr(), cards.collected() as raised:
         code = cli.main(
             argv,
             console=ctx.console,
             deps=deps,
             input_fn=input_fn,
             on_step=progress.from_env(ctx.env, now=ctx.now),
+            on_receipt=receipt.extend,
         )
         report = _status_document(ctx, get_deps)
-    raised = [
-        c
-        for c in cards.recent_cards(ctx.state_dir(), limit=cards.KEEP)
-        if (c["at"] or "") >= started
-    ]
     waiting = [
         {"id": p.id, "title": p.preview.get("title", p.kind)} for p in pending.list_proposals(ctx)
     ]
@@ -597,7 +693,8 @@ def flow_json_verb(args, ctx, *, kind, argv, deps, get_deps, input_fn):
             "kind": kind,
             "ok": exit_code != jsonout.EXIT_FAILED,
             "exit_code": exit_code,
-            "errors": raised[::-1],
+            **({"receipt": receipt} if kind == "update-result" else {}),
+            "errors": raised,
             "pending": waiting,
             "status": report,
         }

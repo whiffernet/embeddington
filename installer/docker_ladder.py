@@ -19,7 +19,8 @@ nothing on their behalf, it just uses what is there for the duration of the run.
 
 Diagnosis happens exactly once, on the first failing `docker info`, and the result is
 threaded down. Probing inside the poll loop would spend two subprocess calls every five
-seconds to re-learn the same fact.
+seconds to re-learn the same fact. The loop does keep what docker itself said last, which
+costs nothing: a daemon that was started in the meantime can refuse this user.
 """
 
 import getpass
@@ -27,9 +28,10 @@ import os
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
-from installer import docker_probe, ui
+from installer import docker_probe, path_shim, ui
 from installer.errors import SetupError
 from installer.waiting import Waiting
 
@@ -52,7 +54,7 @@ def detect_platform(*, sys_platform=None, proc_version_text=None):
 
 
 def _docker_ok(run):
-    """Cheap liveness check for the poll loop — rc only, never a diagnosis."""
+    """Cheap liveness check — rc only, never a diagnosis."""
     return run(["docker", "info"]).rc == 0
 
 
@@ -170,7 +172,54 @@ def _start_cmd(which):
     return ["sudo", "service", "docker", "start"]
 
 
-def _wait_for_daemon(console, run, sleep, wait_seconds, diag=None, clock=time.monotonic):
+# Puts a user in the group that may use Docker on Linux; the user's name comes last.
+_JOIN_GROUP = ("sudo", "usermod", "-aG", "docker")
+# What is wrong when Docker runs and doesn't let this user in. EMB-21 says it here, and an
+# approved install of Docker Engine ends in the same words (`installer.engine.appliers`).
+REFUSES = "Docker is running, but it refuses your user: only the docker group may use it."
+# How to start Docker Engine by hand, with systemd and without (WSL2 often has none).
+START_ENGINE = "`sudo systemctl start docker` (or `sudo service docker start`)"
+
+
+def group_fix(*, joined=False):
+    """How a user gets into the docker group, for a Docker that `REFUSES` them.
+
+    Args:
+        joined: True when `_JOIN_GROUP` has just been run, so it isn't asked for.
+
+    Returns:
+        The sentences. They end with why it can seem not to have worked: a group counts for
+        what is started after the next login.
+    """
+    join = f"Add your user to the group: `{' '.join(_JOIN_GROUP)} $USER`. "
+    return (
+        ("" if joined else join)
+        + "The group counts only after you log out and back in (or run `newgrp docker`, for that "
+        "one terminal). A program that is open already, such as an AI assistant, has to be "
+        "started again too."
+    )
+
+
+def _refused(detail="", *, joined=False):
+    """The EMB-21 for a Docker that runs and doesn't let this user in (Linux and WSL2).
+
+    Args:
+        detail: What docker said and where, shown under the summary.
+        joined: As for `group_fix`.
+
+    Returns:
+        The SetupError.
+    """
+    return SetupError(
+        "EMB-21",
+        f"{REFUSES}\n\n{detail}" if detail else REFUSES,
+        f"{group_fix(joined=joined)} Then re-run the installer.",
+    )
+
+
+def _wait_for_daemon(
+    console, run, sleep, wait_seconds, diag=None, clock=time.monotonic, *, has_group=False
+):
     """Poll `docker info` until success or timeout (EMB-21).
 
     Args:
@@ -178,16 +227,25 @@ def _wait_for_daemon(console, run, sleep, wait_seconds, diag=None, clock=time.mo
             Its detail is folded into the error so the user isn't told to start a daemon
             that has been running the whole time — they're shown the socket we dialed.
         clock: monotonic seconds, for the time the wait says it has taken.
+        has_group: True on Linux and WSL2, where the docker group decides who may use
+            Docker. When docker's last answer is that this user may not, the error says so.
     """
     waited, start = 0, clock()
+    said = diag.stderr_tail if diag else ""
     first = "Waiting for your container runtime to start. The Dude abides."
     with Waiting(console, first, "your container runtime") as waiting:
         while waited < wait_seconds:
-            if _docker_ok(run):
+            info = run(["docker", "info"])
+            if info.rc == 0:
                 return
+            said = info.err
             waiting.tick(clock() - start)
             sleep(POLL_SECONDS)
             waited += POLL_SECONDS
+    if has_group and docker_probe.refuses_this_user(said):
+        seen = diag or docker_probe.DockerDiagnosis(reachable=False)
+        now = replace(seen, stderr_tail=docker_probe.stderr_tail(said), timed_out=False)
+        raise _refused("\n".join(docker_probe.summary_lines(now)))
     detail = "\n".join(docker_probe.summary_lines(diag)) if diag else ""
     hint = docker_probe.context_hint(diag) if diag else ""
     headline = f"The Docker daemon didn't answer within {wait_seconds} seconds."
@@ -211,10 +269,11 @@ def _wait_with_group_check(console, run, *, assume_yes, input_fn, sleep, wait_se
     cannot take effect inside the current session, so this path always ends in EMB-21
     with the re-login fix; the offer just saves the user the usermod command. The
     `sudo docker info` diagnostic itself is consent-gated like every other sudo call —
-    a decline (or a failure) re-raises the original wait error unchanged.
+    a decline (or a failure) re-raises the original wait error unchanged, which has the
+    same fix when docker itself said that it refuses this user.
     """
     try:
-        _wait_for_daemon(console, run, sleep, wait_seconds, diag)
+        _wait_for_daemon(console, run, sleep, wait_seconds, diag, has_group=True)
     except SetupError:
         console.print(
             "[yellow]The daemon may be up but unreachable as your user — a read-only "
@@ -231,19 +290,15 @@ def _wait_with_group_check(console, run, *, assume_yes, input_fn, sleep, wait_se
             "[yellow]The daemon IS running — your user just can't reach its socket "
             "yet (docker group membership).[/yellow]"
         )
-        _consented(
+        outcome = _consented(
             console,
             run,
-            ["sudo", "usermod", "-aG", "docker", getpass.getuser()],
+            [*_JOIN_GROUP, getpass.getuser()],
             assume_yes=assume_yes,
             input_fn=input_fn,
             sudo_note=True,
         )
-        raise SetupError(
-            "EMB-21",
-            "Docker is running, but your user isn't in the docker group yet.",
-            "Log out and back in (or run `newgrp docker`), then re-run the installer.",
-        )
+        raise _refused(joined=outcome == "ok")
 
 
 def _verify_compose(run):
@@ -271,24 +326,34 @@ def _consented(console, run, cmd, *, assume_yes, input_fn, sudo_note=False):
     return "ok" if run(cmd, stream=True).rc == 0 else "failed"
 
 
-def _manual_start_wait(console, run, assume_yes, input_fn, sleep, wait_seconds, diag=None):
+def _manual_start_wait(
+    console, run, assume_yes, input_fn, sleep, wait_seconds, diag=None, *, has_group=False
+):
     """Advise how to start an installed-but-down daemon, then poll for it.
 
     The diagnosis is shown BEFORE the prompt, not after the timeout: a user whose client
     is dialing a socket left behind by an uninstalled Docker Desktop would otherwise
     stare at a perfectly healthy OrbStack for the whole wait before learning anything.
+    One that runs and refuses this user isn't to be started: the wait is for one that was
+    started a moment ago, and the EMB-21 after it says how to join the group.
     """
-    console.print(
-        "[yellow]Docker is installed but the daemon isn't answering.[/yellow] "
-        "Start it (open OrbStack/Docker Desktop, `colima start`, or "
-        "`sudo systemctl start docker`) — I'll wait. Press Enter when you've kicked it."
-    )
+    if has_group and diag and docker_probe.refuses_this_user(diag.stderr_tail):
+        console.print(
+            f"[yellow]{REFUSES}[/yellow] In case it was only just started, I'll ask it again "
+            f"for up to {wait_seconds} seconds." + ("" if assume_yes else " Press Enter to go on.")
+        )
+    else:
+        console.print(
+            "[yellow]Docker is installed but the daemon isn't answering.[/yellow] "
+            "Start it (open OrbStack/Docker Desktop, `colima start`, or "
+            "`sudo systemctl start docker`) — I'll wait. Press Enter when you've kicked it."
+        )
     _report_diagnosis(console, diag)
     if diag and docker_probe.context_hint(diag):
         console.print(f"  [yellow]{docker_probe.context_hint(diag)}[/yellow]")
     if not assume_yes:
         input_fn()
-    _wait_for_daemon(console, run, sleep, wait_seconds, diag)
+    _wait_for_daemon(console, run, sleep, wait_seconds, diag, has_group=has_group)
 
 
 # Compose builds with Buildx, and falls back to docker's old builder without it.
@@ -451,8 +516,8 @@ def _linux_ladder(
         != "ok"
     ):
         console.print(
-            "[yellow]Start the daemon yourself[/yellow] (`sudo systemctl start docker` or "
-            "`sudo service docker start`) — I'll wait. Press Enter when you've kicked it."
+            f"[yellow]Start the daemon yourself[/yellow], with {START_ENGINE} — I'll wait. "
+            "Press Enter when you've kicked it."
         )
         if not assume_yes:
             input_fn()
@@ -593,19 +658,27 @@ def ensure_docker(
                     )
                 else:
                     _manual_start_wait(
-                        console, run, assume_yes, input_fn, sleep, wait_seconds, diag
+                        console,
+                        run,
+                        assume_yes,
+                        input_fn,
+                        sleep,
+                        wait_seconds,
+                        diag,
+                        has_group=True,
                     )
             else:
                 _manual_start_wait(console, run, assume_yes, input_fn, sleep, wait_seconds, diag)
         elif assume_yes:
             queued = _queue_runtime_install(propose, platform, which, os_release_text)
             if queued is not None:
+                approve = path_shim.approve_command(queued)
                 raise SetupError(
                     "EMB-20",
                     "No container runtime found, and unattended mode can't consent to "
                     "installing one. I've queued the install for you to approve.",
-                    f"Run `embeddington approve {queued}` in your own terminal, then re-run.",
-                    fix_command=f"embeddington approve {queued}",
+                    f"Run `{approve}` in your own terminal, then re-run.",
+                    fix_command=approve,
                 )
             raise SetupError(
                 "EMB-20",

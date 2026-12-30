@@ -6,24 +6,40 @@ print, stream a child's output, raise a SetupError, or raise something nobody ex
 
 import dataclasses
 import json
+import shlex
+import subprocess
+import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from installer import cli, command, docker_probe, stack, status
+from installer import background, cli, command, docker_probe, path_shim, stack, status
+from installer.claude_step import WiringResult
 from installer.docker_probe import Runtime
-from installer.engine import appliers, bundle, cards, pending, plan, settings
+from installer.engine import appliers, bundle, cards, pending, plan, settings, verbs
 from installer.engine.context import EngineContext
 from installer.errors import SetupError
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
+from tests.installer.engine.test_apply import _release_update
 from tests.installer.test_cli import ALL_GOOD, Recorder, make_deps
 
 CANARY = "CANARY-secret-words"
 UBUNTU = 'ID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n'
-STATUS_KEYS = {"schema", "install_path", "version", "stack", "updates", "claude", "fix", "notices"}
+STATUS_KEYS = {
+    "schema",
+    "install_path",
+    "version",
+    "stack",
+    "updates",
+    "claude",
+    "fix",
+    "notices",
+    "run",
+}
 RESULT_KEYS = {"schema", "kind", "ok", "exit_code", "errors", "pending", "status"}
 LONG_AGO = datetime(2020, 1, 1, 12, 0, tzinfo=timezone.utc)
 
@@ -175,7 +191,8 @@ def test_update_json_result_shape(machine, capfd, verb):
     m = machine()
     code, doc, err = run_json([verb, "--json", "--yes"], m.deps, capfd)
     assert code == 0
-    assert set(doc) == RESULT_KEYS
+    # Only an update ends with a receipt; a start says one line, which `ok` says too.
+    assert set(doc) == RESULT_KEYS | ({"receipt"} if verb == "update" else set())
     assert (doc["schema"], doc["kind"]) == (1, f"{verb}-result")
     assert doc["ok"] is True and doc["exit_code"] == 0 and doc["errors"] == []
     assert set(doc["status"]) == STATUS_KEYS
@@ -208,6 +225,237 @@ def test_update_json_lists_this_runs_errors_and_pending(machine, capfd):
     assert "EMB-42" in codes and "EMB-31" in codes and "EMB-41" not in codes
     [entry] = doc["pending"]
     assert set(entry) == {"id", "title"} and entry["title"]
+
+
+def _another_run_was_refused(state_dir):
+    """What a second update leaves in the journal when the first still holds the lock."""
+    script = (
+        "import sys; from installer.engine import cards; from installer.errors import SetupError;"
+        "cards.record(sys.argv[1], SetupError('EMB-94', 'another run', 'wait'), flow='update')"
+    )
+    subprocess.run([sys.executable, "-c", script, str(state_dir)], cwd=ROOT, check=True)
+
+
+def test_an_update_does_not_report_the_error_of_another_run(machine, capfd):
+    """Somebody started a second one meanwhile. That one failed; this one did its work."""
+    m = machine()
+    state = m.ctx.state_dir()
+    m.deps["run_import"] = lambda *_a, **_k: (
+        _another_run_was_refused(state) or {"mode": "diffs", "applied": 0}
+    )
+    code, doc, _ = run_json(["update", "--json", "--yes"], m.deps, capfd)
+    assert [c["code"] for c in cards.recent_cards(state)] == ["EMB-94"]
+    assert (code, doc["ok"], doc["errors"]) == (0, True, [])
+
+
+def test_an_update_reports_its_own_error_beside_that_of_another_run(machine, capfd):
+    m = machine()
+    state = m.ctx.state_dir()
+
+    def fail(*_a, **_k):
+        _another_run_was_refused(state)
+        raise SetupError("EMB-41", "the import went wrong", "retry")
+
+    m.deps["run_import"] = fail
+    code, doc, _ = run_json(["update", "--json", "--yes"], m.deps, capfd)
+    assert (code, [e["code"] for e in doc["errors"]]) == (1, ["EMB-41"])
+    [error] = doc["errors"]
+    assert error == next(c for c in cards.recent_cards(state) if c["code"] == "EMB-41")
+    assert len(cards.recent_cards(state)) == 2
+
+
+# --- the update's receipt ------------------------------------------------------------------
+
+CURRENT = WiringResult("present", "verified", "current")
+
+
+def _update(m, capfd):
+    return run_json(["update", "--json", "--yes"], m.deps, capfd)[:2]
+
+
+def test_a_quiet_updates_receipt_says_that_all_is_current(machine, capfd):
+    m = machine()
+    m.deps["run_import"] = lambda *_a, **_k: {"mode": "diffs", "applied": 0}
+    m.deps["ensure_claude_wiring"] = lambda _console: CURRENT
+    m.deps["cron_present"] = lambda: True
+    code, doc = _update(m, capfd)
+    assert code == 0
+    assert doc["receipt"] == [
+        "Data:     already current — 152,194 vectors · 41,000 entities",
+        "Stack, index, and settings already current.",
+        "Claude tools: server answered and lists every tool",
+        "Command:   embeddington status | update | start | check",
+    ]
+
+
+def test_an_update_that_could_not_get_the_new_code_says_so_first(machine, capfd):
+    """Without it the receipt is a quiet update's, though the code is stuck for good."""
+    m = machine()
+    m.deps["run_import"] = lambda *_a, **_k: {"mode": "diffs", "applied": 0}
+    m.deps["git_pull"] = lambda _console: RunResult(1, "", "Not possible to fast-forward")
+    code, doc = _update(m, capfd)
+    line = "git pull failed (local changes?) — updating what I can."
+    assert doc["receipt"][0] == line and doc["receipt"][1].startswith("Data:")
+    # The rest is as before: the data is current, so the run went well, and it says it once.
+    assert (code, doc["ok"], doc["errors"]) == (0, True, [])
+    assert m.ctx.console.file.getvalue().count(line) == 1
+
+
+_NOT_RESYNCED = (
+    "Dependency re-sync failed — data update continues; re-run the installer if the wizard "
+    "misbehaves."
+)
+_SERVER_NOT_RESYNCED = (
+    "Couldn't update the Claude server's dependencies — the graph is unaffected; re-run and "
+    "choose Repair to retry."
+)
+
+
+@pytest.mark.parametrize(
+    ("changed", "lines"),
+    [
+        (["pyproject.toml"], [_NOT_RESYNCED]),
+        (["mcp/requirements.txt"], [_SERVER_NOT_RESYNCED]),
+        (["pyproject.toml", "mcp/requirements.txt"], [_NOT_RESYNCED, _SERVER_NOT_RESYNCED]),
+    ],
+    ids=["its-own", "the-claude-servers", "both"],
+)
+def test_an_update_that_could_not_refresh_packages_says_which_first(machine, capfd, changed, lines):
+    """New code with old packages can misbehave, and the rest of the receipt sounds fine."""
+    m = machine()
+    m.deps["run_import"] = lambda *_a, **_k: {"mode": "diffs", "applied": 0}
+    m.deps["git_changed_files"] = lambda _pre: changed
+    m.deps["mcp_deps_installed"] = lambda: True
+    m.deps["resync_venv"] = lambda _console: RunResult(1, "", "no")
+    m.deps["resync_mcp_deps"] = lambda _console: "failed"
+    code, doc = _update(m, capfd)
+    assert doc["receipt"][: len(lines)] == lines
+    assert doc["receipt"][len(lines)].startswith("Data:")
+    assert (code, doc["ok"], doc["errors"]) == (0, True, [])
+    # Printed as before: once, and where it happened, ahead of the first heading.
+    said = " ".join(m.ctx.console.file.getvalue().split())
+    for line in lines:
+        assert said.count(line) == 1 and said.index(line) < said.index("Local stack")
+
+
+def test_an_update_that_refreshed_its_packages_has_no_such_line(machine, capfd):
+    m = machine()
+    m.deps["git_changed_files"] = lambda _pre: ["pyproject.toml", "mcp/requirements.txt"]
+    m.deps["mcp_deps_installed"] = lambda: True
+    receipt = _update(m, capfd)[1]["receipt"]
+    assert not {_NOT_RESYNCED, _SERVER_NOT_RESYNCED} & set(receipt)
+
+
+def test_a_failed_pull_does_not_make_a_receipt_for_a_run_that_stops(machine, capfd):
+    m = machine()
+    m.deps["git_pull"] = lambda _console: RunResult(1, "", "no")
+
+    def stops(*_args):
+        raise SetupError("EMB-31", "it stopped here", "fix it")
+
+    m.deps["compose_up"] = stops
+    code, doc = _update(m, capfd)
+    assert (code, doc["receipt"]) == (1, [])
+
+
+def test_the_receipt_names_the_one_time_upgrades_the_releases_and_the_news(machine, capfd):
+    m = machine()
+    result = _release_update()
+    result["releases"]["warnings"] = ["kept [old] data; see `embeddington releases list`"]
+    m.deps["run_import"] = lambda *_a, **_k: result
+    m.deps["git_changed_files"] = lambda _pre: ["pyproject.toml", "mcp/server.py"]
+    m.deps["cron_present"] = lambda: True
+    m.deps["compose_up"] = lambda _console: True  # Qdrant got its key in this run
+    m.deps["network_notice"] = lambda: "Only this computer can connect now. [on]"
+    m.deps["propose"]("path-entry", {}, "because")
+    [(title, pid)] = m.deps["waiting"]()
+    code, doc = _update(m, capfd)
+    assert code == 3
+    assert doc["receipt"] == [
+        "Data:     152,194 vectors · 41,000 entities",
+        "Releases: brazil: applied 1 update(s) (follows the current release)",
+        "australia: applied 1 update(s) (pinned)",
+        "Note: kept [old] data; see `embeddington releases list`",
+        "One-time upgrades applied:",
+        "Deps:     re-synced (dependencies changed in this update)",
+        "Code:     Claude search tools updated — your data works now; reopen "
+        "Claude Desktop (Claude Code auto-loads) to use the new code",
+        "Claude:   registration repointed at this clone",
+        "Claude tools: server answered and lists every tool",
+        "Command:   embeddington status | update | start | check",
+        "Nothing below was changed. Approve each in your own terminal:",
+        f"{title} — {path_shim.own_command('approve', pid)}",  # nothing is on this PATH
+        f"Qdrant:   {stack.KEY_NOTE}",
+        "Network:  Only this computer can connect now. [on]",
+    ]
+
+
+def test_a_run_with_a_failed_release_still_has_its_receipt(machine, capfd):
+    m = machine()
+    m.deps["run_import"] = lambda *_a, **_k: _release_update(failed=("australia",))
+    code, doc = _update(m, capfd)
+    assert code == 1
+    assert "australia: failed (pinned)" in doc["receipt"]
+    assert [card["code"] for card in doc["errors"]] == ["EMB-41"]
+    assert not any("EMB-41" in line for line in doc["receipt"])  # the card is in `errors`, once
+
+
+@pytest.mark.parametrize("step", ["compose_up", "install_cron"], ids=["early", "late"])
+def test_an_update_that_stops_half_way_has_an_empty_receipt(machine, capfd, step):
+    m = machine()
+
+    def stops(*_args):
+        raise SetupError("EMB-31", "it stopped here", "fix it")
+
+    m.deps[step] = stops
+    code, doc = _update(m, capfd)
+    assert (code, doc["ok"], doc["receipt"]) == (1, False, [])
+    assert [card["code"] for card in doc["errors"]] == ["EMB-31"]
+
+
+def test_an_update_says_the_same_on_stderr_with_and_without_json(machine, capfd):
+    def said(*flags):
+        m = machine()
+        m.deps["compose_up"] = lambda _console: True
+        command.main(["update", "--yes", *flags], deps=m.deps, console=m.ctx.console)
+        capfd.readouterr()
+        return m.ctx.console.file.getvalue()
+
+    plain = said()
+    receipt = plain[plain.index("  Data: ") :]
+    assert receipt.startswith("  Data:     restored baseline")
+    assert said("--json")[-len(receipt) :] == receipt
+
+
+def test_a_secret_in_a_receipt_is_masked_in_status_and_in_the_bundle(
+    machine, capfd, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("SOME_API_KEY", CANARY)
+    m = machine(env={"SOME_API_KEY": CANARY})
+    result = _release_update()
+    result["releases"]["warnings"] = [f"the store said {CANARY}"]
+    m.deps["run_import"] = lambda *_a, **_k: result
+    doc = _update(m, capfd)[1]
+    assert f"Note: the store said {CANARY}" in doc["receipt"]  # or there is nothing to mask
+    printed = tmp_path / "printed.json"
+    printed.write_text(json.dumps(doc))
+    prints_it = "import sys; print(open(sys.argv[1]).read())"
+    background.start(m.ctx, "update", [sys.executable, "-c", prints_it, str(printed)])
+    deadline = time.monotonic() + LIMIT
+    while (run := background.read(m.ctx.state_dir()))["state"] == "running":
+        assert time.monotonic() < deadline, "the run never ended"
+        time.sleep(0.02)
+    masked = f"Note: the store said set (length {len(CANARY)})"
+
+    shown = run_json(["status", "--json"], m.deps, capfd)[1]["run"]["result"]
+    assert run["state"] == "finished" and shown["kind"] == "update-result"
+    assert masked in shown["receipt"] and CANARY not in json.dumps(shown)
+
+    # The bundle masks for itself: here it gets the receipt as the run printed it.
+    monkeypatch.setattr(background, "_masked", lambda line, result: (line, result))
+    path = run_json(["bundle", "--no-copy", "--json"], m.deps, capfd)[1]["path"]
+    text = Path(path).read_text()
+    assert masked in text and CANARY not in text
 
 
 def test_update_json_does_not_forward_json_to_the_flow(machine, monkeypatch, capfd):
@@ -425,3 +673,277 @@ def test_update_json_and_the_errors_journal_name_a_failed_release_once(machine, 
 
     code, listed, _ = run_json(["errors", "--json"], m.deps, capfd)
     assert [e["summary"] for e in listed["errors"]] == [card["summary"]]
+
+
+# --- --background --------------------------------------------------------------------------
+
+STANDIN = Path(__file__).with_name("background_standin.py")
+ROOT = Path(__file__).resolve().parents[3]
+LIMIT = 30.0
+OWN = shlex.quote(str(Path(sys.executable).with_name("embeddington")))
+
+
+def started_doc(m, flow, *, already_running=False):
+    return {
+        "schema": 1,
+        "kind": "run-started",
+        "flow": flow,
+        "already_running": already_running,
+        "log": str(m.ctx.state_dir() / "run.log"),
+        "check_with": f"{OWN} status --json",
+    }
+
+
+@pytest.fixture(autouse=True)
+def _nothing_of_this_clone_is_masked_with(tmp_path, monkeypatch):
+    monkeypatch.setattr(background, "_REPO_ROOT", tmp_path / "clone")
+
+
+@pytest.fixture
+def spawned(monkeypatch):
+    """Record what a background start would run; no process is made."""
+    calls = []
+
+    class Recorded:
+        def __init__(self, command, **kwargs):
+            calls.append(SimpleNamespace(command=command, env=kwargs["env"]))
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(background.subprocess, "Popen", Recorded)
+    return calls
+
+
+@pytest.fixture
+def standin(machine, tmp_path, monkeypatch):
+    """A machine whose background runs are real processes of the stand-in, ended afterwards."""
+    box = tmp_path / "box"
+    box.mkdir()
+    ours = []
+
+    class Kept(subprocess.Popen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            ours.append(self)
+
+    monkeypatch.setattr(background.subprocess, "Popen", Kept)
+    monkeypatch.setattr(verbs, "BACKGROUND_COMMAND", (sys.executable, str(STANDIN), "wait"))
+    m = machine(env={"PYTHONPATH": str(ROOT), "STANDIN_DIR": str(box), "CLAUDECODE": "1"})
+    m.started = ours
+
+    def over():
+        (box / "go").touch()
+        deadline = time.monotonic() + LIMIT
+        while time.monotonic() < deadline:
+            run = background.read(m.ctx.state_dir())
+            if run["state"] != "running":
+                return run
+            time.sleep(0.02)
+        pytest.fail("the run never ended")
+
+    m.over = over
+    yield m
+    for proc in ours:
+        proc.kill()
+        proc.wait()
+
+
+def copy_of(m):
+    return m.ctx.state_dir() / "background" / "answers.json"
+
+
+def test_install_background_starts_the_command_with_its_own_answers(
+    machine, spawned, tmp_path, capfd
+):
+    m = machine(env={"CLAUDECODE": "1"})
+    given = tmp_path / "answers.json"
+    given.write_text('{"updates": "on", "updates_time": "05:00"}')
+    argv = ["install", "--background", "--answers", str(given), "--answer", "updates_time=7:30"]
+    code, doc, _ = run_json([*argv, "--json"], m.deps, capfd)
+    assert (code, doc) == (0, started_doc(m, "install"))
+    assert json.loads(copy_of(m).read_text()) == {"updates": "on", "updates_time": "07:30"}
+    assert copy_of(m).stat().st_mode & 0o777 == 0o600
+    [run] = spawned
+    assert run.command == [
+        sys.executable,
+        "-P",
+        "-m",
+        "installer.command",
+        "install",
+        "--answers",
+        str(copy_of(m)),
+        "--json",
+    ]
+    assert run.env["CLAUDECODE"] == "1"
+    assert m.rec.order == []
+
+    code, result, _ = run_json(run.command[4:], m.deps, capfd)
+    assert result["kind"] == "install-result" and "error" not in result
+
+
+def test_update_background_starts_update_yes(machine, spawned, capfd):
+    m = machine()
+    code, doc, _ = run_json(["update", "--background", "--json"], m.deps, capfd)
+    assert (code, doc) == (0, started_doc(m, "update"))
+    [run] = spawned
+    assert run.command == [
+        sys.executable,
+        "-P",
+        "-m",
+        "installer.command",
+        "update",
+        "--yes",
+        "--json",
+    ]
+    assert m.rec.order == [] and not copy_of(m).exists()
+
+
+def test_the_command_a_run_gets_is_python_and_ignores_the_folder_it_starts_in(tmp_path):
+    (tmp_path / "installer").mkdir()
+    (tmp_path / "installer" / "__init__.py").write_text("raise SystemExit('the wrong one')\n")
+    assert verbs.BACKGROUND_COMMAND[0] == sys.executable
+    done = subprocess.run(
+        [*verbs.BACKGROUND_COMMAND, "--help"],
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin"},
+        capture_output=True,
+        text=True,
+        timeout=LIMIT,
+    )
+    assert done.returncode == 0 and "usage: embeddington" in done.stdout
+
+
+@pytest.mark.parametrize(
+    "argv", [["install", "--answer", "updates=off"], ["update"]], ids=["install", "update"]
+)
+def test_background_in_words(machine, spawned, argv, capsys):
+    m = machine()
+    assert command.main([*argv, "--background"], deps=m.deps) == 0
+    said = m.ctx.console.file.getvalue().splitlines()
+    assert said == [
+        f"The {argv[0]} has started in the background.",
+        f"To see how it is going, run: {OWN} status",
+    ]
+
+
+def test_the_words_quote_a_folder_with_a_space(machine, spawned, tmp_path, monkeypatch):
+    m = machine()
+    bin_dir = tmp_path / "my tools" / ".venv" / "bin"
+    monkeypatch.setattr(sys, "executable", str(bin_dir / "python"))
+    assert command.main(["update", "--background"], deps=m.deps) == 0
+    last = m.ctx.console.file.getvalue().splitlines()[-1]
+    said = last.removeprefix("To see how it is going, run: ")
+    assert shlex.split(said) == [str(bin_dir / "embeddington"), "status"]
+
+
+def test_background_in_words_when_a_run_is_already_going(standin, capfd):
+    assert command.main(["update", "--background"], deps=standin.deps) == 0
+    standin.ctx.console.file.seek(0)
+    standin.ctx.console.file.truncate()
+    assert command.main(["install", "--answer", "updates=off", "--background"]) == 0
+    assert standin.ctx.console.file.getvalue().splitlines() == [
+        "An update is already running in the background, so nothing new was started.",
+        f"To see how it is going, run: {OWN} status",
+    ]
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        ["--answer", "nope=1"],
+        ["--answer", "updates=perhaps"],
+        ["--answer", "install_dir=/somewhere/else"],
+        ["--answers", "/no/such/file"],
+    ],
+    ids=["no-such-question", "no-such-option", "another-folder", "no-file"],
+)
+def test_wrong_answers_give_the_same_card_and_start_nothing(machine, spawned, capfd, answers):
+    m = machine()
+    without = run_json(["install", *answers, "--json"], m.deps, capfd)
+    code, doc, _ = run_json(["install", *answers, "--background", "--json"], m.deps, capfd)
+    assert (code, doc) == without[:2]
+    assert (code, doc["kind"], doc["error"]["code"]) == (1, "install-result", "EMB-73")
+    assert spawned == [] and background.read(m.ctx.state_dir()) is None
+    assert not copy_of(m).exists()
+
+
+@pytest.mark.parametrize(
+    ("argv", "kind"),
+    [
+        (["install", "--answer", "updates=off"], "install-result"),
+        (["update"], "update-result"),
+    ],
+    ids=["install", "update"],
+)
+def test_a_run_that_cannot_start_is_one_error_document(machine, monkeypatch, capfd, argv, kind):
+    def broken(*_args, **_kwargs):
+        raise OSError("no more processes")
+
+    monkeypatch.setattr(background.subprocess, "Popen", broken)
+    m = machine()
+    code, doc, _ = run_json([*argv, "--background", "--json"], m.deps, capfd)
+    assert (code, doc["kind"], doc["error"]["code"]) == (1, kind, "EMB-99")
+    assert command.main([*argv, "--background"], deps=m.deps) == 1
+    assert "EMB-99" in m.ctx.console.file.getvalue()
+
+
+@pytest.mark.parametrize("then", ["changed", "deleted"])
+def test_the_answers_file_no_longer_matters_once_the_run_started(standin, tmp_path, capfd, then):
+    given = tmp_path / "answers.json"
+    given.write_text('{"updates": "off"}')
+    argv = ["install", "--background", "--answers", str(given), "--json"]
+    assert run_json(argv, standin.deps, capfd)[0] == 0
+    given.write_text("not json") if then == "changed" else given.unlink()
+    result = standin.over()["result"]
+    assert result["answers"] == {"updates": "off"}
+    assert result["argv"] == ["wait", "install", "--answers", str(copy_of(standin)), "--json"]
+    assert result["claude"] == "1"
+
+
+@pytest.mark.parametrize("seen", [True, False], ids=["seen-at-once", "came-in-between"])
+def test_a_second_start_leaves_the_first_runs_answers_alone(standin, monkeypatch, capfd, seen):
+    def start(answer):
+        argv = ["install", "--background", "--answer", answer, "--json"]
+        return run_json(argv, standin.deps, capfd)[:2]
+
+    assert start("updates=off") == (0, started_doc(standin, "install"))
+    if not seen:  # the other start happens after this one has looked
+        monkeypatch.setattr(background, "going", lambda _state: None)
+    assert start("updates=on") == (0, started_doc(standin, "install", already_running=True))
+    assert json.loads(copy_of(standin).read_text()) == {"updates": "off"}
+    assert len(standin.started) == 1
+    assert standin.over()["result"]["answers"] == {"updates": "off"}
+
+
+def test_status_says_how_a_run_is_going_and_how_it_ended(standin, capfd):
+    assert run_json(["update", "--background", "--json"], standin.deps, capfd)[0] == 0
+    code, doc, _ = run_json(["status", "--json"], standin.deps, capfd)
+    run = doc["run"]
+    assert code == 0 and set(doc) == STATUS_KEYS
+    assert (run["flow"], run["state"], run["result"]) == ("update", "running", None)
+    standin.over()
+    run = run_json(["status", "--json"], standin.deps, capfd)[1]["run"]
+    assert run["state"] == "finished"
+    assert run["result"]["kind"] == "install-result" and "status" not in run["result"]
+
+
+@pytest.mark.parametrize("trouble", ["wrong-answer", "no-file", "plan-raises"])
+def test_with_a_run_going_a_start_only_says_so(standin, monkeypatch, capfd, trouble):
+    assert run_json(["update", "--background", "--json"], standin.deps, capfd)[0] == 0
+    planned = []
+
+    def plan_it(*_args, **_kwargs):
+        planned.append(True)
+        raise RuntimeError("the plan can't be built now")
+
+    monkeypatch.setattr(plan, "build_install_plan", plan_it)
+    argv = {
+        "wrong-answer": ["--answer", "nope=1"],
+        "no-file": ["--answers", "/no/such/file"],
+        "plan-raises": ["--answer", "updates=off"],
+    }[trouble]
+    code, doc, _ = run_json(["install", *argv, "--background", "--json"], standin.deps, capfd)
+    assert (code, doc) == (0, started_doc(standin, "update", already_running=True))
+    assert planned == [] and cards.recent_cards(standin.ctx.state_dir()) == []
+    assert len(standin.started) == 1

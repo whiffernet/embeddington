@@ -6,6 +6,7 @@ everything lives under ``tmp_path``.
 """
 
 import argparse
+import fcntl
 import json
 import re
 import subprocess
@@ -14,7 +15,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from installer import command, runlog
+from installer import background, command, runlog
 from installer.engine import bundle, cards, history, jsonout, verbs
 from installer.errors import SetupError
 from installer.runner import RunResult
@@ -33,6 +34,7 @@ SECTIONS = [
     "Recent errors",
     "Claude wiring",
     "Run journal",
+    "Background run",
     "Service logs",
 ]
 
@@ -342,6 +344,102 @@ def test_run_journal_keeps_only_the_last_200_lines(ctx_factory):
     (ctx.state_dir() / "run.log").write_text("".join(f"line {i}\n" for i in range(500)))
     text = build(ctx)
     assert "line 499" in text and "line 300" in text and "line 299" not in text
+
+
+# --- the background run -------------------------------------------------------------
+
+
+@pytest.fixture
+def ran(ctx_factory, tmp_path, monkeypatch):
+    """A machine whose last background run left ``output`` behind, finished unless said."""
+    # `background.read` masks with the clone it runs from: not this one's.
+    monkeypatch.setattr(background, "_REPO_ROOT", tmp_path / "clone")
+
+    def make(output, *, flow="install", result='{"schema": 1}'):
+        ctx = make_ctx(ctx_factory)
+        place = background.folder(ctx.state_dir())
+        (place / "run.lock").write_text(json.dumps({"flow": flow}))
+        (place / "result.json").write_text(result)
+        (place / "output.log").write_bytes(output.encode())
+        return ctx
+
+    return make
+
+
+def background_section(text):
+    return text.split("\n## Background run\n")[1].split("\n## Service logs\n")[0]
+
+
+def test_the_bundle_says_when_there_was_no_background_run(ctx_factory):
+    section = background_section(build(make_ctx(ctx_factory)))
+    assert section.strip() == "(no background run yet)"
+
+
+@pytest.mark.parametrize(
+    ("flow", "result", "state"),
+    [("install", '{"schema": 1}', "finished"), ("update", "", "stopped")],
+)
+def test_the_bundle_holds_a_background_runs_output(ran, flow, result, state):
+    output = "Pulling the images\nTraceback (most recent call last):\nKeyError: 'tag'\n"
+    section = background_section(build(ran(output, flow=flow, result=result)))
+    assert f"Flow: {flow}. State: {state}." in section
+    assert f"```text\n{output}```" in section
+
+
+def test_the_bundle_says_that_a_background_run_is_going(ran):
+    ctx = ran("Pulling the images\n")
+    with open(background.folder(ctx.state_dir()) / "run.lock") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        section = background_section(build(ctx))
+    assert "Flow: install. State: running." in section and "Pulling the images" in section
+
+
+def test_a_background_runs_output_holds_no_secret(ran):
+    output = (
+        "Traceback (most recent call last):\n"
+        "RuntimeError: login refused for CANARYONE\n"
+        "fetching http://someone:CANARYFOUR@host/file\n"
+        "API_KEY=CANARYFIVE\n"
+        "sent CANARY\x1b[31mTHREE\x1b[0m\n"
+        "sent CANARY\x00ONE\n"
+    )
+    text = build(ran(output))
+    assert "CANARY" not in text
+    section = background_section(text)
+    assert "RuntimeError: login refused for set (length 9)" in section
+    assert "fetching http://set (length " in section and "@host/file" in section
+    assert "API_KEY=set (length 10)" in section
+    assert "sent set (length 11)\nsent set (length 9)\n" in section
+
+
+def test_a_line_the_byte_limit_cuts_into_is_left_out(ran):
+    """Without its start a secret can't be recognised."""
+    kept = "\nafter the long line\n"
+    cut_line = "CANARYONE " + "y" * (background.TAIL_BYTES - len("ARYONE ") - len(kept))
+    output = "first\n" + cut_line + kept
+    assert output.encode()[-background.TAIL_BYTES :].startswith(b"ARYONE ")
+    section = background_section(build(ran(output)))
+    assert "ARYONE" not in section and "yyy" not in section and "first" not in section
+    assert "```text\nafter the long line\n```" in section
+
+
+def test_only_the_last_200_lines_of_a_background_run_are_kept(ran):
+    section = background_section(build(ran("".join(f"out {i};\n" for i in range(500)))))
+    assert "out 499;" in section and "out 300;" in section and "out 299;" not in section
+
+
+def test_a_background_runs_output_names_no_home_folder(ran, tmp_path):
+    section = background_section(build(ran(f"cloned into {tmp_path / 'home'}/embeddington\n")))
+    assert "cloned into ~/embeddington" in section
+
+
+def test_an_output_that_cannot_be_read_still_says_how_the_run_went(ran):
+    ctx = ran("")
+    log = background.folder(ctx.state_dir()) / "output.log"
+    log.unlink()
+    log.mkdir()
+    section = background_section(build(ctx))
+    assert "Flow: install. State: finished." in section and "(couldn't read: " in section
 
 
 # --- the file -----------------------------------------------------------------------

@@ -10,6 +10,8 @@ it is deliberately thin: ``check``, ``update``, ``start`` and ``uninstall`` map 
 ``--answer KEY=VALUE`` applies answers to that plan: just-do-it work runs, the rest waits
 in Pending; ``--plan`` wins over both). With no subcommand it opens the wizard on a
 terminal and prints the status report anywhere else.
+``install`` with answers, and ``update``, take ``--background``: the run goes on in a process
+of its own, and ``status`` says how it is going (`installer.background`).
 ``update`` and ``start`` with no terminal on stdin run unattended, exactly as with ``--yes``.
 
 Which front end opens (bare ``embeddington``, and ``install`` with no plan or answers flags)
@@ -66,6 +68,12 @@ def _build_parser():
         p = sub.add_parser(name, help=text)
         p.add_argument("--yes", action="store_true", help="unattended: no prompts")
         p.add_argument("--json", action="store_true", help="print one JSON result document")
+        if name == "update":
+            p.add_argument(
+                "--background",
+                action="store_true",
+                help="run it on its own, as --yes; embeddington status says how it is going",
+            )
     p = sub.add_parser("stop", help="stop the containers (your data stays)")
     p.add_argument("--json", action="store_true", help="print one JSON document")
     p = sub.add_parser("uninstall", help="remove embeddington (asks before deleting anything)")
@@ -85,6 +93,11 @@ def _build_parser():
     )
     p.add_argument("--yes", action="store_true", help="unattended: defaults everywhere, no prompts")
     p.add_argument("--plan", action="store_true", help="show what would happen; change nothing")
+    p.add_argument(
+        "--background",
+        action="store_true",
+        help="with --answers or --answer: run it on its own; embeddington status follows it",
+    )
     p.add_argument(
         "--answers", metavar="FILE", help="apply the answers in this JSON file to the plan"
     )
@@ -192,9 +205,14 @@ def _answering(args):
 
 
 def _parse(argv):
-    """Parse ``argv``; ``install --json`` without ``--plan`` or answers is a usage error (2)."""
+    """Parse ``argv``; flags that make no sense together are a usage error (2)."""
     parser = _build_parser()
     args = parser.parse_args(argv)
+    if args.command == "install" and args.background:
+        if args.plan:
+            parser.error("--background doesn't go with --plan")
+        if not _answering(args):
+            parser.error("--background goes with --answers or --answer")
     if args.command == "install" and args.json and not (args.plan or _answering(args)):
         parser.error("--json goes with --plan or --answers")
     return args
@@ -336,6 +354,15 @@ def _dispatch(args, console, repo_root, deps, input_fn):
         if deps is not None:
             return deps
         return cli._production_deps(repo_root, argparse.Namespace(yes=unattended), runner.run)
+
+    if getattr(args, "background", False):
+        from installer.engine import verbs
+        from installer.engine.context import EngineContext
+
+        ctx = EngineContext.production(repo_root, assume_yes=True, json_mode=args.json)
+        if args.command == "update":
+            return verbs.update_background_verb(args, ctx)
+        return verbs.install_background_verb(args, ctx)
 
     if args.command == "install" and args.plan:
         from installer.engine import verbs

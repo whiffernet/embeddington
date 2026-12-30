@@ -23,7 +23,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from installer import cron, declined, disk_room, docker_ladder, path_shim, release_choice
-from installer.docker_probe import find_runtimes, rank_runtimes, runtime_name
+from installer.docker_probe import find_runtimes, installed, rank_runtimes, runtime_name
 from installer.engine import cards, jsonout, paths, settings
 from installer.engine.appliers import RuntimeInstall
 from installer.engine.findings import UNFINISHED, collect_findings, findings_to_json
@@ -224,59 +224,63 @@ def _installable(ctx, runtime):
     return True
 
 
+def _use_option(best, start):
+    """The option to use the runtime that is here; ``start`` when it can be started, if closed."""
+    evidence = {"runtime": best.name}
+    if best.answer_ms is not None:
+        evidence["answered_in"] = f"{best.answer_ms} ms"
+    if best.server_version:
+        evidence["server"] = best.server_version
+    if best.context:
+        evidence["context"] = best.context
+    label = f"Use {runtime_name(best.name)}"
+    if best.answering:
+        reason = f"it's running and answered in {best.answer_ms} ms"
+    elif best.refuses_user:
+        label += " (it runs, but refuses your user)"
+        reason = (
+            "it's installed and running, but your user may not use it yet: the install says "
+            "how to fix that"
+        )
+    else:
+        label += " (start it first)"
+        reason = "it's installed, but it isn't running: start it before you go on"
+    return Option("use", label, best.answering or start, reason, evidence)
+
+
 def _runtime_question(ctx, runtimes):
+    """Which runtime to use: the one that is here, also when it is closed, before a new one."""
     ranked = rank_runtimes(runtimes)
     best = ranked[0] if ranked and ranked[0].supported else None
     options = []
     if best is not None:
-        evidence = {"runtime": best.name}
-        if best.answer_ms is not None:
-            evidence["answered_in"] = f"{best.answer_ms} ms"
-        if best.server_version:
-            evidence["server"] = best.server_version
-        if best.context:
-            evidence["context"] = best.context
-        if best.answering:
-            options.append(
-                Option(
-                    "use",
-                    f"Use {runtime_name(best.name)}",
-                    True,
-                    f"it's running and answered in {best.answer_ms} ms",
-                    evidence,
-                )
-            )
-        else:
-            options.append(
-                Option(
-                    "use",
-                    f"Use {runtime_name(best.name)} (start it first)",
-                    False,
-                    "it's installed but isn't running right now",
-                    evidence,
-                )
-            )
-    have_answer = bool(best and best.answering)
-    if _installable(ctx, "orbstack"):
+        # A docker command alone, such as Homebrew's, is nothing that a person can start.
+        options.append(_use_option(best, start=best.name != "unknown"))
+    here = any(o.recommended for o in options)
+
+    def new(runtime):
+        return _installable(ctx, runtime) and not installed(runtimes, runtime)
+
+    if new("orbstack"):
         options.append(
             Option(
                 "install:orbstack",
                 "Install OrbStack",
-                not have_answer,
+                not here,
                 "a Mac container runtime this installer can set up for you with Homebrew",
                 {"platform": ctx.platform},
             )
         )
-    if ctx.platform == "darwin" and ctx.which("brew"):
+    if ctx.platform == "darwin" and ctx.which("brew") and not installed(runtimes, "colima"):
         options.append(
             Option("install:colima", "Install Colima", False, _COLIMA_REASON, {"via": "brew"})
         )
-    if _installable(ctx, "docker-engine"):
+    if new("docker-engine"):
         options.append(
             Option(
                 "install:docker-engine",
                 "Install Docker Engine",
-                not have_answer,
+                not here,
                 "Docker's own engine for Linux, installed with your package manager",
                 {"platform": ctx.platform},
             )
@@ -644,6 +648,18 @@ def _releases_words(value):
     )
 
 
+def _as_it_is_now(plan, qid, value):
+    """An answer to install the runtime that is here by now means using it.
+
+    The same answers start the install again after a person approved that runtime, and the
+    plan doesn't offer to install it any more.
+    """
+    kind, _, name = value.partition(":")
+    if qid != "runtime" or kind != "install":
+        return value
+    return "use" if any(f["key"] == f"runtime:{name}" for f in plan["findings"]) else value
+
+
 def parse_answers(plan, items=None, path=None):
     """Check answers against a plan and fill in the ones not given.
 
@@ -679,7 +695,7 @@ def parse_answers(plan, items=None, path=None):
                 )
             answers[key] = value
         elif key in questions:
-            answers[key] = _checked(questions[key], value)
+            answers[key] = _checked(questions[key], _as_it_is_now(plan, key, value))
         elif key == _RELEASES_ANSWER:
             # No releases question: an install whose first try stopped after it began (so
             # it now reads as existing) can still be a fresh install that adds what was
@@ -800,7 +816,7 @@ class _Job:
                 self.pending.append(entry)
                 self.receipt.append(
                     f"Waiting for you: {title}. Approve it in your own terminal: "
-                    f"embeddington approve {proposal.id}"
+                    f"{path_shim.approve_command(proposal.id, self.ctx.env)}"
                 )
         elif proposal.status == "rejected":
             if not say_rejected:
@@ -814,8 +830,17 @@ class _Job:
         return proposal
 
 
-def _check_folder(ctx, answers, given):
-    """EMB-73 when a given ``install_dir`` isn't this clone; this never moves or clones."""
+def check_folder(ctx, answers, given):
+    """Check that a given ``install_dir`` is this clone; this never moves or clones.
+
+    Args:
+        ctx: The EngineContext.
+        answers: From `parse_answers`.
+        given: The ids the caller answered.
+
+    Raises:
+        SetupError: EMB-73 when it is another folder.
+    """
     if _FOLDER_ANSWER not in given:
         return
     folder = answers[_FOLDER_ANSWER]
@@ -998,7 +1023,7 @@ def _run_wizard(ctx, job, argv, steps, mode, log, on_step=None):
         return True
     job.failed = True
     if not raised:
-        job.receipt.append("The run didn't finish; the output above says why.")
+        job.receipt.append("The run didn't finish, and it gave no error.")
     if log is not None and log.enabled:
         job.receipt.append(f"A log of this run is at {runlog.log_path(ctx.state_dir())}.")
     return False
@@ -1326,7 +1351,7 @@ def apply_install(ctx, plan, answers, *, deps=None, on_step=None):
         SetupError: EMB-73 when a given ``install_dir`` isn't this clone; nothing has run.
     """
     given = getattr(answers, "given", frozenset(answers))
-    _check_folder(ctx, answers, given)
+    check_folder(ctx, answers, given)
     job = _Job(ctx, given)
     mode = answers.get("mode")
     argv = {"update": ["--update", "--yes"], "repair": ["--repair", "--yes"]}.get(mode, ["--yes"])

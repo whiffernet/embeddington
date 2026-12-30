@@ -11,13 +11,21 @@ a daemon that did not answer means the containers' state is unknown, not "down".
 import os
 import shutil
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from rich.markup import escape
 
 from consumer import state_paths
-from installer import claude_step, desktop, mcp_clients, mcp_env, network_access, update_record
+from installer import (
+    background,
+    claude_step,
+    desktop,
+    mcp_clients,
+    mcp_env,
+    network_access,
+    update_record,
+)
 
 STATUS_SCHEMA = 1
 SCHEDULE_LABEL = "cron {time}"
@@ -45,12 +53,9 @@ def _newest_seen(clients):
     newest, newest_at = None, None
     for entry in clients.values():
         raw = entry.get("last_seen")
-        try:
-            at = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
-        except ValueError:
+        at = update_record.read_time(raw)
+        if at is None:
             continue
-        if at.tzinfo is None:
-            at = at.replace(tzinfo=timezone.utc)
         if newest_at is None or at > newest_at:
             newest, newest_at = str(raw), at
     return newest
@@ -70,12 +75,9 @@ def relative_time(stamp, now=None):
     """
     if not stamp:
         return None
-    try:
-        at = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
-    except ValueError:
+    at = update_record.read_time(stamp)
+    if at is None:
         return None
-    if at.tzinfo is None:
-        at = at.replace(tzinfo=timezone.utc)
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     seconds = (current - at).total_seconds()
     if seconds < 60:
@@ -201,6 +203,55 @@ def _releases(env, home):
     }
 
 
+def _run(env, home):
+    """The ``run`` section: the last background run, or None when there never was one."""
+    run = background.read(state_paths.resolve_state_dir(env, home))
+    if run and run["result"]:
+        # The run's own picture is older than this one, and says "running" about itself.
+        run["result"] = {k: v for k, v in run["result"].items() if k != "status"}
+    return run
+
+
+def _ended(run):
+    """When this background run ended, or None when that can't be told.
+
+    A stopped run wrote no end, so it is the last time its steps were written: a history
+    entry of its own began before that, a later run after it.
+    """
+    if run["state"] != "stopped":
+        return update_record.read_time(run["finished_at"], zoneless=None)
+    # The state folder is the journal's, whose path the document carries.
+    steps = background.place_in(Path(run["log"]).parent) / "progress.jsonl"
+    try:
+        return datetime.fromtimestamp(steps.stat().st_mtime, timezone.utc)
+    except OSError:
+        return None
+
+
+def _superseded(run):
+    """True when an install or update that began after this background run ended went well.
+
+    The history, not ``updates.last``: that is written part way, by runs that then fail too.
+    """
+    from installer.engine import history  # the engine is needed only here
+
+    ended = _ended(run)
+    if ended is None:
+        return False
+    # The history is beside the journal, whose path the document carries.
+    for entry in history.read(Path(run["log"]).parent, limit=history.KEEP):
+        at = update_record.read_time(entry.get("at"), zoneless=None)
+        if entry.get("ok") is not True or at is None:
+            continue
+        try:
+            began = at - timedelta(seconds=entry["seconds"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if began > ended:
+            return True
+    return False
+
+
 def ports_notice(env_path, env, home, is_open):
     """The text that tells an older install's owner that its ports closed, or None.
 
@@ -239,8 +290,8 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
 
     Returns:
         A JSON-serializable dict with keys schema, install_path, version, stack, updates,
-        claude, fix (a list of plain-language next steps, empty when all is well) and
-        notices (news that needs no fixing), plus
+        claude, fix (a list of plain-language next steps, empty when all is well),
+        notices (news that needs no fixing) and run (the last background run, or None), plus
         ``releases`` (held, default, newest, repeated_failures, kept) on an install with a
         release state or kept backups.
     """
@@ -347,6 +398,7 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
         "claude": claude,
         "fix": fix,
         "notices": _notices(env_path, env, home, is_open),
+        "run": _run(env, home),
     }
     if releases is not None:
         doc["releases"] = releases
@@ -386,6 +438,36 @@ def _render_releases(console, releases):
         console.print(f"  Kept:     {escape(item['path'])} ({item['kind']}, {item['size']})")
 
 
+def _render_run(console, run):
+    """A line for a background run that is going, or didn't go well; else nothing.
+
+    One that didn't go well is no longer news once a later run went well.
+    """
+    if run is None:
+        return
+    flow = run["flow"] or "run"
+    if run["state"] == "running":
+        article = "a" if flow == "run" else "an"
+        at = ""
+        if run["number"]:
+            at = f", step {run['number']} of {run['of']} ({run['step']})"
+        console.print(f"  Run:      {article} {escape(flow)} is running in the background{at}")
+        return
+    result = run["result"] or {}
+    if run["state"] == "stopped":
+        how = "stopped before it finished"
+    elif result.get("error") or result.get("ok") is False:
+        how = "failed"
+    else:
+        return
+    if _superseded(run):
+        return
+    console.print(
+        f"  Run:      [red]✗[/red] the last background {escape(flow)} {how}; "
+        f"see {escape(run['log'])}"
+    )
+
+
 def _render_claude_code(console, claude):
     """The Claude Code line of `render_status`, and where to look for it once registered."""
     code = claude["code"]
@@ -405,6 +487,10 @@ def render_status(console, status, now=None):
         console: rich Console.
         status: the dict `collect_status` returned.
         now: datetime override for the relative times (injected in tests).
+
+    It reads the disk in one case: a background run that didn't go well gets no line once a
+    later run went well, which the history (and, for a stopped run, the progress file) says.
+    Both are found in the folder of the document's ``run.log`` path.
     """
     stack, updates, claude = status["stack"], status["updates"], status["claude"]
     console.print(
@@ -441,6 +527,7 @@ def render_status(console, status, now=None):
         when = relative_time(claude["last_connected"], now) or claude["last_connected"]
         console.print(f"  Last client connection: {when}")
     _render_releases(console, status.get("releases"))
+    _render_run(console, status.get("run"))
     for line in status["fix"]:
         console.print(f"  [yellow]→ {line}[/yellow]")
     for item in status["notices"]:

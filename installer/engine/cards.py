@@ -1,5 +1,6 @@
 """Error cards: a SetupError as plain data, and the journal that keeps the recent ones."""
 
+import contextlib
 import json
 from pathlib import Path
 
@@ -8,6 +9,7 @@ from installer.errors import SetupError, anchor
 
 JOURNAL = "errors.jsonl"
 KEEP = 200
+_collecting: list[list[dict]] = []  # one list per open `collected`, for `record` to add to
 
 
 def card(err: SetupError) -> dict:
@@ -60,6 +62,24 @@ def unexpected_error(exc):
     )
 
 
+@contextlib.contextmanager
+def collected():
+    """Gather the cards that this process records, for a run to report as its own.
+
+    The journal can't tell them: another run can write its cards there at the same time, such
+    as a second update that is refused while the first one works.
+
+    Yields:
+        A list that `record` adds to, oldest first: each card as `recent_cards` returns it.
+    """
+    mine: list[dict] = []
+    _collecting.append(mine)
+    try:
+        yield mine
+    finally:
+        _collecting[:] = [other for other in _collecting if other is not mine]
+
+
 def record(state_dir, err, *, flow, at=None):
     """Append a card to ``<state>/errors.jsonl``, keeping the last 200 lines.
 
@@ -77,6 +97,8 @@ def record(state_dir, err, *, flow, at=None):
         from datetime import datetime, timezone
 
         stamp = at or datetime.now(timezone.utc).isoformat(timespec="seconds")
+        for mine in _collecting:
+            mine.append({**card(err), "at": stamp, "flow": flow})
         path = Path(state_dir) / JOURNAL
         try:
             lines = path.read_text().splitlines()

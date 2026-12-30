@@ -1,6 +1,7 @@
 """Registry and SetupError contract tests."""
 
 import re
+from pathlib import Path
 
 import pytest
 
@@ -41,6 +42,14 @@ def test_expected_phase_ranges_are_present():
 def test_claude_desktop_codes_are_registered():
     for code in ("EMB-53", "EMB-54", "EMB-55"):
         assert code in errors.CODES
+
+
+def test_the_page_says_that_an_approved_change_can_be_made_and_not_be_seen():
+    """`apply_prepared` raises EMB-82 for that too, and nothing failed part way then."""
+    page = (Path(__file__).resolve().parents[2] / "docs" / "troubleshooting.md").read_text()
+    entry = " ".join(page.split('<a id="emb-82"></a>')[1].split("<a id=")[0].split())
+    assert "failed part way" in entry and "it was made and embeddington can't see it yet" in entry
+    assert "already in place" in entry
 
 
 def test_engine_codes_are_registered():

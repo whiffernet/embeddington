@@ -121,6 +121,8 @@ PAUSED = "The install is paused. "
 TURN_REVIEW = "Press Review to see the change, then Approve it if you agree."
 TURN_STEPS = "Do what it says here, then press Continue install."
 TURN_APPROVED = "Approved. Now press Continue install."
+# The change's own words first: there can be something to do before the install can go on.
+TURN_APPROVED_SAID = "Approved. {said} Press Continue install when you're ready."
 TURN_REJECTED = "You rejected a change this install needs, so it stops here. Esc goes back."
 LOG_REVIEW = "Press Review, above this log, to go on."
 LOG_STEPS = "What to do is above this log, with the Continue install button."
@@ -661,9 +663,10 @@ class RunScreen(Screen[str]):
         """Show **Continue install** once every waiting change is applied, and say so."""
         event.stop()
         statuses = {item["status"] for item in event.waiting_items.items}
+        said = " ".join(item["said"] for item in event.waiting_items.items if item["said"])
         for says in self.query("#turn-says").results(Static):
             if event.waiting_items.all_applied:
-                says.update(TURN_APPROVED)
+                says.update(TURN_APPROVED_SAID.format(said=said) if said else TURN_APPROVED)
             elif "pending" not in statuses:
                 says.update(TURN_REJECTED)
         cont = self.query_one("#continue", Button)

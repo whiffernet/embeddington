@@ -16,6 +16,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from rich.markup import escape
+from rich.text import Text
 
 from consumer import lexical_index, state_paths
 from consumer.releases.sizes import human_size
@@ -174,12 +175,13 @@ def trust_certificate(console, ctx, *, assume_yes, input_fn, propose):
         return pending.approve(ctx, proposal.id).status == "applied"
     if queued is None:
         return False
+    approve = path_shim.approve_command(queued, ctx.env)
     raise errors.SetupError(
         "EMB-36",
         "The search model can't download: this network signs secure traffic with its own "
         "certificate. I've queued trusting it for you to approve.",
-        f"Run `embeddington approve {queued}` in your own terminal, then re-run.",
-        fix_command=f"embeddington approve {queued}",
+        f"Run `{approve}` in your own terminal, then re-run.",
+        fix_command=approve,
     )
 
 
@@ -192,6 +194,29 @@ def _wait_for_services(console, deps, args, input_fn):
         if exc.code != "EMB-36" or not deps["trust_certificate"](console, args.yes, input_fn):
             raise
     deps["wait_for_services"](console)
+
+
+class _Kept:
+    """A console that also keeps what it prints, as plain lines.
+
+    The receipt is printed through this, so that the lines a program gets are the ones a
+    person reads: without markup, one entry per line, without the indent. Headings (`rule`)
+    are printed and not kept.
+    """
+
+    def __init__(self, console):
+        self.lines = []
+        self._console = console
+
+    def print(self, text, **style):
+        """Print ``text`` as the console does, and keep it."""
+        self._console.print(text, **style)
+        plain = text if style.get("markup") is False else Text.from_markup(text).plain
+        self.lines += [line.strip() for line in plain.splitlines() if line.strip()]
+
+    def rule(self, title):
+        """Print a heading."""
+        self._console.rule(title)
 
 
 def _waiting_section(console, deps):
@@ -211,7 +236,7 @@ def _waiting_section(console, deps):
     ui.rule(console, "Waiting for you")
     display.say(console, "  Nothing below was changed. Approve each in your own terminal:")
     for title, pid in items:
-        display.say(console, f"  {title} — embeddington approve {pid}")
+        display.say(console, f"  {title} — {path_shim.approve_command(pid)}")
 
 
 def offer_nightly(console, ctx, *, assume_yes, input_fn):
@@ -1047,7 +1072,7 @@ def _recorded(flow, deps, on_step, run):
     return rc
 
 
-def _update_flow(console, deps, args, input_fn, on_step=None):
+def _update_flow(console, deps, args, input_fn, on_step=None, on_receipt=None):
     """Fast, idempotent Update: apply every cheap delta (data, container config, .env,
     conditional venv), then a two-shape receipt. Each step no-ops when already current.
 
@@ -1063,6 +1088,8 @@ def _update_flow(console, deps, args, input_fn, on_step=None):
         deps: the step-function bundle (see `_production_deps`).
         args: parsed CLI args.
         input_fn: callable() -> str used for interactive prompts.
+        on_step: told as each step starts and ends (see `main`).
+        on_receipt: given the receipt's lines once it is printed (see `main`).
 
     Returns:
         0 on success. 1, the code `main` returns for a failed update, when any release's
@@ -1079,19 +1106,20 @@ def _update_flow(console, deps, args, input_fn, on_step=None):
         lambda deps, on_step: _with_release_cards(
             console,
             "update",
-            lambda cards: _update_steps(console, deps, args, input_fn, cards, on_step),
+            lambda cards: _update_steps(console, deps, args, input_fn, cards, on_step, on_receipt),
         ),
     )
 
 
-def _update_steps(console, deps, args, input_fn, cards, on_step=None):
+def _update_steps(console, deps, args, input_fn, cards, on_step=None, on_receipt=None):
     """`_update_flow`'s steps; each failed release's card goes in ``cards`` once known.
 
-    ``on_step`` hears the `progress.UPDATE_STEPS` frames, in order.
+    ``on_step`` hears the `progress.UPDATE_STEPS` frames, in order; ``on_receipt`` gets the
+    receipt's lines.
     """
     steps = _Steps(on_step)
     try:
-        code = _update_body(console, deps, args, input_fn, cards, steps)
+        code = _update_body(console, deps, args, input_fn, cards, steps, on_receipt)
     except (Exception, KeyboardInterrupt) as exc:
         steps.fail(exc)
         raise
@@ -1099,13 +1127,16 @@ def _update_steps(console, deps, args, input_fn, cards, on_step=None):
     return code
 
 
-def _update_body(console, deps, args, input_fn, cards, steps):
-    """The update steps proper, reporting each frame to ``steps``."""
+def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
+    """The update steps proper: each frame to ``steps``, the receipt to ``on_receipt``."""
     steps.begin("code")
     pre = deps["git_head"]()
     pull = deps["git_pull"](console)
+    # What a program gets as the receipt. What went wrong on the way is kept too, here and
+    # below: without it, the receipt of a stuck clone reads as a quiet update.
+    kept = _Kept(console)
     if pull.rc != 0:
-        console.print("[yellow]git pull failed (local changes?) — updating what I can.[/yellow]")
+        kept.print("[yellow]git pull failed (local changes?) — updating what I can.[/yellow]")
     changed = deps["git_changed_files"](pre)  # [] when the pull failed or moved nothing
 
     did = {}
@@ -1125,7 +1156,7 @@ def _update_body(console, deps, args, input_fn, cards, steps):
     ):
         resync_result = deps["resync_venv"](console)
         if resync_result.rc != 0:
-            console.print(
+            kept.print(
                 "[yellow]Dependency re-sync failed — data update continues; re-run the "
                 "installer if the wizard misbehaves.[/yellow]"
             )
@@ -1139,7 +1170,7 @@ def _update_body(console, deps, args, input_fn, cards, steps):
     if "mcp/requirements.txt" in changed and deps["mcp_deps_installed"]():
         did["mcp_deps"] = deps["resync_mcp_deps"](console) != "failed"
         if not did["mcp_deps"]:
-            console.print(
+            kept.print(
                 "[yellow]Couldn't update the Claude server's dependencies — the graph is "
                 "unaffected; re-run and choose Repair to retry.[/yellow]"
             )
@@ -1222,7 +1253,7 @@ def _update_body(console, deps, args, input_fn, cards, steps):
 
     steps.begin("receipt")
     ui.rule(console, "Receipt")
-    console.print(
+    kept.print(
         _update_receipt(
             did,
             points,
@@ -1235,14 +1266,16 @@ def _update_body(console, deps, args, input_fn, cards, steps):
             desktop_result,
         )
     )
-    console.print(command_line)
-    _show_release_cards(console, cards)
-    _waiting_section(console, deps)
+    kept.print(command_line)
+    _show_release_cards(console, cards)  # not kept: a program gets the cards themselves
+    _waiting_section(kept, deps)
     if new_key:
-        _say_key_note(console)
+        _say_key_note(kept)
     ports = deps["network_notice"]()
     if ports:
-        console.print(f"  Network:  {ports}", style="yellow", markup=False, soft_wrap=True)
+        kept.print(f"  Network:  {ports}", style="yellow", markup=False, soft_wrap=True)
+    if on_receipt is not None:
+        on_receipt(kept.lines)
     return 1 if _a_release_failed(result) else 0
 
 
@@ -2185,7 +2218,16 @@ def setup(argv=None):
     return stopping.run(lambda: main(argv))
 
 
-def main(argv=None, *, console=None, deps=None, input_fn=input, on_error=None, on_step=None):
+def main(
+    argv=None,
+    *,
+    console=None,
+    deps=None,
+    input_fn=input,
+    on_error=None,
+    on_step=None,
+    on_receipt=None,
+):
     """Entry point: parse flags, build/accept deps, and dispatch to the right flow.
 
     Args:
@@ -2204,6 +2246,10 @@ def main(argv=None, *, console=None, deps=None, input_fn=input, on_error=None, o
             ``"skipped"``, ``"failed"`` with the EMB code, or ``"waiting"`` when it ended
             by proposing a change). Names are `installer.engine.progress.INSTALL_STEPS` and
             `UPDATE_STEPS`. Additive: steps print what they always did.
+        on_receipt: optional callable(list of str), called by an ``--update`` once its
+            receipt is printed, with what the receipt says as plain lines. When the new code
+            couldn't be pulled, the line that said so comes first. Not called when the run
+            stops before that, nor by the other flows.
 
     Returns:
         Process exit code. 0 on success; 1 if a `SetupError` was raised anywhere in
@@ -2279,7 +2325,7 @@ def main(argv=None, *, console=None, deps=None, input_fn=input, on_error=None, o
             st = deps["detect_state"](console)
 
         if args.update:
-            return _update_flow(console, deps, args, input_fn, on_step)
+            return _update_flow(console, deps, args, input_fn, on_step, on_receipt)
         if args.repair:
             # Repair is the install flow, where every step re-checks itself. Without this
             # flag only the menu reaches it, and an unattended menu takes Update.

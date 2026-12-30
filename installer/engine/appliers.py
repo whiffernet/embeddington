@@ -6,6 +6,7 @@ Importing this module registers each one in `installer.engine.changes.REGISTRY`.
 from pathlib import Path
 
 from installer import cron, docker_ladder, docker_probe, path_shim
+from installer.engine import display
 from installer.engine.changes import Preview, register
 from installer.engine.levels import Level
 from installer.errors import SetupError
@@ -1001,6 +1002,11 @@ _COLIMA_FIX = (
     f"~/.docker/config.json; run {docker_ladder.COLIMA_START}; then re-run the installer."
 )
 _RUNTIMES = ("orbstack", "colima", "docker-engine")
+_HOW_TO_START = {
+    "orbstack": "Open it once so it can finish its setup",
+    "colima": f"Start it with `{docker_ladder.COLIMA_START}`",
+    "docker-engine": f"Start it with {docker_ladder.START_ENGINE}",
+}
 _RUNTIME_WAIT_ATTEMPTS = 6
 _RUNTIME_WAIT_SECONDS = 5
 
@@ -1011,6 +1017,20 @@ def _read_os_release():
         return Path("/etc/os-release").read_text()
     except OSError:
         return ""
+
+
+def _usable_runtime(found):
+    """The runtime that answers, the best one if there are several, or None."""
+    return next(
+        (rt for rt in docker_probe.rank_runtimes(found) if rt.supported and rt.answering), None
+    )
+
+
+def _what_is_missing(runtime, found):
+    """What an installed runtime needs before it answers, as ``(what is wrong, what to do)``."""
+    if runtime == "docker-engine" and any(rt.refuses_user for rt in found):
+        return docker_ladder.REFUSES, f"{docker_ladder.group_fix()} Then start the install again."
+    return "It doesn't answer yet.", f"{_HOW_TO_START[runtime]}, then start the install again."
 
 
 class RuntimeInstall:
@@ -1095,20 +1115,30 @@ class RuntimeInstall:
 
         Raises:
             SetupError: EMB-72 for colima (guide only), an unknown runtime, a runtime that
-                doesn't fit this platform, no Homebrew, or an unrecognised distribution.
+                doesn't fit this platform, no Homebrew, or an unrecognised distribution; and
+                for one that is installed already and doesn't answer, saying what it needs.
         """
+        found = docker_probe.find_runtimes(ctx)
+        usable = _usable_runtime(found)
+        name = docker_probe.runtime_name(self._runtime(params))
+        if usable is None and docker_probe.installed(found, params["runtime"]):
+            # Installing it once more can't help, and would only come back to this.
+            wrong, fix = _what_is_missing(params["runtime"], found)
+            raise SetupError("EMB-72", f"{name} is installed already. {wrong}", fix)
         runtime, argv, undo = self._command(ctx, params)
-        answering = [r for r in docker_probe.find_runtimes(ctx) if r.supported and r.answering]
-        name = "OrbStack" if runtime == "orbstack" else "Docker Engine"
-        if answering:
-            running = docker_probe.runtime_name(answering[0].name)
+        if usable is not None:
+            running = docker_probe.runtime_name(usable.name)
             before = [f"A container runtime already answers: {running}."]
         else:
             before = ["No supported container runtime answers on this machine."]
         steps = [" ".join(argv)]
-        after = [f"{name} is installed and a container runtime answers."]
+        after = [f"{name} is installed."]
         if runtime == "orbstack":
             after.append("OrbStack needs to be opened once to finish its setup.")
+        else:
+            after.append(
+                "Only the docker group may use it: your user may have to join it and log in again."
+            )
         if ctx.platform == "wsl2":
             before.append(
                 "On WSL2, Docker Desktop on Windows with WSL integration is the easier path."
@@ -1138,7 +1168,22 @@ class RuntimeInstall:
             SetupError: EMB-72 for bad params.
         """
         self._runtime(params)
-        return any(r.supported and r.answering for r in docker_probe.find_runtimes(ctx))
+        return _usable_runtime(docker_probe.find_runtimes(ctx)) is not None
+
+    def took(self, ctx, params):
+        """True: `apply` raises unless the package manager did what it was asked.
+
+        A new runtime seldom answers at once (OrbStack has to be opened, Docker Engine wants
+        this user in its group), so `is_done` would call a good install a failure.
+
+        Args:
+            ctx: The EngineContext.
+            params: ``{"runtime": ...}``.
+
+        Returns:
+            True.
+        """
+        return True
 
     def apply(self, ctx, params):
         """Run the install command with its output streamed to the terminal.
@@ -1148,7 +1193,7 @@ class RuntimeInstall:
             params: ``{"runtime": "orbstack" | "docker-engine"}``.
 
         Returns:
-            One line saying what was installed, and what to do next if it isn't answering.
+            One line saying what was installed, and what to do before it answers.
 
         Raises:
             SetupError: EMB-22 when the OrbStack install fails, EMB-23 when the Docker
@@ -1164,18 +1209,35 @@ class RuntimeInstall:
                 "Fix that error or install a runtime yourself, then propose the change again.",
                 fix_command=f"embeddington propose runtime-install runtime={runtime}",
             )
-        # Each round re-probes (is_done runs find_runtimes), so a round can itself take up
-        # to 6 x 5 s on top of the sleep.
+        name = docker_probe.runtime_name(runtime)
+        found = self._wait(ctx, runtime)
+        usable = _usable_runtime(found)
+        if usable is None:
+            return f"Installed {name}. {' '.join(_what_is_missing(runtime, found))}"
+        who = "it" if usable.name == runtime else docker_probe.runtime_name(usable.name)
+        return f"Installed {name}, and {who} answers. Now start the install again."
+
+    def _wait(self, ctx, runtime):
+        """Give a new runtime a moment to answer; the runtimes as they are found at the end."""
+
+        def settled(found):
+            # A refusal is an answer too: no wait puts this user in the docker group.
+            return _usable_runtime(found) is not None or any(rt.refuses_user for rt in found)
+
+        found = docker_probe.find_runtimes(ctx)
+        if runtime == "orbstack" and not settled(found):
+            display.say(
+                ctx.console,
+                "Open OrbStack now, so it can finish its setup. I'll wait "
+                f"{_RUNTIME_WAIT_ATTEMPTS * _RUNTIME_WAIT_SECONDS} seconds for it to answer.",
+            )
+        # Each round probes again, so it can itself take up to 6 x 5 s on top of the sleep.
         for _ in range(_RUNTIME_WAIT_ATTEMPTS):
-            if self.is_done(ctx, params):
+            if settled(found):
                 break
             ctx.sleep(_RUNTIME_WAIT_SECONDS)
-        if runtime == "orbstack":
-            return (
-                "Installed OrbStack. Open it once so it can finish its setup; "
-                "the installer will find it then."
-            )
-        return "Installed Docker Engine."
+            found = docker_probe.find_runtimes(ctx)
+        return found
 
 
 register(PathEntry())

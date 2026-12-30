@@ -256,6 +256,31 @@ def test_pending_review_approve_refreshes_counts():
     run_app(app, scenario)
 
 
+def test_pending_shows_what_an_approved_change_said():
+    """What comes next is in it (open OrbStack, sign in again), and the review closes by itself."""
+    app, bridge = make_app()
+    bridge.approval_result = "Installed Docker Engine. " + "Sign in again [b]first[/b]. " * 12
+
+    async def scenario(pilot):
+        tab = await open_pending(pilot, app)
+        await focus_and_press(pilot, tab.query_one("#review", Button), "enter")
+        await wait_until(pilot, lambda: on_top(app, ReviewModal))
+        modal = app.screen
+        await wait_until(pilot, lambda: not modal.query_one("#approve", Button).disabled)
+        await focus_and_press(pilot, modal.query_one("#approve", Button), "enter")
+        await wait_until(pilot, lambda: app._notifications)
+        (note,) = app._notifications
+        assert note.message == bridge.approval_result.strip()
+        assert note.markup is False and note.timeout > 15  # long enough to read it
+        # It stays in the list of decided changes, all of it.
+        await wait_until(pilot, lambda: not reads_in_flight(app))
+        tab.query_one("#show-resolved", Switch).value = True
+        await wait_until(pilot, lambda: bridge.approval_result.strip() in texts(tab))
+        await wait_until(pilot, lambda: not reads_in_flight(app))
+
+    run_app(app, scenario)
+
+
 def test_quit_is_refused_while_a_change_is_being_applied():
     """Ctrl+Q during the review's apply says so and leaves the app running; nothing runs twice."""
     import threading

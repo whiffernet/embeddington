@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 from rich.console import Console
 
-from installer import cli, errors
+from installer import cli, errors, path_shim, stack
 from installer.claude_step import WiringResult
 from installer.desktop import DesktopResult
 from installer.state import InstallState
@@ -202,6 +202,36 @@ def test_update_flow_runs_full_sequence_in_order():
     assert "merge_env" in rec.order
     # mcp/ changed -> the receipt must carry the restart hint (end-to-end, not just the renderer).
     assert "reopen Claude Desktop" in con.export_text()
+
+
+def test_an_updates_printed_receipt_is_word_for_word_what_it_was(monkeypatch):
+    """`on_receipt` gets the same words; what a person reads must not move by a space."""
+    monkeypatch.setattr(path_shim, "_shell_finds_us", lambda _env: True)
+    rec = Recorder(state=ALL_GOOD)
+    deps = make_deps(rec)
+    deps["git_changed_files"] = lambda _pre: ["pyproject.toml", "mcp/server.py"]
+    deps["compose_up"] = lambda _console: True
+    deps["network_notice"] = lambda: "Only this computer can connect now. [on]"
+    deps["waiting"] = lambda: [("Update every night at 06:00", "ab12")]
+    con = console()
+    assert cli.main(["--update", "--yes"], console=con, deps=deps) == 0
+    text = con.file.getvalue()
+    assert text[text.index("─ Receipt ─") :].split("\n", 1)[1] == (
+        "  Data:     restored baseline — 152,194 vectors · 41,000 entities\n"
+        "  One-time upgrades applied:\n"
+        "  Deps:     re-synced (dependencies changed in this update)\n"
+        "  Code:     Claude search tools updated — your data works now; reopen Claude Desktop "
+        "(Claude Code \n"
+        "auto-loads) to use the new code\n"
+        "  Claude:   registration repointed at this clone\n"
+        "  Claude tools: server answered and lists every tool\n"
+        "  Command:   embeddington status | update | start | check\n"
+        + "─" * 41 + " Waiting for you " + "─" * 42 + "\n"
+        "  Nothing below was changed. Approve each in your own terminal:\n"
+        "  Update every night at 06:00 — embeddington approve ab12\n"
+        f"  Qdrant:   {stack.KEY_NOTE}\n"
+        "  Network:  Only this computer can connect now. [on]\n"
+    )  # fmt: skip
 
 
 def test_failing_disk_preflight_aborts_before_any_mutation():

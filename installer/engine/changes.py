@@ -57,7 +57,9 @@ class Change(Protocol):
     ``one_waiting = True`` says only the newest proposal of the kind waits: a new one
     withdraws those with other params (`pending.propose`). ``setting`` is the
     ``(key, value)`` the change stands for, or a method that returns it for the params, saved
-    once it is applied, so that later runs know what the person chose.
+    once it is applied, so that later runs know what the person chose. ``took(ctx, params)``
+    says whether an `apply` that returned did its work, for a kind whose `is_done` can come
+    true only later; without it, `is_done` is asked.
     """
 
     kind: str

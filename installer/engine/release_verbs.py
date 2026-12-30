@@ -25,6 +25,7 @@ from consumer.releases import errors as rel
 from consumer.releases import state as state_mod
 from consumer.releases.index import human_size
 from consumer.releases.lock import install_lock
+from installer import path_shim
 from installer.engine import display, jsonout, levels, pending, release_cards
 from installer.engine import release_changes as rc
 from installer.engine.changes import REGISTRY
@@ -537,7 +538,7 @@ def _change(args, ctx, *, action, kind, params):
     if route is Route.QUEUE:  # after a "no", approve already said how to approve it later
         title = proposal.preview.get("title", kind)
         _say(ctx, f"{title}: this needs a person's yes, so it is waiting in Pending.")
-        _say(ctx, f"waiting for you: embeddington approve {proposal.id}")
+        _say(ctx, f"waiting for you: {path_shim.approve_command(proposal.id, ctx.env)}")
     return doc, jsonout.EXIT_WAITING
 
 

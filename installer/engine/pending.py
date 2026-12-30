@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from pathlib import Path
 
-from installer import declined, runlog, ui
+from installer import declined, path_shim, runlog, ui
 from installer.engine import (
     appliers,  # noqa: F401 - importing it registers the built-ins
     cards,
@@ -33,7 +33,7 @@ from installer.errors import SetupError
 
 PENDING_DIR = "pending"
 ALREADY_DONE = "already done"
-REFUSAL = "A person needs to approve this. Run `embeddington approve {id}` in your own terminal."
+REFUSAL = "A person needs to approve this. Run `{command}` in your own terminal."
 MOVED = "Things changed since this was proposed. Here is the change as it stands now:"
 WHY_LIMIT = 200
 # What `pending --json` and the other verbs show of a proposal (the fingerprint is internal).
@@ -52,11 +52,12 @@ class NeedsPerson(Exception):
         id: The proposal's id; the message tells a person how to approve it.
     """
 
-    def __init__(self, id):
+    def __init__(self, id, env=None):
         self.id = id
         # The id comes from the command line: shown cleaned, so it can't replay a control
         # sequence or break the one refusal line.
-        super().__init__(REFUSAL.format(id=display.clean(id)))
+        command = path_shim.approve_command(display.clean(id), env)
+        super().__init__(REFUSAL.format(command=command))
 
 
 @dataclass
@@ -453,18 +454,18 @@ def apply_prepared(ctx, prepared):
     """
     proposal = prepared.proposal
     if not ctx.interactive:
-        raise NeedsPerson(proposal.id)
+        raise NeedsPerson(proposal.id, ctx.env)
     proposal = _waiting(ctx, proposal.id)
     change = _change(proposal.kind)
     pinned = _pin(ctx, prepared.pinned_now)
     preview = change.preview(pinned, proposal.params)
     if fingerprint(preview) != prepared.fingerprint:
+        again = path_shim.approve_command(proposal.id, ctx.env)
         raise SetupError(
             "EMB-72",
             f"{display.clean(proposal.kind)} changed while you were looking at it.",
-            "Nothing was applied. Review the change as it stands now and approve again: "
-            f"embeddington approve {proposal.id}",
-            fix_command=f"embeddington approve {proposal.id}",
+            f"Nothing was applied. Review the change as it stands now and approve again: {again}",
+            fix_command=again,
         )
     proposal.preview, proposal.fingerprint = preview.to_dict(), fingerprint(preview)
     try:
@@ -476,15 +477,14 @@ def apply_prepared(ctx, prepared):
         err = cards.unexpected_error(exc)
         _resolve(ctx, proposal, "failed", f"{err.code} {err.friendly}")
         raise err from exc
-    if not change.is_done(ctx, proposal.params):
-        again = " ".join(
-            ["embeddington propose", proposal.kind]
-            + [f"{key}={value}" for key, value in proposal.params.items()]
-        )
+    if not getattr(change, "took", change.is_done)(ctx, proposal.params):
+        values = (f"{key}={value}" for key, value in proposal.params.items())
+        again = path_shim.person_command("propose", proposal.kind, *values, env=ctx.env)
+        shown = f": {again}" if display.copyable(again) else "."
         err = SetupError(
             "EMB-82",
             f"{preview.title}: the change didn't take. It reported: {result}",
-            f"Fix what stopped it, then propose the change again: {again}",
+            f"Fix what stopped it, then propose the change again{shown}",
             fix_command=again,
         )
         _resolve(ctx, proposal, "failed", f"{err.code} {err.friendly}")
@@ -515,9 +515,9 @@ def approve(ctx, id):
     proposed against has changed, the person is told before seeing the current preview.
     A no (the default) leaves it waiting. The preview and the apply share one pinned
     clock reading, so the backup the preview names is the one made. After applying, the
-    change is checked again; if it still isn't in place it is marked failed. Once it is
-    applied (or found already done), every waiting rival it ends is withdrawn
-    (`_withdraw_rivals`) and the setting it stands for is saved.
+    change is checked again (by its ``took``, if it has one); if it didn't take it is marked
+    failed. Once it is applied (or found already done), every waiting rival it ends is
+    withdrawn (`_withdraw_rivals`) and the setting it stands for is saved.
 
     Args:
         ctx: The EngineContext. ``--yes`` / ``EMBEDDINGTON_YES`` never answers for the
@@ -535,7 +535,7 @@ def approve(ctx, id):
             else is a bug: the proposal is marked failed and EMB-99 is raised.
     """
     if not ctx.interactive:
-        raise NeedsPerson(id)
+        raise NeedsPerson(id, ctx.env)
     proposal = _waiting(ctx, id)
 
     def say(text):
@@ -556,7 +556,8 @@ def approve(ctx, id):
         say(MOVED)
     render(ctx.console, prepared.preview)
     if not ui.confirm(ctx.console, "Apply this change?", default=False, input_fn=ctx.input_fn):
-        say(f"Left waiting. Approve it later with: embeddington approve {proposal.id}")
+        later = path_shim.approve_command(proposal.id, ctx.env)
+        say(f"Left waiting. Approve it later with: {later}")
         return proposal
     applied = apply_prepared(ctx, prepared)
     say(applied.result)

@@ -220,7 +220,7 @@ def test_waiting_items_late_statuses_after_close_change_nothing():
 
 
 def test_waiting_items_late_review_result_after_close_changes_nothing():
-    seen = waiting_closing(lambda w: w._reviewed(0, "applied"))
+    seen = waiting_closing(lambda w: w._reviewed(0, "applied", "Installed it."))
     assert seen.errors == []
 
 

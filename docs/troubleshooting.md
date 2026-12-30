@@ -229,6 +229,8 @@ No terminal here, so I can't ask you anything. Pick one:
 
   Install with the recommended answers:
     curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/install.sh | bash -s -- --yes
+
+  AI assistants: https://raw.githubusercontent.com/whiffernet/embeddington/main/docs/agents.md
 ```
 
 Run one of those commands, or run the installer from a real terminal. `EMBEDDINGTON_YES=1`
@@ -304,11 +306,15 @@ wizard can offer.
 <a id="emb-21"></a>
 ### EMB-21 — container runtime not reachable
 
-The runtime's daemon didn't answer within the wait window, or it's up but your user can't
-reach its socket yet (fresh Linux installs aren't in the `docker` group by default — the
-wizard offers `usermod -aG docker`, but that only takes effect after you log out and back
-in, or run `newgrp docker`). Start the daemon manually (OrbStack/Docker Desktop,
-`colima start`, or `sudo systemctl start docker`) or re-login, then re-run.
+The runtime's daemon didn't answer within the wait window. Start it manually (OrbStack/Docker
+Desktop, `colima start`, or `sudo systemctl start docker`), then re-run.
+
+**On Linux and WSL2, "Docker is running, but it refuses your user"** is something else: your user
+isn't in the `docker` group yet, which is normal on a fresh install. Add it with
+`sudo usermod -aG docker $USER`; the wizard offers that too. The group counts only after you log
+out and back in, or run `newgrp docker` for that one terminal. A program that is open already, such
+as an AI assistant, has to be started again too. Then re-run. Know what you grant: whoever is in that
+group can do anything on the computer, as with `sudo`.
 
 The error now carries what the client was actually doing — the socket it dialed, the
 active docker context, and the other contexts you have configured:
@@ -732,6 +738,9 @@ The name you gave isn't a setting or a change embeddington knows, it's one you c
 read, or the value isn't allowed for it. The message lists what is available. Check the
 spelling and try again.
 
+For a container runtime it can also say that it is installed already. Installing it again
+wouldn't help: the message says what it needs before it answers, such as opening OrbStack once.
+
 <a id="emb-73"></a>
 ### EMB-73 — answers don't match the plan
 
@@ -762,8 +771,10 @@ that list.
 <a id="emb-82"></a>
 ### EMB-82 — an approved change failed
 
-You approved a change, but making it failed part way. The message says what went wrong.
-Fix that, then ask for the change again.
+You approved a change, and afterwards it wasn't in place. Either making it failed part way, or
+it was made and embeddington can't see it yet. The message says what went wrong, or what the
+change reported: fix that, then ask for the change again. If it says "Already done", the change
+is already in place and there is nothing to do.
 
 <a id="emb-91"></a>
 ### EMB-91 — not enough free disk for that release

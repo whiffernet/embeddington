@@ -186,7 +186,9 @@ def test_status_json_has_schema_1_and_all_keys(capsys):
         "claude",
         "fix",
         "notices",
+        "run",
     }
+    assert doc["run"] is None
     desktop = doc["claude"]["desktop"]  # this machine's real answer: unsupported off macOS
     documented = ("unsupported", "not installed", "not wired", "wired, never connected")
     assert desktop in documented or desktop.startswith("connected ")
@@ -479,3 +481,20 @@ def tmp_state():
     from pathlib import Path
 
     return Path(os.environ["EMBEDDINGTON_HOME"])
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["install", "--background"],
+        ["install", "--background", "--yes"],
+        ["install", "--background", "--json"],
+        ["install", "--background", "--plan", "--json"],
+        ["install", "--background", "--plan", "--answer", "updates=off"],
+        ["start", "--background"],
+    ],
+)
+def test_background_where_it_makes_no_sense_is_a_usage_error(argv):
+    with pytest.raises(SystemExit) as caught:
+        run(argv, Recorder(state=ALL_GOOD))
+    assert caught.value.code == 2

@@ -9,6 +9,7 @@ Each test extracts the function under test from the shipped script and runs it, 
 here can pass against a copy that has drifted from what users download.
 """
 
+import contextlib
 import json
 import random
 import re
@@ -951,6 +952,8 @@ _GUIDANCE = (
     "\n"
     "  Install with the recommended answers:\n"
     f"    {_ONE_LINER} -s -- --yes\n"
+    "\n"
+    "  AI assistants: https://raw.githubusercontent.com/whiffernet/embeddington/main/docs/agents.md\n"
 )
 _EMB_12_FIX = (
     "Install Python 3.12+ (or let the installer fetch it through uv: check your network to "
@@ -981,6 +984,8 @@ _LAUNCHER = (
     "check_prerequisites",
     "plan_env",
     "plan_mode",
+    "ask_run_is_going",
+    "run_is_going",
     "read_answers",
     "answers_dir",
     "install_folder",
@@ -1668,6 +1673,313 @@ def test_answers_mode_refuses_a_clone_too_old_to_take_answers(tmp_path):
     assert _logged(rig, "embeddington") == []  # never handed the file
 
 
+# --- --answers FILE --background: start the install and come back (issue 212) ------
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--background"],
+        ["--background", "--yes"],
+        ["--background", "--json"],
+        ["--background", "--plan", "--json"],
+        ["--background", "--plan", "--json", "--answers", "a.json"],
+    ],
+    ids=["alone", "with-yes", "with-json", "with-plan", "with-plan-and-answers"],
+)
+def test_background_goes_with_answers_only(tmp_path, args):
+    proc = _flags(_rig(tmp_path), *args)
+    assert proc.returncode == 2, proc.stderr
+    assert proc.stdout == ""
+    assert proc.stderr.startswith("install.sh: --background goes with --answers FILE")
+    assert "Usage:" in proc.stderr
+
+
+def test_background_is_listed_in_the_help(tmp_path):
+    helped = _flags(_rig(tmp_path), "--help")
+    assert "\n  --background     With --answers" in helped.stdout
+    header = _INSTALL_SH.read_text().split("set -euo pipefail")[0]
+    assert "--background" in header
+
+
+def test_background_hands_the_file_to_embeddington_install(tmp_path):
+    rig = _rig(tmp_path)
+    clone = tmp_path / "clone"
+    _current_clone(clone)
+    (clone / "installer" / "background.py").write_text("")
+    _script(
+        clone / ".venv/bin/embeddington",
+        'printf "%s\\n" "$*" >> "$STUB_LOG/embeddington"\n'
+        'printf \'{"schema": 1, "kind": "run-started"}\\n\'\n',
+    )
+    proc = _launch(
+        rig, f'set -- --answers a.json --background\n{_preamble()}\ncd "{clone}"\nhand_off'
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == '{"schema": 1, "kind": "run-started"}\n'
+    assert _logged(rig, "embeddington") == [
+        f"install --answers {tmp_path}/a.json --background --json"
+    ]
+
+
+@pytest.mark.parametrize("has_engine", [True, False], ids=["no-background", "no-engine-either"])
+def test_a_clone_too_old_for_the_background_is_refused(tmp_path, has_engine):
+    rig = _rig(tmp_path)
+    clone = tmp_path / "clone"
+    if has_engine:
+        _current_clone(clone)
+    _script(clone / ".venv/bin/embeddington", 'printf "%s\\n" "$*" >> "$STUB_LOG/embeddington"\n')
+    proc = _launch(
+        rig, f'set -- --answers a.json --background\n{_preamble()}\ncd "{clone}"\nhand_off'
+    )
+    assert proc.returncode == 1, proc.stderr
+    doc = _document(proc)
+    _assert_error_document(doc, "install-result", "EMB-14")
+    summary = doc["error"]["summary"]
+    assert "too old to install in the background" in summary and str(clone) in summary
+    assert "[EMB-14]" in proc.stderr
+    assert _logged(rig, "embeddington") == []
+
+
+# The second start is run as the whole script, so where it asks is tested too. The clone's
+# code is this checkout's; git, pip and venv are stand-ins that log, and `embeddington` is
+# one that only says what `background.going` says, so nothing can be installed.
+_SAYS_WHAT_IS_GOING = (
+    "import json, os, pathlib; from consumer import state_paths; "
+    "from installer import background; "
+    "state = state_paths.resolve_state_dir(os.environ, pathlib.Path.home()); "
+    'print(json.dumps(background.going(state) or {"already_running": False}))'
+)
+
+
+def _second_start_rig(tmp_path, *, venv=True, code=True, ask_says=None):
+    rig = _rig(tmp_path)
+    for tool in ("date", "ls", "mktemp", "tail"):
+        (rig.bin / tool).symlink_to(shutil.which(tool))
+    _script(rig.bin / "uname", "echo Linux\n")
+    _script(rig.bin / "git", _GIT)
+    python = shlex.quote(sys.executable)
+    # An old clone's ask runs with -S: this interpreter's own editable install would
+    # otherwise hand it the newer installer/background.py that the clone lacks.
+    ask = python if code else f"{python} -S"
+    _script(
+        rig.stubs / "venv-python",
+        'case "$*" in\n  *"-m pip"*) printf "%s\\n" "$*" >> "$STUB_LOG/pip" ;;\n'
+        + (f"  *) {ask_says} ;;\n" if ask_says else f'  *) exec {ask} "$@" ;;\n')
+        + "esac\n",
+    )
+    _script(
+        rig.stubs / "embeddington",
+        'printf "%s\\n" "$*" >> "$STUB_LOG/embeddington"\n'
+        'printf "[%s]\\n" "${PYTHONPATH:-}" >> "$STUB_LOG/pythonpath"\n'
+        f"PYTHONPATH={shlex.quote(str(_ROOT))} exec {python} -P -c "
+        f"{shlex.quote(_SAYS_WHAT_IS_GOING)}\n",
+    )
+    make_venv = (
+        'mkdir -p .venv/bin\ncp "$STUB_DIR/venv-python" .venv/bin/python\n'
+        'cp "$STUB_DIR/embeddington" .venv/bin/embeddington\n'
+        'cp "$STUB_DIR/embeddington" .venv/bin/embeddington-setup\n'
+    )
+    _script(
+        rig.bin / "python3.12",
+        'case "$*" in\n  *"-m venv"*)\n'
+        f'    printf "%s\\n" "$*" >> "$STUB_LOG/venv"\n{make_venv}    ;;\n'
+        f'  *) exec {python} "$@" ;;\nesac\n',
+    )
+    rig.clone = rig.home / "embeddington"
+    (rig.clone / ".git").mkdir(parents=True)
+    if code:
+        for name in ("installer", "consumer", "src"):
+            (rig.clone / name).symlink_to(_ROOT / name)
+    else:  # an old clone: an installer package with no background in it
+        (rig.clone / "consumer").symlink_to(_ROOT / "consumer")
+        (rig.clone / "installer").mkdir()
+        (rig.clone / "installer" / "__init__.py").write_text("")
+    if venv:
+        subprocess.run([_BASH, "-c", make_venv], cwd=rig.clone, env=rig.env, check=True)
+    (tmp_path / "answers.json").write_text("{}")
+    return rig
+
+
+def _whole(rig, *args, env=None):
+    """The whole of install.sh, in the rig's HOME, with no terminal."""
+    return subprocess.run(
+        [_BASH, str(_INSTALL_SH), "--answers", "answers.json", *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={**rig.env, **(env or {})},
+        cwd=rig.root,
+        start_new_session=True,
+        timeout=120,
+    )
+
+
+_HOLD = (
+    "import fcntl, os, sys; fd = os.open(sys.argv[1], os.O_RDWR); "
+    "fcntl.flock(fd, fcntl.LOCK_EX); print('held', flush=True); sys.stdin.read()"
+)
+
+
+def _run_lock(state):
+    """What a background run leaves in ``state``: its description, in its lock file."""
+    lock = state / "background" / "run.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_text('{"flow": "install", "started_at": "2026-12-05T12:00:00+00:00"}')
+    return lock
+
+
+@contextlib.contextmanager
+def _a_run_going(state):
+    """A process of its own holding the run's lock, as a background run does."""
+    holder = subprocess.Popen(
+        [sys.executable, "-c", _HOLD, str(_run_lock(state))],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout.readline() == "held\n"
+        yield
+    finally:
+        holder.stdin.close()
+        holder.wait(30)
+
+
+def _pulled(rig):
+    return any(" pull " in f" {line} " for line in _logged(rig, "git"))
+
+
+def _answered_at_once(rig, proc, state):
+    """The launcher's own answer: the run-started document, and nothing else done."""
+    own = shlex.quote(str(Path(sys.executable).with_name("embeddington")))
+    doc = {
+        "schema": 1,
+        "kind": "run-started",
+        "flow": "install",
+        "already_running": True,
+        "log": str(state / "run.log"),
+        "check_with": f"{own} status --json",
+    }
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == json.dumps(doc, indent=2) + "\n"
+    assert not _pulled(rig)
+    assert _logged(rig, "venv") == [] and _logged(rig, "pip") == []
+    assert _logged(rig, "embeddington") == []  # not handed over
+    assert f"I'm leaving {rig.clone} as it is." in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "variable", [None, "EMBEDDINGTON_HOME", "XDG_DATA_HOME"], ids=["default", "own", "xdg"]
+)
+def test_a_second_start_leaves_the_running_install_alone(tmp_path, variable):
+    rig = _second_start_rig(tmp_path)
+    state = rig.home / ".local" / "share" / "embeddington"
+    env = {}
+    if variable:
+        env = {variable: str(tmp_path / "elsewhere")}
+        state = tmp_path / "elsewhere"
+        if variable == "XDG_DATA_HOME":
+            state = state / "embeddington"
+    with _a_run_going(state):
+        proc = _whole(rig, "--background", env=env)
+    _answered_at_once(rig, proc, state)
+
+
+@pytest.mark.parametrize("script", ["stale", "missing"])
+def test_a_second_start_needs_no_embeddington_script(tmp_path, script):
+    """A moved folder's script names the old Python; an update's pip removes it a moment."""
+    rig = _second_start_rig(tmp_path)
+    own = rig.clone / ".venv" / "bin" / "embeddington"
+    own.unlink()
+    if script == "stale":
+        _script(own, "")
+        own.write_text("#!/nonexistent/.venv/bin/python\n")
+    state = rig.home / ".local" / "share" / "embeddington"
+    with _a_run_going(state):
+        proc = _whole(rig, "--background")
+    _answered_at_once(rig, proc, state)
+
+
+def test_the_question_imports_nothing_from_the_folder_it_was_run_in(tmp_path):
+    rig = _second_start_rig(tmp_path)
+    (rig.root / "consumer").mkdir()
+    (rig.root / "consumer" / "__init__.py").write_text(
+        'open(__file__ + ".imported", "w").close()\n'
+    )
+    state = rig.home / ".local" / "share" / "embeddington"
+    with _a_run_going(state):
+        proc = _whole(rig, "--background")
+    assert not (rig.root / "consumer" / "__init__.py.imported").exists()
+    _answered_at_once(rig, proc, state)
+
+
+def test_the_clones_own_code_answers_whether_a_run_is_going(tmp_path):
+    """Its installer/background.py here is one that says yes with no lock anywhere."""
+    rig = _second_start_rig(tmp_path, code=False)
+    (rig.clone / "installer" / "background.py").write_text(
+        "def going(state_dir):\n"
+        '    return {"schema": 1, "kind": "run-started", "flow": "from the clone"}\n'
+    )
+    (rig.clone / "installer" / "engine").mkdir()
+    shutil.copy(_ROOT / "installer" / "engine" / "jsonout.py", rig.clone / "installer" / "engine")
+    proc = _whole(rig, "--background")
+    assert proc.returncode == 0, proc.stderr
+    assert _document(proc)["flow"] == "from the clone"
+    assert not _pulled(rig) and _logged(rig, "pip") == []
+
+
+@pytest.mark.parametrize("finished", [False, True], ids=["never-ran", "just-finished"])
+def test_with_no_run_going_the_background_start_pulls_as_always(tmp_path, finished):
+    rig = _second_start_rig(tmp_path)
+    if finished:
+        _run_lock(rig.home / ".local" / "share" / "embeddington")
+    proc = _whole(rig, "--background")
+    assert proc.returncode == 0, proc.stderr
+    assert _document(proc) == {"already_running": False}
+    assert _logged(rig, "pythonpath") == ["[]"]  # the question's alone
+    assert _pulled(rig)
+    assert _logged(rig, "venv") and _logged(rig, "pip")
+    assert "already running" not in proc.stderr
+
+
+def test_without_background_a_run_going_changes_nothing_in_the_launcher(tmp_path):
+    rig = _second_start_rig(tmp_path)
+    with _a_run_going(rig.home / ".local" / "share" / "embeddington"):
+        proc = _whole(rig)
+    assert proc.returncode == 0, proc.stderr
+    assert _pulled(rig) and _logged(rig, "pip")
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"venv": False},
+        {"ask_says": "exit 1"},
+        {"ask_says": "echo not-json"},
+        {"ask_says": "echo '[1]'"},
+        {"ask_says": "printf '{}\\n{}\\n'"},
+        {"ask_says": "exit 0"},
+        {"ask_says": "echo '{}'; exit 1"},
+        {"code": False},
+    ],
+    ids=["no-venv", "broken-python", "junk", "a-list", "two", "empty", "failed", "old-code"],
+)
+def test_a_question_nobody_can_answer_means_the_normal_way(tmp_path, broken):
+    rig = _second_start_rig(tmp_path, **broken)
+    with _a_run_going(rig.home / ".local" / "share" / "embeddington"):
+        proc = _whole(rig, "--background")
+    assert _pulled(rig), proc.stderr
+    assert _logged(rig, "venv") and _logged(rig, "pip")
+    if broken == {"code": False}:
+        _assert_error_document(_document(proc), "install-result", "EMB-14")
+    else:
+        assert proc.returncode == 0, proc.stderr
+        assert _document(proc)["already_running"] is True
+    assert "Traceback" not in proc.stderr
+
+
 def test_yes_hands_the_wizard_yes(tmp_path):
     rig = _rig(tmp_path)
     clone = tmp_path / "clone"
@@ -1734,7 +2046,8 @@ def test_install_sh_plain_is_listed_in_the_help():
 def test_the_unattended_branches_do_not_take_plain():
     """--yes and --answers stay as they were: neither passes --plain on."""
     body = _extract("hand_off")
-    assert 'exec .venv/bin/embeddington install --answers "$ANSWERS" --json 1>&3 3>&-' in body
+    answers = 'install --answers "$ANSWERS" ${BACKGROUND:+--background} --json 1>&3 3>&-'
+    assert f"exec .venv/bin/embeddington {answers}" in body
     assert "exec .venv/bin/embeddington-setup ${YES:+--yes}" in body
 
 

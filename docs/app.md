@@ -61,7 +61,9 @@ On a machine with no install, the app walks you through it in four screens.
    **Quit** leaves.
 2. **Review your choices.** One row for each question the installer has: the folder, the
    container runtime, which releases, Claude, daily updates and its time. The suggested answer
-   is already picked. **Change…** opens a list, or a folder picker, and **Install** starts.
+   is already picked; a container runtime you have comes before a new one, so if yours is
+   closed, start it before you go on. **Change…** opens a list, or a folder picker, and
+   **Install** starts.
 3. **The scoreboard.** One frame for each install step, with its state in words and the time
    it has taken, a sentence saying what the running step does, and a log of what the installer
    prints. The first install downloads a search model of about 2 GB; while it does, the log
