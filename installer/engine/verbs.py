@@ -638,7 +638,9 @@ def flow_json_verb(args, ctx, *, kind, argv, deps, get_deps, input_fn):
     The flow runs exactly as without ``--json`` (``--json`` is not forwarded), with its
     words and everything its steps print or stream going to stderr. The document lists the
     errors the run journaled (cards whose ``at`` is at or after the run's start, to the
-    second), what is waiting in Pending, and the status afterwards.
+    second), what is waiting in Pending, and the status afterwards. An update's also has its
+    ``receipt``: what it printed at the end, as plain lines, and empty when it stopped before
+    that. A start prints no receipt, so its document has none.
 
     Args:
         args: Parsed arguments.
@@ -657,6 +659,7 @@ def flow_json_verb(args, ctx, *, kind, argv, deps, get_deps, input_fn):
     from installer import cli
 
     started = ctx.now().isoformat(timespec="seconds")
+    receipt: list[str] = []
     with jsonout.stdout_to_stderr():
         code = cli.main(
             argv,
@@ -664,6 +667,7 @@ def flow_json_verb(args, ctx, *, kind, argv, deps, get_deps, input_fn):
             deps=deps,
             input_fn=input_fn,
             on_step=progress.from_env(ctx.env, now=ctx.now),
+            on_receipt=receipt.extend,
         )
         report = _status_document(ctx, get_deps)
     raised = [
@@ -686,6 +690,7 @@ def flow_json_verb(args, ctx, *, kind, argv, deps, get_deps, input_fn):
             "kind": kind,
             "ok": exit_code != jsonout.EXIT_FAILED,
             "exit_code": exit_code,
+            **({"receipt": receipt} if kind == "update-result" else {}),
             "errors": raised[::-1],
             "pending": waiting,
             "status": report,

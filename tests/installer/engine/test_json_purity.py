@@ -17,12 +17,14 @@ from types import SimpleNamespace
 import pytest
 
 from installer import background, cli, command, docker_probe, stack, status
+from installer.claude_step import WiringResult
 from installer.docker_probe import Runtime
 from installer.engine import appliers, bundle, cards, pending, plan, settings, verbs
 from installer.engine.context import EngineContext
 from installer.errors import SetupError
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
+from tests.installer.engine.test_apply import _release_update
 from tests.installer.test_cli import ALL_GOOD, Recorder, make_deps
 
 CANARY = "CANARY-secret-words"
@@ -189,7 +191,8 @@ def test_update_json_result_shape(machine, capfd, verb):
     m = machine()
     code, doc, err = run_json([verb, "--json", "--yes"], m.deps, capfd)
     assert code == 0
-    assert set(doc) == RESULT_KEYS
+    # Only an update ends with a receipt; a start says one line, which `ok` says too.
+    assert set(doc) == RESULT_KEYS | ({"receipt"} if verb == "update" else set())
     assert (doc["schema"], doc["kind"]) == (1, f"{verb}-result")
     assert doc["ok"] is True and doc["exit_code"] == 0 and doc["errors"] == []
     assert set(doc["status"]) == STATUS_KEYS
@@ -222,6 +225,130 @@ def test_update_json_lists_this_runs_errors_and_pending(machine, capfd):
     assert "EMB-42" in codes and "EMB-31" in codes and "EMB-41" not in codes
     [entry] = doc["pending"]
     assert set(entry) == {"id", "title"} and entry["title"]
+
+
+# --- the update's receipt ------------------------------------------------------------------
+
+CURRENT = WiringResult("present", "verified", "current")
+
+
+def _update(m, capfd):
+    return run_json(["update", "--json", "--yes"], m.deps, capfd)[:2]
+
+
+def test_a_quiet_updates_receipt_says_that_all_is_current(machine, capfd):
+    m = machine()
+    m.deps["run_import"] = lambda *_a, **_k: {"mode": "diffs", "applied": 0}
+    m.deps["ensure_claude_wiring"] = lambda _console: CURRENT
+    m.deps["cron_present"] = lambda: True
+    code, doc = _update(m, capfd)
+    assert code == 0
+    assert doc["receipt"] == [
+        "Data:     already current — 152,194 vectors · 41,000 entities",
+        "Stack, index, and settings already current.",
+        "Claude tools: server answered and lists every tool",
+        "Command:   embeddington status | update | start | check",
+    ]
+
+
+def test_the_receipt_names_the_one_time_upgrades_the_releases_and_the_news(machine, capfd):
+    m = machine()
+    result = _release_update()
+    result["releases"]["warnings"] = ["kept [old] data; see `embeddington releases list`"]
+    m.deps["run_import"] = lambda *_a, **_k: result
+    m.deps["git_changed_files"] = lambda _pre: ["pyproject.toml", "mcp/server.py"]
+    m.deps["cron_present"] = lambda: True
+    m.deps["compose_up"] = lambda _console: True  # Qdrant got its key in this run
+    m.deps["network_notice"] = lambda: "Only this computer can connect now. [on]"
+    m.deps["propose"]("path-entry", {}, "because")
+    [(title, pid)] = m.deps["waiting"]()
+    code, doc = _update(m, capfd)
+    assert code == 3
+    assert doc["receipt"] == [
+        "Data:     152,194 vectors · 41,000 entities",
+        "Releases: brazil: applied 1 update(s) (follows the current release)",
+        "australia: applied 1 update(s) (pinned)",
+        "Note: kept [old] data; see `embeddington releases list`",
+        "One-time upgrades applied:",
+        "Deps:     re-synced (dependencies changed in this update)",
+        "Code:     Claude search tools updated — your data works now; reopen "
+        "Claude Desktop (Claude Code auto-loads) to use the new code",
+        "Claude:   registration repointed at this clone",
+        "Claude tools: server answered and lists every tool",
+        "Command:   embeddington status | update | start | check",
+        "Nothing below was changed. Approve each in your own terminal:",
+        f"{title} — embeddington approve {pid}",
+        f"Qdrant:   {stack.KEY_NOTE}",
+        "Network:  Only this computer can connect now. [on]",
+    ]
+
+
+def test_a_run_with_a_failed_release_still_has_its_receipt(machine, capfd):
+    m = machine()
+    m.deps["run_import"] = lambda *_a, **_k: _release_update(failed=("australia",))
+    code, doc = _update(m, capfd)
+    assert code == 1
+    assert "australia: failed (pinned)" in doc["receipt"]
+    assert [card["code"] for card in doc["errors"]] == ["EMB-41"]
+    assert not any("EMB-41" in line for line in doc["receipt"])  # the card is in `errors`, once
+
+
+@pytest.mark.parametrize("step", ["compose_up", "install_cron"], ids=["early", "late"])
+def test_an_update_that_stops_half_way_has_an_empty_receipt(machine, capfd, step):
+    m = machine()
+
+    def stops(*_args):
+        raise SetupError("EMB-31", "it stopped here", "fix it")
+
+    m.deps[step] = stops
+    code, doc = _update(m, capfd)
+    assert (code, doc["ok"], doc["receipt"]) == (1, False, [])
+    assert [card["code"] for card in doc["errors"]] == ["EMB-31"]
+
+
+def test_an_update_says_the_same_on_stderr_with_and_without_json(machine, capfd):
+    def said(*flags):
+        m = machine()
+        m.deps["compose_up"] = lambda _console: True
+        command.main(["update", "--yes", *flags], deps=m.deps, console=m.ctx.console)
+        capfd.readouterr()
+        return m.ctx.console.file.getvalue()
+
+    plain = said()
+    receipt = plain[plain.index("  Data: ") :]
+    assert receipt.startswith("  Data:     restored baseline")
+    assert said("--json")[-len(receipt) :] == receipt
+
+
+def test_a_secret_in_a_receipt_is_masked_in_status_and_in_the_bundle(
+    machine, capfd, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("SOME_API_KEY", CANARY)
+    m = machine(env={"SOME_API_KEY": CANARY})
+    result = _release_update()
+    result["releases"]["warnings"] = [f"the store said {CANARY}"]
+    m.deps["run_import"] = lambda *_a, **_k: result
+    doc = _update(m, capfd)[1]
+    assert f"Note: the store said {CANARY}" in doc["receipt"]  # or there is nothing to mask
+    printed = tmp_path / "printed.json"
+    printed.write_text(json.dumps(doc))
+    prints_it = "import sys; print(open(sys.argv[1]).read())"
+    background.start(m.ctx, "update", [sys.executable, "-c", prints_it, str(printed)])
+    deadline = time.monotonic() + LIMIT
+    while (run := background.read(m.ctx.state_dir()))["state"] == "running":
+        assert time.monotonic() < deadline, "the run never ended"
+        time.sleep(0.02)
+    masked = f"Note: the store said set (length {len(CANARY)})"
+
+    shown = run_json(["status", "--json"], m.deps, capfd)[1]["run"]["result"]
+    assert run["state"] == "finished" and shown["kind"] == "update-result"
+    assert masked in shown["receipt"] and CANARY not in json.dumps(shown)
+
+    # The bundle masks for itself: here it gets the receipt as the run printed it.
+    monkeypatch.setattr(background, "_masked", lambda line, result: (line, result))
+    path = run_json(["bundle", "--no-copy", "--json"], m.deps, capfd)[1]["path"]
+    text = Path(path).read_text()
+    assert masked in text and CANARY not in text
 
 
 def test_update_json_does_not_forward_json_to_the_flow(machine, monkeypatch, capfd):

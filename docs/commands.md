@@ -41,6 +41,10 @@ original shape with no `kind`:
 | `embeddington logs`            | `logs`                                  |
 | `embeddington bundle`          | `bundle`                                |
 
+`install-result` and `update-result` have a `receipt`: what the run did, as a list of plain
+lines. For an update they are the lines it prints at its end, and the list is empty when it
+stopped before that; a release that failed has its card in `errors`.
+
 When a verb fails under `--json`, you still get one document: the same `kind` with an
 `error` card in place of the result, and exit code 1. An unexpected problem becomes
 [EMB-99](troubleshooting.md#emb-99). `embeddington status --json` and `check --json` print
