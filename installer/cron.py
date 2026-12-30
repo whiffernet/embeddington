@@ -66,11 +66,28 @@ def _docker_dir(which):
     return str(Path(found).parent) if found else None
 
 
-def _state_folder(env, home):
-    """``EMBEDDINGTON_HOME=<dir> `` when the state folder isn't the default one, else ""."""
+def update_command(repo_root, *, quote, env=None, home=None):
+    """The shell command of the nightly full update, shared by cron and launchd.
+
+    A state folder that isn't the default one stands right before the program, so nothing
+    in consumer/.env outranks it.
+
+    Args:
+        repo_root: the clone root the command cd's into.
+        quote: Turns a path into one shell word, escaped for where the command is written.
+        env: Environment mapping the state folder is resolved from (default: os.environ).
+        home: The user's home directory (default: Path.home()).
+
+    Returns:
+        The command, without a PATH or a log redirect.
+    """
     env = os.environ if env is None else env
     custom = state_paths.custom_state_dir(env, Path.home() if home is None else home)
-    return f"EMBEDDINGTON_HOME={_cron_safe(custom)} " if custom else ""
+    state = f"EMBEDDINGTON_HOME={quote(custom)} " if custom else ""
+    return (
+        f"cd {quote(repo_root)} && set -a && . consumer/.env && set +a && "
+        f"{state}.venv/bin/embeddington-setup --yes"
+    )
 
 
 def cron_line(repo_root, *, which=None, time=DEFAULT_TIME, env=None, home=None):
@@ -116,12 +133,8 @@ def cron_line(repo_root, *, which=None, time=DEFAULT_TIME, env=None, home=None):
     if docker_dir:
         # Prepend, never replace: cron's own PATH still supplies sh, git and the rest.
         prefix = f"PATH={_cron_safe(docker_dir)}:$PATH; "
-    return (
-        f"{minute} {hour} * * * {prefix}cd {_cron_safe(repo_root)} && "
-        f"set -a && . consumer/.env && set +a && "
-        f"{_state_folder(env, home)}.venv/bin/embeddington-setup --yes "
-        f">> $HOME/embeddington-update.log 2>&1"
-    )
+    command = update_command(repo_root, quote=_cron_safe, env=env, home=home)
+    return f"{minute} {hour} * * * {prefix}{command} >> $HOME/embeddington-update.log 2>&1"
 
 
 def strip_cron_lines(crontab_text):

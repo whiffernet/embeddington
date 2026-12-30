@@ -1,0 +1,326 @@
+"""launchd.py: the Mac's nightly agent. `launchctl` is always a fake and home is tmp_path."""
+
+import os
+import plistlib
+import shlex
+import stat
+
+import pytest
+
+from installer import launchd
+from installer.errors import SetupError
+from installer.runner import RunResult
+
+OK = RunResult(0, "", "")
+NO_DOCKER = {"which": lambda _: None, "env": {}}
+UID = 501
+DOMAIN = "gui/501"
+TARGET = f"gui/501/{launchd.LABEL}"
+BASE_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+
+class Launchctl:
+    """A fake `run` that records commands and answers by the first two words.
+
+    An answer is one RunResult, or a list used up one call at a time (then success).
+    """
+
+    def __init__(self, **answers):
+        self.calls = []
+        self.answers = answers
+
+    def __call__(self, cmd, **_kw):
+        self.calls.append(list(cmd))
+        assert cmd[0] == "launchctl"
+        answer = self.answers.get(cmd[1], OK)
+        if isinstance(answer, list):
+            return answer.pop(0) if answer else OK
+        return answer
+
+    def verbs(self):
+        return [c[1] for c in self.calls if c[1] != "print"]
+
+
+def no_sleep(_seconds):
+    raise AssertionError("nothing to wait for")
+
+
+def install(run, home, time="06:00", sleep=no_sleep, **kw):
+    kw = {**NO_DOCKER, **kw}
+    return launchd.install(run, "/opt/emb", time=time, home=home, uid=UID, sleep=sleep, **kw)
+
+
+def refresh(run, home, **kw):
+    kw = {**NO_DOCKER, **kw}
+    return launchd.refresh(run, "/opt/emb", home=home, uid=UID, sleep=no_sleep, **kw)
+
+
+def saved(home):
+    return plistlib.loads(launchd.agent_path(home).read_bytes())
+
+
+def put(home, data):
+    path = launchd.agent_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+def test_the_agent_runs_the_update_at_the_time(tmp_path):
+    job = launchd.agent(
+        tmp_path / "emb",
+        time="07:05",
+        which=lambda _: "/opt/homebrew/bin/docker",
+        env={},
+        home=tmp_path,
+    )
+    assert job["Label"] == "com.github.whiffernet.embeddington.update"
+    assert job["StartCalendarInterval"] == {"Hour": 7, "Minute": 5}
+    assert job["ProgramArguments"][:2] == ["/bin/sh", "-c"]
+    assert job["ProgramArguments"][2] == (
+        f"cd {tmp_path}/emb && set -a && . consumer/.env && set +a && "
+        ".venv/bin/embeddington-setup --yes"
+    )
+    assert job["EnvironmentVariables"] == {"PATH": f"/opt/homebrew/bin:{BASE_PATH}"}
+    assert (
+        job["StandardOutPath"] == job["StandardErrorPath"] == f"{tmp_path}/embeddington-update.log"
+    )
+    assert "RunAtLoad" not in job
+
+
+def test_without_docker_the_path_has_the_system_folders(tmp_path):
+    job = launchd.agent("/opt/emb", home=tmp_path, **NO_DOCKER)
+    assert job["EnvironmentVariables"] == {"PATH": BASE_PATH}
+    assert job["StartCalendarInterval"] == {"Hour": 6, "Minute": 0}
+
+
+def test_an_awkward_clone_path_stays_one_path(tmp_path):
+    root = '/Users/x/My "Files" & 100%'
+    job = plistlib.loads(plistlib.dumps(launchd.agent(root, home=tmp_path, **NO_DOCKER)))
+    assert shlex.split(job["ProgramArguments"][2])[:3] == ["cd", root, "&&"]
+
+
+def test_a_custom_state_folder_stands_right_before_the_command(tmp_path):
+    job = launchd.agent(
+        "/opt/emb", which=lambda _: None, env={"EMBEDDINGTON_HOME": "/data/my emb"}, home=tmp_path
+    )
+    assert job["ProgramArguments"][2].endswith(
+        "set +a && EMBEDDINGTON_HOME='/data/my emb' .venv/bin/embeddington-setup --yes"
+    )
+
+
+def test_no_secret_reaches_the_file(tmp_path):
+    clone = tmp_path / "emb"
+    (clone / "consumer").mkdir(parents=True)
+    (clone / "consumer/.env").write_text("ARANGO_ROOT_PASSWORD=CANARY\nQDRANT_API_KEY=CANARY\n")
+    launchd.install(
+        Launchctl(),
+        clone,
+        time="06:00",
+        which=lambda _: None,
+        env={"ARANGO_ROOT_PASSWORD": "CANARY"},
+        home=tmp_path,
+        uid=UID,
+    )
+    assert b"CANARY" not in launchd.agent_path(tmp_path).read_bytes()
+
+
+def test_install_enables_boots_out_and_bootstraps(tmp_path):
+    run = Launchctl(bootout=RunResult(3, "", "Boot-out failed: 3: No such process"))
+    assert install(run, tmp_path, time="7:05") == "installed"
+    path = tmp_path / "Library/LaunchAgents/com.github.whiffernet.embeddington.update.plist"
+    assert [c for c in run.calls if c[1] != "print"] == [
+        ["launchctl", "enable", TARGET],
+        ["launchctl", "bootout", TARGET],
+        ["launchctl", "bootstrap", DOMAIN, str(path)],
+    ]
+    assert ["launchctl", "print", DOMAIN] in run.calls
+    assert saved(tmp_path)["StartCalendarInterval"] == {"Hour": 7, "Minute": 5}
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
+    assert list(path.parent.iterdir()) == [path]
+
+
+def test_uid_defaults_to_this_user(tmp_path):
+    run = Launchctl()
+    launchd.install(run, "/opt/emb", time="06:00", home=tmp_path, **NO_DOCKER)
+    assert ["launchctl", "print", f"gui/{os.getuid()}"] in run.calls
+
+
+def test_a_bootstrap_still_in_progress_is_tried_again(tmp_path):
+    busy = RunResult(37, "", "Bootstrap failed: 37: Operation already in progress")
+    run = Launchctl(bootstrap=[busy] * 5)
+    waits = []
+    assert install(run, tmp_path, sleep=waits.append) == "installed"
+    assert run.verbs().count("bootstrap") == 6
+    assert waits == [1] * 5
+
+
+def test_a_bootstrap_that_stays_busy_fails(tmp_path):
+    run = Launchctl(bootstrap=RunResult(37, "", "Operation already in progress"))
+    with pytest.raises(SetupError) as raised:
+        install(run, tmp_path, sleep=lambda _: None)
+    assert raised.value.code == "EMB-62"
+    assert run.verbs().count("bootstrap") == 6
+
+
+def test_without_a_desktop_login_the_file_waits_for_the_next_one(tmp_path):
+    run = Launchctl(print=RunResult(125, "", "Domain does not support specified action"))
+    assert install(run, tmp_path) == "installed-next-login"
+    assert launchd.present(tmp_path)
+    assert "bootout" not in run.verbs() and "bootstrap" not in run.verbs()
+
+
+@pytest.mark.parametrize("rc", [5, 125])
+def test_a_failed_bootstrap_removes_the_new_file(tmp_path, rc):
+    said = f"Bootstrap failed: {rc}: https://me:CANARY@example.com/x"
+    run = Launchctl(bootstrap=RunResult(rc, "", said))
+    with pytest.raises(SetupError) as raised:
+        install(run, tmp_path)
+    error = raised.value
+    assert error.code == "EMB-62"
+    assert error.evidence.exit_code == rc
+    assert f"Bootstrap failed: {rc}" in error.evidence.output_tail
+    assert "CANARY" not in error.evidence.output_tail + error.friendly
+    assert not launchd.agent_path(tmp_path).exists()
+
+
+def test_a_failed_bootstrap_puts_the_old_file_back(tmp_path):
+    install(Launchctl(), tmp_path)
+    old = launchd.agent_path(tmp_path).read_bytes()
+    run = Launchctl(bootstrap=RunResult(5, "", "Input/output error"))
+    with pytest.raises(SetupError):
+        install(run, tmp_path, time="09:00")
+    assert launchd.agent_path(tmp_path).read_bytes() == old
+
+
+def test_a_missing_launchctl_is_a_failure(tmp_path):
+    missing = RunResult(127, "", "command not found: launchctl")
+    run = Launchctl(enable=missing, print=missing, bootout=missing, bootstrap=missing)
+    with pytest.raises(SetupError) as raised:
+        install(run, tmp_path)
+    assert raised.value.code == "EMB-62"
+    assert "command not found: launchctl" in raised.value.friendly
+    assert not launchd.agent_path(tmp_path).exists()
+
+
+def test_a_folder_that_cannot_be_written_is_a_failure(tmp_path):
+    (tmp_path / "Library").write_text("a file where the folder should be")
+    run = Launchctl()
+    with pytest.raises(SetupError) as raised:
+        install(run, tmp_path)
+    assert raised.value.code == "EMB-62"
+    assert run.calls == []
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        None,
+        b"not a plist",
+        plistlib.dumps({"Label": "com.example.other"}),
+        plistlib.dumps(["a", "list"]),
+    ],
+)
+def test_only_our_own_readable_file_counts(tmp_path, data):
+    if data is not None:
+        put(tmp_path, data)
+    assert launchd.present(tmp_path) is False
+    assert launchd.installed_time(tmp_path) is None
+
+
+def test_installed_time_reads_hour_and_minute(tmp_path):
+    install(Launchctl(), tmp_path, time="07:05")
+    assert launchd.present(tmp_path) is True
+    assert launchd.installed_time(tmp_path) == "07:05"
+
+
+@pytest.mark.parametrize(
+    "when",
+    [
+        [{"Hour": 6, "Minute": 0}, {"Hour": 18, "Minute": 0}],
+        {"Hour": 6},
+        {"Hour": 25, "Minute": 0},
+        {"Hour": "6", "Minute": 0},
+    ],
+)
+def test_installed_time_is_none_for_anything_but_one_time(tmp_path, when):
+    put(tmp_path, plistlib.dumps({"Label": launchd.LABEL, "StartCalendarInterval": when}))
+    assert launchd.installed_time(tmp_path) is None
+
+
+def test_remove_boots_out_and_deletes_the_file(tmp_path):
+    install(Launchctl(), tmp_path)
+    run = Launchctl(bootout=RunResult(3, "", "No such process"))
+    assert launchd.remove(run, home=tmp_path, uid=UID) == "removed"
+    assert run.calls == [["launchctl", "bootout", TARGET]]
+    assert not launchd.agent_path(tmp_path).exists()
+
+
+def test_remove_without_our_file_touches_nothing(tmp_path):
+    run = Launchctl()
+    assert launchd.remove(run, home=tmp_path, uid=UID) == "absent"
+    other = put(tmp_path, plistlib.dumps({"Label": "com.example.other"}))
+    assert launchd.remove(run, home=tmp_path, uid=UID) == "absent"
+    assert run.calls == [] and other.exists()
+
+
+def test_remove_without_launchctl_keeps_the_file(tmp_path):
+    install(Launchctl(), tmp_path)
+    run = Launchctl(bootout=RunResult(127, "", "command not found: launchctl"))
+    with pytest.raises(SetupError) as raised:
+        launchd.remove(run, home=tmp_path, uid=UID)
+    assert raised.value.code == "EMB-62"
+    assert launchd.present(tmp_path)
+
+
+def test_refresh_keeps_the_time(tmp_path):
+    install(Launchctl(), tmp_path, time="07:30")
+    run = Launchctl()
+    assert refresh(run, tmp_path, which=lambda _: "/opt/homebrew/bin/docker") == "refreshed"
+    assert saved(tmp_path)["StartCalendarInterval"] == {"Hour": 7, "Minute": 30}
+    assert saved(tmp_path)["EnvironmentVariables"]["PATH"].startswith("/opt/homebrew/bin:")
+    assert run.verbs() == ["enable", "bootout", "bootstrap"]
+
+
+def test_refresh_with_a_time_changes_it(tmp_path):
+    install(Launchctl(), tmp_path)
+    assert refresh(Launchctl(), tmp_path, time="09:15") == "refreshed"
+    assert launchd.installed_time(tmp_path) == "09:15"
+
+
+def test_refresh_of_the_same_file_runs_nothing(tmp_path):
+    install(Launchctl(), tmp_path, time="07:30")
+    run = Launchctl()
+    assert refresh(run, tmp_path) == "unchanged"
+    assert run.calls == []
+
+
+def test_refresh_without_an_agent_creates_none(tmp_path):
+    run = Launchctl()
+    assert refresh(run, tmp_path) == "absent"
+    assert run.calls == [] and not launchd.agent_path(tmp_path).exists()
+
+
+def test_refresh_without_a_desktop_login_still_counts(tmp_path):
+    install(Launchctl(), tmp_path)
+    run = Launchctl(print=RunResult(125, "", ""))
+    assert refresh(run, tmp_path, time="09:15") == "refreshed"
+
+
+def test_refresh_from_the_agent_itself_never_calls_launchctl(tmp_path):
+    install(Launchctl(), tmp_path)
+    run = Launchctl()
+    env = {"XPC_SERVICE_NAME": launchd.LABEL}
+    assert refresh(run, tmp_path, env=env, time="09:15") == "refreshed"
+    assert run.calls == []
+    assert launchd.installed_time(tmp_path) == "09:15"
+
+
+def test_a_failed_refresh_raises_only_when_strict(tmp_path):
+    install(Launchctl(), tmp_path)
+    broken = RunResult(5, "", "Input/output error")
+    assert refresh(Launchctl(bootstrap=broken), tmp_path, time="09:15") == "failed"
+    with pytest.raises(SetupError) as raised:
+        refresh(Launchctl(bootstrap=broken), tmp_path, time="09:15", strict=True)
+    assert raised.value.code == "EMB-62"
+    assert launchd.installed_time(tmp_path) == "06:00"
