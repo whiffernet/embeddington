@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 from rich.console import Console
 
-from installer import cli, errors, stack
+from installer import cli, errors, path_shim, stack
 from installer.claude_step import WiringResult
 from installer.desktop import DesktopResult
 from installer.state import InstallState
@@ -204,8 +204,9 @@ def test_update_flow_runs_full_sequence_in_order():
     assert "reopen Claude Desktop" in con.export_text()
 
 
-def test_an_updates_printed_receipt_is_word_for_word_what_it_was():
+def test_an_updates_printed_receipt_is_word_for_word_what_it_was(monkeypatch):
     """`on_receipt` gets the same words; what a person reads must not move by a space."""
+    monkeypatch.setattr(path_shim, "_shell_finds_us", lambda _env: True)
     rec = Recorder(state=ALL_GOOD)
     deps = make_deps(rec)
     deps["git_changed_files"] = lambda _pre: ["pyproject.toml", "mcp/server.py"]

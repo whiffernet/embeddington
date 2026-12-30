@@ -7,7 +7,7 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from installer import background, ui
+from installer import background, path_shim, ui
 from installer.engine import (
     bundle,
     cards,
@@ -251,10 +251,17 @@ def propose_verb(args, ctx):
         jsonout.emit({"schema": 1, "kind": "propose", "proposal": proposal.public()})
     elif waiting:
         _say(ctx, proposal.preview.get("title", proposal.kind))
-        _say(ctx, f"waiting for you: embeddington approve {proposal.id}")
+        _say(ctx, f"waiting for you: {path_shim.approve_command(proposal.id, ctx.env)}")
     else:
         _say(ctx, f"Already done: nothing to change for {proposal.kind}.")
     return jsonout.EXIT_WAITING if waiting else jsonout.EXIT_OK
+
+
+def _approve_with(ctx, proposal):
+    """The command a person approves ``proposal`` with; None once it is decided."""
+    if proposal.status != "pending":
+        return None
+    return path_shim.approve_command(proposal.id, ctx.env)
 
 
 def pending_verb(args, ctx):
@@ -269,7 +276,8 @@ def pending_verb(args, ctx):
     """
     found = pending.list_proposals(ctx, include_resolved=args.all)
     if args.json:
-        jsonout.emit({"schema": 1, "kind": "pending", "pending": [p.public() for p in found]})
+        changes = [{**p.public(), "approve_with": _approve_with(ctx, p)} for p in found]
+        jsonout.emit({"schema": 1, "kind": "pending", "pending": changes})
         return jsonout.EXIT_OK
     if not found:
         _say(ctx, "Nothing is waiting for you.")
@@ -374,7 +382,7 @@ def _settings_set(args, ctx):
         )
     elif waiting:
         _say(ctx, f"{out.key} will become {out.value} once you approve it.")
-        _say(ctx, f"waiting for you: embeddington approve {out.proposal_id}")
+        _say(ctx, f"waiting for you: {path_shim.approve_command(out.proposal_id, ctx.env)}")
     else:
         _say(ctx, f"{out.key} is now {out.value}.")
     return jsonout.EXIT_WAITING if waiting else jsonout.EXIT_OK
@@ -523,7 +531,7 @@ def _say_started(args, ctx, started):
         _say(ctx, f"{going} is already running in the background, so nothing new was started.")
     else:
         _say(ctx, f"The {flow} has started in the background.")
-    _say(ctx, f"To see how it is going, run: {background.own_command('status')}")
+    _say(ctx, f"To see how it is going, run: {path_shim.own_command('status')}")
     return jsonout.EXIT_OK
 
 

@@ -501,11 +501,8 @@ def test_paused_for_runtime_install_review_then_continue(tmp_path):
     run_app(app, scenario)
 
 
-def approve_line(pid=RUNTIME_ID):
-    return (
-        "Waiting for you: Install Colima. Approve it in your own terminal: "
-        f"embeddington approve {pid}"
-    )
+def approve_line(pid=RUNTIME_ID, name="embeddington"):
+    return f"Waiting for you: Install Colima. Approve it in your own terminal: {name} approve {pid}"
 
 
 def test_a_pause_says_so_and_points_at_its_button(tmp_path):
@@ -581,11 +578,21 @@ def test_the_pause_says_what_comes_after_the_answer(tmp_path, status, says):
     run_app(app, scenario)
 
 
-def test_the_receipt_has_no_command_for_a_change_it_has_a_button_for(tmp_path):
+@pytest.mark.parametrize(
+    "name",
+    [
+        "embeddington",
+        "'/Users/jane/my code/.venv/bin/embeddington'",
+        f"/{'deep/' * 120}embeddington",
+    ],
+    ids=["linked", "quoted-path", "path-longer-than-the-line-limit"],
+)
+def test_the_receipt_has_no_command_for_a_change_it_has_a_button_for(tmp_path, name):
     bridge = FakeBridge()
     bridge.add_proposal(RUNTIME_ID, "runtime-install", "Install Colima")
     doc = done_doc(exit_code=3, pending=[{"id": RUNTIME_ID, "title": "Install Colima"}])
-    doc["receipt"] = ["embeddington is installed.", approve_line(), approve_line("other-1")]
+    mine = approve_line(name=name)
+    doc["receipt"] = ["embeddington is installed.", mine, approve_line("other-1")]
     events = [step(name, "done") for name in INSTALL_STEPS]
     runner = FakeFlowRunner(state_dir=tmp_path).script(*events, result(3, doc))
     app = run_host(runner, bridge=bridge)
@@ -594,7 +601,8 @@ def test_the_receipt_has_no_command_for_a_change_it_has_a_button_for(tmp_path):
         await wait_until(pilot, lambda: on_top(app, DoneScreen))
         shown = texts(app.screen)
         assert "embeddington is installed." in shown
-        assert f"embeddington approve {RUNTIME_ID}" not in shown
+        assert f"approve {RUNTIME_ID}" not in shown and "Install Colima. Approve" in shown
+        assert shown.count("Approve it in your own terminal") == 1
         assert "embeddington approve other-1" in shown  # no button for this one
 
     run_app(app, scenario)

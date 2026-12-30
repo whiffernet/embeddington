@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from installer import background, cli, command, docker_probe, stack, status
+from installer import background, cli, command, docker_probe, path_shim, stack, status
 from installer.claude_step import WiringResult
 from installer.docker_probe import Runtime
 from installer.engine import appliers, bundle, cards, pending, plan, settings, verbs
@@ -277,7 +277,7 @@ def test_the_receipt_names_the_one_time_upgrades_the_releases_and_the_news(machi
         "Claude tools: server answered and lists every tool",
         "Command:   embeddington status | update | start | check",
         "Nothing below was changed. Approve each in your own terminal:",
-        f"{title} — embeddington approve {pid}",
+        f"{title} — {path_shim.own_command('approve', pid)}",  # nothing is on this PATH
         f"Qdrant:   {stack.KEY_NOTE}",
         "Network:  Only this computer can connect now. [on]",
     ]

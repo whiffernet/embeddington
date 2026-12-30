@@ -175,12 +175,13 @@ def trust_certificate(console, ctx, *, assume_yes, input_fn, propose):
         return pending.approve(ctx, proposal.id).status == "applied"
     if queued is None:
         return False
+    approve = path_shim.approve_command(queued, ctx.env)
     raise errors.SetupError(
         "EMB-36",
         "The search model can't download: this network signs secure traffic with its own "
         "certificate. I've queued trusting it for you to approve.",
-        f"Run `embeddington approve {queued}` in your own terminal, then re-run.",
-        fix_command=f"embeddington approve {queued}",
+        f"Run `{approve}` in your own terminal, then re-run.",
+        fix_command=approve,
     )
 
 
@@ -235,7 +236,7 @@ def _waiting_section(console, deps):
     ui.rule(console, "Waiting for you")
     display.say(console, "  Nothing below was changed. Approve each in your own terminal:")
     for title, pid in items:
-        display.say(console, f"  {title} — embeddington approve {pid}")
+        display.say(console, f"  {title} — {path_shim.approve_command(pid)}")
 
 
 def offer_nightly(console, ctx, *, assume_yes, input_fn):

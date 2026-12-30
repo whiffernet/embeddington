@@ -800,7 +800,7 @@ class _Job:
                 self.pending.append(entry)
                 self.receipt.append(
                     f"Waiting for you: {title}. Approve it in your own terminal: "
-                    f"embeddington approve {proposal.id}"
+                    f"{path_shim.approve_command(proposal.id, self.ctx.env)}"
                 )
         elif proposal.status == "rejected":
             if not say_rejected:

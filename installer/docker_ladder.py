@@ -29,7 +29,7 @@ import sys
 import time
 from pathlib import Path
 
-from installer import docker_probe, ui
+from installer import docker_probe, path_shim, ui
 from installer.errors import SetupError
 from installer.waiting import Waiting
 
@@ -600,12 +600,13 @@ def ensure_docker(
         elif assume_yes:
             queued = _queue_runtime_install(propose, platform, which, os_release_text)
             if queued is not None:
+                approve = path_shim.approve_command(queued)
                 raise SetupError(
                     "EMB-20",
                     "No container runtime found, and unattended mode can't consent to "
                     "installing one. I've queued the install for you to approve.",
-                    f"Run `embeddington approve {queued}` in your own terminal, then re-run.",
-                    fix_command=f"embeddington approve {queued}",
+                    f"Run `{approve}` in your own terminal, then re-run.",
+                    fix_command=approve,
                 )
             raise SetupError(
                 "EMB-20",

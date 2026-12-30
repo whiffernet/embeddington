@@ -23,8 +23,13 @@ AT = FIXED_NOW.isoformat(timespec="seconds")
 MOVED = "Things changed since this was proposed. Here is the change as it stands now:"
 
 
+def approve(pid):
+    """The command by its full path: nothing here has `embeddington` on its PATH."""
+    return path_shim.own_command("approve", pid)
+
+
 def refusal(pid):
-    return f"A person needs to approve this. Run `embeddington approve {pid}` in your own terminal."
+    return f"A person needs to approve this. Run `{approve(pid)}` in your own terminal."
 
 
 def never(*_a):
@@ -368,6 +373,7 @@ def test_pending_json_shape(ctx_factory, capsys):
                 "why": "w",
                 "preview": p.preview,
                 "status": "pending",
+                "approve_with": approve(p.id),
             }
         ],
     }
@@ -401,7 +407,7 @@ def test_propose_verb_waits_for_a_person(ctx_factory):
     args = Namespace(kind="path-entry", params=[], why="w", json=False)
     assert verbs.propose_verb(args, ctx) == jsonout.EXIT_WAITING
     (p,) = pending.list_proposals(ctx)
-    assert f"waiting for you: embeddington approve {p.id}" in ctx.console.file.getvalue()
+    assert f"waiting for you: {approve(p.id)}" in ctx.console.file.getvalue()
 
 
 def test_propose_verb_json(ctx_factory, capsys):
@@ -588,7 +594,7 @@ def test_propose_verb_survives_a_stored_preview_without_a_title(ctx_factory, fak
     rewrite(ctx, p.id, preview={})
     args = Namespace(kind="fake-thing", params=["n=1"], why="", json=False)
     assert verbs.propose_verb(args, ctx) == 3  # the waiting entry, found by kind and params
-    assert f"waiting for you: embeddington approve {p.id}" in ctx.console.file.getvalue()
+    assert f"waiting for you: {approve(p.id)}" in ctx.console.file.getvalue()
 
 
 # --- one clock for preview and apply (review fix round 1) -----------------------------

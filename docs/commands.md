@@ -177,12 +177,14 @@ one document too. `embeddington approve` has no `--json`: approving always needs
     happen.
 - `embeddington pending` (`--all`, `--json`): the changes waiting for your OK; `--all`
   adds approved and rejected ones, and those withdrawn because another change took their
-  place.
+  place. Under `--json` each waiting change has an `approve_with`: the exact command for your
+  terminal, `null` once the change is decided.
 - `embeddington propose KIND [key=value ...]` (`--why TEXT`, `--json`): put a change in
   Pending. This is how Claude asks; it never applies the change.
 - `embeddington approve ID`: show the change as it stands now and apply it if you say yes.
   It needs a terminal; without one it exits 3 and prints what to run. An id nobody
-  proposed is [EMB-81](troubleshooting.md#emb-81).
+  proposed is [EMB-81](troubleshooting.md#emb-81). Where `embeddington` isn't on your `PATH`
+  yet, the messages that ask you to run this give its full path.
 - `embeddington reject ID` (`--json`): drop a waiting change without applying it.
 - `embeddington errors` (`--json`): the most recent error cards, newest first.
 - `embeddington history` (`--limit N`, `--json`): your recent installs and updates, newest

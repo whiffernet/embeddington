@@ -68,9 +68,10 @@ def receipt_lines(doc: dict | None) -> list[str]:
     raw = doc.get("receipt") if isinstance(doc, dict) else None
     if not isinstance(raw, list):
         return []
-    commands = tuple(f"embeddington approve {item['id']}" for item in waiting_items(doc))
-    lines = (one_line(text, limit=RECEIPT_LIMIT) for text in raw)
-    return [text for text in lines if text and not text.endswith(commands)]
+    commands = tuple(f" approve {item['id']}" for item in waiting_items(doc))
+    kept = (text for text in raw if not str(text).endswith(commands))
+    lines = (one_line(text, limit=RECEIPT_LIMIT) for text in kept)
+    return [text for text in lines if text]
 
 
 class WaitingItems(Vertical):

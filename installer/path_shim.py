@@ -11,7 +11,9 @@ Everything here takes ``home`` / ``env`` explicitly so tests never touch the rea
 """
 
 import os
+import shlex
 import shutil
+import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -147,6 +149,61 @@ def _write_one(repo_root, home, command):
     except OSError:
         return "failed"
     return "written"
+
+
+def own_command(*args):
+    """Return a command line that runs this install's ``embeddington``.
+
+    It names the script beside the running Python, because a first install links
+    ``embeddington`` onto the PATH only at its end.
+
+    Args:
+        *args: What to run it with, words that need no quoting.
+
+    Returns:
+        The script's full path, quoted for a shell where needed, then ``args``.
+    """
+    return " ".join((shlex.quote(str(_own_script())), *args))
+
+
+def approve_command(id, env=None):
+    """Return the command that approves a change, as the person can type it.
+
+    Every text that hands the command over takes it from here. It has the short name when
+    the shell finds ``embeddington`` and that is this install. Otherwise (the link isn't on
+    the PATH yet, or the name is another program's) it has the full path, which always works.
+
+    Args:
+        id: The change's id in Pending.
+        env: The environment whose PATH counts (default: this process's).
+
+    Returns:
+        ``embeddington approve ID``, or the same with the full path.
+    """
+    if _shell_finds_us(os.environ if env is None else env):
+        return f"{COMMAND} approve {id}"
+    return own_command("approve", id)
+
+
+def _own_script():
+    return Path(sys.executable).with_name(COMMAND)
+
+
+def _shell_finds_us(env):
+    """True when ``embeddington`` on the PATH is this install's script or a shim for it."""
+    found = shutil.which(COMMAND, path=env.get("PATH", ""))
+    if found is None:
+        return False
+    script = _own_script()
+    try:
+        if Path(found).samefile(script):
+            return True
+        text = Path(found).read_text()
+    except (OSError, UnicodeDecodeError):
+        return False
+    # A shim names the clone's folder with its links followed.
+    names = (script, script.parent.resolve() / COMMAND)
+    return SHIM_MARKER in text and any(f'"{name}"' in text for name in names)
 
 
 def _expand(entry, env):
