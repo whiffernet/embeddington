@@ -16,6 +16,7 @@ from installer.tui.control.home import HomeTab, relative_time
 from installer.tui.demo import DEMO_NOW, FakeBridge, FakeFlowRunner, block, line, result, step
 from installer.tui.widgets import HistorySquares
 from tests.installer.tui.conftest import (
+    late_card,
     on_top,
     press_within,
     reads_in_flight,
@@ -307,6 +308,66 @@ def test_home_survives_each_failing_read(method, panel, others):
         for other, expected in others.items():
             assert expected in texts(home.query_one(other)), (method, other)
         assert "Traceback" not in texts(home)
+
+    run_app(app, scenario)
+
+
+LATE = [
+    # section, what hung, what the panel says with its card, what it doesn't say
+    ("stack", ("docker", "info"), {"docker": "unknown"}, "EMB-21", "not answering"),
+    ("claude", ("claude", "mcp", "get"), {"code": "unknown"}, "EMB-52", "not registered"),
+    ("updates", ("crontab", "-l"), {"schedule": "unknown"}, "EMB-62", "no schedule"),
+]
+
+
+@pytest.mark.parametrize("section,hung,fields,code,wrong", LATE, ids=[c[0] for c in LATE])
+def test_home_shows_the_card_of_what_did_not_answer_in_time(section, hung, fields, code, wrong):
+    bridge = FakeBridge()
+    bridge.status_data[section].update(fields)
+    bridge.status_data["unavailable"] = {section: late_card(*hung)}
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        for name in ("stack", "claude", "updates"):
+            panel = texts(home.query_one(f"#panel-{name}"))
+            assert (code in panel) is (name == section)
+        shown = texts(home.query_one(f"#panel-{section}"))
+        assert "unknown" in shown and wrong not in shown
+        assert "within 30 seconds" in shown and "try again in a few minutes" in shown
+
+    run_app(app, scenario)
+
+
+@pytest.mark.parametrize("status_too", [True, False])
+def test_home_says_once_that_the_runtime_did_not_answer(status_too):
+    """Both documents ask it, and in the metrics two sections do. That is one thing to know."""
+    bridge = FakeBridge()
+    if status_too:
+        bridge.status_data["unavailable"] = {"stack": late_card("docker", "info")}
+    bridge.metrics_data["services"] = bridge.metrics_data["volumes"] = None
+    card = late_card("docker", "stats")
+    bridge.metrics_data["unavailable"] = {"services": card, "volumes": card}
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        shown = texts(home.query_one("#panel-stack"))
+        assert shown.count("The container runtime didn't answer") == 1
+        assert ("docker info" in shown) is status_too
+
+    run_app(app, scenario)
+
+
+@pytest.mark.parametrize("odd", ["CANARY", {"stack": "CANARY", "claude": 7}, None])
+def test_odd_unavailable_values_show_nothing_and_break_nothing(odd):
+    bridge = FakeBridge()
+    bridge.status_data["unavailable"] = odd
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        assert "EMB-99" not in texts(home) and "CANARY" not in texts(home)
 
     run_app(app, scenario)
 

@@ -54,6 +54,7 @@ from installer.tui.control.common import (
     broken_panel,
     card_line,
     count,
+    late_cards,
     line,
     relative_time,
     unexpected_card,
@@ -343,6 +344,7 @@ class UpdatesTab(EditsReviewMixin, FlowRunMixin, SaveSettingMixin, VerticalScrol
             about_code = code_line(status)
             if about_code:
                 out.append(CodeLine(about_code, review=self.edits_waiting() is not None))
+            out.extend(map(CardView, late_cards(status, "updates")))
         return out
 
     # ---- what's new ---------------------------------------------------------------

@@ -16,6 +16,7 @@ from installer.tui.review import ReviewModal
 from installer.tui.widgets import CardView, StateWord
 from tests.installer.tui.conftest import (
     focus_and_press,
+    late_card,
     mounted,
     on_top,
     press_within,
@@ -131,6 +132,22 @@ def test_claude_tab_words_and_mode_only_when_wired():
         assert "wired, never connected" in desktop and "stdio" in desktop
 
     run_app(app, scenario2)
+
+    late = FakeBridge()
+    late.status_data["claude"].update(code="unknown", code_connected=None, mcp_python_ok=None)
+    late.status_data["unavailable"] = {"claude": late_card("claude", "mcp", "get")}
+    app, _, _ = make_app(late)
+
+    async def scenario_late(pilot):
+        tab = await open_claude(pilot, app)
+        code = texts(tab.query_one("#panel-code"))
+        assert "unknown" in code and "EMB-52" in code and "within 30 seconds" in code
+        # Not known isn't missing: nothing says to add it, or that it is broken.
+        assert "--repair" not in code and "can't" not in code and "not registered" not in code
+        assert "EMB-52" not in texts(tab.query_one("#panel-desktop"))
+        assert tab.query_one("#connect-desktop").display  # Desktop is asked in another way
+
+    run_app(app, scenario_late)
 
     for word, seen in ((True, "it can connect"), (False, "Press Test the tools to see why")):
         told = FakeBridge()

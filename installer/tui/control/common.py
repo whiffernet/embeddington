@@ -213,6 +213,26 @@ def card_line(err: BridgeError) -> Static:
     )
 
 
+def late_cards(document: Any, *sections: str) -> list[dict]:
+    """The cards of a document's sections that couldn't be read, each told once.
+
+    Args:
+        document: The status or the metrics document (any type).
+        *sections: The sections a panel shows.
+
+    Returns:
+        The cards under ``unavailable``, in the order of ``sections``. Two sections that
+        ask the same program can have the same one.
+    """
+    unavailable = document.get("unavailable") if isinstance(document, dict) else None
+    found: list[dict] = []
+    for section in sections if isinstance(unavailable, dict) else ():
+        card = unavailable.get(section)
+        if isinstance(card, dict) and card not in found:
+            found.append(card)
+    return found
+
+
 def unexpected_card(exc: Exception) -> dict:
     """The EMB-99 card for an exception no one planned for; it names only its type."""
     return make_card(

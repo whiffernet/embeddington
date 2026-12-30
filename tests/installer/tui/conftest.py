@@ -22,6 +22,8 @@ from textual.pilot import Pilot
 from textual.screen import Screen
 from textual.widget import Widget
 
+from installer.engine import cards, reading
+from installer.runner import TimeoutExpired
 from installer.tui import bridge as bridge_module
 from tests.installer.engine.conftest import ctx_factory, fake  # noqa: F401 - shared fixtures
 
@@ -195,6 +197,20 @@ def reads_in_flight(app: App) -> bool:
 
 
 # ---- reads that a test holds ---------------------------------------------------------------
+
+
+def late_card(*command: str, seconds: float = 30) -> dict:
+    """The engine's card for a program that ran out of time.
+
+    Args:
+        *command: What was run, such as ``"docker", "stats"``.
+        seconds: Its limit.
+
+    Returns:
+        The card, as the documents' ``unavailable`` holds it.
+    """
+    return cards.card(reading.ran_out(TimeoutExpired(list(command), seconds)))
+
 
 WAIT = 5
 """Seconds a step of a test with threads may take before the test gives up."""

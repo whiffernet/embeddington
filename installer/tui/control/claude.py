@@ -37,6 +37,7 @@ from installer.tui.control.common import (
     broken_panel,
     desktop_note,
     flow_card,
+    late_cards,
     line,
     read_after_review,
     relative_time,
@@ -234,7 +235,7 @@ class ClaudeTab(FlowRunMixin, VerticalScroll):
             return [CardView(status.card)]
         claude = status.get("claude") if isinstance(status.get("claude"), dict) else {}
         if name == "code":
-            return self._code(claude)
+            return [*self._code(claude), *map(CardView, late_cards(status, "claude"))]
         return self._desktop(claude)
 
     @staticmethod

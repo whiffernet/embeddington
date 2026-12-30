@@ -15,6 +15,7 @@ from installer.tui.review import ReviewModal
 from installer.tui.widgets import BarChart, CardView
 from tests.installer.tui.conftest import (
     focus_and_press,
+    late_card,
     on_top,
     press_within,
     reads_in_flight,
@@ -206,6 +207,21 @@ def test_updates_shows_last_run_and_staleness():
         last = texts(tab.query_one("#panel-last"))
         assert "ok" in last and "1m 35s" in last and "an unattended run" in last
         assert "stale" in last and "4 days" in last
+
+    run_app(app, scenario)
+
+
+def test_updates_shows_the_card_of_what_did_not_answer_in_time():
+    bridge = FakeBridge()
+    bridge.status_data["updates"]["schedule"] = "unknown"
+    bridge.status_data["unavailable"] = {"updates": late_card("crontab", "-l")}
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_updates(pilot, app)
+        last = texts(tab.query_one("#panel-last"))
+        assert "EMB-62" in last and "within 30 seconds" in last
+        assert "1m 35s" in last and "fresh" in last  # what is known stays
 
     run_app(app, scenario)
 
