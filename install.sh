@@ -8,8 +8,9 @@
 # stable EMB-nn code; docs/troubleshooting.md is keyed on them.
 # Options go after `bash -s --` when piped (`--help` lists them): --yes (unattended, the
 # same as EMBEDDINGTON_YES=1), --plan --json (the plan as JSON; changes nothing) and
-# --answers FILE (install with those answers; the result as JSON) and --plain (the plain
-# text wizard, not the app). Install dir:
+# --answers FILE (install with those answers; the result as JSON), --background (with
+# --answers: leave the install running and come back) and --plain (the plain text wizard,
+# not the app). Install dir:
 # EMBEDDINGTON_INSTALL_DIR (default ~/embeddington). Clone source override (CI):
 # EMBEDDINGTON_CLONE_URL.
 set -euo pipefail
@@ -81,6 +82,8 @@ With no options it installs, asking a few questions in your terminal.
                    ($XDG_CACHE_HOME/embeddington when that is set).
   --answers FILE   Install with your answers to the plan's questions (a JSON object
                    in FILE), then print the result as one JSON document.
+  --background     With --answers: start the install, leave it running and print a
+                   JSON document that says how to ask after it.
   --plain          Use the plain text wizard instead of the app.
   --help           Show this help.
 EMB_USAGE
@@ -105,13 +108,15 @@ expand_home() {
   esac
 }
 
-# parse_flags [args...] — sets PLAN, JSON, YES, PLAIN and ANSWERS. Exits 0 after --help, 2 on a
-# usage error. --plan wins over --answers and --yes, as it does for `embeddington install`.
+# parse_flags [args...] — sets PLAN, JSON, YES, PLAIN, ANSWERS and BACKGROUND. Exits 0 after
+# --help, 2 on a usage error. --plan wins over --answers and --yes, as it does for
+# `embeddington install`.
 parse_flags() {
   PLAN=0
   JSON=0
   ANSWERS=""
   PLAIN=""
+  BACKGROUND=""
   YES="${EMBEDDINGTON_YES:-}"
   # Read by fail and on_exit: this run's own, never whatever the environment held.
   JSON_KIND=""
@@ -123,6 +128,7 @@ parse_flags() {
       --json) JSON=1 ;;
       --yes) YES=1 ;;
       --plain) PLAIN=1 ;;
+      --background) BACKGROUND=1 ;;
       --answers)
         if [ "$#" -lt 2 ]; then usage_error "--answers needs a file: --answers FILE"; fi
         case "$2" in "" | -*) usage_error "--answers needs a file: --answers FILE" ;; esac
@@ -143,6 +149,9 @@ parse_flags() {
   done
   if [ "$PLAN" = 1 ] && [ "$JSON" != 1 ]; then
     usage_error "--plan prints JSON, so it needs --json too: --plan --json"
+  fi
+  if [ -n "$BACKGROUND" ] && { [ -z "$ANSWERS" ] || [ "$PLAN" = 1 ]; }; then
+    usage_error "--background goes with --answers FILE, and not with --plan"
   fi
   if [ "$JSON" = 1 ] && [ "$PLAN" != 1 ] && [ -z "$ANSWERS" ]; then
     usage_error "--json goes with --plan or --answers"
@@ -244,7 +253,9 @@ check_terminal() {
     "    $ONE_LINER -s -- --plan --json" \
     "" \
     "  Install with the recommended answers:" \
-    "    $ONE_LINER -s -- --yes" >&2
+    "    $ONE_LINER -s -- --yes" \
+    "" \
+    "  AI assistants: https://raw.githubusercontent.com/whiffernet/embeddington/main/docs/agents.md" >&2
   exit 2
 }
 # NOTE: this script must stay bash-3.2 clean (stock macOS) — in particular, never
@@ -724,10 +735,36 @@ install_folder() {
     "Name the folder in full, or start it with ~/ for a folder in your own home, then re-run."
 }
 
+# --- A run that is already going ------------------------------------------------
+# ask_run_is_going FOLDER — prints "going" when the install in FOLDER says a background run
+# is going. The install's own Python and code answer, so the lock and the state folder are
+# read in one place (installer/background.py, consumer/state_paths.py).
+ask_run_is_going() {
+  PYTHONPATH="$1:$1/src" "$1/.venv/bin/python" -P - <<'EMB_GOING'
+import os
+from pathlib import Path
+
+from consumer import state_paths
+from installer import background
+
+if background.going(state_paths.resolve_state_dir(os.environ, Path.home())):
+    print("going")
+EMB_GOING
+}
+
+# run_is_going FOLDER — is a background run going in the install in FOLDER? A second start
+# must not pull code or rebuild the Python environment under that run. No when none is
+# going, and also when it can't be asked (no environment yet, older code, a broken Python).
+run_is_going() {
+  [ -x "$1/.venv/bin/python" ] && [ -x "$1/.venv/bin/embeddington" ] || return 1
+  [ "$(ask_run_is_going "$1" 2>/dev/null)" = going ]
+}
+
 # --- Handoff --------------------------------------------------------------------
 # hand_off — exec what comes next, from the clone: with --answers, `embeddington install`
-# applies them and prints the result on fd 3 (the real stdout); otherwise the app (or, with
-# --plain, the plain wizard: ${PLAIN:+--plain} passes it on). The app only when stdout is a
+# applies them and prints the result on fd 3 (the real stdout), or with --background starts
+# the run and prints how to ask after it; otherwise the app (or, with --plain, the plain
+# wizard: ${PLAIN:+--plain} passes it on). The app only when stdout is a
 # terminal too; with stdout piped or logged it is the plain wizard, as before the app.
 # ${YES:+--yes} expands to nothing when unset — bash-3.2-safe (an empty array
 # expansion under set -u would abort on stock macOS). Unattended mode never reads
@@ -738,13 +775,17 @@ hand_off() {
   # user's interactive shell.
   export EMBEDDINGTON_BANNER_SHOWN=1
   if [ -n "$ANSWERS" ]; then
+    if [ -n "$BACKGROUND" ] && [ ! -f installer/background.py ]; then
+      fail EMB-14 "The code in $PWD is too old to install in the background — your clone is probably outdated (did the git pull above fail?)." \
+        "cd $PWD && git stash && git pull --ff-only, then re-run the installer."
+    fi
     # Only a clone that has the engine takes --answers: an older one (its pull failed)
     # rejects the flag with a usage error and prints no document. The plan-mode check.
     if [ ! -f installer/engine/plan.py ]; then
       fail EMB-14 "The code in $PWD is too old to take answers — your clone is probably outdated (did the git pull above fail?)." \
         "cd $PWD && git stash && git pull --ff-only, then re-run the installer."
     fi
-    exec .venv/bin/embeddington install --answers "$ANSWERS" --json 1>&3 3>&-
+    exec .venv/bin/embeddington install --answers "$ANSWERS" ${BACKGROUND:+--background} --json 1>&3 3>&-
   fi
   if [ -z "$YES" ] && [ "$INTERACTIVE" -eq 1 ]; then
     # The app needs a terminal on stdout too: with stdout piped or logged (| tee, > file),
@@ -810,6 +851,14 @@ if is_protected_macos_path "$DIR"; then
     say "         from there. Re-run this installer by hand to update, or reinstall to"
     say "         \$HOME/embeddington."
   fi
+fi
+
+# --- A second start ------------------------------------------------------------
+# Hands over at once: `embeddington install` says the run is already going.
+if [ -n "$BACKGROUND" ] && run_is_going "$DIR"; then
+  say "An install or update is already running from $DIR, so I'm leaving it as it is."
+  cd "$DIR"
+  hand_off
 fi
 
 # --- Clone or refresh ----------------------------------------------------------

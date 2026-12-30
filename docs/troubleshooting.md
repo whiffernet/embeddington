@@ -229,6 +229,8 @@ No terminal here, so I can't ask you anything. Pick one:
 
   Install with the recommended answers:
     curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/install.sh | bash -s -- --yes
+
+  AI assistants: https://raw.githubusercontent.com/whiffernet/embeddington/main/docs/agents.md
 ```
 
 Run one of those commands, or run the installer from a real terminal. `EMBEDDINGTON_YES=1`
