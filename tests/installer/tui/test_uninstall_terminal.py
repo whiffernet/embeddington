@@ -174,12 +174,17 @@ def waits_for_the_list(terminal):
     assert terminal.after_the_app().rstrip().endswith("─")
 
 
-@pytest.mark.parametrize("reach, said", [("program", "os.exec"), ("file", "os.remove")])
+@pytest.mark.parametrize(
+    "reach, said", [("program", "os.exec"), ("file", "os.remove"), ("cut", "os.truncate")]
+)
 def test_the_childs_guard_ends_it_before_anything_real(tmp_path, reach, said):
+    outside = Path(f"{tmp_path}.outside")
+    outside.write_text("kept")
     with Terminal(tmp_path, reach) as terminal:
         terminal.until(lambda: terminal.child.poll() is not None)
         assert terminal.child.returncode == 97
         assert (tmp_path / "refused").read_text().startswith(said)
+    assert outside.read_text() == "kept"
 
 
 def test_after_the_app_the_first_question_shows_what_is_typed(tmp_path):

@@ -1,5 +1,7 @@
 """Shared fakes for installer tests. No real subprocess/network/docker anywhere."""
 
+import builtins
+import io
 import os
 import plistlib
 import shutil
@@ -49,9 +51,9 @@ def posts(monkeypatch):
 def nothing_real(tmp_path, monkeypatch):
     """For a test that goes through an uninstall: whatever it gets wrong, nothing real happens.
 
-    No program starts, no folder is deleted, no file outside tmp_path is removed or replaced,
-    this process isn't replaced, the real steps can't be built, and the clone is one in tmp_path.
-    The stores' ports are closed by the guard for all tests.
+    No program starts, no folder is deleted, nothing outside tmp_path is written, made, changed,
+    removed or replaced, this process isn't replaced, the real steps can't be built, and the
+    clone is one in tmp_path. The stores' ports are closed by the guard for all tests.
     """
     reached = []
     inside = tmp_path.resolve()
@@ -63,22 +65,53 @@ def nothing_real(tmp_path, monkeypatch):
 
         return refused
 
-    def only_inside(name, real):
-        def guarded(*paths, **how):
-            # A path relative to an open folder can't be judged, so it isn't allowed either.
-            if how or not all(Path(p).resolve().is_relative_to(inside) for p in paths):
-                refuse(name)(*paths, *how.items())
-            return real(*paths)
+    def outside(path):
+        if isinstance(path, int) or path == os.devnull:  # a number: judged when it was opened
+            return False
+        place = Path(os.fsdecode(path)).resolve()
+        # Python and pytest keep the modules they compile in `__pycache__`, whenever they load one.
+        return not place.is_relative_to(inside) and "__pycache__" not in place.parts
 
-        return guarded
+    def only_inside(name, changed=slice(1)):
+        """Guard ``os.<name>``; ``changed`` says which of its arguments are the paths it changes."""
+        real = getattr(os, name)
+
+        def guarded(*args, **how):
+            # A path relative to an open folder can't be judged, so it isn't allowed either.
+            unclear = set(how) - {"mode", "follow_symlinks"}
+            if unclear or any(outside(path) for path in args[changed]):
+                refuse(f"os.{name}")(*args, *how.items())
+            return real(*args, **how)
+
+        monkeypatch.setattr(os, name, guarded)
+
+    real_open, real_os_open = open, os.open
+    writes = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+
+    def guarded_open(file, mode="r", *args, **how):
+        if set(mode) & set("wax+") and outside(file):
+            refuse("open")(file, mode)
+        return real_open(file, mode, *args, **how)
+
+    def guarded_os_open(path, flags, *args, **how):
+        if flags & writes and ("dir_fd" in how or outside(path)):
+            refuse("os.open")(path, flags)
+        return real_os_open(path, flags, *args, **how)
 
     no_program = refuse("subprocess.Popen")
     monkeypatch.setattr(subprocess.Popen, "__init__", lambda _self, *args, **_: no_program(*args))
     monkeypatch.setattr(shutil, "rmtree", refuse("shutil.rmtree"))
     for name in ("execv", "execve", "execvp", "execvpe", "system", "posix_spawn", "posix_spawnp"):
         monkeypatch.setattr(os, name, refuse(f"os.{name}"))
-    for name in ("remove", "unlink", "rmdir", "rename", "replace"):
-        monkeypatch.setattr(os, name, only_inside(f"os.{name}", getattr(os, name)))
+    for name in ("remove", "unlink", "rmdir", "mkdir", "chmod", "truncate"):
+        only_inside(name)
+    for name in ("rename", "replace"):
+        only_inside(name, slice(2))
+    for name in ("link", "symlink"):
+        only_inside(name, slice(1, 2))
+    monkeypatch.setattr(builtins, "open", guarded_open)
+    monkeypatch.setattr(io, "open", guarded_open)  # `pathlib` and `tempfile` use this one
+    monkeypatch.setattr(os, "open", guarded_os_open)
     monkeypatch.setattr(runner, "run", refuse("runner.run"))
     monkeypatch.setattr(cli, "_production_deps", refuse("cli._production_deps"))
     monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path / "repo")

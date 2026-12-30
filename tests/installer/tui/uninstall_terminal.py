@@ -3,8 +3,8 @@
 Usage: ``uninstall_terminal.py FOLDER MODE``. MODE is ``app`` (open the app, choose Uninstall there
 and go on), ``slow`` (the same, and a reading ends once FOLDER.go-on is there), ``quit`` (that
 reading too, but the app is quit the ordinary way), ``listing`` (as ``app``, and the command's list
-waits for that file), ``command`` (``embeddington uninstall`` as typed), or ``program`` or
-``file``, which try the guard. The questions are answered on the terminal. ``FOLDER/pid`` says
+waits for that file), ``command`` (``embeddington uninstall`` as typed), or ``program``, ``file``
+or ``cut``, which try the guard. The questions are answered on the terminal. ``FOLDER/pid`` says
 which process this is, and ``FOLDER/report.json`` at the end how it went.
 
 Nothing real is in reach. The first thing here is a guard that ends this process on a program that
@@ -27,7 +27,16 @@ NEVER = {
     "socket.connect",
     "subprocess.Popen",
 }
-FILES = {"os.chmod", "os.link", "os.mkdir", "os.remove", "os.rename", "os.rmdir", "os.symlink"}
+FILES = {
+    "os.chmod",
+    "os.link",
+    "os.mkdir",
+    "os.remove",
+    "os.rename",
+    "os.rmdir",
+    "os.symlink",
+    "os.truncate",
+}
 WRITES = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 
 
@@ -61,6 +70,8 @@ if sys.argv[2] == "program":
     os.execv("/no/such/program", ["program"])
 if sys.argv[2] == "file":
     os.remove("/no/such/file")
+if sys.argv[2] == "cut":
+    os.truncate(FOLDER + ".outside", 0)
 
 import json  # noqa: E402 - the guard comes first
 import signal  # noqa: E402
