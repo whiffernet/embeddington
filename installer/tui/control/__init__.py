@@ -144,15 +144,18 @@ class ControlCenter(Screen):
         return None
 
     def action_show_tab(self, nav_id: str) -> None:
-        """Open a tab by its nav id.
+        """Open a tab by its nav id; the open one stays as it is, its selection too.
 
         Args:
             nav_id: One of the ids in `NAV`.
         """
+        tabs, pane = self.query_one(TabbedContent), f"tab-{nav_id}"
+        if tabs.active == pane:
+            return
         # A selected widget in the tab that closes hands the selection to its neighbour there,
         # and that opens the old tab again.
         self.set_focus(self.query_one(Tabs), scroll_visible=False)
-        self.query_one(TabbedContent).active = f"tab-{nav_id}"
+        tabs.active = pane
 
     def _home_is_open(self) -> bool:
         return self.query_one(TabbedContent).active == "tab-home" and self.home is not None

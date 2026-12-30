@@ -337,6 +337,24 @@ def test_pending_enter_on_the_row_opens_the_review():
     run_app(app, scenario)
 
 
+@pytest.mark.parametrize("key", ["p", "9"])
+def test_the_key_of_the_open_tab_leaves_the_selection_where_it_is(key):
+    app, _bridge = make_app()
+
+    async def scenario(pilot):
+        tab = await open_pending(pilot, app)
+        table = tab.query_one("#pending-table", DataTable)
+        table.focus()
+        await wait_until(pilot, lambda: app.focused is table)
+        await press_within(pilot, key)
+        await pilot.pause()
+        assert app.focused is table
+        await press_within(pilot, "enter")
+        await wait_until(pilot, lambda: on_top(app, ReviewModal))
+
+    run_app(app, scenario)
+
+
 def test_pending_reject_opens_the_review_and_rejects_only_from_the_modal():
     app, bridge = make_app()
 
