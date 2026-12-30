@@ -2534,7 +2534,9 @@ def main(
         # Deliberately here and not in the receipt: by receipt time this run has just
         # updated, so the record is always fresh and the line would never fire. The moment
         # it is worth saying is when someone returns after a long gap.
-        _notice_if_stale(console, deps, updating=args.update)
+        # `--yes` alone is the nightly job: the menu takes Update for it.
+        other = args.start or args.desktop or args.repair or args.uninstall
+        _notice_if_stale(console, deps, updating=args.update or (args.yes and not other))
         st = deps["detect_state"](console)
         if args.uninstall:
             return deps["run_uninstall"](console, args.yes, args.really_delete_data, input_fn)

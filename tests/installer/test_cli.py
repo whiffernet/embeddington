@@ -1044,6 +1044,18 @@ def test_what_else_keeps_new_code_out_is_said_once():
     assert "local changes?" not in ran.text and "EMB-38" not in ran.text
 
 
+@pytest.mark.parametrize(("count", "why"), [(2, None), (0, "git still counts a as unsettled.")])
+def test_the_nightly_job_says_once_what_keeps_new_code_out(count, why):
+    """It runs the wizard with ``--yes`` alone, which takes Update."""
+    ran = _stuck_on_edits(count, why=why, argv=["--yes"])
+    assert ran.text.count(why or "Your own edits in 2 files keep new code out.") == 1
+
+
+def test_a_start_says_what_keeps_new_code_out():
+    ran = _stuck_on_edits(2, argv=["--start", "--yes"])
+    assert ran.text.count("Your own edits in 2 files keep new code out.") == 1
+
+
 def test_edits_that_change_before_they_are_offered_do_not_stop_the_update():
     from installer.runner import RunResult
 
