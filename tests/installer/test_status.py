@@ -83,9 +83,9 @@ def test_healthy_stack_has_nothing_to_fix(tmp_path):
     assert got["fix"] == [] and got["notices"] == []
 
 
-def _stuck(tmp_path, count, waiting=None):
+def _stuck(tmp_path, count, waiting=None, why=None):
     record = {"at": "2020-01-01T00:00:00Z", "pull": "failed"}
-    own_edits = {"own_edits": lambda: (count, waiting)}
+    own_edits = {"own_edits": lambda: (count, waiting, why)}
     return collect(tmp_path, rec=Recorder(state=UP, update_record=record), overrides=own_edits)
 
 
@@ -105,11 +105,18 @@ def test_edits_that_keep_new_code_out(tmp_path, waiting, todo):
     assert status.code_line(got) == line
 
 
-def test_new_code_that_did_not_come_for_another_reason(tmp_path):
-    """Offline, on a branch of their own, or since the edits were set aside: true in each."""
-    got = _stuck(tmp_path, 0)
+@pytest.mark.parametrize(
+    ("why", "todo"),
+    [
+        ("This clone isn't on a branch.", "To see why, run: embeddington news"),
+        (None, "To try again, run: embeddington update"),
+    ],
+    ids=["something else", "offline, or since the edits were set aside"],
+)
+def test_new_code_that_did_not_come_for_another_reason(tmp_path, why, todo):
+    got = _stuck(tmp_path, 0, why=why)
     assert got["updates"]["code_stuck"] == "other"
-    line = "The last update couldn't bring new code. To see what is out, run: embeddington news"
+    line = f"The last update couldn't bring new code. {todo}"
     assert line in got["fix"]
     assert status.code_line(got) == line
 

@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from installer import path_shim
 from installer.engine import cards, code_news, verbs
 from installer.engine.code_news import News, look
 from installer.errors import SetupError
@@ -444,6 +445,7 @@ def test_no_git(ctx_factory, repos):
 
 # --- the command and the app's read --------------------------------------------------------
 
+ASIDE = path_shim.own_command("propose", "edits-aside")  # nothing is on the PATH there
 WAITING = News("v0.14.53", "v0.14.60", True, ["NEW: [red]a[/red]", "FIX: b"], 4, None)
 
 
@@ -474,8 +476,12 @@ WAITING = News("v0.14.53", "v0.14.60", True, ["NEW: [red]a[/red]", "FIX: b"], 4,
                 "embeddington v0.14.53 is installed; v0.14.60 is out.",
                 "- FIX: b",
                 "To get it: embeddington update",
-                "Your own edits in 2 files stop it; the update offers to set them aside.",
+                f"Your own edits in 2 files stop it. `{ASIDE}` sets them aside.",
             ],
+        ),
+        (
+            News("v0.14.53", "v0.14.60", True, ["FIX: b"], 0, "It can't."),
+            ["embeddington v0.14.53 is installed; v0.14.60 is out.", "- FIX: b", "It can't."],
         ),
         (
             News("v0.14.60", "v0.14.60", False, [], 0, None),
@@ -483,13 +489,23 @@ WAITING = News("v0.14.53", "v0.14.60", True, ["NEW: [red]a[/red]", "FIX: b"], 4,
         ),
         (News("v0.14.60", None, False, [], 0, "It can't."), ["It can't."]),
     ],
-    ids=["waiting", "waiting-short", "edits", "newest", "reason"],
+    ids=["waiting", "waiting-short", "edits", "something else", "newest", "reason"],
 )
 def test_the_command_says_it(ctx_factory, monkeypatch, news, lines):
     monkeypatch.setattr(code_news, "look", lambda _ctx: news)
-    ctx = ctx_factory()
+    ctx = ctx_factory(env={"PATH": ""})
     assert verbs.news_verb(SimpleNamespace(json=False), ctx) == 0
     assert ctx.console.file.getvalue().splitlines() == lines
+
+
+def test_the_command_that_sets_edits_aside_is_for_this_persons_path(ctx_factory, monkeypatch):
+    monkeypatch.setattr(path_shim, "_shell_finds_us", lambda env: env["PATH"] == "theirs")
+    monkeypatch.setattr(code_news, "look", lambda _ctx: dataclasses.replace(WAITING, edits=1))
+    ctx = ctx_factory(env={"PATH": "theirs"})
+    assert verbs.news_verb(SimpleNamespace(json=False), ctx) == 0
+    assert ctx.console.file.getvalue().endswith(
+        "Your own edits in 1 file stop it. `embeddington propose edits-aside` sets them aside.\n"
+    )
 
 
 def test_the_document(ctx_factory, monkeypatch, capsys):

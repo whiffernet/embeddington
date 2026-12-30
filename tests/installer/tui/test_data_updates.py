@@ -809,7 +809,7 @@ def test_whats_new_asks_only_when_pressed_and_keeps_its_answer():
     ("changes", "shown"),
     [
         ({"waiting": False, "notes": [], "more": 0}, "embeddington v0.4.0 is the newest version."),
-        ({"reason": "It can't."}, "It can't."),
+        ({"waiting": False, "reason": "It can't."}, "It can't."),
         (
             {"notes": ["NEW: [red]a[/red] \x1b[2Jthing"], "more": 0},
             "embeddington v0.4.0 is installed; v0.5.0 is out.\n"

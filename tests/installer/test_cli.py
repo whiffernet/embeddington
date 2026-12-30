@@ -73,7 +73,7 @@ def make_deps(rec):
         "detect_state": rec.step("state", rec.state),
         "run_preflight": rec.step("preflight", []),
         "git_pull": rec.step("git_pull", RunResult(0, "", "")),
-        "own_edits": lambda: (0, None),
+        "own_edits": lambda **_how: (0, None, None),
         "ensure_docker": rec.step("docker"),
         "ensure_env": rec.step("env"),
         "read_password": rec.step("password", "pw"),
@@ -977,7 +977,7 @@ def test_a_stuck_clone_is_called_out_by_name():
     assert "data is current but the code is not" in text
 
 
-def _stuck_on_edits(count, *, waiting=None, queued=None, argv=("--update", "--yes")):
+def _stuck_on_edits(count, *, waiting=None, why=None, queued=None, argv=("--update", "--yes")):
     """A run whose last pull failed, as this one's does, with edits in ``count`` files."""
     from datetime import datetime, timezone
 
@@ -987,7 +987,7 @@ def _stuck_on_edits(count, *, waiting=None, queued=None, argv=("--update", "--ye
     rec = Recorder(state=ALL_GOOD, update_record={"at": at, "pull": "failed"})
     deps = make_deps(rec)
     deps["git_pull"] = lambda _c: RunResult(1, "", "Your local changes would be overwritten")
-    deps["own_edits"] = lambda: (count, waiting)
+    deps["own_edits"] = lambda **_how: (count, waiting, why)
     deps["propose"] = lambda kind, params, why: rec.proposed.append((kind, params)) or queued
     con, steps, receipt = Console(record=True, width=200), [], []
     code = cli.main(
@@ -1035,6 +1035,15 @@ def test_a_pull_that_failed_for_another_reason_keeps_its_line():
     assert "edits-aside" not in [kind for kind, _params in ran.proposed]
 
 
+def test_what_else_keeps_new_code_out_is_said_once():
+    """The name of a file is in it, so it is no markup."""
+    why = "git still counts [red]a[/red] as unsettled. Edit it."
+    ran = _stuck_on_edits(0, why=why)
+    line = f"git pull failed: {why} Your data is still updated."
+    assert ran.text.count(line) == 1 and ran.receipt[0] == line
+    assert "local changes?" not in ran.text and "EMB-38" not in ran.text
+
+
 def test_edits_that_change_before_they_are_offered_do_not_stop_the_update():
     from installer.runner import RunResult
 
@@ -1045,7 +1054,7 @@ def test_edits_that_change_before_they_are_offered_do_not_stop_the_update():
     rec = Recorder(state=ALL_GOOD)
     deps = make_deps(rec)
     deps["git_pull"] = lambda _c: RunResult(1, "", "no")
-    deps["own_edits"], deps["propose"] = lambda: (1, None), refuse
+    deps["own_edits"], deps["propose"] = lambda **_how: (1, None, None), refuse
     con = Console(record=True, width=200)
     assert cli.main(["--update", "--yes"], console=con, deps=deps, input_fn=lambda: "") == 0
     assert "git pull failed (local changes?)" in con.export_text()
@@ -1064,7 +1073,7 @@ def test_an_update_does_not_start_with_what_stopped_the_last_one():
 def test_nobody_asks_about_edits_after_a_pull_that_worked():
     rec = Recorder(state=ALL_GOOD)
     deps = make_deps(rec)
-    deps["own_edits"] = lambda: pytest.fail("asked git about the clone")
+    deps["own_edits"] = lambda **_how: pytest.fail("asked git about the clone")
     assert cli.main(["--update", "--yes"], console=console(), deps=deps, input_fn=lambda: "") == 0
 
 
@@ -1080,6 +1089,18 @@ def test_the_wizard_says_that_edits_keep_new_code_out(waiting, command):
     assert "Your own edits in 1 file keep new code out." in ran.text
     assert command in ran.text.replace("\n", " ")
     assert "could not pull new code" not in ran.text
+
+
+def test_the_wizard_says_what_else_keeps_new_code_out():
+    ran = _stuck_on_edits(0, why="git still counts [red]a[/red] as unsettled.", argv=())
+    assert "git still counts [red]a[/red] as unsettled." in ran.text
+    assert "could not pull new code" not in ran.text
+
+
+def test_the_wizard_when_nothing_is_in_the_way_any_more():
+    ran = _stuck_on_edits(0, argv=())
+    assert "To try again, run: " in ran.text and "embeddington update" in ran.text
+    assert "local changes" not in ran.text
 
 
 def test_a_healthy_record_says_nothing_about_pulls():

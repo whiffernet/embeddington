@@ -28,7 +28,7 @@ from installer import (
 )
 
 STATUS_SCHEMA = 1
-_NO_NEW_CODE = "The last update couldn't bring new code. To see what is out, run: embeddington news"
+_NO_NEW_CODE = "The last update couldn't bring new code. "
 SCHEDULE_LABEL = "{name} {time}"
 _TIME_UNKNOWN = "{name} (time unknown)"
 
@@ -288,10 +288,11 @@ def _code_stuck(deps, env):
     """What keeps new code out since the last update, and the line about it for ``fix``."""
     from installer.engine import edits_change
 
-    count, waiting = deps["own_edits"]()
-    if not count:
-        return "other", _NO_NEW_CODE
-    return "edits", f"{edits_change.keep_out(count)} {edits_change.advice(waiting, env)}"
+    count, waiting, why = deps["own_edits"]()
+    if count:
+        return "edits", f"{edits_change.keep_out(count)} {edits_change.advice(waiting, env)}"
+    todo = "see why, run: embeddington news" if why else "try again, run: embeddington update"
+    return "other", f"{_NO_NEW_CODE}To {todo}"
 
 
 def code_line(status):

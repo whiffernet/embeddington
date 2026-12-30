@@ -338,25 +338,30 @@ def _queue_move(console, deps, outcome):
     return outcome, proposed is not None
 
 
-def _own_edits(ctx):
-    """How many files' edits keep new code out, and the id of the change that waits about it.
+def _own_edits(ctx, *, pulled=False):
+    """What keeps new code out: a person's own edits, or something else.
 
     Args:
         ctx: The EngineContext.
+        pulled: As `edits_change.looked` takes it.
 
     Returns:
-        ``(count, id)``: 0 when an update could bring new code or something else stops it,
-        and None when no change waits to set the edits aside.
+        ``(count, id, why)``: in how many files edits can be set aside, the id of the change
+        that waits to do so or None, and what else is in the way and how to solve it or None.
     """
     from installer.engine import edits_change, pending
 
-    count = len(edits_change.to_set_aside(ctx))
+    files, why_not = edits_change.looked(ctx, pulled=pulled)
     waiting = (p.id for p in pending.list_proposals(ctx) if p.kind == edits_change.KIND)
-    return count, next(waiting, None) if count else None
+    return (
+        len(files),
+        next(waiting, None) if files else None,
+        " ".join(why_not) if why_not else None,
+    )
 
 
-def _edits_stop_the_pull(kept, console, deps, steps):
-    """After a failed pull: say that a person's own edits stopped it, and offer to move them.
+def _said_what_stopped(kept, console, deps, steps):
+    """After a failed pull: say what in the clone stopped it, and offer to move a person's edits.
 
     The offer waits in Pending. Someone who said no to it reads the sentence alone.
 
@@ -367,11 +372,16 @@ def _edits_stop_the_pull(kept, console, deps, steps):
         steps: The run's `_Steps`; the open one ends as waiting when the offer waits.
 
     Returns:
-        False when something else stopped the pull; nothing was printed then.
+        False when nothing in the clone is known to have stopped it; nothing was printed then.
     """
     from installer.engine import edits_change
 
-    count, _waiting = deps["own_edits"]()
+    count, _waiting, why = deps["own_edits"](pulled=True)
+    if why:
+        line = f"git pull failed: {why} Your data is still updated."
+        kept.keep(line)
+        console.print(line, style="yellow", markup=False, soft_wrap=True)
+        return True
     if not count:
         return False
     kind = edits_change.KIND
@@ -379,6 +389,8 @@ def _edits_stop_the_pull(kept, console, deps, steps):
         queued = deps["propose"](kind, {}, "These edits keep new code out.")
     except errors.SetupError:  # the clone changed between the two looks
         return False
+    except OSError:  # Pending can't be written; the data is still to come
+        queued = None
     said = f"{edits_change.keep_out(count)} Your data is still updated."
     kept.keep(f"git pull failed: {said}")
     if queued is None:
@@ -517,7 +529,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
             running=lambda: state.running_services(run, repo_root),
         ),
         "git_pull": lambda _c: run(["git", "-C", str(repo_root), "pull", "--ff-only"]),
-        "own_edits": lambda: _own_edits(_engine_context(repo_root, args, run)),
+        "own_edits": lambda **how: _own_edits(_engine_context(repo_root, args, run), **how),
         "ensure_docker": lambda console, assume_yes, input_fn: docker_ladder.ensure_docker(
             console,
             run,
@@ -1313,7 +1325,7 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     # What a program gets as the receipt. What went wrong on the way is kept too, here and
     # below: without it, the receipt of a stuck clone reads as a quiet update.
     kept = _Kept(console)
-    if pull.rc != 0 and not _edits_stop_the_pull(kept, console, deps, steps):
+    if pull.rc != 0 and not _said_what_stopped(kept, console, deps, steps):
         kept.print("[yellow]git pull failed (local changes?) — updating what I can.[/yellow]")
     changed = deps["git_changed_files"](pre)  # [] when the pull failed or moved nothing
 
@@ -1765,17 +1777,22 @@ def _notice_if_stale(console, deps, *, updating=False):
     """
     record = deps["read_update_record"]()
     stuck = update_record.code_is_stuck(record) and not updating
-    count, waiting = deps["own_edits"]() if stuck else (0, None)
+    count, waiting, why = deps["own_edits"]() if stuck else (0, None, None)
     if count:
         from installer.engine import edits_change
 
         line = f"{edits_change.keep_out(count)} {edits_change.advice(waiting)}"
         console.print(line, style="yellow", markup=False, soft_wrap=True)
+    elif why:
+        console.print(why, style="yellow", markup=False, soft_wrap=True)
     elif stuck:
+        update = path_shim.person_command("update")
         console.print(
-            "[yellow]The last update could not pull new code (local changes in the clone, "
-            "or a diverged branch) — your data is current but the code is not. "
-            "`git -C <clone> status` shows what is in the way.[/yellow]"
+            "The last update could not pull new code — your data is current but the code is not. "
+            f"To try again, run: {update}",
+            style="yellow",
+            markup=False,
+            soft_wrap=True,
         )
     tier, days = update_record.staleness(record)
     if tier in ("unknown", "fresh"):

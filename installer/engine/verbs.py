@@ -177,7 +177,7 @@ def news_verb(args, ctx):
     if args.json:
         jsonout.emit({"schema": 1, "kind": "news", **doc})
         return jsonout.EXIT_OK
-    for line in code_news.told(doc, get_it="embeddington update"):
+    for line in code_news.told(doc, get_it="embeddington update", env=ctx.env):
         _say(ctx, line)
     return jsonout.EXIT_OK
 

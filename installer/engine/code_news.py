@@ -12,7 +12,7 @@ import re
 import shlex
 from dataclasses import dataclass
 
-from installer import runlog, runner
+from installer import path_shim, runlog, runner
 from installer.engine import display
 from installer.errors import Evidence, SetupError
 
@@ -26,7 +26,6 @@ _SAID_LIMIT = 500
 _USAGE = 129  # what git exits with for an option it doesn't know
 _BOLD_START = re.compile(r"\*\*(.+?)\*\*")
 NO_NEW_CODE = "so an update can't bring new code."
-UNPUBLISHED = "this clone has commits the published branch doesn't have"
 
 
 @dataclass(frozen=True)
@@ -36,12 +35,13 @@ class News:
     Attributes:
         installed: This clone's version, or "unknown".
         newest: The version that is out, or None when it wasn't looked up.
-        waiting: True when an update would bring new code.
+        waiting: True when a newer version is out. With a `reason` or `edits` too, something here
+            has to be settled before an update brings it.
         notes: The headlines of what it brings, newest first, `MOST_NOTES` at most.
         more: How many headlines were left out.
-        reason: Why an update can't bring new code, and how to see more, or None.
-        edits: In how many files somebody's own edits stop the waiting version. The update
-            offers to set them aside.
+        reason: Why an update can't bring new code, and what to do or how to see more, or None.
+        edits: In how many files somebody's own edits stop the waiting version, when they can
+            be set aside.
     """
 
     installed: str
@@ -116,28 +116,30 @@ def followed(ctx):
     return (shown, remote, follows), None
 
 
-def told(doc: dict, *, get_it: str) -> list[str]:
+def told(doc: dict, *, get_it: str, env=None) -> list[str]:
     """The news as the lines a person reads, in the command and in the app.
 
     Args:
         doc: A `News` as a dict.
         get_it: How to get a waiting version, such as ``embeddington update``.
+        env: The environment whose PATH counts for a command (default: this process's).
 
     Returns:
         The lines.
     """
-    if doc["reason"]:
-        return [doc["reason"]]
     if not doc["waiting"]:
-        return [f"embeddington {doc['installed']} is the newest version."]
+        return [doc["reason"] or f"embeddington {doc['installed']} is the newest version."]
     lines = [f"embeddington {doc['installed']} is installed; {doc['newest']} is out."]
     lines += [f"- {note}" for note in doc["notes"]]
     if doc["more"]:
         lines.append(f"…and {doc['more']} more: {CHANGELOG_URL}")
+    if doc["reason"]:
+        return [*lines, doc["reason"]]
     lines.append(f"To get it: {get_it}")
     if doc["edits"]:
+        aside = path_shim.person_command("propose", "edits-aside", env=env)
         files = count_files(doc["edits"])
-        lines.append(f"Your own edits in {files} stop it; the update offers to set them aside.")
+        lines.append(f"Your own edits in {files} stop it. `{aside}` sets them aside.")
     return lines
 
 
@@ -203,25 +205,41 @@ def _unreachable(exit_code, said):
     )
 
 
+def own_commits(ctx, mine, theirs):
+    """Why an update can't bring ``theirs``, when this clone has commits of its own.
+
+    Args:
+        ctx: The EngineContext.
+        mine: The clone's commit.
+        theirs: The published one.
+
+    Returns:
+        The sentence, or None when ``mine`` has only published commits.
+    """
+    if _git(ctx, "merge-base", "--is-ancestor", mine, theirs).rc == 0:
+        return None
+    out, what = "Nothing newer", "the next version"
+    if _git(ctx, "merge-base", "--is-ancestor", theirs, mine).rc != 0:
+        out, what = _described(ctx, theirs), "it"
+    has = "this clone has commits the published branch doesn't have"
+    return f"{out} is out, but {has}, so an update can't bring {what}.{see_more(ctx)}"
+
+
 def _compared(ctx, mine, theirs):
     """The news for two commits: the clone's own, and the one that is out."""
-    installed, newest = _described(ctx, mine), _described(ctx, theirs)
-    if mine == theirs:
-        return News(installed, newest, False, [], 0, None)
-    if _git(ctx, "merge-base", "--is-ancestor", mine, theirs).rc == 0:
-        from installer.engine import edits_change  # imports this module
+    from installer.engine import edits_change  # imports this module
 
-        notes = _notes(ctx, mine, theirs)
-        more = max(0, len(notes) - MOST_NOTES)
-        edits = len(edits_change.to_set_aside(ctx, theirs))
-        return News(installed, newest, True, notes[:MOST_NOTES], more, None, edits)
-    if _git(ctx, "merge-base", "--is-ancestor", theirs, mine).rc == 0:
-        reason = (
-            f"Nothing newer is out, but {UNPUBLISHED}, so an update can't bring the next version."
-        )
-    else:
-        reason = f"{newest} is out, but {UNPUBLISHED}, so an update can't bring it."
-    return News(installed, newest, False, [], 0, reason + see_more(ctx))
+    installed, newest = _described(ctx, mine), _described(ctx, theirs)
+    reason = own_commits(ctx, mine, theirs)
+    if reason:
+        return News(installed, newest, False, [], 0, reason)
+    files, why_not = edits_change.looked(ctx)
+    reason = " ".join(why_not) if why_not else None
+    if mine == theirs:
+        return News(installed, newest, False, [], 0, reason)
+    notes = _notes(ctx, mine, theirs)
+    more = max(0, len(notes) - MOST_NOTES)
+    return News(installed, newest, True, notes[:MOST_NOTES], more, reason, len(files))
 
 
 def _notes(ctx, mine, theirs):
