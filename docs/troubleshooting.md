@@ -771,8 +771,10 @@ that list.
 <a id="emb-82"></a>
 ### EMB-82 — an approved change failed
 
-You approved a change, but making it failed part way. The message says what went wrong.
-Fix that, then ask for the change again.
+You approved a change, and afterwards it wasn't in place. Either making it failed part way, or
+it was made and embeddington can't see it yet. The message says what went wrong, or what the
+change reported: fix that, then ask for the change again. If it says "Already done", the change
+is already in place and there is nothing to do.
 
 <a id="emb-91"></a>
 ### EMB-91 — not enough free disk for that release

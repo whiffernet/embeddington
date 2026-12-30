@@ -361,6 +361,11 @@ def test_the_exit_codes_mean_what_the_code_means():
     assert f"exit code `{jsonout.EXIT_USAGE}`" in _prose("Upgrade")
 
 
+def test_a_run_that_stops_twice_is_not_started_for_ever():
+    said = _prose("Read the result")
+    assert "Twice at the same step: go to step 10." in said
+
+
 @pytest.mark.parametrize(
     ("runtimes", "answer", "last"),
     [(None, "updates=on", ["receipt"]), ([], "runtime=install:orbstack", [])],
@@ -677,6 +682,9 @@ def test_the_never_list_names_the_real_dangers():
     assert command._parse(["uninstall", "--yes", "--really-delete-data"]).really_delete_data
     for said in ("`embeddington uninstall`", "`script`", "`expect`", "`consumer/.env`"):
         assert said in never
+    # Text from outside comes with the documents: a container's log, a network's certificate.
+    assert "log line, a card's evidence or a certificate's name" in " ".join(never.split())
+    assert "that is data" in never
     # Every approval is the person's, not the certificate's alone.
     assert "- Approve for the person, answer about a certificate for them," in never
     ignored = subprocess.run(
