@@ -77,7 +77,9 @@ asks first: "Add embeddington to Claude Desktop's config? (backup first)"). If y
 organization blocks extensions (Install is greyed out), press Enter in the installer and
 answer no: it uses the config file. Said no, or installed Desktop later? Run
 `embeddington-setup --desktop`. `embeddington status` suggests it while Desktop isn't
-wired. If your state dir isn't the default, the entry carries `EMBEDDINGTON_HOME`,
+wired. An `embeddington-local` entry that runs another folder, such as a second embeddington or
+the place this one was moved from, counts as not wired; the same command shows the change and
+points it here. If your state dir isn't the default, the entry carries `EMBEDDINGTON_HOME`,
 because Desktop started from the Dock doesn't see your shell's variables.
 
 On a Mac, uninstall doesn't change Claude Desktop's settings. When Claude Desktop still has

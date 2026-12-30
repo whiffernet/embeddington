@@ -346,6 +346,23 @@ def test_desktop_reads_the_config_and_the_client_record_on_macos(tmp_path):
     assert "Claude Desktop: " in out.file.getvalue()
 
 
+@pytest.mark.parametrize("there", [True, False], ids=["another clone", "a folder that is gone"])
+def test_a_desktop_entry_for_another_folder_leads_to_the_offer(tmp_path, there):
+    from installer import desktop
+
+    other = tmp_path / "other"
+    if there:
+        (other / "mcp").mkdir(parents=True)
+        (other / "mcp" / "server.py").write_text("")
+    config = tmp_path / desktop.CONFIG_RELPATH
+    config.parent.mkdir(parents=True)
+    servers = {"embeddington-local": desktop.desktop_entry(other)}
+    config.write_text(json.dumps({"mcpServers": servers}))
+    got = collect(tmp_path, platform="darwin")
+    assert got["claude"]["desktop"] == "not wired"
+    assert any("embeddington-setup --desktop" in line for line in got["fix"])
+
+
 def test_render_status_leaves_desktop_out_where_it_does_not_exist(tmp_path):
     out = Console(file=io.StringIO(), force_terminal=False, width=120)
     status.render_status(out, collect(tmp_path))

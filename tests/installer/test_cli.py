@@ -2112,6 +2112,29 @@ def test_a_moved_install_knows_that_desktop_connected_to_the_old_folder(tmp_path
     assert deps["desktop_before_move"]() == "not wired"
 
 
+def test_desktops_entry_for_the_old_folder_is_ours_before_the_move_only(tmp_path, monkeypatch):
+    from installer import desktop, install_record
+
+    old, new, home = tmp_path / "old", tmp_path / "new", tmp_path / "home"
+    old.mkdir()
+    config = home / desktop.CONFIG_RELPATH
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        json.dumps({"mcpServers": {"embeddington-local": desktop.desktop_entry(old, home=home)}})
+    )
+    monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(cli.sys, "platform", "darwin")
+    install_record.record_install_path(old)
+    old.rename(new)
+
+    args = cli._build_parser().parse_args(["--moved"])
+    deps = cli._production_deps(new, args, lambda *_a, **_k: pytest.fail("runs nothing"))
+    assert deps["desktop_before_move"]() == "wired, never connected"
+    [(_name, ok, said)] = cli._desktop_rows(deps)
+    assert ok and said == "not wired (optional) — to add it: embeddington-setup --desktop"
+
+
 def test_the_update_syncs_the_environment_through_its_python(tmp_path, monkeypatch):
     """.venv/bin/pip starts with the path the folder had when it was made."""
     from installer.runner import RunResult

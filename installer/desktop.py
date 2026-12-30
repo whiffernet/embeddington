@@ -25,6 +25,7 @@ import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 from rich.markup import escape
 
@@ -74,10 +75,15 @@ WAIT_POLL = 2
 RESTART_PAUSE = 2
 ENTER_THREAD_NAME = "embeddington-desktop-enter"
 
-# `desktop_server`'s answers, and what a person reads after "connected" when it is unknown.
+# Whose server it is: `desktop_server`'s answers, and `ConfigEntry.whose`, which also knows
+# another's. Then what a person reads after "connected" when it is unknown.
 THIS_INSTALL = "this install"
+ANOTHER_INSTALL = "another install"
 UNKNOWN_SERVER = "unknown"
 UNSURE_WHICH = ", but I can't tell to which embeddington"
+
+# Where a clone's server is, from its root.
+_SERVER_PATH = "/mcp/server.py"
 
 _UNCHANGED = "(unchanged)"
 _HIDDEN = "(hidden)"
@@ -88,7 +94,7 @@ _SHOWN_ENV = ("EMBEDDINGTON_HOME",)
 _SHOWN_PATHS = (
     f"/{mcp_env.MCP_ENV_DIR}/bin/python",
     f"/{mcp_env.LEGACY_ENV_DIR}/bin/python",
-    "/mcp/server.py",
+    _SERVER_PATH,
 )
 
 
@@ -108,7 +114,7 @@ class MergePlan:
     `before` is the file as read ("" when absent) and `after` what would be written; they
     are equal when nothing needs to change or when `ok` is False. `foreign` names other
     entries that look like embeddington (never their values). `reason` says why `ok` is
-    False.
+    False. `replaces` is the other folder our entry is set to run until now, if it is one.
     """
 
     ok: bool
@@ -117,6 +123,18 @@ class MergePlan:
     adopted: bool
     foreign: list
     reason: str
+    replaces: str | None = None
+
+
+class ConfigEntry(NamedTuple):
+    """Whose server Desktop's `embeddington-local` entry runs.
+
+    `whose` is THIS_INSTALL, ANOTHER_INSTALL or UNKNOWN_SERVER; `folder` is the clone root the
+    entry names, None when it names none.
+    """
+
+    whose: str
+    folder: str | None
 
 
 @dataclass(frozen=True)
@@ -394,6 +412,20 @@ def _points_at(spec, server_py):
     return isinstance(args, list) and any(str(a) in server_py for a in args)
 
 
+def _entry_owner(spec, repo_root):
+    """The ConfigEntry for an entry's settings, by the `…/mcp/server.py` in its args."""
+    args = spec.get("args") if isinstance(spec, dict) else None
+    args = [arg for arg in args if isinstance(arg, str)] if isinstance(args, list) else []
+    # After a shell's `-c` comes a script, which can name anything.
+    if not any(re.fullmatch(r"-\w*c", arg) for arg in args):
+        for arg in args:
+            if arg.startswith("/") and arg.endswith(_SERVER_PATH):
+                folder = str(Path(arg).parents[1])
+                ours = mcp_clients.same_folder(folder, repo_root)
+                return ConfigEntry(THIS_INSTALL if ours else ANOTHER_INSTALL, folder)
+    return ConfigEntry(UNKNOWN_SERVER, None)
+
+
 def plan_config_merge(text, entry, repo_root):
     """Work out the edit to Desktop's config without writing anything.
 
@@ -434,8 +466,10 @@ def plan_config_merge(text, entry, repo_root):
     adopted = _points_at(existing, server_py)
     if existing == entry:
         return MergePlan(True, before, before, adopted, foreign, "")
+    owner = _entry_owner(existing, repo_root)
+    replaces = owner.folder if owner.whose == ANOTHER_INSTALL else None
     data["mcpServers"] = {**servers, DESKTOP_KEY: entry}
-    return MergePlan(True, before, _dump(data, like=before), adopted, foreign, "")
+    return MergePlan(True, before, _dump(data, like=before), adopted, foreign, "", replaces)
 
 
 def _backup_path(path, now):
@@ -587,8 +621,13 @@ def _preview(console, plan, path):
         console.print(f"[dim]Left alone (yours, never edited): {names}[/dim]")
 
 
-def _print_manual(console, path, entry):
-    console.print("To add it by hand, put this inside [bold]mcpServers[/bold] in")
+def _print_manual(console, path, entry, *, replaces=None):
+    if replaces is None:
+        console.print("To add it by hand, put this inside [bold]mcpServers[/bold] in")
+    else:
+        console.print(
+            f"To do it by hand, replace the {DESKTOP_KEY} entry inside [bold]mcpServers[/bold] in"
+        )
     console.print(f"  {path}", markup=False, highlight=False, soft_wrap=True)
     snippet = f'"{DESKTOP_KEY}": ' + json.dumps(entry, indent=2)
     console.print(snippet, markup=False, highlight=False, soft_wrap=True)
@@ -752,13 +791,13 @@ def _config_route(console, run, info, repo_root, *, home, input_fn, read_clients
         console.print("[green]✓[/green] Claude Desktop's config already has embeddington.")
     else:
         _preview(console, plan, info.config_path)
-        if not ui.confirm(
-            console,
-            "Add embeddington to Claude Desktop's config? (backup first)",
-            default=True,
-            input_fn=input_fn,
-        ):
-            _print_manual(console, info.config_path, entry)
+        question = "Add embeddington to Claude Desktop's config?"
+        done = "Added embeddington to Claude Desktop's config."
+        if plan.replaces is not None:
+            question = "Point Claude Desktop's config at this embeddington?"
+            done = "Claude Desktop's config now runs this embeddington."
+        if not ui.confirm(console, f"{question} (backup first)", default=True, input_fn=input_fn):
+            _print_manual(console, info.config_path, entry, replaces=plan.replaces)
             return DesktopResult("manual", False)
         try:
             backup = apply_config_merge(info.config_path, plan, now=now())
@@ -767,9 +806,9 @@ def _config_route(console, run, info, repo_root, *, home, input_fn, read_clients
                 f"[yellow]Couldn't update Claude Desktop's config ({escape(str(exc))}); "
                 "it is unchanged.[/yellow]"
             )
-            _print_manual(console, info.config_path, entry)
+            _print_manual(console, info.config_path, entry, replaces=plan.replaces)
             return DesktopResult("manual", False)
-        console.print("[green]✓[/green] Added embeddington to Claude Desktop's config.")
+        console.print(f"[green]✓[/green] {done}")
         if backup is not None:
             console.print(f"  The old one is saved as {backup}", markup=False, soft_wrap=True)
 
@@ -813,8 +852,9 @@ def offer_desktop_wiring(
     they didn't click Install, the config route shows
     the exact change, asks, backs up and writes our one entry, then asks separately before
     restarting Desktop. A config that already holds our entry is refreshed there rather
-    than doubled up with an extension. Only a connection this clone's server answered is
-    reported as ours (see DesktopResult.unsure).
+    than doubled up with an extension; one that runs another folder's server is pointed here.
+    Only a connection this clone's server answered is reported as ours (see
+    DesktopResult.unsure).
 
     Args:
         console: rich Console.
@@ -848,13 +888,22 @@ def offer_desktop_wiring(
             "config", server == THIS_INSTALL, tuple(plan.foreign), server == UNKNOWN_SERVER
         )
 
-    console.print(
-        "Claude Desktop can search the graph too: I'll build a small extension and open "
-        "Claude Desktop's own install window for it."
-    )
-    if not ui.confirm(
-        console, "Add embeddington to Claude Desktop?", default=True, input_fn=input_fn
-    ):
+    question = "Add embeddington to Claude Desktop?"
+    if plan.replaces is None:
+        console.print(
+            "Claude Desktop can search the graph too: I'll build a small extension and open "
+            "Claude Desktop's own install window for it."
+        )
+    else:
+        question = "Point Claude Desktop at this embeddington?"
+        console.print(
+            f"Claude Desktop is set to run the embeddington in {plan.replaces}. I can change its "
+            f"config to run this one, in {repo_root}.",
+            markup=False,
+            highlight=False,
+            soft_wrap=True,
+        )
+    if not ui.confirm(console, question, default=True, input_fn=input_fn):
         return DesktopResult("skipped", False)
 
     flow = {"input_fn": input_fn, "read_clients": read_clients, "sleep": sleep, "now": now}
@@ -867,23 +916,43 @@ def offer_desktop_wiring(
     return _config_route(console, run, info, repo_root, home=home, **flow)
 
 
-def config_has_our_entry(path):
-    """True iff Desktop's config at `path` has our `embeddington-local` entry. Read-only.
+def config_entry(path, repo_root):
+    """Whose server the `embeddington-local` entry in Desktop's config runs. Read-only.
 
     Args:
         path: Desktop's config path.
+        repo_root: the clone root.
 
     Returns:
-        False when the file is absent, unreadable, not JSON, or has no such entry.
+        A ConfigEntry, or None when the file is absent, unreadable, not JSON, or has no such
+        entry. An entry that names no clone's `mcp/server.py`, such as a wrapper script, is
+        UNKNOWN_SERVER.
     """
     text, error = _read_config(path)
     if error or text is None:
-        return False
+        return None
     try:
         servers = _load(text).get("mcpServers", {})
     except (ValueError, AttributeError):
-        return False
-    return isinstance(servers, dict) and DESKTOP_KEY in servers
+        return None
+    if not isinstance(servers, dict) or DESKTOP_KEY not in servers:
+        return None
+    return _entry_owner(servers[DESKTOP_KEY], repo_root)
+
+
+def config_has_our_entry(path, repo_root):
+    """Whether Desktop's config has an `embeddington-local` entry that counts as this clone's.
+
+    Args:
+        path: Desktop's config path.
+        repo_root: the clone root.
+
+    Returns:
+        False without one (see `config_entry`) and for one that runs another folder's server.
+        One that can't tell counts as ours.
+    """
+    entry = config_entry(path, repo_root)
+    return entry is not None and entry.whose != ANOTHER_INSTALL
 
 
 def desktop_server(read_clients, repo_root):
@@ -908,7 +977,8 @@ def desktop_status(home, platform, read_clients, repo_root):
 
     A Desktop connection on record wins: an extension install leaves no trace in the
     config, so the record is the only evidence of it. One that only another install answered
-    doesn't count; one whose entry names no server does, and `desktop_server` says so.
+    doesn't count; one whose entry names no server does, and `desktop_server` says so. An
+    entry in the config that runs another folder's server doesn't count either.
 
     Args:
         home: the user's home directory.
@@ -929,7 +999,7 @@ def desktop_status(home, platform, read_clients, repo_root):
     if not info.installed:
         return "not installed"
     signal = INSTALL_SIGNAL is not None and (Path(home) / INSTALL_SIGNAL).exists()
-    if signal or config_has_our_entry(info.config_path):
+    if signal or config_has_our_entry(info.config_path, repo_root):
         return "wired, never connected"
     return "not wired"
 

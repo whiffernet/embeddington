@@ -11,6 +11,7 @@ a later "n" also keeps them.
 """
 
 import io
+import json
 import shlex
 import tempfile
 from pathlib import Path
@@ -558,8 +559,6 @@ def test_a_desktop_connection_without_an_entry_gives_the_extension_step(tmp_path
 
     One whose folder is gone, as after a move, points nowhere, whoever it belonged to.
     """
-    import json
-
     from installer import desktop
 
     state = tmp_path / "state"
@@ -574,6 +573,42 @@ def test_a_desktop_connection_without_an_entry_gives_the_extension_step(tmp_path
     assert ("Settings > Extensions" in out) is listed
     assert ("embeddington in Claude Desktop" in out) is listed
     assert DESKTOP_CONFIG not in out, "no config entry to point at"
+
+
+@pytest.mark.parametrize(
+    "args, listed",
+    [
+        (["./mcp/server.py"], True),
+        (["elsewhere/mcp/server.py"], False),
+        (["gone/mcp/server.py"], True),
+        (["emptied/mcp/server.py"], True),
+        ([], True),
+    ],
+    ids=["this install", "another install", "a folder that is gone", "an emptied one", "a wrapper"],
+)
+def test_the_entry_step_is_left_out_only_for_another_install_that_is_there(tmp_path, args, listed):
+    for folder in ("elsewhere", "emptied"):
+        (tmp_path / folder / "mcp").mkdir(parents=True)
+    (tmp_path / "elsewhere" / "mcp" / "server.py").write_text("")
+    spec = {"command": "/x/start", "args": [f"{tmp_path}/{arg}" for arg in args]}
+    path = _desktop_config(tmp_path, json.dumps({"mcpServers": {"embeddington-local": spec}}))
+    rc, _, out = drive(tmp_path, ["n", "n", "n", "n", "n"], platform="darwin")
+    assert rc == 0
+    assert (str(path) in out) is listed
+    assert ("Claude Desktop" in out) is listed
+
+
+def test_an_extension_of_ours_beside_another_installs_entry_gives_one_step(tmp_path):
+    from installer import desktop, mcp_clients
+
+    (tmp_path / "elsewhere" / "mcp").mkdir(parents=True)
+    (tmp_path / "elsewhere" / "mcp" / "server.py").write_text("")
+    servers = {"embeddington-local": desktop.desktop_entry(tmp_path / "elsewhere")}
+    path = _desktop_config(tmp_path, json.dumps({"mcpServers": servers}))
+    env = {"EMBEDDINGTON_HOME": str(tmp_path / "state")}
+    mcp_clients.record_client(desktop.DESKTOP_CLIENT_NAMES[0], "1", server=tmp_path, env=env)
+    _, _, out = drive(tmp_path, ["n", "n", "n", "n", "n"], platform="darwin")
+    assert "Settings > Extensions" in out and str(path) not in out
 
 
 def test_darwin_without_our_entry_or_a_connection_says_nothing_about_desktop(tmp_path):

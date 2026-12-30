@@ -690,9 +690,31 @@ class DesktopConfig:
                 backup=None,
                 undo="Nothing to undo: no change is needed.",
             )
+        runs = f"{entry['command']} {' '.join(entry['args'])}"
+        backup = str(desktop._backup_path(path, ctx.now()))
+        undo = f"Restore the backup: copy {backup} back over {path}."
+        if plan.replaces is not None:
+            return Preview(
+                title="Point Claude Desktop at this embeddington",
+                before=[
+                    f"mcpServers in {path}: {listed}.",
+                    f"{desktop.DESKTOP_KEY} is set to run the embeddington in {plan.replaces}.",
+                ],
+                after=[
+                    f"mcpServers: {', '.join(after_names)}",
+                    f"{desktop.DESKTOP_KEY} runs this embeddington: {runs}",
+                ],
+                steps=[
+                    f"Back up {path.name} to {backup}.",
+                    f"Point the {desktop.DESKTOP_KEY} entry at this embeddington; every other "
+                    "entry keeps its value.",
+                ],
+                backup=backup,
+                undo=undo,
+            )
         after = [
             f"mcpServers: {', '.join(after_names)}",
-            f"{desktop.DESKTOP_KEY} runs: {entry['command']} {' '.join(entry['args'])}",
+            f"{desktop.DESKTOP_KEY} runs: {runs}",
         ]
         before = [f"mcpServers in {path}: {listed}. Their settings stay as they are."]
         # Whether the file exists, not whether it is blank: an existing blank file is
@@ -706,7 +728,6 @@ class DesktopConfig:
                 backup=None,
                 undo=f"Delete {path} (it didn't exist before).",
             )
-        backup = str(desktop._backup_path(path, ctx.now()))
         return Preview(
             title=title,
             before=before,
@@ -716,11 +737,13 @@ class DesktopConfig:
                 f"Add the {desktop.DESKTOP_KEY} entry; every other entry keeps its value.",
             ],
             backup=backup,
-            undo=f"Restore the backup: copy {backup} back over {path}.",
+            undo=undo,
         )
 
     def is_done(self, ctx, params):
-        """True when Desktop's config already has the ``embeddington-local`` entry.
+        """True when Desktop's config already has an ``embeddington-local`` entry of ours.
+
+        One that runs another folder's server isn't, so that it can be pointed here.
 
         Args:
             ctx: The EngineContext.
@@ -735,10 +758,10 @@ class DesktopConfig:
         from installer import desktop
 
         path, _plan = self._plan(ctx, params)
-        return desktop.config_has_our_entry(path)
+        return desktop.config_has_our_entry(path, ctx.repo_root)
 
     def apply(self, ctx, params):
-        """Back up the config and add our entry. Desktop is not restarted.
+        """Back up the config and add our entry, or point it here. Desktop is not restarted.
 
         Args:
             ctx: The EngineContext.
@@ -755,21 +778,22 @@ class DesktopConfig:
 
         path, plan = self._plan(ctx, params)
         backup = desktop._backup_path(path, ctx.now()) if path.exists() else None
+        failed, done = f"add embeddington to {path}", f"Added {desktop.DESKTOP_KEY} to {path}"
+        if plan.replaces is not None:
+            failed = f"point {path} at this embeddington"
+            done = f"{desktop.DESKTOP_KEY} in {path} now runs this embeddington"
         try:
             made = desktop.apply_config_merge(path, plan, now=ctx.now())
         except (OSError, ValueError) as exc:
             saved = f" Your original is saved as {backup}." if backup and backup.exists() else ""
             raise SetupError(
                 "EMB-82",
-                f"Couldn't add embeddington to {path}: {exc.__class__.__name__}.{saved}",
+                f"Couldn't {failed}: {exc.__class__.__name__}.{saved}",
                 f"Make sure you can write {path}, then propose the change again.",
                 fix_command="embeddington propose desktop-config",
             ) from exc
         saved = f"; the original is saved as {made}" if made else ""
-        return (
-            f"Added {desktop.DESKTOP_KEY} to {path}{saved}. "
-            "Quit and reopen Claude Desktop to load it."
-        )
+        return f"{done}{saved}. Quit and reopen Claude Desktop to load it."
 
 
 _CAP_PATTERN = r"\d+[MG]"

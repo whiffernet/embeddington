@@ -985,6 +985,94 @@ def test_a_config_that_already_has_our_entry_says_who_answered(
     assert BARE not in out and CANARY not in out
 
 
+# --- whose server our entry runs ------------------------------------------------------
+
+
+def _entry_for(kind, tmp_path):
+    """Our entry in Desktop's config by who it runs, and that clone's root (or None)."""
+    root = clone(tmp_path)
+    if kind == "this":
+        return desktop.desktop_entry(root), root
+    if kind == "linked":
+        root.mkdir()
+        (tmp_path / "link").symlink_to(root)
+        return desktop.desktop_entry(tmp_path / "link"), tmp_path / "link"
+    if kind in ("another", "gone"):
+        other = tmp_path / kind / "embeddington"
+        if kind == "another":
+            (other / "mcp").mkdir(parents=True)
+            (other / "mcp" / "server.py").write_text("")
+        return desktop.desktop_entry(other), other
+    server = f"{tmp_path}/another/mcp/server.py"
+    return {
+        "wrapper": {"command": f"{tmp_path}/start-embeddington"},
+        "shell": {"command": "/bin/sh", "args": ["-lc", f"{tmp_path}/python {server}"]},
+        "relative": {"command": "python3", "args": ["mcp/server.py"]},
+        "odd args": {"command": "python3", "args": server},
+        "no entry at all": "embeddington",
+    }[kind], None
+
+
+UNTOLD = ["wrapper", "shell", "relative", "odd args", "no entry at all"]
+
+
+@pytest.mark.parametrize(
+    "kind, whose",
+    [("this", "this install"), ("linked", "this install"), ("another", "another install")]
+    + [("gone", "another install"), *((kind, "unknown") for kind in UNTOLD)],
+)
+def test_the_config_entry_says_whose_server_it_runs(tmp_path, kind, whose):
+    spec, folder = _entry_for(kind, tmp_path)
+    home = mac_home(tmp_path, _config({"github": GITHUB, "embeddington-local": spec}))
+    root = clone(tmp_path)
+    got = desktop.config_entry(home / CONFIG_REL, root)
+    assert got == desktop.ConfigEntry(whose, None if folder is None else str(folder))
+    status = "not wired" if whose == "another install" else "wired, never connected"
+    assert desktop.desktop_status(home, "darwin", lambda: {}, root) == status
+
+
+def test_a_config_without_our_entry_has_nothing_to_say(tmp_path):
+    home = mac_home(tmp_path)
+    assert desktop.config_entry(home / CONFIG_REL, HERE) is None
+    for text in ("{ broken", "[1]", '{"mcpServers": []}', _config({"github": GITHUB})):
+        (home / CONFIG_REL).write_text(text)
+        assert desktop.config_entry(home / CONFIG_REL, HERE) is None
+
+
+@pytest.mark.parametrize("kind", ["another", "gone"])
+def test_an_entry_for_another_folder_is_pointed_here_after_a_preview(tmp_path, kind):
+    spec, folder = _entry_for(kind, tmp_path)
+    before = _config({"github": GITHUB, "embeddington-local": spec})
+    home = mac_home(tmp_path, before)
+    root = clone(tmp_path)
+    run, term = Mac(), Terminal(["y", "y", "n"])
+
+    got, out = offer(tmp_path, run=run, term=term, home=home)
+
+    assert got == desktop.DesktopResult("config", False)
+    assert not run.ran("open"), "no extension beside the entry"
+    said = " ".join(out.split())
+    assert f"is set to run the embeddington in {folder}." in said and f"this one, in {root}" in said
+    assert "Point Claude Desktop's config at this embeddington? (backup first)" in said
+    assert "Claude Desktop's config now runs this embeddington." in said
+    for untrue in ("small extension", "Add embeddington", "Added embeddington"):
+        assert untrue not in said, untrue
+    servers = json.loads((home / CONFIG_REL).read_text())["mcpServers"]
+    assert servers == {"github": GITHUB, "embeddington-local": desktop.desktop_entry(root)}
+    [backup] = (home / CONFIG_REL).parent.glob("*.embeddington-backup-*")
+    assert backup.read_text() == before
+
+
+def test_saying_no_to_the_new_folder_leaves_the_entry_and_says_what_to_replace(tmp_path):
+    spec, _folder = _entry_for("another", tmp_path)
+    before = _config({"embeddington-local": spec})
+    home = mac_home(tmp_path, before)
+    got, out = offer(tmp_path, run=Mac(), term=Terminal(["y", "n"]), home=home)
+    assert got == desktop.DesktopResult("manual", False)
+    assert "replace the embeddington-local entry inside mcpServers" in " ".join(out.split())
+    assert (home / CONFIG_REL).read_text() == before
+
+
 # --- status -------------------------------------------------------------------------
 
 
