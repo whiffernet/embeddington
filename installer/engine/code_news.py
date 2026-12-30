@@ -25,8 +25,8 @@ _NAME_LIMIT = 80
 _SAID_LIMIT = 500
 _USAGE = 129  # what git exits with for an option it doesn't know
 _BOLD_START = re.compile(r"\*\*(.+?)\*\*")
-_NO_NEW_CODE = "so an update can't bring new code."
-_UNPUBLISHED = "this clone has commits the published branch doesn't have"
+NO_NEW_CODE = "so an update can't bring new code."
+UNPUBLISHED = "this clone has commits the published branch doesn't have"
 
 
 @dataclass(frozen=True)
@@ -62,6 +62,33 @@ def look(ctx) -> News:
     Raises:
         SetupError: EMB-11 without git; EMB-13 when the remote couldn't be asked.
     """
+    where, reason = followed(ctx)
+    if where is None:
+        return _stuck(ctx, reason)
+    branch, remote, follows = where
+    if not _fetched(ctx, remote, follows):
+        return _stuck(
+            ctx, f"The branch that {branch} follows is no longer published, {NO_NEW_CODE}"
+        )
+    # Both by their ids from here on: an update may move the branch in the meantime.
+    mine, theirs = _git(ctx, "rev-parse", "HEAD", REF).out.split()
+    return _compared(ctx, mine, theirs)
+
+
+def followed(ctx):
+    """The published branch that an update of this clone would pull.
+
+    Args:
+        ctx: The EngineContext.
+
+    Returns:
+        ``((branch, remote, follows), None)``: the clone's branch as a screen may show it, and
+        which branch of which remote it follows. Or ``(None, reason)``: why an update can't
+        bring new code.
+
+    Raises:
+        SetupError: EMB-11 without git.
+    """
     head = _git(ctx, "symbolic-ref", "--quiet", "--short", "HEAD")
     if head.rc == 127:
         raise SetupError(
@@ -71,9 +98,9 @@ def look(ctx) -> News:
             "then try again.",
         )
     if head.rc == 1:
-        return _stuck(ctx, f"This clone isn't on a branch, {_NO_NEW_CODE}{_see_more(ctx)}")
+        return None, f"This clone isn't on a branch, {NO_NEW_CODE}{see_more(ctx)}"
     if head.rc != 0:
-        return _stuck(ctx, f"git can't read this folder, {_NO_NEW_CODE}")
+        return None, f"git can't read this folder, {NO_NEW_CODE}"
     branch = head.out.strip()
     remote, follows = (
         _git(ctx, "config", "--get", f"branch.{branch}.{key}").out.strip()
@@ -81,18 +108,9 @@ def look(ctx) -> News:
     )
     shown = display.one_line(branch, limit=_NAME_LIMIT)
     if not (remote and follows):
-        return _stuck(
-            ctx,
-            f"This clone is on the branch {shown}, which follows no published branch, "
-            f"{_NO_NEW_CODE}{_see_more(ctx)}",
-        )
-    if not _fetched(ctx, remote, follows):
-        return _stuck(
-            ctx, f"The branch that {shown} follows is no longer published, {_NO_NEW_CODE}"
-        )
-    # Both by their ids from here on: an update may move the branch in the meantime.
-    mine, theirs = _git(ctx, "rev-parse", "HEAD", REF).out.split()
-    return _compared(ctx, mine, theirs)
+        reason = f"This clone is on the branch {shown}, which follows no published branch"
+        return None, f"{reason}, {NO_NEW_CODE}{see_more(ctx)}"
+    return (shown, remote, follows), None
 
 
 def told(doc: dict, *, get_it: str) -> list[str]:
@@ -123,7 +141,8 @@ def _git(ctx, *args, **how):
     return ctx.run(cmd, env=env, stdin_devnull=True, errors="replace", **how)
 
 
-def _see_more(ctx):
+def see_more(ctx) -> str:
+    """The command that shows how the clone stands, as a sentence that follows another one."""
     command = display.copyable(f"git -C {shlex.quote(str(ctx.repo_root))} status")
     return f" `{command}` shows more." if command else ""
 
@@ -184,11 +203,11 @@ def _compared(ctx, mine, theirs):
         )
     if _git(ctx, "merge-base", "--is-ancestor", theirs, mine).rc == 0:
         reason = (
-            f"Nothing newer is out, but {_UNPUBLISHED}, so an update can't bring the next version."
+            f"Nothing newer is out, but {UNPUBLISHED}, so an update can't bring the next version."
         )
     else:
-        reason = f"{newest} is out, but {_UNPUBLISHED}, so an update can't bring it."
-    return News(installed, newest, False, [], 0, reason + _see_more(ctx))
+        reason = f"{newest} is out, but {UNPUBLISHED}, so an update can't bring it."
+    return News(installed, newest, False, [], 0, reason + see_more(ctx))
 
 
 def _notes(ctx, mine, theirs):

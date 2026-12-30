@@ -24,6 +24,7 @@ from installer.engine import (
     appliers,  # noqa: F401 - importing it registers the built-ins
     cards,
     display,
+    edits_change,  # noqa: F401 - importing it registers its kind
     release_changes,  # noqa: F401 - importing it registers the release kinds
 )
 from installer.engine.changes import KIND_PATTERN, REGISTRY, Preview, fingerprint
