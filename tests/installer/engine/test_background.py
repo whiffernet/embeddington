@@ -17,6 +17,7 @@ import threading
 import time
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -26,6 +27,7 @@ from installer.errors import SetupError
 ROOT = Path(__file__).resolve().parents[3]
 STANDIN = str(Path(__file__).with_name("background_standin.py"))
 LIMIT = 30.0
+REAL_POPEN = subprocess.Popen
 
 
 def until(found, what):
@@ -109,12 +111,13 @@ def runs(tmp_path, ctx_factory, monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", Recorded)
     made = Runs(tmp_path, ctx_factory)
     yield made
-    for pid in made.pids():
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(pid, signal.SIGKILL)
     for proc in ours:
         proc.kill()  # does nothing to one already waited for
         proc.wait()
+    # The rest have no Popen here. One that has one may have freed its number by now.
+    for pid in set(made.pids()) - {proc.pid for proc in ours}:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
 
 
 def test_no_test_masks_with_this_machines_secrets(runs, tmp_path):
@@ -264,7 +267,14 @@ def _take_terminal():
     fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
 
-def test_a_killed_run_reads_stopped(runs):
+def _no_thread(monkeypatch, start=lambda: None):
+    """Give `background` threads that only do ``start``, so nothing waits for the run."""
+    thread = SimpleNamespace(start=start)
+    monkeypatch.setattr(background, "threading", SimpleNamespace(Thread=lambda **_: thread))
+
+
+def test_a_killed_run_reads_stopped(runs, monkeypatch):
+    _no_thread(monkeypatch)
     runs.start("wait")
     runs.up()
     [pid] = runs.pids()
@@ -345,7 +355,8 @@ def test_a_killed_runs_child_writes_nothing_into_the_next(runs):
 
 
 def test_a_start_leaves_no_warning_and_no_dead_process(runs, monkeypatch):
-    monkeypatch.undo()  # the fixture's Popen keeps every object, which hides the warning
+    # The fixture's Popen keeps every object, which hides the warning.
+    monkeypatch.setattr(subprocess, "Popen", REAL_POPEN)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         background.start(runs.ctx(), "install", [sys.executable, STANDIN, "wait"])
@@ -363,6 +374,17 @@ def test_a_start_leaves_no_warning_and_no_dead_process(runs, monkeypatch):
         return False
 
     until(gone, "the run's process being waited for")
+    (runs.box / f"pid-{pid}").unlink()  # gone, so its number may be someone else's
+
+
+def test_a_run_counts_as_started_when_no_thread_can_wait_for_it(runs, monkeypatch):
+    def full():
+        raise RuntimeError("can't start new thread")
+
+    _no_thread(monkeypatch, full)
+    assert runs.start("wait")["already_running"] is False
+    runs.up()
+    assert runs.read()["state"] == "running"
 
 
 @pytest.mark.parametrize("hidden", ["\x0f", "\u200b", "\x08"], ids=["shift", "zero-width", "bs"])

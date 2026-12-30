@@ -165,7 +165,8 @@ def _spawn(ctx, place: Path, lock: int, flow: str, command: list[str]) -> None:
             ) from exc
     # Waited for on the side: a dropped Popen that still runs warns, and stays a zombie in a
     # caller that lives on. A caller that exits just drops the thread; the run goes on.
-    threading.Thread(target=run.wait, daemon=True).start()
+    with contextlib.suppress(RuntimeError):  # no thread to be had; the run is going all the same
+        threading.Thread(target=run.wait, daemon=True).start()
 
 
 def _started(state_dir: Path, flow: str | None, *, already_running: bool) -> dict:
