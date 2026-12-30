@@ -40,7 +40,7 @@ HTTP_TIMEOUT = float(os.environ.get("EMBEDDINGTON_TIMEOUT", "30"))
 # Retries only cover transport failures — the host is down, still starting, or
 # unreachable. A real rejection (401/404), a wrong embedding dimension, or a
 # permanent misconfiguration (a typo'd URL scheme) still fails on the first
-# attempt; see RETRYABLE_TRANSPORT_ERRORS in probe.py.
+# attempt; see never_answered in probe.py.
 #
 # Scope, honestly stated: this rides out a restart measured in seconds (a
 # `docker compose restart`, a container that lost its dependency briefly). It

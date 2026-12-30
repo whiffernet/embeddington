@@ -28,12 +28,38 @@ logger = logging.getLogger("embeddington.probe")
 # (a typo'd scheme such as `htp://host:6333`), TooManyRedirects, DecodingError
 # and ProtocolError. Retrying those would only burn the startup budget before
 # reporting a failure that was knowable on the first attempt.
+#
+# One ProtocolError belongs with them all the same; `never_answered` picks it out.
 RETRYABLE_TRANSPORT_ERRORS = (httpx.TimeoutException, httpx.NetworkError)
 
 # Message prefix `probe_with_retry` gives a probe that exhausted its transport
 # retries. Classification below keys on it, so the two cannot drift apart.
 UNREACHABLE_PREFIX = "no response from "
 _MISSING_COLLECTION_MARKER = "answered HTTP 404"
+
+
+def closed_without_answer(exc: httpx.HTTPError) -> bool:
+    """True when the other end closed the connection and had said nothing.
+
+    A container runtime does that for a port nothing listens on yet, and Qdrant right after
+    it refused a request. Depending on the moment httpx calls it a reset (ReadError,
+    WriteError) or a RemoteProtocolError. That last one also stands for an answer that isn't
+    HTTP, which only its message tells apart.
+
+    Args:
+        exc: What httpx raised for the request.
+
+    Returns:
+        Whether it was closed without an answer.
+    """
+    if isinstance(exc, httpx.RemoteProtocolError):
+        return "without sending a response" in str(exc)
+    return isinstance(exc, (httpx.ReadError, httpx.WriteError))
+
+
+def never_answered(exc: httpx.HTTPError) -> bool:
+    """True for a failure that a later attempt can get past: nothing answered this one."""
+    return isinstance(exc, RETRYABLE_TRANSPORT_ERRORS) or closed_without_answer(exc)
 
 
 def is_unreachable(detail: str) -> bool:
@@ -89,7 +115,12 @@ async def probe_with_retry(
     while True:
         try:
             return await attempt()
-        except RETRYABLE_TRANSPORT_ERRORS as exc:
+        except httpx.HTTPError as exc:
+            if not never_answered(exc):
+                return False, (
+                    f"request to {target} failed and cannot be retried "
+                    f"({type(exc).__name__}: {exc}) — check the configured URL"
+                )
             reason = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
             wait = backoff * (2**attempt_n)
             elapsed = loop.time() - started
@@ -111,8 +142,3 @@ async def probe_with_retry(
             )
             await asyncio.sleep(wait)
             attempt_n += 1
-        except httpx.HTTPError as exc:
-            return False, (
-                f"request to {target} failed and cannot be retried "
-                f"({type(exc).__name__}: {exc}) — check the configured URL"
-            )
