@@ -271,7 +271,7 @@ def test_an_unattended_run_on_a_mac_touches_no_schedule(ctx_factory):
     run = MacRun("")
     ctx = ctx_factory(run=run, platform="darwin", assume_yes=True)
     assert offer_on_a_mac(ctx, assume_yes=True) == "skipped-unattended"
-    assert run.calls == [] and not launchd.present(ctx.home) and saved(ctx) is None
+    assert run.verbs() == [] and not launchd.present(ctx.home) and saved(ctx) is None
 
 
 def test_a_yes_that_waits_for_the_next_login_is_remembered(ctx_factory):
@@ -299,16 +299,10 @@ def test_a_macs_receipt_names_the_setting_and_no_crontab_line(outcome):
     )
 
 
-@pytest.mark.parametrize("broken", ["unreadable", "no login"])
-def test_an_unattended_update_on_a_mac_finishes_when_nothing_can_be_proposed(ctx_factory, broken):
-    if broken == "unreadable":
-        run, said = MacRun("", fail_read=True), "so it was left alone"
-    else:
-        # A line the update's own check missed: cron_present is stubbed off below.
-        run, said = MacRun(LINE, login=False), "only take over while someone is logged in"
-    ctx = ctx_factory(run=run, platform="darwin", assume_yes=True)
+def test_an_unattended_update_on_a_mac_finishes_when_nothing_can_be_proposed(ctx_factory):
+    ctx = ctx_factory(run=MacRun("", fail_read=True), platform="darwin", assume_yes=True)
     text, steps = update(ctx, "--yes", present=False)
-    assert said in " ".join(text.split())
+    assert "so it was left alone" in " ".join(text.split())
     assert pending.list_proposals(ctx) == [] and "Waiting for you" not in text
     assert ("updates", "waiting", "schedule-install") not in steps
 
@@ -338,22 +332,31 @@ def test_a_mac_with_an_unreadable_crontab_saves_no_answer(ctx_factory, answer):
     assert "EMB-62" in console.file.getvalue()
 
 
-def test_a_reinstall_over_ssh_renews_the_macs_cron_line(ctx_factory):
-    run = MacRun("30 7 * * * cd /old && .venv/bin/embeddington-setup --yes\n", login=False)
+@pytest.mark.parametrize("before", [None, "on", "off"])
+@pytest.mark.parametrize("outcome", ["refreshed", "unchanged"])
+def test_renewing_a_macs_line_saves_no_answer(ctx_factory, outcome, before):
+    run = MacRun(LINE)
     ctx = ctx_factory(run=run, platform="darwin", interactive=True)
-    outcome = offer_on_a_mac(ctx)
-    assert outcome == "installed" and saved(ctx) == "on"
-    assert run.tab == cron.cron_line(ctx.repo_root, env=ctx.env, home=ctx.home) + "\n"
-    assert not launchd.present(ctx.home)
-    assert "enabled (daily 06:00)" in cli._cron_receipt(outcome, "/x", platform="darwin")
+    if before:
+        settings.save(ctx, {"updates.enabled": before})
+    if outcome == "unchanged":
+        offer_on_a_mac(ctx)
+    assert offer_on_a_mac(ctx) == outcome
+    assert saved(ctx) == before and not launchd.present(ctx.home)
 
 
-def test_a_renewal_over_ssh_that_fails_says_the_line_still_runs(ctx_factory):
-    run = MacRun(LINE, login=False, fail_write=True)
-    ctx = ctx_factory(run=run, platform="darwin", interactive=True)
-    console = Console(file=io.StringIO(), width=200)
-    outcome = cli.offer_nightly(console, ctx, assume_yes=False, input_fn=lambda: "y")
-    text = console.file.getvalue()
-    assert outcome == "failed" and run.tab == LINE
-    assert "your crontab line is as it was. It may still name an old folder" in text
-    assert "weren't enabled" not in text and "receipt" not in text
+def test_an_unattended_run_leaves_a_line_alone_after_an_off(ctx_factory):
+    run = MacRun(LINE)
+    ctx = ctx_factory(run=run, platform="darwin", assume_yes=True)
+    settings.save(ctx, {"updates.enabled": "off"})
+    assert offer_on_a_mac(ctx, assume_yes=True) == "turned-off"
+    assert run.tab == LINE and run.verbs() == []
+
+
+@pytest.mark.parametrize("outcome", ["refreshed", "unchanged"])
+@pytest.mark.parametrize("time, shown", [("07:30", "on (daily 07:30)."), (None, "on.")])
+def test_a_macs_receipt_after_a_renewal_has_the_time_and_the_way_off(outcome, time, shown):
+    text = cli._cron_receipt(outcome, "/opt/emb", platform="darwin", time=time)
+    assert text == (
+        f"  Auto-updates: {shown} To turn them off: embeddington settings set updates.enabled off"
+    )

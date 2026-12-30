@@ -352,16 +352,19 @@ AGENT_RENEWED = "Auto-updates: the nightly schedule was renewed"
 MOVED_WRONG = "✗ Nightly updates: something went wrong, see the error above"
 
 
-def mac_update(monkeypatch, ctx, argv=("--update", "--yes")):
-    """One update with the production schedule steps and the real queue, on ``ctx``'s Mac."""
+def mac_update(monkeypatch, ctx, argv=("--update", "--yes"), input_fn=lambda: ""):
+    """One run with the production schedule steps and the real queue, on ``ctx``'s Mac."""
     monkeypatch.setattr(cli.sys, "platform", ctx.platform.replace("wsl2", "linux"))
     monkeypatch.setattr(cli.Path, "home", classmethod(lambda cls: ctx.home))
     real = cli._production_deps(ctx.repo_root, SimpleNamespace(yes=True), ctx.run)
     queue = cli._ProposalQueue(lambda: ctx)
     rec = Recorder(state=InstallState(True, True, True, True, True, True))
     deps = make_deps(rec)
-    for name in ("cron_present", "scheduler", "refresh_cron", "move_due"):
+    for name in ("cron_present", "cron_time", "scheduler", "refresh_cron", "move_due"):
         deps[name] = real[name]
+    deps["install_cron"] = lambda console, assume_yes, input_fn: cli.offer_nightly(
+        console, ctx, assume_yes=assume_yes, input_fn=input_fn
+    )
     deps["propose"], deps["waiting"] = queue.propose, queue.waiting
     deps["ensure_claude_wiring"] = lambda _c: WiringResult("present", "verified", "current")
     out = Console(file=io.StringIO(), force_terminal=False, width=1000)
@@ -370,7 +373,7 @@ def mac_update(monkeypatch, ctx, argv=("--update", "--yes")):
         list(argv),
         console=out,
         deps=deps,
-        input_fn=lambda: "",
+        input_fn=input_fn,
         on_step=lambda *a: steps.append(a),
     )
     return code, out.file.getvalue(), steps
@@ -557,3 +560,80 @@ def test_moved_says_nothing_about_a_schedule_a_mac_hasnt_got(ctx_factory, monkey
     ctx = mac(ctx_factory, MacRun(OTHERS))
     code, text, _steps = mac_update(monkeypatch, ctx, argv=("--moved",))
     assert code == 0 and "Nightly updates" not in text
+
+
+# --- a Mac's repair: the schedule that is there is renewed, never moved on the side ---------
+
+ON_AT_0730 = (
+    "Auto-updates: on (daily 07:30). To turn them off: "
+    "embeddington settings set updates.enabled off"
+)
+
+
+def old_line(ctx_factory, time="07:30"):
+    """The crontab of a Mac from before launchd, with a line from before the clone moved."""
+    return cron_job(ctx_factory, time).replace(str(ctx_factory().repo_root), "/old/emb")
+
+
+@pytest.mark.parametrize("argv", [("--repair",), ("--repair", "--yes")], ids=["attended", "yes"])
+@pytest.mark.parametrize("login", [True, False], ids=["desktop", "ssh"])
+@pytest.mark.parametrize("has", ["line", "agent", "both"])
+def test_a_repair_renews_a_macs_schedule_and_asks_nothing(
+    ctx_factory, monkeypatch, has, login, argv
+):
+    run = MacRun(OTHERS if has == "agent" else old_line(ctx_factory))
+    ctx = mac(ctx_factory, run)
+    if has != "agent":
+        pending.reject(ctx, pending.propose(ctx, "schedule-move", {}, why="").id)
+    if has != "line":
+        stale_agent(ctx)
+    run.login, asked = login, []
+    code, text, steps = mac_update(
+        monkeypatch, ctx, argv, input_fn=lambda *_: asked.append(True) or ""
+    )
+    assert code == 0 and asked == [] and "Set up daily auto-updates" not in text
+    assert ON_AT_0730 in text and "EMB-62" not in text
+    if has == "agent":
+        assert run.tab == OTHERS
+    else:
+        assert cron.installed_time(run) == "07:30"
+        assert str(ctx.repo_root) in run.tab and "/old/emb" not in run.tab
+    if has == "line":
+        assert agent_of(ctx) is None
+    else:
+        assert launchd.installed_time(ctx.home) == "07:30"
+        assert str(ctx.repo_root) in agent_of(ctx).decode()
+    assert moves(ctx) == [] and marked(steps) == []
+    assert settings.load(ctx).get("updates.enabled") is None
+
+
+@pytest.mark.parametrize("argv", [("--repair",), ("--repair", "--yes")], ids=["attended", "yes"])
+def test_a_repair_offers_a_mac_on_cron_the_move(ctx_factory, monkeypatch, argv):
+    run = MacRun(old_line(ctx_factory))
+    ctx = mac(ctx_factory, run)
+    code, text, steps = mac_update(monkeypatch, ctx, argv)
+    [move] = moves(ctx)
+    assert code == 0 and (move.params, move.why) == ({}, MOVE_WHY)
+    assert f"embeddington approve {move.id}" in text and ON_AT_0730 in text
+    assert marked(steps) == [("updates", "waiting", "schedule-move")]
+    assert agent_of(ctx) is None and cron.installed_time(run) == "07:30"
+
+
+def test_a_repair_after_an_off_offers_no_move(ctx_factory, monkeypatch):
+    before = old_line(ctx_factory)
+    run = MacRun(before)
+    ctx = mac(ctx_factory, run)
+    settings.save(ctx, {"updates.enabled": "off"})
+    code, text, steps = mac_update(monkeypatch, ctx, ("--repair", "--yes"))
+    assert code == 0 and "Auto-updates: off, as you chose." in text
+    assert moves(ctx) == [] and marked(steps) == [] and run.tab == before
+
+
+@pytest.mark.parametrize("platform", ["linux", "wsl2"])
+def test_a_repair_off_a_mac_looks_for_no_move(ctx_factory, monkeypatch, platform):
+    run = MacRun(cron_job(ctx_factory))
+    ctx = ctx_factory(run=run, platform=platform)
+    settings.save(ctx, {"updates.enabled": "off"})  # so that the offer itself reads nothing
+    code, _text, steps = mac_update(monkeypatch, ctx, ("--repair", "--yes"))
+    assert code == 0 and run.calls == []
+    assert moves(ctx) == [] and marked(steps) == []

@@ -404,7 +404,7 @@ def set_time(run, repo_root, time, *, which=None, platform=None, env=None, home=
     return "refreshed" if "refreshed" in (agent, outcome) else outcome
 
 
-def _line_kept(evidence=None):
+def _line_kept():
     """The error for a Mac's crontab line that couldn't be written anew."""
     return SetupError(
         "EMB-62",
@@ -412,7 +412,6 @@ def _line_kept(evidence=None):
         "old folder or container runtime.",
         "See that `crontab -e` can save (on macOS the Terminal app may need Full Disk "
         "Access), then try again.",
-        evidence=evidence,
     )
 
 
@@ -464,17 +463,6 @@ def refresh(console, run, repo_root, *, which=None, platform=None, env=None, hom
     return "absent"
 
 
-def _renew_line(run, repo_root, *, env, home):
-    """Write a Mac's crontab line anew, at the time the offer's question names."""
-    try:
-        return cron.install_cron_line(
-            run, repo_root, time=cron.DEFAULT_TIME, platform="darwin", env=env, home=home
-        )
-    except SetupError as err:
-        # cron's own words are about turning the updates on; here they already run.
-        raise _line_kept(err.evidence) from err
-
-
 def offer(
     console,
     run,
@@ -489,11 +477,14 @@ def offer(
 ):
     """Offer to turn the nightly update on; return the outcome. Never raises.
 
+    A Mac that has our agent or our crontab line isn't asked, attended or not: what is there
+    is renewed (`refresh`). A line becomes an agent only through a change the person approves.
+
     Args:
         console: rich Console.
         run: runner.run-compatible callable.
         repo_root: the clone root the job cd's into.
-        assume_yes: unattended: skip the whole step (no prompt, nothing read or changed).
+        assume_yes: unattended: no prompt, and nothing new is turned on.
         input_fn: prompt reader.
         platform: See the module docstring.
         default: What Enter answers (False for someone who turned the updates off).
@@ -501,9 +492,9 @@ def offer(
         home: The user's home directory (default: Path.home()).
 
     Returns:
-        `cron.install_cron`'s outcomes, or on a Mac "installed-next-login". A Mac with our
-        crontab line and no desktop login keeps cron: a yes renews the line. A Mac whose
-        crontab can't be read is shown why and isn't asked: "failed".
+        `cron.install_cron`'s outcomes; on a Mac also "installed-next-login", and `refresh`'s
+        for a schedule that was there. A Mac whose crontab can't be read is shown why and
+        isn't asked: "failed".
     """
     if not _is_mac(platform):
         return cron.install_cron(
@@ -517,16 +508,21 @@ def offer(
             env=env,
             home=home,
         )
+    unread = None
+    try:
+        line = _line_there(run)
+    except SetupError as err:
+        line, unread = False, err
+    if line or launchd.present(home):
+        return refresh(console, run, repo_root, platform=platform, env=env, home=home)
     if assume_yes:
         return "skipped-unattended"
     try:
         # Before the question: a saved "no" would be wrong while a line may still run.
-        line = _line_there(run)
+        if unread:
+            raise unread
         if not ui.confirm(console, cron.OFFER_QUESTION, default=default, input_fn=input_fn):
             return "declined"
-        if line and not desktop_login(run):
-            # Running the installer again over SSH must go on working.
-            return _renew_line(run, repo_root, env=env, home=home)
         return install(
             run,
             repo_root,

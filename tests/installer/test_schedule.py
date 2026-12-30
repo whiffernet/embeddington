@@ -148,7 +148,7 @@ def offer(run, home, platform="darwin", answer="y", **kw):
 def test_mac_offer_under_yes_touches_nothing(tmp_path):
     run = FakeRun()
     assert offer(run, tmp_path, assume_yes=True) == ("skipped-unattended", "", [])
-    assert run.calls == [] and not launchd.present(tmp_path)
+    assert [c["cmd"] for c in run.calls] == [["crontab", "-l"]] and not launchd.present(tmp_path)
 
 
 def test_mac_offer_a_no_changes_nothing(tmp_path):
@@ -185,6 +185,26 @@ def test_mac_offer_asks_nothing_about_a_crontab_it_cant_read(tmp_path, answer):
     outcome, text, asked = offer(run, tmp_path, answer=answer)
     assert outcome == "failed" and "EMB-62" in text and asked == []
     assert "Set up daily auto-updates" not in text
+
+
+@pytest.mark.parametrize("assume_yes", [True, False], ids=["unattended", "attended"])
+@pytest.mark.parametrize("has_agent, lined", [(True, False), (False, True), (True, True)])
+def test_mac_offer_renews_what_is_there_and_asks_nothing(tmp_path, has_agent, lined, assume_yes):
+    if has_agent:
+        old_agent(tmp_path)
+    machine = Machine(LINE if lined else "")
+    got = offer(machine, tmp_path, assume_yes=assume_yes)
+    assert got == ("refreshed", "", [])
+    assert launchd.present(tmp_path) is has_agent
+    assert ("/opt/emb" in machine.tab) is lined
+    assert offer(machine, tmp_path, assume_yes=assume_yes) == ("unchanged", "", [])
+
+
+def test_mac_offer_shows_why_the_line_couldnt_be_renewed(tmp_path):
+    machine = Machine(LINE, unwritable=True)
+    outcome, text, asked = offer(machine, tmp_path)
+    assert outcome == "failed" and asked == [] and machine.tab == LINE
+    assert LINE_KEPT in " ".join(text.split())
 
 
 def test_linux_offer_is_crons(tmp_path):

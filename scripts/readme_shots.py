@@ -741,6 +741,7 @@ def _install_deps(machine, console, stills):
         "install_cron": lambda con, assume_yes, input_fn: cron.install_cron(
             con, machine.run, CLONE, assume_yes=assume_yes, input_fn=input_fn
         ),
+        "move_due": lambda: False,
         "record_install_path": lambda: True,
         "write_shim": lambda: "written",
         "command_target_present": lambda: True,

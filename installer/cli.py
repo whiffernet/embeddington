@@ -244,12 +244,13 @@ def offer_nightly(console, ctx, *, assume_yes, input_fn):
     """The wizard's nightly-update step, minding what the person chose before.
 
     Someone who turned the nightly update off isn't asked again by an unattended run, and
-    at a terminal Enter leaves it off (#183). The answer is saved, so a later run knows.
+    at a terminal Enter leaves it off (#183). The answer is saved, so a later run knows; a
+    Mac's schedule that is only renewed is no answer.
 
     Args:
         console: rich Console.
         ctx: The EngineContext.
-        assume_yes: True for an unattended run, which never touches the schedule here.
+        assume_yes: True for an unattended run, which turns nothing on here.
         input_fn: prompt reader.
 
     Returns:
@@ -311,7 +312,7 @@ def _queue_move(console, deps, outcome):
     Args:
         console: rich Console.
         deps: the step-function bundle (needs "move_due" and "propose").
-        outcome: the refresh's outcome.
+        outcome: what the run did with the schedule so far.
 
     Returns:
         ``(outcome, waiting)``, as `_queue_schedule` does. A refused move leaves a
@@ -573,13 +574,15 @@ def _render_rows(console, results):
             console.print(f"  [yellow]{r.name}:[/yellow] {escape(r.fix)}")
 
 
-def _cron_receipt(outcome, repo_root, platform=None):
+def _cron_receipt(outcome, repo_root, platform=None, time=None):
     """Render the receipt's auto-updates line for an offer_nightly outcome.
 
     Args:
         outcome: the string offer_nightly returned.
         repo_root: the clone root (for the manual line when not enabled).
         platform: "darwin", "linux" or "wsl2" (default: sys.platform).
+        time: ``"HH:MM"`` of a Mac's schedule that was only renewed, or None when it isn't
+            known.
 
     Returns:
         A ready-to-print receipt fragment.
@@ -603,6 +606,11 @@ def _cron_receipt(outcome, repo_root, platform=None):
             "embeddington settings set updates.enabled on"
         )
     if (sys.platform if platform is None else platform) == "darwin":
+        if outcome in ("refreshed", "unchanged"):
+            return (
+                f"  Auto-updates: on{f' (daily {time})' if time else ''}. To turn them off: "
+                "embeddington settings set updates.enabled off"
+            )
         if outcome == "failed":
             return (
                 "  Auto-updates: not changed, see the error above. To enable later: "
@@ -2195,6 +2203,10 @@ def _install_body(console, deps, st, args, input_fn, cards, steps):
     cron_outcome, waiting = _queue_schedule(console, deps, cron_outcome)
     if waiting:
         steps.mark("waiting", "schedule-install")
+    elif cron_outcome != "turned-off":  # the receipt says it stays off: no change to it waits
+        cron_outcome, waiting = _queue_move(console, deps, cron_outcome)
+        if waiting:
+            steps.mark("waiting", "schedule-move")
 
     steps.begin("command")
     # Breadcrumb for the next bootstrap: without it, install.sh has no way to know this
@@ -2217,12 +2229,13 @@ def _install_body(console, deps, st, args, input_fn, cards, steps):
     retiring = _retiring_line(result)
     if retiring:
         data += "\n" + retiring
+    nightly_at = deps["cron_time"]() if cron_outcome in ("refreshed", "unchanged") else None
     console.print(
         f"  Install:   {_repo_root()}\n"
         f"  State:     {state_paths.resolve_state_dir(os.environ, Path.home())}\n"
         f"{data}\n"
         f"{_claude_receipt(wiring)}\n"
-        f"{_cron_receipt(cron_outcome, _repo_root())}\n"
+        f"{_cron_receipt(cron_outcome, _repo_root(), time=nightly_at)}\n"
         f"{command_line}\n"
         f"  Health:    embeddington-setup --check\n"
         f"  Leaving?   embeddington-setup --uninstall\n"
