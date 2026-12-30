@@ -163,6 +163,11 @@ elif me == "embeddington":
             rows[3].update(ok=False, detail="empty")
         if fault == "row-missing":
             del rows[3]
+        if fault == "row-unknown":
+            rows[3].update(ok=False, unknown=True, detail="not checked")
+        disk = {{"name": "store disk", "ok": fault not in ("disk-unknown", "disk-short"),
+                "detail": "a word on the space"}}
+        rows.append(disk | ({{"unknown": True}} if fault == "disk-unknown" else {{}}))
         preflight = [{{"name": "disk", "ok": fault != "preflight-red", "detail": ""}}]
         say({{"healthy": True, "preflight": preflight, "rows": rows}})
     if args[0] == "update":
@@ -317,6 +322,12 @@ def test_following_prints_what_changed_with_the_time_and_not_every_look(world, c
     assert "status --json" in out and out.count("status --json") == 2  # not once per look
 
 
+def test_space_that_cannot_be_measured_is_no_failure(world, capfd):
+    """On a Mac the stores' data is in a virtual machine, where the check can't look."""
+    assert _run(world, "disk-unknown") == 0
+    assert "    ?   store disk: a word on the space\n" in capfd.readouterr().out
+
+
 def test_it_waits_between_two_looks(world, monkeypatch):
     waited = []
     sleep = time.sleep
@@ -455,7 +466,8 @@ def test_the_rows_it_insists_on_are_the_ones_the_real_check_prints():
     from tests.installer.test_cli import Recorder, make_deps
 
     _preflight, rows, _healthy = cli._doctor_rows(make_deps(Recorder()))
-    assert ci.CORE_ROWS | {ci.CLAUDE_ROW} <= {name for name, _ok, _detail in rows}
+    names = {ci.CLAUDE_ROW, ci.MAY_BE_UNKNOWN}
+    assert ci.CORE_ROWS | names <= {name for name, _ok, _detail in rows}
 
 
 def test_the_installed_command_takes_every_option_the_script_gives_it(world):
@@ -499,6 +511,8 @@ FAULTS = {
     "other-run": "no install run any more; it was at check",
     "row-red": "stores: empty",
     "row-missing": "stores",
+    "row-unknown": "stores: not checked",
+    "disk-short": "store disk: a word on the space",
     "preflight-red": "disk",
     "not-registered": "mcp reach",
     "search-empty": "vector_search",

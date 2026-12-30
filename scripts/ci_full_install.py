@@ -50,6 +50,8 @@ PROJECT = "label=com.docker.compose.project=consumer"
 TURNED_DOWN = {"updates": "off", "path_entry": "no"}
 CORE_ROWS = {"consumer/.env", "containers", "embed", "stores", "cursor", "mcp deps", "mcp tools"}
 CLAUDE_ROW = "mcp reach"
+# On a Mac the stores' data is inside a virtual machine, so its free space can't be measured.
+MAY_BE_UNKNOWN = "store disk"
 CLAUDE_NAME = "embeddington-local"
 # The first start builds the search model's image and downloads the model and the release.
 # GitHub's Intel Mac took twelve times as long as its Linux machine to restore the graph.
@@ -271,15 +273,21 @@ def _judge(flow, result):
 
 
 def check(m):
-    """Every row of the health check must be ok, and the ones that matter must be there."""
+    """Every row of the health check must be ok, and the ones that matter must be there.
+
+    A row that couldn't be checked counts as not ok, except `MAY_BE_UNKNOWN`.
+    """
     doc = m.document(m.command, "check", "--json", ok=(0, 1))
     rows = [*doc.get("preflight", []), *doc.get("rows", [])]
+    excused = {r["name"] for r in rows if r["name"] == MAY_BE_UNKNOWN and r.get("unknown")}
+    if not m.has_claude:
+        excused.add(CLAUDE_ROW)
     for row in rows:
-        print(f"    {'ok ' if row['ok'] else 'RED'} {row['name']}: {row['detail']}")
+        mark = "ok " if row["ok"] else "?  " if row["name"] in excused else "RED"
+        print(f"    {mark} {row['name']}: {row['detail']}")
     missing = CORE_ROWS - {row["name"] for row in rows}
     if missing:
         raise Wrong(f"the check says nothing about: {', '.join(sorted(missing))}")
-    excused = set() if m.has_claude else {CLAUDE_ROW}
     red = [r for r in rows if not r["ok"] and r["name"] not in excused]
     if red or not doc.get("healthy"):
         raise Wrong(
