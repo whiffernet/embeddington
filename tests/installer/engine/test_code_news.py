@@ -219,6 +219,24 @@ def test_no_ssh_outlives_the_time_limit(ctx_factory, repos, tmp_path, monkeypatc
             os.kill(int(note.read_text()), signal.SIGKILL)
 
 
+@pytest.mark.parametrize(
+    "said, hinted",
+    [("git@example.invalid: Permission denied (publickey).", True), ("Connection refused", False)],
+)
+def test_an_ssh_key_that_is_not_loaded_is_named(ctx_factory, repos, tmp_path, said, hinted):
+    """`git pull` in a terminal would ask for the passphrase; the news can't."""
+    ssh = tmp_path / "ssh"
+    ssh.write_text(f"#!/bin/sh\necho '{said}' >&2\nexit 255\n")
+    ssh.chmod(0o755)
+    repos.git(repos.clone, "remote", "set-url", "origin", "ssh://example.invalid/r.git")
+    with pytest.raises(SetupError) as info:
+        look(ctx_factory(run=run, env={**repos.env, "GIT_SSH_COMMAND": str(ssh)}))
+    assert info.value.code == "EMB-13" and said in info.value.evidence.output_tail
+    hint = "If your SSH key has a passphrase, load it with ssh-add"
+    assert (hint in info.value.fix) is hinted
+    assert ("connection or proxy" in info.value.fix) is not hinted
+
+
 def test_bytes_that_are_not_utf_8(ctx, repos, tmp_path):
     old = (repos.origin / "CHANGELOG.md").read_bytes()
     (repos.origin / "CHANGELOG.md").write_bytes(b"- **NEW: caf\xe9**\n" + old)

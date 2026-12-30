@@ -160,10 +160,14 @@ def _fetched(ctx, remote, follows):
 
 
 def _unreachable(exit_code, said):
+    fix = "Check your connection or proxy, then try again."
+    if "permission denied (publickey" in said.lower():
+        # In a terminal `git pull` asks for the passphrase and works; here nothing may ask.
+        fix = "If your SSH key has a passphrase, load it with ssh-add, then try again."
     return SetupError(
         "EMB-13",
         "Couldn't ask the embeddington repository what is new.",
-        "Check your connection or proxy, then try again.",
+        fix,
         evidence=Evidence("git fetch", exit_code, said),
     )
 
