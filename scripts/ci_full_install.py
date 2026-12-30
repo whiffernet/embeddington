@@ -5,12 +5,18 @@ Every other test plays the machine: this one is the only proof that a new user e
 working install. It takes the checkout it is started from, installs it the way a person does,
 and stops at the first thing that isn't right:
 
-1. the plan, and an install with answers to it (one release, and no to every offer);
+1. the plan, and an install with answers to it (one release, and no to every offer), started
+   in the background and followed with ``status --json`` until it is over, as an AI assistant
+   does it. A second start right after the first may only say that it is already running;
 2. ``embeddington check``: every row must be ok;
 3. a search and a graph lookup, through the MCP server as Claude Code starts it;
-4. ``embeddington update`` onto a newer commit, which may not ask again, and the check again;
-   then once more onto one that changes the search model, whose container alone is replaced;
+4. ``embeddington update`` onto a newer commit, which may not ask again, and the check again,
+   in the background and followed the same way; then once more, in the foreground, onto one
+   that changes the search model, whose container alone is replaced;
 5. ``embeddington uninstall`` with the data: nothing may be left.
+
+While a run is followed, the job's log gets a line with the time whenever its step or its last
+line changes. When a step fails, it gets the end of the run's log and of the containers' logs.
 
 It ends by deleting embeddington's data, so it runs on a throwaway machine and nowhere else: a
 GitHub-hosted runner with no embeddington on it. There is no switch to override that. Standard
@@ -21,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -47,6 +54,10 @@ PATIENCE = 5 if sys.platform == "darwin" else 1
 INSTALL_TIMEOUT = PATIENCE * 50 * 60
 COMMAND_TIMEOUT = PATIENCE * 15 * 60
 SEARCH_TIMEOUT = PATIENCE * 3 * 60
+# A second start and a look at a run only ask how things are, and answer at once.
+QUICK_TIMEOUT = PATIENCE * 2 * 60
+# The seconds between two looks at a run that goes on by itself.
+ASK_EVERY = 10
 # The uninstall leaves its own folder to a script that starts a second later.
 GONE_TIMEOUT = PATIENCE * 30
 
@@ -65,12 +76,17 @@ class Machine:
         self.command = self.home / ".local" / "bin" / "embeddington"
         self.origin = self.work / "origin.git"
         self.release = None
+        self.run_log = None  # where a background run keeps its log, once one has said so
         self.has_claude = shutil.which("claude", path=self.env.get("PATH")) is not None
 
-    def run(self, *cmd, timeout=COMMAND_TIMEOUT, ok=(0,), **env):
-        """Run a command, its stderr straight into the job's log, and return its stdout."""
+    def run(self, *cmd, timeout=COMMAND_TIMEOUT, ok=(0,), quiet=False, **env):
+        """Run a command, its stderr straight into the job's log, and return its stdout.
+
+        ``quiet`` leaves the command itself out of the log.
+        """
         shown = " ".join(map(str, cmd))
-        print(f"  $ {shown}", flush=True)
+        if not quiet:
+            print(f"  $ {shown}", flush=True)
         try:
             done = subprocess.run(
                 [str(part) for part in cmd],
@@ -154,8 +170,63 @@ def install(m):
     said = {question: no for question, no in TURNED_DOWN.items() if question in asked}
     answers = m.work / "answers.json"
     answers.write_text(json.dumps({"releases": m.release, **said}))
-    command = ("bash", m.work / "install.sh", "--answers", answers, "--json")
-    m.document(*command, timeout=INSTALL_TIMEOUT, **source)
+    command = ("bash", m.work / "install.sh", "--answers", answers, "--background")
+    started = _start(m, *command, **source)
+    # Again while it goes, as after a start that was cut off: it may not start another.
+    again = m.document(*command, timeout=QUICK_TIMEOUT, **source)
+    same = again.get("check_with") == started["check_with"]
+    if again.get("already_running") is not True or not same:
+        raise Wrong(f"a second start didn't say that the install is already running: {again}")
+    _follow(m, "install", started)
+
+
+def _start(m, *cmd, **env):
+    """Run a command that starts a background run, and return its ``run-started`` document."""
+    started = m.document(*cmd, **env)
+    if started.get("kind") != "run-started":
+        raise Wrong(f"`{cmd[-1]}` didn't answer with a run-started document: {started}")
+    m.run_log = Path(started["log"])
+    return started
+
+
+def _follow(m, flow, started):
+    """Ask after a background run until it is over, and look that it went well."""
+    ask = shlex.split(started["check_with"])
+    print(f"  $ {started['check_with']}  (every {ASK_EVERY} s)", flush=True)
+    start, seen = time.monotonic(), (None, None)
+    while True:
+        run = m.document(*ask, timeout=QUICK_TIMEOUT, quiet=True).get("run")
+        if not run or run["flow"] != flow:
+            at = seen[0] or "no step yet"
+            raise Wrong(f"status shows no {flow} run any more; it was at {at}")
+        took = time.monotonic() - start
+        now = (run["step"], run["last_line"])
+        if now != seen:
+            seen = now
+            print(f"    {took:5.0f} s  {now[0] or '-'}: {now[1] or '-'}", flush=True)
+        if run["state"] != "running":
+            break
+        if took > INSTALL_TIMEOUT:
+            raise Wrong(
+                f"the {flow} took more than {INSTALL_TIMEOUT} seconds; it is at {now[0]}: {now[1]}"
+            )
+        time.sleep(ASK_EVERY)
+    if run["state"] != "finished":
+        raise Wrong(f"the {flow} run {run['state'] or 'cannot be read'} at {run['step']}")
+    _judge(flow, run["result"])
+
+
+def _judge(flow, result):
+    """The result of a run that is over must be a good one, with a receipt."""
+    code, receipt = result.get("exit_code"), result.get("receipt")
+    cards = [*result.get("errors", []), *filter(None, [result.get("error")])]
+    if code == 0 and not cards and receipt:
+        return
+    said = [f"{card['code']} {card['summary']}" for card in cards]
+    said += [waiting["title"] for waiting in result.get("pending", [])]
+    if not receipt:
+        said.append("an empty receipt")
+    raise Wrong(f"the {flow} ended with exit code {code}: {'; '.join(said)}")
 
 
 def check(m):
@@ -260,7 +331,7 @@ def update(m):
     new one has loaded the model again.
     """
     before = _embed(m)
-    _update_onto(m, "a newer commit")
+    _update_onto(m, "a newer commit", background=True)
     if _embed(m) != before:
         raise Wrong("the update replaced the embed container, and nothing in it had changed")
     _update_onto(m, "a newer search model", "consumer/embed/app.py")
@@ -277,7 +348,7 @@ def _embed(m):
     return found
 
 
-def _update_onto(m, message, changed=None):
+def _update_onto(m, message, changed=None, background=False):
     """Put a newer commit in the repo, update, and look that the install is on it and well."""
     edit = m.work / "edit"
     if not edit.exists():
@@ -289,7 +360,10 @@ def _update_onto(m, message, changed=None):
     m.git(edit, "push", "-q", "origin", "HEAD:main")
     newer = m.git(edit, "rev-parse", "HEAD")
     # Not 3 (an offer is waiting for a person): the install's answers turned them all down.
-    m.document(m.command, "update", "--yes", "--json", timeout=INSTALL_TIMEOUT)
+    if background:
+        _follow(m, "update", _start(m, m.command, "update", "--background", "--json"))
+    else:
+        m.document(m.command, "update", "--yes", "--json", timeout=INSTALL_TIMEOUT)
     if m.git(m.clone, "rev-parse", "HEAD") != newer:
         raise Wrong("the update didn't pull the newer commit")
     check(m)
@@ -361,7 +435,17 @@ def main(checkout=CHECKOUT, env=None):
 
 
 def _show_logs(m):
-    """What the containers said last, for whoever reads the job. It hides passwords and keys."""
+    """What the run and the containers said last, for whoever reads the job.
+
+    Both logs hide passwords and keys. A background run's raw output doesn't, so it is never
+    read here.
+    """
+    if m.run_log is not None:
+        try:
+            lines = m.run_log.read_text(encoding="utf-8", errors="replace").splitlines()
+            print("\n".join([f"-- the end of {m.run_log}", *lines[-60:]]))
+        except OSError as exc:
+            print(f"(no run log: {exc})")
     if m.command.exists():
         try:
             print(m.embeddington("logs", "--lines", "60"))

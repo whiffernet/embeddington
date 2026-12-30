@@ -10,15 +10,18 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import textwrap
 import threading
+import time
 from pathlib import Path
 
 import pytest
 
 from tests.installer.engine.conftest import ctx_factory  # noqa: F401 - a fixture
+from tests.installer.engine.test_json_purity import machine, run_json  # noqa: F401 - a fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location(
@@ -31,7 +34,7 @@ ON_A_RUNNER = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}
 
 # One program plays them all; FAULT names what goes wrong, WORLD is where it keeps its state.
 STAND_IN = r"""#!{python}
-import json, os, pathlib, shutil, subprocess, sys
+import json, os, pathlib, shlex, shutil, subprocess, sys
 fault, world = os.environ.get("FAULT", ""), pathlib.Path(os.environ["WORLD"])
 home = pathlib.Path(os.environ["HOME"]); clone = home / "embeddington"
 me, args = pathlib.Path(sys.argv[0]).name, sys.argv[1:]
@@ -41,6 +44,43 @@ stack = world / "stack"
 
 def say(doc, rc=0):
     print(json.dumps(doc)); sys.exit(rc)
+
+# What a background run says at each look: its step and its last line. The second is the first
+# again, and the last two differ only in one of the two.
+LOOKS = [("check", "looking"), ("check", "looking"), ("stack", "pulling"), ("stack", "starting"),
+         ("receipt", "starting")]
+going, run_log = world / "run", home / ".local/share/embeddington/run.log"
+
+def start(flow, result):
+    # Leaves a run behind for `status` to tell of, and says that it has started.
+    again = going.exists() and json.loads(going.read_text())["looks"] == 0
+    if not again:
+        going.write_text(json.dumps({{"flow": flow, "looks": 0, "result": result}}))
+        (run_log.parent / "background").mkdir(parents=True, exist_ok=True)
+        run_log.write_text("".join(f"run log line {{n}};\n" for n in range(100)))
+        (run_log.parent / "background/output.log").write_text("CANARY-not-masked\n")
+    command = str(home / "embeddington/.venv/bin/embeddington")
+    if again and fault == "second-elsewhere":
+        command += "-other"
+    say({{"kind": "nothing" if fault == "not-a-start" else "run-started", "flow": flow,
+         "already_running": again and fault != "second-run", "log": str(run_log),
+         "check_with": shlex.join([command, "status", "--json"])}})
+
+def look():
+    # The `run` of a status document, one look further on.
+    run = json.loads(going.read_text())
+    looks = run["looks"]
+    going.write_text(json.dumps({{**run, "looks": looks + 1}}))
+    over = looks >= len(LOOKS) - 1 and fault != "run-never-ends"
+    step, last_line = LOOKS[min(looks, len(LOOKS) - 1)]
+    state = "finished" if over else "running"
+    if fault == "run-stops" and looks >= 2:
+        step, last_line, state = "stack", "pulling", "stopped"
+    if fault == "no-run" and looks >= 2:
+        return None
+    return {{"flow": "update" if fault == "other-run" and looks >= 2 else run["flow"],
+             "state": state, "step": step, "last_line": last_line,
+             "result": run["result"] if state == "finished" else None}}
 
 if me == "docker":
     if fault == "no-runtime":
@@ -66,21 +106,30 @@ elif me == "installer":
              *([path] if fault == "not-on-path" else [])]}})
     answers = json.loads(pathlib.Path(args[args.index("--answers") + 1]).read_text())
     (world / "answers").write_text(json.dumps(answers))
+    if going.exists():
+        start("install", None)
     if fault == "install-fails":
         say({{"kind": "install-result", "error": {{"code": "EMB-31", "summary": "compose"}}}}, 1)
     if ("path_entry" in answers) != (fault == "not-on-path"):
         say({{"kind": "install-result", "error": {{"code": "EMB-73", "summary": "answers"}}}}, 1)
-    if fault == "install-waits":
-        say({{"kind": "install-result", "pending": ["schedule"]}}, 3)
     subprocess.run(["git", "clone", "-q", os.environ["EMBEDDINGTON_CLONE_URL"], clone], check=True)
     for place in (clone / ".venv/bin/embeddington", home / ".local/bin/embeddington",
                   clone / "mcp/run-server"):
         place.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(__file__, place); place.chmod(0o755)
     stack.touch(); (world / "registered").touch()
-    say({{"kind": "install-result"}})
+    result = {{"kind": "install-result", "exit_code": 0, "errors": [], "pending": [],
+              "receipt": [] if fault == "no-receipt" else ["Installed."]}}
+    if fault == "install-waits":
+        result.update(exit_code=3, pending=[{{"title": "Update every night"}}])
+    if fault == "run-fails":
+        card = {{"code": "EMB-35", "summary": "compose broke"}}
+        result.update(exit_code=1, errors=[card])
+    start("install", result)
 elif me == "embeddington":
     updated = (world / "updated").exists()
+    if args[0] == "status":
+        say({{"run": look()}})
     if args[0] == "check":
         rows = [{{"name": n, "ok": True, "detail": ""}} for n in
                 ("consumer/.env", "containers", "embed", "stores", "cursor", "mcp deps",
@@ -97,10 +146,17 @@ elif me == "embeddington":
         if fault != "update-pulls-nothing":
             subprocess.run(["git", "-C", clone, "pull", "-q", "--ff-only"], check=True)
         (world / "updated").touch()
+        result = {{"kind": "update-result", "exit_code": 0, "errors": [], "pending": [],
+                  "receipt": ["Updated."]}}
         if fault == "asks-again":
             waiting = [{{"id": "schedule-install-1", "title": "Update every night"}}]
-            say({{"kind": "update-result", "pending": waiting}}, 3)
-        say({{"kind": "update-result", "pending": []}}, 1 if fault == "update-fails" else 0)
+            result.update(exit_code=3, pending=waiting)
+        if fault == "update-fails":
+            result.update(exit_code=1)
+        if "--background" in args:
+            going.unlink()
+            start("update", result)
+        say(result, result["exit_code"])
     if args[0] == "uninstall":
         if fault != "data-stays":
             stack.unlink()
@@ -165,7 +221,8 @@ def world(tmp_path, monkeypatch):
     for name in ("installer", "docker", "claude"):
         (tool.parent / name).write_text(STAND_IN.format(python=sys.executable))
         (tool.parent / name).chmod(0o755)
-    home, state = tmp_path / "home", tmp_path / "state"
+    # A space: `check_with` is quoted for a shell, and only splits back as one would do it.
+    home, state = tmp_path / "my home", tmp_path / "state"
     home.mkdir()
     state.mkdir()
 
@@ -189,6 +246,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(ci, "QDRANT_URL", f"http://127.0.0.1:{qdrant.server_port}")
     monkeypatch.setattr(ci, "SEARCH_TIMEOUT", 5)
     monkeypatch.setattr(ci, "GONE_TIMEOUT", 0.3)
+    monkeypatch.setattr(ci, "ASK_EVERY", 0.01)
     env = {"HOME": str(home), "WORLD": str(state), "PATH": f"{tool.parent}:{os.defpath}"}
     yield type("World", (), dict(checkout=checkout, home=home, state=state, env=env))
     # Closing the socket under a server that still runs leaves its thread spinning: it slowed
@@ -218,8 +276,82 @@ def test_a_good_install_passes_every_step(world, capfd):
         "updates": "off",
     }
     mine = [args[0] for args in _calls(world, "embeddington")]
-    assert mine == ["check", "update", "check", "update", "check", "uninstall"]
+    looks = ["status"] * 5
+    assert mine == [*looks, "check", "update", *looks, "check", "update", "check", "uninstall"]
+    updates = [args for args in _calls(world, "embeddington") if args[0] == "update"]
+    assert updates == [["update", "--background", "--json"], ["update", "--yes", "--json"]]
+    starts = [args for args in _calls(world, "installer") if "--answers" in args]
+    assert len(starts) == 2 and starts[0] == starts[1] and starts[0][-1] == "--background"
     assert _calls(world, "embeddington")[-1] == ["uninstall", "--yes", "--really-delete-data"]
+
+
+def test_following_prints_what_changed_with_the_time_and_not_every_look(world, capfd):
+    assert _run(world) == 0
+    out = capfd.readouterr().out
+    said = re.findall(r"^ +\d+ s  (\w+): (\w+)$", out, re.M)
+    changes = [("check", "looking"), ("stack", "pulling"), ("stack", "starting")]
+    assert said == [*changes, ("receipt", "starting")] * 2  # the install, then the update
+    assert "status --json" in out and out.count("status --json") == 2  # not once per look
+
+
+def test_it_waits_between_two_looks(world, monkeypatch):
+    waited = []
+    sleep = time.sleep
+    monkeypatch.setattr(ci, "ASK_EVERY", 0.0123)
+    monkeypatch.setattr(ci.time, "sleep", lambda s: waited.append(s) or sleep(s))
+    assert _run(world) == 0
+    assert waited.count(0.0123) == 8  # four waits for five looks, in two runs
+
+
+def test_a_failed_run_shows_the_end_of_its_log_and_never_its_raw_output(world, capfd):
+    assert _run(world, "run-fails") == 1
+    out = capfd.readouterr().out
+    assert "run log line 99;" in out and "run log line 40;" in out
+    assert "run log line 39;" not in out
+    assert "CANARY-not-masked" not in out
+    assert ["logs", "--lines", "60"] in _calls(world, "embeddington")
+
+
+def test_the_fields_it_reads_are_in_documents_the_real_code_makes(
+    machine,  # noqa: F811
+    monkeypatch,
+    tmp_path,
+    capfd,
+):
+    """The stand-in's documents are made up, so have the real code make each of them."""
+    from installer import background
+    from installer.engine import cards, pending
+    from installer.errors import SetupError
+
+    monkeypatch.setattr(background, "_REPO_ROOT", tmp_path / "clone")
+    m = machine()
+    pending.propose(m.ctx, "path-entry", {}, why="because")
+    update = run_json(["update", "--json", "--yes"], m.deps, capfd)[1]
+    answers = tmp_path / "answers.json"
+    answers.write_text("{}")
+    install = run_json(["install", "--answers", str(answers), "--json"], m.deps, capfd)[1]
+    for result in (update, install):
+        assert {"exit_code", "errors", "receipt", "pending"} <= set(result)
+        assert result["receipt"] and result["pending"][0]["title"]
+    assert {"code", "summary"} <= set(cards.card(SetupError("EMB-31", "compose", "again")))
+    answers.write_text('{"releases": "nowhere"}')
+    refused = run_json(["install", "--answers", str(answers), "--json"], m.deps, capfd)[1]
+    assert refused["error"]["code"] == "EMB-73"
+
+    printed = tmp_path / "printed.json"
+    printed.write_text(json.dumps(update))
+    command = [sys.executable, "-c", "import sys; print(open(sys.argv[1]).read())", str(printed)]
+    started = background.start(m.ctx, "update", command)
+    assert started["kind"] == "run-started" and started["already_running"] is False
+    assert started["log"] and shlex.split(started["check_with"])[1:] == ["status", "--json"]
+    deadline = time.monotonic() + 30
+    while background.read(m.ctx.state_dir())["state"] == "running":
+        assert time.monotonic() < deadline, "the run never ended"
+        time.sleep(0.02)
+    run = run_json(["status", "--json"], m.deps, capfd)[1]["run"]
+    assert (run["flow"], run["state"]) == ("update", "finished")
+    assert {"step", "last_line"} <= set(run)
+    assert run["result"]["receipt"] == update["receipt"]
 
 
 def test_it_says_no_to_the_path_line_where_the_plan_asks_about_it(world):
@@ -253,7 +385,7 @@ def test_the_installed_command_takes_every_option_the_script_gives_it(world):
 
     assert _run(world, "command-stays") == 1  # fails at the very end, then asks for the logs
     asked = _calls(world, "embeddington")
-    assert {args[0] for args in asked} == {"check", "update", "uninstall", "logs"}
+    assert {args[0] for args in asked} == {"status", "check", "update", "uninstall", "logs"}
     asked += [["install", *args] for args in _calls(world, "installer")]
     for args in asked:
         command._build_parser().parse_args(args)  # exits when it doesn't know one
@@ -264,7 +396,16 @@ FAULTS = {
     "somebody-elses": "already",
     "no-release-list": "release",
     "install-fails": "EMB-31",
-    "install-waits": "exit code 3",
+    "install-waits": "exit code 3: Update every night",
+    "not-a-start": "run-started",
+    "second-run": "already running",
+    "second-elsewhere": "already running",
+    "run-stops": "the install run stopped at stack",
+    "run-fails": "exit code 1: EMB-35 compose broke",
+    "run-never-ends": "more than 1 seconds; it is at receipt: starting",
+    "no-receipt": "empty receipt",
+    "no-run": "no install run any more; it was at check",
+    "other-run": "no install run any more; it was at check",
     "row-red": "stores: empty",
     "row-missing": "stores",
     "preflight-red": "disk",
@@ -274,7 +415,7 @@ FAULTS = {
     "graph-empty": "kg_find_entities",
     "server-dies": "stopped",
     "server-hangs": "stopped",
-    "update-fails": "exit code 1",
+    "update-fails": "the update ended with exit code 1",
     "asks-again": "Update every night",
     "update-pulls-nothing": "pull",
     "embed-gone": "no container",
@@ -292,6 +433,8 @@ FAULTS = {
 def test_each_fault_turns_the_run_red_and_is_named(world, capfd, monkeypatch, fault, said):
     if fault == "server-hangs":
         monkeypatch.setattr(ci, "SEARCH_TIMEOUT", 1)
+    if fault == "run-never-ends":
+        monkeypatch.setattr(ci, "INSTALL_TIMEOUT", 1)
     assert _run(world, fault) == 1
     failed = [ln for ln in capfd.readouterr().out.splitlines() if ln.startswith("FAIL ")]
     assert len(failed) == 1 and said in failed[0]
@@ -349,5 +492,5 @@ def test_a_mac_gets_more_time(monkeypatch):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         limits[platform] = [getattr(module, n) for n in dir(module) if n.endswith("_TIMEOUT")]
-    assert len(limits["linux"]) == 4
+    assert len(limits["linux"]) == 5
     assert limits["darwin"] == [5 * seconds for seconds in limits["linux"]]
