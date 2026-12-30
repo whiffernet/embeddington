@@ -23,6 +23,7 @@ from installer.tui.widgets import CardView
 
 CHANGED_CODE = "EMB-72"  # the preview changed: offer a fresh one.
 TITLE_LIMIT = 200
+SAID_LIMIT = 600  # room for how to join the docker group, the longest a change says
 
 
 def _bullets(lines: list[str]) -> str:
@@ -31,7 +32,12 @@ def _bullets(lines: list[str]) -> str:
 
 
 class ReviewModal(ModalScreen["str | None"]):
-    """Preview a waiting change; dismisses ``applied``, ``rejected`` or None (not now)."""
+    """Preview a waiting change; dismisses ``applied``, ``rejected`` or None (not now).
+
+    Attributes:
+        said: What the applied change said, for whoever opened this to show: it can hold what
+            to do next, and the modal closes. Empty until then.
+    """
 
     BINDINGS = [Binding("escape", "not_now", "Not now")]
 
@@ -69,6 +75,7 @@ class ReviewModal(ModalScreen["str | None"]):
         self.bridge = bridge
         self.proposal_id = proposal_id
         self.prepared: PreparedApproval | None = None
+        self.said = ""
         self.working = False  # True only while approve or reject runs: then closing is blocked
         self.closed = False  # set once dismissed, so a late worker result is dropped
 
@@ -117,10 +124,11 @@ class ReviewModal(ModalScreen["str | None"]):
             self.app.call_from_thread(self._log_line, line)
 
         try:
-            self.bridge.approve(prepared, on_line=stream)
+            applied = self.bridge.approve(prepared, on_line=stream)
         except BridgeError as err:
             self.app.call_from_thread(self._show_error, err.card)
             return
+        self.said = one_line(applied.result or "", limit=SAID_LIMIT)
         self.app.call_from_thread(self._finish, "applied")
 
     @work(thread=True, group="review")

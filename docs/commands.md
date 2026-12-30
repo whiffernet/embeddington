@@ -184,6 +184,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 - `embeddington propose KIND [key=value ...]` (`--why TEXT`, `--json`): put a change in
   Pending. This is how Claude asks; it never applies the change.
 - `embeddington approve ID`: show the change as it stands now and apply it if you say yes.
+  Its last line says what was done, and what is left to do: a container runtime that was just
+  installed usually has to be opened, or to let your user in, before the install can use it.
   It needs a terminal; without one it exits 3 and prints what to run. An id nobody
   proposed is [EMB-81](troubleshooting.md#emb-81). Where `embeddington` isn't on your `PATH`
   yet, the messages that ask you to run this give its full path.

@@ -174,6 +174,30 @@ def _start_cmd(which):
 
 # Puts a user in the group that may use Docker on Linux; the user's name comes last.
 _JOIN_GROUP = ("sudo", "usermod", "-aG", "docker")
+# What is wrong when Docker runs and doesn't let this user in. EMB-21 says it here, and an
+# approved install of Docker Engine ends in the same words (`installer.engine.appliers`).
+REFUSES = "Docker is running, but it refuses your user: only the docker group may use it."
+# How to start Docker Engine by hand, with systemd and without (WSL2 often has none).
+START_ENGINE = "`sudo systemctl start docker` (or `sudo service docker start`)"
+
+
+def group_fix(*, joined=False):
+    """How a user gets into the docker group, for a Docker that `REFUSES` them.
+
+    Args:
+        joined: True when `_JOIN_GROUP` has just been run, so it isn't asked for.
+
+    Returns:
+        The sentences. They end with why it can seem not to have worked: a group counts for
+        what is started after the next login.
+    """
+    join = f"Add your user to the group: `{' '.join(_JOIN_GROUP)} $USER`. "
+    return (
+        ("" if joined else join)
+        + "The group counts only after you log out and back in (or run `newgrp docker`, for that "
+        "one terminal). A program that is open already, such as an AI assistant, has to be "
+        "started again too."
+    )
 
 
 def _refused(detail="", *, joined=False):
@@ -181,21 +205,15 @@ def _refused(detail="", *, joined=False):
 
     Args:
         detail: What docker said and where, shown under the summary.
-        joined: True when `_JOIN_GROUP` has just been run, so the fix doesn't ask for it.
+        joined: As for `group_fix`.
 
     Returns:
-        The SetupError. Its fix ends with why it can seem not to have worked: a group counts
-        for what is started after the next login.
+        The SetupError.
     """
-    headline = "Docker is running, but it refuses your user: only the docker group may use it."
-    join = f"Add your user to the group: `{' '.join(_JOIN_GROUP)} $USER`. "
     return SetupError(
         "EMB-21",
-        f"{headline}\n\n{detail}" if detail else headline,
-        ("" if joined else join)
-        + "The group counts only after you log out and back in (or run `newgrp docker`, for that "
-        "one terminal). A program that is open already, such as an AI assistant, has to be "
-        "started again too. Then re-run the installer.",
+        f"{REFUSES}\n\n{detail}" if detail else REFUSES,
+        f"{group_fix(joined=joined)} Then re-run the installer.",
     )
 
 
@@ -490,8 +508,8 @@ def _linux_ladder(
         != "ok"
     ):
         console.print(
-            "[yellow]Start the daemon yourself[/yellow] (`sudo systemctl start docker` or "
-            "`sudo service docker start`) — I'll wait. Press Enter when you've kicked it."
+            f"[yellow]Start the daemon yourself[/yellow], with {START_ENGINE} — I'll wait. "
+            "Press Enter when you've kicked it."
         )
         if not assume_yes:
             input_fn()

@@ -578,6 +578,32 @@ def test_the_pause_says_what_comes_after_the_answer(tmp_path, status, says):
     run_app(app, scenario)
 
 
+def test_the_pause_keeps_what_the_approved_change_said(tmp_path):
+    """A new runtime seldom answers yet: pressing Continue install at once would only wait."""
+    bridge = FakeBridge()
+    bridge.add_proposal(RUNTIME_ID, "runtime-install", "Install OrbStack")
+    bridge.approval_result = "Installed OrbStack. Open it once [b]first[/b]."
+    runner = FakeFlowRunner(state_dir=tmp_path).script(result(3, paused_doc()))
+    app = run_host(runner, bridge=bridge)
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: mounted(app.screen, "#review-0"))
+        screen = app.screen
+        await press_button(pilot, screen, "#review-0")
+        await wait_until(pilot, lambda: on_top(app, ReviewModal))
+        modal = app.screen
+        await wait_until(pilot, lambda: not modal.query_one("#approve", Button).disabled)
+        await press_button(pilot, modal, "#approve")
+        await wait_until(pilot, lambda: screen.query_one("#continue", Button).display)
+        said = str(screen.query_one("#turn-says", Static).render())
+        assert said == (
+            "Approved. Installed OrbStack. Open it once [b]first[/b]. "
+            "Press Continue install when you're ready."
+        )
+
+    run_app(app, scenario)
+
+
 @pytest.mark.parametrize(
     "name",
     [

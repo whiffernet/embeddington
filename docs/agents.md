@@ -90,14 +90,14 @@ go wrong, unless it's what they chose: tell the person, with what it says to do.
 
 ## 7. Hand over what waits
 
-`embeddington pending --json` lists it: each change under `pending` has a `why`, the command `approve_with`
-and a `preview` with a `title`, `steps` and what is true `before` and `after`. It can be a container runtime,
-a company certificate, daily updates, a line in the shell profile or Claude Desktop's config. Tell the person
-what each one does and all it asks of them: OrbStack, for one, has to be opened once. Then hand over
+`embeddington pending --json` lists it. Each change has a `why`, a command `approve_with` and a `preview` with
+a `title`, `steps`, `before` and `after`. It can be a container runtime, a certificate, daily updates, a line
+in the shell profile or Claude Desktop's config. Say what each does and asks of the person. Hand over
 `approve_with` as given, or with the path in `check_with` if their terminal doesn't find `embeddington`:
 
 > This needs your OK. Run this in your own terminal: `APPROVE_WITH`. It shows what will change and asks you.
 
+The last line it prints says what is left to do before step 4, such as opening OrbStack or signing in again.
 Approving takes a person at a terminal. That is a guardrail, not a security boundary: you could get around it.
 Don't. For a certificate, `before` has its name. They should say yes only if they know it as their company's
 or their security software's: whoever holds it can read and change what that one container downloads. If they

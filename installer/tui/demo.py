@@ -508,6 +508,7 @@ class FakeBridge:
         fail: Method name -> what it raises: an EMB code, a card dict or a BridgeError.
         setting_values: The current value of each setting.
         proposals: Every proposal, resolved ones included.
+        approval_result: What an approved change says it did.
         installed_value: What `installed` answers.
         retires_on_value: What `retires_on` answers (None: the feed has no end date).
         findings_data, plan_data, status_data, metrics_data, history_data, cards_data,
@@ -550,6 +551,7 @@ class FakeBridge:
                 why="an unattended run set updates.enabled",
             )
         ]
+        self.approval_result = "This is the demo: nothing was changed."
         self.installed_value = installed
         self.retires_on_value: str | None = None
         self.findings_data = list(FINDINGS)
@@ -733,7 +735,7 @@ class FakeBridge:
         proposal.status, proposal.resolved_at, proposal.result = (
             "applied",
             DEMO_NOW.isoformat(),
-            "done",
+            self.approval_result,
         )
         return dataclasses.replace(proposal)
 

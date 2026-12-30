@@ -29,7 +29,8 @@ need the address: `/embeddington-install` and `/embeddington-update` do the same
 **What stays yours to approve:** installing a container runtime, trusting your company's
 certificate, turning on nightly updates, a line in your shell profile, and changes to Claude
 Desktop's config. Claude can only put those in Pending. Look at them in the app, under Pending, or
-run the command it gives you, in your own terminal; you see what will change before you say yes.
+run the command it gives you, in your own terminal; you see what will change before you say yes,
+and afterwards what is left to do, such as opening OrbStack once.
 ([It's a guardrail, not a security boundary](commands.md#the-change-levels).)
 
 What Claude is told to do, and never to do, is one short page: [agents.md](agents.md).

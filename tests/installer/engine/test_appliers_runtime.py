@@ -53,9 +53,8 @@ def test_runtime_install_preview_lists_exact_commands(ctx_factory, monkeypatch):
     assert mac.steps == ["brew install --cask orbstack"]
     assert mac.undo == "brew uninstall --cask orbstack"
     monkeypatch.setattr(appliers, "_read_os_release", lambda: UBUNTU)
-    linux = RuntimeInstall().preview(
-        _ctx(ctx_factory, platform="linux"), {"runtime": "docker-engine"}
-    )
+    bare = dataclasses.replace(_ctx(ctx_factory, platform="linux"), exists=lambda _p: False)
+    linux = RuntimeInstall().preview(bare, {"runtime": "docker-engine"})
     assert linux.steps == ["sudo apt-get install -y docker.io docker-compose-v2"]
     assert "sudo apt-get remove -y docker.io docker-compose-v2" in linux.undo
 

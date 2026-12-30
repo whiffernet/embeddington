@@ -738,6 +738,9 @@ The name you gave isn't a setting or a change embeddington knows, it's one you c
 read, or the value isn't allowed for it. The message lists what is available. Check the
 spelling and try again.
 
+For a container runtime it can also say that it is installed already. Installing it again
+wouldn't help: the message says what it needs before it answers, such as opening OrbStack once.
+
 <a id="emb-73"></a>
 ### EMB-73 — answers don't match the plan
 

@@ -9,8 +9,8 @@ pushes the buttons off a small screen.
 **Review** (or Enter on a row) opens the `ReviewModal`, which is the only way a change is
 approved or rejected: this tab never approves or rejects anything itself. **Reject** opens
 the same review (on Not now), so the person sees the change first and rejects it there.
-After a review closes the list and every tab's counts are read again (the nav label
-reads ``Pending (N)`` while N changes wait).
+After a review closes, a notice shows what the applied change said, and the list and every
+tab's counts are read again (the nav label reads ``Pending (N)`` while N changes wait).
 
 A failed read shows its own error card in place of the list. Proposal text (titles, who,
 why, results) is untrusted: it is cleaned, shown as plain `Text` and never read as markup.
@@ -37,12 +37,13 @@ from installer.tui.control.common import (
     relative_time,
     unexpected_card,
 )
-from installer.tui.review import ReviewModal
+from installer.tui.review import SAID_LIMIT, ReviewModal
 from installer.tui.widgets import CardView
 
 EMPTY_TEXT = "Nothing waiting for you."
 READING = "Reading…"
 WAITING = "pending"  # the engine's status word for a change nobody has decided yet
+READING_SPEED = 15  # characters a second: how long a notice stays up
 # Column widths: they fit 80 columns; the detail area under the table has the full text.
 WIDTHS = {"title": 22, "who": 12, "when": 14, "why": 18}
 RESOLVED_WIDTHS = {"title": 18, "who": 10, "when": 14, "why": 8, "status": 9}
@@ -250,7 +251,7 @@ class PendingTab(Vertical):
             lines.append(f"Why: {why}")
         status = one_line(getattr(proposal, "status", "") or "", limit=20)
         if status and status != WAITING:
-            result = one_line(getattr(proposal, "result", "") or "", limit=200)
+            result = one_line(getattr(proposal, "result", "") or "", limit=SAID_LIMIT)
             lines.append(f"Status: {status}" + (f" ({result})" if result else ""))
         box = detail.first()
         box.remove_children()
@@ -305,13 +306,20 @@ class PendingTab(Vertical):
         if proposal is None or self._reviewing or not self.is_attached:
             return
         self._reviewing = True
-        self.app.push_screen(ReviewModal(self.bridge, proposal.id), self._review_closed)
+        modal = ReviewModal(self.bridge, proposal.id)
+        self.app.push_screen(modal, lambda result: self._review_closed(result, modal.said))
 
-    def _review_closed(self, result: str | None) -> None:
-        """The review closed: read again, and tell the other tabs when something was decided."""
+    def _review_closed(self, result: str | None, said: str) -> None:
+        """The review closed: show what an applied change said, and read the list again.
+
+        The other tabs hear of it when something was decided.
+        """
         self._reviewing = False
         if not self.is_attached:
             return
+        if said:
+            seconds = max(5, len(said) / READING_SPEED)
+            self.app.notify(said, timeout=seconds, markup=False)
         self.refresh_data()
         if result is not None:
             self.post_message(FlowFinished("review"))

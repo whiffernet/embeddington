@@ -477,7 +477,7 @@ def apply_prepared(ctx, prepared):
         err = cards.unexpected_error(exc)
         _resolve(ctx, proposal, "failed", f"{err.code} {err.friendly}")
         raise err from exc
-    if not change.is_done(ctx, proposal.params):
+    if not getattr(change, "took", change.is_done)(ctx, proposal.params):
         values = (f"{key}={value}" for key, value in proposal.params.items())
         again = path_shim.person_command("propose", proposal.kind, *values, env=ctx.env)
         shown = f": {again}" if display.copyable(again) else "."
@@ -515,9 +515,9 @@ def approve(ctx, id):
     proposed against has changed, the person is told before seeing the current preview.
     A no (the default) leaves it waiting. The preview and the apply share one pinned
     clock reading, so the backup the preview names is the one made. After applying, the
-    change is checked again; if it still isn't in place it is marked failed. Once it is
-    applied (or found already done), every waiting rival it ends is withdrawn
-    (`_withdraw_rivals`) and the setting it stands for is saved.
+    change is checked again (by its ``took``, if it has one); if it didn't take it is marked
+    failed. Once it is applied (or found already done), every waiting rival it ends is
+    withdrawn (`_withdraw_rivals`) and the setting it stands for is saved.
 
     Args:
         ctx: The EngineContext. ``--yes`` / ``EMBEDDINGTON_YES`` never answers for the

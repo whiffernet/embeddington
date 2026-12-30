@@ -19,7 +19,7 @@ import pytest
 
 from installer import cli, command, desktop, disk_room, docker_ladder, docker_probe
 from installer.claude_step import WiringResult
-from installer.engine import cards, findings, jsonout, plan, progress, settings
+from installer.engine import appliers, cards, findings, jsonout, plan, progress, settings
 from installer.engine.levels import Level
 from installer.errors import SetupError
 from installer.runner import RunResult
@@ -519,6 +519,14 @@ def test_after_a_stop_for_a_container_runtime_only_use_goes_on(
     [card] = doc["errors"]
     assert card["code"] == "EMB-21" and "refuses your user" in card["summary"]
     assert "usermod -aG docker" in card["fix"] and "AI assistant" in card["fix"]
+
+
+def test_an_approved_runtime_can_leave_something_to_do():
+    """It is installed then, and doesn't answer: going straight on to step 4 would only fail."""
+    for runtime in ("orbstack", "docker-engine"):
+        assert appliers._what_is_missing(runtime, [])[1].endswith("then start the install again.")
+    said = _prose("Hand over what waits")
+    assert "The last line it prints says what is left to do before step 4" in said
 
 
 def test_a_server_that_does_not_answer_claude_shows_only_in_its_row(machine, capfd):  # noqa: F811

@@ -37,6 +37,7 @@ CANDIDATE_PATHS = (
     "/usr/local/bin/docker",  # Docker Desktop's symlink, Colima on Intel
     "/opt/homebrew/bin/docker",  # Homebrew on Apple silicon (Colima's client)
     "/Applications/Docker.app/Contents/Resources/bin/docker",  # Desktop, symlinks declined
+    "/Applications/OrbStack.app/Contents/MacOS/xbin/docker",  # OrbStack, never opened yet
     "/usr/bin/docker",  # distro packages
 )
 
@@ -125,6 +126,8 @@ class Runtime:
         compose_version: The `docker compose` plugin version, when present.
         supported: False for runtimes we don't run the stack on yet.
         detail: A short plain-words note.
+        refuses_user: True when it runs and only this user may not use it: they aren't in the
+            ``docker`` group (Linux and WSL2; see `refuses_this_user`).
     """
 
     name: str
@@ -137,6 +140,7 @@ class Runtime:
     compose_version: str | None
     supported: bool
     detail: str
+    refuses_user: bool = False
 
 
 # What people call each runtime. ``unknown`` is a docker command that isn't known to belong
@@ -164,8 +168,8 @@ def runtime_name(name):
     return RUNTIME_NAMES.get(name, name)
 
 
-def _name_runtime(context, binary, platform):
-    """Name a runtime by its context first, then by where its binary lives."""
+def _name_runtime(context, binary, platform, said=""):
+    """Name a runtime by its context, then by where its binary lives, then by what it dialed."""
     ctx = (context or "").lower()
     if ctx.startswith("orbstack"):
         return "orbstack"
@@ -178,12 +182,14 @@ def _name_runtime(context, binary, platform):
     if ctx == "default" and platform in ("linux", "wsl2"):
         return "docker-engine"
     path = str(binary)
-    if ".orbstack" in path:
+    if ".orbstack" in path or "OrbStack.app" in path:
         return "orbstack"
     if ".rd/" in path:
         return "rancher-desktop"
     if "Docker.app" in path or ".docker/bin" in path:
         return "docker-desktop"
+    if platform in ("linux", "wsl2") and _ENGINE_SOCKET in said.lower():
+        return "docker-engine"
     return "unknown"
 
 
@@ -264,7 +270,7 @@ def find_runtimes(ctx, *, clock=None):
             continue
         contexts = listed or [(None, True)]
         for name, current in contexts:
-            answering, ms, server, detail = False, None, None, "didn't answer"
+            answering, ms, server, detail, said = False, None, None, "didn't answer", ""
             if probes >= INFO_PROBE_BUDGET:
                 detail = "not probed (probe limit reached)"
             else:
@@ -279,16 +285,23 @@ def find_runtimes(ctx, *, clock=None):
                 except subprocess.TimeoutExpired:
                     res = None
                     detail = "no answer in time"
-                if res is not None and res.rc == 0:
+                if res is not None:
+                    said = res.err or ""
+                # The version, not only rc: before 28, docker ends an `info` that has a format
+                # with 0 when nothing answered it, and says so on stderr alone.
+                if res is not None and res.rc == 0 and res.out.strip():
                     answering = True
                     ms = round((clock() - started) * 1000)
-                    server = res.out.strip() or None
+                    server = res.out.strip()
                     detail = "answering"
                 elif res is not None and res.rc == RC_TIMEOUT:
                     detail = "no answer in time"
+            refuses = (
+                not answering and ctx.platform in ("linux", "wsl2") and refuses_this_user(said)
+            )
             runtimes.append(
                 Runtime(
-                    name=_name_runtime(name, binary, ctx.platform),
+                    name=_name_runtime(name, binary, ctx.platform, said),
                     binary=binary,
                     context=name,
                     current=current,
@@ -298,6 +311,7 @@ def find_runtimes(ctx, *, clock=None):
                     compose_version=compose,
                     supported=True,
                     detail=detail,
+                    refuses_user=refuses,
                 )
             )
     podman = ctx.which("podman")
@@ -332,6 +346,19 @@ def rank_runtimes(runtimes):
         return (1, False, 0)
 
     return sorted(runtimes, key=key)
+
+
+def installed(runtimes, name):
+    """Whether a runtime is on this machine, answering or not.
+
+    Args:
+        runtimes: Runtime list from `find_runtimes`.
+        name: A `Runtime.name`, such as ``orbstack``.
+
+    Returns:
+        True when one of them has that name.
+    """
+    return any(rt.name == name for rt in runtimes)
 
 
 def docker_info(run, *, timeout=DEFAULT_INFO_TIMEOUT):
@@ -413,6 +440,10 @@ def diagnose(run, info, *, env=None):
     )
 
 
+# Where Docker Engine listens, as docker names it: under /run, or /var/run, which leads there.
+_ENGINE_SOCKET = "/run/docker.sock"
+
+
 def refuses_this_user(said):
     """Whether docker's own words are that it runs and this user may not use it.
 
@@ -427,8 +458,7 @@ def refuses_this_user(said):
         True when a line has both "permission denied" and that socket.
     """
     return any(
-        "permission denied" in line and "/run/docker.sock" in line
-        for line in said.lower().splitlines()
+        "permission denied" in line and _ENGINE_SOCKET in line for line in said.lower().splitlines()
     )
 
 
