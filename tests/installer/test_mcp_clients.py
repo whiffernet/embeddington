@@ -111,3 +111,93 @@ def test_an_oversized_file_is_trimmed_on_the_next_record(tmp_path):
     got = mcp_clients.read_clients(env=env)
     assert len(got) == 20
     assert "fresh" in got and "unparseable" not in got and "c29" in got and "c0" not in got
+
+
+# --- which install answered (#173) ----------------------------------------------------
+
+
+LATER = NOW + timedelta(minutes=5)
+
+
+def _entry(tmp_path):
+    return mcp_clients.read_clients(env=_env(tmp_path))["claude-ai"]
+
+
+def _connect(tmp_path, server, at):
+    mcp_clients.record_client("claude-ai", "1", server=server, env=_env(tmp_path), now=at)
+
+
+def test_two_servers_that_share_a_state_folder_each_keep_their_own_connection(tmp_path):
+    one, two = tmp_path / "one", tmp_path / "two"
+    _connect(tmp_path, str(one), NOW)
+    _connect(tmp_path, str(two), LATER)
+    entry = _entry(tmp_path)
+    assert entry == {
+        "last_seen": LATER.isoformat(),
+        "version": "1",
+        "servers": {str(one): NOW.isoformat(), str(two): LATER.isoformat()},
+    }
+    assert mcp_clients.seen_by(entry, one) == (NOW.isoformat(), True)
+    assert mcp_clients.seen_by(entry, two) == (LATER.isoformat(), True)
+    assert mcp_clients.seen_by(entry, tmp_path / "three") is None
+
+
+def test_an_entry_keeps_at_most_five_servers_and_drops_the_least_recently_seen(tmp_path):
+    for i in range(mcp_clients.MAX_SERVERS):
+        _connect(tmp_path, f"/clones/{i}", NOW + timedelta(minutes=i))
+    _connect(tmp_path, "/clones/0", NOW + timedelta(hours=1))  # seen again: no longer the oldest
+    _connect(tmp_path, "/clones/new", NOW + timedelta(hours=2))
+    assert mcp_clients.MAX_SERVERS == 5
+    assert set(_entry(tmp_path)["servers"]) == {
+        "/clones/0",
+        "/clones/2",
+        "/clones/3",
+        "/clones/4",
+        "/clones/new",
+    }
+
+
+def test_an_older_server_writes_the_entry_without_servers_and_the_next_one_goes_on(tmp_path):
+    """The old module knows nothing of `servers`, so its write takes them away."""
+    _connect(tmp_path, "/clones/new", NOW)
+    mcp_clients.record_client("claude-ai", "1", env=_env(tmp_path), now=LATER)
+    entry = _entry(tmp_path)
+    assert entry == {"last_seen": LATER.isoformat(), "version": "1"}
+    assert mcp_clients.seen_by(entry, "/clones/new") == (LATER.isoformat(), False)
+
+    again = LATER + timedelta(minutes=1)
+    _connect(tmp_path, "/clones/new", again)
+    assert mcp_clients.seen_by(_entry(tmp_path), "/clones/new") == (again.isoformat(), True)
+
+
+@pytest.mark.parametrize("servers", [None, [], ["/clones/one"], "/clones/one", 7, {}])
+def test_servers_that_are_no_mapping_name_no_server(tmp_path, servers):
+    entry = {"last_seen": NOW.isoformat(), "version": "1", "servers": servers}
+    assert mcp_clients.seen_by(entry, "/clones/one") == (NOW.isoformat(), False)
+    (tmp_path / "mcp_clients.json").write_text(json.dumps({"claude-ai": entry}))
+    _connect(tmp_path, "/clones/one", LATER)
+    assert _entry(tmp_path)["servers"] == {"/clones/one": LATER.isoformat()}
+
+
+def test_a_symlink_to_the_clone_is_the_same_clone(tmp_path):
+    clone, link = tmp_path / "clone", tmp_path / "link"
+    clone.mkdir()
+    link.symlink_to(clone)
+    for recorded, asked in ((clone, link), (link, clone)):
+        entry = {"last_seen": NOW.isoformat(), "servers": {str(recorded): NOW.isoformat()}}
+        assert mcp_clients.seen_by(entry, asked) == (NOW.isoformat(), True)
+
+
+def test_a_moved_clones_old_connections_are_no_longer_its_own(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    _connect(tmp_path, str(old), NOW)
+    old.rename(new)
+    entry = _entry(tmp_path)
+    assert mcp_clients.seen_by(entry, new) is None
+    assert mcp_clients.seen_by(entry, old) == (NOW.isoformat(), True), "compared as it's written"
+
+
+def test_a_folder_no_path_can_hold_is_only_another_server():
+    entry = {"last_seen": NOW.isoformat(), "servers": {"/clones/\0": NOW.isoformat()}}
+    assert mcp_clients.seen_by(entry, "/clones/one") is None

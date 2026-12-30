@@ -694,6 +694,9 @@ def _consumer_managed() -> bool:
 async def _isolation_sanity_check() -> None:
     """Verify the MCP's runtime configuration is safe to expose tools.
 
+    Logs first which collection and embed index this server uses, so the log says it
+    even when the start is refused.
+
     Checks before exposing tools:
       - FATAL: the configured Qdrant URL can serve all allowlisted Qdrant
         collections, AND the /embed endpoint answers with correctly-sized
@@ -723,6 +726,13 @@ async def _isolation_sanity_check() -> None:
     above, this one never raises out of this function; it only logs.
     """
     global _lexical_status
+
+    logger.info(
+        "Serving collection %r with embed index %r. Allowed: %s",
+        config.DEFAULT_QDRANT_COLLECTION,
+        config.DEFAULT_EMBED_INDEX,
+        sorted(config.ALLOWED_QDRANT_COLLECTIONS),
+    )
 
     qdrant = _get_qdrant()
 
@@ -916,7 +926,10 @@ class ClientRecorder(Middleware):
     """
 
     async def on_initialize(self, context: MiddlewareContext, call_next):
-        """Finish the handshake, then note the client's name and version.
+        """Finish the handshake, then note the client's name and version and this server.
+
+        The server is named by its repo root, so the record says which install the client
+        connected to.
 
         Args:
             context: The middleware context; ``context.message.params.client_info``
@@ -937,7 +950,9 @@ class ClientRecorder(Middleware):
                 return result
             clients = _import_from_repo("installer.mcp_clients")
             if clients is not None:
-                clients.record_client(info.name, getattr(info, "version", None))
+                clients.record_client(
+                    info.name, getattr(info, "version", None), server=str(_REPO_ROOT.resolve())
+                )
         except Exception as exc:  # noqa: BLE001 — recording must never break a handshake
             logger.debug("client record skipped: %s", exc)
         return result
@@ -1425,24 +1440,11 @@ async def enrich(
     Responses are budget-bounded: kg_matches groups entity variants into
     concepts (variants[0] = best-ranked); each match's `truncation` reports
     {truncated, available, returned}; when truncated, `suggest` gives the
-    kg_neighbors/kg_path drill-down. A server-side token ceiling keeps the
-    response within the client cap (or flags it loudly in `warnings` in the
-    rare case per-concept floors force a small overflow). Relevance-aware
-    selection (PR 3) makes a larger edge_budget productive up to ~60
-    (measured: mean gold-recall@budget 0.186 -> 0.268 -> 0.281 as
-    edge_budget went 20 -> 40 -> 60 at top_k=5) — the default. Past ~60 it
-    REDUCES relevance under the response ceiling (0.281 -> 0.248 -> 0.225 at
-    80 / 120) rather than merely plateauing: a larger allocation increasingly
-    competes with itself for the same token space (see
-    mcp/tests/gold/PR6-EVIDENCE.md). For stronger KG grounding prefer
-    LOWERING top_k rather than raising edge_budget past the default.
+    kg_neighbors/kg_path drill-down. For stronger KG grounding LOWER top_k:
+    past its default of 60 a larger edge_budget brings less that is relevant.
 
-    The vector half (`vector_chunks`) is hybrid: a dense lane is filtered by
-    the server-configured score threshold and, when the lexical chunk_text
-    index is ready, fused via reciprocal-rank fusion with a lexical
-    MatchText lane per identifier-like token found in the query. Weak
-    matches are dropped rather than padded back in, so `vector_chunks` MAY
-    number fewer than `top_k`.
+    `vector_chunks` is hybrid: meaning, plus exact matches of any identifier
+    in the query. Weak matches are dropped, so it MAY hold fewer than `top_k`.
 
     Args:
         query: The user's natural-language question.

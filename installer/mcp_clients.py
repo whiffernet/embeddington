@@ -6,6 +6,10 @@ the server, not merely been configured. Stdlib-only plus ``consumer.state_paths`
 the server (which runs from a venv that does not install this package) and the installer
 can import it.
 
+Several installs can share one state folder, so an entry also says which of them answered:
+``servers`` maps each clone's root to when it last did. An entry without it was written by
+a server from before that, and can't tell; `seen_by` is the one place that reads it.
+
 Everything is advisory: writing never raises, and a missing, unreadable or corrupt file
 reads as "no clients seen".
 """
@@ -30,6 +34,8 @@ SMOKE_CLIENT_NAME = "embeddington-smoke"
 # versions cut to this many characters.
 MAX_CLIENTS = 20
 MAX_NAME_LENGTH = 100
+# And at most this many installs per client.
+MAX_SERVERS = 5
 
 
 def clients_path(env=None, home=None):
@@ -48,7 +54,9 @@ def clients_path(env=None, home=None):
 
 
 def read_clients(env=None, home=None):
-    """The recorded clients, ``{name: {"last_seen": iso, "version": str | None}}``.
+    """The recorded clients, ``{name: {"last_seen": iso, "version": str | None, ...}}``.
+
+    An entry may also hold ``servers``, which `seen_by` reads.
 
     Args:
         env: forwarded to `clients_path`.
@@ -66,35 +74,70 @@ def read_clients(env=None, home=None):
     return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, dict)}
 
 
-def _seen_at(entry):
-    """An entry's last_seen as an aware datetime; unreadable ones sort as the oldest."""
+def _time(stamp):
+    """A recorded time as an aware datetime; unreadable ones sort as the oldest."""
     try:
-        seen = datetime.fromisoformat(str(entry.get("last_seen")))
-    except (TypeError, ValueError):
+        seen = datetime.fromisoformat(str(stamp))
+    except ValueError:
         return datetime.min.replace(tzinfo=timezone.utc)
     return seen if seen.tzinfo else seen.replace(tzinfo=timezone.utc)
 
 
-def _bounded(clients, keep):
-    """`clients` cut to MAX_CLIENTS: `keep` plus the most recently seen others."""
+def _bounded(items, keep, limit, stamp_of):
+    """`items` cut to `limit`: `keep` plus the most recently seen others."""
     others = sorted(
-        (name for name in clients if name != keep),
-        key=lambda name: _seen_at(clients[name]),
+        (key for key in items if key != keep),
+        key=lambda key: _time(stamp_of(items[key])),
         reverse=True,
     )
-    kept = [keep, *others[: MAX_CLIENTS - 1]]
-    return {name: clients[name] for name in clients if name in kept}
+    kept = {keep, *others[: limit - 1]}
+    return {key: value for key, value in items.items() if key in kept}
 
 
-def record_client(name, version, *, env=None, home=None, now=None):
+def _servers(entry):
+    """The installs an entry names, ``{clone root: iso}``; empty when it names none."""
+    servers = entry.get("servers")
+    return servers if isinstance(servers, dict) else {}
+
+
+def _folder(path):
+    """`path` with its symlinks followed, or as it is written when it isn't there."""
+    try:
+        return Path(path).resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return Path(path)
+
+
+def seen_by(entry, repo_root):
+    """When this clone's server last answered a client, or when an unnamed server did.
+
+    Args:
+        entry: one client's entry from `read_clients`.
+        repo_root: the clone root.
+
+    Returns:
+        ``(iso, True)`` when this clone answered; ``(last_seen, False)`` when the entry names
+        no server at all, so it may have been this clone; None when only others answered.
+    """
+    servers = _servers(entry)
+    if not servers:
+        return str(entry.get("last_seen")), False
+    here = _folder(repo_root)
+    stamps = [str(stamp) for root, stamp in servers.items() if _folder(root) == here]
+    return (max(stamps, key=_time), True) if stamps else None
+
+
+def record_client(name, version, *, server=None, env=None, home=None, now=None):
     """Record that ``name`` just connected. Atomic (tmp + rename); never raises.
 
-    The record stays bounded (see MAX_CLIENTS and MAX_NAME_LENGTH): names and versions
-    are cut to length, and past MAX_CLIENTS the least recently seen others are dropped.
+    The record stays bounded (see MAX_CLIENTS, MAX_SERVERS and MAX_NAME_LENGTH): names and
+    versions are cut to length, and past a maximum the least recently seen others are dropped.
 
     Args:
         name: the client's self-reported name, e.g. "claude-ai".
         version: its self-reported version, or None.
+        server: the root of the clone whose server answered, resolved. None writes an entry
+            that names no server, as a server from before an update still does.
         env: forwarded to `clients_path`.
         home: forwarded to `clients_path`.
         now: datetime override (injected in tests).
@@ -105,11 +148,16 @@ def record_client(name, version, *, env=None, home=None, now=None):
         stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         clients = read_clients(env=env, home=home)
         name = str(name)[:MAX_NAME_LENGTH]
-        clients[name] = {
-            "last_seen": stamp.replace(microsecond=0).isoformat(),
+        seen = stamp.replace(microsecond=0).isoformat()
+        entry = {
+            "last_seen": seen,
             "version": None if version is None else str(version)[:MAX_NAME_LENGTH],
         }
-        clients = _bounded(clients, name)
+        if server is not None:
+            servers = {**_servers(clients.get(name, {})), str(server): seen}
+            entry["servers"] = _bounded(servers, str(server), MAX_SERVERS, lambda at: at)
+        clients[name] = entry
+        clients = _bounded(clients, name, MAX_CLIENTS, lambda other: other.get("last_seen"))
         target = clients_path(env=env, home=home)
         target.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".mcp_clients.", suffix=".tmp")

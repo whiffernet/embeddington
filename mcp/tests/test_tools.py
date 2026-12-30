@@ -225,6 +225,15 @@ async def test_kg_path_passes_abstention_through(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_no_tool_description_is_longer_than_a_client_shows():
+    """Claude Code before 2.1.296 cuts one off after 2,048 characters (now 4,096 or more)."""
+    from server import mcp
+
+    long = {t.name: len(t.description or "") for t in await mcp.list_tools()}
+    assert {name: size for name, size in long.items() if size > 2048} == {}
+
+
+@pytest.mark.asyncio
 async def test_kg_path_description_mentions_abstention():
     from server import kg_path as tool
 
