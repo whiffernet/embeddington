@@ -6,10 +6,16 @@ says. Two things can rot silently — a command can name a tool the server does 
 the whole reason it exists. Both are cheap to pin and expensive to notice in the field.
 """
 
+import json
 import re
+import shlex
+import subprocess
 from pathlib import Path
 
 import pytest
+
+from installer import cli, command
+from tests.test_install_sh import _BASH, _logged, _rig, _second_start_rig, _world
 
 _ROOT = Path(__file__).resolve().parents[1]
 _COMMANDS = _ROOT / ".claude" / "commands"
@@ -25,6 +31,24 @@ EXPECTED = {
     "embeddington-schema",
     "embeddington-doctor",
     "embeddington-update",
+    "embeddington-install",
+}
+
+# The commands that run something on the computer, and what each may run without a question.
+# Only what reads, or what the user asked for by typing the command: starting an install and
+# everything that approves or deletes stays a question.
+MAINTENANCE = {
+    "embeddington-doctor": [".venv/bin/embeddington-setup --check"],
+    "embeddington-update": [
+        ".venv/bin/embeddington status --json",
+        ".venv/bin/embeddington update --background --json",
+    ],
+    "embeddington-install": [
+        'EMBEDDINGTON_INSTALL_DIR="$PWD" bash install.sh --plan --json',
+        ".venv/bin/embeddington status --json",
+        ".venv/bin/embeddington pending --json",
+        ".venv/bin/embeddington check --json",
+    ],
 }
 
 # Both names the server can be registered under: the project-scoped .mcp.json uses
@@ -85,20 +109,116 @@ def test_commands_only_reference_tools_the_server_actually_exposes(path):
     assert not unknown, f"{path.name} references non-existent tool(s): {sorted(unknown)}"
 
 
-def test_commands_that_shell_out_pre_approve_only_their_own_command():
+def _body(path):
+    """A command without its frontmatter: what Claude is told to do."""
+    return path.read_text(encoding="utf-8").split("---\n", 2)[2]
+
+
+@pytest.mark.parametrize("stem", MAINTENANCE)
+def test_commands_that_shell_out_pre_approve_only_their_own_commands(stem):
     """allowed-tools PRE-APPROVES rather than restricts, so a broad `Bash` grant here would
-    hand a whole turn blanket shell approval. Each maintenance command names exactly the
-    one command its body tells Claude to run."""
-    for stem, expected in (
-        ("embeddington-doctor", "Bash(.venv/bin/embeddington-setup --check)"),
-        ("embeddington-update", "Bash(.venv/bin/embeddington-setup --yes)"),
-    ):
-        assert _frontmatter(_COMMANDS / f"{stem}.md")["allowed-tools"] == expected
+    hand a whole turn blanket shell approval. Each maintenance command names, whole and
+    without a wildcard, commands its body tells Claude to run."""
+    path = _COMMANDS / f"{stem}.md"
+    allowed = _frontmatter(path)["allowed-tools"]
+    assert allowed == ", ".join(f"Bash({line})" for line in MAINTENANCE[stem])
+    assert not re.search(r"\*|approve|reject|uninstall|--answers|--yes|--really|--force", allowed)
+    body = _body(path)
+    for line in MAINTENANCE[stem]:
+        assert line in body, f"{path.name} pre-approves what it never asks for: {line}"
+
+
+@pytest.mark.parametrize("stem", ["embeddington-update", "embeddington-install"])
+def test_the_embeddington_commands_they_run_exist(stem):
+    lines = re.findall(r"\.venv/bin/embeddington ([^`\n]+)", _body(_COMMANDS / f"{stem}.md"))
+    assert lines
+    for line in lines:
+        command._parse(shlex.split(line))  # a usage error would end the test here
+
+
+def test_update_quotes_the_receipt_as_the_code_prints_it():
+    """It tells Claude what each line means, so the lines have to be the real ones."""
+    body = _prose(_COMMANDS / "embeddington-update.md")
+    assert "`run.result.receipt`" in body
+    quoted = re.findall(r"\*\*\"(.+?)\"\*\*", body)
+    did = {"data_mode": "diffs", "applied": 0, "deps": False, "env": []}
+    news = cli._update_receipt(did, 1, 1, True, None, "/clone")
+    quiet = cli._update_receipt(did, 1, 1, False, None, "/clone")
+    assert [line in news for line in quoted] == [True, True, False]
+    assert [line in quiet for line in quoted] == [False, False, True]
+    assert '"already current"' in body and "Data:     already current" in quiet
+    assert cli._OUTCOME_WORDS["up-to-date"] == "already current"  # a release's line says so
+    failed = cli._update_receipt(did, 1, 1, False, None, "/clone", smoke=("timeout", ""))
+    assert "see EMB-52 above" in body and "see EMB-52 above" in failed
+
+
+def _install_lines():
+    """The launcher commands in /embeddington-install: the plan, then the start."""
+    text = _body(_COMMANDS / "embeddington-install.md")
+    lines = [
+        line.strip()
+        for block in re.findall(r"```bash\n(.*?)```", text, re.S)
+        for line in block.splitlines()
+        if "install.sh" in line
+    ]
+    assert len(lines) == 2, lines
+    return lines
+
+
+def _in_the_clone(rig, clone, line):
+    """Run one of its commands as Claude would: in the clone, with no terminal."""
+    (clone / "install.sh").write_bytes((_ROOT / "install.sh").read_bytes())
+    (rig.bin / "bash").symlink_to(_BASH)
+    return subprocess.run(
+        [_BASH, "-c", line],
+        capture_output=True,
+        text=True,
+        env=rig.env,
+        cwd=clone,
+        start_new_session=True,
+        timeout=120,
+    )
+
+
+def test_install_plans_for_the_clone_it_was_typed_in(tmp_path):
+    rig = _world(_rig(tmp_path))
+    clone = rig.home / "code" / "my embeddington"
+    (clone / ".git").mkdir(parents=True)
+    proc = _in_the_clone(rig, clone, _install_lines()[0])
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["kind"] == "install-plan"
+    [asked] = [line for line in _logged(rig, "venv-python") if "installer.engine" in line]
+    assert f"--install-dir {clone} |" in asked
+
+
+def test_install_starts_in_the_clone_it_was_typed_in(tmp_path):
+    rig = _second_start_rig(tmp_path)
+    clone = rig.home / "code" / "my embeddington"
+    clone.parent.mkdir()
+    rig.clone.rename(clone)
+    (rig.home / "embeddington-answers.json").write_text('{"updates": "off"}')
+    proc = _in_the_clone(rig, clone, _install_lines()[1])
+    assert proc.returncode == 0, proc.stderr
+    assert _logged(rig, "embeddington") == [
+        f"install --answers {rig.home}/embeddington-answers.json --background --json"
+    ]
+    assert not (rig.home / "embeddington").exists()
+
+
+def test_install_leaves_the_rest_to_the_guide():
+    """One set of instructions: the guide's. This command only says what a clone changes."""
+    body = _prose(_COMMANDS / "embeddington-install.md")
+    assert "`docs/agents.md`" in body
+    guide = (_ROOT / "docs" / "agents.md").read_text(encoding="utf-8")
+    steps = dict(re.findall(r"^## (\d+)\. (.+)$", guide, re.M))
+    assert (steps["2"], steps["4"]) == ("Make a plan", "Start it")
+    assert "step 2" in body.lower() and "step 4" in body.lower()
+    assert "approve" in body
 
 
 @pytest.mark.parametrize(
     "path",
-    [p for p in _command_files() if p.stem not in ("embeddington-doctor", "embeddington-update")],
+    [p for p in _command_files() if p.stem not in MAINTENANCE],
     ids=lambda p: p.stem,
 )
 def test_query_commands_pre_approve_both_server_names(path):
@@ -115,7 +235,7 @@ def test_no_query_command_grants_bash():
     """Nothing in the query path shells out; a stray Bash grant would be an unnoticed
     escalation on a command a user runs casually."""
     for path in _command_files():
-        if path.stem in ("embeddington-doctor", "embeddington-update"):
+        if path.stem in MAINTENANCE:
             continue
         assert "Bash" not in _frontmatter(path).get("allowed-tools", "")
 

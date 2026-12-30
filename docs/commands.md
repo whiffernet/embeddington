@@ -18,6 +18,9 @@ Stopping a command, with Ctrl-C (130), `kill` (143) or by closing its terminal (
 with that code and no document. An install or update that is stopped is in
 `embeddington history` as stopped.
 
+With `--background` the code is for the start: 0 once the run is going. How the run itself ended
+is the `exit_code` in its result, under `run` in `embeddington status --json`.
+
 ## The `--json` documents
 
 With `--json`, stdout carries exactly one JSON document and nothing else: no banner, no
@@ -29,6 +32,7 @@ original shape with no `kind`:
 | ------------------------------ | --------------------------------------- |
 | `embeddington install --plan`  | `install-plan`                          |
 | `embeddington install --answers` | `install-result`                      |
+| `embeddington install` / `update` with `--background` | `run-started`    |
 | `embeddington update` / `start` / `stop` | `update-result`, `start-result`, `stop-result` |
 | `embeddington settings`        | `settings`; `settings set` gives `settings-set` |
 | `embeddington releases`        | `releases`; `add`, `drop`, `migrate`, `default` and `pin` give `release-change` |
@@ -64,7 +68,12 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   disk. Under `--json` that is a `releases` object: `install` (`releases`, or
   `single-release` when only backups are left), `held`, `default`, `newest`,
   `repeated_failures` (a release that failed the same way two updates in a row, with its
-  code), `kept` and `pending_adds`.
+  code), `kept` and `pending_adds`. `run` is the last install or update that was started with
+  `--background`, or `null` when there never was one: its `flow` (`install` or `update`), its
+  `state` (`running`, `finished`, or `stopped` when it ended without a result), the `step` it is
+  on (`number` of `of`), `last_line` (the last thing it said, secrets masked), `started_at`,
+  `finished_at`, `log`, and once it has finished its `result`: the document it would have printed,
+  without the `status`.
 - `embeddington check` (`--json`): the health check. Changes nothing; exit 0 when healthy.
   On an install that holds releases, the `cursor` row reads "every held release has a
   cursor" or names the ones that don't. Three rows are advisory and never change the exit
@@ -80,15 +89,20 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 - `embeddington update`, `embeddington start` (`--yes`, `--json`): get the latest code and
   data / bring the local stack up. With no terminal on stdin they run unattended, as with
   `--yes`: no container runtime is installed, no shell profile is edited, Claude Desktop is not
-  touched.
+  touched. `embeddington update --background` starts the unattended update and returns at once;
+  it goes on when you close the terminal.
 - `embeddington stop` (`--json`): stop the containers. Your data stays.
 - `embeddington install` (`--yes`, `--plan`, `--answers FILE`, `--answer KEY=VALUE`,
-  `--json`, `--plain`): with no flags it opens the app on the install flow (`--plain`: the
+  `--background`, `--json`, `--plain`): with no flags it opens the app on the install flow (`--plain`: the
   wizard). `--plan` prints what an install would do and changes nothing; it wins over the
   other flags. `--answers FILE` (a JSON object) or
   repeated `--answer KEY=VALUE` installs with your answers to the plan's questions: changes
   that are Just do it run, the rest wait in Pending (exit 3). `--json` goes with `--plan` or
   `--answers`. Answers that don't match the plan are [EMB-73](troubleshooting.md#emb-73).
+  `--background` goes with `--answers` or `--answer`: it checks the answers, starts the install
+  and returns at once. With `--json` it prints a `run-started` document: `check_with` is the
+  command that says how it is going, `log` its log, and `already_running` is `true` when an
+  install or update was going already, in which case nothing new was started.
   A fresh install asks which releases to hold. The wizard lists them:
 
   ```
@@ -245,10 +259,14 @@ curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/instal
 | `--yes`          | Install with the recommended answers, asking nothing (same as `EMBEDDINGTON_YES=1`) |
 | `--plan --json`  | Print what it would do as one JSON document; changes nothing                     |
 | `--answers FILE` | Install with your answers to the plan's questions, then print the result as one JSON document |
+| `--background`   | With `--answers`: start the install, leave it running, and print a `run-started` document |
 | `--plain`        | Use the plain text wizard instead of the app                                     |
 | `--help`         | List the flags                                                                  |
 
-`--plan` needs `--json`, and `--json` needs `--plan` or `--answers`; anything else exits 2.
+`--plan` needs `--json`, `--json` needs `--plan` or `--answers`, and `--background` needs
+`--answers`; anything else exits 2. The code and the Python environment are still set up before
+`--background` returns, which takes a minute or two. An AI assistant that installs for you has
+[a page of its own](agents.md).
 With `--plan --json` or `--answers`, stdout carries only the one document; if the installer
 stops first, the document is an `error` card ([EMB-99](troubleshooting.md#emb-99) when it
 has nothing of its own to say).

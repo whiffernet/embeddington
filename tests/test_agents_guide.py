@@ -351,7 +351,7 @@ def test_every_address_is_the_launchers_or_a_file_of_this_repo():
         assert (_ROOT / address.removeprefix(_RAW)).is_file(), address
 
 
-@pytest.mark.parametrize("page", ["install.sh"])
+@pytest.mark.parametrize("page", ["install.sh", "README.md", "docs/claude.md"])
 def test_whoever_sends_an_assistant_to_the_guide_names_its_address(page):
     named = re.findall(r"https?://\S*?agents\.md", (_ROOT / page).read_text(encoding="utf-8"))
     assert named and set(named) == {_ADDRESS}

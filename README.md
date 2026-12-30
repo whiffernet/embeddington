@@ -134,8 +134,11 @@ One command, pasted into a terminal:
 curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/install.sh | bash
 ```
 
-It asks a few yes-or-no questions on the way, and the suggested answer is the right one for
-most people. Here's a first install on a Mac that already has a container runtime, Claude Code
+Or let Claude roll for you ([how](docs/claude.md#asking-claude-to-install-or-upgrade)): tell Claude Code to install
+embeddington and follow `https://raw.githubusercontent.com/whiffernet/embeddington/main/docs/agents.md`
+
+The command asks a few yes-or-no questions on the way, and the suggested answer is the right one
+for most people. Here's a first install on a Mac that already has a container runtime, Claude Code
 and Claude Desktop:
 
 **1. It checks your machine:** Python, free disk, the four ports the stack needs, and a container
@@ -174,11 +177,10 @@ That's it: open Claude and ask ([how](#in-the-parlance-of-our-times-query-with-c
   Uninstall**. [Moved the folder?](docs/updates.md#moving-the-install-folder) It asks where to.
 - **macOS:** if you point it at `~/Documents`, `~/Desktop`, `~/Downloads`, or iCloud Drive,
   it says so and offers `~/embeddington` instead ([why](docs/updates.md#auto-updates-on-your-platform)).
-- Unattended (CI, scripts, Claude): `EMBEDDINGTON_YES=1` or `--yes`, install dir via
-  `EMBEDDINGTON_INSTALL_DIR`. Unattended mode never installs a container runtime (it can't
-  consent) and never deletes data. To look first, add `bash -s -- --plan --json` to the
-  one-liner ([the flags](docs/commands.md#the-launcher-flags)).
-- Prefer to read before you pipe? [`install.sh`](install.sh) is about nine hundred boring lines
+- Unattended (CI, scripts)? End the one-liner in `bash -s -- --yes`, or `bash -s -- --plan --json` to
+  look first ([the flags](docs/commands.md#the-launcher-flags), [the variables](docs/configuration.md#flags)).
+  It never installs a container runtime (it can't consent) and never deletes data.
+- Prefer to read before you pipe? [`install.sh`](install.sh) is under a thousand boring lines
   of shell. Rather do every step by hand? [docs/manual-install.md](docs/manual-install.md).
 
 ---
@@ -223,7 +225,7 @@ says which release it searched ([more](docs/claude.md#releases)).
 From inside the clone you can put **`/embeddington-ask`** in front of any of these and get the
 same answer with the grounding contract applied: if the graph doesn't actually hold what you
 asked about, it says so instead of filling the gap from memory. See
-[Slash commands](docs/claude.md#slash-commands) for the other eight.
+[Slash commands](docs/claude.md#slash-commands) for the other nine.
 
 One to steal from (there's [another in docs/claude.md](docs/claude.md#more-example-prompts)):
 
@@ -241,8 +243,7 @@ One to steal from (there's [another in docs/claude.md](docs/claude.md#more-examp
 
 > _"New information has come to light, man."_
 
-Day to day, the shortcut is `embeddington update` (or `u` in the app): the same **Update**,
-no menu. (No `embeddington` command yet? Re-run the one-liner and choose **Update**.)
+Day to day, it's `embeddington update`, `u` in the app, or a word to Claude: the same **Update**.
 
 The installer also offers to run that **Update** for you every day at 06:00. Each release
 you hold updates from its own feed, and the newest one follows the current release: when
@@ -262,14 +263,13 @@ back for 14 days afterwards ([the details](docs/updates.md#moving-off-the-single
 
 > _"Sometimes there's a man... sometimes, there's a man."_
 
-`embeddington uninstall`, the one-liner's **Uninstall**, or `embeddington-setup --uninstall`
-from the clone (not in the app yet). It shows everything embeddington owns (containers,
-volumes, state dir, cron line, the Claude MCP registration, the clone) and asks about each
-item separately; every default is **No**. It looks _inside_ the stores first: collections or
-databases you created are named, and volume deletion isn't offered until you acknowledge. The
-knowledge-graph volumes require typing `delete`; a plain `y` won't do it. Shared
-infrastructure (Docker, OrbStack, Colima, Homebrew) is never removed; the receipt lists the
-manual commands if you want them gone too.
+`embeddington uninstall`, or the one-liner's **Uninstall** (not in the app yet). It shows everything
+embeddington owns (containers, volumes, state dir, cron line, the Claude MCP registration, the
+clone) and asks about each item separately; every default is **No**. It looks _inside_ the stores
+first: collections or databases you created are named, and volume deletion isn't offered until you
+acknowledge. The knowledge-graph volumes require typing `delete`; a plain `y` won't do it. Shared
+infrastructure (Docker, OrbStack, Colima, Homebrew) is never removed; the receipt lists the manual
+commands if you want them gone too.
 
 ---
 
@@ -282,7 +282,7 @@ manual commands if you want them gone too.
   document, the launcher's flags, `embeddington-setup`'s, and how the command reaches your `PATH`.
 - [docs/updates.md](docs/updates.md): staying current, the daily job, and how updating works.
 - [docs/claude.md](docs/claude.md): Claude Code and Claude Desktop in depth, the tools, the
-  slash commands, and more example prompts.
+  slash commands, asking Claude to install, and more example prompts.
 - [docs/configuration.md](docs/configuration.md): flags, who can connect, pointing it at other
   services, the ArangoDB settings, and storage.
 - [docs/troubleshooting.md](docs/troubleshooting.md): the run log, and the full entry for
