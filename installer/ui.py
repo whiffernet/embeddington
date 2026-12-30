@@ -7,6 +7,7 @@ reading the /dev/tty that install.sh wired to stdin), so every prompt is unit-te
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 
 from installer import errors
 
@@ -56,9 +57,20 @@ def rule(console, title):
 
 
 def show_error(console, err):
-    """Render a SetupError as the standard three-layer panel (friendly / fix / code+URL)."""
-    body = f"{err.friendly}\n\n[bold]Fix:[/bold] {err.fix}\n\n[dim]{errors.anchor(err.code)}[/dim]"
+    """Render a SetupError as the standard three-layer panel (friendly / fix / code+URL).
+
+    A command that carries out the fix comes under the panel, whole and on a line of its own:
+    inside, a long one is broken over rows with the border in between, and what a person
+    copies is cut off. All of the error's text is shown as it is. It can name a folder, and
+    `[...]` in a name is not markup.
+    """
+    body = Text.assemble(
+        f"{err.friendly}\n\n", ("Fix:", "bold"), f" {err.fix}\n\n", (errors.anchor(err.code), "dim")
+    )
     console.print(Panel(body, title=f"[red]✗ {err.code}[/red]", border_style="red"))
+    if err.fix_command:
+        console.print("The command, to copy:", style="dim")
+        console.print(Text(err.fix_command), soft_wrap=True)
 
 
 def check_rows(console, rows):

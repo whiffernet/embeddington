@@ -5,6 +5,7 @@ one of the changes that wait. Then every text names the command by its full path
 """
 
 import dataclasses
+import io
 import json
 import re
 import shlex
@@ -12,13 +13,16 @@ import subprocess
 import sys
 from argparse import Namespace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
+from rich.console import Console
 
 from installer import cli, docker_ladder, errors, path_shim
 from installer.engine import pending, plan, verbs
 from installer.engine.levels import Route
 from installer.runner import RunResult
+from tests.installer.test_cli import Recorder, make_deps
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -192,6 +196,34 @@ def test_a_text_that_hands_over_the_command_names_one_that_works(
     name = "embeddington" if linked else full(clone)
     [found] = set(re.findall(r"(\S+|'[^']+') approve " + pid, said))
     assert found.strip("`") == name
+
+
+@pytest.mark.parametrize("card", [_no_runtime_card, _certificate_card])
+def test_the_wizards_card_has_the_full_path_on_one_line(
+    ctx_factory, fake, clone, monkeypatch, card
+):
+    """`--yes` ends in these two, in a terminal of the usual width."""
+    ctx = ctx_factory(env={"PATH": "/usr/bin:/bin"})
+    pid = pending.propose(ctx, "fake-thing", {}, why="").id
+    command = card(ctx, pid)
+    screen = Console(file=io.StringIO(), force_terminal=False, width=80)
+    rec = Recorder()
+    deps = make_deps(rec)
+    raised = errors.SetupError("EMB-36", "It waits.", f"Run `{command}`.", fix_command=command)
+    deps["detect_state"] = Mock(side_effect=raised)
+    assert cli.main([], console=screen, deps=deps, input_fn=lambda: "") == 1
+    assert f"{full(clone)} approve {pid}" in screen.file.getvalue().splitlines()
+
+
+def test_a_verbs_card_has_the_command_too_and_nothing_that_moves_the_cursor(ctx_factory):
+    ctx = ctx_factory()
+    err = errors.SetupError(
+        "EMB-72", "a [x]\x1b[2K", "b", fix_command="embeddington [y]\x1b[1A :bug:"
+    )
+    assert verbs._fail(ctx, Namespace(json=False), err, "approve") == 1
+    said = ctx.console.file.getvalue()
+    assert "embeddington [y][1A :bug:" in said.splitlines()
+    assert "a [x][2K" in said and "\x1b" not in said
 
 
 def test_no_text_spells_the_command_out_by_itself():

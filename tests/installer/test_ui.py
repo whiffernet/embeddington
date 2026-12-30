@@ -34,6 +34,38 @@ def test_show_error_prints_code_fix_and_anchor():
     assert "#emb-21" in text
 
 
+# Longer than a terminal is wide, and with what Rich would read as markup and as an emoji.
+_COMMAND = (
+    "'/Users/you/code/[old] my :bug: clones/[bold]embeddington/.venv/bin/embeddington' "
+    "approve company-certificate-e31366"
+)
+
+
+def _card(command, *, fix=None):
+    err = errors.SetupError("EMB-36", "It [red]waits[/red].", fix or "Do it.", fix_command=command)
+    console = Console(file=io.StringIO(), force_terminal=False, width=60)
+    ui.show_error(console, err)
+    return out(console).splitlines()
+
+
+def test_a_cards_command_can_be_copied_whole():
+    """In the box it is broken over rows, with the box's own border in between."""
+    lines = _card(_COMMAND, fix=f"Run `{_COMMAND}` in your own terminal.")
+    assert lines.count(_COMMAND) == 1
+    assert lines.index(_COMMAND) > lines.index(next(row for row in lines if row[0] == "╰"))
+
+
+def test_a_card_without_a_command_ends_with_its_box():
+    assert _card(None)[-1].startswith("╰")
+
+
+def test_a_card_shows_its_text_as_it_is():
+    """An error can quote a folder's name, and `[...]` in one is not markup."""
+    lines = _card(None, fix="Look in /srv/[old]/[/x]/:bug:.")
+    shown = " ".join(row.strip("│ ") for row in lines)
+    assert "It [red]waits[/red]." in shown and "Fix: Look in /srv/[old]/[/x]/:bug:." in shown
+
+
 def test_confirm_default_no_on_enter():
     console = buffer_console()
     assert ui.confirm(console, "Delete?", input_fn=lambda: "") is False

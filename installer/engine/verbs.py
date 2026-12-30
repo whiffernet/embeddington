@@ -42,15 +42,17 @@ def _fail(ctx, args, err, kind):
     """Record an error card, show it (as JSON under ``--json``), and return exit 1.
 
     The card is not recorded for plan mode (``install-plan``), which writes nothing. The
-    panel renders Rich markup, and the error's text can quote a hand-edited pending
-    file, so it is shown `display.escaped`. The card and the JSON keep the raw text.
+    error's text can quote a hand-edited pending file, so what a person sees of it is
+    `display.clean`. The card and the JSON keep the raw text.
     """
     if kind not in _UNRECORDED:
         cards.record(ctx.state_dir(), err, flow=kind, at=ctx.now().isoformat(timespec="seconds"))
     if getattr(args, "json", False):
         jsonout.emit({"schema": 1, "kind": kind, "error": cards.card(err)})
     else:
-        shown = SetupError(err.code, display.escaped(err.friendly), display.escaped(err.fix))
+        command = display.clean(err.fix_command) if err.fix_command else None
+        fix = display.clean(err.fix)
+        shown = SetupError(err.code, display.clean(err.friendly), fix, fix_command=command)
         ui.show_error(ctx.console, shown)
     return jsonout.EXIT_FAILED
 
