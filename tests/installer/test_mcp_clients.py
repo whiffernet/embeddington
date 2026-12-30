@@ -1,9 +1,16 @@
 """The best-effort record of which MCP clients have connected to the server."""
 
+import errno
+import fcntl
 import json
+import multiprocessing
 import os
 import stat
+import subprocess
+import sys
+import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -224,3 +231,85 @@ def test_an_entry_names_a_gone_folder_only_when_it_surely_is(tmp_path, monkeypat
         patch.setattr(mcp_clients.os, "stat", refuse)
         unsure = gone(here)
     assert not unsure, "a folder we may not look into can still be there"
+
+
+ROUNDS = 200
+
+
+def _record_each_round(root, server, start):
+    """One of two servers: in every round both record at once, in that round's state folder."""
+    mcp_clients.LOCK_WAIT = 30  # a busy machine may stop the other one while it has the lock
+    for number in range(ROUNDS):
+        env = {"EMBEDDINGTON_HOME": str(root / str(number))}
+        start.wait(timeout=30)
+        mcp_clients.record_client("claude-ai", "1", server=server, env=env)
+
+
+def test_two_servers_that_start_at_the_same_moment_both_stay_in_the_record(tmp_path):
+    """Claude Desktop starts all its servers together."""
+    context = multiprocessing.get_context("spawn")
+    start = context.Barrier(2)
+    folders = ["/clones/one", "/clones/two"]
+    servers = [
+        context.Process(target=_record_each_round, args=(tmp_path, folder, start), daemon=True)
+        for folder in folders
+    ]
+    for server in servers:
+        server.start()
+    for server in servers:
+        server.join(timeout=60)
+    assert [server.exitcode for server in servers] == [0, 0]
+    entries = [
+        mcp_clients.read_clients(env=_env(tmp_path / str(number)))["claude-ai"]
+        for number in range(ROUNDS)
+    ]
+    lost = sum(sorted(entry["servers"]) != folders for entry in entries)
+    assert lost == 0, f"a note was lost in {lost} of {ROUNDS} rounds"
+
+
+def test_a_lock_that_someone_else_holds_only_delays_the_write(tmp_path):
+    held = os.open(tmp_path, os.O_RDONLY)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        begun = time.monotonic()
+        mcp_clients.record_client("claude-ai", "1", server="/clones/one", env=_env(tmp_path))
+        took = time.monotonic() - begun
+    finally:
+        os.close(held)
+    assert mcp_clients.LOCK_WAIT <= took < 1
+    assert "/clones/one" in mcp_clients.read_clients(env=_env(tmp_path))["claude-ai"]["servers"]
+    assert os.listdir(tmp_path) == ["mcp_clients.json"], "the lock adds no file"
+
+
+def test_the_lock_is_free_again_after_a_write(tmp_path):
+    mcp_clients.record_client("claude-ai", "1", env=_env(tmp_path), now=NOW)
+    fd = os.open(tmp_path, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        os.close(fd)
+
+
+def test_a_folder_that_cant_be_locked_is_still_written_to(tmp_path, monkeypatch):
+    """Some network disks have no locks."""
+    asked = []
+
+    def no_locks(fd, how):
+        asked.append(how)
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    monkeypatch.setattr(fcntl, "flock", no_locks)
+    mcp_clients.record_client("claude-ai", "1", env=_env(tmp_path), now=NOW)
+    assert "claude-ai" in mcp_clients.read_clients(env=_env(tmp_path))
+    assert asked == [fcntl.LOCK_EX | fcntl.LOCK_NB], "it isn't asked for again and again"
+
+
+def test_the_record_is_written_where_python_has_no_fcntl(tmp_path):
+    code = (
+        "import sys; sys.modules['fcntl'] = None; from installer import mcp_clients; "
+        "mcp_clients.record_client('claude-ai', '1')"
+    )
+    root = Path(mcp_clients.__file__).resolve().parents[1]
+    env = {**os.environ, **_env(tmp_path)}
+    subprocess.run([sys.executable, "-c", code], cwd=root, env=env, check=True, timeout=30)
+    assert "claude-ai" in mcp_clients.read_clients(env=_env(tmp_path))
