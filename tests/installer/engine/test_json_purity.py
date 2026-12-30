@@ -251,6 +251,31 @@ def test_a_quiet_updates_receipt_says_that_all_is_current(machine, capfd):
     ]
 
 
+def test_an_update_that_could_not_get_the_new_code_says_so_first(machine, capfd):
+    """Without it the receipt is a quiet update's, though the code is stuck for good."""
+    m = machine()
+    m.deps["run_import"] = lambda *_a, **_k: {"mode": "diffs", "applied": 0}
+    m.deps["git_pull"] = lambda _console: RunResult(1, "", "Not possible to fast-forward")
+    code, doc = _update(m, capfd)
+    line = "git pull failed (local changes?) — updating what I can."
+    assert doc["receipt"][0] == line and doc["receipt"][1].startswith("Data:")
+    # The rest is as before: the data is current, so the run went well, and it says it once.
+    assert (code, doc["ok"], doc["errors"]) == (0, True, [])
+    assert m.ctx.console.file.getvalue().count(line) == 1
+
+
+def test_a_failed_pull_does_not_make_a_receipt_for_a_run_that_stops(machine, capfd):
+    m = machine()
+    m.deps["git_pull"] = lambda _console: RunResult(1, "", "no")
+
+    def stops(*_args):
+        raise SetupError("EMB-31", "it stopped here", "fix it")
+
+    m.deps["compose_up"] = stops
+    code, doc = _update(m, capfd)
+    assert (code, doc["receipt"]) == (1, [])
+
+
 def test_the_receipt_names_the_one_time_upgrades_the_releases_and_the_news(machine, capfd):
     m = machine()
     result = _release_update()

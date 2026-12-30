@@ -1007,7 +1007,7 @@ def _run_wizard(ctx, job, argv, steps, mode, log, on_step=None):
         return True
     job.failed = True
     if not raised:
-        job.receipt.append("The run didn't finish; the output above says why.")
+        job.receipt.append("The run didn't finish, and it gave no error.")
     if log is not None and log.enabled:
         job.receipt.append(f"A log of this run is at {runlog.log_path(ctx.state_dir())}.")
     return False

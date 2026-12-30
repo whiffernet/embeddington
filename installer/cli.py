@@ -1132,8 +1132,9 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     steps.begin("code")
     pre = deps["git_head"]()
     pull = deps["git_pull"](console)
-    if pull.rc != 0:
-        console.print("[yellow]git pull failed (local changes?) — updating what I can.[/yellow]")
+    kept = _Kept(console)  # what a program gets as the receipt
+    if pull.rc != 0:  # kept too: without it, the receipt of a stuck clone reads as a quiet update
+        kept.print("[yellow]git pull failed (local changes?) — updating what I can.[/yellow]")
     changed = deps["git_changed_files"](pre)  # [] when the pull failed or moved nothing
 
     did = {}
@@ -1250,7 +1251,6 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
 
     steps.begin("receipt")
     ui.rule(console, "Receipt")
-    kept = _Kept(console)
     kept.print(
         _update_receipt(
             did,
@@ -2245,8 +2245,9 @@ def main(
             by proposing a change). Names are `installer.engine.progress.INSTALL_STEPS` and
             `UPDATE_STEPS`. Additive: steps print what they always did.
         on_receipt: optional callable(list of str), called by an ``--update`` once its
-            receipt is printed, with what the receipt says as plain lines. Not called when
-            the run stops before that, nor by the other flows.
+            receipt is printed, with what the receipt says as plain lines. When the new code
+            couldn't be pulled, the line that said so comes first. Not called when the run
+            stops before that, nor by the other flows.
 
     Returns:
         Process exit code. 0 on success; 1 if a `SetupError` was raised anywhere in

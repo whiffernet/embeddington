@@ -47,7 +47,9 @@ original shape with no `kind`:
 
 `install-result` and `update-result` have a `receipt`: what the run did, as a list of plain
 lines. For an update they are the lines it prints at its end, and the list is empty when it
-stopped before that; a release that failed has its card in `errors`.
+stopped before that; a release that failed has its card in `errors`. When an update couldn't get
+the new code, the list starts with "git pull failed": the code stayed as it was, and the rest of
+the update went on.
 
 When a verb fails under `--json`, you still get one document: the same `kind` with an
 `error` card in place of the result, and exit code 1. An unexpected problem becomes
