@@ -113,6 +113,7 @@ def make_deps(rec):
         "index_absent": lambda: rec._record("index_absent") or False,
         "cron_present": lambda: rec._record("cron_present") or False,
         "cron_time": lambda: None,
+        "move_due": lambda: False,
         "scheduler": lambda: "cron" if deps["cron_present"]() else None,
         "record_install_path": lambda: rec._record("record_install") or True,
         "record_update": lambda mode, pull_ok=None: (
@@ -2134,7 +2135,7 @@ def test_a_moved_install_ends_up_with_nothing_on_the_old_path(tmp_path, monkeypa
             "present", "verified", claude_step.refresh_user_scope(run, new)
         ),
         cron_present=lambda: cron.cron_line_present(run),
-        refresh_cron=lambda _c: cli.refresh_cron_line(run, new),
+        refresh_cron=lambda _c: cron.refresh_cron_line(run, new),
         write_shim=lambda: path_shim.write_shim(new, home),
         record_install_path=lambda: install_record.record_install_path(new, env={}, home=home),
     )

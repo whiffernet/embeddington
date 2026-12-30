@@ -46,7 +46,7 @@ from installer import (
     ui,
     update_record,
 )
-from installer.cron import cron_line, refresh_cron_line
+from installer.cron import cron_line
 
 
 def _state_dir():
@@ -305,6 +305,34 @@ def _queue_schedule(console, deps, outcome):
     return outcome, True
 
 
+def _queue_move(console, deps, outcome):
+    """Offer a Mac that is still on cron the move to launchd, as a change that waits.
+
+    Args:
+        console: rich Console.
+        deps: the step-function bundle (needs "move_due" and "propose").
+        outcome: the refresh's outcome.
+
+    Returns:
+        ``(outcome, waiting)``, as `_queue_schedule` does. A refused move leaves a
+        "refreshed" outcome as it is: the crontab line was renewed.
+    """
+    if not deps["move_due"]():
+        return outcome, False
+    why = (
+        "Your Mac skips the nightly update when it is asleep at that time. "
+        "macOS's own scheduler catches up."
+    )
+    try:
+        proposed = deps["propose"]("schedule-move", {}, why)
+    except errors.SetupError as err:
+        if err.code != "EMB-62":
+            raise
+        ui.show_error(console, err)
+        return ("failed" if outcome == "unchanged" else outcome), False
+    return outcome, proposed is not None
+
+
 def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
     """The real step functions, partially applied with production wiring.
 
@@ -475,7 +503,13 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
             assume_yes=assume_yes,
             input_fn=input_fn,
         ),
-        "refresh_cron": lambda _c: refresh_cron_line(run, repo_root),
+        "refresh_cron": lambda console: schedule.refresh(
+            console, run, repo_root, platform=sys.platform, env=os.environ, home=Path.home()
+        ),
+        "move_due": lambda: (
+            schedule.on_cron_on_a_mac(run, platform=sys.platform, home=Path.home())
+            and schedule.desktop_login(run)
+        ),
         "run_uninstall": run_uninstall_dep,
         "git_head": lambda: run(["git", "-C", str(repo_root), "rev-parse", "HEAD"]).out.strip(),
         "git_changed_files": lambda pre_sha: (lambda r: r.out.split() if r.rc == 0 else [])(
@@ -907,6 +941,7 @@ def _update_receipt(
     smoke=None,
     desktop_result=None,
     platform=None,
+    scheduler=None,
 ):
     """Render a two-shape Update receipt: light when nothing structural changed,
     heavy (enumerated) when one-time upgrades landed.
@@ -917,7 +952,7 @@ def _update_receipt(
             single-release feed's retirement line) when there are any.
         points, entities: proof-of-life counts.
         mcp_changed: True if mcp/ changed in this pull (drives the restart hint).
-        cron_outcome: offer_nightly's or refresh_cron_line's return, or None if not
+        cron_outcome: offer_nightly's or `schedule.refresh`'s return, or None if not
             offered.
         repo_root: the clone root (unused today; kept for symmetry with _cron_receipt).
         wiring: the WiringResult from the Claude step, or None.
@@ -925,6 +960,8 @@ def _update_receipt(
         desktop_result: the desktop.DesktopResult of this run's Claude Desktop offer, or
             None when none was made.
         platform: "darwin", "linux" or "wsl2" (default: sys.platform).
+        scheduler: what runs the nightly update ("launchd" or "cron"), for a "refreshed"
+            outcome.
 
     Returns:
         A ready-to-print receipt string.
@@ -958,7 +995,11 @@ def _update_receipt(
     if cron_outcome == "installed-next-login":
         heavy.append(f"  Auto-updates: enabled (daily 06:00). {schedule.NEXT_LOGIN}")
     if cron_outcome == "refreshed":
-        heavy.append("  Auto-updates: cron refreshed to the current self-upgrading form")
+        heavy.append(
+            "  Auto-updates: the launchd agent was renewed"
+            if scheduler == "launchd"
+            else "  Auto-updates: cron refreshed to the current self-upgrading form"
+        )
     if wiring is not None and wiring.registration == "refreshed":
         heavy.append("  Claude:   registration repointed at this clone")
 
@@ -1284,7 +1325,10 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     cron_outcome = None
     steps.begin("updates")
     if deps["cron_present"]():
-        cron_outcome = deps["refresh_cron"](console)  # silent; never prompts
+        cron_outcome = deps["refresh_cron"](console)  # never prompts
+        cron_outcome, waiting = _queue_move(console, deps, cron_outcome)
+        if waiting:
+            steps.mark("waiting", "schedule-move")
     else:
         ui.rule(console, "Auto-updates")
         cron_outcome = deps["install_cron"](console, args.yes, input_fn)
@@ -1311,6 +1355,7 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
             wiring,
             smoke,
             desktop_result,
+            scheduler=deps["scheduler"]() if cron_outcome == "refreshed" else None,
         )
     )
     kept.print(command_line)
@@ -1417,6 +1462,7 @@ def _moved_flow(console, deps):
         console: rich Console.
         deps: the step-function bundle (needs "ensure_claude_wiring", "cron_present",
             "refresh_cron", "write_shim", "desktop_status" and "record_install_path").
+            "refresh_cron" renews a Mac's agent too, and shows why when it can't.
 
     Returns:
         0, or 1 when something still points at the old folder.

@@ -403,6 +403,65 @@ def set_time(run, repo_root, time, *, which=None, platform=None, env=None, home=
     return "refreshed" if "refreshed" in (agent, outcome) else outcome
 
 
+def _line_kept(evidence=None):
+    """The error for a Mac's crontab line that couldn't be written anew."""
+    return SetupError(
+        "EMB-62",
+        "Couldn't write the crontab, so your crontab line is as it was and keeps running.",
+        "See that `crontab -e` can save (on macOS the Terminal app may need Full Disk "
+        "Access), then try again.",
+        evidence=evidence,
+    )
+
+
+def refresh(console, run, repo_root, *, which=None, platform=None, env=None, home=None):
+    """Renew what is scheduled, so that it points at this clone and runtime. Never raises.
+
+    On a Mac the agent and a crontab line are each renewed when they are there, and a
+    failure is shown. Elsewhere it is the crontab line alone, silently.
+
+    Args:
+        console: rich Console.
+        run: runner.run-compatible callable.
+        repo_root: the clone root the job cd's into.
+        which: shutil.which-compatible; injected in tests.
+        platform: See the module docstring.
+        env: Environment mapping the state folder and launchd's job name are read from
+            (default: os.environ).
+        home: The user's home directory (default: Path.home()).
+
+    Returns:
+        "refreshed", "unchanged", "absent" or "failed".
+    """
+    kw = {"which": which, "env": env, "home": home}
+    if not _is_mac(platform):
+        return cron.refresh_cron_line(run, repo_root, **kw)
+    agent = line = "failed"
+    agent_error = line_error = None
+    try:
+        agent = launchd.refresh(run, repo_root, strict=True, **kw)
+    except SetupError as err:
+        agent_error = err
+    try:
+        line = cron.refresh_cron_line(run, repo_root, strict=True, **kw)
+        if line == "failed":
+            line_error = _line_kept()
+    except SetupError as err:
+        line_error = err
+    if agent_error:
+        if line in ("refreshed", "unchanged"):
+            agent_error = _also(agent_error, _LINE_RUNS)
+        ui.show_error(console, agent_error)
+    if line_error:
+        if agent == "refreshed":
+            line_error = _also(line_error, "The launchd agent was renewed.")
+        ui.show_error(console, line_error)
+    for outcome in ("failed", "refreshed", "unchanged"):
+        if outcome in (agent, line):
+            return outcome
+    return "absent"
+
+
 def _renew_line(run, repo_root, *, env, home):
     """Write a Mac's crontab line anew, at the time the offer's question names."""
     try:
@@ -411,13 +470,7 @@ def _renew_line(run, repo_root, *, env, home):
         )
     except SetupError as err:
         # cron's own words are about turning the updates on; here they already run.
-        raise SetupError(
-            "EMB-62",
-            "Couldn't write the crontab, so your crontab line is as it was and keeps running.",
-            "See that `crontab -e` can save (on macOS the Terminal app may need Full Disk "
-            "Access), then try again.",
-            evidence=err.evidence,
-        ) from err
+        raise _line_kept(err.evidence) from err
 
 
 def offer(

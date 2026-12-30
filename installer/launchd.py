@@ -290,14 +290,30 @@ def remove(run, *, home=None, uid=None):
         "removed", or "absent" when there is no agent of ours.
 
     Raises:
-        SetupError: EMB-62 when there is no `launchctl` or the file can't be deleted.
+        SetupError: EMB-62 when there is no `launchctl`, the job stays loaded or the file
+            can't be deleted.
     """
     if not present(home):
         return "absent"
-    res = run(["launchctl", "bootout", f"{_domain(uid)}/{LABEL}"])
-    if res.rc == 127:  # any other failure means the job wasn't loaded
-        raise _launchctl_error("launchctl bootout", res)
     path = agent_path(home)
+    target = f"{_domain(uid)}/{LABEL}"
+    res = run(["launchctl", "bootout", target])
+    if res.rc == 127:
+        err = _launchctl_error("launchctl bootout", res)
+        said = f"{err.friendly} Its file is still at {path}."
+        raise SetupError(err.code, said, err.fix, evidence=err.evidence)
+    # `bootout` also fails for a job that isn't loaded. One that is must keep its file, or
+    # it would go on running with nothing left to show it.
+    if res.rc != 0 and run(["launchctl", "print", target]).rc == 0:
+        fix = f"launchctl bootout {target}"
+        raise SetupError(
+            "EMB-62",
+            f"`launchctl bootout` exited {res.rc} and the launchd agent is still loaded, so "
+            f"macOS still runs the nightly update. Its file is still at {path}.",
+            f"Run `{fix}`, then try again.",
+            fix_command=fix,
+            evidence=_launchctl_error("launchctl bootout", res).evidence,
+        )
     try:
         path.unlink(missing_ok=True)
     except OSError as err:

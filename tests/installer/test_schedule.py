@@ -1,6 +1,7 @@
 """schedule.py: one door for the nightly schedule. The crontab is a fake and home is tmp_path."""
 
 import io
+from pathlib import Path
 
 import pytest
 from rich.console import Console
@@ -181,3 +182,141 @@ def test_mac_offer_shows_why_it_failed(tmp_path):
 def test_linux_offer_is_crons(tmp_path):
     run = FakeRun([RunResult(127, "", "")])
     assert offer(run, tmp_path, platform="linux")[0] == "no-crontab"
+
+
+# --- refresh: what an update and --moved renew ------------------------------------------
+
+
+class Machine:
+    """A crontab and a `launchctl`; each can be made to fail."""
+
+    def __init__(self, tab="", *, unreadable=False, unwritable=False, bootstrap=0):
+        self.tab, self.calls, self.bootstrap = tab, [], bootstrap
+        self.unreadable, self.unwritable = unreadable, unwritable
+
+    def __call__(self, cmd, **_kw):
+        self.calls.append(list(cmd))
+        if cmd == ["crontab", "-l"]:
+            if self.unreadable:
+                return RunResult(1, "", "crontab: permission denied")
+            return RunResult(0, self.tab, "")
+        if cmd[0] == "crontab":
+            if self.unwritable:
+                return RunResult(1, "", "denied")
+            self.tab = Path(cmd[1]).read_text()
+        if cmd[:2] == ["launchctl", "bootstrap"]:
+            return RunResult(self.bootstrap, "", "Input/output error")
+        return RunResult(0, "", "")
+
+
+NO_DOCKER = {"which": lambda _n: None}
+
+
+def renew(machine, home, platform="darwin", env=None):
+    console = Console(file=io.StringIO(), width=1000)
+    outcome = schedule.refresh(
+        console,
+        machine,
+        "/new/emb",
+        platform=platform,
+        env={} if env is None else env,
+        home=home,
+        **NO_DOCKER,
+    )
+    return outcome, " ".join(console.file.getvalue().split())
+
+
+def old_agent(home):
+    launchd.install(Machine(), "/old/emb", time="07:15", env={}, home=home, **NO_DOCKER)
+
+
+def agent_text(home):
+    return launchd.agent_path(home).read_text()
+
+
+@pytest.mark.parametrize("has_agent, lined", [(True, False), (False, True), (True, True)])
+def test_refresh_renews_what_a_mac_has(tmp_path, has_agent, lined):
+    if has_agent:
+        old_agent(tmp_path)
+    machine = Machine(LINE if lined else "")
+    assert renew(machine, tmp_path) == ("refreshed", "")
+    assert launchd.present(tmp_path) is has_agent
+    if has_agent:
+        assert "/new/emb" in agent_text(tmp_path)
+        assert launchd.installed_time(tmp_path) == "07:15"
+    assert ("/new/emb" in machine.tab) is lined
+    assert renew(machine, tmp_path) == ("unchanged", "")
+
+
+def test_refresh_with_nothing_scheduled_makes_nothing(tmp_path):
+    machine = Machine()
+    assert renew(machine, tmp_path) == ("absent", "")
+    assert machine.calls == [["crontab", "-l"]] and not launchd.present(tmp_path)
+
+
+def test_refresh_under_the_agent_writes_the_file_and_leaves_launchctl_alone(tmp_path):
+    old_agent(tmp_path)
+    machine = Machine()
+    env = {"XPC_SERVICE_NAME": launchd.LABEL}
+    assert renew(machine, tmp_path, env=env) == ("refreshed", "")
+    assert "/new/emb" in agent_text(tmp_path)
+    assert not any(c[0] == "launchctl" for c in machine.calls)
+
+
+def test_refresh_an_agent_that_cant_be_loaded_is_shown(tmp_path):
+    old_agent(tmp_path)
+    outcome, said = renew(Machine(bootstrap=5), tmp_path)
+    assert outcome == "failed" and "EMB-62" in said
+    assert "crontab" not in said
+    assert "/old/emb" in agent_text(tmp_path)
+
+
+def test_refresh_a_failed_agent_still_renews_the_line_and_says_it_runs(tmp_path):
+    old_agent(tmp_path)
+    machine = Machine(LINE, bootstrap=5)
+    outcome, said = renew(machine, tmp_path)
+    assert outcome == "failed" and "EMB-62" in said
+    assert "The embeddington line in your crontab still runs the update." in said
+    assert "/new/emb" in machine.tab
+
+
+@pytest.mark.parametrize("has_agent", [True, False])
+def test_refresh_a_line_that_cant_be_written_is_shown(tmp_path, has_agent):
+    if has_agent:
+        old_agent(tmp_path)
+    machine = Machine(LINE, unwritable=True)
+    outcome, said = renew(machine, tmp_path)
+    assert outcome == "failed" and "EMB-62" in said
+    assert "your crontab line is as it was and keeps running" in said
+    assert ("The launchd agent was renewed." in said) is has_agent
+    assert machine.tab == LINE
+
+
+@pytest.mark.parametrize("has_agent", [True, False])
+def test_refresh_an_unreadable_crontab_is_not_taken_for_an_empty_one(tmp_path, has_agent):
+    if has_agent:
+        old_agent(tmp_path)
+    outcome, said = renew(Machine(LINE, unreadable=True), tmp_path)
+    assert outcome == "failed"
+    assert "Couldn't read your crontab" in said and "so it was left alone" in said
+    assert "still runs" not in said
+
+
+def test_refresh_both_failing_shows_both(tmp_path):
+    old_agent(tmp_path)
+    outcome, said = renew(Machine(LINE, unwritable=True, bootstrap=5), tmp_path)
+    assert outcome == "failed" and said.count("EMB-62") >= 2
+    assert "was renewed" not in said and "still runs the update" not in said
+
+
+@pytest.mark.parametrize("platform", ["linux", "wsl2"])
+@pytest.mark.parametrize("broken", [{}, {"unwritable": True}, {"unreadable": True}])
+def test_linux_refresh_is_crons_and_silent(tmp_path, monkeypatch, platform, broken):
+    def no(*_a, **_k):
+        raise AssertionError("touched launchd")
+
+    for name in ("present", "refresh"):
+        monkeypatch.setattr(launchd, name, no)
+    outcome, said = renew(Machine(LINE, **broken), tmp_path, platform=platform)
+    assert outcome == ("failed" if broken else "refreshed")
+    assert said == ""

@@ -251,10 +251,34 @@ def test_installed_time_is_none_for_anything_but_one_time(tmp_path, when):
 
 def test_remove_boots_out_and_deletes_the_file(tmp_path):
     install(Launchctl(), tmp_path)
-    run = Launchctl(bootout=RunResult(3, "", "No such process"))
+    run = Launchctl()
     assert launchd.remove(run, home=tmp_path, uid=UID) == "removed"
     assert run.calls == [["launchctl", "bootout", TARGET]]
     assert not launchd.agent_path(tmp_path).exists()
+
+
+@pytest.mark.parametrize("asked", [113, 127])
+def test_remove_deletes_the_file_of_a_job_that_was_not_loaded(tmp_path, asked):
+    install(Launchctl(), tmp_path)
+    run = Launchctl(bootout=RunResult(3, "", "No such process"), print=RunResult(asked, "", ""))
+    assert launchd.remove(run, home=tmp_path, uid=UID) == "removed"
+    assert run.calls == [["launchctl", "bootout", TARGET], ["launchctl", "print", TARGET]]
+    assert not launchd.agent_path(tmp_path).exists()
+
+
+def test_remove_keeps_the_file_of_a_job_that_stays_loaded(tmp_path):
+    install(Launchctl(), tmp_path)
+    run = Launchctl(bootout=RunResult(5, "", "Input/output error"))
+    with pytest.raises(SetupError) as raised:
+        launchd.remove(run, home=tmp_path, uid=UID)
+    error = raised.value
+    assert error.code == "EMB-62"
+    assert "macOS still runs the nightly update" in error.friendly
+    assert str(launchd.agent_path(tmp_path)) in error.friendly
+    assert f"launchctl bootout {TARGET}" in error.fix
+    assert error.fix_command == f"launchctl bootout {TARGET}"
+    assert error.evidence.exit_code == 5
+    assert launchd.present(tmp_path)
 
 
 def test_remove_without_our_file_touches_nothing(tmp_path):
@@ -271,6 +295,7 @@ def test_remove_without_launchctl_keeps_the_file(tmp_path):
     with pytest.raises(SetupError) as raised:
         launchd.remove(run, home=tmp_path, uid=UID)
     assert raised.value.code == "EMB-62"
+    assert str(launchd.agent_path(tmp_path)) in raised.value.friendly
     assert launchd.present(tmp_path)
 
 
