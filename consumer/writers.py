@@ -17,7 +17,9 @@ from arango.exceptions import (
     CollectionListError,
     DocumentCountError,
 )
+from arango.http import DefaultHTTPClient
 from qdrant_client import models as qmodels
+from requests import Session
 
 from consumer import qdrant_key
 from embeddington.errors import EmbeddingtonError
@@ -139,7 +141,7 @@ def _is_absence(exc: ArangoServerError) -> bool:
     )
 
 
-def arango_client(url: str):
+def arango_client(url: str, *, timeout: int | None = None):
     """Make the client for an ArangoDB server; every connection to one is made here.
 
     A query that isn't streamed answers only when its whole result is ready, and that grows
@@ -148,13 +150,28 @@ def arango_client(url: str):
 
     Args:
         url: Base URL of the ArangoDB server.
+        timeout: Seconds after which a call has failed, for a caller that only reads and has
+            someone waiting. The library would send a GET without an answer twelve times, each
+            with the whole limit, so such a client asks once.
 
     Returns:
-        An ``ArangoClient`` whose requests may each take ``ARANGO_TIMEOUT`` seconds.
+        An ``ArangoClient`` whose requests may each take ``ARANGO_TIMEOUT`` seconds, or
+        ``timeout`` when that is given.
     """
     from arango import ArangoClient
 
-    return ArangoClient(hosts=url, request_timeout=ARANGO_TIMEOUT)
+    how: dict[str, Any] = {"request_timeout": ARANGO_TIMEOUT}
+    if timeout is not None:
+        how = {"http_client": _AskOnce(request_timeout=timeout), "resolver_max_tries": 1}
+    return ArangoClient(hosts=url, **how)
+
+
+class _AskOnce(DefaultHTTPClient):
+    """The library's HTTP client without its retries."""
+
+    def create_session(self, host: str) -> Session:
+        """Return a plain session, which sends each request once."""
+        return Session()
 
 
 class QdrantConsumerWriter:
@@ -167,7 +184,7 @@ class QdrantConsumerWriter:
         self._collection = collection
 
     @classmethod
-    def connect(cls, url, collection):
+    def connect(cls, url, collection, *, timeout=QDRANT_TIMEOUT):
         """Construct from a URL (the user's local Qdrant).
 
         The client gets an explicit ``QDRANT_TIMEOUT``: the library's default is a few seconds,
@@ -176,11 +193,12 @@ class QdrantConsumerWriter:
         Args:
             url: Base URL of the Qdrant instance (e.g. "http://localhost:6333").
             collection: Name of the Qdrant collection to write to.
+            timeout: Seconds one call may take.
 
         Returns:
             A QdrantConsumerWriter connected to the given collection.
         """
-        return cls(qdrant_key.library_client(url, timeout=QDRANT_TIMEOUT), collection)
+        return cls(qdrant_key.library_client(url, timeout=timeout), collection)
 
     @property
     def collection(self):
@@ -499,6 +517,7 @@ class ArangoConsumerWriter:
         *,
         entities="entities_v2",
         relationships="relationships_v2",
+        timeout=None,
     ):
         """Construct from a URL (the user's local Arango).
 
@@ -510,12 +529,13 @@ class ArangoConsumerWriter:
             entities: Name of the entities collection (default: the pre-cutover v2 name).
             relationships: Name of the relationships collection (default: the
                 pre-cutover v2 name).
+            timeout: As `arango_client` takes it.
 
         Returns:
             An ArangoConsumerWriter connected to the given database.
         """
         return cls(
-            arango_client(url).db(db_name, username=username, password=password),
+            arango_client(url, timeout=timeout).db(db_name, username=username, password=password),
             entities=entities,
             relationships=relationships,
         )

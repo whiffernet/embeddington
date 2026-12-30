@@ -430,6 +430,9 @@ def test_connect_gives_the_qdrant_client_a_300_second_timeout(monkeypatch):
     assert built == [{"url": "http://127.0.0.1:9", "api_key": None, "timeout": 300}]
     assert w.collection == "technology"
 
+    writers.QdrantConsumerWriter.connect("http://127.0.0.1:9", "technology", timeout=60)
+    assert built[1]["timeout"] == 60  # what only reads a number needn't wait as long
+
 
 def test_a_release_delete_and_scroll_tolerate_an_absent_collection(fake_qdrant_client):
     fake_qdrant_client.exists = False

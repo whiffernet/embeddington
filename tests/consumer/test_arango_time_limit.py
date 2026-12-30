@@ -64,6 +64,47 @@ def test_a_request_to_arangodb_may_take_half_an_hour(limits, call):
     assert limits == [1800]
 
 
+@pytest.fixture
+def silence(monkeypatch):
+    """A server that takes every request and never answers: the read limit of each, in order."""
+    from urllib3.connectionpool import HTTPConnectionPool
+    from urllib3.exceptions import ReadTimeoutError
+
+    seen: list = []
+
+    def no_answer(pool, _conn, _method, url, **how):
+        seen.append(how["timeout"].read_timeout)
+        raise ReadTimeoutError(pool, url, "Read timed out.")
+
+    monkeypatch.setattr(HTTPConnectionPool, "_make_request", no_answer)
+    monkeypatch.setattr("time.sleep", lambda _seconds: None)  # the library waits between tries
+    return seen
+
+
+READS = {
+    "counting entities": lambda arango: arango.entity_count(),
+    "counting edges": lambda arango: arango.edge_count(),
+    "a query": lambda arango: arango.count_edges_with_release("a"),
+}
+
+
+@pytest.mark.parametrize("read", READS.values(), ids=READS.keys())
+def test_a_read_with_a_limit_asks_once_and_says_that_it_ran_out(silence, read):
+    """The library sends a GET twelve times, so the limit of one request is not that of a call."""
+    from requests.exceptions import ReadTimeout
+
+    arango = writers.ArangoConsumerWriter.connect(URL, "db", "root", "pw", timeout=60)
+    with pytest.raises(ReadTimeout):
+        read(arango)
+    assert silence == [60]
+
+
+def test_without_a_limit_of_its_own_a_call_is_repeated_as_before(silence):
+    with pytest.raises(ConnectionError):
+        writers.ArangoConsumerWriter.connect(URL, "db", "root", "pw").entity_count()
+    assert len(silence) > 1 and set(silence) == {1800}
+
+
 def test_no_other_code_makes_its_own_connection():
     """A client made anywhere else would have the library's 60 seconds again."""
     consumer = Path(writers.__file__).parent
