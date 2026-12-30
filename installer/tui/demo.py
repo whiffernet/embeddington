@@ -9,6 +9,7 @@ and a final `FlowResult`. Tests, snapshots and the docs' demo use them; later sc
 the canned data and recording they need (ruling R3).
 
 Run the app on them: ``python -m installer.tui.demo [--theme NAME] [--start install|control]``.
+Choosing to uninstall ends the demo with a sentence and nothing else.
 """
 
 from __future__ import annotations
@@ -489,6 +490,7 @@ _SETTINGS = (
 )
 
 
+UNINSTALL_END = "This was the demo: nothing was removed, and nothing is uninstalled."
 UNINSTALL_LIST: dict[str, list] = {
     "items": [
         {"label": label, "detail": detail, "kind": kind, "word": word}
@@ -1187,7 +1189,10 @@ def main(argv: list[str] | None = None) -> int:
     Returns:
         The exit code.
     """
-    build_app(argv).run()
+    from installer.tui.app import UNINSTALL
+
+    if build_app(argv).run() == UNINSTALL:
+        print(UNINSTALL_END)
     return 0
 
 

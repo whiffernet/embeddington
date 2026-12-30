@@ -141,3 +141,16 @@ def test_queue_scripts_the_next_calls_then_behaves_as_usual():
     bridge.queue("prepare", new)
     assert bridge.prepare("updates-schedule-3f9a1c").preview is new
     assert bridge.scripted["prepare"] == []
+
+
+@pytest.mark.parametrize(
+    "end, printed",
+    [
+        ("uninstall", "This was the demo: nothing was removed, and nothing is uninstalled.\n"),
+        (None, ""),
+    ],
+)
+def test_the_demo_never_leads_to_an_uninstall(monkeypatch, nothing_real, capsys, end, printed):
+    monkeypatch.setattr(EmbeddingtonApp, "run", lambda self: end)
+    assert demo.main([]) == 0
+    assert capsys.readouterr().out == printed

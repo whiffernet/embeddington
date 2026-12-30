@@ -18,7 +18,8 @@ Which front end opens (bare ``embeddington``, and ``install`` with no plan or an
 is `installer.tui.choose_front_end`'s call: the Textual app (on the control center once this
 clone is installed, on the install flow otherwise), the plain wizard, or the status report.
 ``--plain`` (or ``EMBEDDINGTON_PLAIN=1``) forces the wizard. Textual is imported only on the
-app's own path, so the command still works where it isn't installed.
+app's own path, so the command still works where it isn't installed. When the person chose to
+uninstall in the app, ``embeddington uninstall`` runs once the app has closed.
 
 ``--json`` output is exactly one JSON document on stdout, with no banner and no markup.
 That holds when a step prints, streams or raises: a SetupError becomes the verb's error
@@ -32,6 +33,7 @@ import contextlib
 import importlib
 import json
 import os
+import signal
 import sys
 
 from installer import cli, runner, status, stopping, ui
@@ -267,21 +269,24 @@ def _front_end(args):
     )
 
 
-def _run_app(repo_root, *, start):
+def _run_app(repo_root, *, start, console, deps, input_fn):
     """Run the Textual app on the real machine and return its exit code.
 
-    Textual is imported here, so only a run that opens the app needs it.
+    Textual is imported here, so only a run that opens the app needs it. An app that ends with
+    `installer.tui.app.UNINSTALL` is followed by ``embeddington uninstall``, exactly as typed: the
+    app removes nothing, and no yes given there counts.
 
     Args:
         repo_root: The clone root.
         start: ``"install"`` to open on the install flow, or None to open on the control
             center when this clone is installed and on the install flow when it isn't.
+        console / deps / input_fn: What `main` was given, for the uninstall.
 
     Returns:
-        The app's exit code (0 when it quit the ordinary way).
+        The app's exit code (0 when it quit the ordinary way), or the uninstall's.
     """
     from installer.engine.context import EngineContext
-    from installer.tui.app import EmbeddingtonApp
+    from installer.tui.app import UNINSTALL, EmbeddingtonApp
     from installer.tui.bridge import Bridge, BridgeError
     from installer.tui.flows import FlowRunner
 
@@ -292,8 +297,14 @@ def _run_app(repo_root, *, start):
         except BridgeError:
             start = "install"
     app = EmbeddingtonApp(bridge, FlowRunner(), start=start)
-    app.run()
-    return app.return_code or 0
+    # Textual leaves its handlers for these in place. At one of the questions, Ctrl-Z and `fg`
+    # would then start the app's screen again.
+    before = {s: signal.getsignal(s) for s in (signal.SIGTSTP, signal.SIGCONT)}
+    if app.run() != UNINSTALL or app.return_code:
+        return app.return_code or 0
+    for s, handler in before.items():
+        signal.signal(s, handler)
+    return main(["uninstall"], console=console, deps=deps, input_fn=input_fn)
 
 
 def _json_kind(args):
@@ -383,7 +394,9 @@ def _dispatch(args, console, repo_root, deps, input_fn):
 
     if args.command == "install":
         if not args.yes and _front_end(args) == "tui":
-            return _run_app(repo_root, start="install")
+            return _run_app(
+                repo_root, start="install", console=console, deps=deps, input_fn=input_fn
+            )
         return cli.main(
             ["--yes"] if args.yes else [], console=console, deps=deps, input_fn=input_fn
         )
@@ -409,7 +422,9 @@ def _dispatch(args, console, repo_root, deps, input_fn):
         if args.command is None:
             front_end = _front_end(args)
             if front_end == "tui":
-                return _run_app(repo_root, start=None)
+                return _run_app(
+                    repo_root, start=None, console=console, deps=deps, input_fn=input_fn
+                )
             if front_end == "plain":
                 return cli.main([], console=console, deps=deps, input_fn=input_fn)
         as_json = getattr(args, "json", False)

@@ -2,6 +2,7 @@
 
 import io
 import json
+import signal
 
 import pytest
 from rich.console import Console
@@ -118,6 +119,67 @@ def test_install_without_flags_opens_install_flow(monkeypatch):
     assert run(["install"], Recorder(state=ALL_GOOD)) == 0
     (app,) = _FakeApp.built
     assert app.ran and app.start == "install"
+
+
+def _app_that_ends(monkeypatch, result, code):
+    """The app ends at once with ``result``; returns what `cli.main` is then asked, in order."""
+    _patch_front_end(monkeypatch, "tui", installed=True)
+
+    def ends(self):
+        self.return_code = code
+        return result
+
+    asked = []
+    monkeypatch.setattr(_FakeApp, "run", ends)
+    monkeypatch.setattr(cli, "main", lambda argv, **how: asked.append((argv, how)) or 7)
+    return asked
+
+
+@pytest.mark.parametrize("argv", [[], ["install"]])
+def test_an_uninstall_chosen_in_the_app_is_the_commands_own(monkeypatch, argv):
+    asked = _app_that_ends(monkeypatch, "uninstall", 0)
+    out, deps, answer = console(), make_deps(Recorder(state=ALL_GOOD)), lambda: ""
+    assert command.main(argv, console=out, deps=deps, input_fn=answer) == 7
+    # No --yes and no --really-delete-data: a consent given in the app counts for nothing.
+    assert asked == [(["--uninstall"], {"console": out, "deps": deps, "input_fn": answer})]
+    asked.clear()
+    assert command.main(["uninstall"], console=out, deps=deps, input_fn=answer) == 7
+    assert asked == [(["--uninstall"], {"console": out, "deps": deps, "input_fn": answer})]
+
+
+@pytest.mark.parametrize(
+    "result, code, exits",
+    [(None, 0, 0), (None, None, 0), (None, 143, 143), ("uninstall", 129, 129), ("other", 0, 0)],
+    ids=["quit", "no code", "killed", "the terminal was closed", "another answer"],
+)
+def test_any_other_end_of_the_app_uninstalls_nothing(monkeypatch, result, code, exits):
+    asked = _app_that_ends(monkeypatch, result, code)
+    assert run([], Recorder(state=ALL_GOOD)) == exits
+    assert asked == []
+
+
+def test_the_questions_dont_inherit_the_apps_answer_to_ctrl_z(monkeypatch):
+    """Textual leaves its handlers in place; a resumed question would start the screen again."""
+    _patch_front_end(monkeypatch, "tui", installed=True)
+    stops = (signal.SIGTSTP, signal.SIGCONT)
+    before = [signal.getsignal(s) for s in stops]
+    seen = []
+
+    def ends(self):
+        for s in stops:
+            signal.signal(s, lambda *_: None)
+        return "uninstall"
+
+    monkeypatch.setattr(_FakeApp, "run", ends)
+    monkeypatch.setattr(
+        cli, "main", lambda *_a, **_k: seen.extend(signal.getsignal(s) for s in stops) or 0
+    )
+    try:
+        assert run([], Recorder(state=ALL_GOOD)) == 0
+        assert seen == before
+    finally:
+        for s, handler in zip(stops, before, strict=True):
+            signal.signal(s, handler)
 
 
 def test_install_in_plain_mode_is_todays_wizard(monkeypatch):
