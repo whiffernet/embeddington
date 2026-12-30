@@ -107,12 +107,41 @@ def _servers(entry):
     return servers if isinstance(servers, dict) else {}
 
 
-def _folder(path):
-    """`path` with its symlinks followed, or as it is written when it isn't there."""
+def same_folder(one, other):
+    """Whether two paths lead to one folder, through symlinks and whatever the spelling.
+
+    A Mac's disk doesn't tell upper from lower case, so the disk is asked. A folder that is
+    gone can only be compared as it is written.
+
+    Args:
+        one: a path.
+        other: another.
+
+    Returns:
+        True when they are the same folder.
+    """
     try:
-        return Path(path).resolve(strict=True)
-    except (OSError, RuntimeError, ValueError):
-        return Path(path)
+        return os.path.samefile(one, other)
+    except (OSError, ValueError):
+        return Path(one) == Path(other)
+
+
+def is_gone(path):
+    """Whether `path` surely isn't there. One that can't be looked at may still be.
+
+    Args:
+        path: a file or folder.
+
+    Returns:
+        True only when the system says that it doesn't exist.
+    """
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, ValueError):
+        return False
+    return False
 
 
 def seen_by(entry, repo_root):
@@ -129,8 +158,7 @@ def seen_by(entry, repo_root):
     servers = _servers(entry)
     if not servers:
         return str(entry.get("last_seen")), False
-    here = _folder(repo_root)
-    stamps = [str(stamp) for root, stamp in servers.items() if _folder(root) == here]
+    stamps = [str(stamp) for root, stamp in servers.items() if same_folder(root, repo_root)]
     return (max(stamps, key=_time), True) if stamps else None
 
 
@@ -144,14 +172,7 @@ def names_a_gone_folder(entry):
         True when one of the folders is gone, as after a move; False when the entry names
         none, or when a folder can't be looked into, since it may still be there.
     """
-    for root in _servers(entry):
-        try:
-            os.stat(root)
-        except (FileNotFoundError, NotADirectoryError):
-            return True
-        except (OSError, ValueError):
-            continue
-    return False
+    return any(is_gone(root) for root in _servers(entry))
 
 
 def _write(target, clients):

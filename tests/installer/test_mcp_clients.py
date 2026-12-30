@@ -195,6 +195,26 @@ def test_a_symlink_to_the_clone_is_the_same_clone(tmp_path):
         assert mcp_clients.seen_by(entry, asked) == (NOW.isoformat(), True)
 
 
+def test_two_spellings_of_one_folder_are_one_clone(tmp_path, monkeypatch):
+    """A Mac's disk takes ~/Embeddington and ~/embeddington for the same folder."""
+    upper, lower = tmp_path / "Embeddington", tmp_path / "embeddington"
+    monkeypatch.setattr(
+        mcp_clients.os.path, "samefile", lambda a, b: str(a).lower() == str(b).lower()
+    )
+    assert mcp_clients.same_folder(upper, lower)
+    assert not mcp_clients.same_folder(upper, tmp_path / "other")
+    entry = {"last_seen": "x", "servers": {str(upper): NOW.isoformat()}}
+    assert mcp_clients.seen_by(entry, lower) == (NOW.isoformat(), True)
+
+
+def test_a_folder_that_is_gone_is_compared_as_it_is_written(tmp_path):
+    here, gone = tmp_path / "here", tmp_path / "gone"
+    here.mkdir()
+    assert mcp_clients.same_folder(gone, f"{gone}/")
+    assert not mcp_clients.same_folder(gone, here)
+    assert not mcp_clients.same_folder(here, gone)
+
+
 def test_a_moved_clones_old_connections_are_no_longer_its_own(tmp_path):
     old, new = tmp_path / "old", tmp_path / "new"
     old.mkdir()
