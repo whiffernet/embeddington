@@ -403,6 +403,10 @@ class DemoMachine:
         """Every local service answers."""
         return 200, '{"result": {}}'
 
+    def http_post(self, url, document, timeout=5):
+        """The search model is awake."""
+        return 200, "{}"
+
     def which(self, name, path=None):
         """shutil.which on the demo machine."""
         return WHICH.get(name)
@@ -704,6 +708,7 @@ def _install_deps(machine, console, stills):
             read_clients=machine.clients_during_install,
             sleep=machine.sleep,
             now=lambda: INSTALLED_AT,
+            http_post=machine.http_post,
         )
         stills.save(console, "claude", title)
         return wiring

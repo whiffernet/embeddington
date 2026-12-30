@@ -85,6 +85,81 @@ def test_assume_yes_installs_by_default(tmp_path):
     assert got.deps == "installed"
 
 
+# --- the search model is awake before the server asks it (issue #259) --------
+
+
+def _wizard(con, run, root, **asks):
+    found = {"which": lambda n: "/usr/bin/claude", "platform": "linux"}
+    return claude_step.offer_claude_wiring(con, run, root, assume_yes=True, **found, **asks)
+
+
+FLOWS = {"wizard": _wizard, "update": claude_step.ensure_claude_wiring}
+
+
+class Model:
+    """A search model that answers after `naps` tries that got nothing, and `run`'s witness."""
+
+    def __init__(self, naps=0, error=None):
+        self.naps, self.error, self.asked, self.order = naps, error, [], []
+
+    def post(self, url, document, timeout=5):
+        self.asked.append((url, document, timeout))
+        self.order.append("question")
+        if self.error:
+            raise self.error
+        if len(self.asked) <= self.naps:
+            raise TimeoutError("timed out")
+        return 200, "{}"
+
+    def run(self, cmd, **_kwargs):
+        if cmd[-1] == "mcp/server.py":
+            self.order.append("server")
+        return RunResult(0, "", "")
+
+
+@pytest.mark.parametrize("flow", FLOWS.values(), ids=FLOWS)
+def test_the_search_model_has_answered_before_the_server_is_started(tmp_path, flow):
+    model, con = Model(), console()
+    assert flow(con, model.run, tmp_path, http_post=model.post).verify == "verified"
+    assert model.order == ["question", "server"]
+    [(url, document, patience)] = model.asked
+    assert url == "http://127.0.0.1:8100/embed" and document["texts"] and patience <= 5
+    assert "search model" not in con.file.getvalue()  # a quick one is nobody's concern
+
+
+@pytest.mark.parametrize("flow", FLOWS.values(), ids=FLOWS)
+def test_a_slow_search_model_gets_two_minutes_and_a_word(tmp_path, flow):
+    """After an install, GitHub's Intel Mac took 39 seconds for the first answer."""
+    model, con = Model(naps=1), console()
+    flow(con, model.run, tmp_path, http_post=model.post)
+    assert model.order == ["question", "question", "server"]
+    assert model.asked[1][2] == 120
+    said = " ".join(con.file.getvalue().split())
+    assert "The search model is slow to answer" in said and "up to 2 minutes" in said
+
+
+@pytest.mark.parametrize("flow", FLOWS.values(), ids=FLOWS)
+def test_a_search_model_that_never_answers_does_not_stop_the_step(tmp_path, flow):
+    model = Model(naps=9)
+    flow(console(), model.run, tmp_path, http_post=model.post)
+    assert model.order == ["question", "question", "server"]
+
+
+@pytest.mark.parametrize("flow", FLOWS.values(), ids=FLOWS)
+def test_nothing_is_waited_for_when_no_search_model_listens(tmp_path, flow):
+    """The server says it better, and at once."""
+    model, con = Model(error=ConnectionRefusedError("refused")), console()
+    flow(con, model.run, tmp_path, http_post=model.post)
+    assert model.order == ["question", "server"]
+    assert "search model" not in con.file.getvalue()
+
+
+@pytest.mark.parametrize("flow", FLOWS.values(), ids=FLOWS)
+def test_the_question_really_goes_out_when_nobody_hands_in_a_stand_in(tmp_path, posts, flow):
+    flow(console(), FakeRun(), tmp_path)
+    assert [url for url, _document, _timeout in posts] == [claude_step.EMBED_URL]
+
+
 # --- startup verification (issue #85, Part D) -------------------------------
 # Measured exit semantics of the real server, with stdin closed:
 #   healthy                 -> rc 0 (transport reads EOF and shuts down cleanly)
