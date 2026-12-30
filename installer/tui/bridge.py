@@ -25,7 +25,6 @@ from typing import Any
 
 from rich.console import Console
 
-from consumer import state_paths
 from consumer.releases import state as release_state_mod
 from consumer.releases.sizes import human_size
 from installer import disk_room, import_step, install_record, release_choice, uninstall
@@ -42,6 +41,7 @@ from installer.engine import (
     pending,
     plan,
     release_cards,
+    release_verbs,
     settings,
 )
 from installer.engine.changes import Preview
@@ -539,9 +539,7 @@ class Bridge:
     def release_state(self) -> dict:
         """What the install's release record says: its kind, default and each held release.
 
-        The kind is the engine's own definition (``releases list``): ``releases`` with a
-        release record, ``single-release`` with no record but the legacy cursor, else
-        ``none``.
+        The kind is the engine's own (`release_verbs.install_kind`), as in ``releases list``.
 
         Returns:
             ``{"install": "releases" | "single-release" | "none", "default": "current" or a
@@ -550,12 +548,11 @@ class Bridge:
         """
         with release_cards.as_cards():
             current = release_state_mod.load(self.ctx.state_dir())
+        kind = release_verbs.install_kind(self.ctx, current)
         if current is None:
-            cursor = state_paths.default_cursor_path(self.ctx.env, self.ctx.home)
-            kind = "single-release" if cursor.exists() else "none"
             return {"install": kind, "default": None, "held": {}}
         return {
-            "install": "releases",
+            "install": kind,
             "default": current.default_release,
             "held": {
                 name: {"mode": held.mode, "last_update": held.last_update}
