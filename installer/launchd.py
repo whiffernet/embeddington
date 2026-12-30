@@ -22,6 +22,12 @@ _SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # `bootstrap` right after `bootout` answers 37 while the old job is still on its way out.
 _IN_PROGRESS = 37
 _RETRIES = 5
+_UNCHANGED = "so the nightly schedule wasn't changed."
+# `bootout` came first, so a failed reload of the old agent leaves nothing loaded.
+_OFF = (
+    "and the old schedule couldn't be loaded again: the nightly update is off until the next "
+    "login on the Mac's desktop, when macOS loads the old schedule again."
+)
 
 
 def agent_path(home):
@@ -152,11 +158,22 @@ def _launchctl_error(command, res):
     reason = " ".join(said.split())[-200:] or "no message"
     return SetupError(
         "EMB-62",
-        f"`{command}` exited {res.rc} ({reason}), so the nightly schedule wasn't changed.",
+        f"`{command}` exited {res.rc} ({reason}), {_UNCHANGED}",
         "Run this again from a Terminal window on the Mac's desktop. If it still fails, "
         "`launchctl`'s message above says why.",
         evidence=Evidence(command, res.rc, said[-200:]),
     )
+
+
+def _bootstrap(run, path, domain, sleep):
+    """`launchctl bootstrap`, tried again while the old job is still on its way out."""
+    res = run(["launchctl", "bootstrap", domain, str(path)])
+    for _ in range(_RETRIES):
+        if res.rc != _IN_PROGRESS:
+            break
+        sleep(1)
+        res = run(["launchctl", "bootstrap", domain, str(path)])
+    return res
 
 
 def _load(run, path, domain, sleep):
@@ -171,12 +188,7 @@ def _load(run, path, domain, sleep):
     if run(["launchctl", "print", domain]).rc != 0:
         return "installed-next-login"
     run(["launchctl", "bootout", target])  # fails when the job isn't loaded: fine
-    res = run(["launchctl", "bootstrap", domain, str(path)])
-    for _ in range(_RETRIES):
-        if res.rc != _IN_PROGRESS:
-            break
-        sleep(1)
-        res = run(["launchctl", "bootstrap", domain, str(path)])
+    res = _bootstrap(run, path, domain, sleep)
     if res.rc != 0:
         raise _launchctl_error("launchctl bootstrap", res)
     return "installed"
@@ -232,7 +244,11 @@ def install(
                 _write(path, before)
                 # A failed bootstrap means `bootout` already unloaded the old job.
                 if ours and err.evidence.command == "launchctl bootstrap":
-                    run(["launchctl", "bootstrap", _domain(uid), str(path)])
+                    if _bootstrap(run, path, _domain(uid), sleep).rc != 0:
+                        friendly = err.friendly.removesuffix(_UNCHANGED) + _OFF
+                        raise SetupError(
+                            err.code, friendly, err.fix, evidence=err.evidence
+                        ) from err
         raise
 
 
@@ -259,7 +275,12 @@ def remove(run, *, home=None, uid=None):
     try:
         path.unlink(missing_ok=True)
     except OSError as err:
-        raise _file_error(path, err) from err
+        raise SetupError(
+            "EMB-62",
+            f"The nightly update is stopped, but {path} couldn't be deleted ({err.strerror}), "
+            "so macOS loads it again at the next login.",
+            f"Delete {path} yourself.",
+        ) from err
     return "removed"
 
 

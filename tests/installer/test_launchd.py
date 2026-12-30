@@ -4,6 +4,7 @@ import os
 import plistlib
 import shlex
 import stat
+from pathlib import Path
 
 import pytest
 
@@ -273,6 +274,24 @@ def test_remove_without_launchctl_keeps_the_file(tmp_path):
     assert launchd.present(tmp_path)
 
 
+def test_remove_says_the_update_is_stopped_when_the_file_stays(tmp_path, monkeypatch):
+    install(Launchctl(), tmp_path)
+
+    def refuse(self, missing_ok=False):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    with pytest.raises(SetupError) as raised:
+        launchd.remove(Launchctl(), home=tmp_path, uid=UID)
+    error = raised.value
+    path = str(launchd.agent_path(tmp_path))
+    assert error.code == "EMB-62"
+    assert "nightly update is stopped" in error.friendly
+    assert "macOS loads it again at the next login" in error.friendly
+    assert path in error.friendly and path in error.fix
+    assert "wasn't changed" not in error.friendly
+
+
 def test_refresh_keeps_the_time(tmp_path):
     install(Launchctl(), tmp_path, time="07:30")
     run = Launchctl()
@@ -360,6 +379,31 @@ def test_a_failed_reload_of_the_old_agent_keeps_the_first_error(tmp_path):
     assert run.verbs().count("bootstrap") == 2
     assert raised.value.evidence.exit_code == 5
     assert raised.value.evidence.output_tail == "first failure"
+    said = raised.value.friendly
+    assert "first failure" in said
+    assert "the nightly update is off until the next login on the Mac's desktop" in said
+    assert "macOS loads the old schedule again" in said
+    assert "wasn't changed" not in said
+
+
+def test_a_reload_that_works_means_nothing_changed(tmp_path):
+    install(Launchctl(), tmp_path)
+    run = Launchctl(bootstrap=[RunResult(5, "", "Input/output error")])
+    with pytest.raises(SetupError) as raised:
+        install(run, tmp_path, time="09:00")
+    assert "wasn't changed" in raised.value.friendly
+
+
+def test_a_reload_still_in_progress_is_tried_again(tmp_path):
+    install(Launchctl(), tmp_path)
+    busy = RunResult(37, "", "Operation already in progress")
+    run = Launchctl(bootstrap=[RunResult(5, "", "Input/output error"), busy])
+    waits = []
+    with pytest.raises(SetupError) as raised:
+        install(run, tmp_path, time="09:00", sleep=waits.append)
+    assert waits == [1]
+    assert run.verbs().count("bootstrap") == 3
+    assert "wasn't changed" in raised.value.friendly
 
 
 def test_a_failed_first_install_loads_nothing_again(tmp_path):
