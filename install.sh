@@ -523,10 +523,10 @@ gone_install_dir() {
   printf '%s' "$recorded"
 }
 
-# macOS blocks background jobs (cron, launchd) from reading these folders without an
-# explicit Full Disk Access grant, so a clone here updates by hand forever while the
-# nightly job silently does nothing. Case-folded: the default macOS filesystem is
-# case-insensitive, so ~/documents is the same folder as ~/Documents.
+# macOS blocks background jobs (cron, launchd) from reading these folders, so a clone here
+# updates by hand forever while the nightly job silently does nothing. Case-folded: the
+# default macOS filesystem is case-insensitive, so ~/documents is the same folder as
+# ~/Documents.
 is_protected_macos_path() {
   [ "$(uname -s)" = "Darwin" ] || return 1
   _lower="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"

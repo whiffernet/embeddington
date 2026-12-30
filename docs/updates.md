@@ -116,20 +116,29 @@ macOS's scheduler, launchd, runs the update:
 - **The Mac is off, or you are logged out, at that time:** it waits for the next night.
 - It runs only while you are logged in on the Mac's desktop.
 
-The commands above set it up and change it. Don't write its agent file by hand.
+The commands above set it up and change it. Don't write its agent file by hand. Changing the
+time or turning the updates off stops one that is running just then; the next one picks it up.
+**Repair** renews what is there, at its own time, and doesn't ask.
+
+macOS may say that a background item was added. It lists it under System Settings → General →
+Login Items, perhaps as `sh`: that is the nightly update. Switched off there, it no longer runs,
+and `embeddington status` can't see that.
 
 **A Mac set up by an older version is still on cron.** The first update brings the new code,
-and the one after it puts the move to launchd in Pending: approve it with the command it
-prints, or in the app. A no is kept, and cron goes on. A Mac you use only over SSH stays on
-cron and isn't asked.
+and the one after it (or a **Repair**) puts the move to launchd in Pending: approve it with the
+command it prints, or in the app. A no is kept, and cron goes on. A Mac you use only over SSH
+stays on cron and isn't asked. Nor is one whose clone is in a folder macOS keeps private
+(Documents, Desktop, Downloads, iCloud Drive), because macOS may not let the update read it
+there: [move the folder](#moving-the-install-folder) first.
 
 **A new Mac you use only over SSH:** say no to daily updates there and write the crontab line
 from the next section by hand; `crontab` works without a desktop login.
 
-### By hand, on Linux and WSL2
+### By hand
 
-**The wizard's receipt prints the crontab line for your own install**, with the right path
-already filled in from where it found `docker`; copy it from there. To write one by hand:
+**On Linux and WSL2 the wizard's receipt prints the crontab line for your own install** when you
+say no to the offer, with the right path already filled in from where it found `docker`; copy it
+from there. To write one by hand:
 
 ```bash
 # crontab -e   — update daily at 06:00
@@ -152,8 +161,8 @@ it; in one you write by hand, put `EMBEDDINGTON_HOME=<that dir>` right before
 
 A scheduled update that fails does so silently: the cron daemon isn't running, macOS won't let a
 background job read the folder, the computer was asleep at that time (cron skips it) or off,
-nobody is logged in on a Mac's desktop, the WSL2 distro was shut down. So the install records each successful run, and tells you when they
-stop:
+nobody is logged in on a Mac's desktop, the WSL2 distro was shut down. So the install records
+each successful run, and tells you when they stop:
 
 ```bash
 embeddington check
