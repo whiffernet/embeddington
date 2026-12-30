@@ -158,31 +158,47 @@ def own_command(*args):
     ``embeddington`` onto the PATH only at its end.
 
     Args:
-        *args: What to run it with, words that need no quoting.
+        *args: What to run it with.
 
     Returns:
-        The script's full path, quoted for a shell where needed, then ``args``.
+        The script's full path, then ``args``, each quoted for a shell where it needs it.
     """
-    return " ".join((shlex.quote(str(_own_script())), *args))
+    return shlex.join((str(_own_script()), *args))
+
+
+def person_command(*args, env=None):
+    """Return a command line for the person's own shell that runs this ``embeddington``.
+
+    It has the short name when the shell finds ``embeddington`` and that is this install.
+    Otherwise (the link isn't on the PATH yet, or the name is another program's) it has the
+    full path, which always works. A value in it may come from anyone, so every word is
+    quoted where a shell would read more into it.
+
+    Args:
+        *args: What to run it with.
+        env: The environment whose PATH counts (default: this process's).
+
+    Returns:
+        ``embeddington ARGS``, or the same with the full path.
+    """
+    if _shell_finds_us(os.environ if env is None else env):
+        return shlex.join((COMMAND, *args))
+    return own_command(*args)
 
 
 def approve_command(id, env=None):
     """Return the command that approves a change, as the person can type it.
 
-    Every text that hands the command over takes it from here. It has the short name when
-    the shell finds ``embeddington`` and that is this install. Otherwise (the link isn't on
-    the PATH yet, or the name is another program's) it has the full path, which always works.
+    Every text that hands the command over takes it from here.
 
     Args:
         id: The change's id in Pending.
         env: The environment whose PATH counts (default: this process's).
 
     Returns:
-        ``embeddington approve ID``, or the same with the full path.
+        ``embeddington approve ID``, as `person_command` writes it.
     """
-    if _shell_finds_us(os.environ if env is None else env):
-        return f"{COMMAND} approve {id}"
-    return own_command("approve", id)
+    return person_command("approve", id, env=env)
 
 
 def _own_script():

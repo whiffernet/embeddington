@@ -43,17 +43,16 @@ def _fail(ctx, args, err, kind):
 
     The card is not recorded for plan mode (``install-plan``), which writes nothing. The
     error's text can quote a hand-edited pending file, so what a person sees of it is
-    `display.clean`. The card and the JSON keep the raw text.
+    `display.clean`; its command is shown as it is or not at all (`ui.show_error`). The card
+    and the JSON keep the raw text.
     """
     if kind not in _UNRECORDED:
         cards.record(ctx.state_dir(), err, flow=kind, at=ctx.now().isoformat(timespec="seconds"))
     if getattr(args, "json", False):
         jsonout.emit({"schema": 1, "kind": kind, "error": cards.card(err)})
     else:
-        command = display.clean(err.fix_command) if err.fix_command else None
-        fix = display.clean(err.fix)
-        shown = SetupError(err.code, display.clean(err.friendly), fix, fix_command=command)
-        ui.show_error(ctx.console, shown)
+        said, fix = display.clean(err.friendly), display.clean(err.fix)
+        ui.show_error(ctx.console, SetupError(err.code, said, fix, fix_command=err.fix_command))
     return jsonout.EXIT_FAILED
 
 

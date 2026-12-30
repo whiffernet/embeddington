@@ -14,7 +14,7 @@ from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import Collapsible, Static
 
-from installer.tui.bridge import clean, one_line
+from installer.tui.bridge import clean, copyable, one_line
 
 STATE_WIDTH = 13  # len("NOT SUPPORTED"), the longest finding word.
 
@@ -306,8 +306,9 @@ class CardView(Vertical):
         yield Static(clean(card.get("summary") or ""), classes="card-summary", markup=False)
         if card.get("fix"):
             yield Static(f"Fix: {clean(card['fix'])}", classes="card-fix", markup=False)
-        if card.get("fix_command"):
-            yield Static(clean(card["fix_command"]), classes="card-command", markup=False)
+        command = copyable(card.get("fix_command"))
+        if command:  # one the screen would change isn't the command any more
+            yield Static(command, classes="card-command", markup=False)
         evidence = card.get("evidence")
         if evidence:
             lines = [

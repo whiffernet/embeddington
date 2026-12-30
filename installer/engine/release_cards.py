@@ -25,6 +25,7 @@ import errno
 import http.client
 import json
 import re
+import shlex
 import shutil
 import socket
 import ssl
@@ -558,7 +559,8 @@ def migrate_command(releases: str | None) -> str:
     """``embeddington releases migrate``, with ``--releases`` unless every release was chosen."""
     if releases is None or releases.strip() in ("", "all"):
         return "embeddington releases migrate"
-    return f"embeddington releases migrate --releases {releases.strip()}"
+    # As it was given: names with a space after each comma are fine, and are one word.
+    return f"embeddington releases migrate --releases {shlex.quote(releases.strip())}"
 
 
 def for_migrate(err: SetupError, releases: str | None) -> SetupError:

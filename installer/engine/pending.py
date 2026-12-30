@@ -478,14 +478,13 @@ def apply_prepared(ctx, prepared):
         _resolve(ctx, proposal, "failed", f"{err.code} {err.friendly}")
         raise err from exc
     if not change.is_done(ctx, proposal.params):
-        again = " ".join(
-            ["embeddington propose", proposal.kind]
-            + [f"{key}={value}" for key, value in proposal.params.items()]
-        )
+        values = (f"{key}={value}" for key, value in proposal.params.items())
+        again = path_shim.person_command("propose", proposal.kind, *values, env=ctx.env)
+        shown = f": {again}" if display.copyable(again) else "."
         err = SetupError(
             "EMB-82",
             f"{preview.title}: the change didn't take. It reported: {result}",
-            f"Fix what stopped it, then propose the change again: {again}",
+            f"Fix what stopped it, then propose the change again{shown}",
             fix_command=again,
         )
         _resolve(ctx, proposal, "failed", f"{err.code} {err.friendly}")

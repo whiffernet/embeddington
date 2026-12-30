@@ -184,6 +184,19 @@ def test_card_view_shows_fix_command_and_collapsed_evidence():
     run_app(host(view), scenario)
 
 
+def test_card_view_offers_no_command_it_would_change():
+    card = {"code": "EMB-82", "summary": "Oops", "fix": "Try again"}
+    broken = CardView({**card, "fix_command": "embeddington propose x 'file=/a\nb'"})
+    whole = CardView({**card, "fix_command": "embeddington propose x 'file=/a  [b]'"})
+
+    async def scenario(pilot):
+        assert len(broken.query(".card-command")) == 0
+        shown = whole.query_one(".card-command", Static)
+        assert str(shown.render()) == "embeddington propose x 'file=/a  [b]'"
+
+    run_app(host(broken, whole), scenario)
+
+
 def test_card_view_without_fix_command_or_evidence():
     view = CardView({"code": "EMB-99", "summary": "Oops", "fix": "Try again", "fix_command": None})
 

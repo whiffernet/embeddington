@@ -18,8 +18,12 @@ from unittest.mock import Mock
 import pytest
 from rich.console import Console
 
+from consumer.releases import index as index_mod
+from consumer.releases import state as state_mod
+from embeddington.errors import ManifestError
 from installer import cli, docker_ladder, errors, path_shim
-from installer.engine import pending, plan, verbs
+from installer.engine import cards, pending, plan, release_cards, verbs
+from installer.engine.changes import Preview
 from installer.engine.levels import Route
 from installer.runner import RunResult
 from tests.installer.test_cli import Recorder, make_deps
@@ -217,13 +221,102 @@ def test_the_wizards_card_has_the_full_path_on_one_line(
 
 def test_a_verbs_card_has_the_command_too_and_nothing_that_moves_the_cursor(ctx_factory):
     ctx = ctx_factory()
-    err = errors.SetupError(
-        "EMB-72", "a [x]\x1b[2K", "b", fix_command="embeddington [y]\x1b[1A :bug:"
-    )
+    err = errors.SetupError("EMB-72", "a [x]\x1b[2K", "b", fix_command="embeddington [y] :bug:")
     assert verbs._fail(ctx, Namespace(json=False), err, "approve") == 1
     said = ctx.console.file.getvalue()
-    assert "embeddington [y][1A :bug:" in said.splitlines()
+    assert "embeddington [y] :bug:" in said.splitlines()
     assert "a [x][2K" in said and "\x1b" not in said
+
+
+# --- values in a command to copy ------------------------------------------------------------
+# Whoever proposes a change chooses its values, and the person pastes the command into their
+# own shell. `shlex.split` reads the line as that shell would, and runs nothing.
+
+_SPACE = "/srv/our certs/root.pem"
+_HOSTILE = "/srv/$(touch X)'`touch Y`\"; touch Z #.pem"
+_BREAK = "/srv/a\ntouch X"
+_SAID = "The command, to copy:"
+
+
+def _did_not_take(ctx_factory, fake, monkeypatch, path, *, linked_path):
+    """Approve a change that reports success and isn't in place; the ctx and its EMB-82."""
+    monkeypatch.setattr(fake, "apply", lambda _ctx, _params: "did it")
+    monkeypatch.setattr(fake, "preview", lambda *_a: Preview("Fake", [], [], [], None, ""))
+    ctx = ctx_factory(interactive=True, input_fn=lambda *_: "y", env={"PATH": linked_path})
+    ctx = dataclasses.replace(ctx, console=type(ctx.console)(file=ctx.console.file, width=60))
+    pid = pending.propose(ctx, "fake-thing", {"file": path}, why="").id
+    with pytest.raises(errors.SetupError) as exc:
+        pending.approve(ctx, pid)
+    assert exc.value.code == "EMB-82"
+    return ctx, exc.value
+
+
+@pytest.mark.parametrize("linked", [True, False], ids=["linked", "not-linked"])
+@pytest.mark.parametrize("path", [_SPACE, _HOSTILE, _BREAK], ids=["space", "hostile", "break"])
+def test_the_command_to_propose_again_is_the_words_that_were_proposed(
+    ctx_factory, fake, clone, tmp_path, monkeypatch, path, linked
+):
+    where = link(clone, tmp_path) if linked else "/usr/bin:/bin"
+    ctx, err = _did_not_take(ctx_factory, fake, monkeypatch, path, linked_path=where)
+    program = "embeddington" if linked else str(clone / ".venv" / "bin" / "embeddington")
+    words = [program, "propose", "fake-thing", f"file={path}"]
+    assert shlex.split(err.fix_command) == words
+    assert shlex.split(cards.card(err)["fix_command"]) == words
+    ctx.console.file.truncate(0)
+    verbs._fail(ctx, Namespace(json=False), err, "approve")
+    lines = ctx.console.file.getvalue().splitlines()
+    if path == _BREAK:  # no line shows it as it is, so none is offered, in the text neither
+        assert _SAID not in lines and "touch" not in "".join(lines)
+        assert err.fix == "Fix what stopped it, then propose the change again."
+    else:
+        assert shlex.split(lines[lines.index(_SAID) + 1]) == words
+        assert err.fix.endswith(f": {err.fix_command}")
+
+
+def test_the_refusal_quotes_an_id_that_is_none(ctx_factory, clone):
+    """An assistant chooses this one too, and the refusal asks the person to run it."""
+    with pytest.raises(pending.NeedsPerson) as exc:
+        pending.approve(ctx_factory(env={"PATH": ""}), "x-1; touch X")
+    assert f"{full(clone)} approve 'x-1; touch X'" in str(exc.value)
+
+
+@pytest.mark.parametrize("releases", ["brazil, zurich", "a;touch X", "$(touch X)"])
+def test_the_command_to_go_on_with_a_migrate_keeps_its_releases_one_word(releases):
+    words = ["embeddington", "releases", "migrate", "--releases", releases]
+    assert shlex.split(release_cards.migrate_command(releases)) == words
+
+
+@pytest.mark.parametrize(
+    ("kind", "params"),
+    [
+        ("runtime-install", {"runtime": "orbstack; touch X"}),
+        ("memory-cap", {"value": "4G; touch X"}),
+        ("network-access", {"value": "on; touch X"}),
+    ],
+)
+def test_the_other_values_in_a_command_never_come_from_outside(ctx_factory, kind, params):
+    """They are held to a list or a pattern first, so their commands need no quoting."""
+    ctx = ctx_factory(platform="darwin")
+    with pytest.raises(errors.SetupError) as exc:
+        pending.propose(ctx, kind, params, why="")
+    assert exc.value.code == "EMB-72"
+    assert "touch" not in exc.value.fix_command + exc.value.fix
+
+
+@pytest.mark.parametrize("name", ["brazil; touch X", "$(touch X)", "our brazil"])
+def test_a_release_named_in_a_command_has_a_plain_name(tmp_path, name):
+    """Such a name is from the feed's index, the install's state or an unfinished add."""
+    with pytest.raises(ManifestError, match="must match"):
+        index_mod.parse_index({"schema_version": "1.0", "releases": [{"name": name}]})
+    state = state_mod.state_path(tmp_path)
+    state.parent.mkdir(parents=True)
+    held = {name: {"name": name, "mode": "tracking"}}
+    state.write_text(json.dumps({"schema": 1, "default_release": name, "held": held}))
+    with pytest.raises(ManifestError, match="is not a valid release name"):
+        state_mod.load(tmp_path)
+    for marker in (name, "brazil"):
+        (tmp_path / "releases" / f"{marker}.restoring").write_text("{}")
+    assert state_mod.partial_releases_not_held(tmp_path, None) == ["brazil"]
 
 
 def test_no_text_spells_the_command_out_by_itself():

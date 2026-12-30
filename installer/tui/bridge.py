@@ -42,7 +42,7 @@ from installer.engine import (
 )
 from installer.engine.changes import Preview
 from installer.engine.context import EngineContext
-from installer.engine.display import clean, one_line
+from installer.engine.display import clean, copyable, one_line
 from installer.engine.files import write_private
 from installer.engine.findings import Finding
 from installer.engine.levels import Level, Route
@@ -76,6 +76,7 @@ __all__ = [
     "SetOutcome",
     "SettingView",
     "clean",
+    "copyable",
     "elapsed_text",
     "human_size",
     "make_card",

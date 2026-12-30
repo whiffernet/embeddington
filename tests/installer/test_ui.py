@@ -2,6 +2,7 @@
 
 import io
 
+import pytest
 from rich.console import Console
 
 from installer import errors, ui
@@ -57,6 +58,12 @@ def test_a_cards_command_can_be_copied_whole():
 
 def test_a_card_without_a_command_ends_with_its_box():
     assert _card(None)[-1].startswith("╰")
+
+
+@pytest.mark.parametrize("odd", ["\n", "\t", "\x1b[2K", "\u202e", "\u200d"])
+def test_a_command_the_screen_would_change_is_not_offered(odd):
+    """What a person copied would be another command."""
+    assert _card(f"embeddington propose x 'file=/a{odd}b'") == _card(None)
 
 
 def test_a_card_shows_its_text_as_it_is():
