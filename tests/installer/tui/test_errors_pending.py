@@ -126,6 +126,63 @@ def test_errors_list_and_detail():
     run_app(app, scenario)
 
 
+def card_at(minute, code="EMB-41"):
+    said = make_card(code, f"What went wrong at {minute}.", f"The fix of {minute}.")
+    return {**said, "at": f"2026-12-12T07:{minute:02}:00+00:00", "flow": "update"}
+
+
+NEW, A, B, C = card_at(40, "EMB-31"), card_at(30), card_at(20), card_at(10)
+
+
+@pytest.mark.parametrize(
+    "before, row, after, then",
+    [
+        ([A, B, C], 1, [NEW, A, B, C], 2),
+        ([A, B, C], 0, [NEW, A, B, C], 1),
+        ([A, B, C], 1, [NEW, A, C], 0),
+        ([A, B, C], 2, [NEW, A, B], 0),
+        ([A, B, dict(B), C], 2, [A, B, dict(B), C], 2),
+        ([A, B, dict(B), C], 1, [NEW, A, B, dict(B), C], 2),
+        ([B, dict(B), C], 1, [dict(B), B, dict(B), C], 2),
+        ([A, B, dict(B)], 1, [NEW, A, B], 2),
+    ],
+    ids=[
+        "a-new-one-on-top",
+        "the-first-one-too",
+        "gone",
+        "gone-at-the-end",
+        "the-second-of-two-equal",
+        "the-first-of-two-equal",
+        "a-third-equal-one",
+        "one-of-two-equal-gone",
+    ],
+)
+def test_errors_reading_again_keeps_the_card_being_read(before, row, after, then):
+    """New cards come in on top: the row number of the card changes, not the card."""
+    bridge = FakeBridge()
+    bridge.cards_data = before
+    app, bridge = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_errors(pilot, app)
+        table = tab.query_one("#errors-table", DataTable)
+        table.move_cursor(row=row)
+        reading = before[row]["fix"]
+        await wait_until(pilot, lambda: reading in texts(tab.query_one("#errors-card")))
+        await wait_until(pilot, lambda: not reads_in_flight(app))
+        bridge.cards_data = after
+        read = len(calls(bridge, "cards"))
+        await press_within(pilot, "r")
+        await wait_until(pilot, lambda: len(calls(bridge, "cards")) > read)
+        await wait_until(pilot, lambda: not reads_in_flight(app) and table.row_count == len(after))
+        await pilot.pause()
+        assert table.cursor_row == then
+        await wait_until(pilot, lambda: mounted(tab, "#errors-card CardView"))
+        assert after[then]["fix"] in texts(tab.query_one("#errors-card"))
+
+    run_app(app, scenario)
+
+
 def test_errors_empty_state_text():
     bridge = FakeBridge()
     bridge.cards_data = []

@@ -454,7 +454,7 @@ def test_errors_repair_while_home_updates_says_so():
 def test_errors_shows_the_run_on_the_smallest_window():
     """With a full list and a long card: the first steps, then the ending, are on the screen.
 
-    The repair fails here, so its card is a new row, and the detail under the panel changes.
+    The repair fails here, so its card is a new row on top. The one being read stays.
     """
     rows = [
         card_of("EMB-32", "install", f"2026-12-{d:02}T08:00:00+00:00") for d in range(12, 0, -1)
@@ -482,9 +482,11 @@ def test_errors_shows_the_run_on_the_smallest_window():
         bridge.cards_data = [failed, *rows]
         runner.release()
         await ended(pilot, app, tab, "What EMB-31 says.")
-        await wait_until(pilot, lambda: "From: repair" in texts(tab.query_one("#errors-card")))
+        table = tab.query_one("#errors-table", DataTable)
+        await wait_until(pilot, lambda: table.row_count == len(rows) + 1)
         await wait_until(pilot, lambda: visible("#run-result"))
-        await wait_until(pilot, lambda: mounted(tab, "#errors-card CardView"))
+        await pilot.pause()
+        assert table.cursor_row == 1 and "What EMB-32 says." in texts(tab.query_one("#errors-card"))
         assert visible("#run-result")
         assert app.screen.scroll_offset == around  # only the area moved
 

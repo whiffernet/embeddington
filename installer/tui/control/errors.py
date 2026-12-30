@@ -43,6 +43,20 @@ SUMMARY_LIMIT = 100
 CODE_LIMIT = 10
 
 
+def _same_card(before: list[dict], row: int, after: list[dict]) -> int:
+    """Where the card at ``row`` of ``before`` is in ``after``; the first row when it's gone.
+
+    Of equal cards it is the one with as many of them below it as before: new ones come in on
+    top.
+    """
+    if not 0 <= row < len(before):
+        return 0
+    card = before[row]
+    same = [i for i, other in enumerate(after) if other == card]
+    below = before[row + 1 :].count(card)
+    return same[max(0, len(same) - 1 - below)] if same else 0
+
+
 class ErrorsTab(BundleCopyMixin, FlowRunMixin, Vertical):
     """Errors: the recent error cards and the selected one in full.
 
@@ -185,9 +199,10 @@ class ErrorsTab(BundleCopyMixin, FlowRunMixin, Vertical):
             return
         if not isinstance(value, list):
             raise TypeError("cards is not a list")
-        self._rows = [c for c in value if isinstance(c, dict)]
         table = self.query_one("#errors-table", DataTable)
-        keep = table.cursor_row if table.row_count else 0
+        rows = [c for c in value if isinstance(c, dict)]
+        row = _same_card(self._rows, table.cursor_row, rows)
+        self._rows = rows
         table.clear()
         table.display = bool(self._rows)
         self.query_one("#errors-note", Static).update(Text("" if self._rows else EMPTY_TEXT))
@@ -200,7 +215,6 @@ class ErrorsTab(BundleCopyMixin, FlowRunMixin, Vertical):
             )
             table.add_row(*(Text(cell) for cell in cells))
         if self._rows:
-            row = min(keep, len(self._rows) - 1)
             table.move_cursor(row=row)
             self._show_detail(row)
         else:
