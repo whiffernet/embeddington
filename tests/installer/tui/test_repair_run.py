@@ -104,7 +104,7 @@ def test_repair_asks_first_and_then_starts_one_child_run():
             "This re-checks every part and fixes what is broken. Your data stays. It can take a "
             "few minutes, longer if something has to be downloaded again."
         ) in said
-        assert "If Claude Code is on this computer and not connected yet, it connects it." in said
+        assert "If Claude Code is on this computer and isn't connected yet, it connects it." in said
         assert "On a Mac, Claude Desktop may open and ask you to add embeddington." in said
         assert [str(b.label) for b in app.screen.query(Button)] == ["Repair", "Not now"]
         assert app.focused is app.screen.query_one("#no", Button)

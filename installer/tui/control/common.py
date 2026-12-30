@@ -48,9 +48,10 @@ REPAIR_DOES = (
     "This re-checks every part and fixes what is broken. Your data stays. It can take a few "
     "minutes, longer if something has to be downloaded again."
 )
-# An unattended repair registers Claude Code itself, but only opens Claude Desktop's own window.
+# An unattended repair registers Claude Code itself, also for someone who said no to that before
+# (nothing records it), but only opens Claude Desktop's own window.
 REPAIR_CLAUDE = (
-    "If Claude Code is on this computer and not connected yet, it connects it. On a Mac, "
+    "If Claude Code is on this computer and isn't connected yet, it connects it. On a Mac, "
     "Claude Desktop may open and ask you to add embeddington."
 )
 TIER_CLASSES = {"fresh": "ok", "stale": "warn", "very-stale": "bad", "unknown": "info"}

@@ -14,16 +14,21 @@ import dataclasses
 import pytest
 
 from consumer.releases import state as release_state
-from installer import docker_ladder, errors, import_step, stack
+from installer import cli, docker_ladder, errors, import_step, stack
 from installer.engine import cards
 from installer.engine.progress import INSTALL_STEPS
 from installer.errors import REPAIRABLE, SetupError, repair_helps
 from installer.runner import RunResult
 from installer.state import InstallState
 from tests.installer.conftest import FakeRun
-from tests.installer.engine.test_apply import apply, box, make_existing  # noqa: F401 - a fixture
+from tests.installer.engine.test_apply import (  # noqa: F401 - box is a fixture
+    apply,
+    box,
+    make_existing,
+    mcp_adds,
+)
 from tests.installer.engine.test_release_changes import sized_stack
-from tests.installer.test_cli import ALL_GOOD
+from tests.installer.test_cli import ALL_GOOD, console
 from tests.installer.test_release_wizard import real_import
 from tests.releases import fixtures as fx
 
@@ -217,15 +222,43 @@ def test_emb31_of_an_update_is_not_offered_a_repair(broken):
     assert codes(apply(b, "mode=update")) == ["EMB-31"]
     card = journaled(b)
     b.rec.order.clear()
+    b.rec.fail_at = None
     assert clean(apply(b, *REPAIR))
     assert "compose" not in b.rec.order  # so what failed was never tried again
     assert not repair_helps(card["code"], card["flow"])
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["--update", "--yes"], ["--yes"], ["--start", "--yes"]],
+    ids=["update", "night", "start"],
+)
+def test_emb31_of_an_update_is_tried_again_by_the_next_update_and_by_start(broken, argv):
+    """What does cure it: these build and start the containers whether or not they run."""
+    b = broken(ALL_GOOD)
+    b.rec.fail_at = "compose"
+    assert codes(apply(b, "mode=update")) == ["EMB-31"]
+    b.rec.fail_at = None
+    b.rec.order.clear()
+    assert cli.main(argv, console=console(), deps=b.deps, input_fn=lambda *_a: "") == 0
+    assert b.rec.order.count("compose") == 1
 
 
 def test_a_failed_add_by_hand_is_not_offered_a_repair():
     """Nothing records that add, so a repair doesn't do it again."""
     assert not repair_helps("EMB-41", "release-add")
     assert not repair_helps("EMB-41", None)
+
+
+# ---- what the app's question says about Claude ----------------------------------------------
+
+
+def test_a_repair_connects_a_claude_code_that_was_turned_down_before(broken):
+    b = broken()
+    assert clean(apply(b, *REPAIR, "claude_code=no"))
+    assert mcp_adds(b.run) == []
+    assert clean(apply(b, *REPAIR))
+    assert len(mcp_adds(b.run)) == 1
 
 
 # ---- a run the app didn't start ------------------------------------------------------------
