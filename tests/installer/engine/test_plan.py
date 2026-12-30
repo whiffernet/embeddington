@@ -271,6 +271,16 @@ def test_the_plan_takes_the_suggested_folder_from_the_check_not_its_words(
     assert values == [str(tmp_path / "elsewhere"), str(tmp_path / "busy")]
 
 
+def test_launcher_plan_offers_no_folder_inside_a_file(ctx_factory, tmp_path):
+    (tmp_path / "notes.txt").write_text("x")
+    doc = plan.build_install_plan(
+        make(ctx_factory), launcher=True, install_dir=tmp_path / "notes.txt", runtimes=[rt()]
+    )
+    (only,) = q(doc, "install_dir")["options"]
+    assert only["value"] == str(tmp_path / "notes.txt")
+    assert only["evidence"]["empty"] == f"refuse: {only['reason']}" and "file" in only["reason"]
+
+
 def test_plan_optional_questions_appear_only_when_they_apply(ctx_factory):
     bare = plan.build_install_plan(make(ctx_factory), launcher=False, runtimes=[rt()])
     assert "claude_code" not in ids(bare) and "claude_desktop" not in ids(bare)

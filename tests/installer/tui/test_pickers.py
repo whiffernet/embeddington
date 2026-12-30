@@ -362,6 +362,29 @@ def test_the_suggested_folder_is_a_button_that_types_and_checks_it():
     run_app(app, scenario)
 
 
+@pytest.mark.parametrize("cells", [2, 8])
+def test_a_double_click_on_the_suggestion_does_not_cancel(cells):
+    """The first click hides the button; the second must find nothing in its place."""
+    bridge = FakeBridge()
+    busy_folder(bridge, "/srv/a", "/srv/a/embeddington")
+    app = StyledHost(lambda: FolderPicker(bridge, "/srv/a"))
+
+    async def scenario(pilot):
+        await settle(pilot)
+        picker = app.screen
+        where = suggested(app).region.offset + (cells, 1)
+        await pilot.click(offset=where)
+        await wait_until(pilot, lambda: not suggested(app).display)
+        await pilot.pause()
+        await pilot.click(offset=where)
+        await pilot.pause()
+        assert app.results == [] and app.screen is picker
+        await after_debounce(pilot, bridge)
+        assert picker.query_one(Input).value == "/srv/a/embeddington"
+
+    run_app(app, scenario, size=(80, 24))
+
+
 def test_a_suggestion_that_is_refused_shows_its_own_checks():
     bridge = FakeBridge()
     busy_folder(bridge, "/srv/a", "/srv/a/embeddington")
@@ -389,9 +412,12 @@ def test_typing_takes_the_suggestion_away_and_keeps_the_keyboard():
     async def scenario(pilot):
         await settle(pilot)
         field = app.screen.query_one(Input)
+        app.screen.DEBOUNCE = 60  # no answer comes before the look below
         await press_within(pilot, "b")
         await wait_until(pilot, lambda: field.value == "/srv/ab")
         assert not suggested(app).display  # it was for the folder typed before
+        app.screen.DEBOUNCE = DEBOUNCE_SECONDS
+        app.screen._start_check()
         await after_debounce(pilot, bridge)
         assert suggested(app).display and app.focused is field
         await press_within(pilot, "c")
@@ -438,7 +464,7 @@ def test_the_suggested_folder_is_reached_with_the_keyboard():
     async def scenario(pilot):
         await settle(pilot)
         app.screen.query_one("#cancel-folder").focus()
-        await press_within(pilot, "shift+tab")
+        await press_within(pilot, "tab")
         await wait_until(pilot, lambda: app.focused is suggested(app))
 
     run_app(app, scenario)

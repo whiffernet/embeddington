@@ -146,10 +146,11 @@ class FolderPicker(ModalScreen["str | None"]):
             yield Vertical(id="folder-checks")
             with Horizontal(classes="picker-buttons"):
                 yield Button(USE_LABEL, id="use-folder", variant="primary", disabled=True)
+                yield Button("Cancel", id="cancel-folder")
+                # Last, so that no button moves under the pointer when a click hides it.
                 offer = Button("", id="use-suggestion")
                 offer.display = False
                 yield offer
-                yield Button("Cancel", id="cancel-folder")
 
     def on_mount(self) -> None:
         """Check the starting folder at once, and give the typing field the keyboard."""
