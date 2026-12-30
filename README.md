@@ -244,13 +244,13 @@ One to steal from (there's [another in docs/claude.md](docs/claude.md#more-examp
 > _"New information has come to light, man."_
 
 Day to day, it's `embeddington update`, `u` in the app, or a word to Claude: the same **Update**.
+Has new information come to light? `embeddington news` says what an update would bring you.
 
-The installer also offers to run that **Update** for you every day at 06:00. Each release
-you hold updates from its own feed, and the newest one follows the current release: when
-ServiceNow ships the next one, the update adds it, then asks before it drops the old one.
-A release you `pin` stays put, and any other new release waits for your yes.
-[docs/updates.md](docs/updates.md) has the rest: Update or Repair, the daily job and its
-`PATH`, how to tell it's running, the platform notes, re-baselines, and what each run prints.
+The installer also offers to run that **Update** for you every day at 06:00. Each release you hold
+updates from its own feed, and the newest one follows the current release: when ServiceNow ships
+the next one, the update adds it, then asks before it drops the old one. A release you `pin` stays
+put, and any other new release waits for your yes. [docs/updates.md](docs/updates.md) has the rest:
+the daily job, the platform notes, what each run prints, and what happens to code you edited.
 
 **Installed before releases came along?** The Dude abides; the single-release feed doesn't:
 it stops updating on **2027-03-10**. `embeddington releases migrate` moves you to per-release
