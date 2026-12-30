@@ -14,6 +14,7 @@ import shlex
 from pathlib import Path
 from typing import NamedTuple
 
+from installer import path_shim
 from installer.engine import code_news, display
 from installer.engine.changes import Preview, register
 from installer.engine.levels import Level
@@ -69,6 +70,23 @@ def to_set_aside(ctx, theirs=None):
 def keep_out(count):
     """The sentence every surface says while edits in ``count`` files keep new code out."""
     return f"Your own edits in {_files(count)} keep new code out."
+
+
+def advice(waiting, env=None):
+    """How to set the edits that keep new code out aside, as a sentence after `keep_out`'s.
+
+    Args:
+        waiting: The id of the change that waits for the person's OK, or None.
+        env: The environment whose PATH counts (default: this process's).
+
+    Returns:
+        The sentence, with the command to run.
+    """
+    if waiting is None:
+        command = path_shim.person_command("propose", KIND, env=env)
+        return f"To set them aside, run: {command}"
+    update = path_shim.person_command("update", env=env)
+    return f"To set them aside, run: {path_shim.approve_command(waiting, env)}, then: {update}"
 
 
 class EditsAside:

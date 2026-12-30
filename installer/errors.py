@@ -41,6 +41,7 @@ CODES = {
     "EMB-35": "couldn't stop the stack",
     "EMB-36": "the network re-signs HTTPS and the embed container doesn't trust it",
     "EMB-37": "no certificate found for this network",
+    "EMB-38": "your own edits keep new code out",
     "EMB-41": "download failed (network)",
     "EMB-42": "asset checksum mismatch",
     "EMB-43": "populated store with no cursor — refusing to re-restore (guard)",

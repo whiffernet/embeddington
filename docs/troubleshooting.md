@@ -503,6 +503,24 @@ Ask your IT team for the network's **root certificate as a PEM file** (text that
 message says `huggingface.co` couldn't be reached, that is a connection problem: fix that
 first.
 
+<a id="emb-38"></a>
+### EMB-38 — your own edits keep new code out
+
+You edited files in the install folder that the new version changes too. git won't overwrite
+your edits, so no update can bring new code until they are out of the way. Your data is still
+updated.
+
+The update leaves a change waiting for you that sets just these edits aside. Run the
+`embeddington approve` command from the message: it lists the files before you say yes. Then run
+`embeddington update`. Your other edits stay in effect, and files that git doesn't track are
+never touched.
+
+The edits go into git's stash. `git stash pop`, run in the install folder, puts them back. If
+the update changed the same lines, git marks both versions in the file and keeps the stash.
+
+If you say no (`embeddington reject`), updates don't ask again while the same edits are in the
+way. To set them aside later, run `embeddington propose edits-aside`.
+
 <a id="emb-41"></a>
 ### EMB-41 — download failed (network)
 

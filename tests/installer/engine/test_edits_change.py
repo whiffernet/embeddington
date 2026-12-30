@@ -4,14 +4,20 @@ They are those of the news' tests: a published repository and a shallow clone of
 ``tmp_path``. Nothing here stashes in the clone the tests run from.
 """
 
+import io
 import os
+from types import SimpleNamespace
 
 import pytest
+from rich.console import Console
 
+from installer import cli
 from installer.engine import code_news, edits_change, pending
 from installer.errors import SetupError
 from installer.runner import RunResult, run
+from installer.state import InstallState
 from tests.installer.engine.test_code_news import Repos, watched
+from tests.installer.test_cli import Recorder, make_deps
 
 ODD = ["it's a file", "two\nlines", "*", ":(top)code.py", "-m", "[red]b[/red]"]
 
@@ -533,3 +539,117 @@ def test_putting_back_deletes_nothing_that_git_ignores(person, repos):
     assert "Your edits are still in place" in err.friendly
     assert (repos.clone / "b" / "mine.log").read_text() == "mine"
     assert repos.status() == before
+
+
+# --- the update that finds them ------------------------------------------------------------
+
+SAID = "keep new code out. Your data is still updated."
+
+
+@pytest.fixture
+def update(ctx, monkeypatch):
+    """A nightly update with the real pull, the real look at the clone and the real queue."""
+    monkeypatch.setattr(cli, "_engine_context", lambda *_a: ctx)
+
+    def updating():
+        real = cli._production_deps(ctx.repo_root, SimpleNamespace(yes=True), git)
+        deps = make_deps(Recorder(state=InstallState(True, True, True, True, True, True)))
+        for name in ("git_pull", "own_edits", "propose", "waiting"):
+            deps[name] = real[name]
+        deps["cron_present"] = lambda: True
+        out = Console(file=io.StringIO(), width=1000)
+        argv = ["--update", "--yes"]
+        assert cli.main(argv, console=out, deps=deps, input_fn=lambda: "") == 0
+        return out.file.getvalue()
+
+    def git(cmd, **how):
+        return run(cmd, **{**how, "env": ctx.env})
+
+    return updating
+
+
+def waiting(ctx):
+    return [p.id for p in pending.list_proposals(ctx) if p.kind == KIND]
+
+
+def test_an_update_offers_it_once_and_the_next_one_brings_the_code(update, person, repos):
+    repos.edit("a", "c")
+    repos.release("a", fetch=False)
+    first, second = update(), update()
+    (asked,) = waiting(person)
+    for text in (first, second):
+        assert f"Your own edits in 1 file {SAID}" in text
+        assert f"approve {asked}" in text and "Waiting for you" in text
+    # The run itself changed nothing.
+    assert repos.status() == ["M a", "M c"] and repos.stashes() == []
+    pending.apply_prepared(person, pending.prepare_approval(person, asked))
+    text = update()
+    assert "git pull failed" not in text and "Your own edits" not in text
+    assert (repos.clone / "a").read_text() == "1\n2\n3\nnew\n"
+    assert repos.status() == ["M c"] and waiting(person) == []
+
+
+def test_a_no_stands_until_other_edits_are_in_the_way(update, person, repos):
+    repos.edit("a", "b")
+    repos.release("a", fetch=False)
+    update()
+    (asked,) = waiting(person)
+    pending.reject(person, asked)
+    repos.release("a", "c", fetch=False)  # a newer version, the same edits
+    text = update()
+    assert text.count(f"Your own edits in 1 file {SAID}") == 1
+    assert "EMB-38" not in text and waiting(person) == []
+    repos.release("b", fetch=False)
+    assert f"Your own edits in 2 files {SAID}" in update()
+    (again,) = waiting(person)
+    assert again != asked
+
+
+@pytest.mark.parametrize("why", ["offline", "no upstream", "own commits", "untracked too"])
+def test_what_else_stops_a_pull_is_not_blamed_on_edits(update, person, repos, why):
+    repos.edit("a")
+    if why == "offline":
+        repos.release("a", fetch=False)
+        repos.origin.rename(repos.origin.with_name("gone"))
+    elif why == "no upstream":
+        repos.release("a")
+        repos.git(repos.clone, "branch", "-q", "--unset-upstream")
+    elif why == "own commits":
+        repos.edit("b")
+        repos.git(repos.clone, "commit", "-q", "-m", "mine", "b")
+        repos.release("a", fetch=False)
+    else:
+        repos.write(repos.clone, {"new": "mine"})
+        repos.release("a", "new", fetch=False)
+    text = update()
+    assert "git pull failed (local changes?) — updating what I can." in text
+    assert "Your own edits" not in text and waiting(person) == []
+
+
+def test_offline_too_the_edits_that_stopped_the_last_pull_are_named(update, person, repos):
+    repos.edit("a")
+    repos.release("a", fetch=False)
+    update()
+    repos.origin.rename(repos.origin.with_name("gone"))
+    assert f"Your own edits in 1 file {SAID}" in update()
+    assert len(waiting(person)) == 1
+
+
+def test_edits_that_the_update_does_not_touch_stop_nothing(update, person, repos):
+    repos.edit("a")
+    repos.release("b", fetch=False)
+    text = update()
+    assert "git pull failed" not in text and waiting(person) == []
+    assert repos.status() == ["M a"]
+    assert (repos.clone / "b").read_text().endswith("new\n")
+
+
+def test_a_program_gets_a_run_that_waits_for_a_person(update, person, repos):
+    """Not a failed one, although a card was shown: a failed run's cards are journaled."""
+    from installer.engine import cards
+
+    repos.edit("a")
+    repos.release("a", fetch=False)
+    with cards.collected() as raised:
+        assert "EMB-38" in update()
+    assert raised == []

@@ -202,7 +202,7 @@ class _Kept:
 
     The receipt is printed through this, so that the lines a program gets are the ones a
     person reads: without markup, one entry per line, without the indent. Headings (`rule`)
-    are printed and not kept.
+    are printed and not kept. `keep` takes a line that a person reads in another form.
     """
 
     def __init__(self, console):
@@ -214,6 +214,10 @@ class _Kept:
         self._console.print(text, **style)
         plain = text if style.get("markup") is False else Text.from_markup(text).plain
         self.lines += [line.strip() for line in plain.splitlines() if line.strip()]
+
+    def keep(self, line):
+        """Keep a line without printing it."""
+        self.lines.append(line)
 
     def rule(self, title):
         """Print a heading."""
@@ -332,6 +336,60 @@ def _queue_move(console, deps, outcome):
         ui.show_error(console, err)
         return ("failed" if outcome == "unchanged" else outcome), False
     return outcome, proposed is not None
+
+
+def _own_edits(ctx):
+    """How many files' edits keep new code out, and the id of the change that waits about it.
+
+    Args:
+        ctx: The EngineContext.
+
+    Returns:
+        ``(count, id)``: 0 when an update could bring new code or something else stops it,
+        and None when no change waits to set the edits aside.
+    """
+    from installer.engine import edits_change, pending
+
+    count = len(edits_change.to_set_aside(ctx))
+    waiting = (p.id for p in pending.list_proposals(ctx) if p.kind == edits_change.KIND)
+    return count, next(waiting, None) if count else None
+
+
+def _edits_stop_the_pull(kept, console, deps, steps):
+    """After a failed pull: say that a person's own edits stopped it, and offer to move them.
+
+    The offer waits in Pending. Someone who said no to it reads the sentence alone.
+
+    Args:
+        kept: The `_Kept` console, whose first line tells a program that the code is still old.
+        console: rich Console.
+        deps: the step-function bundle (needs "own_edits" and "propose").
+        steps: The run's `_Steps`; the open one ends as waiting when the offer waits.
+
+    Returns:
+        False when something else stopped the pull; nothing was printed then.
+    """
+    from installer.engine import edits_change
+
+    count, _waiting = deps["own_edits"]()
+    if not count:
+        return False
+    kind = edits_change.KIND
+    try:
+        queued = deps["propose"](kind, {}, "These edits keep new code out.")
+    except errors.SetupError:  # the clone changed between the two looks
+        return False
+    said = f"{edits_change.keep_out(count)} Your data is still updated."
+    kept.keep(f"git pull failed: {said}")
+    if queued is None:
+        console.print(f"[yellow]{said}[/yellow]")
+        return True
+    steps.proposed(kind, queued)
+    approve, update = path_shim.approve_command(queued), path_shim.person_command("update")
+    fix = f"Run `{approve}` to set them aside, then `{update}`."
+    # Shown and not journaled: the run goes on, and a journaled card would make it a failed one.
+    ui.show_error(console, errors.SetupError("EMB-38", said, fix, fix_command=approve))
+    return True
 
 
 def _move_due(run, repo_root):
@@ -459,6 +517,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
             running=lambda: state.running_services(run, repo_root),
         ),
         "git_pull": lambda _c: run(["git", "-C", str(repo_root), "pull", "--ff-only"]),
+        "own_edits": lambda: _own_edits(_engine_context(repo_root, args, run)),
         "ensure_docker": lambda console, assume_yes, input_fn: docker_ladder.ensure_docker(
             console,
             run,
@@ -1254,7 +1313,7 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     # What a program gets as the receipt. What went wrong on the way is kept too, here and
     # below: without it, the receipt of a stuck clone reads as a quiet update.
     kept = _Kept(console)
-    if pull.rc != 0:
+    if pull.rc != 0 and not _edits_stop_the_pull(kept, console, deps, steps):
         kept.print("[yellow]git pull failed (local changes?) — updating what I can.[/yellow]")
     changed = deps["git_changed_files"](pre)  # [] when the pull failed or moved nothing
 
@@ -1693,8 +1752,11 @@ def _staleness_row(record, label=None):
     return (name, ok, f"{detail} · {label}" if label else detail)
 
 
-def _notice_if_stale(console, deps):
+def _notice_if_stale(console, deps, *, updating=False):
     """Say plainly, at the start of a run, when updates have not been happening.
+
+    ``updating`` is True for a run that goes straight on to pull, and says itself that
+    somebody's edits are in the way.
 
     Every way the nightly trigger fails is silent — no cron daemon, a macOS folder
     background jobs cannot read, a laptop asleep at 06:00, a WSL2 distro shut down. The
@@ -1702,7 +1764,14 @@ def _notice_if_stale(console, deps):
     launchd?) rather than guessed at.
     """
     record = deps["read_update_record"]()
-    if update_record.code_is_stuck(record):
+    stuck = update_record.code_is_stuck(record)
+    count, waiting = deps["own_edits"]() if stuck else (0, None)
+    if count and not updating:
+        from installer.engine import edits_change
+
+        line = f"{edits_change.keep_out(count)} {edits_change.advice(waiting)}"
+        console.print(line, style="yellow", markup=False, soft_wrap=True)
+    elif stuck and not count:
         console.print(
             "[yellow]The last update could not pull new code (local changes in the clone, "
             "or a diverged branch) — your data is current but the code is not. "
@@ -2448,7 +2517,7 @@ def main(
         # Deliberately here and not in the receipt: by receipt time this run has just
         # updated, so the record is always fresh and the line would never fire. The moment
         # it is worth saying is when someone returns after a long gap.
-        _notice_if_stale(console, deps)
+        _notice_if_stale(console, deps, updating=args.update)
         st = deps["detect_state"](console)
         if args.uninstall:
             return deps["run_uninstall"](console, args.yes, args.really_delete_data, input_fn)
