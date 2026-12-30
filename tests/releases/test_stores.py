@@ -484,7 +484,7 @@ class _FakeArangoClient:
 
     instances = []
 
-    def __init__(self, hosts):
+    def __init__(self, hosts, **_options):
         self.hosts = hosts
         self.opened = []
         self.dropped = []

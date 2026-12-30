@@ -127,7 +127,7 @@ def test_connect_forwards_resolved_collection_names(monkeypatch):
             return object()
 
     class _FakeClient:
-        def __init__(self, hosts):
+        def __init__(self, hosts, **_options):
             captured["hosts"] = hosts
 
         def db(self, name, username, password):

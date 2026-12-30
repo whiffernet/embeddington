@@ -343,8 +343,6 @@ def ensure_view_analyzers(arango_url, db, username, password, dump_dir):
     """
     import json
 
-    from arango import ArangoClient
-
     definitions = {}
     for view_file in sorted(Path(dump_dir).glob("*.view.json")):
         view = json.loads(view_file.read_text())
@@ -356,7 +354,7 @@ def ensure_view_analyzers(arango_url, db, username, password, dump_dir):
     if not definitions:
         return []
 
-    client = ArangoClient(hosts=arango_url)
+    client = writers.arango_client(arango_url)
     sys_db = client.db("_system", username=username, password=password)
     if not sys_db.has_database(db):
         sys_db.create_database(db)
@@ -397,9 +395,7 @@ def ensure_named_graph(
         entities: Name of the vertex collection (default: the pre-cutover v2 name).
         relationships: Name of the edge collection (default: the pre-cutover v2 name).
     """
-    from arango import ArangoClient
-
-    database = ArangoClient(hosts=arango_url).db(db, username=username, password=password)
+    database = writers.arango_client(arango_url).db(db, username=username, password=password)
     if database.has_graph(graph_name):
         return
     graph = database.create_graph(graph_name)
@@ -433,9 +429,7 @@ def drop_old_schema_collections(arango_url, db, username, password, names):
         names: A resolved names dict (``schema_names.resolve_schema_names``'s shape)
             for the generation to REMOVE -- not the one just restored.
     """
-    from arango import ArangoClient
-
-    database = ArangoClient(hosts=arango_url).db(db, username=username, password=password)
+    database = writers.arango_client(arango_url).db(db, username=username, password=password)
     # drop_collections=False: the collections are dropped explicitly below, by name
     # from `names`, rather than by whatever the graph definition happens to reference.
     database.delete_graph(names["graph"], ignore_missing=True, drop_collections=False)
@@ -456,9 +450,7 @@ def drop_search_view(arango_url, db, username, password, view):
         username/password: Arango credentials.
         view: The view's name (``schema_names.resolve_schema_names(...)["search_view"]``).
     """
-    from arango import ArangoClient
-
-    database = ArangoClient(hosts=arango_url).db(db, username=username, password=password)
+    database = writers.arango_client(arango_url).db(db, username=username, password=password)
     database.delete_view(view, ignore_missing=True)
 
 
@@ -478,10 +470,9 @@ def collection_counts(arango_url, db, username, password, names):
     Raises:
         ArangoServerError: Any failure that is not a genuine "not found".
     """
-    from arango import ArangoClient
     from arango.exceptions import CollectionListError
 
-    database = ArangoClient(hosts=arango_url).db(db, username=username, password=password)
+    database = writers.arango_client(arango_url).db(db, username=username, password=password)
     try:
         present = {c["name"] for c in database.collections()}
     except CollectionListError as exc:
@@ -507,9 +498,7 @@ def drop_database(arango_url, db, username, password):
     """
     if not db or db == "_system":
         raise ValueError(f"refusing to drop database {db!r}")
-    from arango import ArangoClient
-
-    system = ArangoClient(hosts=arango_url).db("_system", username=username, password=password)
+    system = writers.arango_client(arango_url).db("_system", username=username, password=password)
     system.delete_database(db, ignore_missing=True)
 
 
