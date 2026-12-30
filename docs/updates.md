@@ -49,7 +49,8 @@ too, no new code arrives, while your data is still updated. The update then says
 
 The change sets aside just the edits in those files, with `git stash`, and lists the files before
 you say yes. If you say no, updates don't ask again while the same edits are in the way;
-`embeddington propose edits-aside` does.
+`embeddington propose edits-aside` does. If you undo the edits yourself, the next update brings the
+code and takes the change out of Pending.
 
 `git stash pop`, run in the install folder, puts the edits back. It takes the newest entry: if you
 have stashed something since, `git stash list` shows which is which. If the update changed the same

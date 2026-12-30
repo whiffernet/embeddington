@@ -189,8 +189,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
     happen.
 - `embeddington pending` (`--all`, `--json`): the changes waiting for your OK; `--all`
   adds approved and rejected ones, and those withdrawn because another change took their
-  place. Under `--json` each waiting change has an `approve_with`: the exact command for your
-  terminal, `null` once the change is decided.
+  place or nothing needs them any more. Under `--json` each waiting change has an
+  `approve_with`: the exact command for your terminal, `null` once the change is decided.
 - `embeddington propose KIND [key=value ...]` (`--why TEXT`, `--json`): put a change in
   Pending. This is how Claude asks; it never applies the change.
 - `embeddington approve ID`: show the change as it stands now and apply it if you say yes.

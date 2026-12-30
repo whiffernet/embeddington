@@ -74,6 +74,7 @@ def make_deps(rec):
         "run_preflight": rec.step("preflight", []),
         "git_pull": rec.step("git_pull", RunResult(0, "", "")),
         "own_edits": lambda **_how: (0, None, None),
+        "withdraw": lambda _kind, _reason: None,
         "ensure_docker": rec.step("docker"),
         "ensure_env": rec.step("env"),
         "read_password": rec.step("password", "pw"),

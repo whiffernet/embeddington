@@ -698,7 +698,7 @@ def update(ctx, monkeypatch):
     def updating():
         real = cli._production_deps(ctx.repo_root, SimpleNamespace(yes=True), git)
         deps = make_deps(Recorder(state=InstallState(True, True, True, True, True, True)))
-        for name in ("git_pull", "own_edits", "propose", "waiting"):
+        for name in ("git_pull", "own_edits", "propose", "waiting", "withdraw"):
             deps[name] = real[name]
         deps["cron_present"] = lambda: True
         out = Console(file=io.StringIO(), width=1000)
@@ -747,6 +747,56 @@ def test_a_no_stands_until_other_edits_are_in_the_way(update, person, repos):
     assert f"Your own edits in 2 files {SAID}" in update()
     (again,) = waiting(person)
     assert again != asked
+
+
+def test_an_update_that_works_takes_the_offer_back(update, person, repos):
+    """Somebody undid the edit, or stashed it by hand: nothing keeps new code out now."""
+    repos.edit("a")
+    repos.release("a", fetch=False)
+    update()
+    (asked,) = waiting(person)
+    repos.git(repos.clone, "restore", "a")
+    text = update()
+    assert "git pull failed" not in text and "Waiting for you" not in text
+    assert waiting(person) == []
+    old = pending.get(person, asked)
+    assert (old.status, old.result) == ("withdrawn", "withdrawn: nothing keeps new code out now")
+    # It was no "no": the same edit is asked about again.
+    repos.edit("a")
+    repos.release("a", fetch=False)
+    update()
+    assert len(waiting(person)) == 1
+
+
+def test_the_offer_names_the_files_of_the_newest_version(update, person, repos):
+    repos.edit("a", "b")
+    repos.release("a", fetch=False)
+    update()
+    (asked,) = waiting(person)
+    repos.release("b", fetch=False)
+    assert f"Your own edits in 2 files {SAID}" in update()
+    assert waiting(person) == [asked]
+    shown = pending.get(person, asked).preview["before"]
+    assert shown[:3] == [
+        "Your edits in 2 files that the new version changes too:",
+        "- a",
+        "- b",
+    ]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write everywhere")
+def test_an_offer_that_cannot_be_taken_back_does_not_stop_the_update(update, person, repos):
+    repos.edit("a")
+    repos.release("a", fetch=False)
+    update()
+    repos.git(repos.clone, "restore", "a")
+    folder = person.state_dir() / "pending"
+    folder.chmod(0o500)
+    try:
+        text = update()
+    finally:
+        folder.chmod(0o700)
+    assert "Data:" in text and len(waiting(person)) == 1
 
 
 @pytest.mark.parametrize("why", ["no upstream", "own commits", "untracked too", "untracked"])

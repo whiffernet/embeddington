@@ -96,6 +96,79 @@ def test_propose_same_change_twice_returns_the_first(ctx_factory, fake):
     assert len({first.id, one.id, other.id}) == 3
 
 
+def moved_to(fake, monkeypatch, before):
+    """The machine is in another state now: the fake change previews that one."""
+
+    def preview(_self, _ctx, _params):
+        if before is None:
+            raise SetupError("EMB-72", "It doesn't fit.", "Wait.")
+        return changes.Preview(f"From {before}", [before], ["after"], ["step"], None, "undo it")
+
+    monkeypatch.setattr(type(fake), "preview", preview)
+
+
+def test_a_waiting_change_proposed_again_shows_the_machine_as_it_is_now(
+    ctx_factory, fake, monkeypatch
+):
+    first = pending.propose(ctx_factory(), "fake-thing", {}, why="night one")
+    seen = pending.prepare_approval(ctx_factory(interactive=True), first.id)
+    moved_to(fake, monkeypatch, "two files")
+    later = ctx_factory(now=FIXED_NOW + timedelta(days=1))
+    again = pending.propose(later, "fake-thing", {}, why="night two", skip_if_rejected=True)
+    (kept,) = pending.list_proposals(ctx_factory())
+    assert kept == again
+    assert (kept.id, kept.why, kept.proposed_at) == (first.id, "night one", AT)
+    assert kept.preview["before"] == ["two files"] and kept.preview["title"] == "From two files"
+    # A review of the older preview that is still open approves nothing.
+    with pytest.raises(SetupError, match="changed while you were looking at it"):
+        pending.apply_prepared(ctx_factory(interactive=True), seen)
+    assert fake.applied == []
+    now = pending.prepare_approval(ctx_factory(), first.id)
+    assert now.fingerprint == kept.fingerprint
+
+
+def test_a_waiting_change_that_cannot_be_previewed_now_waits_as_it_was(
+    ctx_factory, fake, monkeypatch
+):
+    first = pending.propose(ctx_factory(), "fake-thing", {}, why="w")
+    moved_to(fake, monkeypatch, None)
+    assert pending.propose(ctx_factory(), "fake-thing", {}, why="w") == first
+    assert pending.list_proposals(ctx_factory()) == [first]
+
+
+@pytest.mark.parametrize("unattended", [True, False])
+def test_a_waiting_change_that_became_one_somebody_said_no_to(
+    ctx_factory, fake, monkeypatch, unattended
+):
+    ctx = ctx_factory()
+    no = pending.reject(ctx, pending.propose(ctx, "fake-thing", {}, why="").id)
+    moved_to(fake, monkeypatch, "two files")
+    asked = pending.propose(ctx, "fake-thing", {}, why="", skip_if_rejected=True)
+    assert asked.status == "pending"
+    moved_to(fake, monkeypatch, "before")
+    got = pending.propose(ctx, "fake-thing", {}, why="", skip_if_rejected=unattended)
+    if unattended:
+        assert got == no and pending.list_proposals(ctx) == []
+        old = pending.get(ctx, asked.id)
+        assert (old.status, old.result) == ("withdrawn", f"withdrawn: {no.id} was rejected")
+    else:
+        assert (got.id, got.status) == (asked.id, "pending")
+
+
+def test_withdraw_takes_back_what_waits_of_one_kind_and_is_no_no(ctx_factory, fake):
+    ctx = ctx_factory()
+    other = pending.propose(ctx, "path-entry", {}, why="")
+    ones = [pending.propose(ctx, "fake-thing", {"n": n}, why="").id for n in "12"]
+    pending.withdraw(ctx, "fake-thing", "the new code is here")
+    assert pending.list_proposals(ctx) == [other]
+    for one in ones:
+        old = pending.get(ctx, one)
+        assert (old.status, old.result) == ("withdrawn", "withdrawn: the new code is here")
+        assert old.resolved_at == AT
+    again = pending.propose(ctx, "fake-thing", {"n": "1"}, why="", skip_if_rejected=True)
+    assert again.status == "pending" and again.id not in ones
+
+
 def test_propose_when_already_done_writes_nothing(ctx_factory):
     ctx = ctx_factory()
     (ctx.home / ".zshrc").write_bytes(BLOCK_B)

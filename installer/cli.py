@@ -6,6 +6,7 @@ stays import-free of the others.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import shlex
@@ -115,6 +116,17 @@ class _ProposalQueue:
         if entry not in self._waiting:
             self._waiting.append(entry)
         return proposal.id
+
+    def withdraw(self, kind, reason):
+        """Take back what waits of a kind that isn't needed any more (`pending.withdraw`).
+
+        Args:
+            kind: The change kind.
+            reason: Why it isn't needed.
+        """
+        from installer.engine import pending
+
+        pending.withdraw(self._context(), kind, reason)
 
     def waiting(self):
         """Return ``[(title, id)]`` for each change this run left waiting for a person."""
@@ -408,6 +420,18 @@ def _said_what_stopped(kept, console, deps, steps):
     return True
 
 
+def _take_back_offer(deps):
+    """After a pull that worked, withdraw a waiting offer to set edits aside.
+
+    Args:
+        deps: the step-function bundle (needs "withdraw").
+    """
+    from installer.engine import edits_change
+
+    with contextlib.suppress(OSError):  # Pending can't be written; the data is still to come
+        deps["withdraw"](edits_change.KIND, "nothing keeps new code out now")
+
+
 def _move_due(run, repo_root):
     """Whether to offer this machine the move to launchd: a Mac on cron where it would work.
 
@@ -521,6 +545,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
     return {
         "propose": propose,
         "waiting": queue.waiting,
+        "withdraw": queue.withdraw,
         "detect_state": detect,
         "run_preflight": lambda _c: preflight.run_preflight(
             run,
@@ -1332,7 +1357,9 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     # What a program gets as the receipt. What went wrong on the way is kept too, here and
     # below: without it, the receipt of a stuck clone reads as a quiet update.
     kept = _Kept(console)
-    if pull.rc != 0 and not _said_what_stopped(kept, console, deps, steps):
+    if pull.rc == 0:
+        _take_back_offer(deps)
+    elif not _said_what_stopped(kept, console, deps, steps):
         kept.print("[yellow]git pull failed (local changes?) — updating what I can.[/yellow]")
     changed = deps["git_changed_files"](pre)  # [] when the pull failed or moved nothing
 
