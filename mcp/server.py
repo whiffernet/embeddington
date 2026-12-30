@@ -1415,9 +1415,12 @@ async def enrich(
     Grounding: each `kg_matches[].variants[0]` carries `source_documents` +
     `releases` (+ `degree`); each `kg_matches[].edges[]` carries
     `source_quote` (verbatim, citable), `confidence`, `extraction_type`, and
-    `releases`. Cite the `source_quote` for any relationship you use, treat
-    inferred/low-confidence edges as tentative, and scope version-sensitive
-    claims to `releases`.
+    `releases` (the docs releases whose sources state it). Cite the
+    `source_quote` for any relationship you use, treat inferred/low-confidence
+    edges as tentative, and scope version-sensitive claims to `releases`.
+    `best_provenance`, where present, is the best single source; its `release`
+    and `source_document` are that source's alone, and on a v3 graph the
+    edge's own `source_document` is null.
 
     Responses are budget-bounded: kg_matches groups entity variants into
     concepts (variants[0] = best-ranked); each match's `truncation` reports
@@ -1742,9 +1745,12 @@ async def kg_neighbors(
 
     Grounding: each edge carries `source_quote` (verbatim, citable),
     `source_document`, `confidence`, `extraction_type` ("explicit"/"inferred"),
-    and `releases`. When you use a relationship in an answer, cite its
-    `source_quote`, treat inferred or low-confidence edges as tentative, and
-    scope version-sensitive claims to the edge's `releases`.
+    and `releases` (the docs releases whose sources state it). When you use a
+    relationship in an answer, cite its `source_quote`, treat inferred or
+    low-confidence edges as tentative, and scope version-sensitive claims to
+    the edge's `releases`. `best_provenance`, where present, is the best single
+    source; its `release` and `source_document` are that source's alone, and on
+    a v3 graph the edge's own `source_document` is null.
 
     `truncation` reports whether `limit` cut off the raw traversal
     (`truncated`), the true depth-1 edge count when `types` was given
@@ -1854,8 +1860,11 @@ async def kg_path(
     hub in the middle, so it is worth stating as a relationship.
 
     Grounding: path edges carry `source_quote` (verbatim, citable),
-    `extraction_type`, and `releases` (but not `confidence`). Cite the quote,
-    treat inferred edges as tentative, and scope claims to `releases`.
+    `extraction_type`, and `releases` (the docs releases whose sources state
+    it), but not `confidence`. Cite the quote, treat inferred edges as
+    tentative, and scope claims to `releases`. `best_provenance`, where present,
+    is the best single source; its `release` and `source_document` are that
+    source's alone, and on a v3 graph the edge's own `source_document` is null.
 
     Args:
         from_id: Source entity ArangoDB document ID.

@@ -299,13 +299,30 @@ def _best_provenance(entries: Optional[list[dict[str, Any]]]) -> Optional[dict[s
     return view
 
 
+def _provenance_releases(entries: Optional[list[dict[str, Any]]]) -> list[str]:
+    """Name every docs release an edge's sources state it in.
+
+    Args:
+        entries: The edge's raw `provenance` array, or None. An entry's
+            `release` may be a name, a list of names, or missing.
+
+    Returns:
+        Each release once, sorted by name; empty when no entry names one.
+    """
+    names: set[str] = set()
+    for entry in entries or []:
+        release = entry.get("release")
+        names.update(n for n in (release if isinstance(release, list) else [release]) if n)
+    return sorted(names)
+
+
 def _edge_view(e: dict[str, Any]) -> dict[str, Any]:
     """Coverage-tier fields every edge response shape adds (spec §2, §6).
 
     Called by every RETURN shape that builds an edge dict (`neighbors`,
     `neighbors_stratified`, `_render_path`) against the raw AQL/document edge
-    `e`, so the origins/best_provenance derivation lives in exactly one place
-    instead of being reimplemented at each call site.
+    `e`, so the origins/best_provenance/releases derivation lives in exactly one
+    place instead of being reimplemented at each call site.
 
     Track 2 is v3-only (spec §6): an edge with neither field yields an EMPTY
     dict here, not `{"origins": [], "best_provenance": None}` -- the caller
@@ -323,16 +340,22 @@ def _edge_view(e: dict[str, Any]) -> dict[str, Any]:
     Returns:
         `{}` when `e` carries neither `origins` nor `provenance`. Otherwise
         ``{"origins": list[str], "best_provenance": dict | None}`` to merge
-        into whatever edge shape the caller is building.
+        into whatever edge shape the caller is building, plus ``"releases"``
+        when a source names one: every release the sources state, in place of
+        the null a v3 edge stores. `best_provenance` names only its own.
     """
     origins = e.get("origins")
     provenance = e.get("provenance")
     if origins is None and provenance is None:
         return {}
-    return {
+    view: dict[str, Any] = {
         "origins": origins or [],
         "best_provenance": _best_provenance(provenance),
     }
+    releases = _provenance_releases(provenance)
+    if releases:
+        view["releases"] = releases
+    return view
 
 
 def _apply_edge_view(e: dict[str, Any]) -> None:
@@ -679,9 +702,13 @@ class ArangoKGClient:
             source_quote, updated_at, origins, best_provenance}`` dicts — see
             ``_edge_view`` for the last two), and ``fetched`` (raw pre-dedup
             traversal row count — lets callers tell "truncated by limit"
-            apart from "genuinely small neighborhood"). ``releases`` gives
-            ServiceNow version context; ``updated_at`` is an ISO timestamp of
-            last KG write (recency metadata, not a ranking signal);
+            apart from "genuinely small neighborhood"). A node's ``releases``
+            give its version context; an edge's are the docs releases whose
+            sources state it. ``best_provenance`` is the best single source;
+            its ``release`` and ``source_document`` are that source's alone,
+            and on a v3 graph the edge's own ``source_document`` is null.
+            ``updated_at`` is an ISO timestamp of last KG write (recency
+            metadata, not a ranking signal);
             ``extraction_type`` ("explicit"/"inferred") pairs with
             ``confidence`` as a reliability signal; ``source_quote`` is
             verbatim provenance truncated to 240 chars so a dense
@@ -818,7 +845,8 @@ class ArangoKGClient:
         Returns:
             ``{nodes, edges, fetched}`` — same node/edge shapes as neighbors()
             (including ``updated_at``, ``origins``, ``best_provenance`` on
-            edges — see ``_edge_view``).
+            edges, and ``releases`` read from a v3 edge's sources — see
+            ``_edge_view``).
 
         Raises:
             ArangoError: On query failure.
@@ -975,7 +1003,8 @@ class ArangoKGClient:
         Returns:
             ``nodes`` as ``{id, name, type, releases}``; ``edges`` as ``{source, target,
             predicate, extraction_type, releases, source_document, source_quote, origins,
-            best_provenance}`` (see ``_edge_view``) with the quote truncated to 240 chars.
+            best_provenance}`` with the quote truncated to 240 chars. ``_edge_view`` adds
+            the last two and, on a v3 edge, ``releases``; ``source_document`` is null there.
             No ``id``/``confidence`` on path edges.
         """
         return {
