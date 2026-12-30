@@ -30,19 +30,19 @@ TITLE = "Uninstall embeddington?"
 READING = "Looking at what is on this computer…"
 NOTHING_YET = "Nothing is removed yet."
 NEXT = (
-    f"{NOTHING_YET} The app closes, and the terminal asks about each of these. Enter keeps it; "
-    "your data and the folder go only when you type delete."
+    f"{NOTHING_YET} The app closes, and the terminal asks before it removes anything. Enter keeps "
+    "it; your data and the folder go only when you type delete."
 )
 NEXT_UNREAD = (
-    f"{NOTHING_YET} The app closes, and the terminal looks again and asks about each part. Enter "
-    "keeps it; your data and the folder go only when you type delete."
+    f"{NOTHING_YET} The app closes, and the terminal looks again and asks before it removes "
+    "anything. Enter keeps it; your data and the folder go only when you type delete."
 )
 TONES = {"data": "bad", "safe": "ok", "info": "note"}
 TEXT_LIMIT = 300
 
 
 class UninstallScreen(_Question):
-    """Show what an uninstall asks about; True for closing the app and going on."""
+    """Show what embeddington has here; True for closing the app and going on."""
 
     DEFAULT_CSS = """
     UninstallScreen { align: center middle; }

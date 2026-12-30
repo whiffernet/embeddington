@@ -7,6 +7,7 @@ on through the command use the made-up machine of `tests.installer.uninstall_box
 import threading
 
 import pytest
+from textual.app import App
 from textual.containers import VerticalScroll
 from textual.widgets import Button
 
@@ -32,12 +33,12 @@ from tests.installer.tui.conftest import (
 from tests.installer.tui.test_claude_containers_paths import notes, open_paths, texts
 
 NEXT = (
-    "Nothing is removed yet. The app closes, and the terminal asks about each of these. Enter "
-    "keeps it; your data and the folder go only when you type delete."
+    "Nothing is removed yet. The app closes, and the terminal asks before it removes anything. "
+    "Enter keeps it; your data and the folder go only when you type delete."
 )
 NEXT_UNREAD = (
-    "Nothing is removed yet. The app closes, and the terminal looks again and asks about each "
-    "part. Enter keeps it; your data and the folder go only when you type delete."
+    "Nothing is removed yet. The app closes, and the terminal looks again and asks before it "
+    "removes anything. Enter keeps it; your data and the folder go only when you type delete."
 )
 SMALL = (80, 24)
 
@@ -155,6 +156,20 @@ def test_the_way_on_ends_the_app_with_its_own_answer():
     assert (app.return_value, app.return_code) == (UNINSTALL, 0)
 
 
+@pytest.mark.parametrize(
+    "end, code, says", [(UNINSTALL, 0, True), (UNINSTALL, 129, False), (None, 0, False)]
+)
+def test_only_an_end_that_leads_to_the_questions_says_so(monkeypatch, capsys, end, code, says):
+    async def ended(self, **_how):
+        self.exit(end, return_code=code)
+        return self.return_value
+
+    monkeypatch.setattr(App, "run_async", ended)
+    assert make_app().run() == end
+    line = "The app has closed. It finishes what it was still reading, then the questions start.\n"
+    assert capsys.readouterr().out == (line if says else "")
+
+
 def test_quitting_from_the_window_is_no_way_on():
     app = make_app()
 
@@ -182,23 +197,6 @@ def test_the_window_says_that_it_is_reading_and_waits_with_the_way_on():
         bridge.let_go.set()
         await wait_until(pilot, lambda: mounted(screen, ".uninstall-row"))
         assert READING not in said(screen) and NEXT in said(screen)
-
-    run_app(app, scenario)
-
-
-def test_a_list_that_comes_after_the_window_closed_is_dropped():
-    bridge = HeldBridge("uninstall_list")
-    app = make_app(bridge)
-
-    async def scenario(pilot):
-        await ask(pilot, app)
-        await wait_until(pilot, lambda: bridge.waiting)
-        await press_within(pilot, "escape")
-        await wait_until(pilot, lambda: on_top(app, ControlCenter))
-        bridge.let_go.set()
-        await wait_until(pilot, lambda: ("uninstall_list", ()) in bridge.calls)
-        await pilot.pause()
-        assert on_top(app, ControlCenter)
 
     run_app(app, scenario)
 

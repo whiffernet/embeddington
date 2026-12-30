@@ -2,7 +2,7 @@
 
 ## Unreleased
 - **NEW: repair embeddington from the app** (#216). Home has a **Repair** button that re-checks every part and fixes what is broken, without a command to look up. Your data stays. The **Errors** tab has it too, under each error that a repair can fix.
-- **NEW: uninstall embeddington from the app** (#216). **Uninstall…** on the Paths tab shows what embeddington has on your computer. If you go on, the app closes and your terminal asks about each part, as `embeddington uninstall` does.
+- **NEW: uninstall embeddington from the app** (#216). **Uninstall…** on the Paths tab shows what embeddington has on your computer. If you go on, the app closes and your terminal asks before it removes anything, as `embeddington uninstall` does.
 - **FIX: a repair builds and starts the containers again, also when they are running** (#216). When a new version's image failed to build in an update, the old containers kept running, and a repair said it was finished without trying the build again.
 - **FIX: in the app, `p` and the number keys work right after you press a button** (#216). The tab opened and closed again at once, so "Press p to open Pending" under a finished update did nothing.
 - **NEW: the folder picker offers the folder it suggests** (#201). Pick a folder that already holds other files and the app now shows a **Use** button for the `embeddington` folder inside it, so you no longer have to type it.

@@ -10,10 +10,12 @@ removed and before the node itself is detached. Nothing here waits on a clock.
 
 from pathlib import Path
 
+import pytest
 from textual.app import App, ComposeResult
 from textual.screen import Screen
 
-from installer.tui.bridge import PathCheck, make_card
+from installer.tui.bridge import BridgeError, PathCheck, make_card
+from installer.tui.control.uninstall import UninstallScreen
 from installer.tui.demo import FakeBridge, FakeFlowRunner, block
 from installer.tui.install import Answers
 from installer.tui.install.choices import ChoicesScreen, SelectModal
@@ -138,6 +140,15 @@ def test_folder_picker_debounce_firing_after_close_starts_nothing():
     )
     assert seen.errors == []
     assert [c for c in bridge.calls if c[0] == "check_dir"] == [("check_dir", ("~/e",))]
+
+
+# ---- UninstallScreen --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("answer", [FakeBridge().uninstall_list(), BridgeError(CARD)])
+def test_uninstall_late_list_after_close_changes_nothing(answer):
+    seen = closing(UninstallScreen, lambda: (FakeBridge(),), lambda s: s._arrived(answer))
+    assert seen.landed and seen.errors == []
 
 
 # ---- ChoicesScreen ----------------------------------------------------------------------
