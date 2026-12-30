@@ -117,6 +117,23 @@ def test_a_server_that_takes_no_connection_is_asked_once_too(monkeypatch):
     assert seen == [60]
 
 
+def test_a_connection_that_breaks_off_is_not_tried_again(monkeypatch):
+    """It may break off late, and then a second try could take the whole limit once more."""
+    from urllib3.connectionpool import HTTPConnectionPool
+    from urllib3.exceptions import ProtocolError
+
+    seen: list = []
+
+    def broken(_pool, _conn, method, _url, **_how):
+        seen.append(method)
+        raise ProtocolError("Connection aborted.")
+
+    monkeypatch.setattr(HTTPConnectionPool, "_make_request", broken)
+    with pytest.raises(ConnectionError):
+        writers.ArangoConsumerWriter.connect(URL, "db", "root", "pw", timeout=60).entity_count()
+    assert len(seen) == 1
+
+
 def test_without_a_limit_of_its_own_a_call_is_repeated_as_before(silence):
     with pytest.raises(ConnectionError):
         writers.ArangoConsumerWriter.connect(URL, "db", "root", "pw").entity_count()
