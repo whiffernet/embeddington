@@ -6,7 +6,8 @@ section that can't be read is ``None`` in the document, and its error card sits 
 runtime through ``ctx.run`` (``docker stats``, ``docker inspect`` for each container's own
 memory limit, ``docker info`` and ``docker system df -v``); the graph counts
 come from the same stores the release verbs use (``release_changes.connect_stores`` and
-``consumer.releases.stores.count_release``); free disk is ``shutil.disk_usage``.
+``consumer.releases.stores.count_release``); free disk is ``shutil.disk_usage``. Every command
+and every store call has a time limit (`installer.engine.reading`).
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import shutil
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from installer.engine import cards, release_cards, release_changes
+from installer.engine import cards, reading, release_cards, release_changes
 from installer.engine.bundle import SERVICES
 from installer.errors import SetupError
 
@@ -207,7 +208,10 @@ def read_volumes(ctx) -> list[VolumeUsage]:
     Raises:
         SetupError: EMB-21 when the container runtime doesn't answer.
     """
-    result = ctx.run(["docker", "system", "df", "-v", "--format", "{{json .}}"])
+    result = ctx.run(
+        ["docker", "system", "df", "-v", "--format", "{{json .}}"],
+        timeout=reading.VOLUMES_SECONDS,
+    )
     if result.rc != 0:
         raise _docker_down("docker system df")
     wanted = f"{_COMPOSE_LABEL}={compose_project(ctx)}"
@@ -243,7 +247,7 @@ def read_graph(ctx) -> list[GraphCounts]:
     from consumer.releases import stores
 
     state = release_changes.load_state(ctx)
-    _endpoints, qdrant, arango = release_changes.connect_stores(ctx)
+    _endpoints, qdrant, arango = release_changes.connect_stores(ctx, timeout=reading.STORE_SECONDS)
     if state is not None and state.held:
         rows = []
         for name in sorted(state.held):
@@ -281,6 +285,9 @@ def _error(ctx, exc) -> SetupError:
     """The card for a failed read; a store's 401 gets the installer's own wording (issue 193)."""
     from installer import state
 
+    slow = reading.ran_out(exc)
+    if slow is not None:
+        return slow
     if state.qdrant_refused(exc):
         return SetupError(
             "EMB-33",
@@ -311,8 +318,10 @@ def collect(ctx, *, disk_usage=shutil.disk_usage) -> dict:
         ``{"schema": 1, "kind": "metrics", "graph", "services", "mem_total_bytes", "volumes",
         "disk_free_bytes", "unavailable"}``. ``unavailable`` maps each unreadable section's
         name to its error card; ``mem_total_bytes`` has none, and is None when the services
-        can't be read either. Never raises for a down stack.
+        can't be read either. Never raises for a down stack. What doesn't answer in time is
+        unreadable, so this always ends.
     """
+    ctx = reading.limited(ctx)
     unavailable: dict[str, dict] = {}
 
     def section(name, read, shape):

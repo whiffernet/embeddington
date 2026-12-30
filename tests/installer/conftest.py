@@ -3,6 +3,7 @@
 import builtins
 import gc
 import io
+import json
 import os
 import plistlib
 import shutil
@@ -130,7 +131,18 @@ class FakeRun:
         self.calls = []
         self.results = list(results or [])
 
-    def __call__(self, cmd, *, cwd=None, env=None, timeout=None, stream=False, stdin_devnull=False):
+    def __call__(
+        self,
+        cmd,
+        *,
+        cwd=None,
+        env=None,
+        timeout=None,
+        stream=False,
+        stdin_devnull=False,
+        own_session=False,
+        errors=None,
+    ):
         self.calls.append(
             {
                 "cmd": list(cmd),
@@ -138,6 +150,8 @@ class FakeRun:
                 "env": env,
                 "stream": stream,
                 "stdin_devnull": stdin_devnull,
+                "timeout": timeout,
+                "own_session": own_session,
             }
         )
         if self.results:
@@ -168,6 +182,72 @@ class FakeHttp:
                     raise reply
                 return reply
         raise ConnectionRefusedError(f"connection refused: {url}")
+
+
+class Hangs:
+    """A ``run`` under which some programs never end: with a limit they run out of it at once.
+
+    Attributes:
+        hung: What hangs: a program and its subcommands, such as ``"docker stats"``.
+        calls: The commands that were started, with their limit and whether each led a
+            session of its own.
+    """
+
+    def __init__(self, run, *hung):
+        self.run = run
+        self.hung = hung
+        self.calls = []
+
+    def __call__(self, cmd, *, timeout=None, own_session=False, **how):
+        self.calls.append((" ".join(map(str, cmd)), timeout, own_session))
+        if any(f"{self.calls[-1][0]} ".startswith(f"{name} ") for name in self.hung):
+            assert timeout is not None, f"{self.calls[-1][0]} would hang for good"
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        return self.run(cmd, timeout=timeout, own_session=own_session, **how)
+
+
+class StoreWire:
+    """The stores' real client libraries, with their servers played here. No socket is opened.
+
+    Attributes:
+        hung: Which of the two never answers (``"Qdrant"``, ``"ArangoDB"``); it runs out at once.
+        asked: Each request, in order: which store, and how many seconds it may take.
+    """
+
+    def __init__(self, monkeypatch, *hung):
+        import httpx
+        from urllib3.connectionpool import HTTPConnectionPool
+        from urllib3.exceptions import ReadTimeoutError
+        from urllib3.response import HTTPResponse
+
+        self.hung = set(hung)
+        self.asked = []
+
+        def qdrant(_client, request, **_how):
+            limit = request.extensions["timeout"]["read"]
+            self.asked.append(("Qdrant", limit))
+            if "Qdrant" in self.hung:
+                raise httpx.ReadTimeout("timed out", request=request)
+            found = {"exists": True, "count": 3}
+            doc = {"result": found, "status": "ok", "time": 0.0, "version": "1.16.0"}
+            return httpx.Response(200, json=doc, request=request)
+
+        def arango(pool, _conn, method, url, **how):
+            limit = how["timeout"].read_timeout
+            self.asked.append(("ArangoDB", limit))
+            if "ArangoDB" in self.hung:
+                raise ReadTimeoutError(pool, url, "Read timed out.")
+            names = ("entities_v2", "relationships_v2", "entities_v3", "relationships_v3")
+            rows = [{"name": n, "status": 3, "type": 2, "isSystem": False} for n in names]
+            doc = {"result": rows, "count": 2, "hasMore": False, "error": False, "code": 200}
+            if method == "POST":  # a query: its rows are label and count
+                doc["result"] = [["tool", 2]]
+            body = io.BytesIO(json.dumps(doc).encode())
+            return HTTPResponse(body, status=200, preload_content=False)
+
+        monkeypatch.setattr(httpx.Client, "send", qdrant)
+        monkeypatch.setattr(HTTPConnectionPool, "_make_request", arango)
+        monkeypatch.setattr("time.sleep", lambda _seconds: None)  # between the library's tries
 
 
 @pytest.fixture

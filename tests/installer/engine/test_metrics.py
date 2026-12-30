@@ -1,6 +1,11 @@
 """Tests for installer.engine.metrics: graph, container and volume numbers, no real runtime."""
 
+import contextlib
 import json
+import os
+import signal
+import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,11 +15,12 @@ from qdrant_client.http.exceptions import UnexpectedResponse
 
 from consumer import writers
 from consumer.releases import state as state_mod
-from installer.engine import metrics, release_changes
+from installer import runner
+from installer.engine import metrics, reading, release_changes
 from installer.errors import SetupError
 from installer.runner import RunResult
 from tests.consumer.conftest import FakeArangoDb, FakeQdrantClient
-from tests.installer.conftest import FakeRun
+from tests.installer.conftest import FakeRun, Hangs, StoreWire
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "docker"
 
@@ -61,7 +67,7 @@ def stores(monkeypatch):
     qdrant = writers.QdrantConsumerWriter(FakeQdrantClient(), "technology")
     arango = writers.ArangoConsumerWriter(db)
     monkeypatch.setattr(
-        release_changes, "connect_stores", lambda ctx: (SimpleNamespace(), qdrant, arango)
+        release_changes, "connect_stores", lambda *_, **__: (SimpleNamespace(), qdrant, arango)
     )
     return db
 
@@ -195,7 +201,7 @@ def test_arango_401_marks_graph_unavailable_with_card(ctx_factory, stores):
 
 
 def test_setup_error_becomes_its_own_card(ctx_factory, monkeypatch):
-    def boom(ctx):
+    def boom(*_, **__):
         raise SetupError("EMB-33", "no password", "set one")
 
     monkeypatch.setattr(release_changes, "connect_stores", boom)
@@ -268,3 +274,111 @@ def test_arango_401_names_a_differing_exported_password(ctx_factory, stores):
         card["code"] == "EMB-33" and "exports a different ARANGO_ROOT_PASSWORD" in card["summary"]
     )
     assert "CANARY" not in json.dumps(card)
+
+
+# ---- what hangs ends, and costs its own section only (#203) --------------------------------------
+
+
+@pytest.fixture
+def real_stores(tmp_path):
+    """What a store connection reads before it asks: a stack with a password of its own."""
+    env = tmp_path / "repo" / "consumer" / ".env"
+    env.parent.mkdir(parents=True)
+    env.write_text("ARANGO_ROOT_PASSWORD=pw\n")
+
+
+SECTIONS = {"graph", "services", "volumes", "disk_free_bytes"}
+
+
+@pytest.mark.parametrize(
+    ("hung", "section", "seconds"),
+    [
+        ("docker stats", "services", 30),
+        ("docker inspect", "services", 30),
+        ("docker system df", "volumes", 120),
+    ],
+)
+def test_a_command_that_hangs_costs_its_own_section(ctx_factory, stores, hung, section, seconds):
+    run = Hangs(_stack_run(), hung)
+    doc = metrics.collect(ctx_factory(run=run), disk_usage=_disk)
+    assert {name for name in SECTIONS if doc[name] is None} == {section}
+    assert set(doc["unavailable"]) == {section}
+    card = doc["unavailable"][section]
+    assert card["code"] == "EMB-21"
+    assert f"didn't answer within {seconds} seconds ({hung})" in card["summary"]
+    assert "try again" in card["fix"]
+
+    run.hung = ()
+    again = metrics.collect(ctx_factory(run=run), disk_usage=_disk)
+    assert again["unavailable"] == {} and again[section]
+
+
+def test_every_command_has_a_limit_and_takes_its_children_along(ctx_factory, stores):
+    run = Hangs(_stack_run())
+    metrics.collect(ctx_factory(run=run), disk_usage=_disk)
+    limits = {" ".join(cmd.split()[:2]): limit for cmd, limit, _own in run.calls}
+    assert limits == {"docker stats": 30, "docker inspect": 30, "docker info": 20,
+                      "docker system": 120}  # fmt: skip
+    assert all(own for _cmd, _limit, own in run.calls)
+
+
+@pytest.mark.parametrize("hung", ["Qdrant", "ArangoDB"])
+def test_a_store_that_hangs_costs_the_graph_only(ctx_factory, real_stores, monkeypatch, hung):
+    wire = StoreWire(monkeypatch, hung)
+    doc = metrics.collect(ctx_factory(run=_stack_run()), disk_usage=_disk)
+    assert set(doc["unavailable"]) == {"graph"} and doc["graph"] is None
+    assert doc["services"] and doc["volumes"] and doc["disk_free_bytes"] == 60
+    card = doc["unavailable"]["graph"]
+    assert (card["code"], card["summary"]) == ("EMB-31", f"{hung} didn't answer within 60 seconds.")
+    service = {"Qdrant": "qdrant", "ArangoDB": "arango"}[hung]
+    assert "try again" in card["fix"]
+    assert card["fix_command"] == f"embeddington logs --service {service}"
+    assert wire.asked.count((hung, 60)) == 1  # not once more for each of the library's tries
+
+    wire.hung = set()
+    again = metrics.collect(ctx_factory(run=_stack_run()), disk_usage=_disk)
+    assert again["unavailable"] == {}
+    assert [(g["points"], g["entities"], g["edges"]) for g in again["graph"]] == [(3, 2, 2)]
+
+
+def test_the_release_changes_keep_the_long_limits(ctx_factory, real_stores, monkeypatch):
+    wire = StoreWire(monkeypatch)
+    _endpoints, qdrant, arango = release_changes.connect_stores(ctx_factory())
+    wire.asked.clear()  # the library asks Qdrant for its version first
+    qdrant.point_count()
+    arango.entity_count()
+    assert set(wire.asked) == {("Qdrant", 300), ("ArangoDB", 1800)}
+
+
+def test_a_program_that_ran_out_is_gone_and_so_is_what_it_started(
+    ctx_factory, stores, tmp_path, monkeypatch
+):
+    note = tmp_path / "pid"
+    docker = tmp_path / "bin" / "docker"
+    docker.parent.mkdir()
+    helper = f"trap '' TERM; echo $$ > {note}.new; mv {note}.new {note}; exec sleep 60"
+    docker.write_text(f'#!/bin/sh\nsh -c "{helper.replace("$", chr(92) + "$")}" &\nwait\n')
+    docker.chmod(0o755)
+    monkeypatch.setenv("PATH", str(docker.parent), prepend=os.pathsep)
+    waiting = subprocess.Popen.communicate
+
+    def communicate(self, *args, timeout=None, **how):
+        assert timeout is not None, "it would hang for good"
+        deadline = time.monotonic() + 10
+        while not note.exists():
+            assert time.monotonic() < deadline, "the helper never started"
+            time.sleep(0.01)
+        return waiting(self, *args, timeout=0.1, **how)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", communicate)
+    try:
+        with pytest.raises(runner.TimeoutExpired):
+            reading.limited(ctx_factory(run=runner.run)).run(["docker", "stats"])
+        deadline = time.monotonic() + 5
+        with pytest.raises(ProcessLookupError):
+            while time.monotonic() < deadline:
+                os.kill(int(note.read_text()), 0)
+                time.sleep(0.02)
+    finally:
+        with contextlib.suppress(ProcessLookupError, FileNotFoundError):
+            os.kill(int(note.read_text()), signal.SIGKILL)
