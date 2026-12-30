@@ -15,7 +15,7 @@ from tests.installer.tui.conftest import focus_and_press, on_top, ready, run_app
 
 PID = "edits-aside-0a1b2c"
 EDITS = f"{edits_change.keep_out(3)} {edits_change.advice(None, {'PATH': ''})}"
-OTHER = "The last update couldn't bring new code. To see what is out, run: embeddington news"
+OTHER = "The last update couldn't bring new code. To see why, run: embeddington news"
 SCREENS = pytest.mark.parametrize(
     ("key", "kind", "panel"),
     [("1", HomeTab, "#notes-fix"), ("3", UpdatesTab, "#panel-last")],
@@ -101,5 +101,25 @@ def test_not_while_a_run_goes(key, kind, panel):
         tab.query_one("#edits-review", Button).press()
         await wait_until(pilot, lambda: BUSY_TEXT in [n.message for n in app._notifications])
         assert not on_top(app, ReviewModal)
+
+    run_app(app, scenario)
+
+
+@SCREENS
+def test_two_quick_presses_open_one_review_and_it_opens_again(key, kind, panel):
+    app = EmbeddingtonApp(machine("edits", EDITS), FakeFlowRunner(), start="control")
+
+    async def scenario(pilot):
+        tab = await opened(pilot, app, key, kind)
+        for _again in range(2):
+            button = tab.query_one("#edits-review", Button)
+            button.press()
+            button.press()
+            await wait_until(pilot, lambda: on_top(app, ReviewModal))
+            await pilot.pause()
+            assert len([s for s in app.screen_stack if isinstance(s, ReviewModal)]) == 1
+            app.screen.dismiss(None)
+            await wait_until(pilot, lambda: on_top(app, ControlCenter))
+            await wait_until(pilot, lambda: ready(tab))
 
     run_app(app, scenario)
