@@ -19,7 +19,7 @@ from installer.tui.bridge import make_card
 from installer.tui.control import ControlCenter
 from installer.tui.control import common as common_module
 from installer.tui.control.common import BUSY_TEXT
-from installer.tui.control.paths import SAVING_TEXT
+from installer.tui.control.paths import SAVING_TEXT, PathsTab
 from installer.tui.control.uninstall import READING, UninstallScreen
 from installer.tui.demo import DEMO_NOW, FakeBridge, FakeFlowRunner, block
 from installer.tui.review import ReviewModal
@@ -172,28 +172,78 @@ def test_only_an_end_that_leads_to_the_questions_says_so(monkeypatch, capsys, en
     assert capsys.readouterr().out == (line if says else "")
 
 
+STOPS = (signal.SIGTSTP, signal.SIGCONT)
+
+
+def answers():
+    """What this process does on Ctrl-Z, and when it goes on after it."""
+    return [signal.getsignal(s) for s in STOPS]
+
+
+def answer_as_textual_does():
+    for s in STOPS:
+        signal.signal(s, lambda *_: None)
+
+
+@pytest.fixture
+def before(monkeypatch):
+    """The answers from before the app; its driver sets its own, as the one for a terminal does."""
+    build = App._build_driver
+
+    def builds(self, **how):
+        answer_as_textual_does()
+        return build(self, **how)
+
+    monkeypatch.setattr(App, "_build_driver", builds)
+    were = answers()
+    yield were
+    for s, handler in zip(STOPS, were, strict=True):
+        signal.signal(s, handler)
+
+
 @pytest.mark.parametrize("end", ["uninstall", None, OSError("the terminal is gone")])
-def test_the_apps_answers_to_ctrl_z_and_to_going_on_end_with_it(monkeypatch, end):
+def test_the_apps_answers_to_ctrl_z_and_to_going_on_end_with_it(monkeypatch, before, end):
     """Textual leaves them in place: going on after the end would start the screen again."""
-    stops = (signal.SIGTSTP, signal.SIGCONT)
-    before = [signal.getsignal(s) for s in stops]
 
     async def ended(self, **_how):
-        for s in stops:
-            signal.signal(s, lambda *_: None)
+        answer_as_textual_does()
         if isinstance(end, OSError):
             raise end
         self.exit(end)
         return self.return_value
 
     monkeypatch.setattr(App, "run_async", ended)
-    try:
-        with contextlib.suppress(OSError):
-            assert make_app().run() == end
-        assert [signal.getsignal(s) for s in stops] == before
-    finally:
-        for s, handler in zip(stops, before, strict=True):
-            signal.signal(s, handler)
+    with contextlib.suppress(OSError):
+        assert make_app().run() == end
+    assert answers() == before
+
+
+def test_those_answers_end_at_the_exit_already_while_the_app_still_runs(before):
+    """Textual gives the terminal back a moment before the app's end: a window can close then."""
+    app, seen = make_app(), []
+
+    async def drive(pilot):
+        await wait_until(pilot, lambda: app.screen.query(PathsTab))
+        assert answers() != before
+        for code in (0, 129):  # a second one, from a window that closed
+            app.exit(return_code=code)
+            seen.append((app.is_running, answers()))
+
+    app.run(headless=True, size=(100, 32), auto_pilot=drive)
+    assert seen == [(True, before), (True, before)] and app.return_code == 129
+    assert answers() == before
+
+
+def test_an_exit_before_or_after_the_run_leaves_everyones_answers_alone(before):
+    app = make_app()
+    app.exit()
+    assert answers() == before
+    app.run(headless=True, size=(100, 32))
+    assert answers() == before
+    answer_as_textual_does()
+    since = answers()
+    app.exit()
+    assert answers() == since
 
 
 def test_quitting_from_the_window_is_no_way_on():

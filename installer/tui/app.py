@@ -135,6 +135,7 @@ class EmbeddingtonApp(App[str]):
         self.parting = parting
         self._theme_picked_here = False
         self._ending: asyncio.Future | None = None
+        self._handlers_before: dict[signal.Signals, Any] = {}
         for theme in THEMES.values():
             self.register_theme(theme)
         self.theme = DEFAULT_THEME
@@ -203,7 +204,8 @@ class EmbeddingtonApp(App[str]):
         Textual has given the terminal back by the end of this. `run` returns later: the event
         loop first waits for the threads of the readings that still go on. Textual's handlers for
         SIGTSTP and SIGCONT must not outlast the app: the second starts its screen again, on `fg`
-        and also when the window is closed, and then the process never ends.
+        and also when the window is closed, and then the process never ends. `exit` puts the old
+        ones back; an end without it does so here.
 
         Args:
             how: As for `textual.app.App.run_async`.
@@ -211,16 +213,33 @@ class EmbeddingtonApp(App[str]):
         Returns:
             What the app ended with.
         """
-        before = {s: signal.getsignal(s) for s in (signal.SIGTSTP, signal.SIGCONT)}
+        self._handlers_before = {s: signal.getsignal(s) for s in (signal.SIGTSTP, signal.SIGCONT)}
         try:
             ended = await super().run_async(**how)
         finally:
-            for s, handler in before.items():
-                if signal.getsignal(s) is not handler:
-                    signal.signal(s, handler)
+            self._put_handlers_back()
+            self._handlers_before = {}
         if ended == UNINSTALL and not self.return_code:
             print(self.parting, flush=True)
         return ended
+
+    def exit(self, *args: Any, **how: Any) -> None:
+        """End the app, with the handlers from before it back in place at once.
+
+        Textual gives the terminal back a moment before `run_async` ends, and a window can be
+        closed in that moment too.
+
+        Args:
+            args: As for `textual.app.App.exit`.
+            how: The same.
+        """
+        self._put_handlers_back()
+        super().exit(*args, **how)
+
+    def _put_handlers_back(self) -> None:
+        for s, handler in self._handlers_before.items():
+            if signal.getsignal(s) is not handler:
+                signal.signal(s, handler)
 
     def close_for_uninstall(self) -> None:
         """End the app with `UNINSTALL`: the command asks its questions in the terminal."""
