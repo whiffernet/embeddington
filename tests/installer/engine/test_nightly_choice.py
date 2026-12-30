@@ -10,6 +10,7 @@ from rich.console import Console
 from installer import cli, cron, launchd
 from installer.engine import pending, settings
 from installer.state import InstallState
+from tests.installer.conftest import write_agent
 from tests.installer.engine.test_appliers_schedule import CrontabRun, MacRun
 from tests.installer.test_cli import Recorder, StepRecorder, make_deps
 
@@ -25,14 +26,14 @@ def approve(ctx, kind, params):
     return pending.approve(ctx, pending.propose(ctx, kind, params, why="").id)
 
 
-def update(ctx, *argv, answer=""):
+def update(ctx, *argv, answer="", present=None):
     """Run the update on stubbed steps, with the real queue and the real nightly step."""
     rec, steps = Recorder(state=READY), StepRecorder()
     queue = cli._ProposalQueue(lambda: ctx)
     deps = make_deps(rec)
     deps["propose"], deps["waiting"] = queue.propose, queue.waiting
     deps["offer_path_entry"] = lambda console, assume_yes, input_fn: "on-path"
-    deps["cron_present"] = lambda: cron.cron_line_present(ctx.run)
+    deps["cron_present"] = lambda: cron.cron_line_present(ctx.run) if present is None else present
     deps["install_cron"] = lambda console, assume_yes, input_fn: cli.offer_nightly(
         console, ctx, assume_yes=assume_yes, input_fn=input_fn
     )
@@ -290,9 +291,56 @@ def test_the_receipt_says_when_a_mac_starts(receipt):
     assert "They start the next time you log in on this Mac's desktop." in text
 
 
-@pytest.mark.parametrize("outcome", ["declined", "skipped-unattended", "failed"])
+@pytest.mark.parametrize("outcome", ["declined", "skipped-unattended"])
 def test_a_macs_receipt_names_the_setting_and_no_crontab_line(outcome):
     text = cli._cron_receipt(outcome, "/opt/emb", platform="darwin")
     assert text == (
         "  Auto-updates: not set up. To enable later: embeddington settings set updates.enabled on"
     )
+
+
+@pytest.mark.parametrize("broken", ["unreadable", "no login"])
+def test_an_unattended_update_on_a_mac_finishes_when_nothing_can_be_proposed(ctx_factory, broken):
+    if broken == "unreadable":
+        run, said = MacRun("", fail_read=True), "so it was left alone"
+    else:
+        # A line the update's own check missed: cron_present is stubbed off below.
+        run, said = MacRun(LINE, login=False), "only take over while someone is logged in"
+    ctx = ctx_factory(run=run, platform="darwin", assume_yes=True)
+    text, steps = update(ctx, "--yes", present=False)
+    assert said in " ".join(text.split())
+    assert pending.list_proposals(ctx) == [] and "Waiting for you" not in text
+    assert ("updates", "waiting", "schedule-install") not in steps
+
+
+def test_a_macs_receipt_after_a_failed_offer(ctx_factory):
+    run = MacRun(LINE, fail_write=True)
+    ctx = ctx_factory(run=run, platform="darwin", interactive=True)
+    write_agent(ctx.home)
+    outcome = offer_on_a_mac(ctx)
+    assert outcome == "failed" and saved(ctx) is None
+    assert cli._cron_receipt(outcome, "/x", platform="darwin") == (
+        "  Auto-updates: not changed, see the error above. To enable later: "
+        "embeddington settings set updates.enabled on"
+    )
+
+
+def test_a_reinstall_over_ssh_renews_the_macs_cron_line(ctx_factory):
+    run = MacRun("30 7 * * * cd /old && .venv/bin/embeddington-setup --yes\n", login=False)
+    ctx = ctx_factory(run=run, platform="darwin", interactive=True)
+    outcome = offer_on_a_mac(ctx)
+    assert outcome == "installed" and saved(ctx) == "on"
+    assert run.tab == cron.cron_line(ctx.repo_root, env=ctx.env, home=ctx.home) + "\n"
+    assert not launchd.present(ctx.home)
+    assert "enabled (daily 06:00)" in cli._cron_receipt(outcome, "/x", platform="darwin")
+
+
+def test_a_renewal_over_ssh_that_fails_says_the_line_still_runs(ctx_factory):
+    run = MacRun(LINE, login=False, fail_write=True)
+    ctx = ctx_factory(run=run, platform="darwin", interactive=True)
+    console = Console(file=io.StringIO(), width=200)
+    outcome = cli.offer_nightly(console, ctx, assume_yes=False, input_fn=lambda: "y")
+    text = console.file.getvalue()
+    assert outcome == "failed" and run.tab == LINE
+    assert "your crontab line is as it was and keeps running" in text
+    assert "weren't enabled" not in text and "receipt" not in text

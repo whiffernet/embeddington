@@ -317,7 +317,7 @@ def test_cron_receipt_cron_down_warns():
 
 def test_cron_receipt_not_set_up_prints_manual_line():
     for outcome in ("declined", "skipped-unattended", "no-crontab"):
-        line = cli._cron_receipt(outcome, "/opt/emb")
+        line = cli._cron_receipt(outcome, "/opt/emb", platform="linux")
         assert "not set up" in line.lower()
         assert "cd /opt/emb" in line  # the manual crontab line is printed
 

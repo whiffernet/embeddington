@@ -26,6 +26,7 @@ from installer.engine.context import EngineContext
 from installer.errors import SetupError
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun, write_agent
+from tests.installer.engine.test_appliers_schedule import MacRun
 from tests.installer.test_cli import ALL_GOOD, FRESH, Recorder, make_deps
 
 UBUNTU = 'ID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n'
@@ -77,8 +78,9 @@ def box(ctx_factory, tmp_path, monkeypatch):
         runtimes=None,
         console=None,
         crontab=None,
+        run=None,
     ):
-        run = FakeRun() if crontab is None else CrontabRun(crontab)
+        run = run or (FakeRun() if crontab is None else CrontabRun(crontab))
         ctx = ctx_factory(platform=platform, run=run, console=console)
         mine = str(tmp_path)
         ctx = dataclasses.replace(
@@ -1066,3 +1068,23 @@ def test_answers_json_writes_progress_when_env_set(box, monkeypatch, capsys, tmp
     assert code in (0, 3)
     first = json.loads(path.read_text().splitlines()[0])
     assert (first["step"], first["state"]) == ("check", "start")
+
+
+@pytest.mark.parametrize("broken", ["unreadable", "no login"])
+def test_a_macs_install_finishes_when_the_schedule_cant_be_proposed(box, broken):
+    if broken == "unreadable":
+        run, said = MacRun("", fail_read=True), "so it was left alone"
+    else:
+        run, said = MacRun(NIGHTLY, login=False), "only take over while someone is logged in"
+    b = box(platform="darwin", run=run)
+    result = apply(b, "updates=on", "path_entry=no")
+    assert result["exit_code"] == 0 and result["errors"] == []
+    assert any(said in line for line in result["receipt"])
+    assert pending.list_proposals(b.ctx) == []
+
+
+def test_a_macs_off_with_an_unreadable_crontab_waits_for_a_person(box):
+    b = box(platform="darwin", run=MacRun(NIGHTLY, fail_read=True))
+    apply(b, "updates=off", "path_entry=no")
+    assert [p.kind for p in pending.list_proposals(b.ctx)] == ["schedule-remove"]
+    assert settings.load(b.ctx).get("updates.enabled") != "off"

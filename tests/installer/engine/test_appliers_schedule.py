@@ -307,6 +307,12 @@ OTHERS = "MAILTO=a\n0 1 * * * backup\n"
 PLIST = f"~/Library/LaunchAgents/{launchd.LABEL}.plist"
 NONE_ON_A_MAC = "embeddington has no nightly update on this Mac."
 NEXT_LOGIN = "They start the next time you log in on this Mac's desktop."
+TURN_ON = "embeddington settings set updates.enabled on"
+LOG_IN = f"Log in on the Mac's desktop, then run `{TURN_ON}` there."
+UNREADABLE = "Your crontab couldn't be read, so an embeddington line may still be in it."
+EITHER = " Your crontab couldn't be changed either: look with `crontab -e`."
+NOBODY = "Nobody is logged in on this Mac's desktop."
+STILL_RUNS = "The embeddington line in your crontab still runs the update."
 
 
 class MacRun(CrontabRun):
@@ -525,7 +531,8 @@ def test_mac_with_a_cron_line_and_no_desktop_login_changes_nothing(ctx_factory):
         "macOS's scheduler can only take over while someone is logged in on this Mac's desktop, "
         "so nothing was changed and your crontab line keeps running."
     )
-    assert error.fix == "Approve it again from a Terminal window on the Mac's desktop."
+    assert error.fix == LOG_IN
+    assert error.fix_command == TURN_ON
     assert run.tab == before and run.verbs() == [] and agent_of(ctx) is None
 
 
@@ -720,3 +727,173 @@ def test_the_crontab_goes_after_the_agent_is_loaded(ctx_factory):
     run = MacRun(cron_job(ctx_factory), on_write=lambda: seen.append(run.verbs()[-1]))
     ScheduleInstall().apply(mac(ctx_factory, run), {"time": "06:00"})
     assert seen == ["bootstrap"]
+
+
+# --- through the approval path: propose, then approve, as a person does -----------------
+
+
+def person(ctx_factory, run):
+    return mac(ctx_factory, run, interactive=True, input_fn=lambda _p="": "y")
+
+
+def waiting(ctx):
+    return [(p.kind, p.status) for p in pending.list_proposals(ctx)]
+
+
+def refused(step):
+    with pytest.raises(SetupError) as exc:
+        step()
+    assert exc.value.code == "EMB-62"
+    return exc.value
+
+
+@pytest.mark.parametrize(
+    "change, params",
+    [(ScheduleInstall(), {"time": "06:00"}), (ScheduleRemove(), {}), (ScheduleMove(), {})],
+    ids=["install", "remove", "move"],
+)
+def test_mac_an_unreadable_crontab_is_never_done(ctx_factory, change, params):
+    ctx = mac(ctx_factory, MacRun("", fail_read=True))
+    if change.kind == "schedule-install":
+        write_agent(ctx.home)
+    assert change.is_done(ctx, params) is False
+
+
+def test_mac_approving_a_move_with_an_unreadable_crontab_leaves_it_waiting(ctx_factory):
+    run = MacRun(cron_job(ctx_factory))
+    ctx = person(ctx_factory, run)
+    proposal = pending.propose(ctx, "schedule-move", {}, why="")
+    run.fail_read = True
+    assert "so it was left alone" in refused(lambda: pending.approve(ctx, proposal.id)).friendly
+    assert waiting(ctx) == [("schedule-move", "pending")]
+    assert agent_of(ctx) is None and run.verbs() == []
+
+
+@pytest.mark.parametrize(
+    "change, params",
+    [(ScheduleInstall(), {"time": "06:00"}), (ScheduleMove(), {})],
+    ids=["install", "move"],
+)
+def test_mac_a_preview_of_an_unreadable_crontab_raises(ctx_factory, change, params):
+    ctx = mac(ctx_factory, MacRun("", fail_read=True))
+    assert "so it was left alone" in refused(lambda: change.preview(ctx, params)).friendly
+
+
+def test_mac_the_remove_preview_says_the_crontab_couldnt_be_read(ctx_factory):
+    ctx = mac(ctx_factory, MacRun("", fail_read=True))
+    write_agent(ctx.home)
+    preview = ScheduleRemove().preview(ctx, {})
+    assert preview.before == ["macOS updates embeddington every night at 06:00.", UNREADABLE]
+
+
+@pytest.mark.parametrize("agent", [True, False], ids=["agent", "line only"])
+def test_mac_turning_off_with_an_unreadable_crontab_never_saves_off(ctx_factory, agent):
+    run = MacRun(cron_job(ctx_factory), fail_read=True)
+    ctx = person(ctx_factory, run)
+    if agent:
+        write_agent(ctx.home)
+    for _ in range(2):
+        refused(lambda: settings.set_value(ctx, "updates.enabled", "off"))
+        assert settings.load(ctx).get("updates.enabled") != "off"
+    assert run.writes == []
+
+
+def test_mac_a_move_that_ran_is_applied_though_the_crontab_turns_unreadable(ctx_factory):
+    run = MacRun(cron_job(ctx_factory))
+    run.on_write = lambda: setattr(run, "fail_read", True)
+    ctx = person(ctx_factory, run)
+    proposal = pending.propose(ctx, "schedule-move", {}, why="")
+    assert pending.approve(ctx, proposal.id).status == "applied"
+
+
+def test_mac_without_a_login_a_cron_line_isnt_even_proposed_for_a_move(ctx_factory):
+    run = MacRun(cron_job(ctx_factory), login=False)
+    ctx = person(ctx_factory, run)
+    for kind, params in [("schedule-move", {}), ("schedule-install", {"time": "06:00"})]:
+        error = refused(lambda: pending.propose(ctx, kind, params, why=""))
+        assert (error.fix, error.fix_command) == (LOG_IN, TURN_ON)
+    refused(lambda: settings.set_value(ctx, "updates.enabled", "on"))
+    assert waiting(ctx) == [] and run.verbs() == []
+
+
+def test_mac_a_waiting_move_waits_for_a_login(ctx_factory):
+    run = MacRun(cron_job(ctx_factory))
+    ctx = person(ctx_factory, run)
+    proposal = pending.propose(ctx, "schedule-move", {}, why="")
+    run.login = False
+    refused(lambda: pending.approve(ctx, proposal.id))
+    assert waiting(ctx) == [("schedule-move", "pending")] and agent_of(ctx) is None
+    run.login = True
+    assert pending.approve(ctx, proposal.id).status == "applied"
+    assert launchd.installed_time(ctx.home) == "07:30"
+
+
+def test_mac_the_preview_without_a_login_says_when_it_will_load(ctx_factory):
+    run = MacRun(OTHERS, login=False)
+    ctx = mac(ctx_factory, run)
+    preview = ScheduleInstall().preview(ctx, {"time": "06:00"})
+    assert preview.before == [NONE_ON_A_MAC, NOBODY]
+    assert preview.steps == [
+        f"Write {PLIST}.",
+        "macOS loads it the next time you log in on this Mac's desktop.",
+    ]
+
+
+def test_mac_a_login_that_comes_after_the_preview_is_noticed(ctx_factory):
+    run = MacRun(OTHERS, login=False)
+    ctx = person(ctx_factory, run)
+    proposal = pending.propose(ctx, "schedule-install", {"time": "06:00"}, why="")
+    run.login = True
+    assert pending.prepare_approval(ctx, proposal.id).fingerprint != proposal.fingerprint
+
+
+# launchd's own errors, with a cron line beside
+@pytest.mark.parametrize("lined", [True, False])
+def test_mac_a_failed_load_says_when_the_line_still_runs(ctx_factory, lined):
+    run = MacRun(cron_job(ctx_factory) if lined else OTHERS, bootstrap=5)
+    error = failed(ScheduleInstall(), mac(ctx_factory, run), {"time": "06:00"})
+    assert error.friendly.endswith(STILL_RUNS) is lined
+    assert error.friendly.startswith("`launchctl bootstrap` exited 5")
+    assert error.evidence.exit_code == 5 and "Terminal window" in error.fix
+
+
+@pytest.mark.parametrize("lined", [True, False])
+def test_mac_a_failed_set_time_says_when_the_line_still_runs(ctx_factory, lined):
+    run = MacRun(cron_job(ctx_factory) if lined else OTHERS, bootstrap=5)
+    ctx = mac(ctx_factory, run)
+    write_agent(ctx.home)
+    error = refused(lambda: settings.set_value(ctx, "updates.time", "07:45"))
+    assert error.friendly.endswith(STILL_RUNS) is lined
+    assert error.evidence.exit_code == 5
+
+
+@pytest.mark.parametrize(
+    "lined, broken, said",
+    [
+        (True, {}, " The embeddington line in your crontab was removed."),
+        (False, {}, ""),
+        (
+            True,
+            {"fail_write": True},
+            " Your crontab couldn't be changed either: look with `crontab -e`.",
+        ),
+        (
+            False,
+            {"fail_read": True},
+            " Your crontab couldn't be changed either: look with `crontab -e`.",
+        ),
+    ],
+    ids=["line removed", "no line", "line stays", "unreadable"],
+)
+def test_mac_an_agent_that_cant_be_removed_still_loses_the_line(
+    ctx_factory, monkeypatch, lined, broken, said
+):
+    def stuck(*_a, **_k):
+        raise SetupError("EMB-62", "Stuck.", "delete it")
+
+    monkeypatch.setattr(launchd, "remove", stuck)
+    run = MacRun(cron_job(ctx_factory) if lined else OTHERS, **broken)
+    error = failed(ScheduleRemove(), mac(ctx_factory, run), {})
+    assert (error.friendly, error.fix) == ("Stuck." + said, "delete it")
+    if lined and not broken:
+        assert run.tab == OTHERS + "# mine\n"

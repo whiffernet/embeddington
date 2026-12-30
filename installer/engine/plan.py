@@ -813,7 +813,11 @@ class _Job:
                 self.ctx, kind, params, why=why, skip_if_rejected=not explicit
             )
         except SetupError as err:
-            self.error(err)
+            if err.code == "EMB-62" and kind.startswith("schedule-"):
+                # A Mac's schedule that can't be changed from here: said, not a failed run.
+                self.receipt.append(f"{err.code}: {err.friendly} {err.fix}")
+            else:
+                self.error(err)
             return None
         title = str(proposal.preview.get("title", kind))
         if proposal.status == "pending":
@@ -1268,7 +1272,9 @@ def _after_the_run(ctx, plan, answers, steps, run, job):
         )
     elif updates == "off" and "updates" in job.given:
         # Only when said by name: a defaulted "off" leaves the schedule as it is, and is no "no".
-        if schedule.present(run, platform=ctx.platform, home=ctx.home):
+        # A Mac's crontab that can't be read may still run the update: don't call it off.
+        unsure = ctx.platform == "darwin" and schedule.crontab_unreadable(run)
+        if unsure or schedule.present(run, platform=ctx.platform, home=ctx.home):
             job.propose(
                 "schedule-remove",
                 {},

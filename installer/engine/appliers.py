@@ -5,7 +5,7 @@ Importing this module registers each one in `installer.engine.changes.REGISTRY`.
 
 from pathlib import Path
 
-from installer import cron, docker_ladder, docker_probe, launchd, path_shim, schedule
+from installer import cron, docker_ladder, docker_probe, path_shim, schedule
 from installer.engine import display
 from installer.engine.changes import Preview, register
 from installer.engine.levels import Level
@@ -169,13 +169,13 @@ def _no_params(kind, params):
 
 
 _NO_SCHEDULE_ON_A_MAC = "embeddington has no nightly update on this Mac."
-_PLIST = f"~/Library/LaunchAgents/{launchd.LABEL}.plist"
+_UNREADABLE = "Your crontab couldn't be read, so an embeddington line may still be in it."
 _REMOVE_LINE = "Remove the embeddington line from your crontab."
 
 
 def _crontab_runs(run):
     """The sentence about the crontab line a preview found."""
-    found = cron.installed_time(run)
+    found = schedule.line_time(run)
     where = f"at {found}" if found else "on its own schedule"
     return f"Your crontab has an embeddington line that runs {where}."
 
@@ -196,16 +196,25 @@ def _mac_found(ctx):
     return agent, line
 
 
+def _unsure(ctx):
+    """True on a Mac whose crontab can't be read: what is scheduled there isn't known."""
+    return ctx.platform == "darwin" and schedule.crontab_unreadable(ctx.run)
+
+
 def _mac_install_preview(ctx, title, time, undo):
     """The preview of turning the agent on at ``time``, and of dropping a crontab line."""
+    schedule.check_takeover(ctx.run)
     agent, line = _mac_found(ctx)
-    job = launchd.agent(ctx.repo_root, which=ctx.which, time=time, env=ctx.env, home=ctx.home)
+    command = schedule.agent_command(
+        ctx.repo_root, time=time, which=ctx.which, env=ctx.env, home=ctx.home
+    )
     after = [
         f"macOS updates embeddington every night at {time}, or when the Mac wakes.",
-        f"It runs: {job['ProgramArguments'][2]}",
+        f"It runs: {command}",
     ]
     before = [said for said in (agent, line) if said] or [_NO_SCHEDULE_ON_A_MAC]
-    if not line and agent and launchd.installed_time(ctx.home) == time:
+    where = {"platform": ctx.platform, "home": ctx.home}
+    if not line and agent and schedule.installed_time(ctx.run, **where) == time:
         return Preview(
             title=title,
             before=before,
@@ -214,7 +223,11 @@ def _mac_install_preview(ctx, title, time, undo):
             backup=None,
             undo="Nothing to undo: no change is needed.",
         )
-    steps = [f"Write {_PLIST}.", "Load it, so that it runs from tonight."]
+    steps = [f"Write {schedule.AGENT_PATH}.", "Load it, so that it runs from tonight."]
+    # With a line and no login, check_takeover has refused already.
+    if not line and not schedule.desktop_login(ctx.run):
+        before.append("Nobody is logged in on this Mac's desktop.")
+        steps[1] = "macOS loads it the next time you log in on this Mac's desktop."
     if line:
         steps += [_REMOVE_LINE, _NO_BACKUP]
     return Preview(title=title, before=before, after=after, steps=steps, backup=None, undo=undo)
@@ -321,6 +334,19 @@ class ScheduleInstall:
         Raises:
             SetupError: EMB-72 for bad params.
         """
+        self._time(params)
+        return not _unsure(ctx) and self.took(ctx, params)
+
+    def took(self, ctx, params):
+        """`is_done` for after `apply`: a crontab that can't be read counts as without a line.
+
+        Args:
+            ctx: The EngineContext.
+            params: ``{"time": "HH:MM"}``.
+
+        Returns:
+            Whether the schedule is as asked.
+        """
         time = self._time(params)
         where = {"platform": ctx.platform, "home": ctx.home}
         return (
@@ -394,18 +420,19 @@ class ScheduleRemove:
 
     def _mac_preview(self, ctx, title, undo):
         agent, line = _mac_found(ctx)
+        unread = _UNREADABLE if schedule.crontab_unreadable(ctx.run) else None
         steps = []
         if agent:
-            steps += ["Unload the launchd agent.", f"Delete {_PLIST}."]
+            steps += ["Unload the launchd agent.", f"Delete {schedule.AGENT_PATH}."]
         if line:
             steps += [_REMOVE_LINE, _NO_BACKUP]
         return Preview(
             title=title,
-            before=[said for said in (agent, line) if said] or [_NO_SCHEDULE_ON_A_MAC],
+            before=[said for said in (agent, line, unread) if said] or [_NO_SCHEDULE_ON_A_MAC],
             after=[_NO_SCHEDULE_ON_A_MAC],
             steps=steps,
             backup=None,
-            undo=undo if steps else "Nothing to undo: no change is needed.",
+            undo=undo if steps or unread else "Nothing to undo: no change is needed.",
         )
 
     def is_done(self, ctx, params):
@@ -423,6 +450,18 @@ class ScheduleRemove:
         """
         if params:
             _no_params(self.kind, params)
+        return not _unsure(ctx) and self.took(ctx, params)
+
+    def took(self, ctx, params):
+        """`is_done` for after `apply`: a crontab that can't be read counts as without a line.
+
+        Args:
+            ctx: The EngineContext.
+            params: Must be empty.
+
+        Returns:
+            Whether nothing is scheduled.
+        """
         return not schedule.present(ctx.run, platform=ctx.platform, home=ctx.home)
 
     def apply(self, ctx, params):
@@ -466,7 +505,7 @@ class ScheduleMove:
             )
 
     def _time(self, ctx):
-        return cron.installed_time(ctx.run) or cron.DEFAULT_TIME
+        return schedule.line_time(ctx.run) or cron.DEFAULT_TIME
 
     def preview(self, ctx, params):
         """Describe the move as it would happen now.
@@ -483,7 +522,7 @@ class ScheduleMove:
         """
         self._check(ctx, params)
         title = "Let macOS run the nightly update"
-        if not schedule.on_cron_on_a_mac(ctx.run, platform=ctx.platform, home=ctx.home):
+        if not schedule.check_takeover(ctx.run):
             nothing = ["There is no embeddington line in your crontab."]
             return Preview(
                 title=title,
@@ -513,6 +552,18 @@ class ScheduleMove:
             SetupError: EMB-72 for params, or outside a Mac.
         """
         self._check(ctx, params)
+        return not _unsure(ctx) and self.took(ctx, params)
+
+    def took(self, ctx, params):
+        """`is_done` for after `apply`: a crontab that can't be read counts as without a line.
+
+        Args:
+            ctx: The EngineContext.
+            params: Must be empty.
+
+        Returns:
+            Whether the line is gone.
+        """
         return not schedule.on_cron_on_a_mac(ctx.run, platform=ctx.platform, home=ctx.home)
 
     def apply(self, ctx, params):

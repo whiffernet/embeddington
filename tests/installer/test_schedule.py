@@ -165,7 +165,9 @@ def test_mac_offer_a_yes_installs_the_agent(tmp_path):
 
 
 def test_mac_offer_without_a_login_starts_at_the_next(tmp_path):
-    run = FakeRun([RunResult(127, "", ""), RunResult(0, "", ""), RunResult(125, "", "")])
+    # crontab -l twice (offer, then install), launchctl enable, launchctl print
+    none, ok = RunResult(127, "", ""), RunResult(0, "", "")
+    run = FakeRun([none, none, ok, RunResult(125, "", "")])
     assert offer(run, tmp_path)[0] == "installed-next-login"
 
 

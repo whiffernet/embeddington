@@ -278,10 +278,24 @@ def offer_nightly(console, ctx, *, assume_yes, input_fn):
     return outcome
 
 
-def _queue_schedule(deps, outcome):
-    """Queue the nightly schedule when an unattended run skipped installing it."""
-    if outcome == "skipped-unattended":
+def _queue_schedule(console, deps, outcome):
+    """Queue the nightly schedule when an unattended run skipped installing it.
+
+    A Mac whose schedule can't be changed from here (EMB-62) is told why, and the run goes on.
+
+    Returns:
+        True when the run now waits for a person about it.
+    """
+    if outcome != "skipped-unattended":
+        return False
+    try:
         deps["propose"]("schedule-install", {}, "Keep embeddington up to date every night.")
+    except errors.SetupError as err:
+        if err.code != "EMB-62":
+            raise
+        ui.show_error(console, err)
+        return False
+    return True
 
 
 def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
@@ -548,6 +562,11 @@ def _cron_receipt(outcome, repo_root, platform=None):
             "embeddington settings set updates.enabled on"
         )
     if (sys.platform if platform is None else platform) == "darwin":
+        if outcome == "failed":
+            return (
+                "  Auto-updates: not changed, see the error above. To enable later: "
+                "embeddington settings set updates.enabled on"
+            )
         return (
             "  Auto-updates: not set up. To enable later: "
             "embeddington settings set updates.enabled on"
@@ -1256,8 +1275,7 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     else:
         ui.rule(console, "Auto-updates")
         cron_outcome = deps["install_cron"](console, args.yes, input_fn)
-        _queue_schedule(deps, cron_outcome)
-        if cron_outcome == "skipped-unattended":
+        if _queue_schedule(console, deps, cron_outcome):
             steps.mark("waiting", "schedule-install")
 
     steps.begin("command")
@@ -2106,8 +2124,7 @@ def _install_body(console, deps, st, args, input_fn, cards, steps):
     steps.begin("updates")
     ui.rule(console, "Auto-updates")
     cron_outcome = deps["install_cron"](console, args.yes, input_fn)
-    _queue_schedule(deps, cron_outcome)
-    if cron_outcome == "skipped-unattended":
+    if _queue_schedule(console, deps, cron_outcome):
         steps.mark("waiting", "schedule-install")
 
     steps.begin("command")

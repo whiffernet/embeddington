@@ -20,6 +20,7 @@ from installer.runlog import redact_urls
 CRON_MARKER = "embeddington-consume"  # legacy name kept for back-compat imports
 CRON_MARKERS = ("embeddington-setup", "embeddington-consume")
 DEFAULT_TIME = "06:00"
+OFFER_QUESTION = f"Set up daily auto-updates at {DEFAULT_TIME}?"
 _TIME = re.compile(r"(\d{1,2}):(\d{2})")
 
 
@@ -347,9 +348,7 @@ def install_cron(
     """
     if assume_yes:
         return "skipped-unattended"
-    if not ui.confirm(
-        console, "Set up daily auto-updates at 06:00?", default=default, input_fn=input_fn
-    ):
+    if not ui.confirm(console, OFFER_QUESTION, default=default, input_fn=input_fn):
         return "declined"
 
     try:
