@@ -523,7 +523,7 @@ def _say_started(args, ctx, started):
         _say(ctx, f"{going} is already running in the background, so nothing new was started.")
     else:
         _say(ctx, f"The {flow} has started in the background.")
-    _say(ctx, "To see how it is going, run: embeddington status")
+    _say(ctx, f"To see how it is going, run: {background.own_command('status')}")
     return jsonout.EXIT_OK
 
 

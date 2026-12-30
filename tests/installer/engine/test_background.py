@@ -10,6 +10,7 @@ import gc
 import json
 import os
 import pty
+import shlex
 import signal
 import subprocess
 import sys
@@ -28,6 +29,8 @@ ROOT = Path(__file__).resolve().parents[3]
 STANDIN = str(Path(__file__).with_name("background_standin.py"))
 LIMIT = 30.0
 REAL_POPEN = subprocess.Popen
+# The script beside this Python: `embeddington` may not be on the PATH yet.
+OWN = shlex.quote(str(Path(sys.executable).with_name("embeddington")))
 
 
 def until(found, what):
@@ -133,7 +136,7 @@ def test_start_returns_while_the_run_goes_on(runs):
         "flow": "install",
         "already_running": False,
         "log": str(runs.state / "run.log"),
-        "check_with": "embeddington status --json",
+        "check_with": f"{OWN} status --json",
     }
     going = runs.read()
     assert going["state"] == "running" and going["flow"] == "install"
@@ -591,6 +594,15 @@ def test_read_waits_for_a_start_that_has_the_lock_file_empty(runs, monkeypatch):
         (place / "run.lock").write_text('{"flow": "install"}')
     reader.join(LIMIT)
     assert not reader.is_alive() and seen[0]["flow"] == "install"
+
+
+def test_check_with_names_the_script_beside_this_python(runs, tmp_path, monkeypatch):
+    """A first install links `embeddington` onto the PATH only at its end."""
+    runs.start("wait")
+    bin_dir = tmp_path / "my tools" / ".venv" / "bin"
+    monkeypatch.setattr(sys, "executable", str(bin_dir / "python"))
+    said = background.going(runs.state)["check_with"]
+    assert shlex.split(said) == [str(bin_dir / "embeddington"), "status", "--json"]
 
 
 def test_prepare_runs_under_the_held_lock_before_the_run(runs):

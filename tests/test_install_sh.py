@@ -1752,7 +1752,7 @@ _SAYS_WHAT_IS_GOING = (
 )
 
 
-def _second_start_rig(tmp_path, *, venv=True, code=True, ask_fails=False):
+def _second_start_rig(tmp_path, *, venv=True, code=True, ask_says=None):
     rig = _rig(tmp_path)
     for tool in ("date", "ls", "mktemp", "tail"):
         (rig.bin / tool).symlink_to(shutil.which(tool))
@@ -1765,12 +1765,13 @@ def _second_start_rig(tmp_path, *, venv=True, code=True, ask_fails=False):
     _script(
         rig.stubs / "venv-python",
         'case "$*" in\n  *"-m pip"*) printf "%s\\n" "$*" >> "$STUB_LOG/pip" ;;\n'
-        + ("  *) exit 1 ;;\n" if ask_fails else f'  *) exec {ask} "$@" ;;\n')
+        + (f"  *) {ask_says} ;;\n" if ask_says else f'  *) exec {ask} "$@" ;;\n')
         + "esac\n",
     )
     _script(
         rig.stubs / "embeddington",
         'printf "%s\\n" "$*" >> "$STUB_LOG/embeddington"\n'
+        'printf "[%s]\\n" "${PYTHONPATH:-}" >> "$STUB_LOG/pythonpath"\n'
         f"PYTHONPATH={shlex.quote(str(_ROOT))} exec {python} -P -c "
         f"{shlex.quote(_SAYS_WHAT_IS_GOING)}\n",
     )
@@ -1849,6 +1850,26 @@ def _pulled(rig):
     return any(" pull " in f" {line} " for line in _logged(rig, "git"))
 
 
+def _answered_at_once(rig, proc, state):
+    """The launcher's own answer: the run-started document, and nothing else done."""
+    own = shlex.quote(str(Path(sys.executable).with_name("embeddington")))
+    doc = {
+        "schema": 1,
+        "kind": "run-started",
+        "flow": "install",
+        "already_running": True,
+        "log": str(state / "run.log"),
+        "check_with": f"{own} status --json",
+    }
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == json.dumps(doc, indent=2) + "\n"
+    assert not _pulled(rig)
+    assert _logged(rig, "venv") == [] and _logged(rig, "pip") == []
+    assert _logged(rig, "embeddington") == []  # not handed over
+    assert f"I'm leaving {rig.clone} as it is." in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
 @pytest.mark.parametrize(
     "variable", [None, "EMBEDDINGTON_HOME", "XDG_DATA_HOME"], ids=["default", "own", "xdg"]
 )
@@ -1863,29 +1884,50 @@ def test_a_second_start_leaves_the_running_install_alone(tmp_path, variable):
             state = state / "embeddington"
     with _a_run_going(state):
         proc = _whole(rig, "--background", env=env)
-    assert proc.returncode == 0, proc.stderr
-    doc = _document(proc)
-    assert (doc["already_running"], doc["flow"]) == (True, "install")
-    assert not _pulled(rig)
-    assert _logged(rig, "venv") == [] and _logged(rig, "pip") == []
-    assert _logged(rig, "embeddington") == [
-        f"install --answers {tmp_path}/answers.json --background --json"
-    ]
-    assert "already running" in proc.stderr and "Traceback" not in proc.stderr
+    _answered_at_once(rig, proc, state)
+
+
+@pytest.mark.parametrize("script", ["stale", "missing"])
+def test_a_second_start_needs_no_embeddington_script(tmp_path, script):
+    """A moved folder's script names the old Python; an update's pip removes it a moment."""
+    rig = _second_start_rig(tmp_path)
+    own = rig.clone / ".venv" / "bin" / "embeddington"
+    own.unlink()
+    if script == "stale":
+        _script(own, "")
+        own.write_text("#!/nonexistent/.venv/bin/python\n")
+    state = rig.home / ".local" / "share" / "embeddington"
+    with _a_run_going(state):
+        proc = _whole(rig, "--background")
+    _answered_at_once(rig, proc, state)
+
+
+def test_the_question_imports_nothing_from_the_folder_it_was_run_in(tmp_path):
+    rig = _second_start_rig(tmp_path)
+    (rig.root / "consumer").mkdir()
+    (rig.root / "consumer" / "__init__.py").write_text(
+        'open(__file__ + ".imported", "w").close()\n'
+    )
+    state = rig.home / ".local" / "share" / "embeddington"
+    with _a_run_going(state):
+        proc = _whole(rig, "--background")
+    assert not (rig.root / "consumer" / "__init__.py.imported").exists()
+    _answered_at_once(rig, proc, state)
 
 
 def test_the_clones_own_code_answers_whether_a_run_is_going(tmp_path):
     """Its installer/background.py here is one that says yes with no lock anywhere."""
     rig = _second_start_rig(tmp_path, code=False)
     (rig.clone / "installer" / "background.py").write_text(
-        'def going(state_dir):\n    return {"flow": "install"}\n'
+        "def going(state_dir):\n"
+        '    return {"schema": 1, "kind": "run-started", "flow": "from the clone"}\n'
     )
     (rig.clone / "installer" / "engine").mkdir()
-    (rig.clone / "installer" / "engine" / "plan.py").write_text("")
+    shutil.copy(_ROOT / "installer" / "engine" / "jsonout.py", rig.clone / "installer" / "engine")
     proc = _whole(rig, "--background")
     assert proc.returncode == 0, proc.stderr
+    assert _document(proc)["flow"] == "from the clone"
     assert not _pulled(rig) and _logged(rig, "pip") == []
-    assert _logged(rig, "embeddington") != []
 
 
 @pytest.mark.parametrize("finished", [False, True], ids=["never-ran", "just-finished"])
@@ -1896,6 +1938,7 @@ def test_with_no_run_going_the_background_start_pulls_as_always(tmp_path, finish
     proc = _whole(rig, "--background")
     assert proc.returncode == 0, proc.stderr
     assert _document(proc) == {"already_running": False}
+    assert _logged(rig, "pythonpath") == ["[]"]  # the question's alone
     assert _pulled(rig)
     assert _logged(rig, "venv") and _logged(rig, "pip")
     assert "already running" not in proc.stderr
@@ -1911,8 +1954,17 @@ def test_without_background_a_run_going_changes_nothing_in_the_launcher(tmp_path
 
 @pytest.mark.parametrize(
     "broken",
-    [{"venv": False}, {"ask_fails": True}, {"code": False}],
-    ids=["no-venv", "broken-python", "old-code"],
+    [
+        {"venv": False},
+        {"ask_says": "exit 1"},
+        {"ask_says": "echo not-json"},
+        {"ask_says": "echo '[1]'"},
+        {"ask_says": "printf '{}\\n{}\\n'"},
+        {"ask_says": "exit 0"},
+        {"ask_says": "echo '{}'; exit 1"},
+        {"code": False},
+    ],
+    ids=["no-venv", "broken-python", "junk", "a-list", "two", "empty", "failed", "old-code"],
 )
 def test_a_question_nobody_can_answer_means_the_normal_way(tmp_path, broken):
     rig = _second_start_rig(tmp_path, **broken)

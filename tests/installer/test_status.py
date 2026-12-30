@@ -638,9 +638,9 @@ def last_run(tmp_path, monkeypatch):
     monkeypatch.setattr(background, "_REPO_ROOT", tmp_path / "clone")
     held = []
 
-    def write(*, result=None, running=False, started_at="2026-12-05T12:00:00+00:00"):
+    def write(*, result=None, running=False):
         place = background.folder(tmp_path / "state")
-        described = {"flow": "install", "started_at": started_at}
+        described = {"flow": "install", "started_at": "2026-12-05T12:00:00+00:00"}
         (place / "run.lock").write_text(json.dumps(described))
         steps = ("check", "docker", "stack", "graph")
         lines = [json.dumps({"step": s, "state": "start"}) for s in steps]

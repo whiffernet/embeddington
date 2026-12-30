@@ -145,12 +145,9 @@ def staleness(record, now=None):
     """
     if not record:
         return "unknown", None
-    try:
-        at = datetime.fromisoformat(str(record["at"]).replace("Z", "+00:00"))
-    except (KeyError, ValueError):
+    at = read_time(record.get("at"))
+    if at is None:
         return "unknown", None
-    if at.tzinfo is None:
-        at = at.replace(tzinfo=timezone.utc)
 
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     # A record from the future (clock skew, a restored backup) is not evidence of staleness.

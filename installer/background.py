@@ -16,7 +16,9 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import subprocess
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
@@ -217,6 +219,22 @@ def _spawn(ctx, place: Path, lock: int, flow: str, command: list[str]) -> None:
         threading.Thread(target=run.wait, daemon=True).start()
 
 
+def own_command(*args: str) -> str:
+    """Return a command line that runs this install's ``embeddington``.
+
+    It names the script beside the running Python, because a first install links
+    ``embeddington`` onto the PATH only at its end.
+
+    Args:
+        *args: What to run it with, words that need no quoting.
+
+    Returns:
+        The script's full path, quoted for a shell where needed, then ``args``.
+    """
+    script = Path(sys.executable).with_name("embeddington")
+    return " ".join((shlex.quote(str(script)), *args))
+
+
 def _started(state_dir: Path, flow: str | None, *, already_running: bool) -> dict:
     return {
         "schema": 1,
@@ -224,7 +242,7 @@ def _started(state_dir: Path, flow: str | None, *, already_running: bool) -> dic
         "flow": flow,
         "already_running": already_running,
         "log": str(runlog.log_path(state_dir)),
-        "check_with": "embeddington status --json",
+        "check_with": own_command("status", "--json"),
     }
 
 

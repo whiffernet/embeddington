@@ -736,9 +736,9 @@ install_folder() {
 }
 
 # --- A run that is already going ------------------------------------------------
-# ask_run_is_going FOLDER — prints "going" when the install in FOLDER says a background run
-# is going. The install's own Python and code answer, so the lock and the state folder are
-# read in one place (installer/background.py, consumer/state_paths.py).
+# ask_run_is_going FOLDER — prints the run-started document when the install in FOLDER says
+# a background run is going. The install's own Python and code answer, so the lock and the
+# state folder are read in one place (installer/background.py, consumer/state_paths.py).
 ask_run_is_going() {
   PYTHONPATH="$1:$1/src" "$1/.venv/bin/python" -P - <<'EMB_GOING'
 import os
@@ -746,18 +746,23 @@ from pathlib import Path
 
 from consumer import state_paths
 from installer import background
+from installer.engine import jsonout
 
-if background.going(state_paths.resolve_state_dir(os.environ, Path.home())):
-    print("going")
+started = background.going(state_paths.resolve_state_dir(os.environ, Path.home()))
+if started:
+    jsonout.emit(started)
 EMB_GOING
 }
 
 # run_is_going FOLDER — is a background run going in the install in FOLDER? A second start
-# must not pull code or rebuild the Python environment under that run. No when none is
-# going, and also when it can't be asked (no environment yet, older code, a broken Python).
+# must not pull code or rebuild the Python environment under that run. Sets RUN_STARTED to
+# the document that says so. No when none is going, and also when it can't be asked (no
+# environment yet, older code, a broken Python) or the answer isn't one JSON object.
 run_is_going() {
-  [ -x "$1/.venv/bin/python" ] && [ -x "$1/.venv/bin/embeddington" ] || return 1
-  [ "$(ask_run_is_going "$1" 2>/dev/null)" = going ]
+  [ -x "$1/.venv/bin/python" ] || return 1
+  RUN_STARTED="$(ask_run_is_going "$1" 2>/dev/null)" || return 1
+  printf '%s' "$RUN_STARTED" | "$PY" -I -c \
+    'import json, sys; sys.exit(not isinstance(json.load(sys.stdin), dict))' 2>/dev/null
 }
 
 # --- Handoff --------------------------------------------------------------------
@@ -854,11 +859,11 @@ if is_protected_macos_path "$DIR"; then
 fi
 
 # --- A second start ------------------------------------------------------------
-# Hands over at once: `embeddington install` says the run is already going.
+# Answered here, at once: nothing in the running install is touched or needed again.
 if [ -n "$BACKGROUND" ] && run_is_going "$DIR"; then
-  say "An install or update is already running from $DIR, so I'm leaving it as it is."
-  cd "$DIR"
-  hand_off
+  say "An install or update is already running, so I'm leaving $DIR as it is."
+  printf '%s\n' "$RUN_STARTED" >&3
+  exit 0
 fi
 
 # --- Clone or refresh ----------------------------------------------------------

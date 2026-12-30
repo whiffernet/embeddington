@@ -6,6 +6,7 @@ print, stream a child's output, raise a SetupError, or raise something nobody ex
 
 import dataclasses
 import json
+import shlex
 import subprocess
 import sys
 import time
@@ -445,6 +446,7 @@ def test_update_json_and_the_errors_journal_name_a_failed_release_once(machine, 
 STANDIN = Path(__file__).with_name("background_standin.py")
 ROOT = Path(__file__).resolve().parents[3]
 LIMIT = 30.0
+OWN = shlex.quote(str(Path(sys.executable).with_name("embeddington")))
 
 
 def started_doc(m, flow, *, already_running=False):
@@ -454,7 +456,7 @@ def started_doc(m, flow, *, already_running=False):
         "flow": flow,
         "already_running": already_running,
         "log": str(m.ctx.state_dir() / "run.log"),
-        "check_with": "embeddington status --json",
+        "check_with": f"{OWN} status --json",
     }
 
 
@@ -587,8 +589,18 @@ def test_background_in_words(machine, spawned, argv, capsys):
     said = m.ctx.console.file.getvalue().splitlines()
     assert said == [
         f"The {argv[0]} has started in the background.",
-        "To see how it is going, run: embeddington status",
+        f"To see how it is going, run: {OWN} status",
     ]
+
+
+def test_the_words_quote_a_folder_with_a_space(machine, spawned, tmp_path, monkeypatch):
+    m = machine()
+    bin_dir = tmp_path / "my tools" / ".venv" / "bin"
+    monkeypatch.setattr(sys, "executable", str(bin_dir / "python"))
+    assert command.main(["update", "--background"], deps=m.deps) == 0
+    last = m.ctx.console.file.getvalue().splitlines()[-1]
+    said = last.removeprefix("To see how it is going, run: ")
+    assert shlex.split(said) == [str(bin_dir / "embeddington"), "status"]
 
 
 def test_background_in_words_when_a_run_is_already_going(standin, capfd):
@@ -598,7 +610,7 @@ def test_background_in_words_when_a_run_is_already_going(standin, capfd):
     assert command.main(["install", "--answer", "updates=off", "--background"]) == 0
     assert standin.ctx.console.file.getvalue().splitlines() == [
         "An update is already running in the background, so nothing new was started.",
-        "To see how it is going, run: embeddington status",
+        f"To see how it is going, run: {OWN} status",
     ]
 
 
