@@ -570,6 +570,30 @@ def test_update_receipt_reports_a_repointed_registration():
     assert "repointed at this clone" in line
 
 
+def test_an_update_that_changed_nothing_says_so_with_claude_code_connected():
+    line = cli._update_receipt(
+        {"data_mode": "diffs", "applied": 0},
+        1,
+        1,
+        False,
+        None,
+        Path("/x"),
+        WiringResult("present", "verified", "current"),
+    )
+    assert "One-time upgrades" not in line and "repointed" not in line
+    assert "Stack, index, and settings already current." in line
+
+
+def test_a_registration_that_was_right_already_counts_as_connected():
+    line = cli._claude_receipt(WiringResult("installed", "verified", "current"))
+    assert "available in every directory" in line
+    code, said = _moved(
+        Recorder(),
+        ensure_claude_wiring=lambda _c: WiringResult("present", "verified", "current"),
+    )
+    assert code == 0 and "Claude Code uses the new folder" in said
+
+
 def test_update_receipt_stays_quiet_when_claude_wiring_did_not_change():
     line = cli._update_receipt(
         {"data_mode": "diffs", "applied": 0},

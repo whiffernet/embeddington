@@ -574,7 +574,7 @@ def _claude_receipt(wiring):
         return "  Claude:    dependency install failed — see EMB-51 above"
     if wiring.verify != "verified":
         return f"  Claude:    server didn't start ({wiring.verify}) — see EMB-52 above"
-    if wiring.registration in ("registered", "refreshed"):
+    if wiring.registration in ("registered", "refreshed", "current"):
         line = (
             "  Claude:    verified — available in every directory\n"
             f"             {claude_step.WHERE_TO_LOOK}"
@@ -1341,7 +1341,7 @@ def _moved_flow(console, deps):
     done = []
     wiring = deps["ensure_claude_wiring"](console)
     if wiring.deps != "absent" and wiring.registration != "absent":
-        done.append(("Claude Code", wiring.registration == "refreshed"))
+        done.append(("Claude Code", wiring.registration in ("refreshed", "current")))
     if deps["cron_present"]():
         done.append(("Nightly updates", deps["refresh_cron"](console) != "failed"))
     done.append(("The embeddington command", deps["write_shim"]() in ("written", "current")))
