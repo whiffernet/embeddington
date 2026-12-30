@@ -84,6 +84,7 @@ def test_every_read_is_guarded(ctx_factory, monkeypatch):
     for target, name in [
         ("installer.engine.findings.collect_findings", "findings"),
         ("installer.engine.metrics.collect", "metrics"),
+        ("installer.engine.code_news.look", "news"),
         ("installer.engine.settings.view", "settings"),
         ("installer.engine.pending.list_proposals", "pending"),
         ("installer.engine.cards.recent_cards", "cards"),

@@ -1,8 +1,8 @@
 """The app on canned data: no network, no container runtime, nothing written.
 
 `FakeBridge` answers every bridge call from fixed data covering every tab: findings, a
-plan, status, metrics for three releases, twelve runs of history, one error card, one
-pending change and three offered releases. It records each call in ``calls`` and can be
+plan, status, metrics for three releases, twelve runs of history, a waiting version, one error
+card, one pending change and three offered releases. It records each call in ``calls`` and can be
 told to fail any method (``fail={"metrics": "EMB-21"}``). `FakeFlowRunner` plays scripted
 child runs: lines, step events, pauses, a block that waits for `FakeFlowRunner.release`,
 and a final `FlowResult`. Tests, snapshots and the docs' demo use them; later screens add
@@ -290,6 +290,18 @@ STATUS = {
     },
 }
 
+NEWS = {
+    "installed": "v0.4.0",
+    "newest": "v0.5.0",
+    "waiting": True,
+    "notes": [
+        "NEW: see what a waiting version brings before you update",
+        "FIX: a slow computer no longer loses an install while the graph is merged",
+    ],
+    "more": 4,
+    "reason": None,
+}
+
 MiB = 1024 * 1024
 METRICS = {
     "schema": 1,
@@ -562,6 +574,7 @@ class FakeBridge:
         self.status_data = copy.deepcopy(STATUS)
         self.metrics_data = copy.deepcopy(METRICS)
         self.history_data = _history()
+        self.news_data = copy.deepcopy(NEWS)
         self.cards_data = copy.deepcopy(CARDS)
         self.offered_data = list(OFFERED)
         self.release_state_data: dict = copy.deepcopy(RELEASE_STATE)
@@ -659,6 +672,11 @@ class FakeBridge:
         """The canned runs, newest first."""
         self._call("history", limit)
         return copy.deepcopy(self.history_data[:limit])
+
+    def news(self) -> dict:
+        """The canned waiting version."""
+        self._call("news")
+        return copy.deepcopy(self.news_data)
 
     def settings(self) -> list[SettingView]:
         """The settings with their current values."""

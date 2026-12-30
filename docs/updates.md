@@ -32,6 +32,13 @@ From then on, `embeddington update` does the same job from any directory.
 After a code update your data works immediately; to load new Claude search-tool code,
 reopen Claude Desktop (Claude Code picks it up on its next run).
 
+## See what's new first
+
+`embeddington news` says whether a newer version is out and what it brings: the headlines of the
+changelog lines you don't have yet, and where to read the rest. In
+[the app](app.md#the-tabs) it is **What's new**, on the Updates tab. It looks only when you ask,
+and installs nothing; `embeddington update` does that.
+
 ## Each release on its own feed
 
 Every release you hold updates from its own feed, on its own, and one that fails stops

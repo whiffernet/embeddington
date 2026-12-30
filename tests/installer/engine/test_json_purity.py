@@ -19,7 +19,7 @@ import pytest
 from installer import background, cli, command, docker_probe, path_shim, stack, status
 from installer.claude_step import WiringResult
 from installer.docker_probe import Runtime
-from installer.engine import appliers, bundle, cards, pending, plan, settings, verbs
+from installer.engine import appliers, bundle, cards, code_news, pending, plan, settings, verbs
 from installer.engine.context import EngineContext
 from installer.errors import SetupError
 from installer.runner import RunResult
@@ -500,6 +500,7 @@ CASES = [
     ("propose", ["propose", "path-entry", "--json"], "propose", (pending, "propose"), False),
     ("reject", ["reject", "abc", "--json"], "reject", (pending, "reject"), False),
     ("errors", ["errors", "--json"], "errors", (cards, "recent_cards"), False),
+    ("news", ["news", "--json"], "news", (code_news, "look"), False),
     ("plan", ["install", "--plan", "--json"], "install-plan", (plan, "build_install_plan"), False),
     (
         "answers",

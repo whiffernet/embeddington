@@ -31,6 +31,7 @@ from installer.cron import normalize_time
 from installer.engine import (
     bundle,
     cards,
+    code_news,
     findings,
     history,
     metrics,
@@ -41,6 +42,7 @@ from installer.engine import (
     settings,
 )
 from installer.engine.changes import Preview
+from installer.engine.code_news import told
 from installer.engine.context import EngineContext
 from installer.engine.display import clean, copyable, one_line
 from installer.engine.files import write_private
@@ -84,6 +86,7 @@ __all__ = [
     "one_line",
     "quiet_context",
     "status_words",
+    "told",
     "write_private",
 ]
 
@@ -305,6 +308,15 @@ class Bridge:
             The run entries.
         """
         return history.read(self.ctx.state_dir(), limit)
+
+    @_guarded
+    def news(self) -> dict:
+        """Which newer version is out and what it brings. Asks the clone's remote.
+
+        Returns:
+            The `installer.engine.code_news.News`, as a dict.
+        """
+        return dataclasses.asdict(code_news.look(self.ctx))
 
     @_guarded
     def settings(self) -> list[SettingView]:

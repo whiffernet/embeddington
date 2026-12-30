@@ -267,6 +267,11 @@ or check your network to astral.sh, then re-run.
 `git ls-remote` against the clone URL failed — no network, or a proxy is in the way.
 Check your connection, then re-run.
 
+`embeddington news` and the app's **What's new** give this code too, when git couldn't ask the
+repository your clone came from, or got no answer in 30 seconds. On a network that re-signs
+HTTPS, git may not trust the certificate. What git said is in the card's details: in the app, or
+with `embeddington errors --json` after the command.
+
 <a id="emb-14"></a>
 ### EMB-14 — venv/pip bootstrap failed
 

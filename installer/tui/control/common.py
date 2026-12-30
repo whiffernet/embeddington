@@ -327,6 +327,18 @@ class FlowRunMixin:
         """True while this tab's child runs."""
         return self._verb is not None
 
+    def refused_as_busy(self) -> bool:
+        """Say so when another tab's child runs.
+
+        Returns:
+            Whether one does.
+        """
+        elsewhere = getattr(self.screen, "other_flow_running", None)
+        busy = callable(elsewhere) and elsewhere(self)
+        if busy:
+            self.app.notify(BUSY_TEXT, markup=False)
+        return bool(busy)
+
     def start_flow(self, verb: str, argv: list[str] | None = None) -> None:
         """Run a child flow (``update``, ``check``, ...), unless one already runs anywhere.
 
@@ -335,11 +347,7 @@ class FlowRunMixin:
             argv: The child's arguments; the verb's own in `FLOW_ARGS` when None (the
                 ``release`` verb always brings its own).
         """
-        if self._verb is not None or not self.is_attached:
-            return
-        elsewhere = getattr(self.screen, "other_flow_running", None)
-        if callable(elsewhere) and elsewhere(self):
-            self.app.notify(BUSY_TEXT, markup=False)
+        if self._verb is not None or not self.is_attached or self.refused_as_busy():
             return
         self._verb = verb
         self._argv = argv

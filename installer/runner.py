@@ -14,6 +14,9 @@ from dataclasses import dataclass
 
 from consumer import qdrant_key
 
+# What `run` raises when its ``timeout`` is over, for callers that keep off subprocess.
+TimeoutExpired = subprocess.TimeoutExpired
+
 
 @dataclass(frozen=True)
 class RunResult:
