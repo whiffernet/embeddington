@@ -1123,6 +1123,15 @@ def test_a_named_time_is_given_to_a_macs_line_at_once(box, login):
     assert settings.load(b.ctx).get("updates.time") == "09:15"
 
 
+@pytest.mark.parametrize("fail_write", [False, True], ids=["saved", "refused"])
+@pytest.mark.parametrize("answers", [(), ("updates_time=09:15",)], ids=["no time", "a time"])
+def test_updates_on_ends_an_earlier_off_on_a_macs_cron(box, answers, fail_write):
+    b = box(platform="darwin", run=MacRun(HALF_SEVEN, fail_write=fail_write))
+    settings.remember(b.ctx, "updates.enabled", "off")  # said while the crontab was unreadable
+    apply(b, "updates=on", "path_entry=no", *answers)
+    assert not settings.nightly_turned_off(b.ctx)
+
+
 def test_a_named_time_goes_to_a_macs_agent_and_line_both(box):
     b = box(platform="darwin", run=MacRun(HALF_SEVEN))
     write_agent(b.ctx.home)  # at 06:00: the line's own time still leaves it to change

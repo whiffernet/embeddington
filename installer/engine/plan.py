@@ -1261,6 +1261,7 @@ def _on_macs_cron(ctx, time, named, run, job):
     Moving it to launchd is a change of its own, which the updates offer. A time given by
     name is set at once, as `settings set updates.time` does.
     """
+    settings.remember(ctx, "updates.enabled", "on")  # as approving it would: an old no ends
     where = {"platform": ctx.platform, "home": ctx.home}
     if not named or {schedule.line_time(run), schedule.installed_time(run, **where)} == {time}:
         job.in_place("schedule-install")
