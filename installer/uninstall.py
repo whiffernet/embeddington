@@ -11,6 +11,7 @@ rc-checked into removed/failed; shared runtimes are never removed.
 
 import json
 import os
+import shlex
 import shutil
 import sys
 import tempfile
@@ -282,7 +283,7 @@ def _self_delete(console, repo_root, *, mkstemp, execv):
         raise SetupError(
             "EMB-63",
             "The self-delete handoff failed.",
-            f"Remove the clone yourself: rm -rf {repo_root}",
+            f"Remove the clone yourself: rm -rf {shlex.quote(str(repo_root))}",
         )
 
 

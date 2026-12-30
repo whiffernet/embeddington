@@ -11,6 +11,7 @@ a later "n" also keeps them.
 """
 
 import io
+import shlex
 import tempfile
 
 import pytest
@@ -18,6 +19,7 @@ from rich.console import Console
 
 from installer import uninstall
 from installer.cron import cron_line
+from installer.errors import SetupError
 from installer.runner import RunResult
 from tests.installer.conftest import FakeHttp
 
@@ -657,3 +659,23 @@ def test_unattended_still_deletes_when_the_stack_isnt_running(tmp_path):
     kw = {"run": run, "http_get": FakeHttp(), "list_databases": nobody_there}
     _, _, out = drive(tmp_path, [], assume_yes=True, really=True, **kw)
     assert "EMB-61" in out and _deletes_data(run)
+
+
+@pytest.mark.parametrize("name", ["my code", "o'brien"])
+def test_the_command_to_remove_the_clone_yourself_names_only_the_clone(tmp_path, name):
+    """A person runs it as it stands: an unquoted space would delete two other folders."""
+    clone = tmp_path / name / "embeddington"
+
+    def execv(*_args):
+        raise OSError("no /bin/sh")
+
+    with pytest.raises(SetupError) as failed:
+        uninstall._self_delete(
+            Console(file=io.StringIO()),
+            clone,
+            mkstemp=lambda **kw: tempfile.mkstemp(dir=tmp_path, **kw),
+            execv=execv,
+        )
+    command = failed.value.fix.partition("Remove the clone yourself: ")[2]
+    assert shlex.split(command) == ["rm", "-rf", str(clone)]
+    assert failed.value.fix_command is None
