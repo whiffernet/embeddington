@@ -521,6 +521,16 @@ def test_after_a_stop_for_a_container_runtime_only_use_goes_on(
     assert "usermod -aG docker" in card["fix"] and "AI assistant" in card["fix"]
 
 
+def test_a_closed_runtime_is_started_before_the_install(ctx_factory):  # noqa: F811
+    """The plan recommends it all the same, and the install would only wait for it and fail."""
+    ctx = make(ctx_factory, platform="darwin", have=("brew",))
+    doc = plan.build_install_plan(ctx, launcher=True, runtimes=[rt("colima", answering=False)])
+    [first] = [q["options"][0] for q in doc["questions"] if q["id"] == "runtime"]
+    assert first["value"] == "use" and "start it first" in first["label"]
+    asked = _prose("Ask the person, and write down the answers")
+    assert "When a `label` says to start a runtime first, they do that before step 4." in asked
+
+
 def test_an_approved_runtime_can_leave_something_to_do():
     """It is installed then, and doesn't answer: going straight on to step 4 would only fail."""
     for runtime in ("orbstack", "docker-engine"):

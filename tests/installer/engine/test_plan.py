@@ -10,14 +10,15 @@ from consumer import state_paths
 from installer.docker_probe import Runtime
 from installer.engine import appliers, plan
 from installer.engine.levels import Level
+from installer.errors import SetupError
 
 UBUNTU = 'ID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n'
 
 
-def rt(name="orbstack", *, answering=True, ms=40, supported=True):
+def rt(name="orbstack", *, answering=True, ms=40, supported=True, refuses=False):
     return Runtime(
         name, "/bin/docker", name, True, answering, ms if answering else None,
-        "27.1.1" if answering else None, "2.29.0", supported, "",
+        "27.1.1" if answering else None, "2.29.0", supported, "", refuses,
     )  # fmt: skip
 
 
@@ -86,6 +87,79 @@ def test_plan_without_an_answering_runtime_recommends_the_install(ctx_factory):
     values = [o["value"] for o in q(doc, "runtime")["options"]]
     assert values == ["install:orbstack", "install:colima", "other"]
     assert q(doc, "runtime")["default"] == "install:orbstack"
+
+
+@pytest.mark.parametrize(
+    ("platform", "name", "values"),
+    [
+        ("darwin", "orbstack", ["use", "install:colima", "other"]),
+        ("darwin", "colima", ["use", "install:orbstack", "other"]),
+        ("darwin", "docker-desktop", ["use", "install:orbstack", "install:colima", "other"]),
+        ("linux", "docker-engine", ["use", "other"]),
+        ("wsl2", "docker-engine", ["use", "other"]),
+        ("linux", "docker-desktop", ["use", "install:docker-engine", "other"]),
+    ],
+)
+@pytest.mark.parametrize("answering", [True, False], ids=["on", "off"])
+def test_a_runtime_that_is_there_comes_before_a_new_one(
+    ctx_factory, platform, name, values, answering
+):
+    """Closed isn't gone: whoever has Docker Desktop doesn't need OrbStack beside it."""
+    ctx = make(ctx_factory, platform=platform, have=("brew",) if platform == "darwin" else ())
+    doc = plan.build_install_plan(ctx, launcher=False, runtimes=[rt(name, answering=answering)])
+    question = q(doc, "runtime")
+    assert question["default"] == "use"
+    assert [o["value"] for o in question["options"]] == values
+    assert [o["value"] for o in question["options"] if o["recommended"]] == ["use"]
+    assert not [a for a in doc["actions"] if a["id"].startswith("runtime:")]
+
+
+def test_a_closed_runtime_is_to_be_started_before_the_install(ctx_factory):
+    doc = plan.build_install_plan(
+        make(ctx_factory), launcher=False, runtimes=[rt("docker-engine", answering=False)]
+    )
+    use = q(doc, "runtime")["options"][0]
+    assert use["label"] == "Use Docker Engine (start it first)"
+    assert use["reason"] == "it's installed, but it isn't running: start it before you go on"
+
+
+def test_a_docker_that_refuses_this_user_is_not_called_closed(ctx_factory):
+    found = rt("docker-engine", answering=False, refuses=True)
+    doc = plan.build_install_plan(make(ctx_factory), launcher=False, runtimes=[found])
+    use = q(doc, "runtime")["options"][0]
+    assert (use["value"], use["recommended"]) == ("use", True)
+    assert use["label"] == "Use Docker Engine (it runs, but refuses your user)"
+    assert use["reason"] == (
+        "it's installed and running, but your user may not use it yet: the install says how to "
+        "fix that"
+    )
+
+
+def test_a_docker_command_without_a_known_runtime_is_not_one_to_start(ctx_factory):
+    """Homebrew's `docker` alone, say: nobody can start that, so an install is still offered."""
+    ctx = make(ctx_factory, platform="darwin", have=("brew",))
+    stray = rt("unknown", answering=False)
+    question = q(plan.build_install_plan(ctx, launcher=False, runtimes=[stray]), "runtime")
+    assert question["default"] == "install:orbstack"
+    assert "use" in [o["value"] for o in question["options"]]
+    closed = rt("docker-desktop", answering=False)
+    question = q(plan.build_install_plan(ctx, launcher=False, runtimes=[stray, closed]), "runtime")
+    assert question["options"][0]["label"] == "Use Docker Desktop (start it first)"
+
+
+@pytest.mark.parametrize("answering", [True, False], ids=["on", "off"])
+def test_an_answer_to_install_what_is_there_now_means_using_it(ctx_factory, answering):
+    """The answers file is from before the install that the person approved."""
+    ctx = make(ctx_factory, platform="darwin", have=("brew",))
+    there = [rt("orbstack", answering=answering)]
+    doc = plan.build_install_plan(ctx, launcher=False, runtimes=there)
+    parsed = plan.parse_answers(doc, ["runtime=install:orbstack"])
+    assert parsed["runtime"] == "use" and "runtime" in parsed.given
+    other = plan.parse_answers(doc, ["runtime=install:colima"])
+    assert other["runtime"] == "install:colima"
+    with pytest.raises(SetupError) as caught:
+        plan.parse_answers(doc, ["runtime=install:docker-engine"])  # not here, and not on a Mac
+    assert caught.value.code == "EMB-73"
 
 
 def test_plan_colima_is_never_recommended_and_explains_the_manual_steps(ctx_factory):

@@ -253,6 +253,19 @@ def test_with_no_runtime_working_the_silent_one_still_counts(ctx_factory):
     assert [(r.state, r.ok) for r in rows] == [("NOT RUNNING", False), ("NOT SUPPORTED", False)]
 
 
+@pytest.mark.parametrize(("works", "ok"), [(False, False), (True, None)])
+def test_a_docker_that_refuses_this_user_is_not_called_off(ctx_factory, works, ok):
+    said = "permission denied while trying to connect to unix:///var/run/docker.sock"
+    run = Docker({"/usr/bin/docker": {"default": RunResult(1, "", said)}})
+    found = find_runtimes(
+        _ctx(ctx_factory, run, present=["/usr/bin/docker"], platform="linux"), clock=Tick()
+    )
+    rows = _seen(ctx_factory, *found, *([_rt("docker-desktop")] if works else []))
+    (row,) = [r for r in rows if r.key == "runtime:docker-engine"]
+    assert (row.state, row.ok) == ("WARN", ok)
+    assert row.value == "Docker Engine, refuses your user"
+
+
 def test_a_docker_without_a_name_is_left_out_beside_one_with_a_name(ctx_factory):
     spare = dataclasses.replace(_rt("unknown", current=False), context="default")
     assert [r.value for r in _seen(ctx_factory, _rt(), spare)] == ["OrbStack, running"]

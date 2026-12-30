@@ -361,6 +361,28 @@ def test_a_docker_that_refuses_this_user_gets_the_group_and_not_a_start(platform
     assert "log out and back in" in err.fix and "AI assistant" in err.fix
 
 
+@pytest.mark.parametrize("assume_yes", [True, False], ids=["unattended", "a-person"])
+def test_the_wait_for_a_docker_that_refuses_does_not_ask_for_a_start(assume_yes):
+    run = FakeRun([REFUSED, *NO_CONTEXT] + [REFUSED] * 50)
+    said, err = ensure_with_console(
+        run, platform="linux", assume_yes=assume_yes, which=docker_and_systemctl,
+        answers=("n", ""),
+    )  # fmt: skip
+    said = " ".join(said.split())
+    assert docker_ladder.REFUSES in said and "isn't answering" not in said
+    assert "Start it" not in said and "for up to 10 seconds" in said
+    assert ("Press Enter" in said) is not assume_yes and err.code == "EMB-21"
+    down = waited_words(DOWN, platform="linux")
+    assert "Start it (open OrbStack/Docker Desktop" in down and docker_ladder.REFUSES not in down
+
+
+def waited_words(said, *, platform):
+    """What the ladder prints while docker is installed and says this until the time is up."""
+    run = FakeRun([said, *NO_CONTEXT] + [said] * 50)
+    out = ensure_with_console(run, platform=platform, assume_yes=True, which=docker_and_systemctl)
+    return " ".join(out[0].split())
+
+
 def test_a_docker_that_refuses_after_it_was_started_is_told_by_its_last_words():
     """The first answer is from before the start, and says that nothing runs."""
     err = waited(REFUSED, platform="linux", first=DOWN, assume_yes=False, answers=("n", ""))

@@ -334,12 +334,20 @@ def _manual_start_wait(
     The diagnosis is shown BEFORE the prompt, not after the timeout: a user whose client
     is dialing a socket left behind by an uninstalled Docker Desktop would otherwise
     stare at a perfectly healthy OrbStack for the whole wait before learning anything.
+    One that runs and refuses this user isn't to be started: the wait is for one that was
+    started a moment ago, and the EMB-21 after it says how to join the group.
     """
-    console.print(
-        "[yellow]Docker is installed but the daemon isn't answering.[/yellow] "
-        "Start it (open OrbStack/Docker Desktop, `colima start`, or "
-        "`sudo systemctl start docker`) — I'll wait. Press Enter when you've kicked it."
-    )
+    if has_group and diag and docker_probe.refuses_this_user(diag.stderr_tail):
+        console.print(
+            f"[yellow]{REFUSES}[/yellow] In case it was only just started, I'll ask it again "
+            f"for up to {wait_seconds} seconds." + ("" if assume_yes else " Press Enter to go on.")
+        )
+    else:
+        console.print(
+            "[yellow]Docker is installed but the daemon isn't answering.[/yellow] "
+            "Start it (open OrbStack/Docker Desktop, `colima start`, or "
+            "`sudo systemctl start docker`) — I'll wait. Press Enter when you've kicked it."
+        )
     _report_diagnosis(console, diag)
     if diag and docker_probe.context_hint(diag):
         console.print(f"  [yellow]{docker_probe.context_hint(diag)}[/yellow]")

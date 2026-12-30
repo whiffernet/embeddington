@@ -19,7 +19,8 @@ need the address: `/embeddington-install` and `/embeddington-update` do the same
 1. **It looks first.** It makes a plan, which changes nothing, and tells you what it found.
 2. **It asks you.** Which container runtime to use, which releases to hold (with what each one
    downloads and takes on disk), whether to connect Claude Code, and whether to update every
-   night. The recommended answer comes first, with the reason.
+   night. The recommended answer comes first, with the reason. If your container runtime is
+   closed, it asks you to start it.
 3. **It starts the install and leaves it running.** It goes on when Claude is done talking or you
    close the terminal. A first install takes half an hour or so; Claude looks now and then and
    tells you how it is going. So does `embeddington status`, once the install has set up the

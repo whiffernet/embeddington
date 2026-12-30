@@ -299,6 +299,8 @@ def find_runtimes(ctx, *, clock=None):
             refuses = (
                 not answering and ctx.platform in ("linux", "wsl2") and refuses_this_user(said)
             )
+            if refuses:
+                detail = "refuses your user"
             runtimes.append(
                 Runtime(
                     name=_name_runtime(name, binary, ctx.platform, said),
@@ -328,8 +330,9 @@ def rank_runtimes(runtimes):
     """Order runtimes so the one that actually answers comes first.
 
     Supported and answering first (the current context, then the quickest), then
-    supported ones that are installed but silent, then unsupported ones. A runtime that
-    is merely first on disk gains nothing from that.
+    supported ones that are installed but silent (one with a name before a docker command
+    that isn't known to have a runtime), then unsupported ones. A runtime that is merely
+    first on disk gains nothing from that.
 
     Args:
         runtimes: Runtime list from `find_runtimes`.
@@ -343,7 +346,7 @@ def rank_runtimes(runtimes):
             return (2, False, 0)
         if rt.answering:
             return (0, not rt.current, rt.answer_ms if rt.answer_ms is not None else 10**9)
-        return (1, False, 0)
+        return (1, rt.name == "unknown", 0)
 
     return sorted(runtimes, key=key)
 

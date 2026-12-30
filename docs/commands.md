@@ -101,6 +101,9 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   repeated `--answer KEY=VALUE` installs with your answers to the plan's questions: changes
   that are Just do it run, the rest wait in Pending (exit 3). `--json` goes with `--plan` or
   `--answers`. Answers that don't match the plan are [EMB-73](troubleshooting.md#emb-73).
+  Without a `runtime` answer it uses the container runtime you have. If that one is closed, it
+  asks for it to be started, waits two minutes and stops with
+  [EMB-21](troubleshooting.md#emb-21); it only proposes to install one when you have none.
   `--background` goes with `--answers` or `--answer`: it checks the answers, starts the install
   and returns at once. With `--json` it prints a `run-started` document: `check_with` is the
   command that says how it is going, `log` its log, and `already_running` is `true` when an
