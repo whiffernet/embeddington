@@ -92,12 +92,8 @@ def repair_helps(code, flow):
         flow: The run the card came from, as the errors journal names it.
 
     Returns:
-        True when a repair does the step that failed again. EMB-31 of an update is not such
-        a case: a failed build leaves the old containers running, and a repair starts only
-        containers that aren't running.
+        True when a repair does the step that failed again.
     """
-    if (code, flow) == ("EMB-31", "update"):
-        return False
     return code in REPAIRABLE and flow in _REPAIRED_FLOWS
 
 

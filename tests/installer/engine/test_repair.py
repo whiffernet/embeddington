@@ -107,6 +107,28 @@ def test_emb31_containers_that_did_not_start_are_started_by_a_repair(broken):
     assert len(ups) == 2
 
 
+@pytest.mark.parametrize(
+    "argv, flow",
+    [
+        (["--update", "--yes"], "update"),
+        (["--yes"], "install"),  # what the nightly run starts, and how the journal names it
+        (["--start", "--yes"], "start"),
+    ],
+)
+def test_emb31_of_a_failed_build_is_tried_again_while_the_old_containers_run(broken, argv, flow):
+    """A build that fails leaves the containers of the build before it running."""
+    b = broken(ALL_GOOD)
+    b.rec.fail_at = "compose"
+    assert cli.main(argv, console=console(), deps=b.deps, input_fn=lambda *_a: "") == 1
+    card = journaled(b)
+    assert (card["code"], card["flow"]) == ("EMB-31", flow)
+    assert repair_helps(card["code"], card["flow"])
+    b.rec.fail_at = None
+    b.rec.order.clear()
+    assert clean(apply(b, *REPAIR))
+    assert b.rec.order.count("compose") == 1
+
+
 def test_emb32_a_search_model_that_did_not_come_up_is_started_and_awaited_again(broken):
     b = broken(EMBED_DOWN)
     clock, ups = [0.0], []
@@ -213,35 +235,6 @@ def test_emb44_a_repair_does_not_fill_stores_that_were_emptied(broken, tmp_path)
     for _again in range(2):
         assert codes(apply(b, *REPAIR)) == ["EMB-44"]
     assert "EMB-44" not in REPAIRABLE
-
-
-def test_emb31_of_an_update_is_not_offered_a_repair(broken):
-    """The old containers still run after a build failed, and a repair leaves running ones alone."""
-    b = broken(ALL_GOOD)
-    b.rec.fail_at = "compose"
-    assert codes(apply(b, "mode=update")) == ["EMB-31"]
-    card = journaled(b)
-    b.rec.order.clear()
-    b.rec.fail_at = None
-    assert clean(apply(b, *REPAIR))
-    assert "compose" not in b.rec.order  # so what failed was never tried again
-    assert not repair_helps(card["code"], card["flow"])
-
-
-@pytest.mark.parametrize(
-    "argv",
-    [["--update", "--yes"], ["--yes"], ["--start", "--yes"]],
-    ids=["update", "night", "start"],
-)
-def test_emb31_of_an_update_is_tried_again_by_the_next_update_and_by_start(broken, argv):
-    """What does cure it: these build and start the containers whether or not they run."""
-    b = broken(ALL_GOOD)
-    b.rec.fail_at = "compose"
-    assert codes(apply(b, "mode=update")) == ["EMB-31"]
-    b.rec.fail_at = None
-    b.rec.order.clear()
-    assert cli.main(argv, console=console(), deps=b.deps, input_fn=lambda *_a: "") == 0
-    assert b.rec.order.count("compose") == 1
 
 
 def test_a_failed_add_by_hand_is_not_offered_a_repair():

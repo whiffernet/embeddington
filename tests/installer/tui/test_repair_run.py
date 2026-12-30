@@ -389,7 +389,7 @@ def test_errors_offers_a_repair_only_beside_a_card_it_can_fix():
                 )
 
     run_app(app, scenario)
-    assert offered == [True, True, False, False, False]
+    assert offered == [True, True, False, False, True]
 
 
 def test_an_odd_row_of_the_journal_is_shown_without_a_repair():

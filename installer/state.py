@@ -61,6 +61,10 @@ class InstallState:
     # that differs from consumer/.env's. The two are compared for equality only; neither
     # value is kept. Never True without arango_unauthorized.
     exported_password_differs: bool = False
+    # Arango counted its entities for consumer/.env's password, so it is this folder's own:
+    # every copy's compose project is called "consumer", and a second copy sees the first
+    # one's containers as running. False when it refused, or didn't answer.
+    arango_accepted: bool = False
     # True when Qdrant answered HTTP 401: it runs with another key than consumer/.env's.
     qdrant_unauthorized: bool = False
     # consumer/.env is there but can't be read: not UTF-8 text, or not this user's to read.
@@ -272,6 +276,7 @@ def detect_state(
         install has a cursor when its release state is there (``release_install``); the
         state's own fields say which held releases lack one, or that it can't be read.
         A point count that Qdrant refused with HTTP 401 sets ``qdrant_unauthorized``.
+        An entity count that came back as a number, 0 included, sets ``arango_accepted``.
         An entity count that Arango refused with HTTP 401 sets ``arango_unauthorized``,
         and ``exported_password_differs`` when env exports a different password. Arango
         is counted only when compose says it is running or, when compose couldn't say,
@@ -348,6 +353,7 @@ def detect_state(
         stores_read,
         container_free_bytes=_container_free_bytes(info, disk_usage),
         arango_unauthorized=arango_unauthorized,
+        arango_accepted=isinstance(entities, int),
         exported_password_differs=exported_password_differs,
         qdrant_unauthorized=qdrant_unauthorized,
         env_unreadable=_unreadable(repo_root / "consumer" / ".env"),

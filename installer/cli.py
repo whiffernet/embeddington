@@ -2264,7 +2264,7 @@ class _Steps:
 
 
 def _install_flow(console, deps, st, args, input_fn, on_step=None):
-    """Fresh install or resume: every step self-skips when state says it's done.
+    """Fresh install, resume or repair: every step checks for itself what is left to do.
 
     Returns:
         0 when it finished. 1, as for an update (R76), when it finished but a release
@@ -2312,7 +2312,9 @@ def _install_body(console, deps, st, args, input_fn, cards, steps):
     ui.rule(console, "Local stack")
     deps["ensure_env"](console)
     password = deps["read_password"](console)
-    if not (st.containers_running and st.embed_running):
+    # Running ones are built and started again too: a build that failed leaves the old ones up.
+    # But only once ArangoDB has shown they're this folder's (`InstallState.arango_accepted`).
+    if st.arango_accepted or not (st.containers_running and st.embed_running):
         _start_containers(console, deps)
     _wait_for_services(console, deps, args, input_fn)
 
