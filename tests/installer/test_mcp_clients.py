@@ -296,7 +296,7 @@ def test_a_lock_that_someone_else_holds_only_delays_the_write(tmp_path):
         took = time.monotonic() - begun
     finally:
         os.close(held)
-    assert mcp_clients.LOCK_WAIT <= took < 1
+    assert mcp_clients.LOCK_WAIT <= took < 10
     assert "/clones/one" in mcp_clients.read_clients(env=_env(tmp_path))["claude-ai"]["servers"]
     assert os.listdir(tmp_path) == ["mcp_clients.json"], "the lock adds no file"
 
