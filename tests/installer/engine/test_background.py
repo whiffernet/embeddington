@@ -6,6 +6,7 @@ installer flow runs. Secrets here are CANARY words, never key-shaped literals.
 
 import contextlib
 import fcntl
+import gc
 import json
 import os
 import pty
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+import warnings
 from pathlib import Path
 
 import pytest
@@ -93,6 +95,11 @@ class Runs:
 def runs(tmp_path, ctx_factory, monkeypatch):
     """The test's runs; whatever a test started is killed, by its pid, when it ends."""
     ours = []
+    # What is masked is what the test put there: not the clone's .env, nor this machine's.
+    for name in set(os.environ) - {"PATH", "EMBEDDINGTON_HOME", "PYTEST_CURRENT_TEST"}:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(background, "_REPO_ROOT", tmp_path / "clone")
 
     class Recorded(subprocess.Popen):
         def __init__(self, *args, **kwargs):
@@ -108,6 +115,11 @@ def runs(tmp_path, ctx_factory, monkeypatch):
     for proc in ours:
         proc.kill()  # does nothing to one already waited for
         proc.wait()
+
+
+def test_no_test_masks_with_this_machines_secrets(runs, tmp_path):
+    assert background._REPO_ROOT == tmp_path / "clone"
+    assert set(os.environ) <= {"PATH", "HOME", "EMBEDDINGTON_HOME", "PYTEST_CURRENT_TEST"}
 
 
 def test_start_returns_while_the_run_goes_on(runs):
@@ -296,11 +308,107 @@ def test_what_a_run_leaves_behind_does_not_hold_the_lock(runs):
     runs.start("leave")
     assert runs.over()["state"] == "finished"
     assert len(runs.pids()) == 2
-    for pid in runs.pids():
-        with contextlib.suppress(ChildProcessError):
-            if os.waitpid(pid, os.WNOHANG) == (0, 0):
-                pytest.fail("the run itself is still going")
+    for pid in runs.pids():  # the one left behind is not ours to wait for
+        until(lambda: _ended(pid), "the run's own exit")
     assert runs.start("wait")["already_running"] is False
+
+
+def _ended(pid):
+    """True once the process is gone: the lock is freed a moment before that."""
+    with contextlib.suppress(ChildProcessError):
+        return os.waitpid(pid, os.WNOHANG) != (0, 0)
+    return True
+
+
+def test_a_killed_runs_child_writes_nothing_into_the_next(runs):
+    def rounds():
+        path = runs.box / "rounds"
+        return int(path.read_text()) if path.exists() else 0
+
+    runs.start("noisy")
+    runs.up()
+    until(lambda: rounds() >= 20, "the child writing")
+    [first] = [int(p.name.split("-")[1]) for p in runs.box.glob("up-*")]
+    os.kill(first, signal.SIGKILL)
+    runs.over()
+    (runs.box / "say").write_text("NEW the error that matters\n")
+    runs.start("say", flow="update")
+    runs.up(2)
+    before = rounds()
+    until(lambda: rounds() >= before + 2, "the old child writing on")
+    going = runs.read()
+    assert (going["last_line"], going["step"]) == ("NEW the error that matters", None)
+    runs.go()
+    done = runs.over()
+    assert done["state"] == "finished" and done["result"]["kind"] == "install-result"
+    assert done["last_line"] == "NEW the error that matters"
+
+
+def test_a_start_leaves_no_warning_and_no_dead_process(runs, monkeypatch):
+    monkeypatch.undo()  # the fixture's Popen keeps every object, which hides the warning
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        background.start(runs.ctx(), "install", [sys.executable, STANDIN, "wait"])
+        gc.collect()
+    runs.up()
+    runs.go()
+    assert [str(w.message) for w in seen if w.category is ResourceWarning] == []
+    [pid] = runs.pids()
+
+    def gone():
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        return False
+
+    until(gone, "the run's process being waited for")
+
+
+@pytest.mark.parametrize("hidden", ["\x0f", "\u200b", "\x08"], ids=["shift", "zero-width", "bs"])
+def test_dropping_a_character_does_not_put_a_secret_together(runs, secrets, hidden):
+    (runs.box / "say").write_text(f"sent CANARY{hidden}ONE\n")
+    runs.start("say")
+    runs.up()
+    assert runs.read()["last_line"] == "sent set (length 9)"
+
+
+def _free(state):
+    """True when no run holds the lock; asked directly, as `read` can't be from inside it."""
+    fd = os.open(state / "background" / "run.lock", os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def test_a_final_state_never_comes_with_an_older_step_or_line(runs, monkeypatch):
+    runs.start("turn")
+    runs.up()
+    ended = []
+
+    def then_end(real):
+        def looked(*args):
+            seen = real(*args)
+            if not ended:  # the run ends right after the first thing that is read
+                ended.append(True)
+                runs.go()
+                until(lambda: _free(runs.state), "the run's end")
+            return seen
+
+        return looked
+
+    for name in ("_step", "_last_line", "_outcome"):
+        monkeypatch.setattr(background, name, then_end(getattr(background, name)))
+    seen = runs.read()
+    assert ended
+    if seen["state"] != "running":
+        assert (seen["step"], seen["last_line"]) == ("receipt", "late")
+    after = runs.read()
+    assert (after["state"], after["step"], after["last_line"]) == ("finished", "receipt", "late")
 
 
 def test_half_a_result_reads_stopped(runs):
@@ -309,7 +417,8 @@ def test_half_a_result_reads_stopped(runs):
     assert gone["state"] == "stopped" and gone["result"] is None and gone["finished_at"] is None
 
 
-def test_files_are_private(runs):
+@pytest.mark.parametrize("umask", [0, 0o277], ids=["open", "tight"])
+def test_files_are_private(runs, umask):
     place = runs.state / "background"
     place.mkdir(parents=True)
     names = ("run.lock", "result.json", "output.log", "progress.jsonl")
@@ -317,7 +426,7 @@ def test_files_are_private(runs):
         (place / name).write_text("")
         (place / name).chmod(0o644)
     place.chmod(0o755)
-    before = os.umask(0)
+    before = os.umask(umask)
     try:
         runs.start("wait")
     finally:
@@ -328,12 +437,11 @@ def test_files_are_private(runs):
 
 
 @pytest.fixture
-def secrets(tmp_path, monkeypatch):
+def secrets(runs, tmp_path, monkeypatch):
     """A clone and an environment that hold CANARY secrets."""
     root = tmp_path / "clone"
     (root / "consumer").mkdir(parents=True)
     (root / "consumer" / ".env").write_text("ARANGO_ROOT_PASSWORD=CANARYONE\n")
-    monkeypatch.setattr(background, "_REPO_ROOT", root)
     monkeypatch.setenv("SOME_API_KEY", "CANARYTHREE")
 
 
@@ -394,11 +502,15 @@ def test_a_start_that_cannot_write_says_so(runs):
     with pytest.raises(SetupError) as caught:
         runs.start("wait")
     assert caught.value.code == "EMB-99"
+    assert "free space" in caught.value.fix
 
 
 def test_a_program_that_cannot_start_says_so_and_holds_nothing(runs):
-    with pytest.raises(SetupError):
-        background.start(runs.ctx(), "install", [str(runs.box / "no-such-program")])
+    program = str(runs.box / "no-such-program")
+    with pytest.raises(SetupError) as caught:
+        background.start(runs.ctx(), "install", [program])
+    assert caught.value.code == "EMB-99" and caught.value.rerun
+    assert program in caught.value.fix and "free space" not in caught.value.fix
     assert runs.read()["state"] == "stopped"
     assert runs.start("wait")["already_running"] is False
 

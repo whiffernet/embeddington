@@ -17,6 +17,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -62,9 +63,13 @@ def _gate(place: Path, how: int) -> Iterator[None]:
         os.close(fd)
 
 
-def _private(path: Path) -> int:
-    """Open ``path`` to write, empty and owner-only."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+def _fresh(path: Path) -> int:
+    """Open a new, owner-only file at ``path`` to write.
+
+    Never the last run's file emptied: what that run left behind may still be writing to it.
+    """
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     os.fchmod(fd, 0o600)
     return fd
 
@@ -127,7 +132,7 @@ def start(ctx, flow: str, command: list[str]) -> dict:
 
 
 def _spawn(ctx, place: Path, lock: int, flow: str, command: list[str]) -> None:
-    """Describe the run in the locked file, empty what the last one left, and start it."""
+    """Describe the run in the locked file, give it new files, and start it."""
     os.fchmod(lock, 0o600)
     os.ftruncate(lock, 0)
     described = {"flow": flow, "started_at": ctx.now().isoformat(timespec="seconds")}
@@ -136,20 +141,31 @@ def _spawn(ctx, place: Path, lock: int, flow: str, command: list[str]) -> None:
     env = {**ctx.env, progress.ENV_VAR: str(steps)}
     if levels.actor(ctx.env, interactive=ctx.interactive) == "you":
         env[levels.ACTOR_VAR] = levels.ACTOR_APP  # the run has no terminal to tell it by
-    progress.ProgressFile(steps).reset()
+    os.close(_fresh(steps))
     with (
-        os.fdopen(_private(place / "result.json"), "wb") as result,
-        os.fdopen(_private(place / "output.log"), "wb") as output,
+        os.fdopen(_fresh(place / "result.json"), "wb") as result,
+        os.fdopen(_fresh(place / "output.log"), "wb") as output,
     ):
-        subprocess.Popen(
-            command,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=result,
-            stderr=output,
-            pass_fds=(lock,),
-            start_new_session=True,
-        )
+        try:
+            run = subprocess.Popen(
+                command,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=result,
+                stderr=output,
+                pass_fds=(lock,),
+                start_new_session=True,
+            )
+        except OSError as exc:
+            raise SetupError(
+                "EMB-99",
+                f"Couldn't start the program for the background run: {exc}",
+                f"Check that {command[0]} exists and can be run, then run it again.",
+                rerun=True,
+            ) from exc
+    # Waited for on the side: a dropped Popen that still runs warns, and stays a zombie in a
+    # caller that lives on. A caller that exits just drops the thread; the run goes on.
+    threading.Thread(target=run.wait, daemon=True).start()
 
 
 def _started(state_dir: Path, flow: str | None, *, already_running: bool) -> dict:
@@ -191,9 +207,10 @@ def read(state_dir: Path) -> dict | None:
         described = _description(place)
         run["flow"] = _text(described.get("flow"))
         run["started_at"] = _text(described.get("started_at"))
+        # The state first: once a run is over, what is read after it no longer changes.
+        run.update(_outcome(place))
         run.update(_step(place))
         tail = _last_line(place / "output.log")
-        run.update(_outcome(place))
     run["last_line"], run["result"] = _masked(tail, run["result"])
     return run
 
@@ -269,6 +286,9 @@ def _masked(line: str | None, result: dict | None) -> tuple[str | None, dict | N
 
         secrets = bundle.secret_values(SimpleNamespace(repo_root=_REPO_ROOT, env=os.environ))
         if line is not None:
+            line = bundle.mask(line, secrets)
+            # Dropping control characters can put a secret back together: mask once more.
+            line = display.one_line(line, limit=len(line))
             line = display.one_line(bundle.mask(line, secrets), limit=_LINE_LIMIT)
         if result is not None:
             result = bundle._mask_data(result, secrets)
