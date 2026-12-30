@@ -2,7 +2,7 @@
 
 import pytest
 
-from installer import port_owner
+from installer import port_owner, runner
 from installer.runner import RunResult
 
 
@@ -24,6 +24,19 @@ def pauses(monkeypatch):
     slept = []
     monkeypatch.setattr(port_owner, "_pause", slept.append)
     return slept
+
+
+@pytest.fixture(autouse=True)
+def posts(monkeypatch):
+    """What was posted, as (url, document, timeout). Nothing listens, so no test reaches a port."""
+    sent = []
+
+    def refuse(url, document, timeout=5):
+        sent.append((url, document, timeout))
+        raise ConnectionRefusedError(f"connection refused: {url}")
+
+    monkeypatch.setattr(runner, "http_post", refuse, raising=False)
+    return sent
 
 
 class FakeRun:

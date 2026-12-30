@@ -1,4 +1,4 @@
-"""Thin, injectable wrappers around subprocess and HTTP GET.
+"""Thin, injectable wrappers around subprocess and HTTP.
 
 Every module takes `run` and/or `http_get` as parameters so tests inject fakes; these
 are the only production implementations, and the only places the installer touches
@@ -6,6 +6,7 @@ subprocess or the network directly.
 """
 
 import http.client
+import json
 import subprocess
 import urllib.error
 import urllib.request
@@ -79,6 +80,31 @@ def http_get(url, timeout=5):
     request = urllib.request.Request(url)
     for name, value in qdrant_key.own_headers(url).items():
         request.add_unredirected_header(name, value)
+    return _answer(request, timeout)
+
+
+def http_post(url, document, timeout=5):
+    """POST a document as JSON; return (status, body), like `http_get`.
+
+    Args:
+        url: where to send it.
+        document: what `json.dumps` takes.
+        timeout: seconds of silence before it is given up.
+
+    Returns:
+        (status_code, body_text), also for an HTTP error status.
+
+    Raises:
+        TimeoutError: something listens there and didn't answer in time.
+        OSError: any other failure to get an HTTP answer.
+    """
+    request = urllib.request.Request(
+        url, data=json.dumps(document).encode(), headers={"Content-Type": "application/json"}
+    )
+    return _answer(request, timeout)
+
+
+def _answer(request, timeout):
     try:
         with urllib.request.urlopen(request, timeout=timeout) as resp:
             return resp.status, resp.read().decode("utf-8", errors="replace")

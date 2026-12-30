@@ -1,12 +1,48 @@
 """runner.run contract: a missing executable is a result, not an exception."""
 
+import json
 import socket
 import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
 from installer import runner
 from installer.release_choice import INDEX_URL
+from installer.runner import http_post  # the real one; conftest puts a stand-in in its place
+
+
+@pytest.fixture
+def answering():
+    """`answering(status, body, nap=0)`: a web server for one request; its url, what it was sent."""
+    servers = []
+
+    def start(status, body, nap=0):
+        got = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):  # noqa: N802 -- http.server's name
+                sent = self.rfile.read(int(self.headers["Content-Length"]))
+                got.append((self.headers["Content-Type"], json.loads(sent)))
+                time.sleep(nap)
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        serving = threading.Thread(target=server.handle_request, daemon=True)
+        servers.append((server, serving))
+        serving.start()
+        return f"http://127.0.0.1:{server.server_port}/embed", got
+
+    yield start
+    for server, serving in servers:
+        serving.join(timeout=5)
+        server.server_close()
 
 
 def test_missing_executable_returns_rc_127_not_raise():
@@ -77,3 +113,16 @@ def test_http_get_asks_our_qdrant_with_its_key_and_nobody_else(tmp_path, monkeyp
     (tmp_path / ".env").write_text("")  # ours has no key yet: still not the exported one
     runner.http_get("http://127.0.0.1:6333/telemetry")
     assert sent[-1].header_items() == []
+
+
+def test_http_post_sends_json_and_returns_any_status(answering):
+    url, got = answering(503, b"not yet")
+    assert http_post(url, {"texts": ["a"]}) == (503, "not yet")
+    assert got == [("application/json", {"texts": ["a"]})]
+
+
+def test_http_post_gives_up_with_a_timeout_error(answering):
+    """Not just any OSError: a caller can tell slow from not there."""
+    url, _got = answering(200, b"{}", nap=1)
+    with pytest.raises(TimeoutError):
+        http_post(url, {}, timeout=0.1)

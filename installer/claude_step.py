@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
 
-from installer import desktop, errors, mcp_clients, mcp_env, ui
+from installer import desktop, errors, mcp_clients, mcp_env, runner, ui
 
 
 def offer_claude_wiring(
@@ -39,6 +39,7 @@ def offer_claude_wiring(
     read_clients=None,
     sleep=None,
     now=None,
+    http_post=None,
 ):
     """Install the server's deps once, prove it starts, then offer each Claude found.
 
@@ -64,6 +65,8 @@ def offer_claude_wiring(
             mcp_clients.read_clients).
         sleep: pause function for the Desktop connection wait (default: time.sleep).
         now: zero-argument callable returning an aware datetime (default: UTC now).
+        http_post: runner.http_post-compatible callable that asks the search model
+            (default: that one).
 
     Returns:
         WiringResult describing each part of the outcome.
@@ -114,6 +117,7 @@ def offer_claude_wiring(
         )
         return WiringResult("failed", "not-run", "not-offered")
 
+    wake_search_model(console, runner.http_post if http_post is None else http_post)
     verify_status, detail = verify_mcp_server(run, repo_root)
     if verify_status != "verified":
         # Shown, never raised: a server that won't start costs the user nothing they
@@ -277,7 +281,7 @@ def offer_desktop_only(
     )
 
 
-def ensure_claude_wiring(console, run, repo_root):
+def ensure_claude_wiring(console, run, repo_root, *, http_post=None):
     """Prompt-free wiring refresh for the update path. Never raises, never asks.
 
     Mirrors the cron step's split: refresh what the user already has, never introduce
@@ -296,6 +300,8 @@ def ensure_claude_wiring(console, run, repo_root):
         console: rich Console for output.
         run: runner.run-compatible callable.
         repo_root: the clone root.
+        http_post: runner.http_post-compatible callable that asks the search model
+            (default: that one).
 
     Returns:
         WiringResult (deps here reports what was found, not what was installed).
@@ -317,6 +323,7 @@ def ensure_claude_wiring(console, run, repo_root):
             )
             return WiringResult("failed", "not-run", "not-offered")
 
+    wake_search_model(console, runner.http_post if http_post is None else http_post)
     verify_status, detail = verify_mcp_server(run, repo_root)
     if verify_status not in ("verified", "stack"):
         # "stack" is the containers being down mid-update, not a wiring problem, and it
@@ -327,6 +334,36 @@ def ensure_claude_wiring(console, run, repo_root):
         return WiringResult("present", verify_status, "not-offered")
 
     return WiringResult("present", verify_status, refresh_user_scope(run, repo_root))
+
+
+EMBED_URL = "http://127.0.0.1:8100/embed"
+# Seconds for the search model's first answer. After an install GitHub's Intel Mac took 39.
+WAKE_PATIENCE = 120
+
+
+def wake_search_model(console, http_post):
+    """Get one real answer out of the search model before the server asks it for one.
+
+    The model answers slowly after its start, and after something else needed the memory it
+    was in; an install does both. The server's own check allows it seconds, because a client
+    waits for the server. Never raises: without an answer the server's check says what is wrong.
+
+    Args:
+        console: rich Console; it is told only when the model is slow.
+        http_post: runner.http_post-compatible callable.
+    """
+    for patience in (5, WAKE_PATIENCE):
+        try:
+            http_post(EMBED_URL, {"texts": ["Are you awake?"]}, timeout=patience)
+            return
+        except TimeoutError:
+            if patience != WAKE_PATIENCE:
+                console.print(
+                    "[dim]The search model is slow to answer, as it can be right after an "
+                    f"install. I'll give it up to {WAKE_PATIENCE // 60} minutes.[/dim]"
+                )
+        except OSError:  # nothing listens there: waiting can't help
+            return
 
 
 # Generous: the server's startup sanity check makes real calls to the local stores, and a

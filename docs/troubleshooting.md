@@ -627,7 +627,7 @@ conversation a client has). This code means that check failed, and the message n
 cause it was: the server's `.mcp-venv` is missing or incomplete, its dependencies aren't
 installed in it, no password is resolvable (`consumer/.env` is missing or empty and
 `mcp/.env` doesn't supply one), the local stack isn't answering (the stack being down, not
-the wiring being wrong), the server started but never exited when its input closed
+the wiring being wrong; a slow search model gets two minutes to wake up first), the server started but never exited when its input closed
 (`timeout`), it didn't answer the MCP handshake in time (`handshake-timeout`; a stack
 that is still starting can be slow, so try again once `embeddington status` shows it up),
 it answered but is **missing tools** (the code and the install are out of
