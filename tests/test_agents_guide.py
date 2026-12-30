@@ -572,6 +572,15 @@ def test_an_upgrade_without_the_new_code_is_told_by_its_receipt(machine, capfd):
     assert "begins with `git pull failed`" in _prose("Upgrade")
 
 
+def test_an_upgrade_that_edits_stop_goes_on_after_the_approval():
+    """The change only sets them aside: without a second upgrade the code stays old."""
+    said = _prose("Upgrade")
+    after = said[said.index("If their own edits stopped it") :]
+    assert "(step 7)" in after and "approved it, upgrade again." in after
+    listed = _prose("Hand over what waits").split("It can be", 1)[1].split(". ", 1)[0]
+    assert "their own edits" in listed
+
+
 def test_a_time_counts_only_with_the_nightly_update_on(box, monkeypatch, capsys):  # noqa: F811
     """`other` is no time, and one given with `updates` off is not used: so says step 3."""
     b = box()
