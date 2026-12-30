@@ -77,7 +77,8 @@ The installer does this for you. The server has its own environment, `.mcp-venv`
 from the installer's `.venv`, and every config it writes points at
 `.mcp-venv/bin/python`.
 
-That's `fastmcp`, `python-arango`, `python-dotenv`, `httpx`, and `pydantic`.
+That's `fastmcp`, `python-arango`, `python-dotenv`, `httpx`, and `pydantic`. The tests run with
+`fastmcp` 4, and a 5 stays out until they have run with it.
 The Dude abides by a short requirements file.
 
 ## Environment variables

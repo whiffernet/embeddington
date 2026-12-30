@@ -463,6 +463,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
         "mcp_deps_installed": lambda: mcp_env.mcp_deps_installed(run, repo_root),
         "legacy_mcp_deps": lambda: mcp_env.legacy_mcp_deps(run, repo_root),
         "resync_mcp_deps": lambda _c: mcp_env.ensure_mcp_env(run, repo_root),
+        "fastmcp_version": lambda: mcp_env.fastmcp_version(run, repo_root),
         "resync_venv": lambda _c: run(
             # Not .venv/bin/pip: that script can't run once the folder has been moved.
             [str(repo_root / ".venv" / "bin" / "python"), "-P", "-m", "pip", "install"]
@@ -1166,8 +1167,11 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
 
     # The MCP server's own dependencies live in their own file and install into the same
     # venv by a different command. Only for a user who has them: installing dependencies
-    # for a component someone declined is not an upgrade, it is a surprise.
-    if "mcp/requirements.txt" in changed and deps["mcp_deps_installed"]():
+    # for a component someone declined is not an upgrade, it is a surprise. A fastmcp the
+    # server wasn't tested with is what an earlier update leaves when its pip failed.
+    if deps["mcp_deps_installed"]() and (
+        "mcp/requirements.txt" in changed or deps["fastmcp_version"]()[2] is False
+    ):
         did["mcp_deps"] = deps["resync_mcp_deps"](console) != "failed"
         if not did["mcp_deps"]:
             kept.print(
@@ -1659,6 +1663,31 @@ def _project_config_row(deps, st, root):
     return (".mcp.json", True, "its interpreter exists")
 
 
+def _mcp_deps_row(deps, st):
+    """The advisory `mcp deps` row: are the server's packages there, and is fastmcp one of
+    the versions the server was tested with?
+
+    Args:
+        deps: the step-function bundle (needs "fastmcp_version").
+        st: the detected InstallState.
+
+    Returns:
+        ("mcp deps", ok, detail).
+    """
+    if not st.mcp_deps:
+        return ("mcp deps", False, "not installed (optional)")
+    installed, wanted, fits = deps["fastmcp_version"]()
+    if fits is False:
+        return (
+            "mcp deps",
+            False,
+            f"fastmcp {installed} is installed, but the server needs {wanted} — run "
+            "`embeddington update`",
+        )
+    version = f"fastmcp {installed}" if installed else "fastmcp's version is unknown"
+    return ("mcp deps", True, f"importable by the server's own interpreter; {version}")
+
+
 def _mcp_wiring_rows(deps, st):
     """The three advisory doctor rows about how Claude reaches the server.
 
@@ -1779,13 +1808,7 @@ def _doctor_rows(deps):
         cursor_row,
         *([feed_row] if feed_row else []),
         _store_disk_row(st, deps["largest_release_disk"]()),
-        (
-            "mcp deps",
-            st.mcp_deps,
-            "importable by the server's own interpreter"
-            if st.mcp_deps
-            else "not installed (optional)",
-        ),
+        _mcp_deps_row(deps, st),
         (
             "mcp config",
             st.mcp_password_resolvable,

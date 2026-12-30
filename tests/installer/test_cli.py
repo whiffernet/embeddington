@@ -38,6 +38,8 @@ class Recorder:
         self.mcp_deps = True
         # Whether the clone's old .venv has them (an install from before .mcp-venv).
         self.legacy_mcp_deps = False
+        # The installed fastmcp, the versions the server needs, and whether it is one.
+        self.fastmcp = ("4.2.12", ">=4.2.11,<5", True)
         self.shim_calls = []
         self.proposed = []
         # The Claude Desktop offer: calls made, what it returns, a remembered decline.
@@ -106,6 +108,7 @@ def make_deps(rec):
         "mcp_deps_installed": lambda: rec._record("mcp_deps_installed") or rec.mcp_deps,
         "legacy_mcp_deps": lambda: rec.legacy_mcp_deps,
         "resync_mcp_deps": rec.step("resync_mcp_deps", "synced"),
+        "fastmcp_version": lambda: rec.fastmcp,
         "merge_env": rec.step("merge_env", []),
         "index_absent": lambda: rec._record("index_absent") or False,
         "cron_present": lambda: rec._record("cron_present") or False,
@@ -991,6 +994,21 @@ def _updated_with(changed, **kw):
     return rec, con.export_text()
 
 
+@pytest.mark.parametrize("installed", ["3.4.4", "5.0.1"])
+def test_an_update_repairs_a_fastmcp_the_server_was_not_tested_with(installed):
+    """An earlier update raised the requirement and couldn't install it: nothing has
+    changed since, so only looking at what is installed finds it."""
+    rec, out = _updated_with([], fastmcp=(installed, ">=4.2.11,<5", False))
+    assert "resync_mcp_deps" in rec.order
+    assert "Claude server dependencies updated" in out
+
+
+@pytest.mark.parametrize("fastmcp", [("4.2.12", ">=4.2.11,<5", True), (None, None, None)])
+def test_an_update_leaves_a_fitting_or_unknown_fastmcp_alone(fastmcp):
+    rec, _out = _updated_with([], fastmcp=fastmcp)
+    assert "resync_mcp_deps" not in rec.order
+
+
 def test_an_mcp_requirements_bump_installs_mcp_requirements():
     """It used to match the root re-sync's trigger and run `pip install -e .[setup]`, which
     cannot install the MCP server's dependencies — then report success."""
@@ -1206,6 +1224,38 @@ def test_doctor_mcp_json_row_flags_a_launcher_with_no_environment(tmp_path, monk
     rec = Recorder(state=replace(ALL_GOOD, mcp_deps=False))
     ok, detail = _rows(make_deps(rec))[0][".mcp.json"]
     assert ok is False and "embeddington-setup" in detail
+
+
+_IMPORTABLE = "importable by the server's own interpreter"
+_MISFIT = "is installed, but the server needs >=4.2.11,<5 — run `embeddington update`"
+
+
+@pytest.mark.parametrize(
+    ("fastmcp", "ok", "says"),
+    [
+        (("4.2.12", ">=4.2.11,<5", True), True, f"{_IMPORTABLE}; fastmcp 4.2.12"),
+        (("3.4.4", ">=4.2.11,<5", False), False, f"fastmcp 3.4.4 {_MISFIT}"),
+        (("5.0.1", ">=4.2.11,<5", False), False, f"fastmcp 5.0.1 {_MISFIT}"),
+        ((None, ">=4.2.11,<5", None), True, f"{_IMPORTABLE}; fastmcp's version is unknown"),
+        (("4.2.12", None, None), True, f"{_IMPORTABLE}; fastmcp 4.2.12"),
+    ],
+)
+def test_doctor_names_the_servers_fastmcp_and_flags_one_it_was_not_tested_with(
+    tmp_path, monkeypatch, fastmcp, ok, says
+):
+    monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path)
+    rec = Recorder(state=ALL_GOOD)
+    rec.fastmcp = fastmcp
+    rows, healthy = _rows(make_deps(rec))
+    assert rows["mcp deps"] == (ok, says)
+    assert healthy is True  # advisory: the graph works without Claude
+
+
+def test_doctor_asks_for_no_version_where_the_server_was_never_set_up(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path)
+    deps = make_deps(Recorder(state=replace(ALL_GOOD, mcp_deps=False)))
+    deps["fastmcp_version"] = lambda: pytest.fail("asked")
+    assert _rows(deps)[0]["mcp deps"] == (False, "not installed (optional)")
 
 
 def test_doctor_reports_the_smoke_result_without_failing(tmp_path, monkeypatch):
