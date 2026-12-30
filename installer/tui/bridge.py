@@ -13,10 +13,13 @@ what will happen and taken their yes.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import functools
 import io
+import threading
 from collections.abc import Callable
+from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
 
@@ -227,12 +230,71 @@ def _guarded(method: Callable[..., Any]) -> Callable[..., Any]:
     return wrapper
 
 
+class _Round:
+    """What the tabs ask for in one round of refreshing: each thing is read once, for all.
+
+    A read belongs to the round it began in. The next round is another object, so whoever
+    asks there never gets an answer from before it, and this one goes when its last caller
+    has been answered.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._reads: dict[str, Future] = {}
+
+    def answer(self, name: str, read: Callable[[], Any]) -> Any:
+        """The answer to ``name``: read now if nobody has asked yet, else the same one.
+
+        Args:
+            name: What is asked for.
+            read: Reads it. Called by the first caller only, in that caller's thread.
+
+        Returns:
+            A copy of the answer that is the caller's own.
+
+        Raises:
+            BridgeError: The read failed. Every caller gets one of its own, with the same card.
+        """
+        mine: Future = Future()
+        with self._lock:  # held to see who is first, never while reading
+            shared = self._reads.setdefault(name, mine)
+        if shared is mine:
+            try:
+                mine.set_result(read())
+            except BaseException as exc:  # noqa: BLE001 - whatever it is, the others must not hang
+                mine.set_exception(exc)
+        failure = shared.exception()  # waits until the read has ended
+        if isinstance(failure, BridgeError):
+            raise BridgeError(copy.deepcopy(failure.card)) from failure
+        return copy.deepcopy(shared.result())
+
+
+def _once_a_round(method: Callable[..., Any]) -> Callable[..., Any]:
+    """Let all calls of a read (a bridge method without arguments) in one round share one answer.
+
+    The read is guarded in here too: a failure becomes its card once, not once per caller.
+    """
+    read = _guarded(method)
+
+    @functools.wraps(method)
+    def wrapper(self):
+        current = self._round
+        if current is None:
+            return read(self)
+        return current.answer(method.__name__, lambda: read(self))
+
+    return wrapper
+
+
 class Bridge:
     """The engine reads and writes the app uses.
 
-    Every method is synchronous and may be slow (it can ask the container runtime or the
-    stores), so screens call it from a thread worker. Every method raises only
+    Every method but `new_round` is synchronous and may be slow (it can ask the container
+    runtime or the stores), so screens call it from a thread worker. Every method raises only
     `BridgeError`.
+
+    Several tabs show what `status` and `metrics` say, and ask for it at the same moment. All
+    calls of one of the two in one round (`new_round`) share one read. Nothing else is shared.
 
     Attributes:
         ctx: The EngineContext the engine runs on.
@@ -248,6 +310,18 @@ class Bridge:
         """
         self.ctx = ctx
         self._deps = deps
+        self._round: _Round | None = None
+
+    def new_round(self) -> None:
+        """Start a round of refreshing: what is asked from now on is read anew.
+
+        Call it before a refresh, whatever the reason for that is: what was read before may be
+        older than the reason. A read that is still going goes on for those who asked before,
+        and nobody who asks from now on gets its answer. Never blocks, so the event loop may
+        call it. Before the first round (the app's install screens, say) every call reads for
+        itself.
+        """
+        self._round = _Round()
 
     @_guarded
     def findings(self) -> list[Finding]:
@@ -285,8 +359,9 @@ class Bridge:
         )
 
     @_guarded
+    @_once_a_round
     def status(self) -> dict:
-        """The ``status --json`` document.
+        """The ``status --json`` document, read once per round.
 
         Returns:
             The status document.
@@ -294,8 +369,11 @@ class Bridge:
         return bundle.status_document(self.ctx, deps=self._deps)
 
     @_guarded
+    @_once_a_round
     def metrics(self) -> dict:
-        """Graph, container and volume numbers; an unreadable section carries its card.
+        """Graph, container and volume numbers, read once per round.
+
+        A section that can't be read carries its card.
 
         Returns:
             The ``metrics`` document.

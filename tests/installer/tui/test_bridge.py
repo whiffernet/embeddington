@@ -1,6 +1,9 @@
 """The bridge: engine reads and writes for the app, with every failure turned into a card."""
 
+import copy
 import dataclasses
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
 
 import pytest
 
@@ -370,3 +373,234 @@ def test_release_state_of_a_damaged_record_is_the_engines_card(ctx_factory):
     with pytest.raises(BridgeError) as caught:
         Bridge(ctx).release_state()
     assert caught.value.card["code"] == "EMB-92"
+
+
+# ---- one read per round of refreshing ----------------------------------------------------
+
+SHARED = {
+    "metrics": "installer.engine.metrics.collect",
+    "status": "installer.engine.bundle.status_document",
+}
+WAIT = 5  # seconds a step may take before the test gives up; no test waits this long to pass
+
+
+class HeldReads:
+    """An engine read that ends only when the test lets it; call number N answers ``n: N``.
+
+    Attributes:
+        began: One event per call, set once that call is under way.
+        let_go: One event per call; the call ends when it is set.
+        fail: What a call raises, by its number (from 1).
+        count: How many calls there were.
+    """
+
+    def __init__(self, calls=3):
+        self.began = [threading.Event() for _ in range(calls)]
+        self.let_go = [threading.Event() for _ in range(calls)]
+        self.fail = {}
+        self.count = 0
+        self._counting = threading.Lock()
+
+    def __call__(self, *_args, **_how):
+        with self._counting:
+            self.count += 1
+            number = self.count
+        self.began[number - 1].set()
+        assert self.let_go[number - 1].wait(WAIT), f"read {number} was never let go"
+        if number in self.fail:
+            raise self.fail[number]
+        return {"n": number, "graph": [{"release": "a", "points": number}]}
+
+    def open_all(self):
+        """Let every read end."""
+        for gate in self.let_go:
+            gate.set()
+
+
+@pytest.fixture
+def held():
+    """Reads the test holds."""
+    return HeldReads()
+
+
+@pytest.fixture
+def threads(held):
+    """Threads to ask from; a test that failed half-way leaves none of them waiting."""
+    with ThreadPoolExecutor(8) as pool:
+        yield pool
+        held.open_all()
+
+
+@pytest.fixture
+def joined(monkeypatch):
+    """Released once by each caller that waits for a read somebody else is making."""
+    waiting = threading.Semaphore(0)
+
+    class Watched(Future):
+        def exception(self, timeout=None):
+            if not self.done():
+                waiting.release()
+            return super().exception(timeout)
+
+    monkeypatch.setattr(bridge, "Future", Watched, raising=False)
+    return waiting
+
+
+def ask_together(b, name, threads, held, joined, callers=5):
+    """Ask for ``name`` from ``callers`` threads while its first read is held.
+
+    Returns:
+        One future per caller, the one that reads first. All of them are waiting.
+    """
+    asked = [threads.submit(getattr(b, name))]
+    assert held.began[0].wait(WAIT)
+    asked += [threads.submit(getattr(b, name)) for _ in range(callers - 1)]
+    for _ in range(callers - 1):
+        assert joined.acquire(timeout=WAIT), "a caller didn't wait for the read that is going"
+    return asked
+
+
+@pytest.mark.parametrize("name", SHARED)
+def test_whoever_asks_in_one_round_shares_one_read(
+    ctx_factory, monkeypatch, held, threads, joined, name
+):
+    monkeypatch.setattr(SHARED[name], held)
+    b = Bridge(ctx_factory())
+    b.new_round()
+    asked = ask_together(b, name, threads, held, joined)
+    held.let_go[0].set()
+    answers = [one.result(WAIT) for one in asked]
+    answers.append(getattr(b, name)())  # a tab that is opened late, in the same round
+    assert held.count == 1
+    assert all(one == answers[0] and one["n"] == 1 for one in answers)
+    assert len({id(one) for one in answers}) == len(answers)
+
+
+@pytest.mark.parametrize("name", SHARED)
+def test_what_one_caller_changes_no_other_sees(ctx_factory, monkeypatch, held, name):
+    monkeypatch.setattr(SHARED[name], held)
+    held.open_all()
+    b = Bridge(ctx_factory())
+    b.new_round()
+    read, given = getattr(b, name)(), getattr(b, name)()  # who read it, and who was given it
+    as_read = copy.deepcopy(read)
+    for mine in (read, given):
+        mine["graph"][0]["points"] = -1
+        mine["graph"].append("mine")
+        del mine["n"]
+        assert getattr(b, name)() == as_read
+    assert held.count == 1
+
+
+@pytest.mark.parametrize("name", SHARED)
+def test_a_new_round_never_gets_the_answer_of_a_read_from_before_it(
+    ctx_factory, monkeypatch, held, threads, joined, name
+):
+    monkeypatch.setattr(SHARED[name], held)
+    b = Bridge(ctx_factory())
+    b.new_round()
+    before = ask_together(b, name, threads, held, joined, callers=3)
+    b.new_round()  # something changed, and the read from before it is still going
+    after = threads.submit(getattr(b, name))
+    assert held.began[1].wait(WAIT), "the new round didn't read for itself"
+    held.let_go[1].set()
+    assert after.result(WAIT)["n"] == 2
+    assert not any(one.done() for one in before)
+    held.let_go[0].set()  # the old read ends last
+    assert [one.result(WAIT)["n"] for one in before] == [1, 1, 1]
+    assert getattr(b, name)()["n"] == 2
+    assert held.count == 2
+
+
+@pytest.mark.parametrize("name", SHARED)
+def test_a_finished_read_is_not_kept_longer_than_its_round(ctx_factory, monkeypatch, held, name):
+    monkeypatch.setattr(SHARED[name], held)
+    held.open_all()
+    b = Bridge(ctx_factory())
+    seen = []
+    for _ in range(2):
+        b.new_round()
+        seen += [getattr(b, name)()["n"], getattr(b, name)()["n"]]
+    assert seen == [1, 1, 2, 2]
+
+
+@pytest.mark.parametrize("name", SHARED)
+@pytest.mark.parametrize(
+    "raised,code",
+    [
+        (SetupError("EMB-21", "The runtime didn't answer.", "Start it."), "EMB-21"),
+        (RuntimeError("CANARY-secret-text"), "EMB-99"),
+    ],
+)
+def test_a_failed_read_is_everyones_card_until_the_next_round(
+    ctx_factory, monkeypatch, capsys, held, threads, joined, name, raised, code
+):
+    monkeypatch.setattr(SHARED[name], held)
+    held.fail[1] = raised
+    b = Bridge(ctx_factory())
+    b.new_round()
+    asked = ask_together(b, name, threads, held, joined)
+    held.let_go[0].set()
+    errors = [one.exception(WAIT) for one in asked]
+    with pytest.raises(BridgeError) as late:
+        getattr(b, name)()
+    errors.append(late.value)
+    assert held.count == 1  # not asked again within the round
+    assert all(type(one) is BridgeError and one.card["code"] == code for one in errors)
+    assert all(one.card == errors[0].card for one in errors)
+    # An exception of its own for each: one that is raised in several threads collects tracebacks.
+    assert len({id(one) for one in errors}) == len({id(one.card) for one in errors}) == 6
+    assert all(one.__cause__ is not None for one in errors)
+    # What nobody expected is printed for whoever looks into it: once, not once per tab.
+    assert capsys.readouterr().err.count("RuntimeError: CANARY") == (code == "EMB-99")
+    b.new_round()
+    held.let_go[1].set()
+    assert getattr(b, name)()["n"] == 2
+
+
+def test_what_one_caller_does_to_a_card_no_other_sees(ctx_factory, monkeypatch, held):
+    monkeypatch.setattr(SHARED["metrics"], held)
+    held.fail[1] = SetupError("EMB-21", "The runtime didn't answer.", "Start it.")
+    held.open_all()
+    b = Bridge(ctx_factory())
+    b.new_round()
+    for _ in range(3):  # who read it, and who was given it
+        with pytest.raises(BridgeError) as caught:
+            b.metrics()
+        assert caught.value.card["code"] == "EMB-21"
+        caught.value.card.clear()
+    assert held.count == 1
+
+
+def test_a_read_that_ends_in_no_ordinary_way_leaves_nobody_waiting(
+    ctx_factory, monkeypatch, held, threads, joined
+):
+    monkeypatch.setattr(SHARED["metrics"], held)
+    held.fail[1] = SystemExit(2)
+    b = Bridge(ctx_factory())
+    b.new_round()
+    asked = ask_together(b, "metrics", threads, held, joined)
+    held.let_go[0].set()
+    assert [type(one.exception(WAIT)) for one in asked] == [SystemExit] * 5
+
+
+def test_only_who_asks_for_the_same_waits_for_a_shared_read(
+    ctx_factory, monkeypatch, held, threads
+):
+    monkeypatch.setattr(SHARED["metrics"], held)
+    monkeypatch.setattr(SHARED["status"], lambda ctx, deps=None: {"status": True})
+    b = Bridge(ctx_factory())
+    b.new_round()
+    metrics = threads.submit(b.metrics)
+    assert held.began[0].wait(WAIT)
+    assert threads.submit(b.status).result(WAIT) == {"status": True}
+    threads.submit(b.new_round).result(WAIT)  # the event loop calls this: it may never block
+    assert not metrics.done()
+
+
+@pytest.mark.parametrize("name", SHARED)
+def test_before_the_first_round_every_call_reads_for_itself(ctx_factory, monkeypatch, held, name):
+    monkeypatch.setattr(SHARED[name], held)
+    held.open_all()
+    b = Bridge(ctx_factory())
+    assert [getattr(b, name)()["n"] for _ in range(3)] == [1, 2, 3]
