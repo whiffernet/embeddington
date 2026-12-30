@@ -403,6 +403,15 @@ def test_a_stash_that_cannot_be_read_counts_as_one_that_holds_something(tmp_path
     assert ("Clone KEPT" in out) is (not answers)
 
 
+@pytest.mark.parametrize("answers", [[], ["n", "n", "n", "n", "n"]], ids=["unattended", "asked"])
+def test_a_clone_that_git_cannot_look_through_counts_as_an_edited_one(tmp_path, answers):
+    run = MapRun({"git status": RunResult(128, "", "fatal: index file corrupt")})
+    _, rec, out = drive(tmp_path, answers, assume_yes=not answers, really=not answers, run=run)
+    assert rec["execv"] == []
+    assert "any files you edited or added, which git couldn't list" in out
+    assert ("Clone KEPT" in out) is (not answers)
+
+
 def test_a_stash_entry_is_untrusted_text(tmp_path):
     line = "stash@{0}: On main: [red]x[/red] :art: \x1b[2J" + "y" * 500
     run = MapRun({"git stash": RunResult(0, line + "\n", "")})

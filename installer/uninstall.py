@@ -152,6 +152,8 @@ def dirty_files(run, repo_root):
     res = run(["git", "status", "--porcelain"], cwd=repo_root)
     if res.rc == 0:
         lines += [line[3:] for line in res.out.splitlines() if line.strip()]
+    else:
+        lines.append("any files you edited or added, which git couldn't list")
     return lines[:20], len(lines)
 
 
