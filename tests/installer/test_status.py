@@ -13,6 +13,7 @@ from rich.console import Console
 
 from installer import background, claude_step, mcp_clients, mcp_env, status
 from installer.claude_step import Registration
+from installer.engine import history
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
 from tests.installer.test_cli import ALL_GOOD, Recorder, make_deps
@@ -637,15 +638,17 @@ def last_run(tmp_path, monkeypatch):
     monkeypatch.setattr(background, "_REPO_ROOT", tmp_path / "clone")
     held = []
 
-    def write(*, result=None, running=False):
+    def write(*, result=None, running=False, started_at="2026-12-05T12:00:00+00:00"):
         place = background.folder(tmp_path / "state")
-        described = {"flow": "install", "started_at": "2026-12-05T12:00:00+00:00"}
+        described = {"flow": "install", "started_at": started_at}
         (place / "run.lock").write_text(json.dumps(described))
         steps = ("check", "docker", "stack", "graph")
         lines = [json.dumps({"step": s, "state": "start"}) for s in steps]
         (place / "progress.jsonl").write_text("\n".join(lines) + "\n")
         if result is not None:
             (place / "result.json").write_text(json.dumps(result))
+            ended = datetime(2026, 12, 5, 12, 10, tzinfo=timezone.utc).timestamp()
+            os.utime(place / "result.json", (ended, ended))
         if running:
             fd = os.open(place / "run.lock", os.O_RDONLY)
             held.append(fd)
@@ -712,3 +715,71 @@ def test_a_run_that_did_not_go_well_gets_one_line(tmp_path, last_run, result, ho
 def test_a_run_that_went_well_prints_nothing(tmp_path, last_run, exit_code):
     last_run(result={"kind": "install-result", "ok": True, "exit_code": exit_code})
     assert rendered(tmp_path) == []
+
+
+def ran(tmp_path, began, *, ok=True, seconds=60):
+    """Add a history entry for a run that began at ``began`` (minutes after 12:00)."""
+    started = datetime(2026, 12, 5, 12, tzinfo=timezone.utc) + timedelta(minutes=began)
+    history.record(
+        tmp_path / "state",
+        flow="update",
+        ok=ok,
+        code=None,
+        started=started,
+        finished=started + timedelta(seconds=seconds),
+        actor="nightly",
+        points=None,
+        entities=None,
+    )
+
+
+FAILED = {"kind": "install-result", "ok": False, "exit_code": 1}
+
+
+@pytest.mark.parametrize("result", [FAILED, None], ids=["failed", "stopped"])
+def test_a_good_run_later_ends_the_line(tmp_path, last_run, result):
+    last_run(result=result)
+    ran(tmp_path, 20)
+    ran(tmp_path, 30, ok=False)
+    assert rendered(tmp_path) == []
+    assert collect(tmp_path)["run"]["state"] == ("finished" if result else "stopped")
+
+
+@pytest.mark.parametrize("result", [FAILED, None], ids=["failed", "stopped"])
+def test_a_good_run_before_it_leaves_the_line(tmp_path, last_run, result):
+    last_run(result=result)
+    ran(tmp_path, -20)
+    ran(tmp_path, 20, ok=False)
+    assert len(rendered(tmp_path)) == 1
+
+
+def test_a_failed_runs_own_entry_does_not_end_its_line(tmp_path, last_run):
+    """Its update went well and a later step failed; the file's clock may lag the entry's."""
+    last_run(result=FAILED)
+    ran(tmp_path, 9, seconds=61)
+    assert len(rendered(tmp_path)) == 1
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"ok": true}',
+        '{"ok": true, "at": "soon", "seconds": 1}',
+        '{"ok": true, "at": "2026-12-05T13:00:00", "seconds": 1}',
+        '{"ok": true, "at": "2026-12-05T13:00:00+00:00"}',
+        '{"ok": true, "at": "2026-12-05T13:00:00+00:00", "seconds": "long"}',
+        '{"ok": true, "at": "2026-12-05T13:00:00+00:00", "seconds": 1e300}',
+        "not json",
+    ],
+    ids=["no-time", "odd-time", "no-zone", "no-length", "odd-length", "huge-length", "not-json"],
+)
+def test_a_run_whose_time_cannot_be_read_leaves_the_line(tmp_path, last_run, line):
+    last_run(result=FAILED)
+    (tmp_path / "state" / "history.jsonl").write_text(line + "\n")
+    assert len(rendered(tmp_path)) == 1
+
+
+def test_a_background_run_without_a_time_keeps_its_line(tmp_path, last_run):
+    last_run(started_at=None)
+    ran(tmp_path, 20)
+    assert len(rendered(tmp_path)) == 1

@@ -11,7 +11,7 @@ a daemon that did not answer means the containers' state is unknown, not "down".
 import os
 import shutil
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from rich.markup import escape
@@ -218,6 +218,40 @@ def _run(env, home):
     return run
 
 
+def _when(value):
+    """An ISO time that names its zone, or None."""
+    try:
+        at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at if at.tzinfo else None
+
+
+def _superseded(run):
+    """True when an install or update that began after this background run went well.
+
+    The history, not ``updates.last``: that is written part way, by runs that then fail too.
+    A run that stopped has no end time, so its start has to do.
+    """
+    from installer.engine import history  # the engine is needed only here
+
+    ended = _when(run["finished_at"] or run["started_at"])
+    if ended is None:
+        return False
+    # The history is beside the journal, whose path the document carries.
+    for entry in history.read(Path(run["log"]).parent, limit=history.KEEP):
+        at = _when(entry.get("at"))
+        if entry.get("ok") is not True or at is None:
+            continue
+        try:
+            began = at - timedelta(seconds=entry["seconds"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if began > ended:
+            return True
+    return False
+
+
 def ports_notice(env_path, env, home, is_open):
     """The text that tells an older install's owner that its ports closed, or None.
 
@@ -405,7 +439,10 @@ def _render_releases(console, releases):
 
 
 def _render_run(console, run):
-    """A line for a background run that is going, or didn't go well; else nothing."""
+    """A line for a background run that is going, or didn't go well; else nothing.
+
+    One that didn't go well is no longer news once a later run went well.
+    """
     if run is None:
         return
     flow = run["flow"] or "run"
@@ -422,6 +459,8 @@ def _render_run(console, run):
     elif result.get("error") or result.get("ok") is False:
         how = "failed"
     else:
+        return
+    if _superseded(run):
         return
     console.print(
         f"  Run:      [red]✗[/red] the last background {escape(flow)} {how}; "

@@ -600,3 +600,17 @@ def test_a_prepare_that_fails_starts_nothing_and_keeps_the_last_run(runs, error)
     with pytest.raises(expected):
         start()
     assert runs.read() == last and len(runs.pids()) == 1
+
+
+def test_going_names_the_run_that_is_going_and_creates_nothing(runs):
+    assert background.going(runs.state) is None
+    assert not runs.state.exists()
+    background.folder(runs.state)
+    assert background.going(runs.state) is None
+    assert list((runs.state / "background").iterdir()) == []
+
+    first = runs.start("wait", flow="update")
+    assert background.going(runs.state) == {**first, "already_running": True}
+    runs.go()
+    runs.over()
+    assert background.going(runs.state) is None

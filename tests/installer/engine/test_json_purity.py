@@ -655,12 +655,15 @@ def test_the_answers_file_no_longer_matters_once_the_run_started(standin, tmp_pa
     assert result["claude"] == "1"
 
 
-def test_a_second_start_leaves_the_first_runs_answers_alone(standin, capfd):
+@pytest.mark.parametrize("seen", [True, False], ids=["seen-at-once", "came-in-between"])
+def test_a_second_start_leaves_the_first_runs_answers_alone(standin, monkeypatch, capfd, seen):
     def start(answer):
         argv = ["install", "--background", "--answer", answer, "--json"]
         return run_json(argv, standin.deps, capfd)[:2]
 
     assert start("updates=off") == (0, started_doc(standin, "install"))
+    if not seen:  # the other start happens after this one has looked
+        monkeypatch.setattr(background, "going", lambda _state: None)
     assert start("updates=on") == (0, started_doc(standin, "install", already_running=True))
     assert json.loads(copy_of(standin).read_text()) == {"updates": "off"}
     assert len(standin.started) == 1
@@ -677,3 +680,24 @@ def test_status_says_how_a_run_is_going_and_how_it_ended(standin, capfd):
     run = run_json(["status", "--json"], standin.deps, capfd)[1]["run"]
     assert run["state"] == "finished"
     assert run["result"]["kind"] == "install-result" and "status" not in run["result"]
+
+
+@pytest.mark.parametrize("trouble", ["wrong-answer", "no-file", "plan-raises"])
+def test_with_a_run_going_a_start_only_says_so(standin, monkeypatch, capfd, trouble):
+    assert run_json(["update", "--background", "--json"], standin.deps, capfd)[0] == 0
+    planned = []
+
+    def plan_it(*_args, **_kwargs):
+        planned.append(True)
+        raise RuntimeError("the plan can't be built now")
+
+    monkeypatch.setattr(plan, "build_install_plan", plan_it)
+    argv = {
+        "wrong-answer": ["--answer", "nope=1"],
+        "no-file": ["--answers", "/no/such/file"],
+        "plan-raises": ["--answer", "updates=off"],
+    }[trouble]
+    code, doc, _ = run_json(["install", *argv, "--background", "--json"], standin.deps, capfd)
+    assert (code, doc) == (0, started_doc(standin, "update", already_running=True))
+    assert planned == [] and cards.recent_cards(standin.ctx.state_dir()) == []
+    assert len(standin.started) == 1

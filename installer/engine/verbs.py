@@ -453,9 +453,10 @@ def install_answers_verb(args, ctx, *, deps=None):
 def install_background_verb(args, ctx):
     """Check the answers, then install in a process of its own (``--background``).
 
-    The answers are checked here as `install_answers_verb` checks them, so a wrong one
-    starts nothing. The run reads its own copy of what was answered, so the answers file
-    may change or go afterwards.
+    With a run already going, that is all it says, whatever the answers: a plan made in the
+    middle of an install asks other things. Otherwise the answers are checked here as
+    `install_answers_verb` checks them, so a wrong one starts nothing. The run reads its own
+    copy of what was answered, so the answers file may change or go afterwards.
 
     Args:
         args: Parsed arguments: ``answers`` (a JSON file or None), ``answer`` (a list of
@@ -466,6 +467,9 @@ def install_background_verb(args, ctx):
         0 when started or already going, 1 on an error card (EMB-73 for answers that don't
         fit the plan, EMB-99 when it can't be started).
     """
+    going = background.going(ctx.state_dir())
+    if going is not None:
+        return _say_started(args, ctx, going)
     failure = None
     quiet = jsonout.stdout_to_stderr() if args.json else contextlib.nullcontext()
     with quiet:

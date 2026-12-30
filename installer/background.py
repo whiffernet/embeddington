@@ -159,6 +159,26 @@ def start(
     return _started(state_dir, flow, already_running=False)
 
 
+def going(state_dir: Path) -> dict | None:
+    """Say that a run is going, for a start to answer with before it does any work.
+
+    A run can still start right after this says none is: `start` checks again.
+
+    Args:
+        state_dir: The install's state directory. Nothing is created in it.
+
+    Returns:
+        The ``run-started`` document with ``already_running`` true and that run's flow, or
+        None when no run is going or that can't be told.
+    """
+    place = place_in(state_dir)
+    with contextlib.suppress(OSError), _gate(place, fcntl.LOCK_SH):
+        if _outcome(place).get("state") == "running":
+            flow = _text(_description(place).get("flow"))
+            return _started(state_dir, flow, already_running=True)
+    return None
+
+
 def _spawn(ctx, place: Path, lock: int, flow: str, command: list[str]) -> None:
     """Describe the run in the locked file, give it new files, and start it."""
     os.fchmod(lock, 0o600)
