@@ -24,7 +24,15 @@ from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Button, Static
 
-from installer.tui.bridge import UPDATE_STEPS, BridgeError, Route, clean, make_card, one_line
+from installer.tui.bridge import (
+    EDITS_ASIDE,
+    UPDATE_STEPS,
+    BridgeError,
+    Route,
+    clean,
+    make_card,
+    one_line,
+)
 from installer.tui.install.run import UNEXPECTED_FIX, receipt_lines
 from installer.tui.review import ReviewModal
 from installer.tui.widgets import STEP_MARKS, CardView, format_size
@@ -548,6 +556,60 @@ class SaveSettingMixin:
         self.refresh_data()
         if result is not None:
             self.post_message(FlowFinished("review"))
+
+
+class CodeLine(Horizontal):
+    """Why there is no new code, with **Review** when a change waits that would help."""
+
+    DEFAULT_CSS = """
+    CodeLine { height: auto; }
+    CodeLine Static { width: 1fr; }
+    CodeLine Button { width: auto; margin-left: 1; }
+    """
+
+    def __init__(self, text: str, *, review: bool) -> None:
+        """Make the row.
+
+        Args:
+            text: The status document's line about it.
+            review: Whether to offer **Review**.
+        """
+        button = [Button("Review", id="edits-review")] if review else []
+        super().__init__(Static(clean(text), markup=False), *button)
+
+
+class EditsReviewMixin:
+    """**Review** for the change that sets aside the edits that keep new code out.
+
+    Mixed into the tabs that show a `CodeLine` (Home, Updates). The tab needs ``bridge``,
+    ``data`` with the ``status`` and ``pending`` reads, `FlowRunMixin` and `SaveSettingMixin`.
+    """
+
+    _reviewing = False
+
+    def edits_waiting(self) -> str | None:
+        """The id of the change that waits, while edits keep new code out; else None."""
+        status, waiting = self.data.get("status"), self.data.get("pending")
+        updates = status.get("updates") if isinstance(status, dict) else None
+        stuck = updates.get("code_stuck") if isinstance(updates, dict) else None
+        if stuck != "edits" or not isinstance(waiting, list):
+            return None
+        return next((p.id for p in waiting if p.kind == EDITS_ASIDE), None)
+
+    def review_edits(self) -> None:
+        """Open the change's review, unless an update may be pulling right now."""
+        waiting = self.edits_waiting()
+        if waiting is None or self._reviewing or self.flow_running or self.refused_as_busy():
+            return
+        self._reviewing = True
+        modal = ReviewModal(self.bridge, waiting)
+        self.app.push_screen(modal, lambda result: self._edits_reviewed(result, modal.said))
+
+    def _edits_reviewed(self, result: str | None, said: str) -> None:
+        self._reviewing = False
+        if said and self.is_attached:
+            self.app.notify(said, markup=False)
+        self._setting_reviewed(result)
 
 
 class BundleCopyMixin:

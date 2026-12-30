@@ -38,6 +38,7 @@ from installer.tui.bridge import (
     BridgeError,
     SettingView,
     clean,
+    code_line,
     elapsed_text,
     normalize_time,
     one_line,
@@ -46,6 +47,8 @@ from installer.tui.bridge import (
 from installer.tui.control import common
 from installer.tui.control.common import (
     TIER_CLASSES,
+    CodeLine,
+    EditsReviewMixin,
     FlowRunMixin,
     SaveSettingMixin,
     broken_panel,
@@ -63,7 +66,7 @@ READING = "Reading…"
 LOOKING = "Looking…"
 ENABLED_KEY = "updates.enabled"
 TIME_KEY = "updates.time"
-SOURCES = ("status", "history", "settings")
+SOURCES = ("status", "history", "settings", "pending")
 # Each panel and the reads it is drawn from.
 PANEL_IDS = {
     "last": "#panel-last",
@@ -72,7 +75,7 @@ PANEL_IDS = {
     "history": "#panel-history",
 }
 PANELS = {
-    "last": ("status", "history"),
+    "last": ("status", "history", "pending"),
     "news": ("news",),
     "schedule": ("settings",),
     "history": ("history",),
@@ -129,7 +132,7 @@ def result_text(run: dict) -> tuple[str, str]:
     return f"{glyph} {word}", css
 
 
-class UpdatesTab(FlowRunMixin, SaveSettingMixin, VerticalScroll):
+class UpdatesTab(EditsReviewMixin, FlowRunMixin, SaveSettingMixin, VerticalScroll):
     """Updates: last run, what's new, schedule, history and Update now.
 
     Attributes:
@@ -337,6 +340,9 @@ class UpdatesTab(FlowRunMixin, SaveSettingMixin, VerticalScroll):
             days = count(updates.get("days"))
             shown = tier if days is None else f"{tier} · {days} day{'' if days == 1 else 's'}"
             out.append(line("staleness", shown, TIER_CLASSES.get(tier, "info")))
+            about_code = code_line(status)
+            if about_code:
+                out.append(CodeLine(about_code, review=self.edits_waiting() is not None))
         return out
 
     # ---- what's new ---------------------------------------------------------------
@@ -490,9 +496,11 @@ class UpdatesTab(FlowRunMixin, SaveSettingMixin, VerticalScroll):
     # ---- buttons ------------------------------------------------------------------
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        """Update now, or What's new."""
+        """Update now, What's new, or the review of the edits that stop an update."""
         event.stop()
         if event.button.id == "update":
             self.start_flow("update")
         elif event.button.id == "whats-new":
             self.look_for_news()
+        elif event.button.id == "edits-review":
+            self.review_edits()

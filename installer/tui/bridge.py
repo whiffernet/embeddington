@@ -45,6 +45,7 @@ from installer.engine.changes import Preview
 from installer.engine.code_news import told
 from installer.engine.context import EngineContext
 from installer.engine.display import clean, copyable, one_line
+from installer.engine.edits_change import KIND as EDITS_ASIDE
 from installer.engine.files import write_private
 from installer.engine.findings import Finding
 from installer.engine.levels import Level, Route
@@ -54,11 +55,13 @@ from installer.engine.progress import INSTALL_STEPS, STATES, UPDATE_STEPS
 from installer.engine.settings import SetOutcome, SettingView
 from installer.errors import Evidence, SetupError
 from installer.release_choice import Offered, status_words
+from installer.status import code_line
 from installer.waiting import elapsed_text
 
 THEME_NAMES = settings.THEMES
 
 __all__ = [
+    "EDITS_ASIDE",
     "INSTALL_STEPS",
     "STATES",
     "THEME_NAMES",
@@ -78,6 +81,7 @@ __all__ = [
     "SetOutcome",
     "SettingView",
     "clean",
+    "code_line",
     "copyable",
     "elapsed_text",
     "human_size",

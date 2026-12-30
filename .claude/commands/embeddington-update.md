@@ -32,6 +32,8 @@ what it means for them. Say which `version` they had and have now. In particular
 - **A line begins with `git pull failed`**: the code is still the old one, often because of local
   changes in the clone; only the rest was updated. Say so, also when all the rest is "already
   current", and offer to look at `git status` with them. Don't undo or stash their changes yourself.
+  If the line says that their own edits keep new code out, a change that sets just those aside
+  waits in Pending, unless they said no to it before: they approve it, then update again.
 - **Packages couldn't be refreshed** ("Dependency re-sync failed", "Couldn't update the Claude
   server's dependencies"): the code is new and those packages are the old ones. Say so, and what the
   line says to do about it.

@@ -82,7 +82,9 @@ On a machine with no install, the app walks you through it in four screens.
 - **Updates**: the last run, how fresh the data is, the run history and the daily schedule.
   You can switch daily updates on or off and set their time here; turning them on is a change
   you approve first. **Update now** is here too. **What's new** says which newer version is out
-  and what it brings, before you update; it asks GitHub only when you press it.
+  and what it brings, before you update; it asks GitHub only when you press it. When your own
+  edits keep new code out, it says so here and on Home, and **Review** shows the change that sets
+  them aside.
 - **Claude**: how Claude Code and Claude Desktop reach the server, where to look for it in
   Claude Code, a question to try first, and how to add it when it isn't registered. **Test
   the tools** runs the health check and shows its Claude rows, including the server's own
