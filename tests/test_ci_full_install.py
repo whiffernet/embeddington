@@ -74,13 +74,21 @@ def look():
     over = looks >= len(LOOKS) - 1 and fault != "run-never-ends"
     step, last_line = LOOKS[min(looks, len(LOOKS) - 1)]
     state = "finished" if over else "running"
+    if fault == "stops-at-once":
+        step, last_line, state = None, None, "stopped"
+    if fault == "never-a-step":
+        step, last_line, state = None, None, "running"
     if fault == "run-stops" and looks >= 2:
         step, last_line, state = "stack", "pulling", "stopped"
     if fault == "no-run" and looks >= 2:
         return None
+    result = run["result"] if state == "finished" and fault != "no-result" else None
+    shim = home / ".local/bin/embeddington"
+    if result and run["flow"] == "install" and result.get("exit_code") == 0:
+        shim.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(__file__, shim); shim.chmod(0o755)
     return {{"flow": "update" if fault == "other-run" and looks >= 2 else run["flow"],
-             "state": state, "step": step, "last_line": last_line,
-             "result": run["result"] if state == "finished" else None}}
+             "state": state, "step": step, "last_line": last_line, "result": result}}
 
 if me == "docker":
     if fault == "no-runtime":
@@ -106,17 +114,20 @@ elif me == "installer":
              *([path] if fault == "not-on-path" else [])]}})
     answers = json.loads(pathlib.Path(args[args.index("--answers") + 1]).read_text())
     (world / "answers").write_text(json.dumps(answers))
+    venv = clone / ".venv/pyvenv.cfg"
     if going.exists():
+        if fault == "second-rebuilds":
+            venv.write_text("made again\n")
         start("install", None)
     if fault == "install-fails":
         say({{"kind": "install-result", "error": {{"code": "EMB-31", "summary": "compose"}}}}, 1)
     if ("path_entry" in answers) != (fault == "not-on-path"):
         say({{"kind": "install-result", "error": {{"code": "EMB-73", "summary": "answers"}}}}, 1)
     subprocess.run(["git", "clone", "-q", os.environ["EMBEDDINGTON_CLONE_URL"], clone], check=True)
-    for place in (clone / ".venv/bin/embeddington", home / ".local/bin/embeddington",
-                  clone / "mcp/run-server"):
+    for place in (clone / ".venv/bin/embeddington", clone / "mcp/run-server"):
         place.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(__file__, place); place.chmod(0o755)
+    venv.write_text("made\n")
     stack.touch(); (world / "registered").touch()
     result = {{"kind": "install-result", "exit_code": 0, "errors": [], "pending": [],
               "receipt": [] if fault == "no-receipt" else ["Installed."]}}
@@ -125,6 +136,9 @@ elif me == "installer":
     if fault == "run-fails":
         card = {{"code": "EMB-35", "summary": "compose broke"}}
         result.update(exit_code=1, errors=[card])
+    if fault == "error-document":
+        card = {{"code": "EMB-99", "summary": "it broke"}}
+        result = {{"kind": "install-result", "error": card}}
     start("install", result)
 elif me == "embeddington":
     updated = (world / "updated").exists()
@@ -135,6 +149,9 @@ elif me == "embeddington":
         path.write_text("# the debug bundle\nwhat the run said last\n")
         say({{"kind": "bundle", "path": str(path)}})
     if args[0] == "status":
+        asked = sum('"status"' in line for line in (world / "calls").read_text().splitlines())
+        if str(asked) in os.environ.get("BROKEN_LOOKS", "").split():
+            say({{"broken": asked}}, 1)
         say({{"run": look()}})
     if args[0] == "check":
         rows = [{{"name": n, "ok": True, "detail": ""}} for n in
@@ -309,8 +326,11 @@ def test_it_waits_between_two_looks(world, monkeypatch):
     assert waited.count(0.0123) == 8  # four waits for five looks, in two runs
 
 
-def test_a_failed_run_shows_the_debug_bundle(world, capfd):
-    assert _run(world, "run-fails") == 1
+@pytest.mark.parametrize("fault", ["run-fails", "run-stops"])
+def test_a_failed_run_shows_the_debug_bundle(world, capfd, fault):
+    """Such an install never got as far as putting the command on the PATH."""
+    assert _run(world, fault) == 1
+    assert not (world.home / ".local/bin/embeddington").exists()
     out = capfd.readouterr().out
     assert "# the debug bundle\nwhat the run said last\n" in out
     asked = _calls(world, "embeddington")
@@ -331,10 +351,38 @@ def test_without_a_bundle_it_shows_the_end_of_the_logs(world, capfd):
 
 
 def test_without_the_command_it_shows_the_end_of_the_run_log(world, capfd):
-    assert _run(world, "clone-stays") == 1  # the uninstall took the command with it
+    assert _run(world, "data-stays") == 1  # the uninstall took both commands with it
     out = capfd.readouterr().out
     assert "run log line 99;" in out
     assert not [a for a in _calls(world, "embeddington") if a[0] in ("bundle", "logs")]
+
+
+def test_up_to_three_looks_in_a_row_may_fail(world, capfd):
+    # Two such runs of three, with one look that works between them.
+    assert _run(world, BROKEN_LOOKS="2 3 4 6 7 8") == 0
+    out = capfd.readouterr().out
+    failed = [ln for ln in out.splitlines() if "a look failed" in ln]
+    assert len(failed) == 6 and "exit code 1" in failed[0] and '{"broken": 2}' in failed[0]
+
+
+def test_a_fourth_failed_look_in_a_row_turns_the_run_red(world, capfd):
+    assert _run(world, BROKEN_LOOKS="2 3 4 5") == 1
+    out = capfd.readouterr().out
+    failed = [ln for ln in out.splitlines() if ln.startswith("FAIL ")]
+    assert "4 looks in a row failed" in failed[0] and '{"broken": 5}' in failed[0]
+    assert sum("a look failed" in ln for ln in out.splitlines()) == 3
+
+
+def test_the_time_limit_holds_while_looks_fail(world, capfd, monkeypatch):
+    monkeypatch.setattr(ci, "INSTALL_TIMEOUT", 0)
+    assert _run(world, BROKEN_LOOKS="1") == 1
+    assert "more than 0 seconds; it is at no step yet" in capfd.readouterr().out
+
+
+def test_an_error_document_is_named_without_an_exit_code(world, capfd):
+    assert _run(world, "error-document") == 1
+    out = capfd.readouterr().out
+    assert "FAIL install: the install ended with an error: EMB-99 it broke\n" in out
 
 
 def test_the_fields_it_reads_are_in_documents_the_real_code_makes(
@@ -437,7 +485,11 @@ FAULTS = {
     "install-fails": "EMB-31",
     "install-waits": "exit code 3: Update every night",
     "not-a-start": "run-started",
-    "second-run": "already running",
+    "second-run": "already running (the first may have ended already)",
+    "second-rebuilds": "made its Python environment again under the running install",
+    "stops-at-once": "the install run stopped at no step yet",
+    "never-a-step": "more than 1 seconds; it is at no step yet",
+    "no-result": "the install finished, and status holds no result of it",
     "second-elsewhere": "already running",
     "run-stops": "the install run stopped at stack",
     "run-fails": "exit code 1: EMB-35 compose broke",
@@ -472,7 +524,7 @@ FAULTS = {
 def test_each_fault_turns_the_run_red_and_is_named(world, capfd, monkeypatch, fault, said):
     if fault == "server-hangs":
         monkeypatch.setattr(ci, "SEARCH_TIMEOUT", 1)
-    if fault == "run-never-ends":
+    if fault in ("run-never-ends", "never-a-step"):
         monkeypatch.setattr(ci, "INSTALL_TIMEOUT", 1)
     assert _run(world, fault) == 1
     failed = [ln for ln in capfd.readouterr().out.splitlines() if ln.startswith("FAIL ")]

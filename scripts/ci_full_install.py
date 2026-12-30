@@ -7,7 +7,8 @@ and stops at the first thing that isn't right:
 
 1. the plan, and an install with answers to it (one release, and no to every offer), started
    in the background and followed with ``status --json`` until it is over, as an AI assistant
-   does it. A second start right after the first may only say that it is already running;
+   does it. A second start right after the first may only say that it is already running, and
+   may not make the clone's Python environment again;
 2. ``embeddington check``: every row must be ok;
 3. a search and a graph lookup, through the MCP server as Claude Code starts it;
 4. ``embeddington update`` onto a newer commit, which may not ask again, and the check again,
@@ -60,6 +61,8 @@ SEARCH_TIMEOUT = PATIENCE * 3 * 60
 QUICK_TIMEOUT = PATIENCE * 2 * 60
 # The seconds between two looks at a run that goes on by itself.
 ASK_EVERY = 10
+# One look that fails mustn't end a run of hours. This many in a row may.
+FAILED_LOOKS = 3
 # The uninstall leaves its own folder to a script that starts a second later.
 GONE_TIMEOUT = PATIENCE * 30
 
@@ -175,11 +178,27 @@ def install(m):
     command = ("bash", m.work / "install.sh", "--answers", answers, "--background")
     started = _start(m, *command, **source)
     # Again while it goes, as after a start that was cut off: it may not start another.
+    # Every `python -m venv` writes this file, so it tells whether the second start got as far.
+    venv = m.clone / ".venv" / "pyvenv.cfg"
+    made = _written(venv)
     again = m.document(*command, timeout=QUICK_TIMEOUT, **source)
     same = again.get("check_with") == started["check_with"]
     if again.get("already_running") is not True or not same:
-        raise Wrong(f"a second start didn't say that the install is already running: {again}")
+        raise Wrong(
+            "a second start didn't say that the install is already running "
+            f"(the first may have ended already): {again}"
+        )
+    if _written(venv) != made:
+        raise Wrong("a second start made its Python environment again under the running install")
     _follow(m, "install", started)
+
+
+def _written(path):
+    """When a file was last written, to the nanosecond."""
+    try:
+        return path.stat().st_mtime_ns
+    except OSError as exc:
+        raise Wrong(f"{path} can't be looked at: {exc}") from None
 
 
 def _start(m, *cmd, **env):
@@ -195,27 +214,44 @@ def _follow(m, flow, started):
     """Ask after a background run until it is over, and look that it went well."""
     ask = shlex.split(started["check_with"])
     print(f"  $ {started['check_with']}  (every {ASK_EVERY} s)", flush=True)
-    start, seen = time.monotonic(), (None, None)
+    start, seen, failed = time.monotonic(), (None, None), 0
     while True:
-        run = m.document(*ask, timeout=QUICK_TIMEOUT, quiet=True).get("run")
-        if not run or run["flow"] != flow:
-            at = seen[0] or "no step yet"
-            raise Wrong(f"status shows no {flow} run any more; it was at {at}")
-        took = time.monotonic() - start
-        now = (run["step"], run["last_line"])
-        if now != seen:
-            seen = now
-            print(f"    {took:5.0f} s  {now[0] or '-'}: {now[1] or '-'}", flush=True)
-        if run["state"] != "running":
-            break
-        if took > INSTALL_TIMEOUT:
+        try:
+            run = m.document(*ask, timeout=QUICK_TIMEOUT, quiet=True).get("run")
+        except Wrong as exc:
+            failed += 1
+            said = " ".join(str(exc).split())
+            if failed > FAILED_LOOKS:
+                raise Wrong(f"{failed} looks in a row failed, the last: {said}") from None
+            print(f"    a look failed ({failed} of {FAILED_LOOKS} allowed): {said}", flush=True)
+        else:
+            failed = 0
+            if not run or run["flow"] != flow:
+                raise Wrong(f"status shows no {flow} run any more; it was at {_where(seen[0])}")
+            now = (run["step"], run["last_line"])
+            if now != seen:
+                seen = now
+                took = time.monotonic() - start
+                print(f"    {took:5.0f} s  {now[0] or '-'}: {now[1] or '-'}", flush=True)
+            if run["state"] != "running":
+                break
+        if time.monotonic() - start > INSTALL_TIMEOUT:
             raise Wrong(
-                f"the {flow} took more than {INSTALL_TIMEOUT} seconds; it is at {now[0]}: {now[1]}"
+                f"the {flow} took more than {INSTALL_TIMEOUT} seconds; it is at {_where(*seen)}"
             )
         time.sleep(ASK_EVERY)
     if run["state"] != "finished":
-        raise Wrong(f"the {flow} run {run['state'] or 'cannot be read'} at {run['step']}")
+        state = run["state"] or "cannot be read"
+        raise Wrong(f"the {flow} run {state} at {_where(run['step'])}")
+    if run["result"] is None:
+        raise Wrong(f"the {flow} finished, and status holds no result of it")
     _judge(flow, run["result"])
+
+
+def _where(step, last_line=None):
+    """The step a run is at, with its last line when there is one."""
+    at = step or "no step yet"
+    return f"{at}: {last_line}" if last_line else at
 
 
 def _judge(flow, result):
@@ -226,6 +262,9 @@ def _judge(flow, result):
         return
     said = [f"{card['code']} {card['summary']}" for card in cards]
     said += [waiting["title"] for waiting in result.get("pending", [])]
+    # An error document holds its card and nothing else.
+    if code is None and cards:
+        raise Wrong(f"the {flow} ended with an error: {'; '.join(said)}")
     if not receipt:
         said.append("an empty receipt")
     raise Wrong(f"the {flow} ended with exit code {code}: {'; '.join(said)}")
@@ -443,9 +482,12 @@ def _show_logs(m):
     They all hide passwords and keys. A background run's raw output doesn't, so only the
     product reads it.
     """
-    if m.command.exists():
+    # An install links the first of these only near its end; the clone's own is there early.
+    own = m.clone / ".venv" / "bin" / "embeddington"
+    command = next((path for path in (m.command, own) if path.exists()), None)
+    if command is not None:
         try:
-            bundle = m.document(m.command, "bundle", "--no-copy", "--json")
+            bundle = m.document(command, "bundle", "--no-copy", "--json")
             print(Path(bundle["path"]).read_text(encoding="utf-8", errors="replace"))
             return
         except (Wrong, KeyError, OSError) as exc:
@@ -456,9 +498,9 @@ def _show_logs(m):
             print("\n".join([f"-- the end of {m.run_log}", *lines[-60:]]))
         except OSError as exc:
             print(f"(no run log: {exc})")
-    if m.command.exists():
+    if command is not None:
         try:
-            print(m.embeddington("logs", "--lines", "60"))
+            print(m.run(command, "logs", "--lines", "60"))
         except Wrong as exc:
             print(f"(no container logs: {exc})")
 
