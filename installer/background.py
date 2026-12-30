@@ -30,7 +30,7 @@ from installer.errors import SetupError
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 # Terminal escapes: colours and cursor moves (CSI), and titles and links (OSC).
 _ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?)")
-_TAIL_BYTES = 65_536
+TAIL_BYTES = 65_536
 _LINE_LIMIT = 200
 
 
@@ -313,21 +313,36 @@ def _step(place: Path) -> dict:
     return {"step": step, "number": number, "of": len(steps) or None}
 
 
+def tail_lines(path: Path) -> list[str]:
+    """Return the lines at the end of a run's output, without terminal escapes.
+
+    At most `TAIL_BYTES` are read. A line that this limit cuts into is left out: without
+    its start a line can't be masked, as what names the secret is gone. The lines are not
+    yet safe to show: mask them first.
+
+    Args:
+        path: The output file.
+
+    Returns:
+        The lines, the oldest first.
+
+    Raises:
+        OSError: When the file can't be read.
+    """
+    with open(path, "rb") as f:
+        cut = max(0, f.seek(0, os.SEEK_END) - TAIL_BYTES)
+        f.seek(cut)
+        lines = f.read().decode("utf-8", errors="replace").splitlines()
+    return [_ESCAPES.sub("", line) for line in lines[1 if cut else 0 :]]
+
+
 def _last_line(path: Path) -> str | None:
     """The last line that isn't blank, without terminal escapes. Not yet safe to show."""
     try:
-        with open(path, "rb") as f:
-            cut = max(0, f.seek(0, os.SEEK_END) - _TAIL_BYTES)
-            f.seek(cut)
-            lines = f.read().decode("utf-8", errors="replace").splitlines()
+        lines = tail_lines(path)
     except OSError:
         return None
-    for index in range(len(lines) - 1, -1, -1):
-        line = _ESCAPES.sub("", lines[index])
-        if line.strip():
-            # Without its start, a line can't be masked: what names the secret is gone.
-            return None if cut and index == 0 else line
-    return None
+    return next((line for line in reversed(lines) if line.strip()), None)
 
 
 def _masked(line: str | None, result: dict | None) -> tuple[str | None, dict | None]:

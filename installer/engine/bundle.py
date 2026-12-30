@@ -1,7 +1,8 @@
 """The debug bundle: one Markdown file a person hands to their own Claude.
 
 It collects versions, the machine, settings, status, pending changes, recent errors, the
-Claude wiring, the run journal and the container logs, and it never holds a secret.
+Claude wiring, the run journal, a background run's output and the container logs, and it
+never holds a secret.
 Masking is defence in depth:
 
 1. every secret value found in ``consumer/.env``, ``mcp/.env`` and the environment is
@@ -33,7 +34,7 @@ from dataclasses import asdict
 from datetime import timezone
 from pathlib import Path
 
-from installer import mcp_clients, mcp_env, runlog, update_record
+from installer import background, mcp_clients, mcp_env, runlog, update_record
 from installer.engine import cards, display, files, history, pending, personal, settings
 from installer.engine.findings import collect_findings, findings_to_json
 from installer.errors import SetupError
@@ -45,6 +46,7 @@ DEFAULT_LOG_LINES = 100
 MAX_LOG_LINES = 1000
 BUNDLE_LOG_LINES = 50
 JOURNAL_LINES = 200
+RUN_OUTPUT_LINES = 200
 ERROR_CARDS = 20
 RECENT_ERRORS_NOTE = (
     "Newest first. `finished_since` names the first install or update that finished after the "
@@ -643,6 +645,21 @@ def _journal(ctx):
     return "\n".join(lines[-JOURNAL_LINES:])
 
 
+def _background_run(state_dir, secrets):
+    """How the last background run went, and the end of what it printed."""
+    run = background.read(state_dir)
+    if run is None:
+        return "(no background run yet)"
+    said = f"Flow: {run['flow'] or 'unknown'}. State: {run['state'] or 'unknown'}."
+    try:
+        lines = background.tail_lines(background.place_in(state_dir) / "output.log")
+    except OSError as exc:
+        return f"{said}\n\n{_unreadable(exc, secrets)}"
+    # A control character inside a secret would hide it from the masking.
+    shown = "\n".join(display.clean(line) for line in lines[-RUN_OUTPUT_LINES:])
+    return f"{said}\n\n{_fence(shown or '(no output)', 'text')}"
+
+
 def _service_log(ctx, service, lines, secrets):
     """Return ``(text, readable)`` for one service's log tail; never raises."""
     cmd = ["docker", "compose", "logs", "--tail", str(lines), service]
@@ -817,9 +834,10 @@ def build_bundle(ctx, *, deps=None):
     """Assemble the debug bundle as Markdown.
 
     Sections, in order: Versions, Machine, Settings, Status, Pending changes, Recent
-    errors, Claude wiring, Run journal, Service logs. A section whose collection fails
-    says ``(couldn't read: <reason>)`` and the rest carry on. Each section is masked, and
-    so is the whole; then the person's home folder and account name are hidden.
+    errors, Claude wiring, Run journal, Background run, Service logs. A section whose
+    collection fails says ``(couldn't read: <reason>)`` and the rest carry on. Each section
+    is masked, and so is the whole; then the person's home folder and account name are
+    hidden.
 
     Args:
         ctx: The EngineContext.
@@ -860,6 +878,7 @@ def build_bundle(ctx, *, deps=None):
         ),
         ("Claude wiring", wiring_section),
         ("Run journal", lambda: _fence(_journal(ctx), "text")),
+        ("Background run", lambda: _background_run(state, secrets)),
         (
             "Service logs",
             lambda: _fence(_service_logs(ctx, SERVICES, BUNDLE_LOG_LINES, secrets)[0], "text"),

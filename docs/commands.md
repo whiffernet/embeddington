@@ -210,8 +210,9 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 - `embeddington logs` (`--service qdrant|arango|embed`, `--lines N`, `--json`): recent
   container logs with secrets masked. `--lines` takes 1 to 1000 (default 100).
 - `embeddington bundle` (`--no-copy`, `--json`): write one Markdown file with versions,
-  settings, status, pending changes, recent errors and logs, and copy its text to the
-  clipboard unless `--no-copy`. Passwords, tokens and keys are masked, your home folder is
+  settings, status, pending changes, recent errors, the run journal, the end of the last
+  [background run](claude.md#asking-claude-to-install-or-upgrade)'s own output and the
+  container logs, and copy its text to the clipboard unless `--no-copy`. Passwords, tokens and keys are masked, your home folder is
   shown as `~` and your account name as `<user>`. Each recent error says whether an install
   or update has finished since. The file lands in `bundles/` under your
   [state directory](configuration.md#the-state-directory). Paste it into your own Claude. If
