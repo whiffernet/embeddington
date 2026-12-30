@@ -413,6 +413,25 @@ def diagnose(run, info, *, env=None):
     )
 
 
+def refuses_this_user(said):
+    """Whether docker's own words are that it runs and this user may not use it.
+
+    Only the socket the ``docker`` group opens counts, by its path: a denied config file, an
+    ssh login that failed or somebody else's rootless socket is not fixed by joining the
+    group. The words around the path differ between versions of docker.
+
+    Args:
+        said: What a failing `docker info` wrote to stderr.
+
+    Returns:
+        True when a line has both "permission denied" and that socket.
+    """
+    return any(
+        "permission denied" in line and "/run/docker.sock" in line
+        for line in said.lower().splitlines()
+    )
+
+
 def short_detail(diag):
     """One line for the preflight/doctor `docker` row."""
     if diag.reachable:

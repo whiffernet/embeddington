@@ -306,11 +306,15 @@ wizard can offer.
 <a id="emb-21"></a>
 ### EMB-21 — container runtime not reachable
 
-The runtime's daemon didn't answer within the wait window, or it's up but your user can't
-reach its socket yet (fresh Linux installs aren't in the `docker` group by default — the
-wizard offers `usermod -aG docker`, but that only takes effect after you log out and back
-in, or run `newgrp docker`). Start the daemon manually (OrbStack/Docker Desktop,
-`colima start`, or `sudo systemctl start docker`) or re-login, then re-run.
+The runtime's daemon didn't answer within the wait window. Start it manually (OrbStack/Docker
+Desktop, `colima start`, or `sudo systemctl start docker`), then re-run.
+
+**On Linux and WSL2, "Docker is running, but it refuses your user"** is something else: your user
+isn't in the `docker` group yet, which is normal on a fresh install. Add it with
+`sudo usermod -aG docker $USER`; the wizard offers that too. The group counts only after you log
+out and back in, or run `newgrp docker` for that one terminal. A program that is open already, such
+as an AI assistant, has to be started again too. Then re-run. Know what you grant: whoever is in that
+group can do anything on the computer, as with `sudo`.
 
 The error now carries what the client was actually doing — the socket it dialed, the
 active docker context, and the other contexts you have configured:
