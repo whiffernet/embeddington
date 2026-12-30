@@ -345,6 +345,18 @@ def test_a_store_that_hangs_costs_the_graph_only(ctx_factory, real_stores, monke
     assert [(g["points"], g["entities"], g["edges"]) for g in again["graph"]] == [(3, 2, 2)]
 
 
+def test_a_slow_query_gets_two_minutes_and_its_card_says_so(ctx_factory, real_stores, monkeypatch):
+    wire = StoreWire(monkeypatch)
+    metrics.collect(ctx_factory(run=_stack_run()), disk_usage=_disk)
+    assert {limit for store, limit in wire.asked if store == "ArangoDB"} == {60, 120}
+
+    wire.hung = {"ArangoDB queries"}
+    doc = metrics.collect(ctx_factory(run=_stack_run()), disk_usage=_disk)
+    summary = doc["unavailable"]["graph"]["summary"]
+    assert summary == "ArangoDB didn't answer within 120 seconds."
+    assert wire.asked.count(("ArangoDB", 120)) == 3  # two before; after the first wait no more
+
+
 def test_the_release_changes_keep_the_long_limits(ctx_factory, real_stores, monkeypatch):
     wire = StoreWire(monkeypatch)
     _endpoints, qdrant, arango = release_changes.connect_stores(ctx_factory())

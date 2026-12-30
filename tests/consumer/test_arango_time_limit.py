@@ -82,21 +82,60 @@ def silence(monkeypatch):
 
 
 READS = {
-    "counting entities": lambda arango: arango.entity_count(),
-    "counting edges": lambda arango: arango.edge_count(),
-    "a query": lambda arango: arango.count_edges_with_release("a"),
+    "counting entities": (lambda arango: arango.entity_count(), 60),
+    "counting edges": (lambda arango: arango.edge_count(), 60),
+    "a query": (lambda arango: arango.count_edges_with_release("a"), 120),
 }
 
 
-@pytest.mark.parametrize("read", READS.values(), ids=READS.keys())
-def test_a_read_with_a_limit_asks_once_and_says_that_it_ran_out(silence, read):
+@pytest.mark.parametrize(("read", "seconds"), READS.values(), ids=READS.keys())
+def test_a_read_with_a_limit_asks_once_and_says_that_it_ran_out(silence, read, seconds):
     """The library sends a GET twelve times, so the limit of one request is not that of a call."""
-    from requests.exceptions import ReadTimeout
+    from requests.exceptions import Timeout
 
     arango = writers.ArangoConsumerWriter.connect(URL, "db", "root", "pw", timeout=60)
-    with pytest.raises(ReadTimeout):
+    with pytest.raises(Timeout) as late:
         read(arango)
-    assert silence == [60]
+    assert silence == [seconds] and late.value.seconds == seconds
+
+
+@pytest.fixture
+def killed(monkeypatch):
+    """A server that ends every query, as for ``maxRuntime``: the options of each, in order."""
+    import io
+    import json
+
+    from urllib3.connectionpool import HTTPConnectionPool
+    from urllib3.response import HTTPResponse
+
+    seen: list = []
+
+    def answer(_pool, _conn, _method, _url, body=None, **_how):
+        seen.append(json.loads(body).get("options", {}))
+        doc = {"error": True, "code": 410, "errorNum": 1500, "errorMessage": "query killed"}
+        return HTTPResponse(io.BytesIO(json.dumps(doc).encode()), status=410, preload_content=False)
+
+    monkeypatch.setattr(HTTPConnectionPool, "_make_request", answer)
+    return seen
+
+
+def test_the_server_ends_a_query_before_the_reader_gives_up(killed):
+    """Else it would go on with a query nobody waits for, once more for every refresh."""
+    from requests.exceptions import Timeout
+
+    arango = writers.ArangoConsumerWriter.connect(URL, "db", "root", "pw", timeout=60)
+    with pytest.raises(Timeout) as late:
+        arango.count_edges_with_release("a")
+    assert [options["maxRuntime"] for options in killed] == [115]
+    assert late.value.seconds == 115
+
+
+def test_a_query_without_a_limit_may_run_on_and_its_end_is_the_servers_error(killed):
+    from arango.exceptions import AQLQueryExecuteError
+
+    with pytest.raises(AQLQueryExecuteError):
+        writers.ArangoConsumerWriter.connect(URL, "db", "root", "pw").count_edges_with_release("a")
+    assert "maxRuntime" not in killed[0]
 
 
 def test_a_server_that_takes_no_connection_is_asked_once_too(monkeypatch):

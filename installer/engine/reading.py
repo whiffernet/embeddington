@@ -83,7 +83,8 @@ class Reading:
         ctx: The context to read with. Every command it runs ends, and so does all that it
             started: after `COMMAND_SECONDS`, or the limit it is called with, ``run`` raises
             `runner.TimeoutExpired`.
-        store_seconds: How long one call to a store may take.
+        store_seconds: How long one call to a store may take. The metrics' queries to ArangoDB
+            have longer (`consumer.writers.AQL_READ_TIMEOUT`).
         unavailable: The card of what ran out, by section of the status document. A section
             has one, for what ran out first.
     """
@@ -149,10 +150,11 @@ def _late(exc: BaseException) -> tuple[str, SetupError] | None:
         store = _STORES.get((kind.__module__.partition(".")[0], kind.__name__))
         if store:
             name, service = store
+            seconds = getattr(raised, "seconds", STORE_SECONDS)  # a query has longer
             command = f"embeddington logs --service {service}"
             return "stack", SetupError(
                 "EMB-31",
-                f"{name} didn't answer within {STORE_SECONDS:g} seconds.",
+                f"{name} didn't answer within {seconds:g} seconds.",
                 f"{_BUSY}see what it says: {command}",
                 fix_command=command,
             )

@@ -210,7 +210,8 @@ class StoreWire:
     """The stores' real client libraries, with their servers played here. No socket is opened.
 
     Attributes:
-        hung: Which of the two never answers (``"Qdrant"``, ``"ArangoDB"``); it runs out at once.
+        hung: Which of the two never answers (``"Qdrant"``, ``"ArangoDB"``, or only its
+            ``"ArangoDB queries"``); it runs out at once.
         asked: Each request, in order: which store, and how many seconds it may take.
     """
 
@@ -235,7 +236,7 @@ class StoreWire:
         def arango(pool, _conn, method, url, **how):
             limit = how["timeout"].read_timeout
             self.asked.append(("ArangoDB", limit))
-            if "ArangoDB" in self.hung:
+            if "ArangoDB" in self.hung or (method == "POST" and "ArangoDB queries" in self.hung):
                 raise ReadTimeoutError(pool, url, "Read timed out.")
             names = ("entities_v2", "relationships_v2", "entities_v3", "relationships_v3")
             rows = [{"name": n, "status": 3, "type": 2, "isSystem": False} for n in names]
