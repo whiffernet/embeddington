@@ -1,10 +1,15 @@
 """The app shell: five themes, the saved theme, the theme picker, the size notice, quitting."""
 
+import dataclasses
+import threading
+
 import pytest
 from textual.command import CommandList, CommandPalette
 from textual.widgets import Button, Static
 
+from installer.engine import bundle, metrics, reading
 from installer.errors import SetupError
+from installer.runner import RunResult, TimeoutExpired
 from installer.tui.app import EmbeddingtonApp, SizeNotice, ThemePicker
 from installer.tui.bridge import Bridge, BridgeError
 from installer.tui.control import ControlCenter
@@ -20,7 +25,9 @@ from installer.tui.demo import CHECK_DOC, FakeBridge, FakeFlowRunner, result
 from installer.tui.install import InstallFlow, WelcomeScreen
 from installer.tui.review import ReviewModal
 from installer.tui.themes import DEFAULT_THEME, THEMES
+from tests.installer.conftest import StoreWire
 from tests.installer.tui.conftest import (
+    HOLD,
     HeldReads,
     mounted,
     on_top,
@@ -298,6 +305,11 @@ def test_q_quits_from_control():
 
 METRICS_TABS = (HomeTab, DataTab, ContainersTab, PathsTab, ReleasesTab)
 STATUS_TABS = (HomeTab, UpdatesTab, ClaudeTab, ReleasesTab)
+# The engine's own reads, before a test holds them: where each is, and what it is.
+REAL = {
+    "metrics": ("metrics.collect", metrics.collect),
+    "status": ("bundle.status_document", bundle.status_document),
+}
 
 
 class Engine:
@@ -378,6 +390,60 @@ def test_r_asks_the_engine_once_for_the_whole_app(engine):
         assert engine.reads() == (2, 2)
         assert read_numbers(app, "metrics", METRICS_TABS) == [2] * 5
         assert read_numbers(app, "status", STATUS_TABS) == [2] * 4
+
+    run_app(app, scenario)
+
+
+class Stuck:
+    """A ``run`` in which one command answers only once the test has mended it."""
+
+    def __init__(self, command) -> None:
+        self.command = command
+        self.mended = threading.Event()
+
+    def __call__(self, cmd, *, timeout=None, **_how):
+        if " ".join(cmd).startswith(self.command) and not self.mended.wait(timeout or HOLD):
+            assert timeout, f"{self.command} would hang for good"
+            raise TimeoutExpired(cmd, timeout)
+        return RunResult(0, "", "")
+
+
+@pytest.mark.parametrize(
+    ("command", "source", "tabs", "late"),
+    [
+        ("docker system df", "metrics", METRICS_TABS, {"volumes": None}),
+        ("docker info", "status", STATUS_TABS, {"docker": "not answering"}),
+    ],
+)
+def test_one_hanging_command_never_keeps_the_app_reading(
+    engine, monkeypatch, command, source, tabs, late
+):
+    """The tabs share one read, so without a limit all of them would wait, and `r` with them."""
+    StoreWire(monkeypatch)
+    monkeypatch.setattr(reading, "COMMAND_SECONDS", 0.2)
+    monkeypatch.setattr(reading, "VOLUMES_SECONDS", 0.2)
+    monkeypatch.setattr(f"installer.engine.{REAL[source][0]}", REAL[source][1])
+    stuck = Stuck(command)
+    engine.bridge.ctx = dataclasses.replace(engine.bridge.ctx, run=stuck)
+    consumer = engine.bridge.ctx.repo_root / "consumer"
+    consumer.mkdir(parents=True)
+    (consumer / ".env").write_text("ARANGO_ROOT_PASSWORD=pw\n")
+    engine.metrics.open_all()
+    engine.status.open_all()
+    app = EmbeddingtonApp(engine.bridge, FakeFlowRunner())
+
+    def shown():
+        docs = [app.screen.query_one(tab).data[source] for tab in tabs]
+        docs = [doc[0] if isinstance(doc, tuple) else doc for doc in docs]
+        return [{k: (doc if k in doc else doc["stack"])[k] for k in late} for doc in docs]
+
+    async def scenario(pilot):
+        await all_read(pilot)
+        assert shown() == [late] * len(tabs)
+        stuck.mended.set()
+        await press_within(pilot, "r")
+        await wait_until(pilot, lambda: late not in shown())
+        await all_read(pilot)
 
     run_app(app, scenario)
 

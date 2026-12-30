@@ -135,6 +135,15 @@ def test_a_store_that_hangs_leaves_only_the_contents_unknown(machine, monkeypatc
     assert wire.asked.count((hung, 60)) == 1
 
 
+def test_the_card_is_about_what_ran_out_first(machine, monkeypatch):
+    """With the runtime stuck the stores don't answer either; the runtime is what to look at."""
+    StoreWire(monkeypatch, "Qdrant", "ArangoDB")
+    ctx, _run = machine("docker")
+    late = reading.Reading(ctx)
+    bundle._read_status(late)
+    assert "docker info" in late.unavailable["stack"]["summary"]
+
+
 def test_git_that_hangs_while_new_code_is_stuck_claims_no_edits(machine, monkeypatch):
     StoreWire(monkeypatch)
     stuck = {"at": "2026-12-05T00:00:00Z", "pull": "failed"}

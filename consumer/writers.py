@@ -20,6 +20,7 @@ from arango.exceptions import (
 from arango.http import DefaultHTTPClient
 from qdrant_client import models as qmodels
 from requests import Session
+from requests.exceptions import ConnectTimeout, Timeout
 
 from consumer import qdrant_key
 from embeddington.errors import EmbeddingtonError
@@ -172,6 +173,16 @@ class _AskOnce(DefaultHTTPClient):
     def create_session(self, host: str) -> Session:
         """Return a plain session, which sends each request once."""
         return Session()
+
+    def send_request(self, *args, **how):
+        """Send a request; a connection that isn't made in time is a timeout too.
+
+        The library would take it for a refused one, and its error doesn't say which it was.
+        """
+        try:
+            return super().send_request(*args, **how)
+        except ConnectTimeout as exc:
+            raise Timeout(str(exc)) from exc
 
 
 class QdrantConsumerWriter:

@@ -99,6 +99,24 @@ def test_a_read_with_a_limit_asks_once_and_says_that_it_ran_out(silence, read):
     assert silence == [60]
 
 
+def test_a_server_that_takes_no_connection_is_asked_once_too(monkeypatch):
+    """A stuck server stops accepting. To the library that is a refusal, which it tries again."""
+    from requests.exceptions import Timeout
+    from urllib3.connectionpool import HTTPConnectionPool
+    from urllib3.exceptions import ConnectTimeoutError
+
+    seen: list = []
+
+    def no_connection(_pool, conn, _method, _url, **how):
+        seen.append(how["timeout"].connect_timeout)
+        raise ConnectTimeoutError(conn, "timed out")
+
+    monkeypatch.setattr(HTTPConnectionPool, "_make_request", no_connection)
+    with pytest.raises(Timeout):
+        writers.ArangoConsumerWriter.connect(URL, "db", "root", "pw", timeout=60).entity_count()
+    assert seen == [60]
+
+
 def test_without_a_limit_of_its_own_a_call_is_repeated_as_before(silence):
     with pytest.raises(ConnectionError):
         writers.ArangoConsumerWriter.connect(URL, "db", "root", "pw").entity_count()
