@@ -814,8 +814,7 @@ class _Job:
             )
         except SetupError as err:
             if err.code == "EMB-62" and kind.startswith("schedule-"):
-                # A Mac's schedule that can't be changed from here: said, not a failed run.
-                self.receipt.append(f"{err.code}: {err.friendly} {err.fix}")
+                self.schedule_stuck(err)
             else:
                 self.error(err)
             return None
@@ -836,8 +835,16 @@ class _Job:
                 f"Answer {answered[0]} yourself to ask for it again."
             )
         else:
-            self.receipt.append(f"Nothing to change for {kind}: it's already in place.")
+            self.in_place(kind)
         return proposal
+
+    def in_place(self, kind):
+        """Receipt a change that has nothing left to do."""
+        self.receipt.append(f"Nothing to change for {kind}: it's already in place.")
+
+    def schedule_stuck(self, err):
+        """Receipt a Mac's schedule that can't be changed from here: said, not a failed run."""
+        self.receipt.append(f"{err.code}: {err.friendly} {err.fix}")
 
 
 def check_folder(ctx, answers, given):
@@ -1248,28 +1255,53 @@ def _update_time(plan, answers):
     return question["default"] if question else DEFAULT_UPDATE_TIME
 
 
+def _on_macs_cron(ctx, time, named, run, job):
+    """``updates=on`` on a Mac whose crontab has our line: it stays there, on cron.
+
+    Moving it to launchd is a change of its own, which the updates offer. A time given by
+    name is set at once, as `settings set updates.time` does.
+    """
+    where = {"platform": ctx.platform, "home": ctx.home}
+    if not named or {schedule.line_time(run), schedule.installed_time(run, **where)} == {time}:
+        job.in_place("schedule-install")
+    else:
+        try:
+            schedule.set_time(run, ctx.repo_root, time, which=ctx.which, env=ctx.env, **where)
+        except SetupError as err:
+            job.schedule_stuck(err)
+            return
+        job.receipt.append(f"Nightly updates: on, now at {time}.")
+    if named:
+        settings.remember(ctx, "updates.time", time)
+
+
 def _after_the_run(ctx, plan, answers, steps, run, job):
     """After a run that finished: Claude, then the preview-first changes the answers ask for.
 
-    ``updates=on`` proposes the schedule; ``updates=off`` given by name is saved, or, with a
-    nightly update scheduled, proposes removing it (the schedule is only read). A
-    ``path_entry=no`` given by name is kept too, so that no update asks either again (#246).
+    ``updates=on`` proposes the schedule, except on a Mac that is on cron (`_on_macs_cron`);
+    ``updates=off`` given by name is saved, or, with a nightly update scheduled, proposes
+    removing it (the schedule is only read). A ``path_entry=no`` given by name is kept too, so
+    that no update asks either again (#246).
     """
     _claude_code_line(answers, job)
     _desktop(ctx, answers, steps, run, job)
     updates = answers.get("updates")
     if updates == "on":
         time = _update_time(plan, answers)
-        if _TIME_ANSWER in job.given and answers[_TIME_ANSWER] != "other":
-            # Saved at once, as `settings set updates.time` does, so that a later run that
-            # proposes the schedule again asks for this time and not for an older one.
-            settings.remember(ctx, "updates.time", time)
-        job.propose(
-            "schedule-install",
-            {"time": time},
-            "Keep embeddington up to date every night.",
-            answered=("updates", _TIME_ANSWER),
-        )
+        named = _TIME_ANSWER in job.given and answers[_TIME_ANSWER] != "other"
+        if schedule.on_cron_on_a_mac(run, platform=ctx.platform, home=ctx.home):
+            _on_macs_cron(ctx, time, named, run, job)
+        else:
+            if named:
+                # Saved at once, as `settings set updates.time` does, so that a later run that
+                # proposes the schedule again asks for this time and not for an older one.
+                settings.remember(ctx, "updates.time", time)
+            job.propose(
+                "schedule-install",
+                {"time": time},
+                "Keep embeddington up to date every night.",
+                answered=("updates", _TIME_ANSWER),
+            )
     elif updates == "off" and "updates" in job.given:
         # Only when said by name: a defaulted "off" leaves the schedule as it is, and is no "no".
         # A Mac's crontab that can't be read may still run the update: don't call it off.
@@ -1333,7 +1365,8 @@ def apply_install(ctx, plan, answers, *, deps=None, on_step=None):
       server passes its check, without waiting (a defaulted one skips a Desktop already
       wired or said no to); ``config`` proposes ``desktop-config``.
     - ``updates=on`` proposes ``schedule-install`` at ``updates_time`` (one given by name
-      is saved as ``updates.time``); ``updates=off`` given by name proposes
+      is saved as ``updates.time``). A Mac whose crontab has our line keeps it, and a time
+      given by name is set there at once. ``updates=off`` given by name proposes
       ``schedule-remove`` when a nightly update is scheduled; ``path_entry=yes`` proposes
       ``path-entry``.
 
