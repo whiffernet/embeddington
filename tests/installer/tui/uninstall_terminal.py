@@ -85,6 +85,9 @@ from tests.installer.tui.conftest import (  # noqa: E402
 )
 from tests.installer.uninstall_box import READS, Box, StrictRun  # noqa: E402
 
+# A suite started in the background by a script passes on an ignored Ctrl-C.
+signal.signal(signal.SIGINT, signal.default_int_handler)
+
 MODE = sys.argv[2]
 box = Box(FOLDER)
 before = box.files()
