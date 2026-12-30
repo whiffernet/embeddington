@@ -1,10 +1,14 @@
 """Shared fakes for installer tests. No real subprocess/network/docker anywhere."""
 
+import os
 import plistlib
+import shutil
+import subprocess
+from pathlib import Path
 
 import pytest
 
-from installer import launchd, port_owner, runner
+from installer import cli, launchd, port_owner, runner
 from installer.runner import RunResult
 
 
@@ -39,6 +43,47 @@ def posts(monkeypatch):
 
     monkeypatch.setattr(runner, "http_post", refuse, raising=False)
     return sent
+
+
+@pytest.fixture
+def nothing_real(tmp_path, monkeypatch):
+    """For a test that goes through an uninstall: whatever it gets wrong, nothing real happens.
+
+    No program starts, no folder is deleted, no file outside tmp_path is removed or replaced,
+    this process isn't replaced, the real steps can't be built, and the clone is one in tmp_path.
+    The stores' ports are closed by the guard for all tests.
+    """
+    reached = []
+    inside = tmp_path.resolve()
+
+    def refuse(name):
+        def refused(*args, **_kwargs):
+            reached.append(f"{name}{args}")
+            raise AssertionError(f"a test reached the real {name}")
+
+        return refused
+
+    def only_inside(name, real):
+        def guarded(*paths, **how):
+            # A path relative to an open folder can't be judged, so it isn't allowed either.
+            if how or not all(Path(p).resolve().is_relative_to(inside) for p in paths):
+                refuse(name)(*paths, *how.items())
+            return real(*paths)
+
+        return guarded
+
+    no_program = refuse("subprocess.Popen")
+    monkeypatch.setattr(subprocess.Popen, "__init__", lambda _self, *args, **_: no_program(*args))
+    monkeypatch.setattr(shutil, "rmtree", refuse("shutil.rmtree"))
+    for name in ("execv", "execve", "execvp", "execvpe", "system", "posix_spawn", "posix_spawnp"):
+        monkeypatch.setattr(os, name, refuse(f"os.{name}"))
+    for name in ("remove", "unlink", "rmdir", "rename", "replace"):
+        monkeypatch.setattr(os, name, only_inside(f"os.{name}", getattr(os, name)))
+    monkeypatch.setattr(runner, "run", refuse("runner.run"))
+    monkeypatch.setattr(cli, "_production_deps", refuse("cli._production_deps"))
+    monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path / "repo")
+    yield reached
+    assert reached == []
 
 
 class FakeRun:
