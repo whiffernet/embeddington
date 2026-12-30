@@ -2403,7 +2403,11 @@ def _menu(console, deps, st, args, input_fn, on_step=None):
         "This box already has embeddington. What'll it be?",
         [
             ("u", "Update — get the latest (data, config, small fixes). Start here."),
-            ("r", "Repair — search broken or a container won't start? Full rebuild + re-verify."),
+            (
+                "r",
+                "Repair — search broken or a container won't start? Re-checks every part and "
+                "fixes what's broken.",
+            ),
             ("x", "Uninstall — remove embeddington (interactive, per-item)"),
             ("q", "Quit"),
         ],

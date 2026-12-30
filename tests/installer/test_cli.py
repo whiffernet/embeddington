@@ -1681,6 +1681,18 @@ def test_a_present_command_target_is_not_resynced():
     assert "embeddington status | update | start | check" in text
 
 
+def test_the_menu_says_when_to_pick_repair_and_what_it_does():
+    from rich.console import Console
+
+    con = Console(record=True, width=200)
+    rec = Recorder(state=ALL_GOOD)
+    assert cli.main([], console=con, deps=make_deps(rec), input_fn=lambda: "q") == 0
+    assert (
+        "Repair — search broken or a container won't start? "
+        "Re-checks every part and fixes what's broken."
+    ) in con.export_text()
+
+
 def test_menu_quit_writes_nothing():
     rec = Recorder(state=ALL_GOOD)
     out = console()
