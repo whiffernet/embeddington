@@ -845,6 +845,24 @@ def test_mac_an_off_is_saved_though_the_crontab_cant_be_read(ctx_factory, agent)
     assert run.verbs() == (["bootout"] if agent else [])
 
 
+@pytest.mark.parametrize("to", ["on", "off"])
+def test_mac_turning_updates_on_or_off_ends_a_waiting_move(ctx_factory, to):
+    ctx = person(ctx_factory, MacRun(cron_job(ctx_factory)))
+    move = pending.propose(ctx, "schedule-move", {}, why="")
+    settings.set_value(ctx, "updates.enabled", to)
+    assert waiting(ctx) == [] and pending.get(ctx, move.id).status == "withdrawn"
+
+
+def test_mac_the_fix_of_a_failed_load_can_be_run(ctx_factory):
+    run = MacRun(OTHERS, bootstrap=[5])
+    ctx = person(ctx_factory, run)
+    error = refused(lambda: settings.set_value(ctx, "updates.enabled", "on"))
+    assert error.fix_command == TURN_ON
+    settings.set_value(ctx, "updates.enabled", "on")
+    assert launchd.installed_time(ctx.home) == "06:00"
+    assert settings.load(ctx)["updates.enabled"] == "on"
+
+
 def test_mac_an_off_that_cant_write_the_crontab_is_not_saved(ctx_factory):
     run = MacRun(cron_job(ctx_factory), fail_write=True)
     ctx = person(ctx_factory, run)

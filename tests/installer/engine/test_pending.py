@@ -665,6 +665,27 @@ def test_prepare_applies_nothing(ctx_factory, fake):
     assert prepared.preview.title == "Fake {'a': '1'}"
 
 
+@pytest.mark.parametrize("how", ["applied", "already done"])
+def test_a_kind_ends_the_kinds_it_names_whatever_their_params(ctx_factory, fake, monkeypatch, how):
+    monkeypatch.setattr(type(fake), "ends", ("fake-older",), raising=False)
+    for kind in ("fake-older", "fake-other"):
+        waits = type(fake)()
+        waits.kind = kind
+        monkeypatch.setitem(changes.REGISTRY, kind, waits)
+    ctx = ctx_factory(interactive=True, input_fn=lambda _p="": "y")
+    ended = pending.propose(ctx, "fake-older", {}, why="w")
+    kept = pending.propose(ctx, "fake-other", {}, why="w")
+    p = pending.propose(ctx, "fake-thing", {"a": "1"}, why="w")
+    fake.done = how == "already done"
+    assert pending.approve(ctx, p.id).status == "applied"
+    got = pending.get(ctx, ended.id)
+    assert (got.status, got.result) == (
+        "withdrawn",
+        f"withdrawn: {p.id} (fake-thing of 1) was approved",
+    )
+    assert pending.get(ctx, kept.id).status == "pending"
+
+
 def test_prepare_when_already_done_is_emb82(ctx_factory, fake):
     ctx, p = _fake_proposal(ctx_factory)
     fake.done = True

@@ -269,6 +269,7 @@ class ScheduleInstall:
     level = Level.PREVIEW_FIRST
     one_waiting = True  # there is one line, so a proposal for another time replaces this one
     setting = ("updates.enabled", "on")
+    ends = ("schedule-move",)  # on or off is the newer choice; the offer to move is moot
 
     def _time(self, params):
         """The validated ``"HH:MM"`` in params, after checking nothing else was passed."""
@@ -387,6 +388,7 @@ class ScheduleRemove:
     kind = "schedule-remove"
     level = Level.PREVIEW_FIRST
     setting = ("updates.enabled", "off")
+    ends = ("schedule-move",)  # see ScheduleInstall.ends
 
     def preview(self, ctx, params):
         """Describe the change as it would happen now.

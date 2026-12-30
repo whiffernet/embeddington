@@ -18,7 +18,7 @@ NEXT_LOGIN = "They start the next time you log in on this Mac's desktop."
 AGENT_PATH = f"~/Library/LaunchAgents/{launchd.LABEL}.plist"
 _REMOVE_LINE = "Remove the embeddington line yourself with `crontab -e`."
 _LINE_THERE = "The embeddington line in your crontab is still there."
-_TURN_ON = "embeddington settings set updates.enabled on"
+_TURN_ON = launchd.TURN_ON
 LINE_MAY_RUN = (
     "Your crontab couldn't be read, so an embeddington line in it may still run: look with "
     "`crontab -e`."

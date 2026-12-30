@@ -4,6 +4,7 @@ import os
 import plistlib
 import shlex
 import stat
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -375,6 +376,41 @@ def test_refresh_from_the_agent_itself_never_calls_launchctl(tmp_path):
     assert refresh(run, tmp_path, env=env, time="09:15") == "refreshed"
     assert run.calls == []
     assert launchd.installed_time(tmp_path) == "09:15"
+
+
+def test_refresh_under_another_xpc_name_reloads_the_agent(tmp_path):
+    """A Terminal window on a Mac has XPC_SERVICE_NAME=0."""
+    install(Launchctl(), tmp_path)
+    run = Launchctl()
+    env = {"XPC_SERVICE_NAME": "0"}
+    assert refresh(run, tmp_path, env=env, time="09:15") == "refreshed"
+    assert run.verbs() == ["enable", "bootout", "bootstrap"]
+
+
+@pytest.mark.parametrize("broken", ["enable", "bootstrap"])
+@pytest.mark.parametrize(
+    "change, again",
+    [
+        (install, "embeddington settings set updates.enabled on"),
+        (
+            partial(refresh, strict=True, time="09:15"),
+            "embeddington settings set updates.time 09:15",
+        ),
+        (partial(refresh, strict=True, env={"EMBEDDINGTON_HOME": "/new"}), "embeddington update"),
+    ],
+    ids=["turned on", "new time", "renewed"],
+)
+def test_a_failed_load_names_the_command_to_run_again(tmp_path, change, again, broken):
+    if change is not install:
+        install(Launchctl(), tmp_path)
+    rc = 127 if broken == "enable" else 5
+    with pytest.raises(SetupError) as raised:
+        change(Launchctl(**{broken: RunResult(rc, "", "no")}), tmp_path)
+    assert raised.value.fix == (
+        f"Run `{again}` from a Terminal window on the Mac's desktop. If it still fails, "
+        "`launchctl`'s message above says why."
+    )
+    assert raised.value.fix_command == again
 
 
 def test_a_failed_refresh_raises_only_when_strict(tmp_path):

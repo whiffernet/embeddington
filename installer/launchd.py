@@ -23,6 +23,8 @@ _SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 _IN_PROGRESS = 37
 _RETRIES = 5
 _UNCHANGED = "so the launchd agent wasn't changed."
+TURN_ON = "embeddington settings set updates.enabled on"
+_TURN_OFF = "embeddington settings set updates.enabled off"
 # `bootout` came first, so a failed reload of the old agent leaves nothing loaded.
 _OFF = (
     "and the old schedule couldn't be loaded again: the launchd agent is off until the next "
@@ -165,15 +167,17 @@ def _file_error(path, err):
     )
 
 
-def _launchctl_error(command, res):
+def _launchctl_error(command, res, again):
+    """EMB-62 for a `launchctl` that failed; ``again`` is what the person can run again."""
     # Redact first, then cut, so a cut can't leave a credential the scrub no longer sees.
     said = redact_urls(res.err or res.out or "").strip()
     reason = " ".join(said.split())[-200:] or "no message"
     return SetupError(
         "EMB-62",
         f"`{command}` exited {res.rc} ({reason}), {_UNCHANGED}",
-        "Run this again from a Terminal window on the Mac's desktop. If it still fails, "
+        f"Run `{again}` from a Terminal window on the Mac's desktop. If it still fails, "
         "`launchctl`'s message above says why.",
+        fix_command=again,
         evidence=Evidence(command, res.rc, said[-200:]),
     )
 
@@ -189,21 +193,21 @@ def _bootstrap(run, path, domain, sleep):
     return res
 
 
-def _load(run, path, uid, sleep):
+def _load(run, path, uid, sleep, again):
     """Make launchd use the file at ``path``; return the outcome. Raises EMB-62."""
     domain = _domain(uid)
     target = f"{domain}/{LABEL}"
     # A label that was ever disabled can't be bootstrapped until it is enabled again.
     enabled = run(["launchctl", "enable", target])
     if enabled.rc == 127:
-        raise _launchctl_error("launchctl enable", enabled)
+        raise _launchctl_error("launchctl enable", enabled, again)
     # Without a desktop login, launchd loads the file by itself at the next one.
     if not desktop_login(run, uid=uid):
         return "installed-next-login"
     run(["launchctl", "bootout", target])  # fails when the job isn't loaded: fine
     res = _bootstrap(run, path, domain, sleep)
     if res.rc != 0:
-        raise _launchctl_error("launchctl bootstrap", res)
+        raise _launchctl_error("launchctl bootstrap", res, again)
     return "installed"
 
 
@@ -237,6 +241,7 @@ def install(
     home=None,
     uid=None,
     sleep=clock.sleep,
+    again=TURN_ON,
 ):
     """Write the agent and load it, without asking anything.
 
@@ -249,6 +254,7 @@ def install(
         home: The user's home directory (default: Path.home()).
         uid: The user's id (default: os.getuid()).
         sleep: time.sleep-compatible; injected in tests.
+        again: The command an error tells the person to run again.
 
     Returns:
         "installed", or "installed-next-login" when nobody is logged in on the desktop:
@@ -269,13 +275,15 @@ def install(
     except OSError as err:
         raise _file_error(path, err) from err
     try:
-        return _load(run, path, uid, sleep)
+        return _load(run, path, uid, sleep, again)
     except SetupError as err:
         # Only `bootstrap` fails after `bootout` has unloaded the old job.
         unloaded = err.evidence.command == "launchctl bootstrap"
         ending = _take_back(run, path, before, ours, unloaded, _domain(uid), sleep)
         friendly = err.friendly.removesuffix(_UNCHANGED) + ending
-        raise SetupError(err.code, friendly, err.fix, evidence=err.evidence) from err
+        raise SetupError(
+            err.code, friendly, err.fix, fix_command=err.fix_command, evidence=err.evidence
+        ) from err
 
 
 def _stays_loaded(run, target, sleep):
@@ -310,7 +318,7 @@ def remove(run, *, home=None, uid=None, sleep=clock.sleep):
     target = f"{_domain(uid)}/{LABEL}"
     res = run(["launchctl", "bootout", target])
     if res.rc == 127:
-        err = _launchctl_error("launchctl bootout", res)
+        err = _launchctl_error("launchctl bootout", res, _TURN_OFF)
         said = f"{err.friendly} Its file is still at {path}."
         fix = f"Delete {path} yourself, then log out of the Mac and in again."
         raise SetupError(err.code, said, fix, evidence=err.evidence)
@@ -324,7 +332,7 @@ def remove(run, *, home=None, uid=None, sleep=clock.sleep):
             f"macOS still runs the nightly update. Its file is still at {path}.",
             f"Run `{fix}`, then delete {path}.",
             fix_command=fix,
-            evidence=_launchctl_error("launchctl bootout", res).evidence,
+            evidence=_launchctl_error("launchctl bootout", res, _TURN_OFF).evidence,
         )
     try:
         path.unlink(missing_ok=True)
@@ -399,6 +407,10 @@ def refresh(
             home=home,
             uid=uid,
             sleep=sleep,
+            # With a schedule there, turning it on again would change nothing.
+            again=f"embeddington settings set updates.time {time}"
+            if time
+            else "embeddington update",
         )
     except SetupError:
         if strict:
