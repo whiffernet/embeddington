@@ -15,6 +15,7 @@ from consumer import (
     updater,
     writers,
 )
+from embeddington.errors import ManifestError
 from embeddington.format import bundle as bundle_mod
 from embeddington.format import records
 from embeddington.format.manifest import sha256_file
@@ -116,6 +117,37 @@ def test_fresh_install_calls_baseline_then_applies_diffs(
     assert result["baseline"]["tag"] == "baseline-2026-06"  # entry surfaced for messaging
     assert cursor_store.read_cursor(cursor_path) == "a7b8"
     assert set(fake_qdrant_client.points) == {"pt-e5f6", "pt-a7b8"}
+
+
+@pytest.mark.parametrize("name", ["../x", "/etc/x", "a/b", "", "."])
+@pytest.mark.parametrize("held", [None, "c3d4"])
+def test_a_bad_asset_name_late_in_the_chain_stops_it_before_the_first_download(
+    tmp_path, fake_qdrant_client, fake_arango_db, name, held
+):
+    """The manifest is published data, and a diff's name becomes a path (issue #191)."""
+    rc, manifest = _setup(tmp_path)
+    manifest["diffs"][-1]["asset"] = name
+    downloads = []
+    rc.fetch_manifest = lambda *_a, **_k: manifest
+    rc.download_asset = lambda *args: downloads.append(args)
+    cursor_path, work = tmp_path / "state" / ".cursor", tmp_path / "work"
+    if held:
+        cursor_store.write_cursor(cursor_path, held)
+    before = {p for p in tmp_path.rglob("*") if p.is_file()}
+
+    with pytest.raises(ManifestError, match="not a plain file name"):
+        updater.update(
+            rc,
+            writers.QdrantConsumerWriter(fake_qdrant_client, "technology"),
+            writers.ArangoConsumerWriter(fake_arango_db),
+            cursor_path,
+            work_dir=work,
+            baseline_importer=downloads.append,
+        )
+
+    after = {p for p in tmp_path.rglob("*") if p.is_file()}
+    assert downloads == [] and {p.name for p in after - before} <= {"install.lock"}
+    assert cursor_store.read_cursor(cursor_path) == held
 
 
 def test_up_to_date_is_noop(tmp_path, fake_qdrant_client, fake_arango_db):

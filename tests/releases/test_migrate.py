@@ -1318,7 +1318,7 @@ def test_dump_arango_database_runs_arangodump_as_the_user_and_masks_the_password
     assert fx.CANARY not in rendered and restore_ops.REDACTED in rendered
     assert "login failed" in rendered
     (cmd,) = seen
-    assert cmd[cmd.index("--server.password") + 1] == fx.CANARY  # the tool still gets it
+    assert fx.CANARY not in " ".join(cmd)
     assert cmd[cmd.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"  # files stay ours
     assert f"{(tmp_path / 'arango').resolve()}:/dump" in cmd  # written, so not read-only
     assert "arangodump" in cmd and cmd[cmd.index("--server.database") + 1] == "technology_kg"

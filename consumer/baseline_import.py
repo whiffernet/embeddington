@@ -29,6 +29,7 @@ Plan-3b ops.
 from pathlib import Path
 
 from consumer.fetcher import discard
+from consumer.releases.index import asset_path
 
 GRAPH_NAME = "servicenow_graph_v2"
 
@@ -66,6 +67,9 @@ def import_baseline(
         dict {"head_sha", "chunk_text_status"}: the baseline's head_sha (to seed the
         local cursor) and the lexical index's resulting status (to report to the user;
         never raised for a degraded status -- see ``ensure_lexical_index``'s contract).
+
+    Raises:
+        ManifestError: The tag or an asset's name is not a plain file name.
     """
     work = Path(work_dir)
     tag = baseline_entry["tag"]
@@ -79,13 +83,15 @@ def import_baseline(
     #
     # It also keeps cleanup off any path the user chose: --work-dir can point anywhere, so
     # "empty the work directory" is not ours to do. This directory is.
-    scratch = work / f"baseline-{tag}"
-    scratch.mkdir(parents=True, exist_ok=True)
-
+    # Its name and the assets' come from the manifest, so all are checked before anything.
+    scratch = asset_path(work, f"baseline-{tag}")
     q_asset = baseline_entry["assets"]["qdrant"]
     a_asset = baseline_entry["assets"]["arango"]
-    q_zst = download_asset(tag, q_asset, scratch / q_asset, baseline_entry["sha256"]["qdrant"])
-    a_zst = download_asset(tag, a_asset, scratch / a_asset, baseline_entry["sha256"]["arango"])
+    q_dest, a_dest = asset_path(scratch, q_asset), asset_path(scratch, a_asset)
+    scratch.mkdir(parents=True, exist_ok=True)
+
+    q_zst = download_asset(tag, q_asset, q_dest, baseline_entry["sha256"]["qdrant"])
+    a_zst = download_asset(tag, a_asset, a_dest, baseline_entry["sha256"]["arango"])
 
     dump_dir = decompress(a_zst)
 
