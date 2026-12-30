@@ -278,7 +278,7 @@ def _patch_arango_client(monkeypatch, fake_db):
     import arango
 
     class _FakeClient:
-        def __init__(self, hosts):
+        def __init__(self, hosts, **_options):
             pass
 
         def db(self, name, username, password):

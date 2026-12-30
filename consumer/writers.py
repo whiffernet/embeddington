@@ -27,6 +27,7 @@ _ERR_DOCUMENT_NOT_FOUND = 1202
 _ERR_COLLECTION_NOT_FOUND = 1203
 _ERR_DATABASE_NOT_FOUND = 1228
 QDRANT_TIMEOUT = 300  # seconds per Qdrant call: a large release's delete or scroll page is slow
+ARANGO_TIMEOUT = 1800  # seconds per ArangoDB call: a slow computer needs minutes to read a release
 AQL_CURSOR_TTL = 3600  # seconds an AQL cursor lives between batches: a release walk is long
 
 # Fields the store owns; a read-modify-write must not send them back.
@@ -136,6 +137,24 @@ def _is_absence(exc: ArangoServerError) -> bool:
         _ERR_COLLECTION_NOT_FOUND,
         _ERR_DATABASE_NOT_FOUND,
     )
+
+
+def arango_client(url: str):
+    """Make the client for an ArangoDB server; every connection to one is made here.
+
+    A query that isn't streamed answers only when its whole result is ready, and that grows
+    with the release. The library gives up after 60 seconds unless it is told otherwise, which
+    a slow computer passed while a baseline's edges were read.
+
+    Args:
+        url: Base URL of the ArangoDB server.
+
+    Returns:
+        An ``ArangoClient`` whose requests may each take ``ARANGO_TIMEOUT`` seconds.
+    """
+    from arango import ArangoClient
+
+    return ArangoClient(hosts=url, request_timeout=ARANGO_TIMEOUT)
 
 
 class QdrantConsumerWriter:
@@ -495,10 +514,8 @@ class ArangoConsumerWriter:
         Returns:
             An ArangoConsumerWriter connected to the given database.
         """
-        from arango import ArangoClient
-
         return cls(
-            ArangoClient(hosts=url).db(db_name, username=username, password=password),
+            arango_client(url).db(db_name, username=username, password=password),
             entities=entities,
             relationships=relationships,
         )

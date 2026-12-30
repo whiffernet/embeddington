@@ -1371,7 +1371,9 @@ def test_drop_search_view_drops_the_named_view_and_tolerates_its_absence(monkeyp
 
     made = []
     monkeypatch.setattr(
-        arango, "ArangoClient", lambda hosts: made.append(_FakeArango(hosts)) or made[-1]
+        arango,
+        "ArangoClient",
+        lambda hosts, **_options: made.append(_FakeArango(hosts)) or made[-1],
     )
 
     restore_ops.drop_search_view("http://a:8529", "technology_kg", "root", fx.CANARY, "v_search")
@@ -1385,14 +1387,16 @@ def test_collection_counts_counts_the_named_collections_present(monkeypatch):
     monkeypatch.setattr(
         arango,
         "ArangoClient",
-        lambda hosts: _FakeArango(hosts, collections={"entities_v3": 5, "other": 9}),
+        lambda hosts, **_options: _FakeArango(hosts, collections={"entities_v3": 5, "other": 9}),
     )
     counts = restore_ops.collection_counts(
         "http://a:8529", "db", "root", fx.CANARY, ["entities_v2", "entities_v3"]
     )
     assert counts == {"entities_v3": 5}
 
-    monkeypatch.setattr(arango, "ArangoClient", lambda hosts: _FakeArango(hosts, missing_db=True))
+    monkeypatch.setattr(
+        arango, "ArangoClient", lambda hosts, **_options: _FakeArango(hosts, missing_db=True)
+    )
     assert restore_ops.collection_counts("http://a:8529", "db", "root", fx.CANARY, ["x"]) == {}
 
 
