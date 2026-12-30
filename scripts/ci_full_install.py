@@ -14,8 +14,9 @@ and stops at the first thing that isn't right:
 4. ``embeddington update`` onto a newer commit, which may not ask again, and the check again,
    in the background and followed the same way; then once more, in the foreground, onto one
    that changes the search model, whose container alone is replaced;
-5. on a Mac, the move of the nightly update from a crontab line to launchd, approved as a
-   person does it, and then one run that launchd starts;
+5. on a Mac, whether a run that cron starts can see the desktop login, then the move of the
+   nightly update from a crontab line to launchd, approved as a person does it, and then one
+   run that launchd starts;
 6. ``embeddington uninstall`` with the data: nothing may be left.
 
 While a run is followed, the job's log gets a line with the time whenever its step or its last
@@ -74,6 +75,8 @@ ASK_EVERY = 10
 FAILED_LOOKS = 3
 # The uninstall leaves its own folder to a script that starts a second later.
 GONE_TIMEOUT = PATIENCE * 30
+# cron starts its jobs on the minute: two chances, and some to spare.
+CRON_WAIT = 150
 # Only a Mac has launchd.
 MAC = sys.platform == "darwin"
 # The installer's own names, written out here: this script doesn't import it.
@@ -509,7 +512,8 @@ def nightly(m):
     """On a Mac, move the nightly update from cron to launchd and have launchd run it.
 
     The crontab is first made what an older version leaves behind: our line, beside a line
-    that isn't ours. On Linux cron stays, and its job isn't tried.
+    that isn't ours. Before that, cron itself is asked what it sees. On Linux cron stays, and
+    its job isn't tried.
     """
     if not MAC:
         print("    nothing to do on this machine: cron's job isn't tried")
@@ -522,6 +526,7 @@ def nightly(m):
             "nobody is logged in on this Mac's desktop, so launchd can't be tried"
         ) from None
     tab = m.work / "crontab"
+    _cron_sees_the_login(m, domain, tab)
     tab.write_text(
         f"{FOREIGN_LINE}\n30 3 * * * PATH=/usr/local/bin:$PATH; cd {shlex.quote(str(m.clone))} "
         "&& set -a && . consumer/.env && set +a && .venv/bin/embeddington-setup --yes "
@@ -533,6 +538,32 @@ def nightly(m):
     _moved(m, f"{domain}/{LABEL}")
     _run_by_launchd(m, f"{domain}/{LABEL}")
     check(m)
+
+
+def _cron_sees_the_login(m, domain, tab):
+    """Look that a run cron starts can tell whether somebody is logged in on the desktop.
+
+    An older Mac is offered the move only by a run that can, and most of its runs are cron's.
+    On a machine where cron starts nothing this isn't tried.
+    """
+    answer = m.work / "seen-by-cron"
+    tab.write_text(
+        f"{FOREIGN_LINE}\n* * * * * /bin/launchctl print {domain} > /dev/null 2>&1; "
+        f"echo $? > {shlex.quote(str(answer))}\n"
+    )
+    m.run("crontab", tab, timeout=QUICK_TIMEOUT)
+    end = time.monotonic() + CRON_WAIT
+    while not (code := (_text(answer) or "").strip()):  # the file is there before its text is
+        left = end - time.monotonic()
+        if left <= 0:
+            print("    cron didn't run here, so whether it sees the desktop login isn't tried")
+            return
+        time.sleep(min(ASK_EVERY, left))
+    if code != "0":
+        raise Wrong(
+            "a run that cron starts can't see the desktop login, so an older Mac is never "
+            "offered the move"
+        )
 
 
 def _agent(m):

@@ -104,6 +104,13 @@ if me == "crontab":
         print(tab.read_text(), end="")
     else:
         tab.write_text(pathlib.Path(args[0]).read_text())
+        # cron's part: a job of every minute has run, and what it writes is there. Its program
+        # is never started: it is named by its full path, so it would be a Mac's real one.
+        for line in tab.read_text().splitlines():
+            if line.startswith("* * * * * ") and fault != "cron-idle":
+                (world / "every-minute").write_text(tab.read_text())
+                code = "125" if fault == "cron-blind" else "0"
+                pathlib.Path(shlex.split(line)[-1]).write_text(code + "\n")
 elif me == "plutil":
     sys.exit(1 if fault == "plist-refused" else 0)
 elif me == "launchctl":
@@ -717,6 +724,7 @@ def mac(world, monkeypatch):
     """The same machine, taken for a Mac."""
     monkeypatch.setattr(ci, "MAC", True)
     monkeypatch.setattr(ci, "COMMAND_TIMEOUT", 20)
+    monkeypatch.setattr(ci, "CRON_WAIT", 5)
     return world
 
 
@@ -746,6 +754,10 @@ def test_a_mac_moves_from_cron_and_launchd_runs_the_update(mac, capfd):
         f"30 3 * * * PATH=/usr/local/bin:$PATH; cd {clone} && set -a && . consumer/.env && "
         "set +a && .venv/bin/embeddington-setup --yes >> $HOME/embeddington-update.log 2>&1\n"
     )
+    asks = f"{FOREIGN}* * * * * /bin/launchctl print gui/{uid} > /dev/null 2>&1; echo $? > "
+    probe = (mac.state / "every-minute").read_text()
+    assert probe.startswith(asks) and probe.count("\n") == 2
+    assert "cron didn't run here" not in out
     assert (mac.state / "crontab-before").read_text() == FOREIGN + old
     assert (mac.state / "crontab").read_text() == FOREIGN
     asked = _calls(mac, "embeddington")
@@ -758,8 +770,44 @@ def test_a_mac_moves_from_cron_and_launchd_runs_the_update(mac, capfd):
     assert _calls(mac, "plutil") == [["-lint", str(plist)]]
 
 
+def test_a_mac_whose_cron_never_runs_goes_on_without_that_check(mac, capfd, monkeypatch):
+    monkeypatch.setattr(ci, "CRON_WAIT", 0.05)
+    assert _run(mac, "cron-idle") == 0
+    assert "cron didn't run here, so whether it sees the desktop login isn't tried" in (
+        capfd.readouterr().out
+    )
+    assert (mac.state / "crontab").read_text() == FOREIGN
+
+
+def test_crons_answer_is_waited_for_and_an_empty_file_is_none_yet(tmp_path, monkeypatch):
+    m = ci.Machine(ROOT, {"PATH": os.defpath}, tmp_path)
+    monkeypatch.setattr(m, "run", lambda *_a, **_k: "")
+    answer, waited = tmp_path / "seen-by-cron", []
+
+    def sleep(seconds):
+        waited.append(seconds)
+        answer.write_text("" if len(waited) == 1 else "0\n")
+
+    monkeypatch.setattr(ci.time, "sleep", sleep)
+    ci._cron_sees_the_login(m, "gui/501", tmp_path / "crontab")
+    assert waited == [ci.ASK_EVERY] * 2
+
+
+def test_cron_is_given_150_seconds_and_no_more(tmp_path, monkeypatch, capsys):
+    m = ci.Machine(ROOT, {"PATH": os.defpath}, tmp_path)
+    monkeypatch.setattr(m, "run", lambda *_a, **_k: "")
+    now = [1000.0]
+    monkeypatch.setattr(ci, "ASK_EVERY", 40)
+    monkeypatch.setattr(ci.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(ci.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    ci._cron_sees_the_login(m, "gui/501", tmp_path / "crontab")
+    assert now[0] == 1150 and "cron didn't run here" in capsys.readouterr().out
+
+
 NIGHTLY_FAULTS = {
     "no-desktop": "nobody is logged in on this Mac's desktop, so launchd can't be tried",
+    "cron-blind": "a run that cron starts can't see the desktop login, so an older Mac is never "
+    "offered the move",
     "approve-fails": "exit code 3",
     "no-plist": "the agent's file isn't there",
     "plist-refused": "plutil -lint",
@@ -788,13 +836,19 @@ RUN_FAULTS = list(NIGHTLY_FAULTS)[list(NIGHTLY_FAULTS).index("run-never-starts")
 def test_each_way_the_nightly_update_can_be_wrong_is_named(mac, capfd, monkeypatch, fault, said):
     if fault in ("run-never-starts", "run-hangs"):
         monkeypatch.setattr(ci, "COMMAND_TIMEOUT", 1)
+    if fault == "dies-early":
+        monkeypatch.setattr(ci, "COMMAND_TIMEOUT", 10)
+    start = time.monotonic()
     if fault in ("run-never-starts", "run-hangs"):
         (mac.home / "embeddington-update.log").write_text(
             "".join(f"nightly line {n};\n" for n in range(100))
         )
     assert _run(mac, fault) == 1
+    took = time.monotonic() - start
     failed, out = _failure(capfd)
     assert failed.startswith("FAIL nightly: ") and said in failed
+    if fault == "dies-early":
+        assert took < 10  # a run that is over isn't waited for until the limit
     if fault == "no-desktop":
         assert not _calls(mac, "crontab")
     if fault == "run-hangs":
