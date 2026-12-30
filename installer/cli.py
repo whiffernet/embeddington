@@ -532,7 +532,10 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
             ),
             running=lambda: state.running_services(run, repo_root),
         ),
-        "git_pull": lambda _c: run(["git", "-C", str(repo_root), "pull", "--ff-only"]),
+        # With `pull.rebase` on, git would refuse to pull when any file in the clone is edited.
+        "git_pull": lambda _c: run(
+            ["git", "-C", str(repo_root), "pull", "--ff-only", "--no-rebase"]
+        ),
         "own_edits": lambda **how: _own_edits(_engine_context(repo_root, args, run), **how),
         "ensure_docker": lambda console, assume_yes, input_fn: docker_ladder.ensure_docker(
             console,

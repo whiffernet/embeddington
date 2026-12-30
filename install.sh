@@ -873,7 +873,8 @@ if [ -d "$DIR/.git" ]; then
   else
     say "Existing install found at $DIR — refreshing (the wizard will offer update/repair/uninstall)."
   fi
-  if git -C "$DIR" pull --ff-only; then
+  # With pull.rebase on, git would refuse to pull when any file in the clone is edited.
+  if git -C "$DIR" pull --ff-only --no-rebase; then
     PULL_OUTCOME="ok"
   else
     # Continuing is right — a clone that cannot fast-forward still installs and still

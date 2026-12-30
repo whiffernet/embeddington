@@ -825,6 +825,22 @@ def test_an_offer_that_cannot_be_kept_does_not_stop_the_update(update, person, r
     assert "approve" not in text and "Data:" in text
 
 
+@pytest.mark.parametrize("newer", ["a", "b"])
+@pytest.mark.parametrize("setting", ["pull.rebase", "branch.main.rebase"])
+def test_somebody_whose_git_rebases_on_a_pull(update, person, repos, setting, newer):
+    """git then refuses a pull with any edit in the clone, before it fetches."""
+    repos.git(repos.clone, "config", "--global", setting, "true")
+    repos.edit("a")
+    repos.release(newer, fetch=False)
+    text = update()
+    if newer == "a":
+        assert f"Your own edits in 1 file {SAID}" in text and len(waiting(person)) == 1
+    else:
+        assert "git pull failed" not in text and waiting(person) == []
+        assert (repos.clone / "b").read_text().endswith("new\n")
+    assert repos.status() == ["M a"]
+
+
 XCRUN = "xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools)"
 
 

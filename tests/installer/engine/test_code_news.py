@@ -282,7 +282,10 @@ def test_an_update_at_the_same_moment(ctx, repos, tmp_path, first):
 
     jobs = {
         "news": lambda: look(ctx),
-        "update": lambda: run(["git", "-C", str(repos.clone), "pull", "--ff-only"], env=repos.env),
+        "update": lambda: run(
+            ["git", "-C", str(repos.clone), "pull", "--ff-only", "--no-rebase"],
+            env=repos.env,
+        ),
     }
     second = "update" if first == "news" else "news"
     with ThreadPoolExecutor() as pool:
