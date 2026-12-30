@@ -20,7 +20,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.screen import Screen
 from textual.widget import Widget
-from textual.widgets import Footer, Static, TabbedContent, TabPane
+from textual.widgets import Footer, Static, TabbedContent, TabPane, Tabs
 
 from installer.tui.control.claude import ClaudeTab
 from installer.tui.control.common import (
@@ -149,6 +149,9 @@ class ControlCenter(Screen):
         Args:
             nav_id: One of the ids in `NAV`.
         """
+        # A selected widget in the tab that closes hands the selection to its neighbour there,
+        # and that opens the old tab again.
+        self.set_focus(self.query_one(Tabs), scroll_visible=False)
         self.query_one(TabbedContent).active = f"tab-{nav_id}"
 
     def _home_is_open(self) -> bool:
