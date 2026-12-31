@@ -120,6 +120,7 @@ def _engine_error_factories():
     """One instance of every error class consumer/releases/errors.py defines."""
     return {
         rel_errors.ReleaseNotOffered: lambda: rel_errors.ReleaseNotOffered("zz"),
+        rel_errors.ReleaseEmptied: lambda: rel_errors.ReleaseEmptied("b", offered=True),
         rel_errors.ReleaseNotHeld: lambda: rel_errors.ReleaseNotHeld("b"),
         rel_errors.LastReleaseRefused: lambda: rel_errors.LastReleaseRefused("a"),
         rel_errors.ReleaseCheckFailed: lambda: rel_errors.ReleaseCheckFailed(
@@ -771,6 +772,38 @@ def test_a_readd_the_update_asked_for_is_not_done_until_it_runs(ctx_factory, tmp
     current.held["a"].last_update = {"at": fx.NOW, "outcome": "needs-readd", "applied": 0}
     state_mod.save(stack.state_dir, current)
     assert not changes.REGISTRY["release-readd"].is_done(ctx_factory(), {"release": "a"})
+
+
+def test_a_readd_is_done_once_an_update_filled_the_release_again(ctx_factory, tmp_path):
+    """The nightly update proposed it, then a person's update brought the data back (#266)."""
+    stack = sized_stack(tmp_path, "a")
+    current = state_mod.load(stack.state_dir)
+    for outcome, done in (("failed", False), ("refilled", True)):
+        current.held["a"].last_update = {"at": fx.NOW, "outcome": outcome, "applied": 0}
+        state_mod.save(stack.state_dir, current)
+        assert changes.REGISTRY["release-readd"].is_done(ctx_factory(), {"release": "a"}) is done
+
+
+@pytest.mark.parametrize("gone", [("a",), ("a", "b")])
+def test_the_readd_preview_asks_for_the_room_the_add_asks_for(
+    ctx_factory, tmp_path, monkeypatch, gone
+):
+    """On a Mac an install whose data is all gone needs a first add's room (#266)."""
+    from consumer.releases import add as add_mod
+
+    monkeypatch.setattr(add_mod, "_on_mac", lambda: True)
+    stack = sized_stack(tmp_path, "a", "b")
+    use(monkeypatch, stack)
+    current = state_mod.load(stack.state_dir)
+    if len(gone) == 2:
+        stack.qclient.points.clear()
+        for docs in stack.live.collections.values():
+            docs.clear()
+    needed = add_mod.disk_needed(stack.index.get("a"), first=len(gone) == 2)
+    found, _free = release_changes._disk(
+        stack.recorder.ops(), wiring(stack), stack.index.get("a"), current
+    )
+    assert found == needed
 
 
 def test_migrate_and_undo_are_done_by_the_state(ctx_factory, tmp_path):

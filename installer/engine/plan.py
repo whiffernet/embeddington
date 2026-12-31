@@ -1263,10 +1263,10 @@ def brought_up_to_date(result, *, forced=False):
     """The sentence that names the newer data an import brought to an install that had data.
 
     It names only what is whole: a release's updates, a release that was added because the
-    install follows the current one, and on the single-release feed the updates and a new
-    baseline. A release that failed isn't named, also when it broke off after its first
-    update: its own lines say what happened. Nor is one the first install chose and couldn't
-    add until now: it wasn't there to bring up to date.
+    install follows the current one, one whose data was gone and was downloaded again, and on
+    the single-release feed the updates and a new baseline. A release that failed isn't named,
+    also when it broke off after its first update: its own lines say what happened. Nor is one
+    the first install chose and couldn't add until now: it wasn't there to bring up to date.
 
     Args:
         result: What ``import_step.run_import`` returned, or None when it didn't end.
@@ -1286,6 +1286,8 @@ def brought_up_to_date(result, *, forced=False):
                 named.append(f"{row['release']} ({_updates(row['applied'])})")
             elif row["outcome"] == "added" and row["release"] not in first_adds:
                 named.append(f"{row['release']} (added)")
+            elif row["outcome"] == "refilled":
+                named.append(f"{row['release']} (downloaded again)")
         return f"Your data was brought up to date: {', '.join(named)}." if named else None
     baseline = result.get("mode") == "baseline"
     updates = [_updates(result["applied"])] if result.get("applied") else []

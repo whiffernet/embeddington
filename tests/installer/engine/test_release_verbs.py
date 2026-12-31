@@ -146,6 +146,26 @@ def test_list_json_is_one_releases_document(rig):
     assert doc["default"] == "current" and doc["searches"] == "a" and doc["newest"] == "a"
 
 
+def test_list_says_when_the_data_of_a_held_release_is_gone(rig):
+    """#266: "0 points" alone reads like a small release."""
+    rig.held("a", "b")
+    assert "is gone" not in rig.run("releases", "list").said
+    points = rig.stack.qclient.points
+    for key in [k for k, p in points.items() if p["payload"]["release"] == "b"]:
+        del points[key]
+    said = " ".join(rig.run("releases", "list").said.split())
+    assert "its data is gone from your stores; `embeddington update` in a terminal" in said
+    doc = rig.run("releases", "list", "--json").doc
+    assert {h["name"]: h["emptied"] for h in doc["held"]} == {"a": False, "b": True}
+    marker = state_mod.restoring_path(rig.stack.state_dir, "b")
+    marker.write_text("{}\n")  # an add of it stopped: that has its own words
+    assert "is gone" not in rig.run("releases", "list").said
+    rig.stack.live.server_error = (503, "starting", 503)
+    marker.unlink()
+    doc = rig.run("releases", "list", "--json").doc
+    assert {h["name"]: h["emptied"] for h in doc["held"]} == {"a": None, "b": None}
+
+
 def test_list_flags_an_incomplete_release(rig):
     """R33: last_update.incomplete is shown as a badge."""
     rig.held("a", "b")

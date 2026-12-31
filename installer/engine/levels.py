@@ -62,7 +62,9 @@ def actor(env, *, interactive):
     """Name who is running this, for logs and messages. It gives nobody more rights.
 
     An update also goes by it: only a run of "you" forgets the files that a stopped update may
-    have left cut off, once it has named them (`halfway.settle`).
+    have left cut off, once it has named them (`halfway.settle`), and only such a run downloads a
+    release again whose data is gone from the stores, unless it is a repair
+    (`installer.cli._may_refill`).
 
     Args:
         env: Environment mapping.

@@ -45,7 +45,7 @@ CODES = {
     "EMB-41": "download failed (network)",
     "EMB-42": "asset checksum mismatch",
     "EMB-43": "populated store with no cursor — refusing to re-restore (guard)",
-    "EMB-44": "proof-of-life query returned zero",
+    "EMB-44": "a store is empty or can't be queried, or a held release is gone from it",
     "EMB-45": "updater error (chain gap, schema version, ...)",
     "EMB-46": "release not offered by the index, or not held by this install",
     "EMB-47": "refused to drop the only release this install holds",
@@ -76,10 +76,11 @@ CODES = {
 }
 
 # The errors an unattended repair clears once their cause is gone, each one shown by a test in
-# tests/installer/engine/test_repair.py, which also shows why these are not here: EMB-21 (a
-# repair doesn't start a container runtime) and EMB-44 (it doesn't fill emptied stores).
+# tests/installer/engine/test_repair.py, which also shows why EMB-21 is not here: a repair doesn't
+# start a container runtime. EMB-44 is for an install that holds releases, where a repair downloads
+# what is gone from the stores.
 # EMB-51 and EMB-52 are never kept in the errors list: an update warns of them.
-REPAIRABLE: frozenset[str] = frozenset({"EMB-31", "EMB-32", "EMB-41", "EMB-42"})
+REPAIRABLE: frozenset[str] = frozenset({"EMB-31", "EMB-32", "EMB-41", "EMB-42", "EMB-44"})
 # The runs whose steps a repair does again. A change to the releases, for one, is not in it.
 _REPAIRED_FLOWS = frozenset({"install", "update", "repair", "start"})
 

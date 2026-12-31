@@ -215,6 +215,13 @@ def _held_rows(state_dir, current, qdrant, arango, offering, unsure=None):
             code = release_cards.outcome_code(
                 str(last["error_code"]), str(module) if module else None
             )
+        incomplete = _incomplete(
+            state_dir, name, last, offered=offering is None or name in offering
+        )
+        emptied = None  # not known
+        if counts is not None:  # an add or a drop that stopped has words of its own
+            nothing = not (counts["points"] and counts["entities"])
+            emptied = nothing and not incomplete["incomplete"]
         rows.append(
             {
                 "name": name,
@@ -222,7 +229,8 @@ def _held_rows(state_dir, current, qdrant, arango, offering, unsure=None):
                 "cursor": h.cursor,
                 "last_update": h.last_update,
                 "last_update_code": code,
-                **_incomplete(state_dir, name, last, offered=offering is None or name in offering),
+                **incomplete,
+                "emptied": emptied,
                 "counts": counts or {"points": None, "entities": None, "edges": None},
                 "counts_unknown": counts is None,
             }
@@ -364,6 +372,12 @@ def _show_list(ctx, doc):
             else f"{c['points']} points, {c['entities']} entities, {c['edges']} edges"
         )
         _say(ctx, f"  {h['name']}  {h['mode']}  {counted}{badge}")
+        if h["emptied"]:
+            _say(
+                ctx,
+                f"    its data is gone from your stores; `{release_cards.GET_IT_BACK}` in a "
+                "terminal downloads it again",
+            )
         last = h["last_update"] or {}
         if last:
             line = f"    last updated {last.get('at', '?')}: {last.get('outcome', '?')}"

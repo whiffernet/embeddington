@@ -182,12 +182,10 @@ def test_plain_ok_run_is_not_waiting(tmp_path):
 
 
 def test_recording_trouble_never_changes_the_outcome(tmp_path, monkeypatch, capsys):
-    from installer.engine import levels
-
     def boom(*a, **k):
         raise RuntimeError("no")
 
-    monkeypatch.setattr(levels, "actor", boom)
+    monkeypatch.setattr(history, "record", boom)
     deps = make_deps(Recorder(state=ALL_GOOD))
     assert cli.main(["--update"], console=_console(), deps=deps, input_fn=lambda: "") == 0
     assert len(capsys.readouterr().err.strip().splitlines()) == 1

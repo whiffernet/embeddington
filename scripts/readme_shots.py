@@ -683,7 +683,7 @@ def _install_deps(machine, console, stills):
         )
         stills.save(console, "check", title)
 
-    def run_import(con, repo_root, password, *, repo, force_baseline, choose_releases):
+    def run_import(con, repo_root, password, *, repo, force_baseline, choose_releases, refill):
         # Empty stores and no cursor: the fresh install's path, which shows the wizard's
         # release picker (choose_releases) and adds each release chosen.
         return import_step.run_import(

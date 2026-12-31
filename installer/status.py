@@ -407,7 +407,12 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
         fix.append(_docker_fix(st))
     elif "down" in (qdrant, arango, embed):
         fix.append("Bring the stack up with: embeddington start")
-    if stores_populated is False:
+    emptied = st.releases_emptied if stores_populated is not None else None
+    if emptied:
+        fix.append(
+            f"The data of {', '.join(emptied)} is gone from your stores. Run: embeddington update"
+        )
+    elif stores_populated is False:
         fix.append("The graph looks empty. Run: embeddington-setup (choose Repair)")
     if tier in ("stale", "very-stale"):
         fix.append(f"Updates are {days} days old. Run: embeddington update")
@@ -439,7 +444,11 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
             f"An install stopped before it added {names}; the next run adds them (to cancel "
             f"one: embeddington releases drop <name>). Run: {rerun}"
         )
+    if releases is not None:
+        releases["emptied"] = None if emptied is None else list(emptied)
     for failure in (releases or {}).get("repeated_failures", []):
+        if failure["release"] in (emptied or ()):
+            continue  # said above
         fix.append(
             f"{failure['release']} failed the same way {failure['repeats']} updates in a row. "
             "Run: embeddington update, and follow the card it shows"
@@ -576,6 +585,11 @@ def render_status(console, status, now=None):
         graph = "not checked (the stores couldn't be read)"
     else:
         graph = "populated" if stack["stores_populated"] else "empty"
+    releases = status.get("releases") or {}
+    if stack["stores_populated"] and releases.get("emptied"):
+        graph += f", but the data of {escape(', '.join(releases['emptied']))} is gone"
+    elif stack["stores_populated"] and releases.get("emptied", ()) is None:
+        graph += " (not every release could be checked)"
     console.print(f"  Graph:    {graph}")
     if stack["network_open"] is not None:
         console.print(f"  Network:  {network_access.who_can_connect(stack['network_open'])}")

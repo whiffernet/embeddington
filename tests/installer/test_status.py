@@ -964,3 +964,52 @@ def test_a_stopped_run_whose_end_cannot_be_told_keeps_its_line(tmp_path, last_ru
     (tmp_path / "state" / "background" / "progress.jsonl").unlink()
     ran(tmp_path, 20)
     assert len(rendered(tmp_path)) == 1
+
+
+# --- a release whose data is gone from the stores (#266) -----------------------------------
+
+
+def _collect_emptied(tmp_path, gone, **state):
+    _release_state(tmp_path, brazil=("follow-current", {}), zurich=("pinned", {}))
+    held = replace(UP, release_install=True, releases_held=("brazil", "zurich"))
+    return collect(tmp_path, rec=Recorder(state=replace(held, releases_emptied=gone, **state)))
+
+
+def test_status_names_the_release_that_is_gone_and_what_brings_it_back(tmp_path):
+    got = _collect_emptied(tmp_path, ("zurich",))
+    assert got["releases"]["emptied"] == ["zurich"]
+    assert got["stack"]["stores_populated"] is True  # the other one is there
+    (line,) = [line for line in got["fix"] if "zurich" in line]
+    assert "is gone from your stores" in line and line.endswith("Run: embeddington update")
+    shown = _shown(got)
+    assert "Graph:    populated, but the data of zurich is gone" in shown and line in shown
+
+
+def test_status_says_one_thing_when_everything_is_gone(tmp_path):
+    got = _collect_emptied(tmp_path, ("brazil", "zurich"), stores_populated=False)
+    assert len(got["fix"]) == 1 and "brazil, zurich" in got["fix"][0]
+    assert "Graph:    empty" in _shown(got)
+
+
+def test_status_with_every_release_there_says_nothing_of_it(tmp_path):
+    got = _collect_emptied(tmp_path, ())
+    assert got["releases"]["emptied"] == [] and got["fix"] == []
+    assert "Graph:    populated\n" in _shown(got)
+
+
+@pytest.mark.parametrize("how", [{}, {"stores_read": False}])
+def test_status_doesnt_call_a_release_gone_or_there_when_nobody_knows(tmp_path, how):
+    got = _collect_emptied(tmp_path, None, **how)
+    assert got["releases"]["emptied"] is None and got["fix"] == []
+    if not how:
+        assert "Graph:    populated (not every release could be checked)" in _shown(got)
+
+
+def test_a_release_that_stays_gone_isnt_also_told_as_one_that_keeps_failing(tmp_path):
+    last = {"outcome": "failed", "error_code": "ReleaseEmptied", "repeats": 3}
+    last["error_module"] = "consumer.releases.errors"
+    _release_state(tmp_path, brazil=("follow-current", last))
+    held = replace(UP, release_install=True, releases_held=("brazil",))
+    got = collect(tmp_path, rec=Recorder(state=replace(held, releases_emptied=("brazil",))))
+    assert got["releases"]["repeated_failures"][0]["code"] == "EMB-44"
+    assert len(got["fix"]) == 1

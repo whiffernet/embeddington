@@ -85,6 +85,21 @@ def test_a_repair_reports_the_installs_steps_in_order(broken):
     assert {step for step, _state in seen} == set(INSTALL_STEPS)
 
 
+@pytest.fixture
+def nightly(monkeypatch):
+    """The runs of this test have nobody at them, as the nightly update has."""
+    from installer.engine import levels
+
+    for name in ("CLAUDECODE", "EMBEDDINGTON_ACTOR"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(levels, "is_interactive", lambda *_a: False)
+
+    def run(b):
+        return cli.main(["--yes"], console=console(), deps=b.deps, input_fn=lambda: "")
+
+    return run
+
+
 # ---- in the set ----------------------------------------------------------------------------
 
 
@@ -158,10 +173,53 @@ def _release_install(b, tmp_path, *held):
     """Give ``b`` the real import on fake stores holding ``held``, and the real last check."""
     held_stack = sized_stack(tmp_path / "stack", *held)
     b.deps["run_import"] = real_import(held_stack, tmp_path)
-    b.deps["proof_of_life"] = lambda _console: import_step.proof_of_life(
-        held_stack.qdrant.point_count, held_stack.arango.entity_count
+
+    def gone():
+        return import_step.emptied_releases(
+            held_stack.state_dir, held_stack.qdrant, held_stack.arango
+        )
+
+    b.deps["proof_of_life"] = lambda _console, **how: import_step.proof_of_life(
+        held_stack.qdrant.point_count, held_stack.arango.entity_count, gone, **how
     )
     return held_stack
+
+
+@pytest.mark.parametrize("held", [("a",), ("a", "b")])
+def test_emb44_a_repair_fills_stores_that_were_emptied(broken, tmp_path, nightly, held):
+    """The nightly update only says it, with the card whose Repair brings the data back."""
+    b = broken()
+    held_stack = _release_install(b, tmp_path, *held)
+    assert clean(apply(b, *REPAIR))
+    whole = held_stack.tagging()
+    held_stack.qclient.points.clear()
+
+    assert nightly(b) == 1
+    assert held_stack.qclient.points == {}
+    card = journaled(b)
+    assert card["code"] == "EMB-44" and repair_helps(card["code"], card["flow"])
+
+    doc = apply(b, *REPAIR)
+    assert clean(doc) and held_stack.tagging() == whole
+    said = f"Your data was brought up to date: {', '.join(f'{n} (downloaded again)' for n in held)}"
+    assert any(line.startswith(said) for line in doc["receipt"])
+    assert clean(apply(b, *REPAIR)) and nightly(b) == 0
+
+
+def test_emb44_a_repair_names_a_release_that_is_gone_while_another_is_there(
+    broken, tmp_path, monkeypatch
+):
+    """The issue's trap, where the fill fails: neither store is empty, yet nothing is clean."""
+    b = broken()
+    held_stack = _release_install(b, tmp_path, "a", "b")
+    points = held_stack.qclient.points
+    for key in [k for k, p in points.items() if p["payload"]["release"] == "b"]:
+        del points[key]
+    feed = held_stack.feeds.pop("b")
+    doc = apply(b, *REPAIR)
+    assert codes(doc) == ["EMB-41"] and doc["errors"][0]["summary"].startswith("The data of b is")
+    held_stack.set_feed(feed)
+    assert clean(apply(b, *REPAIR))
 
 
 def _damaged(feed):
@@ -225,17 +283,6 @@ def test_emb21_a_repair_does_not_start_a_container_runtime(broken):
     assert codes(apply(b, *REPAIR)) == ["EMB-21"]
     assert "compose" not in b.rec.order
     assert "EMB-21" not in REPAIRABLE
-
-
-def test_emb44_a_repair_does_not_fill_stores_that_were_emptied(broken, tmp_path):
-    """The feed's position still says up to date, so nothing is downloaded and it fails again."""
-    b = broken()
-    held_stack = _release_install(b, tmp_path, "a")
-    assert clean(apply(b, *REPAIR))
-    held_stack.qclient.points.clear()
-    for _again in range(2):
-        assert codes(apply(b, *REPAIR)) == ["EMB-44"]
-    assert "EMB-44" not in REPAIRABLE
 
 
 def test_a_failed_add_by_hand_is_not_offered_a_repair():
@@ -401,7 +448,7 @@ def test_a_run_outside_the_app_stops_a_repair_as_it_stops_an_update(broken, tmp_
 
 
 def test_the_set_holds_registered_codes_and_nothing_unproven():
-    assert REPAIRABLE == {"EMB-31", "EMB-32", "EMB-41", "EMB-42"}
+    assert REPAIRABLE == {"EMB-31", "EMB-32", "EMB-41", "EMB-42", "EMB-44"}
     assert REPAIRABLE <= set(errors.CODES)
 
 
