@@ -368,7 +368,7 @@ your distribution.
 context that a removed runtime left behind, and the runtime isn't. The wizard and the install plan
 offer to install one. If you have one in an unusual place, start it and re-run.
 
-**"docker is set to use ..."** with another runtime that "is here" means that you need no install.
+**"docker uses ..."** with another runtime that "is here" means that you need no install.
 Your runtime may even be running; docker asks somewhere else. The message gives the
 `docker context use` line for it. If `DOCKER_HOST` or `DOCKER_CONTEXT` is set, it beats that line:
 unset it first, also in the file where your shell sets it, and re-run in a new terminal.
@@ -377,7 +377,11 @@ unset it first, also in the file where your shell sets it, and re-run in a new t
 still have a runtime. The message names the sign: a docker context, `DOCKER_HOST`, a rootless Docker,
 Podman, the socket or service file of Docker Engine, or a folder or command of Docker Desktop or
 Rancher Desktop. If you have it, start it and re-run. If not, install one: the install plan offers
-that as the other choice.
+that as the other choice. A command is named only for what was found on your computer.
+
+**With Podman**, docker has to ask Podman's socket. Start that socket, and set `DOCKER_HOST` to its
+address if docker isn't set to it yet. The system's socket of Podman lets only root in; your user has
+a socket of its own.
 
 `embeddington status`, `logs` and `metrics` say the same about each of these as the installer does.
 When docker's answer doesn't tell which it is, they only say that the runtime didn't answer.
@@ -408,7 +412,8 @@ Docker Desktop (a GUI download it can't script). Follow the printed steps or ins
 a runtime yourself, then re-run.
 
 **"The docker command is missing"** on a Mac with Colima: Colima doesn't bring the `docker` command.
-The first of the printed steps installs it.
+The first of the printed steps installs it with Homebrew. Without Homebrew, install that first, or
+use OrbStack or Docker Desktop, which bring the command.
 
 **"The app isn't in your Applications folder"**: Homebrew still counts OrbStack as installed after
 you dragged it to the Trash, so it installs nothing. Put the app back, or run
