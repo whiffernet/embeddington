@@ -1139,8 +1139,10 @@ class Machine(MapRun):
         listing: Whether listing them "works", "fails" or comes "late".
         stores: Each store's state: "clean", "foreign" (with somebody else's data in it),
             "refused" (it doesn't let us in), "down", "stranger" (another server on its port,
-            whose contents look like ours), or for ArangoDB "twin" (a stranger that takes our
-            password).
+            whose contents look like ours), "silent" (it answers too late), or for ArangoDB
+            "twin" (a stranger that takes our password) or "starting".
+        ps_fails: Whether compose can't say which services run.
+        crontab: The crontab.
         in_use: The volumes that something else holds on to.
         last: The commands of the last uninstall.
     """
@@ -1153,6 +1155,8 @@ class Machine(MapRun):
         self.stores = {"Qdrant": qdrant, "ArangoDB": arango}
         self.in_use = set()
         self.registered = True
+        self.ps_fails = False
+        self.crontab = cron_line(folder)
         self.last = []
         folder.mkdir(exist_ok=True)
         _seed_shim(folder)
@@ -1163,9 +1167,11 @@ class Machine(MapRun):
             case ["claude", "mcp", "get"]:
                 return RunResult(0 if self.registered else 1, "", "")
             case ["claude", "mcp", "remove"]:
-                self.registered = False
+                self.registered = reply.rc != 0
             case ["docker", "compose", "exec"]:  # asked only about what answers in ours' place
                 return RunResult(7, "", "")
+            case ["docker", "compose", "ps"] if self.ps_fails:
+                return RunResult(1, "", "no answer")
             case ["docker", "compose", "ps"]:
                 ours = [n for n, now in self.stores.items() if now not in ("down", *NOT_OURS)]
                 services = {"Qdrant": "qdrant", "ArangoDB": "arango"}
@@ -1199,6 +1205,10 @@ class Machine(MapRun):
     def http(self, url, timeout=5):
         store = "Qdrant" if ":6333" in url else "ArangoDB"
         now = self.stores[store]
+        if now == "silent":
+            raise TimeoutError("timed out")
+        if now == "starting":
+            return 503, ""
         if now == "down" or (url.endswith("/telemetry") and now != "stranger"):
             raise ConnectionRefusedError("nobody there")
         if store == "ArangoDB":
@@ -1211,22 +1221,26 @@ class Machine(MapRun):
         now = self.stores["ArangoDB"]
         if now == "down":
             raise ConnectionAbortedError("Can't connect to host(s) within limit (3)")
-        if now == "refused":
+        if now in ("refused", "silent", "starting"):
             _locked_out()
         return ["technology_kg", "_system"] + ["somebody_elses"] * (now == "foreign")
 
-    def uninstall(self, really=True):
-        """Run it unattended; returns what was removed from disk, and the text in one line."""
+    def uninstall(self, really=True, answers=None):
+        """Run it, unattended without ``answers``.
+
+        Returns:
+            What was removed from disk, and the text in one line.
+        """
         before = len(self.calls)
         _, rec, out = drive(
             self.folder,
-            [],
-            assume_yes=True,
+            answers or [],
+            assume_yes=answers is None,
             really=really,
             run=self,
             http_get=self.http,
             list_databases=self.databases,
-            crontab=cron_line(self.folder),
+            crontab=self.crontab,
         )
         self.last = joined(self)[before:]
         return rec, " ".join(out.split())
@@ -1311,6 +1325,92 @@ def test_data_that_wasnt_looked_into_keeps_everything_until_it_was(tmp_path, mac
     machine.start()
     rec, said = machine.uninstall()
     assert machine.removed_it_all(rec) and "Kept: nothing" in said and "FAILED" not in said
+
+
+WAIT = "wait a minute and check that `docker compose ps` answers in the consumer folder"
+
+
+@pytest.mark.parametrize(
+    ("why", "way"),
+    [
+        *((why, way) for why in ("starting", "silent") for way in ("a person", "--yes")),
+        *((why, "both flags") for why in ("starting", "silent", "compose can't say")),
+    ],
+)
+def test_a_store_that_couldnt_be_checked_isnt_called_a_stranger(tmp_path, why, way):
+    """It is most likely the person's own, so closing it is the wrong advice."""
+    machine = Machine(tmp_path)
+    if why == "starting":
+        machine.stores["ArangoDB"] = "starting"
+    elif why == "silent":
+        machine.stores = {"Qdrant": "silent", "ArangoDB": "silent"}
+    else:
+        machine.ps_fails = True
+    answers = ["n"] * 8 if way == "a person" else None
+    rec, said = machine.uninstall(really=way == "both flags", answers=answers)
+
+    assert "I couldn't check that what answers on their ports is this install's" in said
+    assert "another server" not in said and "close what answers" not in said
+    assert machine.data() == set(BOTH)
+    if way == "both flags":
+        assert machine.kept_it_all(rec) and f"To remove everything, {WAIT}, {START}, " in said
+    elif way == "--yes":
+        assert f"Data volumes KEPT: {WAIT}, then uninstall again." in said
+    else:
+        assert f"{WAIT.capitalize()}, then re-run the uninstall. Or proceed knowing" in said
+
+
+@pytest.mark.parametrize("way", ["a person", "--yes", "both flags"])
+def test_a_stranger_is_still_called_one(tmp_path, way):
+    machine = Machine(tmp_path, qdrant="stranger")
+    answers = ["n"] * 8 if way == "a person" else None
+    _, said = machine.uninstall(really=way == "both flags", answers=answers)
+    assert "may be another server" in said and "couldn't check" not in said
+    assert (STRANGER in said) is (way != "a person")
+
+
+NIGHTLY, CLAUDE = "The nightly update is removed.", "Claude's connection is removed."
+
+
+@pytest.mark.parametrize(
+    ("change", "claim"),
+    [
+        ({}, "The nightly update and Claude's connection are removed."),
+        ({"crontab": ""}, CLAUDE),
+        ({"registered": False}, NIGHTLY),
+        ({"crontab": "", "registered": False}, None),
+        ({"mapping": {"crontab": RunResult(1, "", "no")}}, CLAUDE),
+        ({"mapping": {"claude mcp remove": RunResult(1, "", "no")}}, NIGHTLY),
+    ],
+    ids=["both", "no schedule", "no claude", "neither", "schedule stays", "claude stays"],
+)
+def test_what_goes_all_the_same_is_named_only_when_it_went(tmp_path, change, claim):
+    machine = Machine(tmp_path, qdrant="foreign")
+    for name, value in change.items():
+        setattr(machine, name, value)
+    rec, said = machine.uninstall()
+    assert machine.kept_it_all(rec)
+    after = said.partition(STAYS)[2].partition(" ─")[0].strip()
+    if claim is None:
+        assert "removed." not in after
+    else:
+        assert after.startswith(claim)
+
+
+@pytest.mark.parametrize(
+    ("removed", "failed", "unread", "claim"),
+    [
+        (["cron", "launchd"], [], False, NIGHTLY),
+        (["cron"], ["launchd"], False, ""),
+        (["launchd"], ["cron"], False, ""),
+        (["launchd"], [], True, ""),
+    ],
+)
+def test_the_nightly_update_is_gone_only_when_nothing_of_it_may_be_left(
+    removed, failed, unread, claim
+):
+    """A Mac can have both a crontab line and an agent, and a crontab nobody could read."""
+    assert uninstall._went(removed, failed, unread) == claim
 
 
 @pytest.mark.parametrize("store", ["qdrant", "arango"])

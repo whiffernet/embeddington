@@ -81,8 +81,15 @@ _STORES = {
     "Qdrant": (6333, f"{import_step.QDRANT_URL}/collections"),
     "ArangoDB": (8529, f"{import_step.ARANGO_URL}/_api/version"),
 }
-_NOT_OURS = "what answers on their ports may be another server, through a tunnel perhaps"
-_CLOSE_IT = "close what answers on ports 6333 and 8529 in their place"
+# Why nothing on their ports was looked into, and what to do first: another's, or not known whose.
+_ANOTHERS = (
+    "what answers on their ports may be another server, through a tunnel perhaps",
+    "close what answers on ports 6333 and 8529 in their place",
+)
+_UNCHECKED = (
+    "I couldn't check that what answers on their ports is this install's",
+    "wait a minute and check that `docker compose ps` answers in the consumer folder",
+)
 _WORDS = {"data": "irreversible", "safe": "recoverable", "info": "info"}
 
 
@@ -412,6 +419,18 @@ def _rm_volumes(run, names):
     return run(["docker", "volume", "rm", *names]).rc == 0
 
 
+def _went(removed, failed, crontab_unread):
+    """A sentence on what a run removed although the data stays; "" when that is nothing."""
+    schedules = {"cron", "launchd"}
+    gone = []
+    if schedules & set(removed) and not schedules & set(failed) and not crontab_unread:
+        gone.append("the nightly update")
+    if "mcp-registration" in removed:
+        gone.append("Claude's connection")
+    what = " and ".join(gone)
+    return what and f"{what[0].upper()}{what[1:]} {'are' if len(gone) > 1 else 'is'} removed."
+
+
 def _self_delete(console, repo_root, *, mkstemp, execv):
     """Hand the clone's deletion to a throwaway script (we're running from inside it).
 
@@ -539,14 +558,15 @@ def run_uninstall(
         if unread:
             unseen = f"{' and '.join(unread)} answered, but wouldn't let me in"
             fix_first = "check the password in consumer/.env"
-    except SetupError:  # what answers may not be ours, so it says nothing about our volumes
+    except SetupError as err:  # what answers may not be ours: it says nothing about our volumes
         foreign, read = [], []
-        unseen, fix_first = _NOT_OURS, _CLOSE_IT
+        unseen, fix_first = _ANOTHERS if err.fix == port_owner.FIX else _UNCHECKED
     # A login doesn't show whose ArangoDB it is: another one may have the same password.
     if with_data and "ArangoDB" in read:
-        if "arango" not in (state.running_services(run, repo_root) or ()):
+        services = state.running_services(run, repo_root)
+        if services is None or "arango" not in services:
             read.remove("ArangoDB")
-            unseen, fix_first = _NOT_OURS, _CLOSE_IT
+            unseen, fix_first = _UNCHECKED if services is None else _ANOTHERS
     if late:  # unattended, nothing goes by a name that is only a guess
         fix_first = " and ".join(filter(None, ["restart your container runtime", fix_first]))
     elif with_data and names is None:
@@ -687,6 +707,11 @@ def run_uninstall(
     # stores were still answering)
     if len(read) < len(_STORES) and (keep_all or not with_data):
         # EMB-61's registered condition, shown with its code (non-fatal warning).
+        look = (
+            "For an inspected deletion: cd consumer && docker compose up -d, re-run the uninstall."
+        )
+        if unseen == _UNCHECKED[0]:
+            look = f"{_UNCHECKED[1].capitalize()}, then re-run the uninstall."
         ui.show_error(
             console,
             SetupError(
@@ -695,8 +720,7 @@ def run_uninstall(
                 "volumes hold only embeddington data.",
                 "An unattended uninstall deletes no data unseen. What to do is below."
                 if with_data
-                else "For an inspected deletion: cd consumer && docker compose up -d, re-run "
-                "the uninstall. Or proceed knowing the contents are unverified.",
+                else f"{look} Or proceed knowing the contents are unverified.",
             ),
         )
 
@@ -744,7 +768,8 @@ def run_uninstall(
                     f"Data volumes KEPT: {why}, and an unattended uninstall deletes no data "
                     f"unseen. To remove everything, {f'{fix_first}, ' if fix_first else ''}{again}"
                 )
-            display.say(console, f"{way} {STAYS}")
+            went = _went(removed, failed, found.crontab_unread)
+            display.say(console, f"{way} {STAYS} {went}".rstrip())
         elif with_data and not data:
             console.print("  There are no data volumes.")
             unattended_shim()

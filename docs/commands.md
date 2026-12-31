@@ -273,8 +273,9 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   uninstall; it says why, and what to do. If the data volumes can't be removed, the state
   directory, the command and the clone stay. Without data volumes, everything else goes, unless
   something still answers on a database's port: another container runtime may hold your data
-  then, so everything stays. When your container runtime doesn't list its volumes within 30
-  seconds, `--yes` keeps all of them.
+  then, so the same things stay. The nightly update and the Claude registration are removed in
+  every case. It exits 0 also when it kept something: the receipt says what was kept. When your
+  container runtime doesn't list its volumes within 30 seconds, `--yes` keeps all of them.
 
 ## The change levels
 
