@@ -536,7 +536,7 @@ def actions_for_answers(ctx, answers, *, launcher, install_dir=None):
     return actions
 
 
-def build_install_plan(ctx, *, launcher, install_dir=None, runtimes=None):
+def build_install_plan(ctx, *, launcher, install_dir=None, runtimes=None, for_a_run=False):
     """Build the read-only install plan.
 
     Args:
@@ -544,6 +544,8 @@ def build_install_plan(ctx, *, launcher, install_dir=None, runtimes=None):
         launcher: True when the plan is for the launcher (no clone exists yet).
         install_dir: A folder to ask about instead of ``~/embeddington`` (launcher only).
         runtimes: Container runtimes already sensed (default: sensed and ranked here, once).
+        for_a_run: A run follows at once, and a run waits for what is slow. A plan to look at
+            has time limits.
 
     Returns:
         The plan document: ``schema``, ``kind`` ("install-plan"), ``findings``,
@@ -552,6 +554,8 @@ def build_install_plan(ctx, *, launcher, install_dir=None, runtimes=None):
     Raises:
         SetupError: Something it can't do without didn't answer in time.
     """
+    if for_a_run:
+        return _install_plan(ctx, launcher, install_dir, runtimes)
     with reading.limited(ctx) as ctx:
         return _install_plan(ctx, launcher, install_dir, runtimes)
 

@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import itertools
+from pathlib import PurePath
 
 from installer import runner
 from installer.engine import cards
@@ -28,14 +29,18 @@ COMMAND_SECONDS = 30
 VOLUMES_SECONDS = 120
 STORE_SECONDS = 60  # for one call: a store that is importing answers a count slowly
 Left = runner.Left
-_BUSY = "It may only be busy: try again in a few minutes. If it keeps happening, "
+_ONLY_BUSY = "It may only be busy: try again in a few minutes"
+_BUSY = f"{_ONLY_BUSY}. If it keeps happening, "
 # What each store's client library raises, by name: importing them here would load both.
 _STORES = {
     ("httpx", "TimeoutException"): ("Qdrant", "qdrant"),
     ("requests", "Timeout"): ("ArangoDB", "arango"),
 }
+# What a change asks before it writes anything.
+_LOOKS = (["crontab", "-l"], ["launchctl", "print"])
+_NO_ANSWER = 124  # what `timeout` exits with
 # program -> (the status document's section it is asked for, the card's code, what happened,
-# what to do when it keeps happening). Any other program isn't asked for anything shown.
+# what to do when it keeps happening). Any other program has a card without a section.
 _PROGRAMS = {
     "docker": (
         "stack",
@@ -97,18 +102,50 @@ def limited(ctx):
 
     Yields:
         The context to read with. Its programs have `COMMAND_SECONDS`, or the limit they are
-        called with, and no terminal.
+        called with, and no terminal. After the block it runs them as ``ctx`` does: a change is
+        applied with the very context it was looked at with.
 
     Raises:
         SetupError: What didn't answer in time.
     """
+    within, looking = _within(ctx, lambda _cmd, ask: ask()), True
+
+    def run(cmd, **how):
+        return (within if looking else ctx).run(cmd, **how)
+
     try:
-        yield _within(ctx, lambda _cmd, ask: ask())
+        yield dataclasses.replace(ctx, run=run)
     except Exception as exc:
         late = ran_out(exc)
         if late is None:
             raise
         raise late from exc
+    finally:
+        looking = False
+
+
+def limited_looks(ctx):
+    """``ctx`` for a change made at once: what it reads has a limit, what it writes has none.
+
+    A look that runs out of time is one that failed: a change must handle that anyway, also
+    between two writes.
+
+    Args:
+        ctx: The EngineContext.
+
+    Returns:
+        The context to make the change with.
+    """
+
+    def run(cmd, **how):
+        if list(cmd[:2]) not in _LOOKS:
+            return ctx.run(cmd, **how)
+        try:
+            return ctx.run(cmd, **{**how, "timeout": COMMAND_SECONDS, "own_session": True})
+        except runner.TimeoutExpired:
+            return runner.RunResult(_NO_ANSWER, "", f"no answer in {COMMAND_SECONDS} seconds")
+
+    return dataclasses.replace(ctx, run=run)
 
 
 class Reader:
@@ -207,20 +244,25 @@ class Reading:
             return ask()
         except Exception as exc:
             found = _late(exc)
-            if found is not None:
+            if found is not None and found[0] is not None:
                 self.unavailable.setdefault(found[0], cards.card(found[1]))
             if found is not None or isinstance(exc, runner.TimeoutExpired):
                 self._over[whom[0]] = exc
             raise
 
 
-def _late(exc: BaseException) -> tuple[str, SetupError] | None:
-    """The section and the card of what ran out of time, or None."""
+def _late(exc: BaseException) -> tuple[str | None, SetupError] | None:
+    """The section, if it has one, and the card of what ran out of time; or None."""
     if isinstance(exc, runner.TimeoutExpired):
-        if exc.cmd[0] not in _PROGRAMS:
-            return None
-        section, code, what, advice = _PROGRAMS[exc.cmd[0]]
-        asked = " ".join(itertools.takewhile(lambda word: not word.startswith("-"), exc.cmd))
+        name = PurePath(exc.cmd[0]).name
+        if name not in _PROGRAMS:
+            said = f"{name} didn't answer within {exc.timeout:g} seconds."
+            return None, SetupError("EMB-99", said, f"{_ONLY_BUSY}.")
+        section, code, what, advice = _PROGRAMS[name]
+        if name != exc.cmd[0]:
+            section = None  # a try of one of several: what is shown doesn't hang on it
+        words = [name, *exc.cmd[1:]]
+        asked = " ".join(itertools.takewhile(lambda word: not word.startswith("-"), words))
         return section, SetupError(
             code,
             f"{what} within {exc.timeout:g} seconds{f' ({asked})' if ' ' in asked else ''}.",

@@ -471,7 +471,7 @@ class Bridge:
             The `SetOutcome`.
         """
         quiet = dataclasses.replace(quiet_context(self.ctx, _drop), interactive=False)
-        return settings.set_value(quiet, key, raw)
+        return settings.set_value(reading.limited_looks(quiet), key, raw)
 
     @_guarded
     def pending(self, include_resolved: bool = False) -> list[Proposal]:

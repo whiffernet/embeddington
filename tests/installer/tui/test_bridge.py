@@ -710,3 +710,21 @@ def test_a_change_whose_look_ran_out_of_time_says_what_did_not_answer(ctx_factor
         Bridge(ctx).prepare("an-id")
     assert late.value.card["code"] == "EMB-62"
     assert late.value.card["summary"] == "Your crontab couldn't be read within 30 seconds."
+
+
+def test_saving_a_time_ends_when_the_crontab_never_answers(ctx_factory):
+    """Its reads have a limit, so the app can always be closed. What it writes has none."""
+    hangs = Hangs(lambda *_a, **_k: RunResult(0, "", ""), "crontab -l")
+    ctx = ctx_factory(run=hangs)
+    with pytest.raises(BridgeError) as late:
+        Bridge(ctx).set_setting("updates.time", "03:00")
+    assert late.value.card["code"] == "EMB-62"
+    assert {limit for _cmd, limit, _own in hangs.calls} == {reading.COMMAND_SECONDS}
+
+    line = "0 6 * * * cd /x && .venv/bin/embeddington-setup --yes\n"
+    ran = Hangs(lambda cmd, **_k: RunResult(0, line if cmd[-1] == "-l" else "", ""))
+    Bridge(ctx_factory(run=ran)).set_setting("updates.time", "03:00")
+    assert {(cmd == "crontab -l", limit) for cmd, limit, _own in ran.calls} == {
+        (True, reading.COMMAND_SECONDS),
+        (False, None),
+    }

@@ -10,7 +10,18 @@ from pathlib import Path
 import pytest
 
 from installer import cli, command, mcp_env, network_access, runner, state, update_record
-from installer.engine import bundle, code_news, findings, metrics, plan, reading, settings
+from installer.engine import (
+    bundle,
+    changes,
+    code_news,
+    findings,
+    metrics,
+    pending,
+    plan,
+    reading,
+    settings,
+    verbs,
+)
 from installer.engine.context import EngineContext
 from installer.errors import SetupError
 from installer.runner import RunResult
@@ -332,3 +343,54 @@ def test_whatever_a_reader_reads_has_a_limit(ctx_factory):
     ctx.run(["crontab", "-l"])
     ctx.run(["docker", "system", "df"], timeout=120)
     assert [call["timeout"] for call in ran.calls] == [reading.COMMAND_SECONDS, 120]
+
+
+def test_the_plan_of_a_run_waits_for_a_slow_crontab(machine, monkeypatch):
+    """A Mac may be asking the person whether the terminal may read it."""
+    monkeypatch.setattr(plan, "_existing_install", lambda _findings: True)
+    ctx, run = machine()
+    args = type("Args", (), {"answers": None, "answer": ["mode=repair"]})()
+    verbs._checked_answers(args, ctx)
+    limits = [(limit, own) for cmd, limit, own in run.calls if cmd == "crontab -l"]
+    assert limits and set(limits) == {(None, False)}
+
+
+@pytest.mark.parametrize(
+    ("cmd", "says"),
+    [
+        (["launchctl", "print", "gui/501"], "launchctl didn't answer within 9 seconds."),
+        (["/usr/bin/security", "find-certificate"], "security didn't answer within 9 seconds."),
+        (["/opt/bin/docker", "info"],
+         "The container runtime didn't answer within 9 seconds (docker info)."),
+    ],
+)  # fmt: skip
+def test_whatever_ran_out_of_time_is_named(cmd, says):
+    assert reading.ran_out(runner.TimeoutExpired(cmd, 9)).friendly == says
+
+
+def test_a_change_that_is_looked_at_again_has_a_limit_and_its_applying_has_none(
+    ctx_factory, monkeypatch
+):
+    ran = FakeRun()
+    ctx = ctx_factory(run=ran, interactive=True)
+    done = []
+
+    class Change:
+        def is_done(self, _ctx, _params):
+            return bool(done)
+
+        def preview(self, ctx, _params):
+            ctx.run(["crontab", "-l"])
+            return changes.Preview("A change", [], [], [], None, "Take it back.")
+
+        def apply(self, ctx, _params):
+            ctx.run(["crontab", "new"])
+            done.append(True)
+            return "changed"
+
+    monkeypatch.setitem(changes.REGISTRY, "a-change", Change())
+    waiting = pending.propose(ctx, "a-change", {}, why="")
+    prepared = pending.prepare_approval(ctx, waiting.id)
+    ran.calls.clear()
+    assert pending.apply_prepared(ctx, prepared).status == "applied"
+    assert [(c["cmd"][1], c["timeout"]) for c in ran.calls] == [("-l", 30), ("new", None)]

@@ -48,9 +48,7 @@ UNINSTALL = "uninstall"
 """What the app returns when the command is to ask about an uninstall now."""
 # A database that is being asked can take a minute, and by then nothing else is on the screen.
 CLOSED = "The app has closed. The questions start once its last readings have ended."
-STILL_READING = (
-    "The app has closed. It still waits for a database's last answer, two minutes at the most."
-)
+STILL_READING = "The app has closed. It is only waiting for the last answer it asked for."
 WAIT_BEFORE_SAYING = 4.0  # seconds: by then every program is gone, killed if it had to be
 SIZE_NOTICE = "Make the window at least 80×24 — it's {width}×{height} now."
 
@@ -211,8 +209,8 @@ class EmbeddingtonApp(App[str]):
     def run(self, **how: Any) -> str | None:
         """Run the app; when its end takes a while, say in the terminal what it waits for.
 
-        A program that reads ends with the app, but a database that is being asked can't be
-        interrupted, and by then the terminal is empty.
+        A program that reads ends with the app, but a database that is being asked, a download
+        or a setting that is being saved can't be interrupted. By then the terminal is empty.
 
         Args:
             how: As for `textual.app.App.run`.
