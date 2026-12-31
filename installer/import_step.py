@@ -217,6 +217,7 @@ def run_import(
     index_fn=None,
     now=None,
     refill=False,
+    second_try=False,
 ):
     """Bring the stores current, by the path this install needs (see the module docstring).
 
@@ -250,6 +251,8 @@ def run_import(
         refill: on an install that holds releases, download one again whose data is gone from
             the stores. Only for a run a person asked for; otherwise that release fails with
             EMB-44, and its re-add is proposed.
+        second_try: on an install that holds releases, this run already imported once and
+            recorded each release's outcome, so the same failure isn't counted as one more run.
 
     Returns:
         On the legacy path, the updater.update result dict with keys: mode, applied, cursor,
@@ -297,7 +300,7 @@ def run_import(
         from installer import release_import
 
         result = release_import._update_releases(
-            console, repo_root, state_dir, release_wiring_fn, now, refill
+            console, repo_root, state_dir, release_wiring_fn, now, refill, second_try
         )
         result["releases"]["pruned"] = _prune(state_dir, now)
         return result

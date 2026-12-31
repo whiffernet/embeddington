@@ -121,6 +121,7 @@ def _engine_error_factories():
     return {
         rel_errors.ReleaseNotOffered: lambda: rel_errors.ReleaseNotOffered("zz"),
         rel_errors.ReleaseEmptied: lambda: rel_errors.ReleaseEmptied("b", offered=True),
+        rel_errors.StoreNotReady: lambda: rel_errors.StoreNotReady(ConnectionError("refused")),
         rel_errors.ReleaseNotHeld: lambda: rel_errors.ReleaseNotHeld("b"),
         rel_errors.LastReleaseRefused: lambda: rel_errors.LastReleaseRefused("a"),
         rel_errors.ReleaseCheckFailed: lambda: rel_errors.ReleaseCheckFailed(

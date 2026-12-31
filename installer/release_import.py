@@ -152,7 +152,9 @@ def _engine_ops(wiring):
     return wiring.add_ops or AddOps.real(wiring.endpoints)
 
 
-def _update_releases(console, repo_root, state_dir, release_wiring_fn, now, refill):
+def _update_releases(
+    console, repo_root, state_dir, release_wiring_fn, now, refill, second_try=False
+):
     """Path 1 (see `_update_held`), with one `waiting.Phases` for every add of the run.
 
     A pipe that closes during one add then stops the run before the next.
@@ -160,14 +162,17 @@ def _update_releases(console, repo_root, state_dir, release_wiring_fn, now, refi
     from installer.engine import release_changes
 
     with release_changes.add_phases(console) as phases:
-        return _update_held(console, repo_root, state_dir, release_wiring_fn, now, phases, refill)
+        return _update_held(
+            console, repo_root, state_dir, release_wiring_fn, now, phases, refill, second_try
+        )
 
 
-def _update_held(console, repo_root, state_dir, release_wiring_fn, now, phases, refill):
+def _update_held(console, repo_root, state_dir, release_wiring_fn, now, phases, refill, second_try):
     """Path 1: update every held release; nothing here asks anything.
 
     With ``refill``, one whose data is gone from the stores, or incomplete because an add of it
-    stopped, is downloaded again, and a line says so and how much that is.
+    stopped, is downloaded again, and a line says so and how much that is. With
+    ``second_try``, a release that fails as it just did isn't counted as one more run.
 
     Then the releases an interrupted fresh install still had to add (R84) are added as the
     fresh install would have, without a proposal: a release that fails stays on the record
@@ -223,6 +228,7 @@ def _update_held(console, repo_root, state_dir, release_wiring_fn, now, phases, 
                 add=add,
                 ops=ops,
                 refill=refill,
+                second_try=second_try,
             )
     outcomes, proposals, warnings = list(run.outcomes), list(run.proposals), list(run.warnings)
     adds, unproposed = [], []

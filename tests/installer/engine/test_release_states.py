@@ -731,6 +731,34 @@ def test_a_store_that_stays_unready_has_the_stores_card(install, tmp_path, which
     assert "in a row" not in "\n".join(machine.status()["fix"])
 
 
+@pytest.mark.parametrize("which", ["qdrant", "arango"])
+def test_a_store_that_is_down_for_two_updates_counts_two_and_not_four(install, tmp_path, which):
+    """Each of them tries twice; `repeated_failures` counts the updates."""
+    machine = install("a")
+    _with_diffs(machine.stack, tmp_path, "a", _deletes_in_a())
+    _not_ready(machine, which, 10**6)
+    counts = []
+    for _run in range(3):
+        assert _update(machine)[:2] == (1, [5])
+        last = state_mod.load(machine.stack.state_dir).held["a"].last_update
+        counts.append(last.get("repeats", 1))
+    assert counts == [1, 2, 3]
+
+
+def test_no_second_try_when_it_would_download_another_release_again(install):
+    """a's store isn't ready for one question, and b's download fills the disk."""
+    machine = install("a", "b")
+    for name in ("a", "b"):
+        machine.put(name, "add")
+    _not_ready(machine, "arango", 1)
+    after = _stop_at(machine, "first live write", False)
+    code, waits, kept = _update(machine)
+    after()
+    assert (code, waits) == (1, [])
+    assert sorted(card["code"] for card in kept) == ["EMB-44", "EMB-91"]
+    assert len(machine.baselines()) == 2
+
+
 def test_a_fill_that_a_full_disk_stops_isnt_downloaded_a_second_time(install):
     machine = install("a", "b")
     machine.put("a", "add")

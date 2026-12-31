@@ -807,8 +807,8 @@ def test_a_state_file_that_vanishes_during_an_update_is_a_state_error(tmp_path, 
     stack = _stack(tmp_path, a="pinned")
     real_record = update_mod._record
 
-    def record_then_vanish(state_dir, outcome, now):
-        real_record(state_dir, outcome, now)
+    def record_then_vanish(state_dir, outcome, *rest):
+        real_record(state_dir, outcome, *rest)
         state.state_path(state_dir).unlink()
 
     monkeypatch.setattr(update_mod, "_record", record_then_vanish)

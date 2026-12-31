@@ -1368,10 +1368,15 @@ def _prove(console, deps, result):
     return *deps["proof_of_life"](console, **told), gone
 
 
-def _a_store_wasnt_ready(result):
-    """Whether a store couldn't answer when the import asked it about a held release."""
+def _only_not_ready(result):
+    """Whether releases failed, and each only because a store couldn't answer yet.
+
+    With any other failure among them there is no second try: it would do that one again too,
+    and that can be a download of gigabytes onto a full disk.
+    """
     rows = (result.get("releases") or {}).get("outcomes", [])
-    return any(row.get("not_ready") for row in rows)
+    failed = [row for row in rows if row["outcome"] == "failed"]
+    return bool(failed) and all(row.get("not_ready") for row in failed)
 
 
 def _settle(console, sleep):
@@ -1390,8 +1395,8 @@ def _import_with_readiness_retry(console, deps, args, password, *, sleep=None, o
     (proof-of-life) and the first diff-apply write fails as EMB-45 (run_import maps any
     unexpected store error to EMB-45 — see import_step Step 8). Both are transient here, so
     wait briefly and retry once before surfacing the error. On an install that holds releases
-    each one fails on its own, so a row that says a store wasn't ready counts like that error;
-    nothing was downloaded for it yet. A genuinely broken store
+    each one fails on its own, so rows that say a store wasn't ready count like that error
+    (see `_only_not_ready`); nothing was downloaded for them yet. A genuinely broken store
     re-raises the same code on the second try. Auth-free; reuses the verified EMB-44/EMB-45
     signals (no availability probe — see the Task 3 WAL-readiness note for why that was
     rejected).
@@ -1413,6 +1418,7 @@ def _import_with_readiness_retry(console, deps, args, password, *, sleep=None, o
         errors.SetupError: any non-readiness error, or a second consecutive failure.
     """
     sleep = time.sleep if sleep is None else sleep
+    again = {}
     for attempt in range(2):
         result = None
         try:
@@ -1423,8 +1429,10 @@ def _import_with_readiness_retry(console, deps, args, password, *, sleep=None, o
                 repo=args.repo,
                 force_baseline=args.force_baseline,
                 refill=_may_refill(args),
+                **again,
             )
-            if attempt == 0 and _a_store_wasnt_ready(result):
+            again = {"second_try": True}  # each release's outcome is on record now
+            if attempt == 0 and _only_not_ready(result):
                 _settle(console, sleep)
                 continue
             points, entities, _gone = _prove(console, deps, result)

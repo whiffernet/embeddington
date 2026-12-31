@@ -692,7 +692,8 @@ def drop_release(
         # starts would go on with: that would download what this person wants gone.
         marker = state_mod.restoring_path(state_dir, name)
         marked_before = marker.exists()
-        state_mod.write_restoring(state_dir, name, "drop", created)
+        if state_mod.restoring_op(state_dir, name) != "drop":
+            state_mod.write_restoring(state_dir, name, "drop", created)
 
         try:
             removed = stores.remove_release_data(name, qdrant=qdrant, arango=arango)

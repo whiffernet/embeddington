@@ -206,6 +206,7 @@ def update_releases(
     add: Callable[..., AddResult] = add_release,
     ops: AddOps | None = None,
     refill: bool = False,
+    second_try: bool = False,
 ) -> UpdateRun:
     """Update every held release, follow the current one where asked, and propose the rest.
 
@@ -226,6 +227,8 @@ def update_releases(
         refill: Download a held release again whose data is gone from the stores, or incomplete
             because an add of it didn't finish. Only for a run a person asked for: it can be
             gigabytes.
+        second_try: This run already tried once and recorded how that went, so a release that
+            fails the same way again hasn't failed in one more run.
 
     Returns:
         An ``UpdateRun``: the pair ``(outcomes, proposals)``, with the run's ``warnings``.
@@ -265,6 +268,7 @@ def update_releases(
             add=add,
             ops=ops if ops is not None else AddOps.real(endpoints),
             refill=refill,
+            second_try=second_try,
         )
 
 
@@ -281,6 +285,7 @@ def _update_locked(
     add,
     ops,
     refill,
+    second_try,
 ) -> UpdateRun:
     """``update_releases``' run, with the install lock held."""
     start = state_mod.load(state_dir)
@@ -330,7 +335,7 @@ def _update_locked(
             state_dir=state_dir,
             work_dir=work_dir,
         )
-        _record(state_dir, outcome, now)
+        _record(state_dir, outcome, now, second_try)
         outcomes.append(outcome)
         if proposal is not None:
             readds[name] = proposal
@@ -360,7 +365,7 @@ def _update_locked(
             index=index,
             warnings=warnings,
         )
-        _record(state_dir, tried, now)
+        _record(state_dir, tried, now, second_try)
         outcomes.append(tried)
 
     final = state_mod.load(state_dir)
@@ -590,7 +595,9 @@ def _add_current(
     return ReleaseOutcome(entry.name, "added", result.diffs_applied)
 
 
-def _record(state_dir: Path, outcome: ReleaseOutcome, now: Callable[[], str]) -> None:
+def _record(
+    state_dir: Path, outcome: ReleaseOutcome, now: Callable[[], str], second_try: bool = False
+) -> None:
     """Save ``outcome`` as its release's ``last_update``, if the state holds the release.
 
     A failure adds ``error_code`` (the exception's class name), ``error_module`` (the module
@@ -598,10 +605,9 @@ def _record(state_dir: Path, outcome: ReleaseOutcome, now: Callable[[], str]) ->
     store client's ``ConnectionError`` is not the standard one) and ``message`` (its text, one
     short line with any URL credentials hidden: ``errors.error_text``). When the release's
     previous ``last_update`` failed the same way (same class, module and message), it adds
-    ``repeats``: how many runs in a row have now failed so (2 on the second). A store that isn't
-    ready doesn't count there: it says nothing of the release, and one run can try it twice.
-    Incomplete data
-    adds ``incomplete: true`` and, unless a failure has said why, a ``message`` saying so.
+    ``repeats``: how many runs in a row have now failed so (2 on the second). A run's
+    ``second_try`` leaves that count as its first try had it. Incomplete data adds
+    ``incomplete: true`` and, unless a failure has said why, a ``message`` saying so.
     """
     latest = state_mod.load(state_dir)
     if latest is None or outcome.release not in latest.held:
@@ -614,8 +620,10 @@ def _record(state_dir: Path, outcome: ReleaseOutcome, now: Callable[[], str]) ->
             record["error_module"] = cls.__module__
         record["message"] = error_text(outcome.error)
         previous = latest.held[outcome.release].last_update or {}
-        if _same_failure(previous, record) and not isinstance(outcome.error, StoreNotReady):
-            record["repeats"] = _repeats(previous) + 1
+        if _same_failure(previous, record):
+            runs = _repeats(previous) + (0 if second_try else 1)
+            if runs > 1:
+                record["repeats"] = runs
     if outcome.incomplete:
         record["incomplete"] = True
         if outcome.error is None:
