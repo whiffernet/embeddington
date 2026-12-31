@@ -826,6 +826,64 @@ run_is_going() {
     'import json, sys; sys.exit(not isinstance(json.load(sys.stdin), dict))' 2>/dev/null
 }
 
+# --- Two launchers at once --------------------------------------------------------
+# Only one gets the code and builds .venv at a time; another one waits for it, and then goes
+# on with what it built. The lock is on fd 8, so it lasts as long as this script or a pip that
+# it started, however they end. macOS has no flock command, hence the Python; a lock it takes
+# on fd 8 stays when it exits.
+BUILD_WAIT_MINUTES=15
+
+# lock_build MINUTES — 0 when the lock is ours, 75 when another launcher still has it after
+# that long, anything else when nothing can be locked there.
+lock_build() {
+  "$PY" -I -c '
+import fcntl, sys, time
+end = time.monotonic() + 60 * float(sys.argv[1])
+while True:
+    try:
+        fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sys.exit(0)
+    except BlockingIOError:
+        if time.monotonic() >= end:
+            sys.exit(75)
+        time.sleep(0.5)
+' "$1" 2>/dev/null
+}
+
+# take_build_lock DIR — returns once nobody else is building. Sets BUILD_LOCK, and BUILT when
+# the launcher it waited for has set up DIR. A state folder that takes no lock stops nothing.
+take_build_lock() {
+  local file got=0 dir
+  BUILD_LOCK=""; BUILT=""
+  dir="$(state_dir)"; file="$dir/setup.lock"
+  mkdir -p "$dir" 2>/dev/null || return 0
+  { : >> "$file"; } 2>/dev/null || return 0
+  exec 8>> "$file"
+  lock_build 0 || got=$?
+  if [ "$got" = 75 ]; then
+    say "Another installer is setting up embeddington. Waiting for it, for up to $BUILD_WAIT_MINUTES minutes ..."
+    got=0
+    lock_build "$BUILD_WAIT_MINUTES" || got=$?
+    if [ "$got" = 75 ]; then
+      fail EMB-94 "Another installer is still setting up embeddington, after $BUILD_WAIT_MINUTES minutes." \
+        "Wait until it is done, or stop it (Ctrl-C in its terminal). Then re-run the installer."
+    fi
+    if [ "$got" = 0 ] && [ "$(cat "$file" 2>/dev/null)" = "ready $1" ]; then BUILT=1; fi
+  fi
+  if [ "$got" != 0 ]; then exec 8>&-; return 0; fi
+  BUILD_LOCK="$file"
+  : > "$file"
+}
+
+# end_build_lock DIR — DIR is set up: say so to who waits, and let them go on. The unlock is
+# needed beside the closing: git can leave a cleanup running that has fd 8, too.
+end_build_lock() {
+  if [ -z "$BUILD_LOCK" ]; then return 0; fi
+  printf 'ready %s\n' "$1" > "$BUILD_LOCK" 2>/dev/null || :
+  "$PY" -I -c 'import fcntl; fcntl.flock(8, fcntl.LOCK_UN)' 2>/dev/null || :
+  exec 8>&-
+}
+
 # --- Handoff --------------------------------------------------------------------
 # hand_off — exec what comes next, from the clone: with --answers, `embeddington install`
 # applies them and prints the result on fd 3 (the real stdout), or with --background starts
@@ -918,6 +976,9 @@ if is_protected_macos_path "$DIR"; then
   fi
 fi
 
+# Before the next question, whose answer the launcher it waits for may change.
+take_build_lock "$DIR"
+
 # --- A second start ------------------------------------------------------------
 # Answered here, at once: nothing in the running install is touched or needed again. An
 # exit code of 0, with or without --background: what was asked for is being done.
@@ -935,7 +996,10 @@ fi
 
 # --- Clone or refresh ----------------------------------------------------------
 PULL_OUTCOME="cloned"
-if [ -d "$DIR/.git" ]; then
+if [ -n "$BUILT" ]; then
+  say "The other installer has set up $DIR, so I'm going on with that."
+  PULL_OUTCOME="left to the installer that ran just before"
+elif [ -d "$DIR/.git" ]; then
   if [ -n "$ANSWERS" ]; then
     say "Existing install found at $DIR — refreshing."
   else
@@ -978,7 +1042,7 @@ journal_session
 journal_clone_state "$DIR" "$PULL_OUTCOME"
 
 # --- Venv + install -------------------------------------------------------------
-say "Setting up the Python environment (a minute or two) ..."
+if [ -z "$BUILT" ]; then say "Setting up the Python environment (a minute or two) ..."; fi
 # TRUNCATED per run, deliberately. The old log was appended to across runs, and the
 # ensurepip probe below grepped the whole thing — so a venv failure the user had already
 # fixed kept matching, and any later pip error was misdiagnosed as a missing
@@ -988,7 +1052,7 @@ BOOTSTRAP_LOG="$(mktemp "${TMPDIR:-/tmp}/embeddington-bootstrap.XXXXXX")"
 trap on_exit EXIT  # removes it; the one handler, so the JSON modes keep their fallback
 # pip through the environment's python, never .venv/bin/pip: that script starts with the
 # path the folder had when it was made, so it can't run once the folder has been moved.
-if ! { "$PY" -m venv .venv \
+if [ -z "$BUILT" ] && ! { "$PY" -m venv .venv \
        && .venv/bin/python -P -m pip install --quiet --upgrade pip \
        && .venv/bin/python -P -m pip install --quiet -e ".[setup]"; } > "$BOOTSTRAP_LOG" 2>&1; then
   journal_append "$BOOTSTRAP_LOG" "python environment bootstrap (failed)"
@@ -1018,5 +1082,6 @@ fi
 # bootstrap temp file leaks on every successful install.
 rm -f "$BOOTSTRAP_LOG"
 trap - EXIT
+end_build_lock "$DIR"
 finish_move
 hand_off
