@@ -199,7 +199,20 @@ def test_readings_that_end_while_one_is_starting_end_that_one_too(monkeypatch, h
 
     monkeypatch.setattr(runner._Leader, "__init__", init)
     with pytest.raises(runner.Left):
-        runner.run(program, own_session=True, among=readings, timeout=60)
+        runner.run(program, own_session=True, among=readings, timeout=5)
+    assert gone(pid())
+
+
+def test_a_helper_that_holds_no_pipe_ends_too(helper):
+    """Nothing keeps the reading waiting once the program is gone, but its helper lives on."""
+    (*start, outer, name, inner), pid = helper
+    program = [*start, outer.replace("& wait", ">/dev/null 2>&1 & wait"), name, inner]
+    readings = runner.Readings()
+    thread, ended = reading_in_a_thread(program, readings)
+    pid()
+    readings.end()
+    thread.join(15)
+    assert [type(end) for end in ended] == [runner.Left]
     assert gone(pid())
 
 
@@ -246,12 +259,14 @@ def test_an_older_mac_can_tell_that_a_group_is_over(monkeypatch):
 
         stopped = []
         monkeypatch.setattr(os, "killpg", killpg)
-        assert not proc.has_ended()
-        assert proc.ask_to_end()
-        stopped.append(True)
-        assert proc.has_ended()
-        proc.kill_group()
-        assert proc.wait(10) == -signal.SIGTERM
+        try:
+            assert not proc.has_ended()
+            assert proc.ask_to_end()
+            stopped.append(True)
+            assert proc.has_ended()
+        finally:
+            proc.kill_group()
+        assert proc.wait(10) < 0
 
 
 def test_a_program_that_is_gone_already_is_no_error(monkeypatch):

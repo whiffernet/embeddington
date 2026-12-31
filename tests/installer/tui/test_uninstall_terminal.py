@@ -134,8 +134,9 @@ class Terminal:
     def end(self, within=25.0):
         """Wait for the end; returns the exit code and the child's report."""
         self.until(lambda: self.child.poll() is not None, within)
+        deadline = time.monotonic() + within  # a program left behind keeps the terminal open
         while self._read():
-            pass
+            assert time.monotonic() < deadline, "somebody still has the terminal open"
         refused = self.folder / "refused"
         assert not refused.exists(), refused.read_text()
         return self.child.returncode, json.loads((self.folder / "report.json").read_text())

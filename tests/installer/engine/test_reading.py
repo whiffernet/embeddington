@@ -266,9 +266,10 @@ def test_a_reader_that_left_during_a_store_call_makes_no_other(machine, monkeypa
     class Asked(list):
         def append(self, request):
             super().append(request)
-            reader.leave()
+            if len(self) == whole.index("ArangoDB"):  # Qdrant is asked its last question
+                reader.leave()
 
     wire.asked = Asked()
     with pytest.raises(reading.Left):
         read(reader.context(machine()[0]))
-    assert {store for store, _limit in wire.asked} == {"Qdrant"} != set(whole)
+    assert {store for store, _limit in wire.asked} == {"Qdrant"}
