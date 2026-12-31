@@ -715,6 +715,25 @@ def test_a_failed_update_shows_its_card():
     run_app(app, scenario)
 
 
+@pytest.mark.parametrize("code", [0, 1, 3])
+def test_an_updates_warning_has_its_card(code):
+    warning = {"code": "EMB-52", "summary": "It is missing tools.", "fix": "Reopen Claude."}
+    failed = {"code": "EMB-41", "summary": "The download stopped.", "fix": "Try again."}
+    doc = {"receipt": ["Data: new"], "errors": [failed] if code == 1 else [], "warnings": [warning]}
+    app, _, _ = make_app(flows=FakeFlowRunner([[result(code, doc)]]))
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        await press_within(pilot, "u")
+        await wait_until(pilot, lambda: mounted(home, "#run-result CardView.warning"))
+        panel = texts(home.query_one("#run-panel"))
+        assert "EMB-52" in panel and "Fix: Reopen Claude." in panel
+        assert ("EMB-41" in panel) == (code == 1)
+        assert len(home.query("#run-result CardView.warning")) == 1
+
+    run_app(app, scenario)
+
+
 def test_a_paused_update_points_at_pending():
     doc = {"ok": False, "waiting": True, "errors": [], "receipt": ["A change is waiting."]}
     runner = FakeFlowRunner([[step("updates", "waiting"), result(3, doc)]])

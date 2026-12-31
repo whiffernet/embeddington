@@ -287,6 +287,8 @@ class CardView(Vertical):
     DEFAULT_CSS = """
     CardView { height: auto; border: round $error; padding: 0 1; }
     CardView .card-code { color: $error; text-style: bold; }
+    CardView.warning { border: round $warning; }
+    CardView.warning .card-code { color: $warning; }
     CardView .card-fix { color: $foreground; }
     CardView .card-command { color: $primary; }
     """
@@ -323,6 +325,20 @@ class CardView(Vertical):
             ]
             with Collapsible(title="Details", collapsed=True):
                 yield Static(Text("\n".join(lines)), classes="card-evidence", markup=False)
+
+
+def warning_views(doc: dict) -> list[CardView]:
+    """The cards of what a run warned of, though it counts as done.
+
+    Args:
+        doc: An ``update-result`` or ``install-result`` document; an older one has none.
+
+    Returns:
+        One view for each card in its ``warnings``.
+    """
+    found = doc.get("warnings")
+    cards = [c for c in found if isinstance(c, dict)] if isinstance(found, list) else []
+    return [CardView(card, classes="warning") for card in cards]
 
 
 # The scoreboard's marks and words for each step state (`installer.engine.progress.STATES`);

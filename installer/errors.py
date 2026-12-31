@@ -148,6 +148,8 @@ class SetupError(Exception):
             card on another command's behalf names that command (R88).
     """
 
+    warning = False  # True for one that is only told: what ran goes on, and counts as done
+
     def __init__(self, code, friendly, fix, *, fix_command=None, evidence=None, rerun=False):
         if code not in CODES:
             raise ValueError(f"unregistered error code: {code}")

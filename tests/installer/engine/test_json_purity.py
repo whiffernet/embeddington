@@ -192,7 +192,7 @@ def test_update_json_result_shape(machine, capfd, verb):
     code, doc, err = run_json([verb, "--json", "--yes"], m.deps, capfd)
     assert code == 0
     # Only an update ends with a receipt; a start says one line, which `ok` says too.
-    assert set(doc) == RESULT_KEYS | ({"receipt"} if verb == "update" else set())
+    assert set(doc) == RESULT_KEYS | ({"receipt", "warnings"} if verb == "update" else set())
     assert (doc["schema"], doc["kind"]) == (1, f"{verb}-result")
     assert doc["ok"] is True and doc["exit_code"] == 0 and doc["errors"] == []
     assert set(doc["status"]) == STATUS_KEYS
@@ -1021,3 +1021,33 @@ def test_the_command_to_go_on_with_an_install_gives_the_same_answers(standin, ca
     code, again, _ = run_json([*argv, "--json"], standin.deps, capfd)
     assert (code, again["already_running"]) == (0, False)
     assert copy_of(standin).read_text() == kept
+
+
+@pytest.mark.parametrize("fails", [True, False])
+def test_an_update_whose_claude_tools_fail_their_check_warns(machine, capfd, fails):
+    """The code and the data are new, so it is done; the card is in a field of its own."""
+    m = machine()
+    m.deps["run_import"] = lambda *_a, **_k: {"mode": "diffs", "applied": 0}
+    if fails:
+        m.deps["smoke_test_server"] = lambda: ("missing-tools", "kg_path")
+    code, doc = _update(m, capfd)
+    assert (code, doc["exit_code"], doc["ok"], doc["errors"]) == (0, 0, True, [])
+    if not fails:
+        assert doc["warnings"] == []
+        return
+    [card] = doc["warnings"]
+    assert (card["code"], card["flow"]) == ("EMB-52", "update") and "kg_path" in card["summary"]
+    assert card["fix"] and card["at"]
+    assert "Claude tools: server check failed (missing-tools) — see EMB-52 below" in doc["receipt"]
+
+
+def test_an_update_that_stops_before_the_check_has_no_warnings(machine, capfd):
+    m = machine()
+    m.deps["compose_up"] = _refuses
+    code, doc = _update(m, capfd)
+    assert (code, doc["ok"], doc["warnings"]) == (1, False, [])
+    assert [card["code"] for card in doc["errors"]] == ["EMB-31"]
+
+
+def _refuses(_console):
+    raise SetupError("EMB-31", "no", "do")

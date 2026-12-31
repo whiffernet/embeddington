@@ -144,7 +144,9 @@ def history_verb(args, ctx):
         table.add_column(col)
     for r in runs:
         if r.get("ok"):
-            result = "OK"
+            codes = r.get("warnings")
+            told = ", ".join(map(str, codes)) if isinstance(codes, list) else ""
+            result = f"OK, {told}" if told else "OK"
         else:
             result = "stopped" if r.get("stopped") else f"FAILED {r.get('code') or ''}".strip()
         table.add_row(
@@ -706,7 +708,8 @@ def flow_json_verb(args, ctx, *, kind, argv, deps, input_fn):
     errors this run journaled (never those of another one that ran meanwhile), what is
     waiting in Pending, and the status afterwards. An update's also has its
     ``receipt``: what it printed at the end, as plain lines, and empty when it stopped before
-    that. A start prints no receipt, so its document has none.
+    that, and its ``warnings``: cards of what went wrong without making it a failed one. A
+    start has neither, so its document hasn't.
 
     Args:
         args: Parsed arguments.
@@ -725,7 +728,7 @@ def flow_json_verb(args, ctx, *, kind, argv, deps, input_fn):
     from installer import cli
 
     receipt: list[str] = []
-    with jsonout.stdout_to_stderr(), cards.collected() as raised:
+    with jsonout.stdout_to_stderr(), cards.collected() as raised, cards.warned() as warned:
         code = cli.main(
             argv,
             console=ctx.console,
@@ -750,7 +753,7 @@ def flow_json_verb(args, ctx, *, kind, argv, deps, input_fn):
             "kind": kind,
             "ok": exit_code != jsonout.EXIT_FAILED,
             "exit_code": exit_code,
-            **({"receipt": receipt} if kind == "update-result" else {}),
+            **({"receipt": receipt, "warnings": warned} if kind == "update-result" else {}),
             "errors": raised,
             "pending": waiting,
             "status": report,

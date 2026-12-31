@@ -39,7 +39,9 @@ from tests.installer.engine.test_appliers_schedule import MacRun
 from tests.installer.test_cli import ALL_GOOD, FRESH, Recorder, make_deps
 
 UBUNTU = 'ID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n'
-RESULT_KEYS = {"schema", "kind", "ok", "exit_code", "receipt", "pending", "errors", "status"}
+RESULT_KEYS = {"schema", "kind", "ok", "exit_code", "receipt", "pending", "errors", "status"} | {
+    "warnings"
+}
 STATUS_KEYS = {
     "schema", "install_path", "version", "stack", "updates", "claude", "fix", "notices", "run",
 }  # fmt: skip
@@ -1334,3 +1336,31 @@ def test_an_answered_update_names_the_packages_it_could_not_refresh(box, monkeyp
 
     assert doc["receipt"][0] == "Updated embeddington."
     assert doc["receipt"][1].startswith("Dependency re-sync failed")
+
+
+@pytest.mark.parametrize("failed", [(), ("australia",)], ids=["tools-only", "a-release-too"])
+def test_an_answered_update_whose_claude_tools_fail_warns(box, monkeypatch, capsys, failed):
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: _release_update(failed=failed)
+    b.deps["smoke_test_server"] = lambda: ("missing-tools", "kg_path")
+
+    code, doc = _answer_update(b, monkeypatch, capsys)
+
+    receipt = doc["receipt"]
+    assert ("Updated embeddington." in receipt) is (not failed)
+    at = receipt.index("A warning: the check of the Claude tools failed.")
+    assert receipt[at + 1].startswith("EMB-52: ") and "kg_path" in receipt[at + 1]
+    assert receipt[at + 2].startswith("To fix it: ")
+    [card] = doc["warnings"]
+    assert card["code"] == "EMB-52" and set(card) == set(cards.card(SetupError("EMB-52", "", "")))
+    assert [c["code"] for c in doc["errors"]] == ["EMB-41"] * len(failed)
+    assert code == doc["exit_code"] == (1 if failed else 3) and doc["ok"] is (not failed)
+    assert [run["warnings"] for run in history.read(b.ctx.state_dir())] == [["EMB-52"]]
+
+
+def test_an_answered_install_has_no_warnings_from_the_check_before_claude_desktop(box):
+    """Desktop's own line says that; only an update checks the tools as a step."""
+    b, _config = desktop_box(box)
+    b.deps["smoke_test_server"] = lambda: ("deps", "no module named mcp")
+    result = apply(b, "claude_desktop=extension", *QUIET)
+    assert (result["exit_code"], result["warnings"]) == (0, [])

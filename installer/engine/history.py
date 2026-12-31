@@ -35,6 +35,7 @@ def record(
     entities: int | None,
     waiting: bool = False,
     stopped: bool = False,
+    warnings: list[str] | None = None,
 ) -> None:
     """Append one run to ``<state>/history.jsonl``, keeping the last 200 lines.
 
@@ -53,6 +54,7 @@ def record(
         waiting: True when a step of the run left a change waiting for a person.
         stopped: True when somebody stopped the run (Ctrl-C, the app's Stop, a closed
             terminal).
+        warnings: The codes of what the run warned of; they change nothing about ``ok``.
     """
     try:
         entry = {
@@ -66,6 +68,7 @@ def record(
             "entities": entities,
             "waiting": waiting,
             "stopped": stopped,
+            "warnings": warnings or [],
         }
         path = Path(state_dir) / NAME
         try:

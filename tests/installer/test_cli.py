@@ -13,6 +13,7 @@ from rich.console import Console
 from installer import cli, errors, path_shim, stack
 from installer.claude_step import WiringResult
 from installer.desktop import DesktopResult
+from installer.engine import history
 from installer.state import InstallState
 
 ALL_GOOD = InstallState(True, True, True, True, True, True, arango_accepted=True)
@@ -1604,7 +1605,26 @@ def test_update_flow_runs_smoke_test_and_shows_emb52_on_failure():
     assert cli.main([], console=con, deps=deps, input_fn=lambda: "u") == 0
     text = con.export_text()
     assert "EMB-52" in text and "kg_path" in text
+    assert text.index("see EMB-52 below") < text.index("! EMB-52") and "✗ EMB-52" not in text
     assert "server check failed (missing-tools)" in text
+    [entry] = history.read(cli._state_dir())
+    assert (entry["ok"], entry["code"], entry["warnings"]) == (True, None, ["EMB-52"])
+
+
+def test_a_later_stop_still_shows_the_warning_of_the_claude_tools():
+    from rich.console import Console
+
+    con = Console(record=True, width=200)
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    deps["smoke_test_server"] = lambda: ("missing-tools", "kg_path")
+
+    def stops():
+        raise errors.SetupError("EMB-99", "The end.", "Again.")
+
+    deps["record_install_path"] = stops
+    assert cli.main([], console=con, deps=deps, input_fn=lambda: "u") == 1
+    text = con.export_text()
+    assert "! EMB-52" in text and "✗ EMB-99" in text
 
 
 def test_update_flow_reports_a_passing_smoke_in_the_receipt():

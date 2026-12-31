@@ -134,6 +134,13 @@ def result_text(run: dict) -> tuple[str, str]:
     return f"{glyph} {word}", css
 
 
+def run_code(run: dict) -> str:
+    """The code that ended a run, else the first one it warned of; empty without either."""
+    warned = run.get("warnings")
+    first = warned[0] if isinstance(warned, list) and warned else ""
+    return one_line(run.get("code") or first, limit=20)
+
+
 class UpdatesTab(EditsReviewMixin, FlowRunMixin, SaveSettingMixin, VerticalScroll):
     """Updates: last run, what's new, schedule, history and Update now.
 
@@ -323,7 +330,7 @@ class UpdatesTab(EditsReviewMixin, FlowRunMixin, SaveSettingMixin, VerticalScrol
         else:
             run = next(r for r in runs if isinstance(r, dict))
             text, css = result_text(run)
-            code = one_line(run.get("code") or "", limit=20)
+            code = run_code(run)
             parts = [
                 text + (f" ({code})" if code else ""),
                 duration_text(run.get("seconds")),
@@ -480,7 +487,7 @@ class UpdatesTab(EditsReviewMixin, FlowRunMixin, SaveSettingMixin, VerticalScrol
                 when_text(run.get("at")),
                 one_line(run.get("flow") or "", limit=20),
                 result,
-                one_line(run.get("code") or "", limit=20),
+                run_code(run),
                 duration_text(run.get("seconds")),
                 one_line(run.get("actor") or "", limit=40),
             )

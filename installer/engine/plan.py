@@ -768,6 +768,7 @@ class _Job:
         self.receipt = []
         self.pending = []
         self.errors = []
+        self.warnings = []
         self.failed = False
         self.held = False  # stopped to wait for a person, with nothing to approve
         self.wiring = None  # Claude Code's WiringResult, when the answers connect it
@@ -1054,15 +1055,18 @@ def _run_wizard(ctx, job, argv, steps, mode, log, on_step=None):
     from installer import cli, runlog
 
     raised, printed = [], []
-    code = cli.main(
-        argv,
-        console=ctx.console,
-        deps=steps,
-        input_fn=_no_answer,
-        on_error=raised.append,
-        on_step=on_step,
-        on_receipt=printed.extend,
-    )
+    with cards.warned() as warned:
+        code = cli.main(
+            argv,
+            console=ctx.console,
+            deps=steps,
+            input_fn=_no_answer,
+            on_error=raised.append,
+            on_step=on_step,
+            on_receipt=printed.extend,
+        )
+    for one in warned:
+        job.warnings.append({key: one[key] for key in one if key not in ("at", "flow")})
     earlier = len(job.errors)
     if any(err.code == "EMB-36" for err in raised) and _certificate_holds(job):
         return False
@@ -1085,6 +1089,7 @@ def _run_wizard(ctx, job, argv, steps, mode, log, on_step=None):
             job.receipt += [*missed, f"{_THE_REST} To try for the new code again, run: {again}"]
         else:
             job.receipt += [_DONE.get(mode, _INSTALLED), *missed]
+        _say_warnings(job)
         _say_newer_data(job, mode)
         _say_release_notes(job)
         return True
@@ -1094,6 +1099,7 @@ def _run_wizard(ctx, job, argv, steps, mode, log, on_step=None):
         # R76). Name each with its card; the steps after the run still go ahead.
         job.receipt += missed
         _say_failed_releases(job, mode, failed_releases)
+        _say_warnings(job)
         _say_newer_data(job, mode)
         _say_release_notes(job)
         return True
@@ -1142,6 +1148,14 @@ def _say_gathered_releases(job, raised):
         job.errors.append(cards.card(err))
         job.receipt.append(f"{err.code}: {err.friendly}")
         job.receipt.append(f"To fix it: {err.fix}")
+
+
+def _say_warnings(job):
+    """Receipt what an update warned of: only its check of the Claude tools does."""
+    for one in job.warnings:
+        job.receipt.append("A warning: the check of the Claude tools failed.")
+        job.receipt.append(f"{one['code']}: {one['summary']}")
+        job.receipt.append(f"To fix it: {one['fix']}")
 
 
 def _say_newer_data(job, mode):
@@ -1511,7 +1525,8 @@ def apply_install(ctx, plan, answers, *, deps=None, on_step=None):
         The ``install-result`` document: ``schema``, ``kind``, ``ok``, ``exit_code`` (0
         done, 3 waiting for a person, 1 failed), ``receipt`` (plain lines), ``pending``
         (``{id, title}`` of each change left waiting), ``errors`` (the cards this run
-        raised) and ``status`` (the ``status --json`` document afterwards).
+        raised), ``warnings`` (cards that don't make it a failed run) and ``status`` (the
+        ``status --json`` document afterwards).
 
     Raises:
         SetupError: EMB-73 when a given ``install_dir`` isn't this clone; nothing has run.
@@ -1549,5 +1564,6 @@ def apply_install(ctx, plan, answers, *, deps=None, on_step=None):
         "receipt": job.receipt,
         "pending": job.pending,
         "errors": job.errors,
+        "warnings": job.warnings,
         "status": status_doc,
     }

@@ -34,10 +34,10 @@ from installer.tui.bridge import (
     make_card,
     one_line,
 )
-from installer.tui.install.done import RECEIPT_LIMIT, waiting_items
+from installer.tui.install.done import lines_beside_cards, waiting_items
 from installer.tui.install.run import UNEXPECTED_FIX, background_text, receipt_lines
 from installer.tui.review import ReviewModal
-from installer.tui.widgets import STEP_MARKS, CardView, format_size
+from installer.tui.widgets import STEP_MARKS, CardView, format_size, warning_views
 
 NAME_WIDTH = 18
 WAITING_TEXT = "The change is waiting in Pending. Press p to review it."
@@ -301,25 +301,6 @@ def repair_cards(code: int | None, doc: dict) -> list[dict]:
     if cards or (receipt_lines(doc) and not isinstance(error, dict)):
         return cards
     return [flow_card("repair", code, doc)]
-
-
-def lines_beside_cards(doc: dict, cards: list[dict]) -> list[str]:
-    """The receipt's lines without the ones that ``cards``, shown next to them, say already.
-
-    Args:
-        doc: An ``install-result`` document.
-        cards: The cards shown with it.
-
-    Returns:
-        The other lines.
-    """
-    told = ["Also failed in this run:"] if cards else []
-    for card in cards:
-        code, summary = card.get("code"), card.get("summary")
-        told += [f"The run stopped: {code} {summary}", f"{code}: {summary}"]
-        told.append(f"To fix it: {card.get('fix')}")
-    said = {one_line(text, limit=RECEIPT_LIMIT) for text in told}
-    return [text for text in receipt_lines(doc) if text not in said]
 
 
 class _Question(ModalScreen[bool]):
@@ -632,17 +613,18 @@ class FlowRunMixin:
 
     def _update_widgets(self, code: int | None, doc: dict) -> list[Widget]:
         receipt = [Static(Text(text), classes="line", markup=False) for text in receipt_lines(doc)]
+        warnings = warning_views(doc)
         if code == 0:
             head = Static("The update finished.", classes="line w-ok", markup=False)
-            return [head, *receipt]
+            return [head, *receipt, *warnings]
         if code == 3:
             head = Static(
                 "The update paused: a change is waiting for you. Press p to open Pending.",
                 classes="line w-warn",
                 markup=False,
             )
-            return [head, *receipt]
-        return [*receipt, CardView(flow_card("update", code, doc))]
+            return [head, *receipt, *warnings]
+        return [*receipt, CardView(flow_card("update", code, doc)), *warnings]
 
     def _repair_widgets(self, code: int | None, doc: dict) -> list[Widget]:
         """How a repair ended: what it did, what waits for a person, or every card it raised."""

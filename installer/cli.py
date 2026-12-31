@@ -1313,7 +1313,7 @@ def _update_receipt(
         if status == "ok":
             lines.append("  Claude tools: server answered and lists every tool")
         else:
-            lines.append(f"  Claude tools: server check failed ({status}) — see EMB-52 above")
+            lines.append(f"  Claude tools: server check failed ({status}) — see EMB-52 below")
     if desktop_result is not None:
         lines.append(f"  Desktop:  {_desktop_detail(desktop_result)}")
     return "\n".join(lines)
@@ -1393,9 +1393,9 @@ def _recorded(flow, deps, on_step, run):
     Returns:
         What ``run`` returns.
     """
-    from installer.engine import history, levels
+    from installer.engine import cards, history, levels
 
-    seen = {}
+    seen, warned = {}, []
     _run_notes.clear()
 
     def watch(step, state, detail=None):
@@ -1429,12 +1429,15 @@ def _recorded(flow, deps, on_step, run):
                 entities=counts[1],
                 waiting=bool(seen.get("waiting")),
                 stopped=stopped,
+                warnings=[card["code"] for card in warned],
             )
         except Exception as exc:  # noqa: BLE001 - history must never break a run
             print(f"couldn't record run history ({type(exc).__name__})", file=sys.stderr)
 
     try:
-        rc = run(deps, watch)
+        with cards.warned() as told:
+            warned = told
+            rc = run(deps, watch)
     except errors.SetupError as exc:
         note(False, exc.code)
         raise
@@ -1505,6 +1508,7 @@ def _update_steps(console, deps, args, input_fn, cards, on_step=None, on_receipt
 
 def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     """The update steps proper: each frame to ``steps``, the receipt to ``on_receipt``."""
+    from installer.engine import cards as journal
     from installer.engine.pull import Refused
 
     steps.begin("code")
@@ -1625,7 +1629,10 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
         smoke = deps["smoke_test_server"]()
         error = claude_step.mcp_verification_error(*smoke, repo_root=_repo_root())
         if error is not None:
-            ui.show_error(console, error)
+            # Told with the receipt, and also when a later step stops the run. No failure: the
+            # code and the data are new, and only Claude's side is broken.
+            journal.warn(error, flow="update")
+            cards.append(error)
     desktop_result = _offer_desktop_on_update(console, deps, args, input_fn, smoke)
 
     mcp_changed = any(f.startswith("mcp/") for f in changed)

@@ -701,8 +701,9 @@ that is still starting can be slow, so try again once `embeddington status` show
 it answered but is **missing tools** (the code and the install are out of
 step, so run `embeddington-setup` → Update and reopen Claude), or it failed outright
 (`failed`; the message shows the server's own words). After an update this is a warning
-only and the update still counts as done. Unless the cause is the stack being down, the
-update also leaves your Claude Code registration exactly as it was, rather than pointing it
+only and the update still counts as done. The warning is under the update's receipt, in the app too,
+in `warnings` under `--json`, and with the run in `embeddington history`. Unless the cause is
+the stack being down, the update also leaves your Claude Code registration exactly as it was, rather than pointing it
 at a server that just failed to start.
 
 Your knowledge graph is unaffected either way — this step only concerns querying it from

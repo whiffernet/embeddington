@@ -64,12 +64,13 @@ def show_error(console, err):
     inside, a long one is broken over rows with the border in between, and what a person
     copies is cut off. One the screen can't show as it is stays away (`display.copyable`).
     All of the error's text is shown as it is. It can name a folder, and `[...]` in a name
-    is not markup.
+    is not markup. One that is only a warning (``err.warning``) is yellow, with ``!``.
     """
+    mark, colour = ("!", "yellow") if err.warning else ("✗", "red")
     body = Text.assemble(
         f"{err.friendly}\n\n", ("Fix:", "bold"), f" {err.fix}\n\n", (errors.anchor(err.code), "dim")
     )
-    console.print(Panel(body, title=f"[red]✗ {err.code}[/red]", border_style="red"))
+    console.print(Panel(body, title=f"[{colour}]{mark} {err.code}[/{colour}]", border_style=colour))
     command = display.copyable(err.fix_command)
     if command:
         console.print("The command, to copy:", style="dim")

@@ -23,7 +23,7 @@ from textual.widgets import Button, Footer, Static
 from installer.tui.bridge import BridgeError, one_line
 from installer.tui.lifetime import still_here
 from installer.tui.review import SAID_LIMIT, ReviewModal
-from installer.tui.widgets import state_class
+from installer.tui.widgets import state_class, warning_views
 
 DONE_HEADER = "She's a real graph, man."
 OPEN_AGAIN = "Open this again any time: embeddington"
@@ -72,6 +72,25 @@ def receipt_lines(doc: dict | None) -> list[str]:
     kept = (text for text in raw if not str(text).endswith(commands))
     lines = (one_line(text, limit=RECEIPT_LIMIT) for text in kept)
     return [text for text in lines if text]
+
+
+def lines_beside_cards(doc: dict, cards: list[dict]) -> list[str]:
+    """The receipt's lines without the ones that ``cards``, shown next to them, say already.
+
+    Args:
+        doc: An ``install-result`` document.
+        cards: The cards shown with it.
+
+    Returns:
+        The other lines.
+    """
+    told = ["Also failed in this run:"] if cards else []
+    for card in cards:
+        code, summary = card.get("code"), card.get("summary")
+        told += [f"The run stopped: {code} {summary}", f"{code}: {summary}"]
+        told.append(f"To fix it: {card.get('fix')}")
+    said = {one_line(text, limit=RECEIPT_LIMIT) for text in told}
+    return [text for text in receipt_lines(doc) if text not in said]
 
 
 class WaitingItems(Vertical):
@@ -238,8 +257,10 @@ class DoneScreen(Screen[str]):
         """The header, the receipt, what is waiting, and the button."""
         yield Static(DONE_HEADER, id="done-header", classes="header", markup=False)
         with VerticalScroll(id="done-body"):
-            for text in receipt_lines(self.doc):
+            warnings = warning_views(self.doc)
+            for text in lines_beside_cards(self.doc, [view.card for view in warnings]):
                 yield Static(text, classes="receipt-line", markup=False)
+            yield from warnings
             yield Static(WAITING_HEADING, classes="section-head", markup=False)
             items = waiting_items(self.doc)
             if items:

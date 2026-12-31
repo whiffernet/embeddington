@@ -712,6 +712,25 @@ def test_the_receipt_has_no_command_for_a_change_it_has_a_button_for(tmp_path, n
     run_app(app, scenario)
 
 
+def test_the_receipt_shows_a_warnings_card_once():
+    warning = {"code": "EMB-52", "summary": "It is missing tools.", "fix": "Reopen Claude."}
+    said = [
+        "A warning: the check failed.",
+        "EMB-52: It is missing tools.",
+        "To fix it: Reopen Claude.",
+    ]
+    doc = done_doc(receipt=["Updated embeddington.", *said], warnings=[warning])
+    app = Host(lambda app: DoneScreen(doc, bridge=app.bridge))
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: mounted(app.screen, "CardView.warning"))
+        text = texts(app.screen)
+        assert "Updated embeddington." in text and "A warning: the check failed." in text
+        assert text.count("It is missing tools.") == text.count("Reopen Claude.") == 1
+
+    run_app(app, scenario)
+
+
 def test_paused_item_left_waiting_keeps_continue_hidden(tmp_path):
     bridge = FakeBridge()
     bridge.add_proposal(RUNTIME_ID, "runtime-install", "Install Colima")

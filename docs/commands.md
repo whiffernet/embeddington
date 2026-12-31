@@ -55,6 +55,11 @@ the update went on. When something in the clone stopped it, such as your own edi
 the packages it couldn't refresh. An `install-result` with `mode` `update` starts with that line too:
 it says what was updated in place of "Updated embeddington."
 
+Both also have `warnings`: cards, in the same shape as those in `errors`, of what went wrong without
+making it a failed run. It is always there, and empty when there are none. An update has one when its
+check of the Claude tools fails ([EMB-52](troubleshooting.md#emb-52)): the code and the data are new,
+so `ok` stays `true` and the exit code doesn't change. `errors` has cards only when `ok` is `false`.
+
 When a verb fails under `--json`, you still get one document: the same `kind` with an
 `error` card in place of the result, and exit code 1. An unexpected problem becomes
 [EMB-99](troubleshooting.md#emb-99). `embeddington status --json` and `check --json` print
@@ -214,7 +219,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 - `embeddington reject ID` (`--json`): drop a waiting change without applying it.
 - `embeddington errors` (`--json`): the most recent error cards, newest first.
 - `embeddington history` (`--limit N`, `--json`): your recent installs and updates, newest
-  first: when, which flow, whether it worked (with the error code if not), how long it took,
+  first: when, which flow, whether it worked (with the error code if not, and under `warnings` the
+  codes of what a run that worked warned of), how long it took,
   who ran it, the vector and entity counts when the run proved them, `waiting`: true
   when the run left a change for you in Pending (so a failed run with `waiting` was
   paused, not broken), and `stopped`: true when somebody stopped it (Ctrl-C, the app's
