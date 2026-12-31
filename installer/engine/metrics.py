@@ -124,8 +124,8 @@ def _json_lines(text: str) -> list:
 
 def _docker_down(ctx, what: str, result) -> SetupError:
     """The EMB-21 for a docker command that failed, saying what docker's own words allow."""
-    case = docker_probe.case_for(ctx, result.err or "", rc=result.rc)
-    if case.kind == docker_probe.UNKNOWN and not case.instead:
+    case = docker_probe.case_for(ctx, docker_probe.what_it_said(result), rc=result.rc)
+    if not case.says_more:
         return SetupError(
             "EMB-21",
             f"The container runtime didn't answer ({what}).",

@@ -141,7 +141,7 @@ def _runtime_finding(rt, key, name, others, another_works):
     if rt.supported and rt.answering:
         return Finding(key, label, OK, f"{name}, running", True, evidence)
     state = NOT_RUNNING if rt.supported else NOT_SUPPORTED
-    if rt.gone and not rt.case.instead:
+    if rt.case is not None and rt.case.install_first:
         state = MISSING  # only its command or its context is left
     if rt.refuses_user:
         state = WARN  # it runs, only not for this user

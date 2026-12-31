@@ -357,14 +357,19 @@ out and back in, or run `newgrp docker` for that one terminal. A program that is
 as an AI assistant, has to be started again too. Then re-run. Know what you grant: whoever is in that
 group can do anything on the computer, as with `sudo`.
 
-**On WSL2 with Docker Desktop**, the runtime is on Windows, so nothing you start inside WSL2 helps.
-Open Docker Desktop on Windows, and check under its settings that WSL integration is on for your
-distribution.
+**On WSL2 with Docker Desktop or Rancher Desktop**, the runtime is on Windows, so nothing you start
+inside WSL2 helps. Open it on Windows, and check under its settings that WSL integration is on for
+your distribution.
 
 **"No container runtime was found behind it"** means that the `docker` command is here, or a
 context that a removed runtime left behind, and the runtime isn't. The wizard and the install plan
 offer to install one. If you have one in an unusual place, start it and re-run. When a second
 runtime is installed, the message names it and gives the `docker context use` line for it.
+
+**"Something here points to one"** means that nothing answered, and that it can't be told whether you
+still have a runtime. The message names the sign: a docker context, `DOCKER_HOST`, a rootless Docker,
+or a folder or command of Docker Desktop or Rancher Desktop. If you have it, start it and re-run. If
+not, install one: the install plan offers that as the other choice.
 
 `embeddington status`, `logs` and `metrics` say the same about each of these as the installer does.
 When docker's answer doesn't tell which it is, they only say that the runtime didn't answer.
@@ -948,7 +953,8 @@ It can also mean that an install or update is running in the background. The app
 
 From `install.sh` it means that another one has been downloading and setting up embeddington for
 over 15 minutes. Of two installers started together, only one does that, and the other waits for it.
-Wait until it is done, or stop it with Ctrl-C in its terminal, then re-run.
+Wait until it is done, or stop it with Ctrl-C in its terminal, then re-run. The one that waits also
+stops with this code when its wait was ended from outside.
 
 `embeddington uninstall` also stops with this code when it can't tell whether something is
 running, because the lock files in the state directory can't be read. In your own terminal it

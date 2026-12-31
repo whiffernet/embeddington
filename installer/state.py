@@ -263,7 +263,7 @@ def running_services(run, repo_root):
     return set(ps.out.split()) if ps.rc == 0 else None
 
 
-def _case_here(env, home):
+def _case_here(env, home, run):
     """`docker_probe.case_of` for this computer, for `detect_state`."""
 
     def case(said, rc):
@@ -273,6 +273,7 @@ def _case_here(env, home):
         return docker_probe.case_of(
             said, rc=rc, platform=docker_ladder.detect_platform(), which=which,
             exists=Path.exists, home=home, env=env, binary=which("docker"),
+            contexts=lambda: docker_probe.context_names(run),
         )  # fmt: skip
 
     return case
@@ -336,7 +337,7 @@ def detect_state(
     docker_reachable = info.rc == 0
     case = None
     if not docker_reachable:
-        case = (docker_case or _case_here(env, home))(info.err or "", info.rc)
+        case = (docker_case or _case_here(env, home, run))(docker_probe.what_it_said(info), info.rc)
 
     asked = running_services(run, repo_root) if docker_reachable else None
     services_known = asked is not None

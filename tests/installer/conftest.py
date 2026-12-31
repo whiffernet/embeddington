@@ -30,6 +30,12 @@ def _state_dir_in_tmp(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_apps(monkeypatch):
+    """The folders in /Applications aren't looked through on the computer that runs the tests."""
+    monkeypatch.setattr("installer.docker_probe._in_a_subfolder", lambda _folder, _app: False)
+
+
+@pytest.fixture(autouse=True)
 def ctrl_c():
     """What this process does on Ctrl-C stays as it was: a stopped command changes it."""
     before = signal.getsignal(signal.SIGINT)

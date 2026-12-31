@@ -207,10 +207,7 @@ _OPEN = {
     "colima": "Start it with `colima start`.",
     "docker-engine": f"Start it with {START_ENGINE}.",
 }
-_DESKTOP_ON_WINDOWS = (
-    "Start Docker Desktop on Windows, and check that its settings have WSL integration turned on "
-    "for this distribution."
-)
+_START_IT = "Start the one that belongs to it, on whichever computer that is."
 _INSTALL_ONE = {
     True: "Install OrbStack, Docker Desktop or Colima.",
     False: "Install Docker Engine (https://docs.docker.com/engine/install/).",
@@ -232,7 +229,22 @@ def words(case):
     if case.kind == docker_probe.REFUSED:
         return REFUSES, group_fix()
     if case.windows:
-        return "Docker Desktop on Windows doesn't answer here.", _DESKTOP_ON_WINDOWS
+        which, open_it = name, f"Open {name} on Windows"
+        if case.name == "unknown":
+            which = "Docker Desktop or Rancher Desktop"
+            open_it = "Open the one you use"
+        return (
+            f"{which} on Windows doesn't answer here.",
+            f"{open_it}, and check that its settings have WSL integration turned on for this "
+            "distribution. If you don't use it any more, you can install Docker Engine here "
+            "instead (https://docs.docker.com/engine/install/).",
+        )
+    if case.sign:
+        start = case.start or _OPEN.get(case.name, _START_IT)
+        return (
+            f"No container runtime answered, but something here points to one: {case.sign}.",
+            f"{start} If you don't have it any more, i{_INSTALL_ONE[case.mac][1:]}",
+        )
     if case.instead:
         other = docker_probe.runtime_name(case.instead)
         select = f"`docker context use {docker_probe.CONTEXTS[case.instead]}`"
@@ -270,13 +282,14 @@ def advice(case, then):
     return what, f"{todo} Then {then}."
 
 
-def orbstack_missing(*, exists, home, env):
+def orbstack_missing(*, which, exists, home, env):
     """The EMB-22 for an OrbStack that Homebrew says is installed and that isn't there.
 
     Homebrew goes by its own records: after somebody dragged the app to the Trash, `brew install`
     only warns that it is installed, and ends as if all were well.
 
     Args:
+        which: shutil.which-compatible.
         exists: callable(Path) -> bool.
         home: The home directory.
         env: The environment.
@@ -285,7 +298,7 @@ def orbstack_missing(*, exists, home, env):
         The SetupError, or None when the app is there.
     """
     if docker_probe.is_here(
-        "orbstack", platform="macos", which=lambda _name: None, exists=exists, home=home, env=env
+        "orbstack", platform="macos", which=which, exists=exists, home=home, env=env
     ):
         return None
     again = "brew reinstall --cask --force orbstack"
@@ -345,7 +358,7 @@ def _wait_for_daemon(
             info = run(["docker", "info"])
             if info.rc == 0:
                 return
-            said = info.err
+            said = docker_probe.what_it_said(info)
             waiting.tick(clock() - start)
             sleep(POLL_SECONDS)
             waited += POLL_SECONDS
@@ -373,10 +386,11 @@ def _wait_for_daemon(
 def _tells_more(case):
     """Whether `words` is better than the list of all the ways to start a runtime.
 
-    That list is wrong for Docker Desktop on Windows, which nothing here can start, and for a
-    docker that asks another runtime than the one that is here. For the rest it holds.
+    That list is wrong for a runtime on Windows, which nothing here can start, for a docker that
+    asks another runtime than the one that is here, and where only a sign of one is known. For
+    the rest it holds.
     """
-    return case is not None and (case.windows or case.instead is not None)
+    return case is not None and bool(case.windows or case.instead or case.sign)
 
 
 def _wait_with_group_check(console, run, *, assume_yes, input_fn, sleep, wait_seconds, diag=None):
@@ -559,7 +573,7 @@ def _macos_ladder(
             input_fn=input_fn,
         )
         if outcome == "ok":
-            missing = orbstack_missing(exists=exists, home=home, env=env)
+            missing = orbstack_missing(which=which, exists=exists, home=home, env=env)
             if missing is not None:
                 raise missing
             console.print(
@@ -782,14 +796,16 @@ def ensure_docker(
         # One diagnosis per run, taken here and threaded down. rc 127 short-circuits
         # inside diagnose(), so an absent binary costs no extra subprocess calls.
         diag = docker_probe.diagnose(run, info, env=env)
+        here = which("docker") is not None or adopted is not None
         case = docker_probe.case_of(
-            info.err or "", rc=info.rc, platform=platform, which=which, exists=exists, home=home,
-            env=env, binary=which("docker") or adopted, context=diag.active_context,
+            docker_probe.what_it_said(info), rc=info.rc if here else 127, platform=platform,
+            which=which, exists=exists, home=home, env=env, binary=which("docker") or adopted,
+            context=diag.active_context,
+            contexts=lambda: [n for n in (diag.active_context, *diag.other_contexts) if n],
         )  # fmt: skip
-        there = which("docker") is not None or adopted is not None
-        if (there and case.kind != docker_probe.CLIENT_ONLY) or case.windows:
+        if not case.install_first:
             # Installed but the daemon is down, or it refuses this user.
-            engine = case.name in ("docker-engine", "unknown") and not case.instead
+            engine = case.name in ("docker-engine", "unknown") and not _tells_more(case)
             startable = engine and case.kind != docker_probe.REFUSED
             if platform in ("linux", "wsl2") and startable:
                 outcome = _consented(

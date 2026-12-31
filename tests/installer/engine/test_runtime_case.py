@@ -46,7 +46,8 @@ class Docker(FakeRun):
         if cmd[0] not in ("docker", self.binary) or self.binary is None:
             return RunResult(127, "", f"command not found: {cmd[0]}")
         if cmd[1:3] == ["context", "ls"] and "--format" in cmd:
-            return RunResult(0, f"{self.context}\ttrue\n", "")
+            row = f"{self.context}\ttrue" if "Current" in cmd[-1] else self.context
+            return RunResult(0, f"{row}\n", "")
         if cmd[1:2] == ["context"]:
             return RunResult(1, "", "unknown command")
         if "info" in cmd:
@@ -329,6 +330,10 @@ def test_a_runtime_that_answers_is_asked_nothing_more(at, monkeypatch):
 class Trashed(Computer):
     """A Mac whose OrbStack app is in the Trash: Homebrew warns, and ends as if all were well."""
 
+    def __init__(self, platform, info):
+        super().__init__(platform, info)
+        self.docker = "/Users/t/.Trash/OrbStack.app/Contents/MacOS/xbin/docker"  # nobody looks here
+
     def files(self):
         return ()
 
@@ -354,6 +359,9 @@ def test_an_orbstack_in_another_apps_folder_counts():
     for place, env_ in (("/home/t/Applications", {}), ("/Volumes/apps", env)):
         there = f"{place}/OrbStack.app"
         missing = docker_ladder.orbstack_missing(
-            exists=lambda path, there=there: str(path) == there, home="/home/t", env=env_
+            which=lambda _name: None,
+            exists=lambda path, there=there: str(path) == there,
+            home="/home/t",
+            env=env_,
         )
         assert missing is None

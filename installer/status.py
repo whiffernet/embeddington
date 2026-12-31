@@ -104,9 +104,9 @@ def relative_time(stamp, now=None):
 def _docker_fix(st):
     """The next step while docker can't be used: `docker_ladder.words`, where they say more."""
     case = st.docker_case
-    if not st.docker_present and (case is None or not case.windows):
+    if not st.docker_present and (case is None or case.install_first):
         return "Install Docker (OrbStack, Docker Desktop or Colima), then run: embeddington start"
-    if case is None or (case.kind == docker_probe.UNKNOWN and not case.instead):
+    if case is None or not case.says_more:
         return "Start Docker, then run: embeddington start"
     if case.kind == docker_probe.REFUSED:  # there is nothing to start
         return " ".join(docker_ladder.words(case))

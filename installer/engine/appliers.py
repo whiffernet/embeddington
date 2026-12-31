@@ -1477,7 +1477,9 @@ class RuntimeInstall:
                 fix_command=f"embeddington propose runtime-install runtime={runtime}",
             )
         if runtime == "orbstack":
-            missing = docker_ladder.orbstack_missing(exists=ctx.exists, home=ctx.home, env=ctx.env)
+            missing = docker_ladder.orbstack_missing(
+                which=ctx.which, exists=ctx.exists, home=ctx.home, env=ctx.env
+            )
             if missing is not None:
                 raise missing
         name = docker_probe.runtime_name(runtime)

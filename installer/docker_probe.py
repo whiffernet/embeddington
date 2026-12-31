@@ -19,6 +19,7 @@ or reconfigures anything. Two rules hold throughout:
 import json
 import os
 import re
+import shlex
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -64,7 +65,11 @@ class Case:
         name: The runtime docker asked, a `Runtime.name`; ``unknown`` when that can't be told.
         here: Whether that runtime is on this computer; None when that can't be told.
         instead: Another runtime that is, when the one docker asked isn't.
-        windows: True for Docker Desktop on Windows, seen from WSL2.
+        windows: True for a runtime on Windows, seen from WSL2.
+        sign: What on this computer points to a runtime, when none can be told for sure: a noun
+            phrase, such as "the docker context `far`".
+        start: How to start what `sign` is about, a sentence, when that is known.
+        mac: With `sign`, whether this is a Mac, which decides what can be installed instead.
     """
 
     kind: str
@@ -72,6 +77,22 @@ class Case:
     here: bool | None = None
     instead: str | None = None
     windows: bool = False
+    sign: str | None = None
+    start: str | None = None
+    mac: bool = False
+
+    @property
+    def install_first(self):
+        """True when nothing here points to a runtime, so that an install is the way to go.
+
+        The plan's default and the wizard's way both go by this.
+        """
+        return self.kind in (NOT_INSTALLED, CLIENT_ONLY)
+
+    @property
+    def says_more(self):
+        """True when `docker_ladder.words` can say more than that nothing answered."""
+        return self.kind != UNKNOWN or bool(self.instead or self.windows or self.sign)
 
 
 @dataclass(frozen=True)
@@ -177,7 +198,7 @@ class Runtime:
     @property
     def gone(self):
         """True when only its command or its context is left on this computer."""
-        return self.case is not None and self.case.here is False
+        return self.case is not None and (self.case.install_first or self.case.here is False)
 
 
 # What people call each runtime. ``unknown`` is a docker command that isn't known to belong
@@ -294,7 +315,7 @@ def find_runtimes(ctx, *, clock=None):
     def case(said, rc, binary, context):
         return case_of(
             said, rc=rc, platform=ctx.platform, which=ctx.which, exists=ctx.exists, home=ctx.home,
-            env=ctx.env, binary=binary, context=context,
+            env=ctx.env, binary=binary, context=context, contexts=lambda: listed_names,
         )  # fmt: skip
 
     def named(context, binary, said=""):
@@ -302,6 +323,8 @@ def find_runtimes(ctx, *, clock=None):
         if name == "docker-engine" and ctx.platform == "wsl2":
             return _engine_in_wsl(binary, ctx.which, ctx.exists)
         return name
+
+    listed_names = []
 
     runtimes, probes = [], 0
     for path in binaries:
@@ -318,6 +341,7 @@ def find_runtimes(ctx, *, clock=None):
             )  # fmt: skip
             continue
         contexts = listed or [(None, True)]
+        listed_names[:] = [name for name, _current in listed]
         for name, current in contexts:
             answering, ms, server, detail, said = False, None, None, "didn't answer", ""
             rc = RC_TIMEOUT
@@ -337,7 +361,7 @@ def find_runtimes(ctx, *, clock=None):
                     res = None
                     detail = "no answer in time"
                 if res is not None:
-                    said, rc = res.err or "", res.rc
+                    said, rc = what_it_said(res), res.rc
                 # The version, not only rc: Docker 23 to 28.0 ends an `info` that has a format
                 # with 0 when nothing answered it, and says so on stderr alone.
                 if res is not None and res.rc == 0 and res.out.strip():
@@ -351,7 +375,7 @@ def find_runtimes(ctx, *, clock=None):
                     # Docker 20.10 keeps the reason to itself when `info` has a format.
                     probes += 1
                     try:
-                        said = ctx.run(plain, timeout=INFO_PROBE_TIMEOUT).err or said
+                        said = what_it_said(ctx.run(plain, timeout=INFO_PROBE_TIMEOUT)) or said
                     except subprocess.TimeoutExpired:
                         detail, rc = "no answer in time", RC_TIMEOUT
             why = None if answering else case(said, rc or 1, binary, name)
@@ -385,12 +409,14 @@ def find_runtimes(ctx, *, clock=None):
                 "podman", podman, None, False, False, None, None, None, False, "not supported yet"
             )
         )
-    if not runtimes and ctx.platform == "wsl2":
-        # Docker Desktop's docker is a link into what it mounts here, which leads nowhere while
-        # it is closed: there is no command to find, and still a runtime.
+    if not binaries:
+        # No docker command, and still a runtime: closed on Windows, where its command is a link
+        # into what it mounts here, or one that brings its command only when it is opened.
         why = case("", 127, None, None)
-        if why.windows:
-            detail = "closed on Windows, or its WSL integration is off"
+        if not why.install_first:
+            detail = "no docker command was found for it"
+            if why.windows:
+                detail = "closed on Windows, or its WSL integration is off"
             runtimes.append(
                 Runtime(
                     why.name, "docker", None, True, False, None, None, None, True, detail, case=why
@@ -403,9 +429,9 @@ def rank_runtimes(runtimes):
     """Order runtimes so the one that actually answers comes first.
 
     Supported and answering first (the current context, then the quickest), then
-    supported ones that are installed but silent (one with a name before a docker command
-    that isn't known to have a runtime, and before one that is gone), then unsupported ones. A
-    runtime that is merely first on disk gains nothing from that.
+    supported ones that are installed but silent (one that is gone last, one with a name before a
+    docker command that isn't known to have a runtime, then the current context), then
+    unsupported ones. A runtime that is merely first on disk gains nothing from that.
 
     Args:
         runtimes: Runtime list from `find_runtimes`.
@@ -416,10 +442,10 @@ def rank_runtimes(runtimes):
 
     def key(rt):
         if not rt.supported:
-            return (2, False, 0)
+            return (2, False, False, 0)
         if rt.answering:
-            return (0, not rt.current, rt.answer_ms if rt.answer_ms is not None else 10**9)
-        return (1, rt.gone or rt.name == "unknown", 0)
+            return (0, not rt.current, False, rt.answer_ms if rt.answer_ms is not None else 10**9)
+        return (1, rt.gone, rt.name == "unknown", not rt.current)
 
     return sorted(runtimes, key=key)
 
@@ -433,13 +459,19 @@ def installed(runtimes, name):
 
     Returns:
         True when one of them has that name. One of which only the docker command or a context
-        is left isn't there (`Runtime.gone`). One that can't be told may only be stopped, so it
-        counts.
+        is left isn't there (`Runtime.gone`), and neither is one that only a sign of another
+        runtime keeps from being gone (`Case.sign`). One that can't be told otherwise may only be
+        stopped, so it counts.
     """
-    return any(
-        (rt.name == name and not rt.gone) or (rt.case is not None and rt.case.instead == name)
-        for rt in runtimes
-    )
+
+    def there(rt):
+        if rt.case is None:
+            return rt.name == name
+        if rt.case.sign and not rt.case.here:
+            return False
+        return (rt.name == name and not rt.gone) or rt.case.instead == name
+
+    return any(there(rt) for rt in runtimes)
 
 
 def docker_info(run, *, timeout=DEFAULT_INFO_TIMEOUT):
@@ -504,7 +536,7 @@ def diagnose(run, info, *, env=None):
     """
     if info.rc == 0:
         return DockerDiagnosis(reachable=True)
-    tail = stderr_tail(info.err) or stderr_tail(info.out)
+    tail = stderr_tail(what_it_said(info)) or stderr_tail(info.out)
     if info.rc == 127:
         return DockerDiagnosis(reachable=False, stderr_tail=tail)
 
@@ -523,6 +555,22 @@ def diagnose(run, info, *, env=None):
 
 # Where Docker Engine listens, as docker names it: under /run, or /var/run, which leads there.
 _ENGINE_SOCKET = "/run/docker.sock"
+
+
+def what_it_said(result):
+    """What a failed docker command says about why, whichever stream that is on.
+
+    The answer of `docker info` has the client's half on stdout, and Docker 20.10 may put the
+    server's error there too, with only "errors pretty printing info" on stderr.
+
+    Args:
+        result: The RunResult.
+
+    Returns:
+        The lines of stdout that give a reason, then all of stderr.
+    """
+    reasons = [line.strip() for line in (result.out or "").splitlines() if _says_why(line)]
+    return "\n".join([*reasons, result.err or ""]).strip("\n")
 
 
 def refuses_this_user(said):
@@ -571,8 +619,25 @@ _ENGINE_FILES = (
     "/etc/systemd/system/docker.service",
 )
 _ENGINE_SOCKETS = ("/var/run/docker.sock", "/run/docker.sock")
-# Docker Desktop as WSL2 sees it: what it mounts into a distribution, and where Windows has it.
-_DESKTOP_IN_WSL = ("/mnt/wsl/docker-desktop", "/mnt/c/Program Files/Docker/Docker")
+# The runtimes on Windows as WSL2 sees them: what each mounts into a distribution, where Windows
+# has it, and what the path of its docker command has in it, on whichever drive it is.
+_ON_WINDOWS = {
+    "docker-desktop": (
+        "/mnt/wsl/docker-desktop",
+        "/mnt/c/Program Files/Docker/Docker",
+        re.compile(r"^/mnt/wsl/docker-desktop|^/mnt/[a-z]/.*/Docker/Docker/", re.IGNORECASE),
+    ),
+    "rancher-desktop": (
+        "/mnt/wsl/rancher-desktop",
+        "/mnt/c/Program Files/Rancher Desktop",
+        re.compile(r"^/mnt/.*/rancher[ -]desktop/", re.IGNORECASE),
+    ),
+}
+# Where a docker command is on WSL2. A link there that leads nowhere is found by no `which`.
+_COMMANDS_IN_WSL = ("/usr/bin/docker", "/usr/local/bin/docker")
+_ROOTLESS = "a rootless Docker of your own user"
+_HOST = "DOCKER_HOST, which is set"
+_START_ROOTLESS = "Start it with `systemctl --user start docker`."
 # The context that each runtime answers on, for `docker context use`.
 CONTEXTS = {
     "orbstack": "orbstack",
@@ -619,15 +684,63 @@ def _asked(context, address, platform):
     return None
 
 
+def _on_windows(binary, exists):
+    """The runtimes on Windows that WSL2 can see, by the best sign there is of any."""
+    commands = [binary] if binary else _COMMANDS_IN_WSL
+    leads = [_leads_to(str(command)) for command in commands]
+    by_command = [name for name, (*_, path) in _ON_WINDOWS.items() if any(map(path.search, leads))]
+    if by_command:
+        return by_command
+    for which_place in (0, 1):  # what is mounted now says more than what is installed
+        found = [name for name, places in _ON_WINDOWS.items() if exists(Path(places[which_place]))]
+        if found:
+            return found
+    return []
+
+
 def _engine_in_wsl(binary, which, exists):
-    """``docker-desktop`` or ``docker-engine``: in WSL2 both answer on the engine's socket."""
-    if binary and any(_leads_to(binary).startswith(place) for place in _DESKTOP_IN_WSL):
-        return "docker-desktop"
-    if which("dockerd") or any(exists(Path(file)) for file in _ENGINE_FILES):
+    """Whose the engine's socket is in WSL2, where the runtimes on Windows answer on it too.
+
+    Returns:
+        ``docker-engine``, a runtime on Windows, or ``unknown`` when it can be either of those.
+    """
+    windows = _on_windows(binary, exists)
+    by_command = binary and any(
+        path.search(_leads_to(str(binary))) for *_, path in _ON_WINDOWS.values()
+    )
+    engine = which("dockerd") or any(exists(Path(file)) for file in _ENGINE_FILES)
+    if not windows or (engine and not by_command):
         return "docker-engine"
-    if any(exists(Path(place)) for place in _DESKTOP_IN_WSL):
-        return "docker-desktop"
-    return "docker-engine"
+    return windows[0] if len(windows) == 1 else "unknown"
+
+
+def _in_a_subfolder(folder, app):
+    """Whether an app is one folder deeper than where apps go, as somebody sorted them."""
+    try:
+        return any((entry / app).exists() for entry in Path(folder).iterdir())
+    except OSError:
+        return False
+
+
+def _app_folders(home, env):
+    """Where apps go on a Mac, with the folder that Homebrew was told to put them in."""
+    folders = [Path("/Applications"), Path(home) / "Applications"]
+    try:
+        options = shlex.split((env or {}).get("HOMEBREW_CASK_OPTS", ""))
+    except ValueError:  # a quote that isn't closed
+        options = []
+    for option, following in zip(options, [*options[1:], ""], strict=False):
+        told = following if option == "--appdir" else option.removeprefix("--appdir=")
+        if told and option.startswith("--appdir"):
+            folders.append(Path(home) / told[2:] if told.startswith("~/") else Path(told))
+    return folders
+
+
+def _commands(which, exists, home, env):
+    """Every docker command there is, on the PATH or not."""
+    on_path = which("docker")
+    found = find_docker_binaries(exists=exists, home=home, env=env)
+    return [str(path) for path in ([on_path] if on_path else []) + found]
 
 
 def is_here(name, *, platform, which, exists, home, env=None):
@@ -642,8 +755,9 @@ def is_here(name, *, platform, which, exists, home, env=None):
         env: The environment, for the folder Homebrew was told to put apps in.
 
     Returns:
-        True when it is, False when it is in none of its usual places, None when that says
-        nothing: it can be anywhere, or its socket is there without it.
+        True when it is, also when a docker command leads into its app, False when it is in none
+        of its usual places, None when that says nothing: it can be anywhere, or its socket is
+        there without it.
     """
     if name == "colima":
         there = which("colima") or any(exists(Path(file)) for file in _COLIMA)
@@ -651,14 +765,22 @@ def is_here(name, *, platform, which, exists, home, env=None):
     if platform in _MAC:
         if name not in _APPS:
             return None
-        folders = [Path("/Applications"), Path(home) / "Applications"]
-        told = re.search(r"--appdir[= ](\S+)", (env or {}).get("HOMEBREW_CASK_OPTS", ""))
-        if told:
-            folders.append(Path(told.group(1).strip("\"'")))
-        return any(exists(folder / _APPS[name]) for folder in folders)
+        app = _APPS[name]
+        if name == "orbstack" and which("orbctl"):  # Homebrew links it into the app
+            return True
+        if any(f"/{app}/" in _leads_to(command) for command in _commands(which, exists, home, env)):
+            return True
+        return any(
+            exists(folder / app) or _in_a_subfolder(folder, app)
+            for folder in _app_folders(home, env)
+        )
+    if platform == "wsl2" and name in _ON_WINDOWS:
+        # It can be on another drive, so not seeing it proves nothing.
+        return True if name in _on_windows(which("docker"), exists) else None
     if name == "docker-desktop":
-        places = _DESKTOP_IN_WSL if platform == "wsl2" else ("/opt/docker-desktop",)
-        return any(exists(Path(place)) for place in places)
+        return exists(Path("/opt/docker-desktop"))
+    if name == "rancher-desktop":
+        return True if exists(Path("/opt/rancher-desktop")) else None
     if name == "docker-engine":
         if which("dockerd") or any(exists(Path(file)) for file in _ENGINE_FILES):
             return True
@@ -666,14 +788,75 @@ def is_here(name, *, platform, which, exists, home, env=None):
     return None
 
 
-def case_of(said, *, platform, which, exists, home, env=None, rc=1, binary=None, context=None):
-    """Name the case when docker didn't do what it was asked. Reads files, runs nothing.
-
-    What it says decides, and then what is on the disk. Without words that are known to mean
-    that nothing answered it is `UNKNOWN`: nobody is told to install what may only be stopped.
+def _sign(*, platform, which, exists, home, env, contexts, here):
+    """What on this computer points to a runtime other than the one docker asked.
 
     Args:
-        said: What a docker command wrote to stderr.
+        platform, which, exists, home, env: As for `case_of`.
+        contexts: The names of docker's contexts, or None when docker didn't list them in time.
+        here: ``name -> True | False | None``, `is_here` for this computer.
+
+    Returns:
+        ``(name, sign, start)`` for `Case`, or None when there is nothing: then what is here is
+        the command alone.
+    """
+    env, home = env or {}, Path(home)
+    engine = [f"unix://{path}" for path in _ENGINE_SOCKETS]
+    host = env.get("DOCKER_HOST", "").strip()
+    if platform not in _MAC:
+        rootless = (
+            Path(env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "docker.sock",
+            home / ".config/systemd/user/docker.service",
+            home / "bin/dockerd-rootless.sh",
+        )
+        by_context = "rootless" in (contexts or ())
+        if by_context or which("dockerd-rootless.sh") or any(map(exists, rootless)):
+            return "docker-engine", _ROOTLESS, _START_ROOTLESS
+    if host and host not in engine and here(_asked(None, host, platform) or "unknown") is not False:
+        return "unknown", _HOST, None
+    if contexts is None:
+        return "unknown", "docker, which didn't list its contexts", None
+    for context in contexts:
+        name = _name_runtime(context, "", platform)
+        if context == "default":
+            # The engine's own socket; on a Mac a link that a runtime makes when it starts.
+            alive = any(exists(Path(socket)) for socket in _ENGINE_SOCKETS)
+        else:
+            alive = here(name) is not False
+        if alive:
+            return name, f"the docker context `{context}`", None
+    for name, folder in (("rancher-desktop", ".rd"), ("docker-desktop", ".docker/desktop")):
+        if exists(home / folder):
+            return name, f"a folder of {runtime_name(name)}, ~/{folder}", None
+    for command in _commands(which, exists, home, env):
+        leads = _leads_to(command)
+        if ".app/" in leads or (platform == "wsl2" and leads.startswith("/mnt/")):
+            whose = "an app" if ".app/" in leads else "Windows"
+            return "unknown", f"your docker command, which belongs to {whose}: {leads}", None
+    return None
+
+
+def case_of(
+    said,
+    *,
+    platform,
+    which,
+    exists,
+    home,
+    env=None,
+    rc=1,
+    binary=None,
+    context=None,
+    contexts=tuple,
+):
+    """Name the case when docker didn't do what it was asked. Reads files, runs nothing itself.
+
+    What it says decides, and then what is on the disk. Without words that are known to mean
+    that nothing answered it is `UNKNOWN`, and so it is when anything on this computer points to
+    another runtime (`_sign`): nobody is told to install what may only be stopped.
+
+    Args:
+        said: What a docker command said (`what_it_said`).
         platform: "darwin" or "macos", "wsl2" or "linux".
         which: shutil.which-compatible.
         exists: callable(Path) -> bool.
@@ -683,6 +866,8 @@ def case_of(said, *, platform, which, exists, home, env=None, rc=1, binary=None,
             answer in time.
         binary: The docker command that was used, when it is known.
         context: The docker context that was used, when it is known.
+        contexts: ``() -> names`` of all of docker's contexts, or None when it doesn't say. Only
+            called when an install would be the answer otherwise.
 
     Returns:
         The `Case`.
@@ -691,46 +876,95 @@ def case_of(said, *, platform, which, exists, home, env=None, rc=1, binary=None,
     def here(name):
         return is_here(name, platform=platform, which=which, exists=exists, home=home, env=env)
 
+    def signs(names):
+        return _sign(
+            platform=platform, which=which, exists=exists, home=home, env=env, contexts=names,
+            here=here,
+        )  # fmt: skip
+
+    def alone(kind, name, names):
+        """`kind` when nothing points to a runtime, else what does."""
+        found = signs(names)
+        if found is None:
+            return Case(kind, name, False)
+        return by_sign(*found)
+
+    def by_sign(name, sign, start=None, here=None):
+        return Case(UNKNOWN, name, here, sign=sign, start=start, mac=platform in _MAC)
+
     low, wsl = said.lower(), platform == "wsl2"
     present = [name for name in CONTEXTS if here(name)]
-    desktop = Case(STOPPED, "docker-desktop", True, windows=True)
     if wsl and _NOT_IN_WSL in low:
-        return desktop
+        return Case(STOPPED, "docker-desktop", True, windows=True)
     if rc == 127 or "command not found: docker" in low:
-        if wsl and "docker-desktop" in present:
-            return desktop
-        if present or find_docker_binaries(exists=exists, home=home, env=env):
-            return Case(UNKNOWN, present[0] if len(present) == 1 else "unknown", True)
-        return Case(NOT_INSTALLED, here=False)
+        windows = _on_windows(None, exists) if wsl else []
+        if windows and "docker-engine" not in present:
+            one = windows[0] if len(windows) == 1 else "unknown"
+            return Case(STOPPED, one, True, windows=True)
+        if present:
+            one = present[0] if len(present) == 1 else "unknown"
+            there = " and ".join(runtime_name(name) for name in present)
+            return by_sign(one, f"{there}, without a docker command", here=True)
+        if find_docker_binaries(exists=exists, home=home, env=env):
+            return Case(UNKNOWN, here=True)
+        return alone(NOT_INSTALLED, "unknown", ())
 
     address = _address(said)
     name = _asked(context, address, platform)
+    windows = False
     if name == "docker-engine" and wsl:
         name = _engine_in_wsl(binary, which, exists)
-    windows = wsl and name == "docker-desktop"
+        windows = name != "docker-engine"
+    elif wsl and name in _ON_WINDOWS:
+        windows = here(name) is True
     if platform not in _MAC and refuses_this_user(said):
         return Case(REFUSED, name or "docker-engine", True, windows=windows)
-    if address and not address.startswith("unix://"):
-        return Case(UNKNOWN)  # on another computer, or behind a tunnel
+    mac_link = platform in _MAC and address in [f"unix://{s}" for s in _ENGINE_SOCKETS]
+    denied = "permission denied" in low  # somebody else's: starting it isn't what it needs
+    elsewhere = address and not address.startswith("unix://")
+    if elsewhere or (address and not name and not mac_link and not denied):
+        # On another computer, or a socket of the user's own.
+        if "/run/user/" in address:
+            return by_sign("unknown", _ROOTLESS, _START_ROOTLESS)
+        if context and context != "default":
+            return by_sign("unknown", f"the docker context `{context}`")
+        host = (env or {}).get("DOCKER_HOST")
+        return by_sign("unknown", _HOST if host else "docker's own settings")
     if rc == RC_TIMEOUT:
         return Case(UNKNOWN, name or "unknown", True, windows=windows)  # something took the call
     if not any(words in low for words in _NO_ANSWER):
         return Case(UNKNOWN, name or "unknown", here(name) if name else None, windows=windows)
+    if windows:
+        return Case(STOPPED, name, True, windows=True)
     if name is None:
-        # On a Mac this address is a link that a runtime makes when it starts.
-        if platform not in _MAC or address not in [f"unix://{s}" for s in _ENGINE_SOCKETS]:
+        if not mac_link:
+            if context and context != "default":
+                return by_sign("unknown", f"the docker context `{context}`")
             return Case(UNKNOWN)
         if present:
             return Case(STOPPED, present[0] if len(present) == 1 else "unknown", True)
-        return Case(CLIENT_ONLY, here=False)
-    there = True if windows else here(name)
+        return alone(CLIENT_ONLY, "unknown", contexts())
+    there = here(name)
+    if there:
+        return Case(STOPPED, name, True)
     if there is None:
         return Case(UNKNOWN, name)
-    if there:
-        return Case(STOPPED, name, True, windows=windows)
     if present:
         return Case(UNKNOWN, name, False, instead=present[0])
-    return Case(CLIENT_ONLY, name, False)
+    return alone(CLIENT_ONLY, name, contexts())
+
+
+def context_names(run):
+    """The names of docker's contexts, or None when it didn't list them in time.
+
+    Args:
+        run: runner.run-compatible callable.
+
+    Returns:
+        The names; empty for a docker that has no contexts.
+    """
+    listed = _contexts(run, "docker")
+    return None if listed is None else [name for name, _current in listed]
 
 
 def case_for(ctx, said, *, rc=1):
@@ -738,7 +972,7 @@ def case_for(ctx, said, *, rc=1):
 
     Args:
         ctx: The EngineContext.
-        said: What docker wrote to stderr.
+        said: What docker said (`what_it_said`).
         rc: Its exit code.
 
     Returns:
@@ -746,7 +980,7 @@ def case_for(ctx, said, *, rc=1):
     """
     return case_of(
         said, rc=rc, platform=ctx.platform, which=ctx.which, exists=ctx.exists, home=ctx.home,
-        env=ctx.env, binary=ctx.which("docker"),
+        env=ctx.env, binary=ctx.which("docker"), contexts=lambda: context_names(ctx.run),
     )  # fmt: skip
 
 

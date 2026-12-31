@@ -660,7 +660,7 @@ def logs_verb(args, ctx):
         wrong = "Couldn't read any container logs."
         fix = "Check that the container runtime is running and the stack is up: embeddington start"
         if info.rc != 0:
-            case = docker_probe.case_for(ctx, info.err or "", rc=info.rc)
+            case = docker_probe.case_for(ctx, docker_probe.what_it_said(info), rc=info.rc)
             refused = case.kind == docker_probe.REFUSED
             then = "try again" if refused else "run: embeddington start"
             why, fix = docker_ladder.advice(case, then)

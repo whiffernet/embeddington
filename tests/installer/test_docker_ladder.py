@@ -223,7 +223,11 @@ def test_macos_without_brew_is_emb22():
 
 def test_macos_orbstack_consented_install_runs_brew_then_waits():
     run = FakeRun([ABSENT, OK, DOWN, UP, OK])  # info, brew install, poll, poll, compose
-    ensure(run, which=brew_only, answers=("o", "y", ""), exists=there(ORBSTACK_APP))
+
+    def installed(path):  # the app is there once Homebrew has run
+        return len(run.calls) > 1 and str(path) == ORBSTACK_APP
+
+    ensure(run, which=brew_only, answers=("o", "y", ""), exists=installed)
     brew_call = run.calls[1]["cmd"]
     assert brew_call[:2] == ["brew", "install"] and "orbstack" in brew_call
     assert run.calls[1]["stream"] is True  # user watches the install live

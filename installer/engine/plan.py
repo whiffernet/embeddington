@@ -35,7 +35,7 @@ from installer import (
 from installer.docker_probe import find_runtimes, installed, rank_runtimes, runtime_name
 from installer.engine import cards, jsonout, paths, settings
 from installer.engine.appliers import RuntimeInstall
-from installer.engine.findings import MISSING, UNFINISHED, collect_findings, findings_to_json
+from installer.engine.findings import MISSING, OK, UNFINISHED, collect_findings, findings_to_json
 from installer.engine.levels import Level
 from installer.errors import SetupError
 
@@ -252,13 +252,18 @@ def _use_option(best, start):
             "it's installed and running, but your user may not use it yet: the install says "
             "how to fix that"
         )
-    elif best.gone:
+    elif best.case is not None and best.case.install_first:
         # Not the default, but a runtime can be somewhere that nobody thought of.
         label = f"Use {runtime_name(best.name)} all the same"
         reason = f"{docker_ladder.words(best.case)[0]} Choose this if you have one somewhere else"
-        if best.case.instead:
-            label = f"Use {runtime_name(best.case.instead)} (start and select it first)"
-            reason = " ".join(docker_ladder.words(best.case)).removesuffix(".")
+    elif best.case is not None and best.case.instead:
+        label = f"Use {runtime_name(best.case.instead)} (start and select it first)"
+        reason = " ".join(docker_ladder.words(best.case)).removesuffix(".")
+    elif best.case is not None and (best.case.sign or best.case.windows):
+        label = "Use the one you have (start it first)"
+        if best.case.name != "unknown":
+            label = f"Use {runtime_name(best.case.name)} (start it first)"
+        reason = " ".join(docker_ladder.words(best.case)).removesuffix(".")
     else:
         label += " (start it first)"
         reason = "it's installed, but it isn't running: start it before you go on"
@@ -271,13 +276,17 @@ def _runtime_question(ctx, runtimes):
     best = ranked[0] if ranked and ranked[0].supported else None
     options = []
     if best is not None:
-        # A docker command alone, such as Homebrew's, is nothing that a person can start.
-        # Nor is what is left of one that was removed.
-        gone = best.gone and not best.case.instead
-        options.append(_use_option(best, start=best.name != "unknown" and not gone))
+        # A docker command alone, such as Homebrew's, is nothing that a person can start, and
+        # neither is what is left of a runtime that was removed. The wizard goes by the same.
+        start = best.name != "unknown" if best.case is None else not best.case.install_first
+        options.append(_use_option(best, start=start))
     here = any(o.recommended for o in options)
 
     def new(runtime):
+        if runtime == "docker-engine" and best is not None and best.answering:
+            # In WSL2 the one that answers is on the engine's own socket, and so is `default`.
+            if ctx.platform == "wsl2" or any(rt.name == runtime for rt in runtimes):
+                return False
         return _installable(ctx, runtime) and not installed(runtimes, runtime)
 
     if new("orbstack"):
@@ -691,7 +700,15 @@ def _as_it_is_now(plan, qid, value):
     kind, _, name = value.partition(":")
     if qid != "runtime" or kind != "install":
         return value
-    here = any(f["key"] == f"runtime:{name}" and f["state"] != MISSING for f in plan["findings"])
+    offered = {o["value"] for q in plan["questions"] if q["id"] == qid for o in q["options"]}
+    if value in offered:
+        return value
+    runtimes = [f for f in plan["findings"] if f["key"].startswith("runtime:")]
+    here = any(f["key"] == f"runtime:{name}" and f["state"] != MISSING for f in runtimes)
+    if name == "docker-engine" and not here:
+        # Beside one that answers there is none to install. On a Mac it never was an answer.
+        platform = next(f["evidence"]["platform"] for f in plan["findings"] if f["key"] == "os")
+        here = platform != "darwin" and any(f["state"] == OK for f in runtimes)
     return "use" if here else value
 
 
