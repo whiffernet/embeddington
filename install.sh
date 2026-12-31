@@ -893,6 +893,9 @@ if [ -d "$DIR/.git" ]; then
     say ""
     say "         git -C $DIR status"
     say ""
+    say "     If embeddington no longer starts since an update stopped halfway:"
+    say "     ${ANCHOR}embeddington-doesnt-start-since-an-update-stopped-halfway"
+    say ""
   fi
 elif [ -e "$DIR" ] && [ -n "$(ls -A "$DIR" 2>/dev/null)" ]; then
   fail EMB-16 "$DIR already exists, isn't empty, and isn't an embeddington clone." \

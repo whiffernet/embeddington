@@ -28,7 +28,8 @@ _BOLD_START = re.compile(r"\*\*(.+?)\*\*")
 NO_NEW_CODE = "so an update can't bring new code."
 # What every surface says while files of a pull that stopped are left, and nothing else is
 # in the way (`installer.engine.halfway`).
-HALFWAY = "An update stopped halfway. The next one finishes it."
+STOPPED = "An update stopped halfway"  # how each of these sentences starts
+HALFWAY = f"{STOPPED}. The next one finishes it."
 
 
 @dataclass(frozen=True)
@@ -247,10 +248,10 @@ def _compared(ctx, mine, theirs):
         return News(installed, newest, False, [], 0, reason)
     files, why_not = edits_change.looked(ctx)
     reason = " ".join(why_not) if why_not else None
+    if not files and reason is None:
+        reason = halfway.line(ctx)
     if mine == theirs:
         return News(installed, newest, False, [], 0, reason)
-    if not files and reason is None and halfway.left_behind(ctx):
-        reason = HALFWAY
     notes = _notes(ctx, mine, theirs)
     more = max(0, len(notes) - MOST_NOTES)
     return News(installed, newest, True, notes[:MOST_NOTES], more, reason, len(files))

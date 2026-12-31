@@ -7,8 +7,10 @@ stays import-free of the others.
 
 import argparse
 import contextlib
+import importlib
 import json
 import os
+import pkgutil
 import shlex
 import shutil
 import sys
@@ -392,6 +394,44 @@ def _finish_halfway(ctx):
     return halfway.finish(ctx)
 
 
+def _settle_halfway(ctx, names):
+    """See that those files are right after the pull, as `halfway.settle` does."""
+    from installer.engine import halfway
+
+    return halfway.settle(ctx, names)
+
+
+def _halfway_line(ctx):
+    """What `halfway.line` says about an update that stopped, or None."""
+    from installer.engine import halfway
+
+    return halfway.line(ctx)
+
+
+def _load_the_program():
+    """Import every module of this program that an update may use, before it brings new code.
+
+    It runs from the folder that it updates. When a pull stops halfway there, a module that is
+    first imported afterwards can be cut off, or of another version than the ones that run.
+    """
+    import consumer
+    import embeddington
+    import installer
+
+    def load(package):
+        for found in pkgutil.iter_modules(package.__path__, f"{package.__name__}."):
+            if found.name == "installer.tui" or found.name.endswith(".__main__"):
+                continue  # the app runs an update as a program of its own
+            # One that is broken already is a problem only for what needs it.
+            with contextlib.suppress(Exception):
+                module = importlib.import_module(found.name)
+                if found.ispkg:
+                    load(module)
+
+    for package in (installer, consumer, embeddington):
+        load(package)
+
+
 def _finished_halfway(pull, kept, console, deps):
     """After a failed pull: finish what a pull that stopped halfway left, and pull once more.
 
@@ -420,6 +460,12 @@ def _finished_halfway(pull, kept, console, deps):
         said = halfway.words(pull)
     except errors.SetupError as err:
         said = err.friendly
+    _say_it_stopped(said, kept, console)
+    return pull, True
+
+
+def _say_it_stopped(said, kept, console):
+    """Say that the update stopped halfway, with what ``said`` why."""
     update = path_shim.person_command("update")
     line = (
         f"The update stopped halfway: {said}. Settle that, then run `{update}` again; "
@@ -427,7 +473,33 @@ def _finished_halfway(pull, kept, console, deps):
     )
     kept.keep(f"git pull failed: {line}")
     console.print(line, style="yellow", markup=False, emoji=False, soft_wrap=True)
-    return pull, True
+
+
+def _settled_halfway(earlier, stopped, kept, console, deps):
+    """After a pull that worked: see that what a stopped one left is right, and say so.
+
+    Args:
+        earlier: The files that were left behind before this run's first pull.
+        stopped: Whether this run's first pull failed.
+        kept: The `_Kept` console.
+        console: rich Console.
+        deps: the step-function bundle (needs "settle_halfway").
+
+    Returns:
+        False when a file couldn't be put right: the new code isn't all there.
+    """
+    try:
+        other = deps["settle_halfway"](earlier)
+    except errors.SetupError as err:
+        _say_it_stopped(err.friendly, kept, console)
+        return False
+    which = "An earlier update" if earlier or not stopped else "The update"
+    if other:
+        text = f"{which} stopped halfway. {other}"
+        kept.print(text, style="yellow", markup=False, emoji=False, soft_wrap=True)
+    elif earlier or stopped:
+        kept.print(f"{which} stopped halfway. It is finished now.")
+    return True
 
 
 def _said_what_stopped(kept, console, deps, steps):
@@ -626,6 +698,10 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
         "own_edits": lambda **how: _own_edits(_engine_context(repo_root, args, run), **how),
         "left_behind": lambda: _left_behind(_engine_context(repo_root, args, run)),
         "finish_halfway": lambda: _finish_halfway(_engine_context(repo_root, args, run)),
+        "settle_halfway": lambda names: _settle_halfway(
+            _engine_context(repo_root, args, run), names
+        ),
+        "halfway_line": lambda: _halfway_line(_engine_context(repo_root, args, run)),
         "ensure_docker": lambda console, assume_yes, input_fn: docker_ladder.ensure_docker(
             console,
             run,
@@ -1417,7 +1493,8 @@ def _update_steps(console, deps, args, input_fn, cards, on_step=None, on_receipt
 def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     """The update steps proper: each frame to ``steps``, the receipt to ``on_receipt``."""
     steps.begin("code")
-    pre, earlier = deps["git_head"](), bool(deps["left_behind"]())
+    _load_the_program()
+    pre, earlier = deps["git_head"](), deps["left_behind"]()
     pull, said = deps["git_pull"](console), False
     # What a program gets as the receipt. What went wrong on the way is kept too, here and
     # below: without it, the receipt of a stuck clone reads as a quiet update.
@@ -1425,14 +1502,15 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     stopped = pull.rc != 0
     if stopped:
         pull, said = _finished_halfway(pull, kept, console, deps)
-    if pull.rc == 0:
-        if earlier or stopped:
-            which = "An earlier update" if earlier else "The update"
-            kept.print(f"{which} stopped halfway. It is finished now.")
+    pulled = pull.rc == 0
+    if pulled:
+        pulled = _settled_halfway(earlier, stopped, kept, console, deps)
         _take_back_offer(deps)
     elif not said and not _said_what_stopped(kept, console, deps, steps):
         kept.print("[yellow]git pull failed (local changes?) — updating what I can.[/yellow]")
-    changed = deps["git_changed_files"](pre)  # [] when the pull failed or moved nothing
+    # [] when the pull failed or moved nothing. What an earlier update left counts as well: it may
+    # have moved the commit already, and then stopped.
+    changed = [*deps["git_changed_files"](pre), *(earlier if pulled else ())]
 
     did = {}
     # Venv re-sync ONLY when packaging changed — avoids a multi-second re-resolve (and
@@ -1512,7 +1590,7 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     did["data_mode"], did["applied"] = result.get("mode"), result.get("applied", 0)
     did["releases"], did["retiring"] = result.get("releases"), _retiring_line(result)
     cards.extend(_after_releases(console, deps, result, flow="update", steps=steps))
-    deps["record_update"](did["data_mode"], pull_ok=(pull.rc == 0))
+    deps["record_update"](did["data_mode"], pull_ok=pulled)
 
     # Prompt-free, and idempotent: this is the line that repairs an install wired by an
     # older installer without the user doing anything.
@@ -1890,10 +1968,8 @@ def _notice_if_stale(console, deps, *, updating=False):
         console.print(line, style="yellow", markup=False, emoji=False, soft_wrap=True)
     elif why:
         console.print(why, style="yellow", markup=False, emoji=False, soft_wrap=True)
-    elif stuck and deps["left_behind"]():
-        from installer.engine import code_news
-
-        console.print(code_news.HALFWAY, style="yellow", soft_wrap=True)
+    elif stuck and (halfway := deps["halfway_line"]()):
+        console.print(halfway, style="yellow", markup=False, emoji=False, soft_wrap=True)
     elif stuck:
         update = path_shim.person_command("update")
         console.print(

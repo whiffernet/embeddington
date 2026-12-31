@@ -705,7 +705,7 @@ def updater(ctx, monkeypatch):
     def updating(**more):
         real = cli._production_deps(ctx.repo_root, SimpleNamespace(yes=True), git)
         deps = make_deps(Recorder(state=InstallState(True, True, True, True, True, True)))
-        asks = ("git_pull", "own_edits", "left_behind", "finish_halfway")
+        asks = ("git_pull", "own_edits", "left_behind", "finish_halfway", "settle_halfway")
         for name in (*asks, "git_head", "propose", "waiting", "withdraw"):
             deps[name] = real[name]
         deps |= more

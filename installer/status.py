@@ -292,7 +292,7 @@ def _notices(env_path, env, home, is_open):
 
 def _code_stuck(deps, env):
     """What keeps new code out since the last update, and the line about it for ``fix``."""
-    from installer.engine import code_news, edits_change
+    from installer.engine import edits_change
 
     found = in_time(deps["own_edits"], None)
     if found is None:
@@ -300,8 +300,9 @@ def _code_stuck(deps, env):
     count, waiting, why = found
     if count:
         return "edits", f"{edits_change.keep_out(count)} {edits_change.advice(waiting, env)}"
-    if not why and in_time(deps["left_behind"], []):
-        return "other", code_news.HALFWAY
+    halfway = None if why else in_time(deps["halfway_line"], None)
+    if halfway:
+        return "other", halfway
     todo = "see why, run: embeddington news" if why else "try again, run: embeddington update"
     return "other", f"{_NO_NEW_CODE}To {todo}"
 
@@ -318,7 +319,7 @@ def code_line(status):
     from installer.engine import code_news, edits_change
 
     fix = status.get("fix") if isinstance(status, dict) else None
-    starts = (edits_change.OWN_EDITS, _NO_NEW_CODE, code_news.HALFWAY)
+    starts = (edits_change.OWN_EDITS, _NO_NEW_CODE, code_news.STOPPED)
     lines = (line for line in (fix or []) if isinstance(line, str) and line.startswith(starts))
     return next(lines, None)
 
@@ -328,7 +329,7 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
 
     Args:
         deps: the step-function bundle (needs detect_state, read_update_record, own_edits,
-            left_behind, cron_time, scheduler, registration, network_open).
+            halfway_line, cron_time, scheduler, registration, network_open).
         run: runner.run-compatible callable (for the clone's version).
         repo_root: the clone root.
         env: environment mapping (default: os.environ).

@@ -5,7 +5,12 @@ the big one. A folder nobody may write in stops it in another place. Nothing her
 or the clone the tests run from.
 """
 
+import ast
 import contextlib
+import errno
+import fcntl
+import importlib.util
+import json
 import os
 import shlex
 import shutil
@@ -593,38 +598,6 @@ def test_only_these_commands_change_the_clone(repos, ctx_factory):
     assert not {"reset", "clean", "checkout", "stash", "rm", "fetch", "pull"} & set(words)
 
 
-ALONE = """
-import os, sys
-from pathlib import Path
-from types import SimpleNamespace
-from installer.engine import halfway
-from installer.runner import run
-
-def ours():
-    return {name for name in sys.modules if name.startswith(("installer", "consumer"))}
-
-def watching(cmd, **how):
-    if "restore" in cmd and not before:
-        before.append(ours())
-    return run(cmd, **how)
-
-before = []
-ctx = SimpleNamespace(
-    repo_root=Path(sys.argv[1]), run=watching, env=dict(os.environ), platform=sys.platform
-)
-print(halfway.finish(ctx), sorted(ours() - before[0]))
-"""
-
-
-def test_nothing_is_imported_once_it_writes(repos):
-    """It may be finishing the folder that it runs from."""
-    repos.stop()
-    root = Path(halfway.__file__).parents[2]
-    env = {**repos.env, "PYTHONPATH": str(root), "PYTHONDONTWRITEBYTECODE": "1"}
-    done = run([sys.executable, "-c", ALONE, str(repos.clone)], env=env)
-    assert (done.rc, done.out) == (0, "4 []\n"), done.err
-
-
 def test_looking_changes_nothing(ctx, repos):
     repos.stop()
     index = (repos.clone / ".git" / "index").read_bytes()
@@ -655,7 +628,383 @@ def test_what_git_said(err, said):
     assert words.startswith(said) and "secret" not in words
 
 
+# --- after the second pull -----------------------------------------------------------------
+
+
+@pytest.fixture
+def full(repos, ctx_factory):
+    """A context whose git has too little room for a big file in the folder."""
+
+    def limited(cmd, **how):
+        if "--worktree" not in cmd:
+            return run(cmd, **how)
+        done = repos.limited(*cmd)
+        return RunResult(done.returncode, done.stdout, done.stderr)
+
+    return ctx_factory(run=limited, env=repos.bare)
+
+
+@pytest.mark.parametrize("inside", ["1\n", "3\n"])
+def test_a_folder_that_was_a_file_only_in_the_stopped_version(update, repos, inside):
+    repos.version({"fd/x": "1\n", "fd/y": "1\n"})
+    repos.pull()
+    repos.stop({"fd": "2\n"})
+    repos.version({"fd": None, "fd/x": inside, "fd/y": "1\n", "a": "3\n"})
+    assert FINISHED in update()
+    assert repos.as_published()
+
+
+def test_a_file_cut_off_while_it_got_its_old_content_back(update, ctx, repos, full):
+    """The newest version has it as the installed one, so no pull brings it."""
+    repos.stop()
+    repos.version({"big": big("old"), "a": "3\n"}, fetch=True)
+    with pytest.raises(SetupError):
+        halfway.finish(full)
+    assert len(repos.text("big")) < len(big("old"))
+    assert halfway.left_behind(ctx) == ["a", "big", "gone", "new"]
+    assert FINISHED in update() and repos.as_published()
+
+
+def test_what_is_still_wrong_after_the_second_pull_is_not_called_finished(update, ctx, repos, full):
+    """The clone is at the newest commit then, and a later update still puts it right."""
+    repos.stop()
+    repos.version({"big": big("old"), "a": "3\n"}, fetch=True)
+    with pytest.raises(SetupError):
+        halfway.finish(full)
+    repos.pull()
+    assert repos.head() == repos.head(repos.origin) and repos.status() == ["M big"]
+    text = update(settle_halfway=lambda names: halfway.settle(full, names))
+    assert "The update stopped halfway: unable to write file big. Settle that" in text
+    assert "finished" not in text
+    news = code_news.look(ctx)
+    assert (news.waiting, news.reason) == (False, code_news.HALFWAY)
+    assert FINISHED in update() and repos.as_published()
+    assert "halfway" not in update()
+
+
+def test_a_persons_edit_after_the_stop_is_told_and_kept(update, repos, full):
+    repos.stop()
+    repos.version({"big": big("old"), "a": "3\n"}, fetch=True)
+    with pytest.raises(SetupError):
+        halfway.finish(full)
+    repos.pull()
+    repos.write(repos.clone, {"big": "mine\n"})
+    repos.version({"b": "2\n"})
+    text = update()
+    assert "It is finished now" not in text and repos.text("big") == "mine\n"
+    said = "stopped halfway. The new code is here, but 1 file differs from it and can hold your own"
+    assert said in text and "status` shows more." in text
+    assert "halfway" not in update() and repos.text("big") == "mine\n"
+
+
+def test_what_a_person_stages_after_the_stop_is_theirs(ctx, repos, full):
+    """Also when the file in the folder is as it was before."""
+    repos.stop()
+    repos.version({"big": big("old"), "a": "3\n"}, fetch=True)
+    with pytest.raises(SetupError):
+        halfway.finish(full)
+    repos.write(repos.clone, {"big": "mine\n"})
+    repos.git(repos.clone, "add", "big")
+    repos.write(repos.clone, {"big": big("old")})
+    repos.pull()
+    assert halfway.left_behind(ctx) == [] and "1 file differs" in halfway.settle(ctx)
+    assert repos.git(repos.clone, "show", ":big") == "mine"
+
+
+def test_what_a_person_deletes_or_shortens_at_the_newest_commit_is_theirs(update, ctx, repos):
+    """No finish was stopped, so nothing speaks for a pull."""
+    repos.stop()
+    assert FINISHED in update()
+    (repos.clone / "a").unlink()
+    repos.write(repos.clone, {"big": big("new")[:100]})
+    assert halfway.left_behind(ctx) == [] and "halfway" not in update()
+    assert repos.status() == ["D a", "M big"]
+
+
+def test_a_note_that_cannot_be_read_or_is_of_another_time(ctx, repos):
+    repos.version({"a": "2\n"})
+    repos.pull()
+    (repos.clone / "a").unlink()
+    note = repos.clone / ".git" / "embeddington-halfway"
+    other = repos.git(repos.clone, "commit-tree", "HEAD^{tree}", "-m", "x")
+    for text in ("", "[]", '{"base": 1, "names": ["a"]}', '{"base": "%s", "names": ["a"]}' % other):
+        note.write_text(text)
+        assert halfway.left_behind(ctx) == []
+        assert halfway.settle(ctx) is None and repos.status() == ["D a"]
+
+
+@NOT_ROOT
+def test_without_room_for_the_note_nothing_is_written(ctx, repos):
+    repos.stop()
+    before = snapshot(repos)
+    with locked(repos.clone / ".git"), pytest.raises(SetupError, match="embeddington-halfway"):
+        halfway.finish(ctx)
+    assert snapshot(repos) == before
+
+
+# --- something else at the same moment -----------------------------------------------------
+
+
+def at(ctx_factory, repos, when, what):
+    """A context in which ``what()`` happens once, right before the first command with ``when``."""
+    later = []
+
+    def running(cmd, **how):
+        if later:
+            later.append(cmd)
+        elif all(word in cmd for word in when):
+            later.append(cmd)
+            what()
+        return run(cmd, **how)
+
+    ctx = ctx_factory(run=running, env=repos.bare)
+    ctx.run.commands = later  # that command and all after it
+    return ctx
+
+
+def test_a_file_that_a_person_saves_after_the_look(repos, ctx_factory):
+    def save():
+        repos.write(repos.clone, {"big": "my own words\n"})
+
+    repos.stop()
+    ctx = at(ctx_factory, repos, ("restore", "--staged"), save)
+    with pytest.raises(SetupError, match="something changed these files"):
+        halfway.finish(ctx)
+    assert repos.text("big") == "my own words\n"
+
+
+def test_a_file_that_a_person_saves_before_it_is_deleted(repos, ctx_factory):
+    def save():
+        repos.write(repos.clone, {"back": "my own words\n"})
+
+    repos.stop({"back": "2\n"})
+    repos.version({"back": None}, fetch=True)
+    ctx = at(ctx_factory, repos, ("update-index", "--cacheinfo"), save)
+    with pytest.raises(SetupError, match="something changed these files"):
+        halfway.finish(ctx)
+    assert repos.text("back") == "my own words\n"
+
+
+def test_a_file_that_a_person_stages_after_the_look(repos, ctx_factory):
+    def stage():
+        repos.write(repos.clone, {"a": "mine\n"})
+        repos.git(repos.clone, "add", "a")
+        repos.write(repos.clone, {"a": "2\n"})
+
+    repos.stop()
+    ctx = at(ctx_factory, repos, ("ls-tree", "-d"), stage)
+    with pytest.raises(SetupError, match="something changed these files"):
+        halfway.finish(ctx)
+    assert repos.git(repos.clone, "show", ":a") == "mine"
+
+
+@pytest.mark.parametrize(
+    "when", [("restore",), ("--worktree",), ("--cacheinfo",), ("--worktree", "fd")]
+)
+def test_another_update_that_finishes_in_the_meantime(repos, ctx, ctx_factory, when, monkeypatch):
+    """On a file system that can't lock. Else the other one waits."""
+
+    def no_lock(*_a):
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    def other():
+        halfway.finish(ctx)
+        repos.pull()
+        assert halfway.settle(ctx) is None and repos.as_published()
+
+    repos.version({"fd/x": "1\n"})
+    repos.pull()
+    repos.stop({"fd": "2\n"})
+    monkeypatch.setattr(fcntl, "flock", no_lock)
+    slow = at(ctx_factory, repos, when, other)
+    halfway.finish(slow)
+    writing = {"restore", "update-index"}
+    assert not any(writing & set(cmd) for cmd in slow.run.commands[1:])
+    repos.pull()
+    assert halfway.settle(slow) is None and repos.as_published()
+
+
+@pytest.mark.parametrize("what", ["finish", "settle"])
+def test_two_updates_take_turns(ctx, repos, monkeypatch, what):
+    """Else one drops the note as done while the other still writes."""
+    repos.stop()
+    if what == "settle":
+        halfway.finish(ctx)
+        repos.pull()
+        (repos.clone / "a").unlink()
+    before = snapshot(repos)
+    fd = os.open(repos.clone / ".git", os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        monkeypatch.setattr(halfway, "_PATIENCE", 0)
+        with pytest.raises(SetupError, match="another update is still finishing it"):
+            getattr(halfway, what)(ctx)
+        assert snapshot(repos) == before
+        monkeypatch.setattr(halfway, "_PATIENCE", 60)
+        monkeypatch.setattr(halfway.time, "sleep", lambda _s: fcntl.flock(fd, fcntl.LOCK_UN))
+        getattr(halfway, what)(ctx)
+    finally:
+        os.close(fd)
+    assert (repos.clone / "a").read_text() == "2\n"
+
+
 # --- the update, the news and the status ---------------------------------------------------
+
+
+ALONE = """
+import io, json, os, sys
+from pathlib import Path
+from types import SimpleNamespace
+from installer import cli
+from installer.runner import run
+from rich.console import Console
+
+def ours():
+    return {n for n in sys.modules if n.split(".")[0] in ("installer", "consumer", "embeddington")}
+
+def git(cmd, **how):
+    assert cmd[0] == "git", cmd
+    if "pull" in cmd and not before:
+        before.append(ours())
+    return run(cmd, **{**how, "env": dict(os.environ)})
+
+class Deps(dict):
+    def __missing__(self, name):
+        return lambda *a, **k: None
+
+before = []
+asks = ("git_pull", "own_edits", "left_behind", "finish_halfway", "settle_halfway", "git_head")
+real = cli._production_deps(Path(sys.argv[1]), SimpleNamespace(yes=True), git)
+deps = Deps({name: real[name] for name in (*asks, "propose", "withdraw", "waiting")})
+deps["git_changed_files"] = lambda _pre: []
+deps["read_password"] = lambda _console: "x"
+deps["run_import"] = lambda *a, **k: ({"mode": "current"}, 1, 1)
+deps["proof_of_life"] = lambda _console: (1, 1)
+deps["cron_present"] = lambda: True
+out = Console(file=io.StringIO(), width=1000)
+steps = cli._Steps(None)
+try:
+    cli._update_body(out, deps, SimpleNamespace(yes=True), lambda: "", [], steps)
+except Exception as exc:
+    print(repr(exc), file=sys.stderr)
+print(json.dumps([sorted(ours() - before[0]), out.file.getvalue(), sorted(before[0])]))
+"""
+
+
+def alone(repos, tmp_path):
+    root = Path(halfway.__file__).parents[2]
+    where = os.pathsep.join([str(root), str(root / "src")])
+    env = {**repos.env, "PYTHONPATH": where, "PYTHONDONTWRITEBYTECODE": "1"}
+    env["EMBEDDINGTON_HOME"] = str(tmp_path / "state")
+    done = run([sys.executable, "-c", ALONE, str(repos.clone)], env=env)
+    assert done.rc == 0, done.err
+    return json.loads(done.out)
+
+
+@pytest.mark.parametrize("way", ["finished", "an edit", "nothing"])
+def test_nothing_is_imported_once_the_first_pull_has_begun(repos, tmp_path, way):
+    """The nightly job starts from `installer.cli`, in the folder that it updates."""
+    if way == "nothing":
+        repos.version({"a": "2\n"})
+    else:
+        repos.stop()
+    if way == "an edit":
+        repos.edit("b")
+        repos.version({"b": "2\n"})
+    late, text, _loaded = alone(repos, tmp_path)
+    assert late == []
+    assert ("finished now" in text) == (way == "finished")
+    assert ("Your own edits" in text) == (way == "an edit")
+
+
+def test_whatever_the_program_can_import_later_is_there_before_the_pull(repos, tmp_path):
+    """Every import statement in it, those inside functions too."""
+    repos.version({"a": "2\n"})
+    _late, _text, loaded = alone(repos, tmp_path)
+    root, missing = Path(halfway.__file__).parents[2], set()
+    for name in loaded:
+        path = importlib.util.find_spec(name).origin
+        for node in ast.walk(ast.parse(Path(path).read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                wanted = [one.name for one in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                inside = [f"{node.module}.{one.name}" for one in node.names]
+                wanted = [node.module, *(one for one in inside if is_module(root, one))]
+            else:
+                continue
+            ours = (one for one in wanted if one.split(".")[0] in OURS)
+            missing |= {one for one in ours if one not in loaded}
+    assert {one for one in missing if not one.startswith("installer.tui")} == set()
+
+
+OURS = ("installer", "consumer", "embeddington")
+
+
+def is_module(root, name):
+    path = Path(*name.split("."))
+    places = [where / path for where in (root, root / "src")]
+    return any(one.with_suffix(".py").is_file() or one.is_dir() for one in places)
+
+
+def test_what_an_earlier_update_left_counts_for_the_dependencies(update, repos, full):
+    """It had moved the commit already, so git no longer sees that the file changed."""
+    repos.stop({"pyproject.toml": "2\n"})
+    halfway.finish(repos_ctx(repos, full))
+    repos.pull()
+    (repos.clone / "pyproject.toml").unlink()
+    ran = []
+    text = update(
+        git_changed_files=lambda _pre: [],
+        resync_venv=lambda _c: ran.append(1) or RunResult(0, "", ""),
+    )
+    assert FINISHED in text and ran == [1] and repos.as_published()
+
+
+def repos_ctx(repos, ctx):
+    return SimpleNamespace(repo_root=repos.clone, env=repos.bare, run=run, platform=ctx.platform)
+
+
+def test_gits_lock_is_named_while_it_is_there(ctx, repos, monkeypatch):
+    repos.stop()
+    lock = repos.clone / ".git" / "index.lock"
+    lock.touch()
+    news = code_news.look(ctx)
+    assert news.reason.startswith(
+        f"An update stopped halfway: Unable to create '{lock}': File exists."
+    )
+    assert "The next one finishes it" not in news.reason and news.reason.endswith(
+        "where it stopped."
+    )
+    assert code_news.told(asdict(news), get_it="x")[-1] == news.reason
+    monkeypatch.setattr(cli, "_engine_context", lambda *_a: ctx)
+    deps = cli._production_deps(ctx.repo_root, SimpleNamespace(yes=True), run)
+    assert status._code_stuck(deps, ctx.env) == ("other", news.reason)
+    assert status.code_line({"fix": [news.reason]}) == news.reason
+    lock.unlink()
+    assert code_news.look(ctx).reason == code_news.HALFWAY
+
+
+@pytest.mark.parametrize("tried", [False, True])
+def test_the_way_out_that_the_docs_describe(ctx, repos, full, tried):
+    """For a program that no longer starts: git alone, on a computer where git knows nobody."""
+    repos.version({"turned/x": "1\n"})
+    repos.pull()
+    repos.stop({"turned": "2\n"})
+    if tried:
+        with pytest.raises(SetupError):
+            halfway.finish(full)
+    repos.edit("b")
+    repos.write(repos.clone, {"mine": "mine\n"})
+    repos.version({"b": "2\n"}, fetch=True)
+    for command in (["stash", "push", "-u"], ["pull", "--ff-only"]):
+        done = run(["git", "-C", str(repos.clone), *command], env=repos.bare)
+        assert done.rc == 0, done.err
+    assert repos.as_published() and halfway.left_behind(ctx) == []
+    # The stash has the person's own, and what the update left there.
+    for source, name in (("stash@{0}", "b"), ("stash@{0}^3", "mine")):
+        command = ["restore", f"--source={source}", "--", name]
+        assert run(["git", "-C", str(repos.clone), *command], env=repos.bare).rc == 0
+    assert repos.text("b").startswith("mine\n") and repos.text("mine") == "mine\n"
 
 
 def test_the_next_update_finishes_it_by_itself(update, ctx, repos):

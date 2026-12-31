@@ -224,7 +224,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   `{"schema": 1, "kind": "news", "installed": "v...", "newest": "v...", "waiting": true,
   "notes": [...], "more": N, "reason": null, "edits": N}`, where `newest` is `null` when there was
   nothing to compare with, `reason` says why an update can't bring new code (also a version that
-  is `waiting`), and `edits` is the number of files with edits that stop it and can be set aside.
+  is `waiting`), or that one stopped halfway and whether the next one finishes it, and `edits` is
+  the number of files with edits that stop it and can be set aside.
 - `embeddington metrics` (`--json`): what the graph and the containers hold right now:
   vectors, entities and edges per release (with the most common entity types and
   relationship predicates), each service's state, memory and CPU, each volume's size, and

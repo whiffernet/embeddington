@@ -14,6 +14,7 @@ from rich.console import Console
 from installer import background, claude_step, mcp_clients, mcp_env, status
 from installer.claude_step import Registration
 from installer.engine import edits_change, history
+from installer.engine.code_news import HALFWAY
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
 from tests.installer.test_cli import ALL_GOOD, Recorder, make_deps
@@ -130,9 +131,9 @@ def test_new_code_that_did_not_come_for_another_reason(tmp_path, why, todo):
 
 def test_an_update_that_stopped_halfway(tmp_path):
     record = {"at": "2020-01-01T00:00:00Z", "pull": "failed"}
-    asked = {"own_edits": lambda: (0, None, None), "left_behind": lambda: ["a"]}
+    asked = {"own_edits": lambda: (0, None, None), "halfway_line": lambda: HALFWAY}
     got = collect(tmp_path, rec=Recorder(state=UP, update_record=record), overrides=asked)
-    line = "An update stopped halfway. The next one finishes it."
+    line = HALFWAY
     assert got["updates"]["code_stuck"] == "other"
     assert line in got["fix"] and status.code_line(got) == line
 

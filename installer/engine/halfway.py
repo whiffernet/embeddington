@@ -9,17 +9,27 @@ and in git's index, is published. What isn't sure is theirs. In somebody's clone
 ``git reset``, ``clean``, ``checkout``, ``rm`` or ``stash``, and no lock file is removed.
 """
 
+import contextlib
+import fcntl
 import hashlib
+import json
 import os
+import re
 import stat
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from installer import runlog
-from installer.engine import clone, display
+from installer import path_shim, runlog
+from installer.engine import clone, code_news, display
 from installer.errors import Evidence, SetupError
 
 _SAID_LIMIT = 200
+_NAME_LIMIT = 120
+_AT_ONCE = 20
+_PATIENCE = 60  # seconds to wait for another update
+_NOTE = "embeddington-halfway"  # in the clone's git folder
+_CHANGED = "something changed these files while they were being finished"
 _FILE, _PROGRAM, _LINK = "100644", "100755", "120000"
 _STARTS = ("error: ", "fatal: ")
 _THEIRS = ("?", "?")  # no version has this entry: it can't be read, or is no file or link
@@ -60,32 +70,86 @@ def finish(ctx):
     """
     from installer.engine import edits_change  # imports this module
 
-    found = _looked(ctx)
-    if found is None:
+    if not left_behind(ctx):
         return 0
-    try:
-        in_the_way = any(edits_change.looked(ctx))
-    except SetupError:  # without git
-        return 0
-    if in_the_way:
-        return 0
-    write, back = _sorted_out(ctx, found)
-    newest = ("restore", f"--source={found.newest}")
-    # git's index first: if writing the files then fails, it still says whose they are.
-    _do(ctx, *newest, "--staged", "--", names=write)
-    # Not those that are as they should be: on a full disk even they would be cut off.
-    todo = [name for name in write if found.here[name] != found.versions[0][name]]
-    _do(ctx, *newest, "--worktree", "--", names=todo)
-    # git deletes a file only when its index has it. Then the index is as before the first pull.
-    entries = [f"{','.join(entry)},{name}" for name, entry in back.items()]
-    listed = [word for entry in entries for word in ("--cacheinfo", entry)]
-    _do(ctx, "update-index", "--add", "--replace", names=listed)
-    nothing = clone.git(ctx, "hash-object", "-t", "tree", os.devnull).out.strip()
-    _do(ctx, "restore", f"--source={nothing}", "--worktree", "--", names=[*back])
-    _do(ctx, "restore", "--source=HEAD", "--staged", "--", names=[*back])
-    gone = [name for name in found.left if name not in found.versions[0] and name not in back]
-    _do(ctx, "update-index", "--force-remove", "--", names=gone)
-    return len(found.left)
+    with _my_turn(ctx):
+        found = _looked(ctx)
+        if found is None:
+            return 0
+        try:
+            in_the_way = any(edits_change.looked(ctx))
+        except SetupError:  # without git
+            return 0
+        if in_the_way:
+            return 0
+        _bring(ctx, found)
+        return len(found.left)
+
+
+def settle(ctx, names=()):
+    """After a pull that worked: see that the files that were left behind are as in HEAD.
+
+    A pull brings only what differs between the two commits, so it doesn't mend a file that is
+    missing or cut off for another reason. That is done here, and nothing else is touched.
+
+    Args:
+        ctx: The EngineContext.
+        names: Files to look at besides those that `finish` handled.
+
+    Returns:
+        None when they all are. Else, as sentences, which ones have content that can be a
+        person's, and what to do.
+
+    Raises:
+        SetupError: EMB-82 when a file couldn't be put right. The next update tries again.
+    """
+    marked = _marked(ctx)
+    handled = {*names, *(marked[1] if marked else ())}
+    if not handled:
+        return None
+    with _my_turn(ctx):
+        # More than once: a folder comes back only after the file in its place is gone.
+        for _again in range(3):
+            found = _looked(ctx, target="HEAD", names=names)
+            if found is None:
+                break
+            _bring(ctx, found)
+        else:
+            raise _stop("some files still aren't as the new version has them")
+        _unmark(ctx)
+    other = sorted(handled & _changed(ctx).keys())
+    if not other:
+        return None
+    shown = ", ".join(display.one_line(display.clean(one), limit=_NAME_LIMIT) for one in other[:3])
+    more = f" and {len(other) - 3} more" if len(other) > 3 else ""
+    differ = "differs" if len(other) == 1 else "differ"
+    return (
+        f"The new code is here, but {code_news.count_files(len(other))} {differ} from it and can "
+        f"hold your own changes, so nothing was overwritten: {shown}{more}. If you didn't change "
+        f"a file yourself, `git restore` with its name puts it back.{code_news.see_more(ctx)}"
+    )
+
+
+def line(ctx):
+    """What the news and the status say about a stopped update, or None when there is none.
+
+    Args:
+        ctx: The EngineContext.
+
+    Returns:
+        `code_news.HALFWAY`, or why the next update can't finish it yet.
+    """
+    if not left_behind(ctx):
+        return None
+    lock = _git_path(ctx, "index.lock")
+    if lock is None or not lock.exists():
+        return code_news.HALFWAY
+    update = path_shim.person_command("update", env=ctx.env)
+    path = display.one_line(display.clean(str(lock)), limit=_SAID_LIMIT)
+    return (
+        f"{code_news.STOPPED}: Unable to create '{path}': File exists. Settle that, then run "
+        f"`{update}`; it goes on where it stopped."
+    )
 
 
 def words(result):
@@ -111,31 +175,65 @@ class _Found:
     """What a look at the clone found: the names, and what is where, as ``{name: entry}``."""
 
     left: list[str]
+    base: str
+    head: str
     newest: str
+    tree: dict
     here: dict
-    versions: list[dict]
+    index: dict
+    known: dict
 
 
-def _looked(ctx):
-    """`left_behind`'s answer with what it comes from, or None when nothing was left behind."""
+def _looked(ctx, *, target=None, names=()):
+    """`left_behind`'s answer with what it comes from, or None when nothing was left behind.
+
+    ``target`` is the version to bring instead of the newest one, and ``names`` are files to
+    take for those of a stopped finish.
+    """
     changed = _changed(ctx)
     if not changed or clone.merging(ctx):
         return None
-    head, newest = clone.commit(ctx, "HEAD"), clone.published(ctx)
-    if None in (head, newest) or head == newest or not clone.leads_to(ctx, head, newest):
+    head = clone.commit(ctx, "HEAD")
+    newest = clone.commit(ctx, target) if target else clone.published(ctx)
+    if None in (head, newest):
         return None
-    names = sorted(changed.keys() & _touched(ctx, head, newest))
+    base, marked = _marked(ctx) or (head, set())
+    marked = (marked | set(names)) & changed.keys()
+    if head != newest and not clone.leads_to(ctx, head, newest):
+        # With commits of their own on top nothing is new, but a stopped finish can go on.
+        if not marked or not clone.leads_to(ctx, newest, head):
+            return None
+        newest = head
+    touched = _touched(ctx, head, newest) if head != newest else set()
+    names = sorted(changed.keys() & (touched | marked))
     if not names:
         return None
     old = {name: changed[name][0] for name in names}
     index = {name: changed[name][1] for name in names}
     versions = _versions(ctx, head, newest, names)
-    old, index, here, *versions = _alike(ctx, old, index, _here(ctx, names), *versions)
+    before = []
+    if marked:
+        before = _versions(ctx, base, head, names) if base != head else []
+        before += [_tree(ctx, one, names) for one in (base, head)]
+    old, index, here, *trees = _alike(ctx, old, index, _here(ctx, names), *versions, *before)
+    versions = trees[: len(versions)]
     left = _published_here(ctx, names, old, index, here, versions)
+    left |= {n for n in marked if _handled(ctx, n, index[n], here[n], trees)}
     left = _safe_to_write(ctx, left, versions[0], here)
-    if not any(map(clone.meets(clone.changes(ctx, head, newest)), left)):
+    meets = clone.meets(clone.changes(ctx, head, newest))
+    if not any(name in marked or meets(name) for name in left):
         return None
-    return _Found(sorted(left), newest, here, versions)
+    known = {name: one[name] for one in reversed(trees) for name in left if name in one}
+    return _Found(sorted(left), base, head, newest, versions[0], here, index, known)
+
+
+def _handled(ctx, name, index, here, trees):
+    """True when a file that `finish` had begun with has nothing in it but published content."""
+    entries = {tree.get(name) for tree in trees}
+    if index not in entries:
+        return False
+    whole = entries - {None}
+    return here is None or here in whole or any(_cut_off(ctx, name, here, one) for one in whole)
 
 
 def _sorted_out(ctx, found):
@@ -143,9 +241,9 @@ def _sorted_out(ctx, found):
 
     Returns:
         ``(write, back)``: the names to write as the newest version has them, and those to
-        delete, each with an entry that a version has for it. The rest is gone already.
+        delete. The rest is gone already.
     """
-    newest, here = found.versions[0], found.here
+    newest, here = found.tree, found.here
     write = {name for name in found.left if name in newest}
     # A file where the clone's commit has a folder stops a pull, even when git's index has it.
     # So it is deleted, and the pull brings it.
@@ -153,9 +251,7 @@ def _sorted_out(ctx, found):
     back = {name for name in found.left if name not in newest and here[name]} | folders
     write = {name for name in write - folders if back.isdisjoint(clone.parents(name))}
     back = [name for name in sorted(back) if write.isdisjoint(clone.parents(name))]
-    return sorted(write), {
-        name: next(v[name] for v in found.versions if name in v) for name in back
-    }
+    return sorted(write), back
 
 
 # --- whose a file is ---------------------------------------------------------------------------
@@ -365,12 +461,152 @@ def _alike(ctx, *found):
 # --- writing -----------------------------------------------------------------------------------
 
 
-def _do(ctx, *args, names):
+class _Moved(Exception):
+    """Another update finished in the meantime: HEAD isn't the commit that was looked at."""
+
+
+@contextlib.contextmanager
+def _my_turn(ctx):
+    """Wait until no other update writes here: one could drop the note while another goes on.
+
+    The lock is on git's own folder, so no file is made for it, and it ends with the process.
+    """
+    fd = None
+    with contextlib.suppress(OSError):
+        fd = os.open(_git_path(ctx, ".") or ctx.repo_root, os.O_RDONLY)
+    try:
+        if fd is not None:
+            _wait_for(fd)
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _wait_for(fd):
+    until = time.monotonic() + _PATIENCE
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= until:
+                raise _stop("another update is still finishing it") from None
+            time.sleep(0.1)
+        except OSError:  # a file system that can't lock: `_do` still looks at HEAD
+            return
+
+
+def _bring(ctx, found):
+    """Bring the files of ``found`` to its version; what it can't, a pull or `settle` does."""
+    _mark(ctx, found)
+    try:
+        with contextlib.suppress(_Moved):
+            _write(ctx, found)
+    finally:
+        # Another update may have dropped the note when it was done. `settle` needs it.
+        _mark(ctx, found)
+
+
+def _write(ctx, found):
+    write, back = _sorted_out(ctx, found)
+    newest = ("restore", f"--source={found.newest}")
+    now = _changed(ctx)
+    [index] = _alike(ctx, {name: now.get(name, (None, "?"))[1] for name in found.left})
+    if index != found.index:
+        raise _stop(_CHANGED)
+    # git's index first: if writing the files then fails, it still says whose they are.
+    _do(ctx, found, *newest, "--staged", "--", names=write)
+    # Not those that are as they should be: on a full disk even they would be cut off.
+    todo = [name for name in write if found.here[name] != found.tree[name]]
+    _to_folder(ctx, found, found.newest, todo)
+    # git deletes a file only when its index has it. Then the index is as before the first pull.
+    entries = [f"{','.join(found.known[name])},{name}" for name in back]
+    listed = [word for entry in entries for word in ("--cacheinfo", entry)]
+    _do(ctx, found, "update-index", "--add", "--replace", names=listed)
+    nothing = clone.git(ctx, "hash-object", "-t", "tree", os.devnull).out.strip()
+    _to_folder(ctx, found, nothing, back)
+    _do(ctx, found, "restore", f"--source={found.head}", "--staged", "--", names=back)
+    gone = [name for name in found.left if name not in found.tree and name not in back]
+    _do(ctx, found, "update-index", "--force-remove", "--", names=gone)
+
+
+def _to_folder(ctx, found, source, names):
+    """Write or delete a few files at a time, each looked at again right before."""
+    left = set(found.left)
+    for start in range(0, len(names), _AT_ONCE):
+        some = names[start : start + _AT_ONCE]
+        with_those_below = [n for n in found.left if not {n, *clone.parents(n)}.isdisjoint(some)]
+        [here] = _alike(ctx, _here(ctx, with_those_below))
+        same = all(here[name] == found.here[name] for name in with_those_below)
+        if not same or not _safe_to_write(ctx, left, found.tree, here).issuperset(some):
+            if clone.commit(ctx, "HEAD") != found.head:
+                raise _Moved
+            raise _stop(_CHANGED)
+        _do(ctx, found, "restore", f"--source={source}", "--worktree", "--", names=some)
+
+
+def _do(ctx, found, *args, names):
     if not names:
         return
+    if clone.commit(ctx, "HEAD") != found.head:
+        raise _Moved
     res = clone.git(ctx, *args, *names)
     if res.rc != 0:
         said = words(res)
-        fix = "Settle that, then update again."
-        evidence = Evidence(f"git {args[0]}", res.rc, said)
-        raise SetupError("EMB-82", said, fix, evidence=evidence)
+        raise _stop(said, Evidence(f"git {args[0]}", res.rc, said))
+
+
+def _stop(said, evidence=None):
+    return SetupError("EMB-82", said, "Settle that, then update again.", evidence=evidence)
+
+
+# --- the note of what is being finished ------------------------------------------------------
+#
+# It is kept from before the first write until the files are seen to be right. Without it a file
+# that is missing or cut off at the newest commit could be a person's doing.
+
+
+def _git_path(ctx, name):
+    res = clone.git(ctx, "rev-parse", "--git-path", name)
+    path = res.out.removesuffix("\n")
+    return Path(ctx.repo_root) / path if res.rc == 0 and path else None
+
+
+def _marked(ctx):
+    """``(base, names)``: the commit before the update that stopped, and its files; or None."""
+    path = _git_path(ctx, _NOTE)
+    try:
+        note = json.loads(path.read_text(encoding="utf-8")) if path else None
+        base, names = note["base"], {name for name in note["names"] if isinstance(name, str)}
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    if not isinstance(base, str) or not re.fullmatch("[0-9a-f]{40,64}", base):
+        return None
+    if clone.commit(ctx, base) is None or not clone.leads_to(ctx, base, "HEAD"):
+        return None
+    return base, names
+
+
+def _mark(ctx, found):
+    marked = _marked(ctx)
+    names = marked[1] if marked else set()
+    if marked and names.issuperset(found.left):
+        return
+    note = {"base": found.base, "names": sorted(names | set(found.left))}
+    path = _git_path(ctx, _NOTE)
+    if path is None:
+        raise _stop("git didn't say where it keeps its files")
+    new = path.with_name(f"{path.name}.{os.getpid()}")
+    try:
+        new.write_text(json.dumps(note), encoding="utf-8")
+        new.replace(path)
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            new.unlink()
+        raise _stop(f"{exc.strerror}: {path}") from exc
+
+
+def _unmark(ctx):
+    with contextlib.suppress(OSError):
+        _git_path(ctx, _NOTE).unlink()

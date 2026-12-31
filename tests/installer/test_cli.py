@@ -76,6 +76,8 @@ def make_deps(rec):
         "own_edits": lambda **_how: (0, None, None),
         "left_behind": lambda: [],
         "finish_halfway": lambda: 0,
+        "settle_halfway": lambda _names: None,
+        "halfway_line": lambda: None,
         "withdraw": lambda _kind, _reason: None,
         "ensure_docker": rec.step("docker"),
         "ensure_env": rec.step("env"),
@@ -1066,8 +1068,10 @@ def test_a_stuck_clone_is_called_out_by_name():
 
 
 def test_a_start_says_that_the_last_update_stopped_halfway():
+    from installer.engine import code_news
+
     rec = Recorder(state=ALL_GOOD, update_record={"at": "2026-12-01T00:00:00Z", "pull": "failed"})
-    deps = make_deps(rec) | {"left_behind": lambda: ["a"]}
+    deps = make_deps(rec) | {"halfway_line": lambda: code_news.HALFWAY}
     con = Console(record=True, width=200)
     cli.main(["--start", "--yes"], console=con, deps=deps, input_fn=lambda: "q")
     text = con.export_text()
