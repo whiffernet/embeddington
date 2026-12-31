@@ -74,6 +74,11 @@ def make_deps(rec):
         "run_preflight": rec.step("preflight", []),
         "git_pull": rec.step("git_pull", RunResult(0, "", "")),
         "own_edits": lambda **_how: (0, None, None),
+        "left_behind": lambda: [],
+        "finish_halfway": lambda: 0,
+        "settle_halfway": lambda _names, _since: None,
+        "halfway_line": lambda: None,
+        "unsure_line": lambda: None,
         "withdraw": lambda _kind, _reason: None,
         "ensure_docker": rec.step("docker"),
         "ensure_env": rec.step("env"),
@@ -1061,6 +1066,36 @@ def test_a_stuck_clone_is_called_out_by_name():
     text = con.export_text()
     assert "could not pull new code" in text
     assert "data is current but the code is not" in text
+
+
+def test_a_start_says_that_the_last_update_stopped_halfway():
+    from installer.engine import code_news
+
+    rec = Recorder(state=ALL_GOOD, update_record={"at": "2026-12-01T00:00:00Z", "pull": "failed"})
+    deps = make_deps(rec) | {"halfway_line": lambda: code_news.HALFWAY}
+    con = Console(record=True, width=200)
+    cli.main(["--start", "--yes"], console=con, deps=deps, input_fn=lambda: "q")
+    text = con.export_text()
+    assert "An update stopped halfway. The next one finishes it." in text
+    assert "could not pull new code" not in text
+
+
+def test_a_program_is_told_that_an_update_stopped_halfway():
+    """The guides tell it to look for this start; the name of a file is no markup."""
+    from installer.runner import RunResult
+
+    def finish():
+        raise errors.SetupError("EMB-82", "unable to write file [red]a[/red]", "Settle that.")
+
+    failed = {"git_pull": lambda _c: RunResult(1, "", "no"), "finish_halfway": finish}
+    con, receipt = Console(record=True, width=400), []
+    deps = make_deps(Recorder(state=ALL_GOOD)) | failed
+    argv = ["--update", "--yes"]
+    how = {"console": con, "deps": deps, "input_fn": lambda: "", "on_receipt": receipt.extend}
+    assert cli.main(argv, **how) == 0
+    said = "The update stopped halfway: unable to write file [red]a[/red]. Settle that, then run `"
+    assert receipt[0].startswith(f"git pull failed: {said}")
+    assert said in con.export_text() and "local changes" not in con.export_text()
 
 
 def _stuck_on_edits(count, *, waiting=None, why=None, queued=None, argv=("--update", "--yes")):

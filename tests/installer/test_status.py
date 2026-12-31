@@ -14,6 +14,7 @@ from rich.console import Console
 from installer import background, claude_step, mcp_clients, mcp_env, status
 from installer.claude_step import Registration
 from installer.engine import edits_change, history
+from installer.engine.code_news import HALFWAY
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
 from tests.installer.test_cli import ALL_GOOD, Recorder, make_deps
@@ -126,6 +127,26 @@ def test_new_code_that_did_not_come_for_another_reason(tmp_path, why, todo):
     line = f"The last update couldn't bring new code. {todo}"
     assert line in got["fix"]
     assert status.code_line(got) == line
+
+
+def test_an_update_that_stopped_halfway(tmp_path):
+    record = {"at": "2020-01-01T00:00:00Z", "pull": "failed"}
+    asked = {"own_edits": lambda: (0, None, None), "halfway_line": lambda: HALFWAY}
+    got = collect(tmp_path, rec=Recorder(state=UP, update_record=record), overrides=asked)
+    line = HALFWAY
+    assert got["updates"]["code_stuck"] == "other"
+    assert line in got["fix"] and status.code_line(got) == line
+
+
+@pytest.mark.parametrize("pull", ["ok", "failed"])
+def test_a_file_that_a_stopped_update_may_have_cut_off(tmp_path, pull):
+    """While the code is stuck, the line about that comes first."""
+    record = {"at": "2020-01-01T00:00:00Z", "pull": pull}
+    said = "An update stopped halfway. The new code is here, but 1 file differs from it"
+    asked = {"own_edits": lambda: (0, None, None), "unsure_line": lambda: said}
+    got = collect(tmp_path, rec=Recorder(state=UP, update_record=record), overrides=asked)
+    assert set(got) == KEYS
+    assert (said in got["fix"]) == (pull == "ok") == (status.code_line(got) == said)
 
 
 @pytest.mark.parametrize("pull", ["ok", None])

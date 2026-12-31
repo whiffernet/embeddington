@@ -300,6 +300,9 @@ def _code_stuck(deps, env):
     count, waiting, why = found
     if count:
         return "edits", f"{edits_change.keep_out(count)} {edits_change.advice(waiting, env)}"
+    halfway = None if why else in_time(deps["halfway_line"], None)
+    if halfway:
+        return "other", halfway
     todo = "see why, run: embeddington news" if why else "try again, run: embeddington update"
     return "other", f"{_NO_NEW_CODE}To {todo}"
 
@@ -313,10 +316,10 @@ def code_line(status):
     Returns:
         The line, or None when the last update brought what there was.
     """
-    from installer.engine import edits_change
+    from installer.engine import code_news, edits_change
 
     fix = status.get("fix") if isinstance(status, dict) else None
-    starts = (edits_change.OWN_EDITS, _NO_NEW_CODE)
+    starts = (edits_change.OWN_EDITS, _NO_NEW_CODE, code_news.STOPPED)
     lines = (line for line in (fix or []) if isinstance(line, str) and line.startswith(starts))
     return next(lines, None)
 
@@ -326,7 +329,7 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
 
     Args:
         deps: the step-function bundle (needs detect_state, read_update_record, own_edits,
-            cron_time, scheduler, registration, network_open).
+            halfway_line, unsure_line, cron_time, scheduler, registration, network_open).
         run: runner.run-compatible callable (for the clone's version).
         repo_root: the clone root.
         env: environment mapping (default: os.environ).
@@ -379,9 +382,10 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
         "days": days,
         "schedule": in_time(lambda: schedule_label(deps), "unknown"),
     }
-    code_line = None
     if update_record.code_is_stuck(record):
         updates["code_stuck"], code_line = _code_stuck(deps, env)
+    else:
+        code_line = in_time(deps["unsure_line"], None)
 
     claude = _claude(deps, repo_root, env, home, platform)
 

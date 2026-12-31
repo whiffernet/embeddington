@@ -59,7 +59,10 @@ ACTOR_APP = "app"
 
 
 def actor(env, *, interactive):
-    """Name who is running this, for logs and messages. It decides nothing.
+    """Name who is running this, for logs and messages. It gives nobody more rights.
+
+    An update also goes by it: only a run of "you" forgets the files that a stopped update may
+    have left cut off, once it has named them (`halfway.settle`).
 
     Args:
         env: Environment mapping.

@@ -13,7 +13,7 @@ import shlex
 from pathlib import Path
 
 from installer import path_shim
-from installer.engine import code_news, display
+from installer.engine import clone, code_news, display, halfway
 from installer.engine.changes import Preview, register
 from installer.engine.code_news import count_files
 from installer.engine.levels import Level
@@ -48,7 +48,7 @@ def looked(ctx, *, pulled=False):
         SetupError: EMB-11 without git.
     """
     here = _status(ctx)
-    if _commit(ctx, "MERGE_HEAD") or _commit(ctx, "CHERRY_PICK_HEAD"):
+    if clone.merging(ctx):
         said = f"A merge or cherry-pick in this clone isn't finished, {code_news.NO_NEW_CODE}"
         return _stopped(ctx, said + code_news.see_more(ctx), "Finish it or abort it")
     for state, name in here:
@@ -57,20 +57,22 @@ def looked(ctx, *, pulled=False):
             return _stopped(ctx, said + code_news.see_more(ctx), f"Edit it, run {_add(ctx, name)}")
     where, reason = code_news.followed(ctx)
     if where is None:
-        works = _commit(ctx, "HEAD") is not None
+        works = clone.commit(ctx, "HEAD") is not None
         back = "Get this folder back on the published branch"
         return _stopped(ctx, reason, back if works else "Get git to work here")
     # Not earlier: what is above stops a pull whether or not it reaches anybody.
-    if pulled and _commit(ctx, "FETCH_HEAD") is None:
+    if pulled and clone.commit(ctx, "FETCH_HEAD") is None:
         return [], None
-    theirs = _published(ctx)
+    theirs = clone.published(ctx)
     if theirs is None:
         return [], None
     reason = code_news.own_commits(ctx, "HEAD", theirs)
     if reason:
         return _stopped(ctx, reason, "Move them to a branch of their own")
-    names = _git(ctx, "diff-tree", "-r", "-z", "--name-only", "--no-renames", "HEAD", theirs).out
-    return _met(ctx, here, set(filter(None, names.split("\0"))))
+    if here:  # what a pull that stopped halfway left is nobody's edit
+        left = set(halfway.left_behind(ctx))
+        here = [one for one in here if one[1] not in left]
+    return _met(ctx, here, clone.changes(ctx, "HEAD", theirs))
 
 
 OWN_EDITS = "Your own edits in "  # how `keep_out` starts, by which `status` knows it
@@ -232,21 +234,27 @@ class EditsAside:
 
 def _status(ctx):
     """What is changed here, as git's two columns and the name; none when git can't tell."""
-    said = _git(ctx, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files").out
+    how = ("--porcelain=v1", "-z", "--no-renames", "--untracked-files")
+    said = clone.git(ctx, "status", *how, exact=True).out
     return [(entry[:2], entry[3:]) for entry in said.split("\0") if entry]
 
 
 def _met(ctx, here, names):
     """`looked`'s answer for what is changed ``here`` and the ``names`` that an update changes."""
-    folders = {folder for name in names for folder in _parents(name)}
+    meets = clone.meets(names)
     edited = {name: state for state, name in here if state != "??" and name in names}
     for state, name in here:
         own = name.rstrip("/")  # a repository of its own is listed as a folder
-        met = own in names or own in folders or not names.isdisjoint(_parents(own))
         # Taken out of git's index only (`git rm --cached`), a file is in both lists.
-        if state == "??" and met and own not in edited:
+        met = own not in edited and meets(own)
+        if state == "??" and met:
             said = "The new version has a file where you have one that git doesn't track"
             return _stopped(ctx, f"{said}: {_shown(own)}.", "Move yours out of the way")
+        if met:  # `git pull` would delete it without a word, to make a file of its folder
+            said = "The new version changes the place where you have a new file that you staged"
+            unstage = _command(ctx, "rm", "--cached", "--", own) or "git rm --cached"
+            fix = f"Move yours out of the way, run `{unstage}`"
+            return _stopped(ctx, f"{said}: {_shown(own)}.", fix)
         if state == " A" and edited:  # wherever it is, no stash works then
             said = f"{_CANT}{_shown(name)} was only announced to git, with `git add -N`."
             return _stopped(ctx, said, f"Run {_add(ctx, name)}")
@@ -267,32 +275,16 @@ def _stopped(ctx, sentence, fix):
 
 def _replaced(ctx, name):
     """True when a folder or a link stands where the file was, or anything but a folder above."""
-    path, *above = (Path(ctx.repo_root) / one for one in (name, *_parents(name)))
+    path, *above = (Path(ctx.repo_root) / one for one in (name, *clone.parents(name)))
     return path.is_symlink() or path.is_dir() or any(a.is_symlink() or a.is_file() for a in above)
-
-
-def _published(ctx):
-    """The newest commit that is known to be out: a pull's, or the one the news found later."""
-    pulled, news = _commit(ctx, "@{upstream}"), _commit(ctx, code_news.REF)
-    if news and (pulled is None or _leads_to(ctx, pulled, news)):
-        return news
-    return pulled
-
-
-def _commit(ctx, name):
-    res = _git(ctx, "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}")
-    return res.out.strip() if res.rc == 0 else None
-
-
-def _leads_to(ctx, older, newer):
-    return _git(ctx, "merge-base", "--is-ancestor", older, newer).rc == 0
 
 
 def _checksum(ctx, files):
     """What makes edits other edits: a change of them, or of what is staged, changes this."""
     how = ("--binary", "--no-color", "--no-ext-diff", "--no-textconv")
     folder, staged = (
-        _git(ctx, "diff", *how, *which, "HEAD", "--", *files).out for which in ((), ("--cached",))
+        clone.git(ctx, "diff", *how, *which, "HEAD", "--", *files).out
+        for which in ((), ("--cached",))
     )
     both = f"{folder}\0{staged}".encode("utf-8", "surrogateescape")
     return hashlib.sha256(both).hexdigest()[:12]
@@ -312,25 +304,25 @@ def _stash(ctx, files):
     Returns:
         False when git found nothing to stash: the files were only taken out of its index.
     """
-    known = set(_git(ctx, "ls-files", "-z", "--", *files).out.split("\0"))
+    known = set(clone.git(ctx, "ls-files", "-z", "--", *files).out.split("\0"))
     # `stash push` refuses a name that isn't in the index: a staged deletion, or the old name of
     # a moved file. The published entry goes back in, which loses nothing: there was none.
     gone = [name for name in files if name not in known]
-    before, entry = _state(ctx, files), _commit(ctx, _STASH)
-    done = _git(ctx, "restore", "--staged", "--", *gone) if gone else None
+    before, entry = _state(ctx, files), clone.commit(ctx, _STASH)
+    done = clone.git(ctx, "restore", "--staged", "--", *gone) if gone else None
     if done is None or done.rc == 0:
         # A name of its own, because a stash is a commit and many people never told git theirs.
         who = ("-c", "user.name=embeddington", "-c", "user.email=embeddington@localhost")
-        done = _git(ctx, *who, "stash", "push", "--message", _message(ctx), "--", *files)
-    made = _commit(ctx, _STASH) != entry
+        done = clone.git(ctx, *who, "stash", "push", "--message", _message(ctx), "--", *files)
+    made = clone.commit(ctx, _STASH) != entry
     if done.rc == 0:
         return made
     if made:
         # It failed while it was emptying the files: some are gone, and in the entry.
-        _git(ctx, "restore", f"--source={_STASH}^2", "--staged", "--", *files)
-        _git(ctx, "restore", f"--source={_STASH}", "--worktree", "--", *files)
+        clone.git(ctx, "restore", f"--source={_STASH}^2", "--staged", "--", *files)
+        clone.git(ctx, "restore", f"--source={_STASH}", "--worktree", "--", *files)
     if gone:
-        _git(ctx, "update-index", "--force-remove", "--", *gone)
+        clone.git(ctx, "update-index", "--force-remove", "--", *gone)
     raise _failure(ctx, done, made=made, whole=_state(ctx, files) == before)
 
 
@@ -362,16 +354,6 @@ def _failure(ctx, done, *, made, whole):
 # --- small things ------------------------------------------------------------------------------
 
 
-def _git(ctx, *args):
-    # Without optional locks: an update that runs at the same moment would fail on one.
-    cmd = ["git", "--no-optional-locks", "--literal-pathspecs", "-C", str(ctx.repo_root), *args]
-    return ctx.run(cmd, env=_env(ctx), stdin_devnull=True, errors="surrogateescape")
-
-
-def _env(ctx):
-    return {**ctx.env, "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0"}
-
-
 def _message(ctx):
     return f"embeddington: set aside {ctx.now().isoformat(timespec='seconds')}"
 
@@ -382,11 +364,6 @@ def _command(ctx, *words):
 
 def _add(ctx, name):
     return f"`{_command(ctx, 'add', name) or 'git add'}`"
-
-
-def _parents(name):
-    parts = name.split("/")[:-1]
-    return ["/".join(parts[: i + 1]) for i in range(len(parts))]
 
 
 def _shown(name):

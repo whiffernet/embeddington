@@ -928,6 +928,33 @@ def test_a_failed_pull_states_the_consequence_not_just_the_symptom():
     assert "git -C" in text and "status" in text
 
 
+def test_an_outdated_clone_is_told_a_way_out_that_takes_new_files_along():
+    """Without -u the new files that a stopped pull left stay, and git refuses again."""
+    text = _INSTALL_SH.read_text()
+    assert "git stash &&" not in text
+    assert text.count("$(way_out ") == text.count("is probably outdated") == 4
+    said = _bash(["way_out"], "way_out /my/clone", prelude='ANCHOR="troubleshooting.md#"')
+    assert "cd /my/clone && git stash push -u && git pull --ff-only, then re-run" in said
+    assert "Your own edits and added files are then in git's stash" in said
+    link = "troubleshooting.md#embeddington-doesnt-start-since-an-update-stopped-halfway"
+    assert link in said
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["plain-1.0", "my dir", "it's", 'say "x"', "a\\b", "$HOME `x` & 100%s", "'", "jos\u00e9"],
+)
+def test_the_way_out_can_be_pasted(tmp_path, name):
+    folder = tmp_path / name
+    folder.mkdir()
+    said = _bash(["way_out"], f"way_out {shlex.quote(str(folder))}", prelude='ANCHOR="#"')
+    command = said.partition(" && ")[0]
+    done = subprocess.run([_BASH, "-c", f"{command} && pwd"], capture_output=True, text=True)
+    assert done.stdout == f"{folder}\n", done.stderr
+    if name == "plain-1.0":
+        assert command == f"cd {folder}"
+
+
 def test_the_loud_warning_fires_only_on_the_failure_path():
     """Alarm fatigue would make it worthless exactly when it matters."""
     text = _INSTALL_SH.read_text()
@@ -996,6 +1023,7 @@ _LAUNCHER = (
     "answers_dir",
     "install_folder",
     "hand_off",
+    "way_out",
     "json_string",
     "json_error",
     "on_exit",

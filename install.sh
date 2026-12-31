@@ -65,6 +65,25 @@ fail() { # fail EMB-nn "friendly" "fix"
   exit 1
 }
 
+# way_out DIR: the fix for a clone that git can't update. -u: a pull that stopped halfway
+# leaves new files, too, and git refuses while they are there. DIR is quoted, so that the
+# command can be pasted: the replacement in quotes and the assignment without, as in
+# json_string.
+way_out() {
+  local dir="$1" quote="'" escaped="'\\''"
+  case "$dir" in
+    *[!a-zA-Z0-9_./-]*)
+      dir=${dir//$quote/"$escaped"}
+      dir="'$dir'"
+      ;;
+  esac
+  printf '%s %s %s %s' \
+    "cd $dir && git stash push -u && git pull --ff-only, then re-run the installer." \
+    "Your own edits and added files are then in git's stash;" \
+    "how to get them back:" \
+    "${ANCHOR}embeddington-doesnt-start-since-an-update-stopped-halfway"
+}
+
 # --- Flags ----------------------------------------------------------------------
 # Read before anything prints: --help and a usage error show no logo, and with
 # --plan --json even the logo has to go to stderr.
@@ -782,13 +801,13 @@ hand_off() {
   if [ -n "$ANSWERS" ]; then
     if [ -n "$BACKGROUND" ] && [ ! -f installer/background.py ]; then
       fail EMB-14 "The code in $PWD is too old to install in the background — your clone is probably outdated (did the git pull above fail?)." \
-        "cd $PWD && git stash && git pull --ff-only, then re-run the installer."
+        "$(way_out "$PWD")"
     fi
     # Only a clone that has the engine takes --answers: an older one (its pull failed)
     # rejects the flag with a usage error and prints no document. The plan-mode check.
     if [ ! -f installer/engine/plan.py ]; then
       fail EMB-14 "The code in $PWD is too old to take answers — your clone is probably outdated (did the git pull above fail?)." \
-        "cd $PWD && git stash && git pull --ff-only, then re-run the installer."
+        "$(way_out "$PWD")"
     fi
     exec .venv/bin/embeddington install --answers "$ANSWERS" ${BACKGROUND:+--background} --json 1>&3 3>&-
   fi
@@ -888,10 +907,13 @@ if [ -d "$DIR/.git" ]; then
     PULL_OUTCOME="failed"
     say ""
     say "  !  Could not pull new code — this run uses the code already in $DIR,"
-    say "     which is NOT the latest. Whatever is in the way (a local edit, a"
-    say "     detached HEAD, a diverged branch) shows up in:"
+    say "     which is NOT the latest. Whatever is in the way (a local edit, an update"
+    say "     that stopped halfway, a detached HEAD, a diverged branch) shows up in:"
     say ""
     say "         git -C $DIR status"
+    say ""
+    say "     If embeddington no longer starts since an update stopped halfway:"
+    say "     ${ANCHOR}embeddington-doesnt-start-since-an-update-stopped-halfway"
     say ""
   fi
 elif [ -e "$DIR" ] && [ -n "$(ls -A "$DIR" 2>/dev/null)" ]; then
@@ -937,11 +959,11 @@ journal_append /dev/null "python environment bootstrap: ok"
 # pull) — verify the wizard actually landed before exec'ing into nothing.
 if [ ! -x .venv/bin/embeddington-setup ]; then
   fail EMB-14 "The setup wizard wasn't installed — your clone is probably outdated (did the git pull above fail?)." \
-    "cd $DIR && git stash && git pull --ff-only, then re-run the installer."
+    "$(way_out "$DIR")"
 fi
 if [ -n "$ANSWERS" ] && [ ! -x .venv/bin/embeddington ]; then
   fail EMB-14 "The embeddington command wasn't installed — your clone is probably outdated (did the git pull above fail?)." \
-    "cd $DIR && git stash && git pull --ff-only, then re-run the installer."
+    "$(way_out "$DIR")"
 fi
 
 # exec REPLACES this process, so the EXIT trap never runs — clean up by hand or the

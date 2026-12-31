@@ -695,17 +695,25 @@ SAID = "keep new code out. Your data is still updated."
 @pytest.fixture
 def update(ctx, monkeypatch):
     """A nightly update with the real pull, the real look at the clone and the real queue."""
+    return updater(ctx, monkeypatch)
+
+
+def updater(ctx, monkeypatch):
+    """What `update` gives, for a context of one's own."""
     monkeypatch.setattr(cli, "_engine_context", lambda *_a: ctx)
 
-    def updating():
+    def updating(*, on_receipt=None, **more):
         real = cli._production_deps(ctx.repo_root, SimpleNamespace(yes=True), git)
         deps = make_deps(Recorder(state=InstallState(True, True, True, True, True, True)))
-        for name in ("git_pull", "own_edits", "propose", "waiting", "withdraw"):
+        asks = ("git_pull", "own_edits", "left_behind", "finish_halfway", "settle_halfway")
+        for name in (*asks, "git_head", "propose", "waiting", "withdraw"):
             deps[name] = real[name]
+        deps |= more
         deps["cron_present"] = lambda: True
         out = Console(file=io.StringIO(), width=1000)
         argv = ["--update", "--yes"]
-        assert cli.main(argv, console=out, deps=deps, input_fn=lambda: "") == 0
+        how = {"input_fn": lambda: "", "on_receipt": on_receipt}
+        assert cli.main(argv, console=out, deps=deps, **how) == 0
         return out.file.getvalue()
 
     def git(cmd, **how):

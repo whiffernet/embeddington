@@ -45,6 +45,7 @@ def run(
     stdin_devnull=False,
     own_session=False,
     errors=None,
+    exact=False,
     among=None,
 ):
     """Run a command and return a RunResult.
@@ -64,6 +65,8 @@ def run(
         among: with ``own_session``, the `Readings` this program is one of. They can end it.
         errors: what to do with output that can't be decoded, as for ``bytes.decode``
             (default: raise UnicodeDecodeError).
+        exact: when True, line ends in the output stay as the program wrote them;
+            otherwise each becomes ``\\n``.
 
     Returns:
         RunResult(rc, out, err).
@@ -77,6 +80,7 @@ def run(
     # docker ladder and friendly EMB codes exist for.
     try:
         stdin = subprocess.DEVNULL if stdin_devnull else None
+        how = {} if exact else {"text": True, "errors": errors}
         if own_session:
             pipe = None if stream else subprocess.PIPE
             readings = Readings() if among is None else among
@@ -88,9 +92,8 @@ def run(
                 stdin=stdin,
                 stdout=pipe,
                 stderr=pipe,
-                text=True,
-                errors=errors,
                 start_new_session=True,
+                **how,
             ) as proc:
                 try:
                     readings.add(proc)
@@ -105,7 +108,7 @@ def run(
                     raise
                 finally:
                     readings.remove(proc)
-            return RunResult(proc.returncode, out or "", err or "")
+            return _result(proc.returncode, out, err, errors)
         if stream:
             proc = subprocess.run(cmd, cwd=cwd, env=env, timeout=timeout, stdin=stdin)
             return RunResult(proc.returncode, "", "")
@@ -116,12 +119,20 @@ def run(
             timeout=timeout,
             stdin=stdin,
             capture_output=True,
-            text=True,
-            errors=errors,
+            **how,
         )
-        return RunResult(proc.returncode, proc.stdout, proc.stderr)
+        return _result(proc.returncode, proc.stdout, proc.stderr, errors)
     except FileNotFoundError:
         return RunResult(127, "", f"command not found: {cmd[0]}")
+
+
+def _result(rc, out, err, errors):
+    """A RunResult of what a program wrote: text, bytes still to decode, or nothing."""
+    out, err = (
+        said.decode("utf-8", errors or "strict") if isinstance(said, bytes) else said or ""
+        for said in (out, err)
+    )
+    return RunResult(rc, out, err)
 
 
 def in_time(ask, otherwise):

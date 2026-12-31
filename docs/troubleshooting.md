@@ -146,6 +146,34 @@ Developer if the installer used the config file. Not there? Run `embeddington-se
 --desktop`, then quit Desktop fully (Cmd+Q) and open it again. If it's there but never
 connects, see [EMB-55](#emb-55).
 
+### "embeddington doesn't start since an update stopped halfway"
+
+The next update [finishes it by itself](updates.md#when-an-update-stopped-halfway), unless the
+file that was cut off is one that `embeddington` needs to start. Then every command ends in a
+Python error, such as `SyntaxError`, and git has to do it. First settle what stopped the update,
+such as a full disk. Then run these two in the install folder:
+
+```bash
+git stash push -u
+git pull --ff-only
+```
+
+Then run the installer again. It brings the rest up to date.
+
+The first command puts everything that differs from the installed version into git's stash: what
+the update left there, and also your own edits and the files you added. (What git ignores, such as
+your settings, stays where it is.) So don't put it all back with `git stash pop`. Take only what
+is yours, by name:
+
+```bash
+git stash show --include-untracked --name-only
+git restore --source='stash@{0}' -- FILE     # a file that you edited
+git restore --source='stash@{0}^3' -- FILE   # a file that you added
+```
+
+An edited file comes back as it was, without what the new version changed in it. If the first
+command names a file `index.lock`, see [here](updates.md#when-an-update-stopped-halfway).
+
 ### "Another computer can't connect to my embeddington any more"
 
 The databases now answer only the computer they run on. They used to answer every computer on
@@ -282,7 +310,9 @@ Three distinct causes share this code, and `install.sh` tells you which: the
 above the error, and the whole thing is in the run log — fix what it complains about,
 then re-run); or
 the clone is stale and `embeddington-setup` never landed (`cd` into the install dir,
-`git stash && git pull --ff-only`, then re-run).
+`git stash push -u && git pull --ff-only`, then re-run). Your own edits and the files you added
+are then in git's stash:
+[how to get them back](#embeddington-doesnt-start-since-an-update-stopped-halfway).
 
 <a id="emb-15"></a>
 ### EMB-15 — not enough disk
@@ -523,6 +553,10 @@ the file, then run `git add` on it: until you do, no update can bring new code.
 
 If you say no (`embeddington reject`), updates don't ask again while the same edits are in the
 way. To set them aside later, run `embeddington propose edits-aside`.
+
+**You edited nothing?** An update that stopped halfway, on a full disk for example, leaves changed
+files too. The next one [finishes it by itself](updates.md#when-an-update-stopped-halfway). Only
+when the very first file was cut off does it look like an edit: set it aside, nothing is lost.
 
 <a id="emb-41"></a>
 ### EMB-41 — download failed (network)

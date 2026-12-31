@@ -56,6 +56,14 @@ def test_missing_executable_returns_rc_127_not_raise():
     assert "command not found" in result.err
 
 
+@pytest.mark.parametrize("own_session", [False, True])
+def test_line_ends_as_the_program_wrote_them_when_asked_for(own_session):
+    program = [sys.executable, "-c", "import os; os.write(1, b'a\\r\\nb\\rc\\n\\xe9')"]
+    how = {"errors": "surrogateescape", "own_session": own_session}
+    assert runner.run(program, **how).out == "a\nb\nc\n\udce9"
+    assert runner.run(program, exact=True, **how).out == "a\r\nb\rc\n\udce9"
+
+
 def test_missing_executable_streamed_also_returns_rc_127():
     result = runner.run(["definitely-not-a-real-binary-xyz"], stream=True)
     assert result.rc == 127
