@@ -1004,7 +1004,7 @@ if run_is_going "$DIR"; then
     'import json, sys; print(json.load(sys.stdin).get("beside") or "")' 2>/dev/null)" || BESIDE=""
   if [ -n "$BESIDE" ]; then
     fail EMB-94 "$BESIDE I'm leaving $DIR as it is." \
-      "Wait until it has ended, or stop it with Ctrl-C in its terminal, then re-run."
+      "Wait until it has ended, then re-run. If it runs in another terminal, you can stop it there with Ctrl-C."
   fi
   say "An install or update is already running, so I'm leaving $DIR as it is."
   own_command="$(printf '%q' "$DIR/.venv/bin/embeddington")"

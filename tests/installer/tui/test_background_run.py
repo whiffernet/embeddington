@@ -11,7 +11,8 @@ import pytest
 from textual.widgets import Button, Input
 
 from installer import background
-from installer.tui.bridge import EDITS_ASIDE, BridgeError, make_card
+from installer.tui.beside import beside_run
+from installer.tui.bridge import EDITS_ASIDE, Bridge, BridgeError, make_card
 from installer.tui.control import home as home_tab
 from installer.tui.control.claude import ClaudeTab
 from installer.tui.control.pending import PendingTab
@@ -20,6 +21,7 @@ from installer.tui.demo import FakeBridge, FakeFlowRunner, result
 from installer.tui.install import InstallFlow, RunScreen
 from installer.tui.install.answers import Answers
 from installer.tui.review import ReviewModal
+from tests.installer.test_uninstall_beside_a_run import held
 from tests.installer.tui.conftest import (
     focus_and_press,
     mounted,
@@ -472,9 +474,13 @@ def test_every_setting_that_is_carried_out_at_once_waits_for_it():
     assert set(CARRIED_OUT_AT_ONCE) == set(settings.APPLIERS)
 
 
-def test_the_time_of_the_schedule_does_not_change_beside_it():
+@pytest.mark.parametrize("where", ["background", "terminal"])
+def test_the_time_of_the_schedule_does_not_change_beside_it(where):
     """The run puts the schedule right itself, and both rewrite the whole of it."""
-    bridge = going_bridge()
+    bridge, says = going_bridge(), STOP_IT
+    if where == "terminal":
+        bridge.background_data, says = None, "An install is already running on this computer."
+        bridge.front_data = says
     app, _, _ = make_app(bridge=bridge)
 
     async def scenario(pilot):
@@ -486,8 +492,8 @@ def test_the_time_of_the_schedule_does_not_change_beside_it():
         await focus_and_press(pilot, field, "0", "7", "colon", "3", "0", "enter")
         panel = app.screen.query_one("#panel-schedule")
         await wait_until(pilot, lambda: "EMB-94" in texts(panel))
-        assert STOP_IT in texts(panel) and called(bridge, "set_setting") == []
-        bridge.background_data = None
+        assert says in texts(panel) and called(bridge, "set_setting") == []
+        bridge.background_data = bridge.front_data = None
         await press_within(pilot, "enter")  # what was typed is still there
         await wait_until(pilot, lambda: len(called(bridge, "set_setting")) == 1)
 
@@ -514,3 +520,18 @@ def test_only_the_review_approves_anything():
     doors = {"bridge.py", "demo.py"}
     sources = [path for path in app.rglob("*.py") if path.name not in doors]
     assert {p.name for p in sources if ".approve(" in p.read_text()} == {"review.py"}
+
+
+# ---- a run in a terminal --------------------------------------------------------------------
+
+
+def test_beside_a_run_in_a_terminal_the_app_changes_nothing_either(ctx_factory):
+    ctx = ctx_factory()
+    lock = ctx.state_dir() / "background" / "terminal.lock"
+    bridge = Bridge(ctx)
+    assert beside_run(bridge) is None
+    with held(lock, '{"flow": "update"}'):
+        assert bridge.background_run() is None  # the Home tab follows only that kind
+        said = beside_run(bridge)
+    assert said == "An update is already running on this computer."
+    assert beside_run(bridge) is None

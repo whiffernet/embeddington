@@ -4,9 +4,12 @@ Real processes and real locks: a run hangs in a step (`stopped_run.py`), and eve
 looks at it from outside.
 """
 
+import fcntl
+import json
 import os
 import signal
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -118,3 +121,40 @@ def test_a_folder_that_cannot_be_written_stops_no_run(tmp_path):
             pass
     finally:
         tmp_path.chmod(0o700)
+
+
+def test_a_run_from_answers_holds_it_from_the_plan_to_the_last_step(tmp_path, ctx_factory):
+    """Its last work comes after the wizard: packages for Claude, and the schedule."""
+    from installer.engine import plan, verbs
+
+    ctx, seen = ctx_factory(env={"EMBEDDINGTON_HOME": str(tmp_path)}), []
+
+    def free():
+        with open(tmp_path / "background" / "terminal.lock") as file:
+            try:
+                fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+        return True
+
+    def look(what, answer):
+        return lambda *_args, **_how: seen.append((what, free())) or answer
+
+    result = {"receipt": [], "exit_code": 0}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(verbs, "_checked_answers", look("answers", ({}, {})))
+        patch.setattr(plan, "apply_install", look("run", result))
+        args = SimpleNamespace(answers=None, answer=[], json=False)
+        assert verbs.install_answers_verb(args, ctx) == 0
+    assert seen == [("answers", False), ("run", False)] and free()
+
+
+def test_a_run_from_answers_asks_nothing_beside_another(start, tmp_path, ctx_factory, capfd):  # noqa: F811
+    from installer.engine import verbs
+
+    start("update")
+    ctx = ctx_factory(env={"EMBEDDINGTON_HOME": str(tmp_path)})
+    args = SimpleNamespace(answers=None, answer=["runtime=use"], json=True)
+    assert verbs.install_answers_verb(args, ctx) == 1
+    assert json.loads(capfd.readouterr().out)["error"]["code"] == "EMB-94"
+    assert pending.list_proposals(ctx) == []

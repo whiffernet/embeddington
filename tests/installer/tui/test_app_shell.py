@@ -584,8 +584,9 @@ def test_a_saved_setting_starts_a_round_before_its_tab_reads():
         app.screen.query_one(UpdatesTab).save_setting("updates.time", "07:30")
         await wait_until(pilot, lambda: reads_and_rounds(bridge, since)[-1:] == ["status"])
         await all_read(pilot)
-        looked, saved = bridge.calls[since : since + 2]
-        assert looked == ("background_run", ())  # a time isn't changed beside a run
+        *looked, saved = bridge.calls[since : since + 3]
+        # A time isn't changed beside a run.
+        assert looked == [("background_run", ()), ("run_in_front", ())]
         assert saved == ("set_setting", ("updates.time", "07:30"))
         assert reads_and_rounds(bridge, since) == ["new_round", "status"]
 
