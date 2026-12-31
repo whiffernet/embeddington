@@ -31,7 +31,7 @@ def _state_dir_in_tmp(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def ctrl_c():
-    """What this process does on Ctrl-C is as it was after each test: a stopped command changes it."""
+    """What this process does on Ctrl-C stays as it was: a stopped command changes it."""
     before = signal.getsignal(signal.SIGINT)
     yield
     if signal.getsignal(signal.SIGINT) is not before:

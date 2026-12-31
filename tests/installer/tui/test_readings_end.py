@@ -19,8 +19,8 @@ from tests.installer.tui.test_closed_terminal import _pids
 from tests.installer.tui.test_uninstall_terminal import CLOSED, FIRST, Terminal
 from tests.installer.uninstall_box import QUESTIONS
 
-# Three seconds is the aim, which test_runner guards; a busy computer gets more here. A reading's own
-# limit is 30 seconds.
+# Three seconds is the aim, which test_runner guards; a busy computer gets more here. A reading's
+# own limit is 30 seconds.
 SOON = 12.0
 HANGS = """#!/bin/sh
 {first}
