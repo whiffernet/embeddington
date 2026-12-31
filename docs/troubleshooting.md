@@ -610,13 +610,17 @@ embeddington is on this computer twice, and the message names the other folder. 
 one set of containers and one set of data. Started from here, the containers would get this
 folder's password and key, and the other copy would be locked out. So nothing was started.
 
-**You forgot about the other one?** Use that one: `embeddington status` works from any folder. Delete
-this folder by hand. Don't run its uninstall, which removes the containers you use.
+**The other one works?** Use it: the `embeddington` command works from any folder. Delete the folder
+you just tried by hand. Don't run its uninstall, which removes the containers you use.
 
-**You want this folder instead?** Copy `consumer/.env` from the other folder over the one here. It
-holds the password that your data was stored with. Then run the installer here: it also points
-Claude and the `embeddington` command at this folder. If you moved the folder rather than copied it,
-[Moving the install folder](updates.md#moving-the-install-folder) is all you need.
+**You want it in this folder?** Delete this one, then
+[move the other one here](updates.md#moving-the-install-folder).
+
+**Neither works?** Only one of the two has the password that your data was stored with, in its
+`consumer/.env`. Keep both files. The right folder is usually the older one. To start from there,
+run `docker compose down` in the other folder's `consumer/`: it removes the containers and keeps the
+data (never add `-v`, which deletes it). Then run `.venv/bin/embeddington-setup --start` in the
+right folder.
 
 A folder that is gone never causes this. If its password went with it, see
 [Every Arango call gets HTTP 401](#arango-401).

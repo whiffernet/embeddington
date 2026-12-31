@@ -3,10 +3,11 @@
 import json
 import os
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
-from installer import container_owner, stack
+from installer import cli, container_owner, install_record, runlog, stack
 from installer.errors import SetupError
 from installer.runner import RunResult
 
@@ -76,7 +77,7 @@ def test_the_containers_of_another_copy_are_not_started_from_here(copies):
     err = stopped.value
     assert err.code == "EMB-39" and not run.started and (this / ".env").read_text() == before
     assert str(other.parent) in err.friendly
-    assert str(other / ".env") in err.fix and str(this / ".env") in err.fix
+    assert str(this.parent) in err.fix
     assert "CANARY" not in f"{err.friendly} {err.fix} {err.evidence}"
 
 
@@ -134,11 +135,59 @@ def test_a_folder_left_without_the_program_holds_nobody_up(copies):
     container_owner.require_own(Runtime(arango(other, THEIRS)), this)
 
 
-def test_an_empty_password_proves_nothing(copies):
+def test_the_first_install_takes_its_containers_back(copies):
+    """An older version let the second copy make them again with its own password."""
     this, other = copies
-    (this / ".env").write_text("ARANGO_ROOT_PASSWORD=\n")
+    install_record.record_install_path(this.parent)
+    run = Runtime(arango(other, THEIRS))
+    stack.compose_up(run, this)
+    assert run.started
+
+
+def test_the_other_copy_is_the_one_on_record(copies):
+    this, other = copies
+    install_record.record_install_path(other.parent)
     with pytest.raises(SetupError):
-        container_owner.require_own(Runtime(arango(other, "")), this)
+        container_owner.require_own(Runtime(arango(other, THEIRS)), this)
+
+
+@pytest.mark.parametrize("by", ["the shell", "the file"])
+def test_copies_kept_apart_on_purpose_are_asked_about_by_their_own_name(copies, monkeypatch, by):
+    this, _other = copies
+    if by == "the shell":
+        monkeypatch.setenv("COMPOSE_PROJECT_NAME", "mine")
+    else:
+        with open(this / ".env", "a") as file:
+            file.write("COMPOSE_PROJECT_NAME=mine\n")
+    asked = []
+
+    def run(cmd, **_how):
+        asked.append(cmd)
+        return RunResult(0, "", "")
+
+    container_owner.require_own(run, this)
+    assert asked == [
+        ["docker", "ps", "-a", "-q", "--filter", "label=com.docker.compose.project=mine"]
+    ]
+
+
+def test_the_installer_asks_about_its_own_folder(copies):
+    this, other = copies
+    deps = cli._production_deps(this.parent, SimpleNamespace(), Runtime(arango(other, THEIRS)))
+    with pytest.raises(SetupError, match="another copy"):
+        deps["own_containers"]()
+
+
+def test_no_password_of_theirs_reaches_the_journal(copies, tmp_path):
+    this, other = copies
+    log = runlog.open_log(tmp_path / "state")
+    for run in (Runtime(arango(other, THEIRS)), Runtime(arango(other, THEIRS), inspected=1)):
+        try:
+            container_owner.require_own(runlog.wrap(run, log), this)
+        except SetupError:
+            pass
+    body = (tmp_path / "state" / runlog.LOG_NAME).read_text()
+    assert body.count("docker inspect") == 2 and "CANARY" not in body
 
 
 def test_another_projects_container_beside_ours_is_left_out(copies):
@@ -147,20 +196,26 @@ def test_another_projects_container_beside_ours_is_left_out(copies):
     container_owner.require_own(Runtime(container(other, service="worker")), this)
 
 
-@pytest.mark.parametrize(
-    "run",
-    [
-        Runtime(),
-        Runtime({"Labels": None, "Env": None}),
-        Runtime(listed=1),
-        Runtime({"Labels": {}}, inspected=1),
-        Runtime({"Labels": {}}, late=True),
-        Runtime([]),
-    ],
-    ids=["none", "no labels", "ps fails", "inspect fails", "too slow", "another shape"],
-)
-def test_what_cannot_be_told_stops_nothing(copies, run):
+CANT_TELL = {
+    "none": {},
+    "ps fails": {"listed": 1},
+    "inspect fails": {"inspected": 1},
+    "too slow": {"late": True},
+}
+
+
+@pytest.mark.parametrize("how", CANT_TELL)
+def test_what_cannot_be_told_stops_nothing(copies, how):
     """The start itself says what is wrong with the container runtime."""
+    this, other = copies
+    run = Runtime(*([] if how == "none" else [arango(other, THEIRS)]), **CANT_TELL[how])
+    stack.compose_up(run, this)
+    assert run.started
+
+
+@pytest.mark.parametrize("said", [{"Labels": None, "Env": None}, [], None])
+def test_an_answer_of_another_shape_stops_nothing(copies, said):
+    run = Runtime(said)
     stack.compose_up(run, copies[0])
     assert run.started
 

@@ -7,6 +7,10 @@ makes them again with the second copy's password and key: the first install then
 Compose writes into each container which folder it was started from. That alone doesn't settle it,
 because the folder can have been moved since. So a folder that holds the containers' password or
 key owns them too, and one that isn't there any more owns nothing.
+
+Nor does it when a second copy has taken them over already, as older versions let it. The first
+install, whose password the data was stored with, must be able to take them back. It is the one on
+record: a copy records itself only once it got through an install or an update.
 """
 
 import json
@@ -15,6 +19,7 @@ import subprocess
 from pathlib import Path
 
 from consumer import env_file, qdrant_key
+from installer import install_record
 from installer.errors import SetupError
 
 _PROJECT = "com.docker.compose.project"
@@ -43,16 +48,16 @@ def require_own(run, consumer_dir):
     here = Path(consumer_dir)
     there = _containers(run, here)
     others = [folder for folder in _folders(there) if not _same(folder, here) and _is_copy(folder)]
-    if not others or _holds_their_secret(there, here / ".env"):
+    if not others or _holds_their_secret(there, here / ".env") or _on_record(here):
         return
     other = others[0]
     raise SetupError(
         "EMB-39",
         f"The containers on this computer belong to another copy of embeddington, in "
         f"{other.parent}. Starting them from here would lock that copy out, so I left them alone.",
-        f"Use that copy. You can delete this folder ({here.parent}) if you don't need it. To go on "
-        f"with this one instead, copy {other / '.env'} over {here / '.env'}, because it holds the "
-        "password that your data was stored with. Then run this again.",
+        f"Use that copy: `embeddington status` shows whether it works. To have it in this folder "
+        f"({here.parent}) instead, move that one here. Before you delete a copy, keep its "
+        "consumer/.env: it can be the only place that has the password of your data.",
     )
 
 
@@ -91,6 +96,12 @@ def _same(folder, here):
         return os.path.samefile(folder, here)
     except OSError:
         return False
+
+
+def _on_record(here):
+    """Whether the last install or update that got through was this folder's."""
+    recorded = install_record.recorded_install_path()
+    return recorded is not None and _same(recorded, here.parent)
 
 
 def _is_copy(folder):

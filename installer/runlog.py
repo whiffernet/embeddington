@@ -318,7 +318,10 @@ def wrap(run, log, *, redact=None):
         if result.rc != 0 and not kwargs.get("stream"):
             from installer.docker_probe import stderr_tail
 
-            tail = stderr_tail(result.err) or stderr_tail(result.out)
+            # What `docker inspect` prints holds the containers' passwords, another copy's too,
+            # and those `redact` doesn't know.
+            out = "" if list(cmd[:2]) == ["docker", "inspect"] else result.out
+            tail = stderr_tail(result.err) or stderr_tail(out)
             for line in tail.splitlines():
                 log.write(f"    {scrub(line)}")
         return result
