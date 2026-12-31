@@ -6,8 +6,6 @@ the release result document `run_import` returns. Routing, the single-release (l
 pruning and the env-file helpers stay in ``import_step``.
 """
 
-import functools
-
 from consumer.releases import state as release_state
 from installer import declined, import_step, pending_adds
 from installer.errors import SetupError
@@ -119,16 +117,25 @@ def _release_result(doc):
     }
 
 
-def _engine_ops(console, wiring):
-    """The adds' ops (narrated, so a long add says what it is doing) and the index ops."""
+def _engine_ops(wiring):
+    """The ops of the adds and of the index steps; each add narrates them on its own."""
     from consumer.releases.add import AddOps
-    from installer.engine import display, release_changes
 
-    ops = wiring.add_ops or AddOps.real(wiring.endpoints)
-    return release_changes.narrated_add_ops(lambda text: display.say(console, text), ops), ops
+    return wiring.add_ops or AddOps.real(wiring.endpoints)
 
 
 def _update_releases(console, repo_root, state_dir, release_wiring_fn, now):
+    """Path 1 (see `_update_held`), with one `waiting.Phases` for every add of the run.
+
+    A pipe that closes during one add then stops the run before the next.
+    """
+    from installer.engine import release_changes
+
+    with release_changes.add_phases(console) as phases:
+        return _update_held(console, repo_root, state_dir, release_wiring_fn, now, phases)
+
+
+def _update_held(console, repo_root, state_dir, release_wiring_fn, now, phases):
     """Path 1: update every held release; nothing here asks anything.
 
     Then the releases an interrupted fresh install still had to add (R84) are added as the
@@ -142,12 +149,21 @@ def _update_releases(console, repo_root, state_dir, release_wiring_fn, now):
     """
     from consumer.releases.add import add_release
     from consumer.releases.update import ReleaseOutcome, update_releases
-    from installer.engine import release_cards
+    from installer.engine import release_cards, release_changes
 
     with release_cards.as_cards():
         wiring = release_wiring_fn()  # reads the release index: a failure is its feed card
     recorded = pending_adds.read(state_dir)
-    narrated, ops = _engine_ops(console, wiring)
+    ops = _engine_ops(wiring)
+
+    def add(*args, **kwargs):
+        phases.begin()  # the update named no estimate
+        try:
+            narrated = release_changes.narrated_add_ops(phases, ops)
+            return add_release(*args, ops=narrated, **kwargs)
+        finally:
+            phases.now(None)  # the update goes on, with other work
+
     with release_cards.as_cards(wiring.work_dir):
         with console.status("[cyan]Updating each release this install holds...[/cyan]"):
             run = update_releases(
@@ -159,7 +175,7 @@ def _update_releases(console, repo_root, state_dir, release_wiring_fn, now):
                 state_dir=state_dir,
                 work_dir=wiring.work_dir,
                 now=now,
-                add=functools.partial(add_release, ops=narrated),
+                add=add,
                 ops=ops,
             )
     outcomes, proposals, warnings = list(run.outcomes), list(run.proposals), list(run.warnings)
@@ -167,7 +183,7 @@ def _update_releases(console, repo_root, state_dir, release_wiring_fn, now):
     if recorded:
         try:
             adds, more, notes = _add_still_to_add(
-                console, repo_root, state_dir, wiring, now, recorded
+                console, repo_root, state_dir, wiring, now, recorded, phases
             )
             unproposed = adds
         except _AddsWait as wait:
@@ -199,7 +215,7 @@ def _update_releases(console, repo_root, state_dir, release_wiring_fn, now):
     return _release_result(doc)
 
 
-def _add_still_to_add(console, repo_root, state_dir, wiring, now, recorded):
+def _add_still_to_add(console, repo_root, state_dir, wiring, now, recorded, phases):
     """Add the recorded releases an interrupted fresh install did not hold yet (R84).
 
     Returns:
@@ -226,7 +242,7 @@ def _add_still_to_add(console, repo_root, state_dir, wiring, now, recorded):
     partial = [n for n in partial if n in offered]
     try:
         order, outcomes, warnings, _modes = _add_chosen(
-            console, repo_root, state_dir, wiring, now, chosen, partial
+            console, repo_root, state_dir, wiring, now, chosen, partial, phases
         )
     except _AddsWait as wait:
         wait.warnings[:0] = notes
@@ -287,9 +303,10 @@ def _fresh_install(console, repo_root, state_dir, release_wiring_fn, now, releas
     if resumed is None:
         _remember_choice(state_dir, names, index)
     try:
-        order, outcomes, warnings, modes = _add_chosen(
-            console, repo_root, state_dir, wiring, now, names, partial
-        )
+        with release_changes.add_phases(console) as phases:
+            order, outcomes, warnings, modes = _add_chosen(
+                console, repo_root, state_dir, wiring, now, names, partial, phases
+            )
     except _AddsWait as wait:
         raise wait.card from wait.__cause__
     if not modes:
@@ -337,7 +354,7 @@ def _remember_choice(state_dir, chosen, index):
     declined.said_no(state_dir, kind, *({"release": n} for n in left_out))
 
 
-def _add_chosen(console, repo_root, state_dir, wiring, now, chosen, partial):
+def _add_chosen(console, repo_root, state_dir, wiring, now, chosen, partial, phases):
     """Add ``chosen``, as a fresh install does, recording what is still to add as it goes.
 
     A release an earlier add left part of (``partial``) goes first, chosen or not (R85):
@@ -360,12 +377,13 @@ def _add_chosen(console, repo_root, state_dir, wiring, now, chosen, partial):
     index = wiring.index
     unchosen = [n for n in partial if n not in chosen]
     order = partial + [n for n in chosen if n not in partial]
-    narrated, _ops = _engine_ops(console, wiring)
+    ops = _engine_ops(wiring)
     outcomes, warnings, modes = [], [], {}
     _record_still_to_add(state_dir, order, warnings)
     for name in order:
         entry = index.get(name)
         mode = FOLLOW_CURRENT if name == index.current else release_changes.PINNED
+        phases.begin(estimate=release_changes.add_seconds(entry.baseline_size_bytes))
         display.say(
             console,
             f"Adding {entry.label} ({name}): "
@@ -383,13 +401,15 @@ def _add_chosen(console, repo_root, state_dir, wiring, now, chosen, partial):
                 mode=mode,
                 now=now,
                 index=index,
-                ops=narrated,
+                ops=release_changes.narrated_add_ops(phases, ops),
             )
         except (rel.InstallBusy, rel.MigrateUnfinished) as exc:  # the whole install waits
             raise _AddsWait(release_cards.release_error(exc), outcomes, warnings) from exc
         except Exception as exc:  # noqa: BLE001 - one release failing stops only that one
             outcomes.append(ReleaseOutcome(name, "failed", 0, exc))
             continue
+        finally:
+            phases.now(None)  # what follows is records, not the add
         modes[name] = mode
         outcomes.append(ReleaseOutcome(name, "added", result.diffs_applied))
         warnings.extend(w for w in result.warnings if w not in warnings)

@@ -21,11 +21,14 @@ from rich.console import Console
 from consumer import cursor_store, lexical_index
 from consumer.releases import errors as rel_errors
 from consumer.releases import state as state_mod
+from consumer.releases import update as update_mod
 from consumer.releases.drop import backups_dir
 from consumer.releases.index import parse_index
-from installer import import_step, release_import
+from installer import import_step, release_import, waiting
 from installer.errors import SetupError
+from tests.installer.closable_pipe import PipeConsole
 from tests.installer.engine.test_release_changes import sized_stack, wiring
+from tests.installer.passing_time import PassingTime
 from tests.releases import fixtures as fx
 
 UPDATED = {"mode": "diffs", "applied": 2, "cursor": "c0ffee", "baseline": None}
@@ -361,6 +364,137 @@ def test_a_fresh_install_adds_every_offered_release_the_current_one_following(tm
     assert result["releases"]["chosen"] == ["a", "b"]
     assert "EMBEDDINGTON_KG_SCHEMA=v3" in (repo / "consumer" / ".env").read_text()
     assert "EMBEDDINGTON_LEGACY_RELEASES=\n" in (repo / "mcp" / ".env").read_text()
+
+
+def _slow_restores(stack, time, seconds):
+    """Every restore of ``stack``'s adds takes ``seconds`` of ``time``."""
+    restore = stack.recorder.restore_arango_dump
+
+    def slowly(*args, **kwargs):
+        time.passes(seconds)
+        restore(*args, **kwargs)
+
+    stack.recorder.restore_arango_dump = slowly
+
+
+def test_each_slow_add_of_a_fresh_install_speaks_from_zero_with_its_own_estimate(
+    tmp_path, monkeypatch
+):
+    """#253: two adds in one run, each past twice its estimate (about 5 minutes)."""
+    stack, legacy = _fresh(tmp_path)
+    time, con = PassingTime().patch(monkeypatch), console()
+    _slow_restores(stack, time, 700)
+
+    _run(
+        tmp_path,
+        stack.state_dir,
+        console=con,
+        wiring_fn=legacy,
+        release_wiring_fn=lambda: wiring(stack),
+    )
+
+    lines = con.file.getvalue().splitlines()
+    [second] = [i for i, line in enumerate(lines) if line.startswith("Adding ") and "(b)" in line]
+    for one in (lines[:second], lines[second:]):
+        said = [line for line in one if line.startswith("Still ")]
+        assert said[0] == "Still restoring and checking the graph: 30s so far."
+        assert one.count(waiting.SLOWER) == 1
+    assert not any(t.is_alive() for t in time.threads)
+
+
+def test_a_pipe_closed_in_one_add_of_a_fresh_install_stops_it_before_the_next(
+    tmp_path, monkeypatch
+):
+    """The next add's "Adding" line ends the run; the release waits for the next one."""
+    stack, legacy = _fresh(tmp_path)
+    time, con = PassingTime().patch(monkeypatch), PipeConsole()
+    con.closes_during(stack.recorder, "ensure_lexical_index", time)
+    asked = []
+
+    def noted():
+        w = wiring(stack)
+        return dataclasses.replace(
+            w, client_for=lambda entry: asked.append(entry.name) or w.client_for(entry)
+        )
+
+    with pytest.raises(SystemExit):
+        _run(tmp_path, stack.state_dir, console=con, wiring_fn=legacy, release_wiring_fn=noted)
+
+    assert asked == ["a"]
+    assert sorted(state_mod.load(stack.state_dir).held) == ["a"]
+    assert _still_to_add(stack.state_dir) == ["b"]
+
+
+def test_a_pipe_closed_in_an_updates_own_add_stops_it_before_the_ones_still_to_add(
+    tmp_path, monkeypatch
+):
+    from installer import pending_adds
+
+    stack = _also_offering_c(sized_stack(tmp_path, "b"))
+    pending_adds.write(stack.state_dir, ["c"])
+    time, con = PassingTime().patch(monkeypatch), PipeConsole()
+    con.closes_during(stack.recorder, "ensure_lexical_index", time)
+    asked = []
+
+    def noted():
+        w = wiring(stack)
+        return dataclasses.replace(
+            w, client_for=lambda entry: asked.append(entry.name) or w.client_for(entry)
+        )
+
+    with pytest.raises(SystemExit):
+        _run(tmp_path, stack.state_dir, console=con, release_wiring_fn=noted)
+
+    assert "a" in asked and "c" not in asked
+    assert sorted(state_mod.load(stack.state_dir).held) == ["a", "b"]
+    assert _still_to_add(stack.state_dir) == ["c"]
+
+
+def test_after_an_updates_own_add_its_phase_is_over(tmp_path, monkeypatch):
+    stack = sized_stack(tmp_path, "b")
+    time, con = PassingTime().patch(monkeypatch), console()
+    current_is_complete = update_mod._current_is_complete
+
+    def slowly(*args):
+        time.passes(90)
+        return current_is_complete(*args)
+
+    monkeypatch.setattr(update_mod, "_current_is_complete", slowly)
+    before = time.now
+    _run(tmp_path, stack.state_dir, console=con, release_wiring_fn=lambda: wiring(stack))
+    assert time.now - before == 90 and "Still " not in con.file.getvalue()
+
+
+def test_after_each_add_of_a_fresh_install_its_phase_is_over(tmp_path, monkeypatch):
+    stack, legacy = _fresh(tmp_path)
+    time, con = PassingTime().patch(monkeypatch), console()
+    monkeypatch.setattr(import_step, "_persist_kg_schema", lambda *_a: time.passes(90))
+    before = time.now
+    _run(
+        tmp_path,
+        stack.state_dir,
+        console=con,
+        wiring_fn=legacy,
+        release_wiring_fn=lambda: wiring(stack),
+    )
+    assert time.now - before >= 180 and "Still " not in con.file.getvalue()
+
+
+def test_a_slow_add_of_an_update_speaks_and_compares_with_no_estimate(tmp_path, monkeypatch):
+    """The update adds the release its install follows without having named an estimate."""
+    stack = sized_stack(tmp_path, "b")
+    current = state_mod.load(stack.state_dir)
+    assert current.held["b"].mode == "follow-current"  # so the current one, a, is added
+    time, con = PassingTime().patch(monkeypatch), console()
+    _slow_restores(stack, time, 700)
+
+    result = _run(tmp_path, stack.state_dir, console=con, release_wiring_fn=lambda: wiring(stack))
+
+    assert ("a", "added") in [(r["release"], r["outcome"]) for r in result["releases"]["outcomes"]]
+    said = con.file.getvalue()
+    assert "Still restoring and checking the graph: 11m 30s so far." in said
+    assert waiting.SLOWER not in said
+    assert not any(t.is_alive() for t in time.threads)
 
 
 def test_a_fresh_install_answered_with_one_release_holds_exactly_that_one(tmp_path):
