@@ -19,7 +19,8 @@ from tests.installer.tui.test_closed_terminal import _pids
 from tests.installer.tui.test_uninstall_terminal import CLOSED, FIRST, Terminal
 from tests.installer.uninstall_box import QUESTIONS
 
-# Three seconds is the aim, and a busy computer gets more. A reading's own limit is 30 seconds.
+# Three seconds is the aim, which test_runner guards; a busy computer gets more here. A reading's own
+# limit is 30 seconds.
 SOON = 12.0
 HANGS = """#!/bin/sh
 {first}
@@ -53,12 +54,19 @@ def hanging(tmp_path):
         yield folder
         assert stranger.poll() is None and not is_gone(strangers["helper"])
     finally:
-        for place in (folder, stranger_folder):
-            with contextlib.suppress(FileNotFoundError):
-                for line in (place / "pids").read_text().splitlines():
-                    with contextlib.suppress(ProcessLookupError):
-                        os.kill(int(line.split()[1]), signal.SIGKILL)
+        # A number may be a stranger's by now when its program was seen to be gone.
+        gone = _numbers(folder / "gone")
+        for number in (_numbers(folder / "pids") | _numbers(stranger_folder / "pids")) - gone:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(number, signal.SIGKILL)
         stranger.wait()
+
+
+def _numbers(file):
+    """The process numbers in a file with one ``name number`` a line; none when it isn't there."""
+    with contextlib.suppress(FileNotFoundError):
+        return {int(line.split()[1]) for line in file.read_text().splitlines()}
+    return set()
 
 
 def is_gone(pid):
@@ -81,7 +89,11 @@ def reading(terminal):
 def all_gone(terminal, pids):
     """Both are gone soon, and nothing was started after them."""
     deadline = time.monotonic() + SOON
-    while not all(is_gone(pid) for pid in pids.values()):
+    left = dict(pids)
+    while left:
+        for name in [name for name, pid in left.items() if is_gone(pid)]:
+            with (terminal.folder / "gone").open("a") as seen:
+                seen.write(f"{name} {left.pop(name)}\n")
         assert time.monotonic() < deadline, "a reading outlived the app"
         time.sleep(0.02)
     assert len((terminal.folder / "pids").read_text().splitlines()) == 2
