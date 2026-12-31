@@ -1694,7 +1694,8 @@ def test_the_menu_says_when_to_pick_repair_and_what_it_does():
     ) in con.export_text()
 
 
-def test_the_help_says_that_a_repair_brings_the_data_up_to_date():
+def test_the_help_says_that_a_repair_brings_the_data_up_to_date(monkeypatch):
+    monkeypatch.setenv("COLUMNS", "300")  # a narrow terminal breaks a line at "re-check"
     helped = " ".join(cli._build_parser().format_help().split())
     assert (
         "re-check every part, fix what is broken and bring your data up to date, as in an update"
