@@ -28,7 +28,7 @@ from installer import (
     path_shim,
     runner,
 )
-from installer.claude_step import USER_SCOPE_NAME
+from installer.claude_step import USER_SCOPE_NAME, WiringResult
 from installer.docker_probe import Runtime
 from installer.engine import appliers, cards, history, jsonout, pending, plan, settings
 from installer.engine.context import EngineContext
@@ -865,9 +865,9 @@ def _mac_install(box):
 ASKED = ("updates=on", "updates_time=07:30", "path_entry=yes", "claude_desktop=config")
 
 
-def _answer_update(b, monkeypatch, capsys):
+def _answer_update(b, monkeypatch, capsys, *more):
     argv = ["install", "--json"]
-    for item in ("mode=update", *ASKED):
+    for item in ("mode=update", *ASKED, *more):
         argv += ["--answer", item]
     code = answers_main(b, monkeypatch, argv)
     return code, json.loads(capsys.readouterr().out)
@@ -1428,3 +1428,25 @@ def test_what_may_be_left_out_takes_what_its_question_takes(box, monkeypatch):
     asked = {q["id"]: [o["value"] for o in q["options"]] for q in plan_doc(b)["questions"]}
     known = {qid: list(values) for qid, (values, _why) in plan.SOMETIMES_ASKED.items()}
     assert known == {qid: asked.get(qid) for qid in known}
+
+
+@pytest.mark.parametrize("answer", [(), ("claude_code=yes",)], ids=["refreshed", "connected"])
+def test_an_answered_update_that_cannot_move_the_claude_server_warns(
+    box, monkeypatch, capsys, answer
+):
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: _release_update()
+    b.deps["mcp_deps_installed"] = lambda: False
+    error = SetupError("EMB-51", "Moving the MCP server failed.", "Run pip.")
+    failed = WiringResult("failed", "not-run", "not-offered", error=error)
+    b.deps["ensure_claude_wiring"] = lambda _console: failed
+    b.deps["claude_wiring"] = lambda _console, _yes, _input_fn: failed
+
+    _code, doc = _answer_update(b, monkeypatch, capsys, *answer)
+
+    receipt = doc["receipt"]
+    at = receipt.index("A warning: the packages of Claude's server couldn't be installed.")
+    assert receipt[at + 1] == "EMB-51: Moving the MCP server failed."
+    assert receipt[at + 2] == "To fix it: Run pip."
+    assert [card["code"] for card in doc["warnings"]] == ["EMB-51"]
+    assert (doc["ok"], doc["errors"]) == (True, [])

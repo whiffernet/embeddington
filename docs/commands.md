@@ -57,7 +57,8 @@ it says what was updated in place of "Updated embeddington."
 
 Both also have `warnings`: cards, in the same shape as those in `errors`, of what went wrong without
 making it a failed run. It is always there, and empty when there are none. An update has one when its
-check of the Claude tools fails ([EMB-52](troubleshooting.md#emb-52)): the code and the data are new,
+check of the Claude tools fails ([EMB-52](troubleshooting.md#emb-52)) or when it can't move Claude's
+server to an environment of its own ([EMB-51](troubleshooting.md#emb-51)): the code and the data are new,
 so `ok` stays `true` and the exit code doesn't change. `errors` has cards only when `ok` is `false`.
 
 When a verb fails under `--json`, you still get one document: the same `kind` with an

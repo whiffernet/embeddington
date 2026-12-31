@@ -1314,6 +1314,8 @@ def _update_receipt(
             lines.append("  Claude tools: server answered and lists every tool")
         else:
             lines.append(f"  Claude tools: server check failed ({status}) — see EMB-52 below")
+    elif wiring is not None and wiring.deps == "failed":
+        lines.append("  Claude tools: the server couldn't be set up — see EMB-51 below")
     if desktop_result is not None:
         lines.append(f"  Desktop:  {_desktop_detail(desktop_result)}")
     return "\n".join(lines)
@@ -1619,7 +1621,16 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     # older installer without the user doing anything.
     steps.begin("claude")
     ui.rule(console, "Claude")
+
+    def warn(error):
+        # Told with the receipt, and also when a later step stops the run. No failure: the
+        # code and the data are new, and only Claude's side is broken.
+        journal.warn(error, flow="update")
+        cards.append(error)
+
     wiring = deps["ensure_claude_wiring"](console)
+    if wiring.error is not None:
+        warn(wiring.error)
 
     # A real handshake, not just "the process starts": the only thing that proves a client
     # can connect and see every tool. Only when the user has the server at all, and never
@@ -1629,10 +1640,7 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
         smoke = deps["smoke_test_server"]()
         error = claude_step.mcp_verification_error(*smoke, repo_root=_repo_root())
         if error is not None:
-            # Told with the receipt, and also when a later step stops the run. No failure: the
-            # code and the data are new, and only Claude's side is broken.
-            journal.warn(error, flow="update")
-            cards.append(error)
+            warn(error)
     desktop_result = _offer_desktop_on_update(console, deps, args, input_fn, smoke)
 
     mcp_changed = any(f.startswith("mcp/") for f in changed)
@@ -1786,6 +1794,8 @@ def _moved_flow(console, deps):
     console.print(f"embeddington now lives in {root}.", markup=False, soft_wrap=True)
     done = []
     wiring = deps["ensure_claude_wiring"](console)
+    if wiring.error is not None:
+        ui.show_error(console, wiring.error)
     if wiring.deps != "absent" and wiring.registration != "absent":
         done.append(("Claude Code", wiring.registration in ("refreshed", "current")))
     # A Mac always renews: a crontab that can't be read looks like none to `cron_present`,

@@ -1181,10 +1181,16 @@ def _say_gathered_releases(job, raised):
         job.receipt.append(f"To fix it: {err.fix}")
 
 
+_WARNED_OF = {
+    "EMB-51": "the packages of Claude's server couldn't be installed.",
+    "EMB-52": "the check of the Claude tools failed.",
+}
+
+
 def _say_warnings(job):
-    """Receipt what an update warned of: only its check of the Claude tools does."""
+    """Receipt what an update warned of: only its step for the Claude tools does."""
     for one in job.warnings:
-        job.receipt.append("A warning: the check of the Claude tools failed.")
+        job.receipt.append(f"A warning: {_WARNED_OF[one['code']]}")
         job.receipt.append(f"{one['code']}: {one['summary']}")
         job.receipt.append(f"To fix it: {one['fix']}")
 

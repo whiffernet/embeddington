@@ -682,6 +682,9 @@ run from your embeddington folder:
 ```
 
 If `.mcp-venv` doesn't exist yet, create it first with `.venv/bin/python -m venv .mcp-venv`.
+
+After an update that moves an older install's server to its own environment, this is a warning only,
+shown and kept in the same places as one of [EMB-52](#emb-52).
 Once the cause is gone, `embeddington-setup --repair` finishes the job. Until then
 `embeddington check` shows `.mcp.json` in red, saying that the server's packages aren't
 installed in `.mcp-venv`.

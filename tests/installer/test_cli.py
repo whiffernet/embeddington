@@ -2655,3 +2655,40 @@ def test_the_desktop_receipt_is_true_for_an_added_entry_and_for_a_changed_one():
         "in its config file — restart Claude Desktop to load it",
         "not wired — to do it by hand, follow the steps above",
     ]
+
+
+def _not_moved(deps):
+    error = errors.SetupError("EMB-51", "Moving the MCP server failed.", "Run pip.")
+    deps["mcp_deps_installed"] = lambda: False
+    deps["ensure_claude_wiring"] = lambda _c: WiringResult(
+        "failed", "not-run", "not-offered", error=error
+    )
+
+
+@pytest.mark.parametrize("stops", [False, True])
+def test_an_update_that_cannot_move_the_claude_server_warns_with_its_receipt(stops):
+    con = Console(record=True, width=200)
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    _not_moved(deps)
+    if stops:
+
+        def stop():
+            raise errors.SetupError("EMB-99", "The end.", "Again.")
+
+        deps["record_install_path"] = stop
+    assert cli.main([], console=con, deps=deps, input_fn=lambda: "u") == (1 if stops else 0)
+    text = con.export_text()
+    assert text.count("! EMB-51") == 1 and "✗ EMB-51" not in text
+    [entry] = history.read(cli._state_dir())
+    assert entry["warnings"] == ["EMB-51"]
+    if not stops:
+        assert text.index("see EMB-51 below") < text.index("! EMB-51")
+        assert (entry["ok"], entry["code"]) == (True, None)
+
+
+def test_a_new_folder_still_shows_why_the_claude_server_was_not_moved():
+    con = Console(record=True, width=200)
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    _not_moved(deps)
+    assert cli._moved_flow(con, deps) == 1
+    assert "✗ EMB-51" in con.export_text()

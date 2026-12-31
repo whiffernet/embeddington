@@ -107,15 +107,13 @@ def offer_claude_wiring(
         return WiringResult("skipped", "not-run", "not-offered")
 
     if mcp_env.ensure_mcp_env(run, repo_root) == "failed":
-        ui.show_error(
-            console,
-            errors.SetupError(
-                "EMB-51",
-                "Installing the MCP server's dependencies failed (the graph itself is fine).",
-                _install_by_hand(repo_root),
-            ),
+        error = errors.SetupError(
+            "EMB-51",
+            "Installing the MCP server's dependencies failed (the graph itself is fine).",
+            _install_by_hand(repo_root),
         )
-        return WiringResult("failed", "not-run", "not-offered")
+        ui.show_error(console, error)
+        return WiringResult("failed", "not-run", "not-offered", error=error)
 
     wake_search_model(console, runner.http_post if http_post is None else http_post)
     verify_status, detail = verify_mcp_server(run, repo_root)
@@ -304,7 +302,8 @@ def ensure_claude_wiring(console, run, repo_root, *, http_post=None):
             (default: that one).
 
     Returns:
-        WiringResult (deps here reports what was found, not what was installed).
+        WiringResult (deps here reports what was found, not what was installed). When
+        moving the server failed, its ``error`` isn't shown yet: the caller does that.
     """
     if not mcp_env.mcp_deps_installed(run, repo_root):
         # An install from before .mcp-venv has the deps in .venv. That user already opted
@@ -312,16 +311,12 @@ def ensure_claude_wiring(console, run, repo_root, *, http_post=None):
         if not mcp_env.legacy_mcp_deps(run, repo_root):
             return WiringResult("absent", "not-run", "not-offered")
         if mcp_env.ensure_mcp_env(run, repo_root) == "failed":
-            ui.show_error(
-                console,
-                errors.SetupError(
-                    "EMB-51",
-                    "Moving the MCP server to its own environment failed (the graph "
-                    "itself is fine).",
-                    _install_by_hand(repo_root),
-                ),
+            error = errors.SetupError(
+                "EMB-51",
+                "Moving the MCP server to its own environment failed (the graph itself is fine).",
+                _install_by_hand(repo_root),
             )
-            return WiringResult("failed", "not-run", "not-offered")
+            return WiringResult("failed", "not-run", "not-offered", error=error)
 
     wake_search_model(console, runner.http_post if http_post is None else http_post)
     verify_status, detail = verify_mcp_server(run, repo_root)
@@ -771,3 +766,5 @@ class WiringResult:
     # The Claude Desktop part: a desktop.DesktopResult, or None when Desktop wasn't found
     # or the server never verified.
     desktop: "desktop.DesktopResult | None" = None
+    # Why the server's packages couldn't be installed (EMB-51), when they couldn't.
+    error: "errors.SetupError | None" = None
