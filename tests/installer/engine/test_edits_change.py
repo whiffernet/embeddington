@@ -589,7 +589,7 @@ CLOSE = "Close any other git command in this clone, then propose the change agai
 
 @pytest.mark.parametrize("deleted", [False, True])
 def test_a_stash_while_another_git_command_runs(person, repos, deleted):
-    """`git stash` says nothing about the lock, `git restore` names it."""
+    """`git restore` names the lock; `git stash` does so only in newer versions of git."""
     repos.edit("a")
     if deleted:
         repos.git(repos.clone, "rm", "-q", "b")
@@ -599,7 +599,8 @@ def test_a_stash_while_another_git_command_runs(person, repos, deleted):
     err = failed(person)
     (repos.clone / ".git" / "index.lock").unlink()
     assert "Your edits are still in place." in err.friendly and err.fix == CLOSE
-    assert ("didn't say why" in err.friendly) is not deleted
+    named = "Unable to create" in err.friendly
+    assert named or (not deleted and "didn't say why" in err.friendly)
     assert repos.status() == before
     assert repos.stashes() == []
 
