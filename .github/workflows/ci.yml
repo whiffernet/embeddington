@@ -13,15 +13,49 @@ permissions:
 # v2 checks: unit (+coverage report), unit-mcp, secret-scan, lint, format, typecheck, semgrep.
 # Blocking: all of the above (green locally).
 jobs:
-  unit:
+  # The suite outgrew one 15-minute job, so it runs in three parts side by side. Most of the time
+  # goes into drawing the terminal app: its test files are dealt out over two parts, every
+  # second one each. The third part runs everything else.
+  unit-part:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [app-0, app-1, rest]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with: { python-version: "3.12" }
       - run: pip install -e ".[dev]"
-      - run: pytest --cov=embeddington --cov-report=term-missing -q -m "not integration"
+      - name: the terminal app
+        if: matrix.part != 'rest'
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          mapfile -t files < <(find tests/installer/tui -name 'test_*.py' | sort |
+            awk -v part="${PART#app-}" 'NR % 2 == part')
+          test "${#files[@]}" -gt 0
+          pytest -q -m "not integration" "${files[@]}"
+      - name: everything else
+        if: matrix.part == 'rest'
+        run: >-
+          pytest --cov=embeddington --cov-report=term-missing -q -m "not integration"
+          --ignore=tests/installer/tui
+
+  # The check that main requires. It runs also when a part failed or was cancelled, because a
+  # skipped required check would count as passed.
+  unit:
+    needs: unit-part
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULT: ${{ needs.unit-part.result }}
+        run: |
+          echo "The parts together: $RESULT"
+          test "$RESULT" = success
 
   # Separate job because the MCP server's suite must run with mcp/ as pytest's rootdir --
   # see the comment in mcp/pytest.ini. The root `unit` job never collected these.
