@@ -175,7 +175,7 @@ def test_the_log_of_the_run_that_makes_qdrants_key_hides_it(tmp_path):
     folder = consumer(tmp_path)
     redact = passwords(folder)
     assert redact("CANARYPASS") == runlog.REDACTED
-    assert stack.ensure_qdrant_key(folder / ".env") is True
+    stack.ensure_qdrant_key(folder / ".env")
     key = stack.env_file.read_key(folder / ".env", stack.qdrant_key.KEY)
     assert key not in redact(f"started with {key}")
 

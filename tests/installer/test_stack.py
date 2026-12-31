@@ -82,6 +82,37 @@ def test_the_person_is_told_once_that_qdrant_has_a_key_now(tmp_path):
     assert stack.compose_up(FakeRun(), tmp_path) is False
 
 
+def test_a_key_made_by_a_start_that_failed_is_told_by_the_first_that_works(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("ARANGO_ROOT_PASSWORD=pw\nOTHER=1\n")
+    env.chmod(0o600)
+    for _ in range(2):
+        with pytest.raises(SetupError):
+            stack.compose_up(FakeRun([RunResult(1, "", "no space")]), tmp_path)
+    key = stack.env_file.read_key(env, KEY)
+    assert stack.compose_up(FakeRun(), tmp_path) is True
+    assert stack.compose_up(FakeRun(), tmp_path) is False
+    assert env.read_text() == f"ARANGO_ROOT_PASSWORD=pw\nOTHER=1\n{KEY}={key}\n"
+    assert env.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_new_install_is_told_of_no_key_though_its_first_start_failed(tmp_path):
+    stack.ensure_env_file(tmp_path)
+    with pytest.raises(SetupError):
+        stack.compose_up(FakeRun([RunResult(1, "", "no space")]), tmp_path)
+    assert stack.compose_up(FakeRun(), tmp_path) is False
+
+
+def test_a_note_that_cant_be_ticked_off_stops_no_start(tmp_path, monkeypatch):
+    (tmp_path / ".env").write_text("ARANGO_ROOT_PASSWORD=pw\n")
+
+    def full(*_args):
+        raise OSError("no space")
+
+    monkeypatch.setattr(stack.env_file, "remove_line", full)
+    assert stack.compose_up(FakeRun(), tmp_path) is True
+
+
 def test_a_failed_start_never_shows_the_key(tmp_path):
     (tmp_path / ".env").write_text(f"ARANGO_ROOT_PASSWORD=pw\n{KEY}=CANARY-qdrant\n")
     run = FakeRun(

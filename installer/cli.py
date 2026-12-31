@@ -1581,6 +1581,8 @@ def _update_steps(console, deps, args, input_fn, cards, on_step=None, on_receipt
         code = _update_body(console, deps, args, input_fn, cards, steps, on_receipt)
     except (Exception, KeyboardInterrupt) as exc:
         steps.fail(exc)
+        if steps.new_key:  # its place is the receipt, and there is none
+            _say_key_note(console)
         raise
     steps.finish()
     return code
@@ -1668,8 +1670,9 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
 
     steps.begin("stack")
     ui.rule(console, "Local stack")
-    new_key = deps["compose_up"](console)  # up -d --build: cache-cheap no-op when unchanged,
-    # and the only thing that lands embed code changes
+    # up -d --build: cache-cheap no-op when unchanged, and the only thing that lands embed code
+    # changes
+    steps.new_key = bool(deps["compose_up"](console))
     _wait_for_services(console, deps, args, input_fn)
 
     steps.begin("graph")
@@ -1762,8 +1765,9 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     kept.print(command_line)
     _show_release_cards(console, cards)  # not kept: a program gets the cards themselves
     _waiting_section(kept, deps)
-    if new_key:
+    if steps.new_key:
         _say_key_note(kept)
+        steps.new_key = False  # said
     ports = deps["network_notice"]()
     if ports:
         kept.print(f"  Network:  {ports}", style="yellow", markup=False, soft_wrap=True)
@@ -2510,6 +2514,7 @@ class _Steps:
         self._on_step = on_step or (lambda step, state, detail=None: None)
         self._open = None
         self._end = ("done", None)
+        self.new_key = False  # an update's containers have a key the person hasn't heard of
 
     def begin(self, name):
         """Close the open step and start ``name``."""

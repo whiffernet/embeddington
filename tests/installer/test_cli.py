@@ -275,6 +275,17 @@ def test_an_updates_printed_receipt_is_word_for_word_what_it_was(monkeypatch):
     )  # fmt: skip
 
 
+@pytest.mark.parametrize("made", [True, False], ids=["new key", "old key"])
+def test_an_update_that_stops_after_the_start_still_tells_of_qdrants_new_key(made):
+    """The containers ask for it already, and no later run says so again."""
+    rec = Recorder(state=ALL_GOOD, fail_at="wait")
+    deps = make_deps(rec)
+    deps["compose_up"] = lambda _c: made
+    con = console()
+    assert cli.main(["--update", "--yes"], console=con, deps=deps) == 1
+    assert con.file.getvalue().count(stack.KEY_NOTE) == made
+
+
 def test_failing_disk_preflight_aborts_before_any_mutation():
     from installer.preflight import CheckResult
 

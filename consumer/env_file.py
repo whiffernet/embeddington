@@ -92,6 +92,21 @@ def remove_key(path, key):
         _atomic_write(path, "".join(line + "\n" for line in kept))
 
 
+def remove_line(path, line):
+    """Remove every line that is exactly ``line``; a no-op when there is none.
+
+    Every other line is kept, and the file is rewritten atomically (see ``_atomic_write``).
+
+    Args:
+        path: Path to an existing file.
+        line: The whole line, without its line break.
+    """
+    lines = path.read_text().splitlines()
+    kept = [other for other in lines if other != line]
+    if len(kept) != len(lines):
+        _atomic_write(path, "".join(other + "\n" for other in kept))
+
+
 def _atomic_write(path, content):
     """Replace ``path``'s content via a sibling temp file + ``os.replace``.
 

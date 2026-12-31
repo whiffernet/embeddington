@@ -6,6 +6,7 @@ or logged anywhere in this module — including out of container output this mod
 captures on a failure, which is redacted against the known value before it is recorded.
 """
 
+import contextlib
 import os
 import secrets
 import subprocess
@@ -63,6 +64,12 @@ KEY_NOTE = (
 )
 
 
+# In consumer/.env from when an older install gets its key until its containers start with it,
+# which can take another run. A comment, because ArangoDB's container gets every setting in that
+# file: compose would make it again for one that comes and goes.
+_NOTE_DUE = "# embeddington: say that Qdrant asks for a key now, once it has started with it."
+
+
 def ensure_qdrant_key(env_path):
     """Give Qdrant a key when ``consumer/.env`` has none, or a blank one.
 
@@ -71,14 +78,26 @@ def ensure_qdrant_key(env_path):
 
     Args:
         env_path: Path to an existing ``consumer/.env``.
-
-    Returns:
-        Whether a key was made now.
     """
     if env_file.read_key(env_path, qdrant_key.KEY):
-        return False
+        return
+    text = env_path.read_text()
+    if _NOTE_DUE not in text.splitlines():
+        with open(env_path, "a") as handle:
+            handle.write(("" if text.endswith("\n") or not text else "\n") + _NOTE_DUE + "\n")
     env_file.set_key(env_path, qdrant_key.KEY, secrets.token_urlsafe(24))
-    return True
+
+
+def _take_note_due(env_path):
+    """Whether the person still has to hear of Qdrant's key. The next call says no."""
+    try:
+        due = _NOTE_DUE in env_path.read_text().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return False
+    if due:
+        with contextlib.suppress(OSError):  # better said twice than never
+            env_file.remove_line(env_path, _NOTE_DUE)
+    return due
 
 
 def unreadable_env_error(env_file, exc):
@@ -220,8 +239,9 @@ def compose_up(run, consumer_dir, *, note=None):
             module stays free of any import of the logging layer.
 
     Returns:
-        True when Qdrant got its key just now (`ensure_qdrant_key`), so that the person can be
-        told; anything of theirs that asks Qdrant needs it from here on.
+        True when Qdrant started with a key the person hasn't heard of: `ensure_qdrant_key` made
+        it now, or in a run whose start failed. The caller tells them (`KEY_NOTE`), as
+        anything of theirs that asks Qdrant needs it from here on.
 
     Raises:
         SetupError: EMB-33 before compose runs when consumer/.env has no usable
@@ -235,7 +255,7 @@ def compose_up(run, consumer_dir, *, note=None):
     """
     read_password(consumer_dir / ".env")
     container_owner.require_own(run, consumer_dir)
-    new_key = ensure_qdrant_key(consumer_dir / ".env")
+    ensure_qdrant_key(consumer_dir / ".env")
     env = network_access.compose_env(os.environ, consumer_dir / ".env")
     # The file's own, whatever the shell exports: it is what every tool here will send.
     env[qdrant_key.KEY] = env_file.read_key(consumer_dir / ".env", qdrant_key.KEY)
@@ -264,7 +284,7 @@ def compose_up(run, consumer_dir, *, note=None):
             "file to send if you need a hand.",
             evidence=Evidence("docker compose up -d --build", result.rc, tail),
         )
-    return new_key
+    return _take_note_due(consumer_dir / ".env")
 
 
 def compose_stop(run, consumer_dir):
