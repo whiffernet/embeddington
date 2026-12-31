@@ -12,7 +12,7 @@ from installer import launchd, uninstall
 from installer.engine import changes, history, pending, reading, settings
 from installer.engine.levels import Level, Route
 from installer.errors import SetupError
-from installer.runner import RunResult
+from installer.runner import RunResult, TimeoutExpired
 from installer.tui import bridge
 from installer.tui.bridge import Bridge, BridgeError, LineSink, quiet_context
 from installer.tui.demo import FakeBridge
@@ -752,3 +752,24 @@ def test_a_mac_that_does_not_say_who_is_logged_in_keeps_the_old_time(ctx_factory
     )
     assert launchd.agent_path(ctx.home).read_bytes() == before and settings.load(ctx) == {}
     assert not [cmd for cmd, _limit, _own in hangs.calls if "bootout" in cmd]
+
+
+def test_a_crontab_line_that_was_not_read_first_changes_nothing(ctx_factory):
+    """The agent would run at the new time, and the line at the old one, with no word of it."""
+    line, reads = "0 6 * * * cd /x && .venv/bin/embeddington-setup --yes\n", []
+
+    def run(cmd, **_how):
+        if cmd == ["crontab", "-l"]:
+            reads.append(cmd)
+            if len(reads) == 1:
+                raise TimeoutExpired(cmd, 30)
+            return RunResult(0, line, "")
+        return RunResult(0, "", "")
+
+    ctx = ctx_factory(platform="darwin", run=run)
+    write_agent(ctx.home)
+    before = launchd.agent_path(ctx.home).read_bytes()
+    with pytest.raises(BridgeError) as late:
+        Bridge(ctx).set_setting("updates.time", "03:00")
+    assert late.value.card["code"] == "EMB-62"
+    assert launchd.agent_path(ctx.home).read_bytes() == before and settings.load(ctx) == {}

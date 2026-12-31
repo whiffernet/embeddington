@@ -12,6 +12,7 @@ import sys
 
 from installer import cron, launchd, ui
 from installer.errors import SetupError
+from installer.runner import TimeoutExpired
 
 NEXT_LOGIN = "They start the next time you log in on this Mac's desktop."
 # The agent's file as a preview names it, whoever's home it is.
@@ -453,6 +454,8 @@ def set_time(run, repo_root, time, *, which=None, platform=None, env=None, home=
         return _set_line_time(run, repo_root, time, **kw)
     try:
         line = _line_there(run)
+    except TimeoutExpired:
+        raise  # it may be there, and would keep the old time beside the agent's new one
     except SetupError as err:
         if not launchd.present(home):
             raise _may_vouch(err) from err
