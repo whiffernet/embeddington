@@ -49,16 +49,19 @@ def schedule_label(deps):
     return (SCHEDULE_LABEL if time else _TIME_UNKNOWN).format(name=name, time=time)
 
 
-def _newest_seen(clients):
-    """The latest ``last_seen`` across recorded clients, as it was written, or None."""
+def _newest_seen(clients, repo_root):
+    """The latest connection across recorded clients, as it was written, or None.
+
+    One that only another install answered doesn't count; one that names no server does.
+    """
     newest, newest_at = None, None
     for entry in clients.values():
-        raw = entry.get("last_seen")
-        at = update_record.read_time(raw)
+        seen = mcp_clients.seen_by(entry, repo_root)
+        at = None if seen is None else update_record.read_time(seen[0])
         if at is None:
             continue
         if newest_at is None or at > newest_at:
-            newest, newest_at = str(raw), at
+            newest, newest_at = seen[0], at
     return newest
 
 
@@ -108,15 +111,19 @@ def _claude(deps, repo_root, env, home, platform):
         python_ok = wired.exists() and wired == expected
 
     clients = mcp_clients.read_clients(env=env, home=home)
-    return {
+    desktop_state = desktop.desktop_status(home, platform, lambda: clients, repo_root)
+    claude = {
         "code": code,
         "code_connected": registered.connected if registered is not None else None,
         "code_settings": claude_step.settings_file(env, home),
-        "desktop": desktop.desktop_status(home, platform, lambda: clients),
+        "desktop": desktop_state,
         "mcp_python": str(expected),
         "mcp_python_ok": python_ok,
-        "last_connected": _newest_seen(clients),
+        "last_connected": _newest_seen(clients, repo_root),
     }
+    if desktop_state.startswith("connected"):
+        claude["desktop_server"] = desktop.desktop_server(lambda: clients, repo_root)
+    return claude
 
 
 def _read_line(path):
@@ -293,6 +300,7 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
         A JSON-serializable dict with keys schema, install_path, version, stack, updates,
         claude, fix (a list of plain-language next steps, empty when all is well),
         notices (news that needs no fixing) and run (the last background run, or None), plus
+        ``claude.desktop_server`` ("this install" or "unknown") while Desktop is connected, and
         ``releases`` (held, default, newest, repeated_failures, kept) on an install with a
         release state or kept backups.
     """
@@ -523,6 +531,8 @@ def render_status(console, status, now=None):
         if desktop_state.startswith("connected "):
             when = relative_time(desktop_state.removeprefix("connected "), now)
             desktop_state = f"connected {when}" if when else "connected"
+            if claude.get("desktop_server") == desktop.UNKNOWN_SERVER:
+                desktop_state += desktop.UNSURE_WHICH
         console.print(f"  Claude Desktop: {_mark(claude['desktop'])} {desktop_state}")
     if claude["last_connected"]:
         when = relative_time(claude["last_connected"], now) or claude["last_connected"]

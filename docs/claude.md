@@ -42,8 +42,10 @@ In a new Claude Code session, `/mcp` lists the server as `embeddington-local`, a
 are named `mcp__embeddington-local__…`. It isn't a plugin, so `/plugin` never lists it.
 `embeddington status` shows which settings file Claude Code has it in (and whether it
 connects, when Claude Code will say), Claude Desktop as connected or not wired, and when a
-client last connected. `embeddington-setup --uninstall` removes the registration along with
-everything else.
+client last connected. A connection to another embeddington on the same computer doesn't count.
+An older one, or a server still running from before an update, doesn't say which it is: status then
+says that it can't tell to which embeddington Claude Desktop connected.
+`embeddington-setup --uninstall` removes the registration along with everything else.
 
 The in-clone `.mcp.json` starts `mcp/run-server`, a small launcher that runs the server with
 the clone's `.mcp-venv` (or the older `.venv` while the server's packages aren't in
@@ -75,12 +77,15 @@ asks first: "Add embeddington to Claude Desktop's config? (backup first)"). If y
 organization blocks extensions (Install is greyed out), press Enter in the installer and
 answer no: it uses the config file. Said no, or installed Desktop later? Run
 `embeddington-setup --desktop`. `embeddington status` suggests it while Desktop isn't
-wired. If your state dir isn't the default, the entry carries `EMBEDDINGTON_HOME`,
+wired. An `embeddington-local` entry that runs another folder, such as a second embeddington or
+the place this one was moved from, counts as not wired; the same command shows the change and
+points it here. If your state dir isn't the default, the entry carries `EMBEDDINGTON_HOME`,
 because Desktop started from the Dock doesn't see your shell's variables.
 
 On a Mac, uninstall doesn't change Claude Desktop's settings. When Claude Desktop still has
-embeddington, it prints the steps to remove it there (Settings > Extensions, and the
-`embeddington-local` entry in its config file if there is one).
+this embeddington, or one whose folder is gone (as after a move), it prints the steps to remove
+it there (Settings > Extensions, and the `embeddington-local` entry in its config file if there
+is one).
 
 ## The tools
 

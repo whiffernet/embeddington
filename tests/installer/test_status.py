@@ -269,6 +269,51 @@ def test_last_connected_is_the_newest_client(tmp_path):
     assert collect(tmp_path)["claude"]["last_connected"] == "2026-03-01T00:00:00+00:00"
 
 
+def _record(tmp_path, servers=None, *, client="claude-ai", stamp="2026-12-04T17:35:00+00:00"):
+    """Put one client on record, answered by `servers`; None is what an older server writes."""
+    path = mcp_clients.clients_path(env={"EMBEDDINGTON_HOME": str(tmp_path / "state")})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    entry = {"last_seen": stamp, "version": "1"}
+    if servers is not None:
+        entry["servers"] = {str(server): stamp for server in servers}
+    path.write_text(json.dumps({client: entry}))
+    return stamp
+
+
+@pytest.mark.parametrize("client", ["claude-ai", "claude-code"])
+def test_last_connected_leaves_out_what_only_another_install_answered(tmp_path, client):
+    """On Linux too: the one line there that another clone's connection changes."""
+    stamp = _record(tmp_path, [tmp_path], client=client)
+    assert collect(tmp_path)["claude"]["last_connected"] == stamp
+    _record(tmp_path, None, client=client)
+    assert collect(tmp_path)["claude"]["last_connected"] == stamp, "one that names no server counts"
+    _record(tmp_path, ["/clones/elsewhere"], client=client)
+    assert collect(tmp_path)["claude"]["last_connected"] is None
+
+
+@pytest.mark.parametrize(
+    "servers, server, words",
+    [
+        (["."], "this install", "connected 25 min ago"),
+        (None, "unknown", "connected 25 min ago, but I can't tell to which embeddington"),
+        (["/clones/elsewhere"], None, "not wired"),
+    ],
+    ids=["this install", "unknown", "another install"],
+)
+def test_desktop_says_which_install_it_connected_to(tmp_path, servers, server, words):
+    (tmp_path / "Library/Application Support/Claude").mkdir(parents=True)  # Desktop has run
+    _record(tmp_path, servers and [tmp_path / name for name in servers])
+    got = collect(tmp_path, platform="darwin")
+    assert got["claude"].get("desktop_server") == server
+    assert ("desktop_server" in got["claude"]) is got["claude"]["desktop"].startswith("connected")
+    assert got["schema"] == 1
+
+    out = Console(file=io.StringIO(), force_terminal=False, width=120)
+    status.render_status(out, got, now=NOW)
+    [line] = [x.strip() for x in out.file.getvalue().splitlines() if "Claude Desktop:" in x]
+    assert line.split(" ", 3)[3] == words
+
+
 def test_no_clients_means_none(tmp_path):
     assert collect(tmp_path)["claude"]["last_connected"] is None
 
@@ -299,6 +344,23 @@ def test_desktop_reads_the_config_and_the_client_record_on_macos(tmp_path):
     out = Console(file=io.StringIO(), force_terminal=False, width=120)
     status.render_status(out, got)
     assert "Claude Desktop: " in out.file.getvalue()
+
+
+@pytest.mark.parametrize("there", [True, False], ids=["another clone", "a folder that is gone"])
+def test_a_desktop_entry_for_another_folder_leads_to_the_offer(tmp_path, there):
+    from installer import desktop
+
+    other = tmp_path / "other"
+    if there:
+        (other / "mcp").mkdir(parents=True)
+        (other / "mcp" / "server.py").write_text("")
+    config = tmp_path / desktop.CONFIG_RELPATH
+    config.parent.mkdir(parents=True)
+    servers = {"embeddington-local": desktop.desktop_entry(other)}
+    config.write_text(json.dumps({"mcpServers": servers}))
+    got = collect(tmp_path, platform="darwin")
+    assert got["claude"]["desktop"] == "not wired"
+    assert any("embeddington-setup --desktop" in line for line in got["fix"])
 
 
 def test_render_status_leaves_desktop_out_where_it_does_not_exist(tmp_path):
@@ -364,7 +426,8 @@ def test_human_status_says_when_in_friendly_words_but_json_keeps_the_iso(tmp_pat
     path = mcp_clients.clients_path(env=env, home=tmp_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     stamp = _ago(minutes=25)
-    path.write_text(json.dumps({desktop.DESKTOP_CLIENT_NAMES[0]: {"last_seen": stamp}}))
+    entry = {"last_seen": stamp, "servers": {str(tmp_path): stamp}}
+    path.write_text(json.dumps({desktop.DESKTOP_CLIENT_NAMES[0]: entry}))
     rec = Recorder(state=UP)
     rec.update_record = {"at": _ago(hours=3), "mode": "update"}
     got = collect(tmp_path, rec=rec, platform="darwin")
@@ -372,7 +435,7 @@ def test_human_status_says_when_in_friendly_words_but_json_keeps_the_iso(tmp_pat
     out = Console(file=io.StringIO(), force_terminal=False, width=120)
     status.render_status(out, got, now=NOW)
     text = out.file.getvalue()
-    assert "Claude Desktop: ✓ connected 25 min ago" in text
+    assert "Claude Desktop: ✓ connected 25 min ago\n" in text
     assert "Last client connection: 25 min ago" in text
     assert "last ran 3 h ago" in text
     assert "2026-12-04T" not in text and "0d ago" not in text

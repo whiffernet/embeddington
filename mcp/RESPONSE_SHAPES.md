@@ -5,7 +5,7 @@ consume embeddington (as a registered MCP, by importing the modules, or by
 hand-rolling clients against the same data), diff your assumptions against this
 file. It is versioned with the code, so `git pull` keeps it current.
 
-- **Current as of:** `v0.12.0` (embeddington repo line — see `CHANGELOG.md` at
+- **Current as of:** `v0.14.53` (embeddington repo line — see `CHANGELOG.md` at
   the repo root, which is now the git-tag-synced authority going forward).
 - Version tags sprinkled through this doc's body (`upstream v0.3.4`,
   `upstream v0.3.5`, `upstream v0.3.7`) predate embeddington's own version
@@ -368,20 +368,46 @@ block below reflects `kg_neighbors`/`match.nodes[]`.
 
 ### `edge` (kg_neighbors `edges[]` and `match.edges[]`)
 
+A v3 edge:
+
 ```jsonc
 {
   "id": "4941593",
-  "source": "entities_v2/feature__threat_lookup_auto-extraction", // _from, full _id
-  "target": "entities_v2/role__sn_ti.read", // _to, full _id
+  "source": "entities_v3/feature__threat_lookup_auto-extraction", // _from, full _id
+  "target": "entities_v3/role__sn_ti.read", // _to, full _id
   "predicate": "REQUIRES_ROLE",
   "confidence": 0.95, // float 0–1
   "extraction_type": "explicit", // "explicit" | "inferred" | "explet"(dirty typo) — added upstream v0.3.5
-  "releases": ["brazil"], // ~33% of edges populated (else null) — added upstream v0.3.5
-  "source_document": "IT Service Management",
-  "source_quote": "The Predictive Intelligence ... plugin activates these ...",
+  "releases": ["australia", "brazil"], // the docs releases whose sources state it (else null) — added upstream v0.3.5
+  "source_document": null, // null on v3; see best_provenance
+  "source_quote": "The Predictive Intelligence ... plugin activates these ...", // verbatim, <=240 chars
   "updated_at": null, // ISO timestamp of last KG write; sparse on edges — recency metadata, not a ranking signal (issue #46)
-} // verbatim, <=240 chars
+  "origins": ["markdown"], // every origin that attested this edge — added v0.14.0
+  "best_provenance": {
+    // added v0.14.0. The best single source, picked from ALL of the edge's
+    // sources, whatever release was asked for: by (in priority order) a
+    // non-"pdf-legacy" origin over "pdf-legacy", then highest confidence,
+    // then "explicit" over "inferred", then latest extracted_at, then
+    // lowest source_document as a final tiebreak. Projected to 9 fields,
+    // source_quote truncated to 240 chars and chunk_ids capped to its first
+    // 5, same guards as every sibling field on this shape:
+    "origin": "markdown",
+    "source_document": "markdown/...", // this source's alone
+    "release": "brazil", // this source's alone; the edge's are in `releases`
+    "file_hash": "b7e2...",
+    "chunk_ids": ["c_042"],
+    "confidence": 0.95,
+    "source_quote": "The Predictive Intelligence ... plugin activates these ...",
+    "extraction_recipe": "markdown-v3",
+    "extracted_at": "2026-08-20T00:00:00Z",
+  },
+}
 ```
+
+A v2 edge has a `source_document` (e.g. `"IT Service Management"`), `releases` on
+~33% of edges (else null), and **neither** `origins` nor `best_provenance`. Those
+two are present only together, only on an edge that was written with
+provenance, never as `[]` / `null`: check for the KEY, not its value.
 
 **Ordering (upstream v0.3.7):** `kg_neighbors` edges come back ordered by **`confidence` desc, then provenance count desc (`LENGTH(releases)` on v2 — the graph has no provenance array yet; v3 sorts on `LENGTH(provenance)`), then per-predicate rank asc** (Track 1, 2026-09), so when `limit` truncates a hub the cap keeps the most-reliable, best-attested edges and interleaves predicates within a tied confidence band instead of returning one predicate's slice. On hubs whose depth-N neighborhood exceeds 5,000 candidate rows, the ranking is computed over the top 5,000 by confidence/provenance (`NEIGHBORS_POOL_CAP`) rather than the full traversal, to keep hub memory bounded at any depth. `match.edges[]` (enrich) is selected differently, and changed again in `v0.6.0` (#36): quotes from every candidate edge are batch-embedded once per call (`embed_batch`, in-process LRU-cached — repeated quotes across concepts or calls cost nothing extra) and cosine-scored against the query vector. Selection is then two-phase per concept: pass 1 spends a **diversity quota** — `EMBEDDINGTON_DIVERSITY_QUOTA` fraction of that concept's slots (default `0.40`) — walking predicates in relevance order and taking the best edge per distinct predicate, so a minority predicate's most-relevant edge still survives; pass 2 fills the remaining slots by relevance rank. Quota picks are emitted first, so if the response-ceiling trim later pops tail edges it sacrifices diversity last, not first. **Degradation:** if the batched embed call fails for any reason, selection falls back loudly to the pre-`v0.6.0` order (predicate-floor pass, then confidence-desc fill — byte-identical to `v0.5.1`) and `warnings` gets the exact string `"relevance scoring unavailable — selection degraded to confidence order"`; it is never a silent fallback. `enrich` stays depth-1 (a real hub already yields hundreds–thousands of depth-1 edges); for true multi-hop "how does A connect to B", use `kg_path`.
 
@@ -393,9 +419,11 @@ block below reflects `kg_neighbors`/`match.nodes[]`.
   "target": "...",
   "predicate": "REQUIRES_ROLE",
   "extraction_type": "explicit",
-  "releases": ["brazil"],
-  "source_document": "...",
+  "releases": ["australia", "brazil"], // as on edge
+  "source_document": null, // as on edge: null on v3
   "source_quote": "...",
+  "origins": ["markdown"], // this and best_provenance: v3 only, same presence rule as edge
+  "best_provenance": { "release": "brazil", "source_document": "markdown/..." /* ...as on edge */ },
 } // NO id, NO confidence
 ```
 
@@ -428,12 +456,14 @@ through `role__admin`") rather than retrying with a larger `max_hops`.
 
 Surfacing these fields only helps if the synthesizing prompt uses them:
 
-- **`source_quote`** — verbatim extraction text, ≤240 chars. **Cite this** for any KG relationship you put in an answer. It's the high-value provenance field (`source_document` is often a coarse product name like `"IT Service Management"`).
-- **`releases`** — ServiceNow release tags (e.g. `["brazil"]`). **Scope version-sensitive claims to it** — a relationship tagged with one release is not necessarily true in another. The #1 KG failure mode is asserting a release-specific fact as universal.
+- **`source_quote`** — verbatim extraction text, ≤240 chars. **Cite this** for any KG relationship you put in an answer. It's the high-value provenance field (an edge's `source_document` is null on v3, and on v2 often a coarse product name like `"IT Service Management"`).
+- **`releases`** — ServiceNow release tags (e.g. `["brazil"]`). On a v3 edge: the docs releases whose sources state it, all of them, whatever `release` was asked for. On a v2 edge: what was recorded, often nothing. **Scope version-sensitive claims to it** — a relationship tagged with one release is not necessarily true in another. The #1 KG failure mode is asserting a release-specific fact as universal.
 - **`extraction_type`** — `explicit` (directly stated) vs `inferred`. **Hedge inferred edges.** (Note: a `explet` typo value exists in some edges — treat as `explicit`; it's a data-quality item, surfaced as-is.)
 - **`confidence`** — float 0–1 on `edge` (not on `path_edge`). Treat low-confidence edges as tentative.
 - **`degree`** — graph 1-hop edge count on `entity`. A cheap "how big is this neighborhood" signal before you spend a `kg_neighbors` call; also the estimate basis behind `match.truncation.available` for unfiltered `enrich` concepts (see the basis-semantics note under the `match` sub-shape).
 - **`updated_at`** (added issue #46) — ISO timestamp of last KG write; sparse on edges. Recency metadata, not a ranking signal — nothing in `find_entities`/`neighbors`/`enrich` sorts or filters by it.
+- **`origins`** (v0.14.0) — which kinds of source attested this edge, e.g. `["markdown"]` or `["pdf-legacy", "markdown"]`. **Present only** on an edge that was written with provenance (a v3 edge) — check `"origins" in edge`, not its value. Absent on a v2-shaped edge or a v3 edge without provenance; treat "absent" as "no attestation recorded," not as evidence of anything.
+- **`best_provenance`** (v0.14.0) — the best single source for the edge. Its `release` and `source_document` are that source's alone, so scope claims to the edge's `releases`, not to `best_provenance.release`. Present only alongside `origins` (same rule as above). When present, prefer its `source_quote` over the edge's own if they disagree, and take `source_document` from it (the edge's own is null on v3) — `best_provenance` reflects the ranking in the `edge` sub-shape, the top-level fields do not.
 
 ---
 

@@ -563,6 +563,23 @@ def test_defaulted_extension_leaves_a_wired_desktop_alone(box):
     assert len(opened(b.run)) == 1
 
 
+def test_defaulted_extension_is_not_put_beside_another_folders_entry(box, tmp_path):
+    """Desktop would run two embeddingtons, or keep an entry that can't start."""
+    from installer import desktop
+
+    b, config = desktop_box(box)
+    b.deps["desktop_status"] = lambda: "not wired"
+    servers = {"embeddington-local": desktop.desktop_entry(tmp_path / "other")}
+    config.write_text(json.dumps({"mcpServers": servers}))
+    result = apply(b, *QUIET)
+    assert opened(b.run) == []
+    [line] = [x for x in result["receipt"] if x.startswith("Claude Desktop")]
+    assert f"is set to run the embeddington in {tmp_path / 'other'}." in line
+    assert "embeddington-setup --desktop" in line
+    apply(b, "claude_desktop=extension", *QUIET)
+    assert len(opened(b.run)) == 1, "asked for by name it is opened"
+
+
 def test_defaulted_extension_respects_an_earlier_no(box):
     b, _config = desktop_box(box)
     b.deps["desktop_status"] = lambda: "not wired"

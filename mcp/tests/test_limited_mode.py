@@ -1,6 +1,7 @@
 """Tests for opt-in limited mode (issue #164): start with the stack down, recover on use."""
 
 import asyncio
+import contextlib
 import importlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -148,6 +149,47 @@ async def test_arango_probe_failure_is_warn_state(monkeypatch):
     monkeypatch.setattr(srv, "_get_arango", lambda: bad_arango)
     await srv._isolation_sanity_check()
     assert srv._service_state["arango"] == "warn"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("qdrant", "mode", "refused"),
+    [
+        ((True, ""), "full", False),
+        ((False, UNREACHABLE), "limited", False),
+        ((False, UNAUTHORIZED), "full", True),
+    ],
+    ids=["good start", "limited mode", "refused start"],
+)
+async def test_the_first_log_line_names_what_is_served(monkeypatch, caplog, qdrant, mode, refused):
+    """Whatever happens next, the log says which collection and embed index this server uses."""
+    caplog.set_level("INFO", logger=srv.logger.name)
+    monkeypatch.setattr(
+        srv.config, "ALLOWED_QDRANT_COLLECTIONS", {"technology": "technology", "extra": "other"}
+    )
+    _fake_stack(monkeypatch, qdrant=qdrant)
+    with pytest.raises(SystemExit) if refused else contextlib.nullcontext():
+        await srv._isolation_sanity_check()
+    assert srv._mode == mode
+    first = caplog.records[0]
+    assert (first.levelname, first.getMessage()) == (
+        "INFO",
+        "Serving collection 'technology' with embed index 'technology'. "
+        "Allowed: ['extra', 'technology']",
+    )
+
+
+@pytest.mark.asyncio
+async def test_what_is_served_is_logged_before_the_stores_are_opened(monkeypatch, caplog):
+    caplog.set_level("INFO", logger=srv.logger.name)
+    monkeypatch.setattr(srv, "_get_qdrant", MagicMock(side_effect=RuntimeError("no client")))
+    with pytest.raises(RuntimeError, match="no client"):
+        await srv._isolation_sanity_check()
+    assert [r.getMessage() for r in caplog.records] == [
+        f"Serving collection {srv.config.DEFAULT_QDRANT_COLLECTION!r} with embed index "
+        f"{srv.config.DEFAULT_EMBED_INDEX!r}. "
+        f"Allowed: {sorted(srv.config.ALLOWED_QDRANT_COLLECTIONS)}"
+    ]
 
 
 def test_missing_password_stays_fatal_in_limited_mode(monkeypatch):

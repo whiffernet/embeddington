@@ -25,11 +25,12 @@ import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 from rich.markup import escape
 
 from consumer import state_paths
-from installer import errors, mcp_env, ui, update_record
+from installer import errors, mcp_clients, mcp_env, ui, update_record
 
 # --- What the macOS probe established ----------------------------------------------------
 # Probed on an organization-managed Mac with a throwaway extension and a stub server:
@@ -74,6 +75,16 @@ WAIT_POLL = 2
 RESTART_PAUSE = 2
 ENTER_THREAD_NAME = "embeddington-desktop-enter"
 
+# Whose server it is: `desktop_server`'s answers, and `ConfigEntry.whose`, which also knows
+# another's. Then what a person reads after "connected" when it is unknown.
+THIS_INSTALL = "this install"
+ANOTHER_INSTALL = "another install"
+UNKNOWN_SERVER = "unknown"
+UNSURE_WHICH = ", but I can't tell to which embeddington"
+
+# Where a clone's server is, from its root.
+_SERVER_PATH = "/mcp/server.py"
+
 _UNCHANGED = "(unchanged)"
 _HIDDEN = "(hidden)"
 # What the preview may print of our own entry, which someone may have edited by hand: only
@@ -83,7 +94,7 @@ _SHOWN_ENV = ("EMBEDDINGTON_HOME",)
 _SHOWN_PATHS = (
     f"/{mcp_env.MCP_ENV_DIR}/bin/python",
     f"/{mcp_env.LEGACY_ENV_DIR}/bin/python",
-    "/mcp/server.py",
+    _SERVER_PATH,
 )
 
 
@@ -103,7 +114,7 @@ class MergePlan:
     `before` is the file as read ("" when absent) and `after` what would be written; they
     are equal when nothing needs to change or when `ok` is False. `foreign` names other
     entries that look like embeddington (never their values). `reason` says why `ok` is
-    False.
+    False. `replaces` is the other folder our entry is set to run until now, if it is one.
     """
 
     ok: bool
@@ -112,6 +123,18 @@ class MergePlan:
     adopted: bool
     foreign: list
     reason: str
+    replaces: str | None = None
+
+
+class ConfigEntry(NamedTuple):
+    """Whose server Desktop's `embeddington-local` entry runs.
+
+    `whose` is THIS_INSTALL, ANOTHER_INSTALL or UNKNOWN_SERVER; `folder` is the clone root the
+    entry names, None when it names none.
+    """
+
+    whose: str
+    folder: str | None
 
 
 @dataclass(frozen=True)
@@ -120,15 +143,16 @@ class DesktopResult:
 
     `route` is one of extension, config, manual, skipped, not-installed, unsupported or
     failed (`embeddington-setup --desktop` couldn't get the server ready to offer);
-    `connected` is True only when Desktop was seen connecting. `foreign` names the other
-    embeddington entries in Desktop's config (names only): with any present, a connection
-    may have been theirs, because the record holds only a client name and a time, so it is
-    never reported as ours outright.
+    `connected` is True only when Desktop was seen connecting to this install. `unsure` is
+    True instead when it connected to a server the record doesn't name. `foreign` names the
+    other embeddington entries in Desktop's config (names only), which may have been the one
+    that answered when `unsure`.
     """
 
     route: str
     connected: bool
     foreign: tuple = ()
+    unsure: bool = False
 
 
 def detect_desktop(*, platform, home, exists=Path.exists):
@@ -307,32 +331,36 @@ def _parse_at(raw):
     return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
 
 
-def _desktop_seen(clients):
-    """(datetime, raw ISO) of the newest Desktop connection on record, or None."""
-    newest = None
+def _desktop_seen(clients, repo_root):
+    """The Desktop connections that may be this clone's: [(datetime, ours, raw ISO)].
+
+    `ours` is False for one whose entry names no server. One that only other installs
+    answered is left out. The newest is the largest; of two as new, ours is.
+    """
+    found = []
     for name in DESKTOP_CLIENT_NAMES:
         entry = clients.get(name)
-        if not isinstance(entry, dict):
-            continue
-        at = _parse_at(entry.get("last_seen"))
-        if at is not None and (newest is None or at > newest[0]):
-            newest = (at, str(entry["last_seen"]))
-    return newest
+        seen = mcp_clients.seen_by(entry, repo_root) if isinstance(entry, dict) else None
+        at = None if seen is None else _parse_at(seen[0])
+        if at is not None:
+            found.append((at, seen[1], seen[0]))
+    return found
 
 
-def _wait(read_clients, *, since, sleep, skip, timeout=WAIT_TIMEOUT, poll=WAIT_POLL):
-    """Poll the client record; "connected", "timeout" or "skipped".
+def _wait(read_clients, repo_root, *, since, sleep, skip, timeout=WAIT_TIMEOUT, poll=WAIT_POLL):
+    """Poll the client record; "connected", "unsure", "timeout" or "skipped".
 
-    Time is counted in poll intervals rather than read from a clock, so an injected sleep
-    makes the whole wait instant. The record is written to the second, so `since` is
-    floored to match.
+    "unsure" is a new connection whose entry names no server. One that only another install
+    answered doesn't end the wait. Time is counted in poll intervals rather than read from a
+    clock, so an injected sleep makes the whole wait instant. The record is written to the
+    second, so `since` is floored to match.
     """
     floor = since.replace(microsecond=0)
     waited = 0
     while True:
-        seen = _desktop_seen(read_clients())
-        if seen is not None and seen[0] >= floor:
-            return "connected"
+        new = [ours for at, ours, _raw in _desktop_seen(read_clients(), repo_root) if at >= floor]
+        if new:
+            return "connected" if any(new) else "unsure"
         if waited >= timeout:
             return "timeout"
         if skip is not None and skip.is_set():
@@ -342,15 +370,16 @@ def _wait(read_clients, *, since, sleep, skip, timeout=WAIT_TIMEOUT, poll=WAIT_P
 
 
 def wait_for_connection(
-    read_clients, *, since, sleep, timeout=WAIT_TIMEOUT, poll=WAIT_POLL, skip=None
+    read_clients, repo_root, *, since, sleep, timeout=WAIT_TIMEOUT, poll=WAIT_POLL, skip=None
 ):
-    """Wait until Claude Desktop connects to the server, or give up.
+    """Wait until Claude Desktop connects to this clone's server, or give up.
 
     Only clients named in DESKTOP_CLIENT_NAMES count, and only connections at or after
     `since`: Claude Code, the installer's own check and old entries are ignored.
 
     Args:
         read_clients: zero-argument callable returning mcp_clients.read_clients()'s dict.
+        repo_root: the clone root.
         since: aware datetime; earlier connections don't count.
         sleep: pause function (injected in tests).
         timeout: seconds to wait in total.
@@ -358,9 +387,12 @@ def wait_for_connection(
         skip: optional threading.Event; once set, the wait ends at the next look.
 
     Returns:
-        True iff Desktop connected in time.
+        True iff Desktop connected to this clone in time. A new connection whose entry names
+        no server ends the wait too, with False.
     """
-    outcome = _wait(read_clients, since=since, sleep=sleep, skip=skip, timeout=timeout, poll=poll)
+    outcome = _wait(
+        read_clients, repo_root, since=since, sleep=sleep, skip=skip, timeout=timeout, poll=poll
+    )
     return outcome == "connected"
 
 
@@ -378,6 +410,20 @@ def _dump(data, like=""):
 def _points_at(spec, server_py):
     args = spec.get("args") if isinstance(spec, dict) else None
     return isinstance(args, list) and any(str(a) in server_py for a in args)
+
+
+def _entry_owner(spec, repo_root):
+    """The ConfigEntry for an entry's settings, by the `…/mcp/server.py` in its args."""
+    args = spec.get("args") if isinstance(spec, dict) else None
+    args = [arg for arg in args if isinstance(arg, str)] if isinstance(args, list) else []
+    # After a shell's `-c` comes a script, which can name anything.
+    if not any(re.fullmatch(r"-\w*c", arg) for arg in args):
+        for arg in args:
+            if arg.startswith("/") and arg.endswith(_SERVER_PATH):
+                folder = str(Path(arg).parents[1])
+                ours = mcp_clients.same_folder(folder, repo_root)
+                return ConfigEntry(THIS_INSTALL if ours else ANOTHER_INSTALL, folder)
+    return ConfigEntry(UNKNOWN_SERVER, None)
 
 
 def plan_config_merge(text, entry, repo_root):
@@ -420,8 +466,10 @@ def plan_config_merge(text, entry, repo_root):
     adopted = _points_at(existing, server_py)
     if existing == entry:
         return MergePlan(True, before, before, adopted, foreign, "")
+    owner = _entry_owner(existing, repo_root)
+    replaces = owner.folder if owner.whose == ANOTHER_INSTALL else None
     data["mcpServers"] = {**servers, DESKTOP_KEY: entry}
-    return MergePlan(True, before, _dump(data, like=before), adopted, foreign, "")
+    return MergePlan(True, before, _dump(data, like=before), adopted, foreign, "", replaces)
 
 
 def _backup_path(path, now):
@@ -573,15 +621,20 @@ def _preview(console, plan, path):
         console.print(f"[dim]Left alone (yours, never edited): {names}[/dim]")
 
 
-def _print_manual(console, path, entry):
-    console.print("To add it by hand, put this inside [bold]mcpServers[/bold] in")
+def _print_manual(console, path, entry, *, replaces=None):
+    if replaces is None:
+        console.print("To add it by hand, put this inside [bold]mcpServers[/bold] in")
+    else:
+        console.print(
+            f"To do it by hand, replace the {DESKTOP_KEY} entry inside [bold]mcpServers[/bold] in"
+        )
     console.print(f"  {path}", markup=False, highlight=False, soft_wrap=True)
     snippet = f'"{DESKTOP_KEY}": ' + json.dumps(entry, indent=2)
     console.print(snippet, markup=False, highlight=False, soft_wrap=True)
     console.print("then quit Claude Desktop (Cmd+Q) and open it again.")
 
 
-def _wait_with_enter(console, read_clients, *, since, sleep, input_fn, on_outcome=None):
+def _wait_with_enter(console, read_clients, repo_root, *, since, sleep, input_fn, on_outcome=None):
     """Wait for Desktop to connect while a background read lets Enter end the wait early.
 
     The read can't be cancelled, so when the wait ends some other way the pending read is
@@ -603,7 +656,7 @@ def _wait_with_enter(console, read_clients, *, since, sleep, input_fn, on_outcom
 
     listener = threading.Thread(target=listen, name=ENTER_THREAD_NAME, daemon=True)
     listener.start()
-    outcome = _wait(read_clients, since=since, sleep=sleep, skip=pressed)
+    outcome = _wait(read_clients, repo_root, since=since, sleep=sleep, skip=pressed)
     if on_outcome is not None:
         on_outcome(outcome)
     if listener.is_alive() and not pressed.is_set():
@@ -641,10 +694,17 @@ def _never_connected(after):
     )
 
 
-def _report_connected(console, foreign):
-    """Say Desktop connected; with other embeddington entries, say which one is unknown."""
-    if not foreign:
+def _report_connection(console, outcome, foreign):
+    """Say that Desktop connected, or that nobody can tell to which server; else nothing."""
+    if outcome == "connected":
         console.print("[green]✓[/green] Claude Desktop connected")
+    if outcome != "unsure":
+        return
+    if not foreign:
+        console.print(
+            "[yellow]![/yellow] Claude Desktop reached an embeddington server, but I can't "
+            "tell which one answered. `embeddington status` shows it after the next connection."
+        )
         return
     names = ", ".join(escape(name) for name in foreign)
     console.print(
@@ -680,13 +740,14 @@ def _extension_route(console, run, repo_root, *, home, foreign, input_fn, read_c
     outcome = _wait_with_enter(
         console,
         read_clients,
+        repo_root,
         since=since,
         sleep=sleep,
         input_fn=input_fn,
-        on_outcome=lambda got: got == "connected" and _report_connected(console, foreign),
+        on_outcome=lambda got: _report_connection(console, got, foreign),
     )
-    if outcome == "connected":
-        return DesktopResult("extension", True, foreign)
+    if outcome in ("connected", "unsure"):
+        return DesktopResult("extension", outcome == "connected", foreign, outcome == "unsure")
     # Timed out, or Enter ended the wait. The extension may be installed and just not
     # started yet, and adding a config entry as well would register embeddington twice.
     # Or Desktop refused it (an organization block, a bundle it rejects), which shows only
@@ -730,13 +791,13 @@ def _config_route(console, run, info, repo_root, *, home, input_fn, read_clients
         console.print("[green]✓[/green] Claude Desktop's config already has embeddington.")
     else:
         _preview(console, plan, info.config_path)
-        if not ui.confirm(
-            console,
-            "Add embeddington to Claude Desktop's config? (backup first)",
-            default=True,
-            input_fn=input_fn,
-        ):
-            _print_manual(console, info.config_path, entry)
+        question = "Add embeddington to Claude Desktop's config?"
+        done = "Added embeddington to Claude Desktop's config."
+        if plan.replaces is not None:
+            question = "Point Claude Desktop's config at this embeddington?"
+            done = "Claude Desktop's config now runs this embeddington."
+        if not ui.confirm(console, f"{question} (backup first)", default=True, input_fn=input_fn):
+            _print_manual(console, info.config_path, entry, replaces=plan.replaces)
             return DesktopResult("manual", False)
         try:
             backup = apply_config_merge(info.config_path, plan, now=now())
@@ -745,9 +806,9 @@ def _config_route(console, run, info, repo_root, *, home, input_fn, read_clients
                 f"[yellow]Couldn't update Claude Desktop's config ({escape(str(exc))}); "
                 "it is unchanged.[/yellow]"
             )
-            _print_manual(console, info.config_path, entry)
+            _print_manual(console, info.config_path, entry, replaces=plan.replaces)
             return DesktopResult("manual", False)
-        console.print("[green]✓[/green] Added embeddington to Claude Desktop's config.")
+        console.print(f"[green]✓[/green] {done}")
         if backup is not None:
             console.print(f"  The old one is saved as {backup}", markup=False, soft_wrap=True)
 
@@ -756,6 +817,7 @@ def _config_route(console, run, info, repo_root, *, home, input_fn, read_clients
     ):
         console.print("Quit Claude Desktop (Cmd+Q) and open it again when you're ready.")
         return DesktopResult("config", False)
+    foreign = tuple(plan.foreign)
     since = now()
     if not restart_desktop(run, sleep=sleep):
         console.print(
@@ -766,15 +828,14 @@ def _config_route(console, run, info, repo_root, *, home, input_fn, read_clients
     outcome = _wait_with_enter(
         console,
         read_clients,
+        repo_root,
         since=since,
         sleep=sleep,
         input_fn=input_fn,
-        on_outcome=lambda got: (
-            got == "connected" and _report_connected(console, tuple(plan.foreign))
-        ),
+        on_outcome=lambda got: _report_connection(console, got, foreign),
     )
-    if outcome == "connected":
-        return DesktopResult("config", True, tuple(plan.foreign))
+    if outcome in ("connected", "unsure"):
+        return DesktopResult("config", outcome == "connected", foreign, outcome == "unsure")
     if outcome == "timeout":
         ui.show_error(console, _never_connected("config"))
     return DesktopResult("config", False)
@@ -791,8 +852,9 @@ def offer_desktop_wiring(
     they didn't click Install, the config route shows
     the exact change, asks, backs up and writes our one entry, then asks separately before
     restarting Desktop. A config that already holds our entry is refreshed there rather
-    than doubled up with an extension. With other embeddington entries in the config, a
-    connection is never reported as ours outright (see DesktopResult.foreign).
+    than doubled up with an extension; one that runs another folder's server is pointed here.
+    Only a connection this clone's server answered is reported as ours (see
+    DesktopResult.unsure).
 
     Args:
         console: rich Console.
@@ -821,16 +883,29 @@ def offer_desktop_wiring(
     plan = _plan_for(info.config_path, desktop_entry(repo_root, home=home), repo_root)
     if plan.ok and plan.after == plan.before and _our_entry_present(plan):
         console.print("[green]✓[/green] Claude Desktop's config already has embeddington.")
-        seen = _desktop_seen(read_clients()) is not None
-        return DesktopResult("config", seen, tuple(plan.foreign))
+        server = desktop_server(read_clients, repo_root)
+        return DesktopResult(
+            "config", server == THIS_INSTALL, tuple(plan.foreign), server == UNKNOWN_SERVER
+        )
 
-    console.print(
-        "Claude Desktop can search the graph too: I'll build a small extension and open "
-        "Claude Desktop's own install window for it."
-    )
-    if not ui.confirm(
-        console, "Add embeddington to Claude Desktop?", default=True, input_fn=input_fn
-    ):
+    question, default = "Add embeddington to Claude Desktop?", True
+    if plan.replaces is None:
+        console.print(
+            "Claude Desktop can search the graph too: I'll build a small extension and open "
+            "Claude Desktop's own install window for it."
+        )
+    else:
+        question = "Point Claude Desktop at this embeddington?"
+        # Enter alone never takes Desktop away from an install that is still there.
+        default = mcp_clients.is_gone(plan.replaces + _SERVER_PATH)
+        console.print(
+            f"Claude Desktop is set to run the embeddington in {plan.replaces}. I can change its "
+            f"config to run this one, in {repo_root}.",
+            markup=False,
+            highlight=False,
+            soft_wrap=True,
+        )
+    if not ui.confirm(console, question, default=default, input_fn=input_fn):
         return DesktopResult("skipped", False)
 
     flow = {"input_fn": input_fn, "read_clients": read_clients, "sleep": sleep, "now": now}
@@ -843,35 +918,75 @@ def offer_desktop_wiring(
     return _config_route(console, run, info, repo_root, home=home, **flow)
 
 
-def config_has_our_entry(path):
-    """True iff Desktop's config at `path` has our `embeddington-local` entry. Read-only.
+def config_entry(path, repo_root):
+    """Whose server the `embeddington-local` entry in Desktop's config runs. Read-only.
 
     Args:
         path: Desktop's config path.
+        repo_root: the clone root.
 
     Returns:
-        False when the file is absent, unreadable, not JSON, or has no such entry.
+        A ConfigEntry, or None when the file is absent, unreadable, not JSON, or has no such
+        entry. An entry that names no clone's `mcp/server.py`, such as a wrapper script, is
+        UNKNOWN_SERVER.
     """
     text, error = _read_config(path)
     if error or text is None:
-        return False
+        return None
     try:
         servers = _load(text).get("mcpServers", {})
     except (ValueError, AttributeError):
-        return False
-    return isinstance(servers, dict) and DESKTOP_KEY in servers
+        return None
+    if not isinstance(servers, dict) or DESKTOP_KEY not in servers:
+        return None
+    return _entry_owner(servers[DESKTOP_KEY], repo_root)
 
 
-def desktop_status(home, platform, read_clients):
+def config_has_our_entry(path, repo_root):
+    """Whether Desktop's config has an `embeddington-local` entry that counts as this clone's.
+
+    Args:
+        path: Desktop's config path.
+        repo_root: the clone root.
+
+    Returns:
+        False without one (see `config_entry`) and for one that runs another folder's server.
+        One that can't tell counts as ours.
+    """
+    entry = config_entry(path, repo_root)
+    return entry is not None and entry.whose != ANOTHER_INSTALL
+
+
+def desktop_server(read_clients, repo_root):
+    """Which server answered the connection that `desktop_status` calls "connected".
+
+    Args:
+        read_clients: zero-argument callable returning the MCP client record.
+        repo_root: the clone root.
+
+    Returns:
+        "this install", "unknown" when the record names no server, or None when Desktop
+        never connected or only other installs answered.
+    """
+    seen = _desktop_seen(read_clients(), repo_root)
+    if not seen:
+        return None
+    return THIS_INSTALL if max(seen)[1] else UNKNOWN_SERVER
+
+
+def desktop_status(home, platform, read_clients, repo_root):
     """One phrase for `embeddington status` and the doctor. Read-only.
 
     A Desktop connection on record wins: an extension install leaves no trace in the
-    config, so the record is the only evidence of it.
+    config, so the record is the only evidence of it. One that only another install answered
+    doesn't count; one whose entry names no server does, and `desktop_server` says so. An
+    entry in the config that runs another folder's server doesn't count either.
 
     Args:
         home: the user's home directory.
         platform: `sys.platform`-style name.
         read_clients: zero-argument callable returning the MCP client record.
+        repo_root: the clone root.
 
     Returns:
         "connected <ISO>", "wired, never connected", "not wired", "not installed" or
@@ -879,14 +994,14 @@ def desktop_status(home, platform, read_clients):
     """
     if platform != "darwin":
         return "unsupported"
-    seen = _desktop_seen(read_clients())
-    if seen is not None:
-        return f"connected {seen[1]}"
+    seen = _desktop_seen(read_clients(), repo_root)
+    if seen:
+        return f"connected {max(seen)[2]}"
     info = detect_desktop(platform=platform, home=home)
     if not info.installed:
         return "not installed"
     signal = INSTALL_SIGNAL is not None and (Path(home) / INSTALL_SIGNAL).exists()
-    if signal or config_has_our_entry(info.config_path):
+    if signal or config_has_our_entry(info.config_path, repo_root):
         return "wired, never connected"
     return "not wired"
 

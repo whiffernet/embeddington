@@ -50,9 +50,17 @@ def desktop_name():
     return desktop.DESKTOP_CLIENT_NAMES[0]
 
 
-def seen(name, at):
-    """A client record entry, truncated to the second exactly as record_client writes it."""
-    return {name: {"last_seen": at.replace(microsecond=0).isoformat(), "version": "1"}}
+def seen(name, at, *roots):
+    """A client record entry, truncated to the second exactly as record_client writes it.
+
+    `roots` are the clones whose servers answered; with none it is the entry an older
+    server writes, which names no server.
+    """
+    stamp = at.replace(microsecond=0).isoformat()
+    entry = {"last_seen": stamp, "version": "1"}
+    if roots:
+        entry["servers"] = {str(root): stamp for root in roots}
+    return {name: entry}
 
 
 def mac_home(tmp_path, config=None):
@@ -374,27 +382,32 @@ def test_open_bundle_and_restart_commands(tmp_path):
 # --- waiting for the connection -------------------------------------------------
 
 
+HERE, ELSEWHERE = Path("/clones/here"), Path("/clones/elsewhere")
+
+
 def test_wait_for_connection_true_on_desktop_client_after_since():
     slept = []
-    polls = iter([{}, {}, seen(desktop_name(), T0 + timedelta(seconds=3))])
-    assert desktop.wait_for_connection(lambda: next(polls), since=T0, sleep=slept.append) is True
+    polls = iter([{}, {}, seen(desktop_name(), T0 + timedelta(seconds=3), HERE)])
+    got = desktop.wait_for_connection(lambda: next(polls), HERE, since=T0, sleep=slept.append)
+    assert got is True
     assert slept == [2, 2]
 
 
 def test_wait_for_connection_counts_a_connect_within_the_same_second():
     """The record is written to the second; a connect 0.2s after `since` still counts."""
-    record = seen(desktop_name(), T0 + timedelta(milliseconds=200))
-    assert desktop.wait_for_connection(lambda: record, since=T0, sleep=lambda _s: None)
+    record = seen(desktop_name(), T0 + timedelta(milliseconds=200), HERE)
+    assert desktop.wait_for_connection(lambda: record, HERE, since=T0, sleep=lambda _s: None)
 
 
 def test_wait_for_connection_ignores_claude_code_and_stale_entries():
     clients = {
-        **seen("claude-code", T0 + timedelta(minutes=1)),
-        **seen(mcp_clients.SMOKE_CLIENT_NAME, T0 + timedelta(minutes=1)),
-        **seen(desktop_name(), T0 - timedelta(hours=1)),
+        **seen("claude-code", T0 + timedelta(minutes=1), HERE),
+        **seen(mcp_clients.SMOKE_CLIENT_NAME, T0 + timedelta(minutes=1), HERE),
+        **seen(desktop_name(), T0 - timedelta(hours=1), HERE),
     }
     slept = []
-    assert desktop.wait_for_connection(lambda: clients, since=T0, sleep=slept.append) is False
+    got = desktop.wait_for_connection(lambda: clients, HERE, since=T0, sleep=slept.append)
+    assert got is False
     assert sum(slept) == desktop.WAIT_TIMEOUT == 300
     assert set(slept) == {desktop.WAIT_POLL} == {2}
 
@@ -403,9 +416,43 @@ def test_wait_for_connection_stops_when_skipped():
     skip = threading.Event()
     skip.set()
     slept = []
-    got = desktop.wait_for_connection(lambda: {}, since=T0, sleep=slept.append, skip=skip)
+    got = desktop.wait_for_connection(lambda: {}, HERE, since=T0, sleep=slept.append, skip=skip)
     assert got is False
     assert slept == [], "a pressed Enter ends the wait at the next check"
+
+
+def _outcome(*polls):
+    """What `_wait` says when the record reads as each of `polls` in turn, then stays so."""
+    left = list(polls)
+    return desktop._wait(
+        lambda: left.pop(0) if len(left) > 1 else left[0],
+        HERE,
+        since=T0,
+        sleep=lambda _s: None,
+        skip=None,
+    )
+
+
+def test_the_wait_goes_on_when_only_another_install_answered():
+    other = seen(desktop_name(), T0 + timedelta(seconds=2), ELSEWHERE)
+    assert _outcome(other) == "timeout"
+    ours_too = seen(desktop_name(), T0 + timedelta(seconds=4), ELSEWHERE, HERE)
+    assert _outcome(other, other, ours_too) == "connected"
+
+
+def test_the_wait_is_unsure_of_a_new_connection_that_names_no_server():
+    """What a server that was already running before an update writes."""
+    assert _outcome({}, seen(desktop_name(), T0 + timedelta(seconds=2))) == "unsure"
+    assert _outcome(seen(desktop_name(), T0 - timedelta(hours=1))) == "timeout", "an old one"
+
+
+def test_this_installs_connection_wins_over_an_unsure_one_that_is_as_new(monkeypatch):
+    monkeypatch.setattr(desktop, "DESKTOP_CLIENT_NAMES", ("claude-ai", "claude-desktop"))
+    at = T0 + timedelta(seconds=2)
+    for ours, unsure in (("claude-ai", "claude-desktop"), ("claude-desktop", "claude-ai")):
+        clients = {**seen(ours, at, HERE), **seen(unsure, at)}
+        assert _outcome(clients) == "connected"
+        assert desktop.desktop_server(lambda c=clients: c, HERE) == "this install"
 
 
 # --- planning the config merge ----------------------------------------------------
@@ -632,8 +679,8 @@ def test_extension_route_opens_bundle_and_reports_connected(tmp_path):
     home = mac_home(tmp_path)
     run, term = Mac(), Terminal(["y"])
     clients = {
-        **seen("claude-code", T0 + timedelta(minutes=2)),
-        **seen(desktop_name(), T0 + timedelta(seconds=30)),
+        **seen("claude-code", T0 + timedelta(minutes=2), clone(tmp_path)),
+        **seen(desktop_name(), T0 + timedelta(seconds=30), clone(tmp_path)),
     }
 
     got, out = offer(tmp_path, run=run, term=term, home=home, clients=lambda: clients)
@@ -675,7 +722,7 @@ def test_extension_failure_falls_back_to_previewed_config_merge(tmp_path):
     term = Terminal(["y", "y", "y"])  # the offer, the config edit, the restart
 
     def clients():  # Desktop connects once it has restarted
-        return seen(desktop_name(), T0 + timedelta(seconds=5)) if run.ran("osascript") else {}
+        return seen(desktop_name(), T0 + timedelta(seconds=5), root) if run.ran("osascript") else {}
 
     got, out = offer(tmp_path, run=run, term=term, home=home, clients=clients)
 
@@ -854,49 +901,190 @@ PROD = {
     "env": {"ARANGO_PASSWORD": CANARY},
 }
 BARE = "✓ Claude Desktop connected"
+UNSURE = (
+    "! Claude Desktop reached an embeddington server, but I can't tell which one answered. "
+    "`embeddington status` shows it after the next connection."
+)
+BOTH_ROUTES = pytest.mark.parametrize("route", ["extension", "config"])
 
 
-def _assert_connection_not_claimed_as_ours(out):
-    assert BARE not in out, "a connection might be embeddington-prod's, not ours"
-    assert "embeddington-prod" in out and "embeddington-local" in out
-    for value in (CANARY, "/opt/prod-only"):
-        assert value not in out, value
+def _connect_by(route, tmp_path, *, servers, config):
+    """Take the offer by `route`; Desktop then connects, and `servers` are who answered.
 
-
-def test_extension_connect_with_another_embeddington_entry_is_not_claimed(tmp_path):
-    home = mac_home(tmp_path, _config({"embeddington-prod": PROD}))
-    clients = seen(desktop_name(), T0 + timedelta(seconds=30))
-
-    got, out = offer(tmp_path, run=Mac(), term=Terminal(["y"]), home=home, clients=lambda: clients)
-
-    assert got == desktop.DesktopResult("extension", True, ("embeddington-prod",))
-    _assert_connection_not_claimed_as_ours(out)
-
-
-def test_config_connect_after_restart_with_another_embeddington_entry_is_not_claimed(tmp_path):
-    home = mac_home(tmp_path, _config({"embeddington-prod": PROD}))
-    run = Mac(refuse=refuse_bundle)
+    Returns the result and what was printed, as one line.
+    """
+    home = mac_home(tmp_path, _config(config))
+    run = Mac(refuse=refuse_bundle if route == "config" else lambda cmd: False)
+    term = Terminal(["y", "y", "y"] if route == "config" else ["y"])
 
     def clients():
-        return seen(desktop_name(), T0 + timedelta(seconds=5)) if run.ran("osascript") else {}
+        if route == "config" and not run.ran("osascript"):
+            return {}
+        return seen(desktop_name(), T0 + timedelta(seconds=5), *servers)
 
-    got, out = offer(tmp_path, run=run, term=Terminal(["y", "y", "y"]), home=home, clients=clients)
+    got, out = offer(tmp_path, run=run, term=term, home=home, clients=clients)
+    for value in (CANARY, "/opt/prod-only"):
+        assert value not in out, value
+    return got, " ".join(out.split())
 
-    assert got == desktop.DesktopResult("config", True, ("embeddington-prod",))
-    _assert_connection_not_claimed_as_ours(out)
-    assert json.loads((home / CONFIG_REL).read_text())["mcpServers"]["embeddington-prod"] == PROD
+
+@BOTH_ROUTES
+def test_a_connection_to_this_install_is_ours_whatever_else_the_config_has(tmp_path, route):
+    config = {"embeddington-prod": PROD}
+    got, out = _connect_by(route, tmp_path, servers=[clone(tmp_path)], config=config)
+    assert got == desktop.DesktopResult(route, True, ("embeddington-prod",))
+    assert BARE in out and "which one answered" not in out
 
 
-def test_already_wired_config_with_another_embeddington_entry_carries_its_name(tmp_path):
+@BOTH_ROUTES
+def test_an_unsure_connection_beside_another_entry_names_that_entry(tmp_path, route):
+    got, out = _connect_by(route, tmp_path, servers=[], config={"embeddington-prod": PROD})
+    assert got == desktop.DesktopResult(route, False, ("embeddington-prod",), unsure=True)
+    assert BARE not in out and UNSURE not in out
+    assert "its config also has your own embeddington-prod" in out
+    assert "check that embeddington-local is turned on" in out
+
+
+@BOTH_ROUTES
+def test_an_unsure_connection_with_no_other_entry_says_so_and_never_didnt_connect(tmp_path, route):
+    """A server that ran before the update answers, and its entry names no server."""
+    got, out = _connect_by(route, tmp_path, servers=[], config={})
+    assert got == desktop.DesktopResult(route, False, unsure=True)
+    assert UNSURE in out and BARE not in out
+    assert "EMB-55" not in out and CLICKED not in out
+
+
+@BOTH_ROUTES
+def test_only_another_installs_connection_is_no_connection(tmp_path, route):
+    home = mac_home(tmp_path, _config({}))
+    run = Mac(refuse=refuse_bundle if route == "config" else lambda cmd: False)
+    paused = desktop.RESTART_PAUSE if route == "config" else 0
+    term = Terminal(["y", "y", "y"], enter_at=desktop.WAIT_TIMEOUT + paused)
+    clients = seen(desktop_name(), T0 + timedelta(seconds=5), ELSEWHERE)
+    got, out = offer(tmp_path, run=run, term=term, home=home, clients=lambda: clients)
+    assert got == desktop.DesktopResult(route, False)
+    assert "EMB-55" in out and BARE not in out and "which one answered" not in out
+
+
+@pytest.mark.parametrize(
+    "servers, connected, unsure",
+    [(["clone"], True, False), ([], False, True), (["elsewhere"], False, False)],
+    ids=["this install", "unknown", "another install"],
+)
+def test_a_config_that_already_has_our_entry_says_who_answered(
+    tmp_path, servers, connected, unsure
+):
     root = clone(tmp_path)
     config = _config({"embeddington-prod": PROD, "embeddington-local": desktop.desktop_entry(root)})
     home = mac_home(tmp_path, config)
-    clients = seen(desktop_name(), T0)
+    clients = seen(desktop_name(), T0, *(tmp_path / name for name in servers))
 
     got, out = offer(tmp_path, run=Mac(), term=Terminal(), home=home, clients=lambda: clients)
 
-    assert got == desktop.DesktopResult("config", True, ("embeddington-prod",))
+    assert got == desktop.DesktopResult("config", connected, ("embeddington-prod",), unsure=unsure)
     assert BARE not in out and CANARY not in out
+
+
+# --- whose server our entry runs ------------------------------------------------------
+
+
+def _entry_for(kind, tmp_path):
+    """Our entry in Desktop's config by who it runs, and that clone's root (or None)."""
+    root = clone(tmp_path)
+    if kind == "this":
+        return desktop.desktop_entry(root), root
+    if kind == "linked":
+        root.mkdir()
+        (tmp_path / "link").symlink_to(root)
+        return desktop.desktop_entry(tmp_path / "link"), tmp_path / "link"
+    if kind in ("another", "gone"):
+        other = tmp_path / kind / "embeddington"
+        if kind == "another":
+            (other / "mcp").mkdir(parents=True)
+            (other / "mcp" / "server.py").write_text("")
+        return desktop.desktop_entry(other), other
+    server = f"{tmp_path}/another/mcp/server.py"
+    return {
+        "wrapper": {"command": f"{tmp_path}/start-embeddington"},
+        "shell": {"command": "/bin/sh", "args": ["-lc", f"{tmp_path}/python {server}"]},
+        "relative": {"command": "python3", "args": ["mcp/server.py"]},
+        "odd args": {"command": "python3", "args": server},
+        "no entry at all": "embeddington",
+    }[kind], None
+
+
+UNTOLD = ["wrapper", "shell", "relative", "odd args", "no entry at all"]
+
+
+@pytest.mark.parametrize(
+    "kind, whose",
+    [("this", "this install"), ("linked", "this install"), ("another", "another install")]
+    + [("gone", "another install"), *((kind, "unknown") for kind in UNTOLD)],
+)
+def test_the_config_entry_says_whose_server_it_runs(tmp_path, kind, whose):
+    spec, folder = _entry_for(kind, tmp_path)
+    home = mac_home(tmp_path, _config({"github": GITHUB, "embeddington-local": spec}))
+    root = clone(tmp_path)
+    got = desktop.config_entry(home / CONFIG_REL, root)
+    assert got == desktop.ConfigEntry(whose, None if folder is None else str(folder))
+    status = "not wired" if whose == "another install" else "wired, never connected"
+    assert desktop.desktop_status(home, "darwin", lambda: {}, root) == status
+
+
+def test_a_config_without_our_entry_has_nothing_to_say(tmp_path):
+    home = mac_home(tmp_path)
+    assert desktop.config_entry(home / CONFIG_REL, HERE) is None
+    for text in ("{ broken", "[1]", '{"mcpServers": []}', _config({"github": GITHUB})):
+        (home / CONFIG_REL).write_text(text)
+        assert desktop.config_entry(home / CONFIG_REL, HERE) is None
+
+
+@pytest.mark.parametrize("kind", ["another", "gone"])
+def test_an_entry_for_another_folder_is_pointed_here_after_a_preview(tmp_path, kind):
+    spec, folder = _entry_for(kind, tmp_path)
+    before = _config({"github": GITHUB, "embeddington-local": spec})
+    home = mac_home(tmp_path, before)
+    root = clone(tmp_path)
+    run, term = Mac(), Terminal(["y", "y", "n"])
+
+    got, out = offer(tmp_path, run=run, term=term, home=home)
+
+    assert got == desktop.DesktopResult("config", False)
+    assert not run.ran("open"), "no extension beside the entry"
+    said = " ".join(out.split())
+    assert f"is set to run the embeddington in {folder}." in said and f"this one, in {root}" in said
+    assert "Point Claude Desktop's config at this embeddington? (backup first)" in said
+    assert "Claude Desktop's config now runs this embeddington." in said
+    for untrue in ("small extension", "Add embeddington", "Added embeddington"):
+        assert untrue not in said, untrue
+    servers = json.loads((home / CONFIG_REL).read_text())["mcpServers"]
+    assert servers == {"github": GITHUB, "embeddington-local": desktop.desktop_entry(root)}
+    [backup] = (home / CONFIG_REL).parent.glob("*.embeddington-backup-*")
+    assert backup.read_text() == before
+
+
+@pytest.mark.parametrize("kind, outcome", [("another", "skipped"), ("gone", "manual")])
+def test_enter_takes_desktop_from_a_folder_that_is_gone_but_not_from_an_install(
+    tmp_path, kind, outcome
+):
+    spec, _folder = _entry_for(kind, tmp_path)
+    before = _config({"embeddington-local": spec})
+    home = mac_home(tmp_path, before)
+    got, out = offer(tmp_path, run=Mac(), term=Terminal(["", "n"]), home=home)
+    assert got == desktop.DesktopResult(outcome, False)
+    asked = "[y/N]" if kind == "another" else "[Y/n]"
+    assert f"Point Claude Desktop at this embeddington? {asked}" in " ".join(out.split())
+    assert (home / CONFIG_REL).read_text() == before
+
+
+def test_saying_no_to_the_new_folder_leaves_the_entry_and_says_what_to_replace(tmp_path):
+    spec, _folder = _entry_for("another", tmp_path)
+    before = _config({"embeddington-local": spec})
+    home = mac_home(tmp_path, before)
+    got, out = offer(tmp_path, run=Mac(), term=Terminal(["y", "n"]), home=home)
+    assert got == desktop.DesktopResult("manual", False)
+    assert "replace the embeddington-local entry inside mcpServers" in " ".join(out.split())
+    assert (home / CONFIG_REL).read_text() == before
 
 
 # --- status -------------------------------------------------------------------------
@@ -904,34 +1092,50 @@ def test_already_wired_config_with_another_embeddington_entry_carries_its_name(t
 
 def test_desktop_status_unsupported_off_macos(tmp_path):
     clients = seen(desktop_name(), T0)
-    assert desktop.desktop_status(tmp_path, "linux", lambda: clients) == "unsupported"
+    assert desktop.desktop_status(tmp_path, "linux", lambda: clients, HERE) == "unsupported"
 
 
 def test_desktop_status_connected_uses_the_newest_desktop_client(tmp_path):
     home = mac_home(tmp_path)  # an extension install leaves no trace in the config
     clients = {
-        **seen(desktop_name(), T0),
-        **seen("claude-code", T0 + timedelta(days=1)),
+        **seen(desktop_name(), T0, HERE),
+        **seen("claude-code", T0 + timedelta(days=1), HERE),
     }
-    got = desktop.desktop_status(home, "darwin", lambda: clients)
+    got = desktop.desktop_status(home, "darwin", lambda: clients, HERE)
     assert got == f"connected {T0.replace(microsecond=0).isoformat()}"
+
+
+def test_desktop_status_says_connected_only_for_this_install_or_an_unknown_one(tmp_path):
+    home = mac_home(tmp_path, _config({}))
+    for servers, status, server in (
+        ([HERE, ELSEWHERE], "connected 2026-12-04T12:00:00+00:00", "this install"),
+        ([], "connected 2026-12-04T12:00:00+00:00", "unknown"),
+        ([ELSEWHERE], "not wired", None),
+    ):
+        clients = seen(desktop_name(), T0, *servers)
+        assert desktop.desktop_status(home, "darwin", lambda c=clients: c, HERE) == status
+        assert desktop.desktop_server(lambda c=clients: c, HERE) == server
+    (home / CONFIG_REL).write_text(_config({"embeddington-local": desktop.desktop_entry(HERE)}))
+    others = seen(desktop_name(), T0, ELSEWHERE)
+    got = desktop.desktop_status(home, "darwin", lambda: others, HERE)
+    assert got == "wired, never connected"
 
 
 def test_desktop_status_wired_or_not(tmp_path):
     root = clone(tmp_path)
     home = mac_home(tmp_path, _config({"github": GITHUB}))
-    assert desktop.desktop_status(home, "darwin", lambda: {}) == "not wired"
+    assert desktop.desktop_status(home, "darwin", lambda: {}, root) == "not wired"
     (home / CONFIG_REL).write_text(_config({"embeddington-local": desktop.desktop_entry(root)}))
-    assert desktop.desktop_status(home, "darwin", lambda: {}) == "wired, never connected"
+    assert desktop.desktop_status(home, "darwin", lambda: {}, root) == "wired, never connected"
     (home / CONFIG_REL).write_text("{ broken")
-    assert desktop.desktop_status(home, "darwin", lambda: {}) == "not wired"
+    assert desktop.desktop_status(home, "darwin", lambda: {}, root) == "not wired"
 
 
 @pytest.mark.skipif(
     Path("/Applications/Claude.app").exists(), reason="this machine has Claude Desktop"
 )
 def test_desktop_status_not_installed(tmp_path):
-    assert desktop.desktop_status(tmp_path, "darwin", lambda: {}) == "not installed"
+    assert desktop.desktop_status(tmp_path, "darwin", lambda: {}, HERE) == "not installed"
 
 
 # --- a declined offer on update is remembered (#164 F6) -----------------------------
@@ -1002,7 +1206,8 @@ def test_the_connected_line_comes_before_the_enter_prompt_and_the_listener_is_dr
 
     outcome = desktop._wait_with_enter(
         console,
-        lambda: seen(desktop_name(), T0 + timedelta(seconds=1)),
+        lambda: seen(desktop_name(), T0 + timedelta(seconds=1), HERE),
+        HERE,
         since=T0,
         sleep=lambda _s: None,
         input_fn=blocking_input,

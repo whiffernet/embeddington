@@ -490,8 +490,13 @@ def test_declined_user_is_not_migrated(tmp_path):
 # --- Claude Desktop on macOS (issue #164) -------------------------------------------
 
 
-def _desktop_wiring(tmp_path, monkeypatch, *, run, answers, which=lambda n: None, yes=False):
-    """Run offer_claude_wiring on a fake Mac where Claude Desktop is installed."""
+def _desktop_wiring(
+    tmp_path, monkeypatch, *, run, answers, which=lambda n: None, yes=False, servers=("clone",)
+):
+    """Run offer_claude_wiring on a fake Mac where Claude Desktop is installed.
+
+    Desktop then connects; `servers` names the clones under tmp_path that answered it.
+    """
     from tests.installer import test_desktop as td
 
     monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
@@ -506,7 +511,9 @@ def _desktop_wiring(tmp_path, monkeypatch, *, run, answers, which=lambda n: None
         input_fn=term.input,
         platform="darwin",
         home=td.mac_home(tmp_path),
-        read_clients=lambda: td.seen(td.desktop_name(), td.T0 + td.timedelta(seconds=9)),
+        read_clients=lambda: td.seen(
+            td.desktop_name(), td.T0 + td.timedelta(seconds=9), *map(tmp_path.joinpath, servers)
+        ),
         sleep=term.sleep,
         now=lambda: td.T0,
     )
@@ -602,7 +609,9 @@ def test_both_clients_are_wired_in_one_pass(tmp_path, monkeypatch):
 # --- `embeddington-setup --desktop`: just the Desktop offer (#164 F6) ----------------
 
 
-def _desktop_only(tmp_path, monkeypatch, *, run, answers, platform="darwin", home=None):
+def _desktop_only(
+    tmp_path, monkeypatch, *, run, answers, platform="darwin", home=None, servers=("clone",)
+):
     from tests.installer import test_desktop as td
 
     monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path / "state"))
@@ -615,7 +624,9 @@ def _desktop_only(tmp_path, monkeypatch, *, run, answers, platform="darwin", hom
         input_fn=term.input,
         platform=platform,
         home=td.mac_home(tmp_path) if home is None else home,
-        read_clients=lambda: td.seen(td.desktop_name(), td.T0 + td.timedelta(seconds=9)),
+        read_clients=lambda: td.seen(
+            td.desktop_name(), td.T0 + td.timedelta(seconds=9), *map(tmp_path.joinpath, servers)
+        ),
         sleep=term.sleep,
         now=lambda: td.T0,
     )
@@ -649,6 +660,17 @@ def test_desktop_only_smoke_tests_then_offers(tmp_path, monkeypatch):
     assert got == td.desktop.DesktopResult("extension", True)
     assert len(_smoke_runs(run)) == 1
     assert run.ran("open"), "the extension route ran"
+
+
+@pytest.mark.parametrize("flow", [_desktop_wiring, _desktop_only])
+def test_both_flows_tell_this_install_from_a_server_with_no_name(tmp_path, monkeypatch, flow):
+    from tests.installer import test_desktop as td
+
+    answers = ["y", "y"] if flow is _desktop_wiring else ["y"]
+    got, out = flow(tmp_path, monkeypatch, run=td.Mac(), answers=answers, servers=())
+    result = got.desktop if flow is _desktop_wiring else got
+    assert result == td.desktop.DesktopResult("extension", False, unsure=True)
+    assert td.UNSURE in " ".join(out.split()) and td.BARE not in out
 
 
 def test_desktop_only_sets_up_missing_server_deps_first(tmp_path, monkeypatch):

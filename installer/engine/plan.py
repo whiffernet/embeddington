@@ -1186,7 +1186,8 @@ def _desktop(ctx, answers, steps, run, job):
     to installing them. The extension is opened only after the server passes its check,
     and nothing waits for the click. An ``extension`` that only came from the plan's
     default leaves Desktop alone when it is already wired or a person said no to it
-    before, as an update does; one given by name always runs.
+    before, as an update does, and when its config runs another folder's server: the
+    extension would come beside that one. One given by name always runs.
     """
     from installer import desktop, update_record
 
@@ -1207,6 +1208,13 @@ def _desktop(ctx, answers, steps, run, job):
             job.receipt.append(
                 "Claude Desktop: not set up, because you said no to it before. Answer "
                 "claude_desktop=extension to set it up anyway."
+            )
+            return
+        entry = desktop.config_entry(ctx.home / desktop.CONFIG_RELPATH, ctx.repo_root)
+        if entry is not None and entry.whose == desktop.ANOTHER_INSTALL:
+            job.receipt.append(
+                "Claude Desktop: left as it is; its config is set to run the embeddington in "
+                f"{entry.folder}. To point it at this one, run: {desktop.OFFER_COMMAND}"
             )
             return
     if not steps["mcp_deps_installed"]() and steps["resync_mcp_deps"](ctx.console) == "failed":
@@ -1365,7 +1373,8 @@ def apply_install(ctx, plan, answers, *, deps=None, on_step=None):
       does).
     - ``claude_desktop``: ``extension`` opens Claude Desktop's install window after the
       server passes its check, without waiting (a defaulted one skips a Desktop already
-      wired or said no to); ``config`` proposes ``desktop-config``.
+      wired, said no to, or set to run another folder's server); ``config`` proposes
+      ``desktop-config``.
     - ``updates=on`` proposes ``schedule-install`` at ``updates_time`` (one given by name
       is saved as ``updates.time``). A Mac whose crontab has our line keeps it, and a time
       given by name is set there at once. ``updates=off`` given by name proposes

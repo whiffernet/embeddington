@@ -982,7 +982,7 @@ async def test_a_rewritten_mcp_env_rescopes_the_zurich_edges_without_a_restart(m
     aql, _ = await _brazil_neighbors_aql(real_kg)
     assert ZURICH_PUBLIC in aql and '["zurich"]' in aql
 
-    mcp_env.write_text("OTHER=1\nEMBEDDINGTON_LEGACY_RELEASES=\n")  # what a migrate writes
+    mcp_env.write_text(f"OTHER=1\n{srv.config.LEGACY_RELEASES_ENV_KEY}=\n")  # what a migrate writes
     aql, _ = await _brazil_neighbors_aql(real_kg)
     assert ZURICH_PUBLIC not in aql and "zurich" not in aql
     assert "@release IN" in aql

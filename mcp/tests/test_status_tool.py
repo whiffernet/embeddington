@@ -195,7 +195,9 @@ def managed(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_client_recorder_records_client_name(monkeypatch, managed):
-    fake = SimpleNamespace(record_client=lambda *a, **k: calls.append(a))
+    fake = SimpleNamespace(
+        record_client=lambda name, version, *, server: calls.append((name, version))
+    )
     calls: list = []
     monkeypatch.setattr(srv, "_import_from_repo", lambda m: fake)
     sentinel = object()
@@ -209,12 +211,31 @@ async def test_client_recorder_records_client_name(monkeypatch, managed):
 @pytest.mark.asyncio
 async def test_client_recorder_accepts_the_older_clientinfo_spelling(monkeypatch, managed):
     calls: list = []
-    fake = SimpleNamespace(record_client=lambda *a, **k: calls.append(a))
+    fake = SimpleNamespace(
+        record_client=lambda name, version, *, server: calls.append((name, version))
+    )
     monkeypatch.setattr(srv, "_import_from_repo", lambda m: fake)
     await srv.ClientRecorder().on_initialize(
         _init_context(field="clientInfo"), AsyncMock(return_value=None)
     )
     assert calls == [("claude-ai", "0.9")]
+
+
+@pytest.mark.asyncio
+async def test_client_recorder_names_the_server_by_its_resolved_repo_root(
+    monkeypatch, managed, tmp_path
+):
+    """Two installs can share one record, and a clone can be reached through a symlink."""
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(clone)
+    monkeypatch.setattr(srv, "_REPO_ROOT", link)
+    calls: list = []
+    fake = SimpleNamespace(record_client=lambda *a, **k: calls.append((a, k)))
+    monkeypatch.setattr(srv, "_import_from_repo", lambda m: fake)
+    await srv.ClientRecorder().on_initialize(_init_context(), AsyncMock(return_value=None))
+    assert calls == [(("claude-ai", "0.9"), {"server": str(clone.resolve())})]
 
 
 @pytest.mark.asyncio

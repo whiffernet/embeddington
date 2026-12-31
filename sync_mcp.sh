@@ -23,7 +23,7 @@ SYNCED=(
   tests/test_no_collection_literals.py tests/test_password_resolution.py tests/test_qdrant_client.py
   tests/test_registry.py tests/test_server_main.py tests/test_tools.py tests/bench_read_path.py
   release.py tests/test_release.py tests/test_server_release.py tests/test_qdrant_release.py
-  tests/test_limited_mode.py tests/test_status_tool.py
+  tests/test_limited_mode.py tests/test_status_tool.py tests/test_closed_connections.py
 )
 
 transform() {  # upstream identifiers -> embeddington identifiers, in place

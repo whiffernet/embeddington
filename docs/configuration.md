@@ -80,7 +80,7 @@ it:
 | `run.log`                       | Every command the wizard ran and what it said ([the run log](troubleshooting.md#the-run-log))                                                    |
 | `last_update`                   | When this install last updated, so `status` and `check` can say when that was too long ago                                                       |
 | `install_path`                  | Where this clone is, so a re-run of the one-line install finds it                                                                                |
-| `mcp_clients.json`              | Which Claude apps have connected to the tools, and when                                                                                          |
+| `mcp_clients.json`              | Which Claude apps have connected to the tools, when, and which embeddington on this computer answered                                            |
 | `desktop/`                      | The Claude Desktop extension the installer builds                                                                                                |
 | `declined.json`                 | The offers you said no to (a release you left out, dropped or rejected, the `PATH` line, the move to launchd), so no update offers them again    |
 | `desktop_offer_declined.json`   | Present once you said no to Claude Desktop on an update                                                                                          |

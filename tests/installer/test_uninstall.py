@@ -11,6 +11,7 @@ a later "n" also keeps them.
 """
 
 import io
+import json
 import shlex
 import tempfile
 from pathlib import Path
@@ -547,20 +548,67 @@ def test_unattended_uninstall_prints_the_same_desktop_steps(tmp_path):
     assert path.read_text() == OUR_DESKTOP_CONFIG
 
 
-def test_darwin_with_a_desktop_connection_but_no_entry_gives_the_extension_step(tmp_path):
-    import json
+@pytest.mark.parametrize(
+    "servers, listed",
+    [(["."], True), (None, True), (["elsewhere"], False), (["gone"], True)]
+    + [(["elsewhere", "gone"], True)],
+    ids=["this install", "unknown", "another install", "a moved clone", "another and a moved one"],
+)
+def test_a_desktop_connection_without_an_entry_gives_the_extension_step(tmp_path, servers, listed):
+    """Not when only another install that is still there answered: that extension isn't ours.
 
+    One whose folder is gone, as after a move, points nowhere, whoever it belonged to.
+    """
     from installer import desktop
 
     state = tmp_path / "state"
     state.mkdir(parents=True, exist_ok=True)
-    (state / "mcp_clients.json").write_text(
-        json.dumps({desktop.DESKTOP_CLIENT_NAMES[0]: {"last_seen": "2026-12-04T12:00:00+00:00"}})
-    )
+    (tmp_path / "elsewhere").mkdir()
+    entry = {"last_seen": "2026-12-04T12:00:00+00:00"}
+    if servers is not None:
+        entry["servers"] = {str(tmp_path / name): entry["last_seen"] for name in servers}
+    (state / "mcp_clients.json").write_text(json.dumps({desktop.DESKTOP_CLIENT_NAMES[0]: entry}))
     rc, _, out = drive(tmp_path, ["n", "n", "n", "n", "n"], platform="darwin")
     assert rc == 0
-    assert "Settings > Extensions" in out
+    assert ("Settings > Extensions" in out) is listed
+    assert ("embeddington in Claude Desktop" in out) is listed
     assert DESKTOP_CONFIG not in out, "no config entry to point at"
+
+
+@pytest.mark.parametrize(
+    "args, listed",
+    [
+        (["./mcp/server.py"], True),
+        (["elsewhere/mcp/server.py"], False),
+        (["gone/mcp/server.py"], True),
+        (["emptied/mcp/server.py"], True),
+        ([], True),
+    ],
+    ids=["this install", "another install", "a folder that is gone", "an emptied one", "a wrapper"],
+)
+def test_the_entry_step_is_left_out_only_for_another_install_that_is_there(tmp_path, args, listed):
+    for folder in ("elsewhere", "emptied"):
+        (tmp_path / folder / "mcp").mkdir(parents=True)
+    (tmp_path / "elsewhere" / "mcp" / "server.py").write_text("")
+    spec = {"command": "/x/start", "args": [f"{tmp_path}/{arg}" for arg in args]}
+    path = _desktop_config(tmp_path, json.dumps({"mcpServers": {"embeddington-local": spec}}))
+    rc, _, out = drive(tmp_path, ["n", "n", "n", "n", "n"], platform="darwin")
+    assert rc == 0
+    assert (str(path) in out) is listed
+    assert ("Claude Desktop" in out) is listed
+
+
+def test_an_extension_of_ours_beside_another_installs_entry_gives_one_step(tmp_path):
+    from installer import desktop, mcp_clients
+
+    (tmp_path / "elsewhere" / "mcp").mkdir(parents=True)
+    (tmp_path / "elsewhere" / "mcp" / "server.py").write_text("")
+    servers = {"embeddington-local": desktop.desktop_entry(tmp_path / "elsewhere")}
+    path = _desktop_config(tmp_path, json.dumps({"mcpServers": servers}))
+    env = {"EMBEDDINGTON_HOME": str(tmp_path / "state")}
+    mcp_clients.record_client(desktop.DESKTOP_CLIENT_NAMES[0], "1", server=tmp_path, env=env)
+    _, _, out = drive(tmp_path, ["n", "n", "n", "n", "n"], platform="darwin")
+    assert "Settings > Extensions" in out and str(path) not in out
 
 
 def test_darwin_without_our_entry_or_a_connection_says_nothing_about_desktop(tmp_path):

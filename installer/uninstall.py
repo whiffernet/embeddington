@@ -138,17 +138,21 @@ def dirty_files(run, repo_root):
     return lines[:20], len(lines)
 
 
-def desktop_removal_steps(home, platform, read_clients):
+def desktop_removal_steps(home, platform, read_clients, repo_root):
     """What to tell the user to remove from Claude Desktop, or [] when there is nothing.
 
     Uninstall never edits Desktop's config: these are steps for a person. Claude Desktop
-    counts as wired when its config has our `embeddington-local` entry, or when it has
-    connected (an extension install leaves no trace in the config). macOS only.
+    counts as wired when its config has an `embeddington-local` entry, unless that runs the
+    server of another clone that is still there, or when it has connected to this clone or to a
+    server the record doesn't name (an extension install leaves no trace in the config). One
+    that connected to a folder that is gone counts too: it points nowhere, whoever it belonged
+    to. macOS only.
 
     Args:
         home: the user's home directory.
         platform: `sys.platform`-style name.
         read_clients: zero-argument callable returning the MCP client record.
+        repo_root: the clone root.
 
     Returns:
         Plain-language steps, in order; empty off macOS or when Desktop never had it.
@@ -156,8 +160,16 @@ def desktop_removal_steps(home, platform, read_clients):
     if platform != "darwin":
         return []
     config_path = Path(home) / desktop.CONFIG_RELPATH
-    has_entry = desktop.config_has_our_entry(config_path)
-    connected = desktop.desktop_status(home, platform, read_clients).startswith("connected")
+    entry = desktop.config_entry(config_path, repo_root)
+    has_entry = entry is not None and (
+        entry.whose != desktop.ANOTHER_INSTALL
+        or mcp_clients.is_gone(Path(entry.folder) / "mcp" / "server.py")
+    )
+    clients = read_clients()
+    connected = desktop.desktop_server(lambda: clients, repo_root) or any(
+        mcp_clients.names_a_gone_folder(clients.get(name, {}))
+        for name in desktop.DESKTOP_CLIENT_NAMES
+    )
     if not (has_entry or connected):
         return []
     steps = ["In Claude Desktop, open Settings > Extensions; if embeddington is there, remove it."]
@@ -249,7 +261,7 @@ def build_manifest(
             "mcp", "MCP server deps (inside the clone's .venv)", "removed with the clone", "info"
         )
     )
-    if desktop_removal_steps(home, platform, read_clients):
+    if desktop_removal_steps(home, platform, read_clients, repo_root):
         items.append(
             ManifestItem(
                 "desktop",
@@ -365,7 +377,7 @@ def run_uninstall(
 
     ui.rule(console, "Uninstall — the manifest")
     # Read before anything is removed: the client record lives in the state dir.
-    desktop_steps = desktop_removal_steps(home, platform, read_clients)
+    desktop_steps = desktop_removal_steps(home, platform, read_clients, repo_root)
     manifest = build_manifest(
         repo_root,
         run,

@@ -732,6 +732,20 @@ def test_a_nested_secret_in_a_client_record_never_reaches_the_bundle(ctx_factory
         json.loads(block)
 
 
+def test_the_folders_in_the_client_record_are_shown_without_the_home_folder(ctx_factory):
+    """Each entry names the clones that answered (#173), and those are the person's folders."""
+    from installer import mcp_clients
+
+    ctx = make_ctx(ctx_factory)
+    for server in (ctx.home / "tools" / "embeddington", ctx.repo_root, "/Users/someone/clone"):
+        mcp_clients.record_client("claude-ai", "1", server=server, env=ctx.env, home=ctx.home)
+    text = build(ctx)
+    [wiring] = [b for b in map(json.loads, json_blocks(text)) if "clients" in b]
+    servers = wiring["clients"]["claude-ai"]["servers"]
+    assert list(servers) == ["~/tools/embeddington", str(ctx.repo_root), "/Users/<user>/clone"]
+    assert str(ctx.home) not in text and "someone" not in text
+
+
 def test_env_comment_forms_both_land_on_the_secrets_list(ctx_factory):
     ctx = ctx_factory(run=Router("arango | echo CANARYC"))
     (ctx.repo_root / "consumer").mkdir(parents=True)

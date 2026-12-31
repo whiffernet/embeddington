@@ -1225,6 +1225,128 @@ def test_shortest_path_render_v2_shaped_edge_omits_track2_keys_entirely(kg_clien
     assert "best_provenance" not in edge
 
 
+# --- releases on an edge: the docs releases whose sources state it (issue #156) ----
+
+
+@pytest.mark.parametrize(
+    "entries, said",
+    [
+        (
+            [{"release": "brazil"}, {"release": "australia"}, {"release": "brazil"}],
+            ["australia", "brazil"],
+        ),
+        ([{"release": ["zurich", "brazil"]}], ["brazil", "zurich"]),
+        ([{"release": None}, {}, {"release": ["brazil", None, ""]}], ["brazil"]),
+        ([{"release": None}], []),
+        ([], []),
+        (None, []),
+    ],
+)
+def test_provenance_releases(entries, said):
+    from arango_client import _provenance_releases
+
+    assert _provenance_releases(entries) == said
+
+
+def test_edge_view_fills_a_v3_edges_releases():
+    from arango_client import _edge_view
+
+    view = _edge_view(
+        {"releases": None, "origins": ["markdown"], "provenance": [{"release": "brazil"}]}
+    )
+    assert view["releases"] == ["brazil"]
+
+
+def test_edge_view_leaves_releases_alone_when_no_source_names_one():
+    from arango_client import _edge_view
+
+    unnamed = {"releases": None, "origins": ["markdown"], "provenance": [{}]}
+    assert "releases" not in _edge_view(unnamed)
+    assert _edge_view({"releases": ["brazil"]}) == {}  # a v2 edge: nothing added
+
+
+def _neighbor_row(**edge_fields):
+    """One row as the neighbor queries return it: a missing field is projected as null."""
+    edge = {
+        "id": "1",
+        "source": "entities_v3/x",
+        "target": "entities_v3/n",
+        "predicate": "CONTAINS",
+        "confidence": 0.9,
+        "extraction_type": "explicit",
+        "releases": None,
+        "source_document": None,
+        "source_quote": "q",
+        "updated_at": None,
+        "origins": None,
+        "provenance": None,
+        **edge_fields,
+    }
+    vertex = {"id": "entities_v3/n", "name": "n", "type": "T", "releases": None}
+    return {"vertex": vertex, "edge": edge, "fetched": 1}
+
+
+def _two_release_sources():
+    return [
+        _v3_entry(release="brazil", confidence=0.95),
+        _v3_entry(release="australia", confidence=0.9),
+    ]
+
+
+@pytest.mark.parametrize("meth", ["neighbors", "neighbors_stratified"])
+def test_a_v3_neighbor_edge_names_every_release_its_sources_state(monkeypatch, kg_client, meth):
+    """All of them, not just the release asked for: `best_provenance` names only one."""
+    import config
+
+    monkeypatch.setattr(config, "KG_SCHEMA", "v3")
+    row = _neighbor_row(origins=["markdown"], provenance=_two_release_sources())
+    kg_client._db.aql.execute.return_value = iter([row])
+    edge = getattr(kg_client, meth)("entities_v3/x", release="brazil")["edges"][0]
+    assert edge["releases"] == ["australia", "brazil"]
+    assert edge["best_provenance"]["release"] == "brazil"
+    assert "provenance" not in edge
+
+
+@pytest.mark.parametrize("releases", [["zurich"], None])
+@pytest.mark.parametrize("meth", ["neighbors", "neighbors_stratified"])
+def test_a_v2_neighbor_edge_comes_back_as_stored(kg_client, meth, releases):
+    row = _neighbor_row(releases=releases, source_document="d")
+    stored = {k: v for k, v in row["edge"].items() if k not in ("origins", "provenance")}
+    kg_client._db.aql.execute.return_value = iter([row])
+    edge = getattr(kg_client, meth)("entities_v2/x", release="zurich")["edges"][0]
+    assert list(edge.items()) == list(stored.items())  # same keys, values and order
+
+
+def test_a_v3_path_edge_names_every_release_its_sources_state(monkeypatch, kg_client):
+    import config
+
+    monkeypatch.setattr(config, "KG_SCHEMA", "v3")
+    path = _path(("a", "Table"), ("b", "Role"))
+    path["edges"][0].update(origins=["markdown"], provenance=_two_release_sources())
+    kg_client._db.aql.execute.side_effect = [iter([path])]
+    edge = kg_client.shortest_path("entities_v3/a", "entities_v3/b", release="brazil")["edges"][0]
+    assert edge["releases"] == ["australia", "brazil"]
+    assert edge["best_provenance"]["release"] == "brazil"
+    assert "provenance" not in edge
+
+
+@pytest.mark.parametrize("releases", [["zurich"], None])
+def test_a_v2_path_edge_comes_back_as_stored(kg_client, releases):
+    path = _path(("a", "Table"), ("b", "Role"))
+    path["edges"][0]["releases"] = releases
+    kg_client._db.aql.execute.side_effect = [iter([path])]
+    edge = kg_client.shortest_path("entities_v2/a", "entities_v2/b", release="zurich")["edges"][0]
+    assert list(edge.items()) == [
+        ("source", "entities_v2/a"),
+        ("target", "entities_v2/b"),
+        ("predicate", "CONTAINS"),
+        ("extraction_type", "explicit"),
+        ("releases", releases),
+        ("source_document", "d"),
+        ("source_quote", "q" * 240),
+    ]
+
+
 # --- Release scoping (issue #154) ---------------------------------------------
 
 

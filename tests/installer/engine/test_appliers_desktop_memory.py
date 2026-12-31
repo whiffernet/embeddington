@@ -2,6 +2,7 @@
 
 import json
 from argparse import Namespace
+from pathlib import Path
 
 import pytest
 
@@ -163,6 +164,48 @@ def test_desktop_is_done_follows_the_entry(ctx_factory):
     assert DesktopConfig().is_done(ctx, {}) is False
     DesktopConfig().apply(ctx, {})
     assert DesktopConfig().is_done(ctx, {}) is True
+
+
+@pytest.mark.parametrize("there", [True, False], ids=["another clone", "a folder that is gone"])
+def test_an_entry_for_another_folder_is_pointed_here(ctx_factory, tmp_path, there):
+    ctx = ctx_factory(platform="darwin")
+    other = tmp_path / "other"
+    if there:
+        (other / "mcp").mkdir(parents=True)
+        (other / "mcp" / "server.py").write_text("")
+    path = _config(
+        ctx, {"github": {"command": "npx"}, desktop.DESKTOP_KEY: desktop.desktop_entry(other)}
+    )
+    original = path.read_text()
+    change = DesktopConfig()
+    assert change.is_done(ctx, {}) is False
+
+    preview = change.preview(ctx, {})
+    assert preview.title == "Point Claude Desktop at this embeddington"
+    assert f"embeddington-local is set to run the embeddington in {other}." in preview.before
+    [now] = [line for line in preview.after if "runs this embeddington" in line]
+    assert str(ctx.repo_root / "mcp" / "server.py") in now
+    assert preview.steps[1].startswith("Point the embeddington-local entry at this embeddington;")
+    assert preview.backup and preview.backup in preview.undo
+    assert "Add" not in json.dumps(preview.to_dict())
+
+    result = change.apply(ctx, {})
+    assert "now runs this embeddington" in result and "Added" not in result
+    servers = json.loads(path.read_text())["mcpServers"]
+    assert servers[desktop.DESKTOP_KEY] == desktop.desktop_entry(ctx.repo_root, home=ctx.home)
+    assert servers["github"] == {"command": "npx"}
+    assert Path(preview.backup).read_text() == original
+    assert change.is_done(ctx, {}) is True
+
+
+def test_an_entry_that_may_be_ours_needs_no_change(ctx_factory, tmp_path):
+    """One through a symlink to this clone, and a wrapper script nobody can look through."""
+    ctx = ctx_factory(platform="darwin")
+    ctx.repo_root.mkdir(exist_ok=True)
+    (tmp_path / "link").symlink_to(ctx.repo_root)
+    for spec in (desktop.desktop_entry(tmp_path / "link"), {"command": "/x/start-embeddington"}):
+        _config(ctx, {desktop.DESKTOP_KEY: spec})
+        assert DesktopConfig().is_done(ctx, {}) is True
 
 
 def _env(ctx, text="ARANGO_ROOT_PASSWORD=CANARYPASS\nARANGO_MEMORY_CAP=2G\n"):

@@ -209,6 +209,27 @@ def test_claude_desktop_connected_says_when():
     run_app(app, scenario)
 
 
+@pytest.mark.parametrize(
+    "server, noted", [("this install", False), ("unknown", True), (None, False)]
+)
+def test_claude_desktop_notes_a_connection_that_names_no_install(server, noted):
+    bridge = FakeBridge()
+    claude = bridge.status_data["claude"]
+    claude["desktop"] = "connected 2026-12-12T07:30:00+00:00"
+    if server is not None:  # an engine from before the field says nothing about it
+        claude["desktop_server"] = server
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_claude(pilot, app)
+        panel = tab.query_one("#panel-desktop")
+        assert "connected" in texts(panel) and "2 hours ago" in texts(panel)
+        said = [str(w.render()) for w in panel.query(".note")]
+        assert said == (["I can't tell to which embeddington."] if noted else [])
+
+    run_app(app, scenario)
+
+
 @pytest.mark.parametrize("state", ["not installed", "unsupported", "wired, never connected"])
 def test_connect_desktop_button_only_when_present_and_not_wired(state):
     bridge = FakeBridge()

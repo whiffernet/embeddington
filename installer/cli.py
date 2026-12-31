@@ -493,7 +493,15 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
         "smoke_test_server": lambda: claude_step.smoke_test_server(run, repo_root),
         "registration": lambda: claude_step.registration(run),
         "desktop_status": lambda: desktop.desktop_status(
-            Path.home(), sys.platform, mcp_clients.read_clients
+            Path.home(), sys.platform, mcp_clients.read_clients, repo_root
+        ),
+        "desktop_server": lambda: desktop.desktop_server(mcp_clients.read_clients, repo_root),
+        # `--moved` runs before the new folder is recorded, so this is the old one's answer.
+        "desktop_before_move": lambda: desktop.desktop_status(
+            Path.home(),
+            sys.platform,
+            mcp_clients.read_clients,
+            install_record.recorded_install_path() or repo_root,
         ),
         # Claude Desktop on an interactive update, and `embeddington-setup --desktop`.
         "has_terminal": lambda: sys.stdin is not None and sys.stdin.isatty(),
@@ -643,23 +651,28 @@ _DESKTOP_RECEIPT = {
     ("extension", True): "connected through its extension",
     ("extension", False): "extension offered, not connected yet — `embeddington status` "
     "shows when it is",
-    ("config", True): "connected (added to its config file)",
-    ("config", False): "added to its config file — restart Claude Desktop to load it",
-    ("manual", False): "not wired — add the entry printed above by hand",
+    ("config", True): "connected (through its config file)",
+    ("config", False): "in its config file — restart Claude Desktop to load it",
+    ("manual", False): "not wired — to do it by hand, follow the steps above",
 }
 
 
 def _desktop_detail(result):
     """The receipt's words for a desktop.DesktopResult.
 
-    With other embeddington entries in Desktop's config, a connection is never claimed as
-    ours: the record can't say which entry answered.
+    A connection whose server the record doesn't name is never claimed as ours. Other
+    embeddington entries in Desktop's config are named then: one of them may have answered.
     """
-    if result.connected and result.foreign:
+    if result.unsure and result.foreign:
         names = ", ".join(escape(name) for name in result.foreign)
         return (
             f"reached an embeddington server, but you also have {names} — check Claude "
             f"Desktop's settings that {desktop.DESKTOP_KEY} is on"
+        )
+    if result.unsure:
+        return (
+            "reached an embeddington server, but I can't tell which one answered — "
+            "`embeddington status` shows it after the next connection"
         )
     return _DESKTOP_RECEIPT.get(
         (result.route, result.connected),
@@ -1482,7 +1495,7 @@ def _moved_flow(console, deps):
     Args:
         console: rich Console.
         deps: the step-function bundle (needs "ensure_claude_wiring", "cron_present",
-            "refresh_cron", "write_shim", "desktop_status" and "record_install_path").
+            "refresh_cron", "write_shim", "desktop_before_move" and "record_install_path").
             "refresh_cron" renews a Mac's agent too, and shows why when it can't.
 
     Returns:
@@ -1518,7 +1531,7 @@ def _moved_flow(console, deps):
     if failed:
         again = f"{shlex.quote(str(scripts / 'embeddington'))} update"
         console.print(f"  To try again, run: {again}", markup=False, soft_wrap=True)
-    if deps["desktop_status"]().startswith(("connected", "wired")):
+    if deps["desktop_before_move"]().startswith(("connected", "wired")):
         # Desktop's settings are only ever changed with a person's yes.
         console.print("  Claude Desktop still uses the old folder. To point it here, run:")
         wire = f"{shlex.quote(str(scripts / 'embeddington-setup'))} --desktop"
@@ -1860,7 +1873,7 @@ def _desktop_rows(deps):
     never started. Not wired or not installed is a choice, not a fault.
 
     Args:
-        deps: the step-function bundle (needs "desktop_status").
+        deps: the step-function bundle (needs "desktop_status" and "desktop_server").
 
     Returns:
         A list of zero or one (name, ok, detail) rows.
@@ -1874,6 +1887,8 @@ def _desktop_rows(deps):
         return [("desktop", True, f"not wired (optional) — to add it: {desktop.OFFER_COMMAND}")]
     if state == "not installed":
         return [("desktop", True, f"{state} (optional)")]
+    if deps["desktop_server"]() == desktop.UNKNOWN_SERVER:
+        state += desktop.UNSURE_WHICH
     return [("desktop", True, state)]
 
 

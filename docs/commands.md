@@ -64,6 +64,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   and whether other computers can connect to your databases (`stack.network_open` under
   `--json`: `true`, `false`, or `null` when the containers aren't running). `fix` lists what
   to do about a problem; `notices` is news that needs no fixing, each with an `id` and `text`.
+  While `claude.desktop` starts with `connected`, `claude.desktop_server` says which
+  embeddington Claude Desktop reached: `this install`, or `unknown` when the record can't tell.
   On an install that holds releases it adds a `Releases:` line (the releases held, which one
   searches use, and the newest on offer), a `Still to add:` line while an interrupted install
   has releases left to add, and a `Kept:` line for each migrate backup or drop journal on

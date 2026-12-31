@@ -36,6 +36,7 @@ from installer.tui.control.common import (
     FlowFinished,
     FlowRunMixin,
     broken_panel,
+    desktop_note,
     flow_card,
     line,
     relative_time,
@@ -285,6 +286,7 @@ class ClaudeTab(FlowRunMixin, VerticalScroll):
             line("state", word, "ok" if connected else state_class(word)),
             *self._mode(_wired_desktop(state)),
             line("last connected", _when(seen)),
+            *desktop_note(claude),
         ]
 
     def _show_connect(self, shown: bool) -> None:

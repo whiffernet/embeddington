@@ -67,6 +67,7 @@ from installer import (  # noqa: E402
     desktop,
     docker_ladder,
     import_step,
+    mcp_clients,
     mcp_env,
     path_shim,
     pending_adds,
@@ -343,6 +344,12 @@ class Keyboard:
         return "y"
 
 
+def _client(seen, version):
+    """A client's entry in the MCP client record: the demo's clone answered it."""
+    at = seen.isoformat()
+    return {"last_seen": at, "version": version, "servers": {str(CLONE): at}}
+
+
 class DemoMachine:
     """Scripted answers for everything the wizard asks of the machine."""
 
@@ -506,12 +513,12 @@ class DemoMachine:
 
     def clients_during_install(self):
         """The MCP client record while the wizard waits: Claude Desktop has connected."""
-        return {"claude-ai": {"last_seen": DESKTOP_SEEN.isoformat(), "version": "1.2.0"}}
+        return {"claude-ai": _client(DESKTOP_SEEN, "1.2.0")}
 
     def clients_later(self, env=None, home=None):
         """The MCP client record later that day: Claude Code has connected too."""
         clients = self.clients_during_install()
-        clients["claude-code"] = {"last_seen": CODE_SEEN.isoformat(), "version": "2.1.0"}
+        clients["claude-code"] = _client(CODE_SEEN, "2.1.0")
         return clients
 
 
@@ -594,7 +601,9 @@ def demo_machine(machine):
         patches.enter_context(mock.patch.object(status, "_releases", machine.releases_later))
         patches.enter_context(
             mock.patch.object(
-                status, "mcp_clients", SimpleNamespace(read_clients=machine.clients_later)
+                status,
+                "mcp_clients",
+                SimpleNamespace(read_clients=machine.clients_later, seen_by=mcp_clients.seen_by),
             )
         )
         yield

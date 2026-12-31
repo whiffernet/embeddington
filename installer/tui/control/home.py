@@ -40,6 +40,7 @@ from installer.tui.control.common import (
     CountsChanged,
     FlowRunMixin,
     SaveSettingMixin,
+    desktop_note,
     now,
     relative_time,
     runtime_memory,
@@ -413,6 +414,7 @@ class HomeTab(BundleCopyMixin, FlowRunMixin, SaveSettingMixin, VerticalScroll):
                 desktop,
                 "ok" if desktop.startswith("connected") else state_class(desktop),
             ),
+            *desktop_note(claude),
             _line("MCP python", f"{python_word}  {path}", state_class(python_word)),
             _line("last connected", seen_text),
         ]
