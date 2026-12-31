@@ -123,6 +123,7 @@ COMPUTERS = {
     "wsl-command-from-windows": C(
         "wsl2", USE, "Windows", docker="/mnt/d/tools/docker"
     ),
+    "wsl-command-from-a-drive-at-c": C("wsl2", USE, "Windows", docker="/c/tools/docker"),
     "wsl-engine-stopped": C("wsl2", USE, "start", files=(DOCKERD,)),
     # A Mac.
     "mac-orbstack-closed": C(
@@ -360,6 +361,22 @@ def test_a_refusal_of_20_10_is_read_from_either_stream(at, stream):
         docker_case=lambda info: docker_probe.case_for(ctx, info),
     )  # fmt: skip
     assert found.docker_case.way == docker_case.JOIN_GROUP
+
+
+def test_only_the_context_in_use_is_asked_twice_for_its_reason(at):
+    """20.10 keeps it to itself when `info` has a format."""
+
+    class Old(Docker):
+        def answer(self, what):
+            return RunResult(1, "\n", PRETTY) if "--format" in self.calls[-1]["cmd"] else down(what)
+
+    def down(what):
+        return Docker.answer(what)
+
+    ctx = dataclasses.replace(at("linux-far-context"), run=Old(COMPUTERS["linux-far-context"]))
+    docker_probe.find_runtimes(ctx)
+    asked = [c["cmd"][2] for c in ctx.run.calls if c["cmd"][-1] == "info"]
+    assert asked == ["far"]
 
 
 @pytest.mark.parametrize("said_by", [says_logs, says_metrics])

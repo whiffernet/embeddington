@@ -220,6 +220,20 @@ def test_the_wizard_names_the_runtime_that_is_here(at):
     assert "docker context use orbstack" in err.fix
 
 
+def test_the_wizard_does_not_wait_for_what_it_cannot_see(ctx_factory):
+    """DOCKER_HOST stays in its own environment, whatever is unset in another terminal."""
+    run = Docker(down("tcp://10.0.0.2:2375"))
+    ctx = computer(ctx_factory, run, "linux", DOCKERD)
+    out = Console(file=io.StringIO(), width=400)
+    with pytest.raises(SetupError) as caught:
+        docker_ladder.ensure_docker(
+            out, run, platform="linux", assume_yes=False, which=ctx.which, exists=ctx.exists,
+            home=ctx.home, env={"DOCKER_HOST": "tcp://10.0.0.2:2375"},
+            input_fn=lambda: pytest.fail("nobody is asked to press Enter"),
+        )  # fmt: skip
+    assert caught.value.code == "EMB-21" and "unset DOCKER_HOST" in caught.value.fix
+
+
 @pytest.mark.parametrize("name", ["stopped", "unsure"])
 def test_the_wizard_still_offers_to_start_an_engine_that_may_only_be_stopped(at, name):
     said, err, _ = wizard(at(name), "n", "")

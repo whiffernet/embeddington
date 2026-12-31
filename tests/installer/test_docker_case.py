@@ -272,3 +272,16 @@ def test_podman_is_a_sign_and_is_named():
     got = case(down(ENGINE), "linux", which=["podman"], context="default")
     what, todo = words(got)
     assert got.way == LOOK and "Podman" in what and "install Docker Engine" in todo
+
+
+@pytest.mark.parametrize(("said", "rc"), [("", RC_TIMEOUT), ("500 Internal Server Error", 1)])
+def test_docker_desktop_on_windows_is_named_also_when_the_answer_does_not_tell(said, rc):
+    """The other words would name `systemctl`, which starts nothing on Windows."""
+    got = case(said, "wsl2", WSL, rc=rc, context="default")
+    assert (got.way, got.name) == (START, "docker-desktop")
+
+
+def test_an_install_is_named_with_what_docker_needs_to_use_it():
+    got = case(down(FAR), "linux", context="default", env={"DOCKER_HOST": FAR})
+    todo = words(got)[1]
+    assert todo.index("install Docker Engine") < todo.index("unset DOCKER_HOST")
