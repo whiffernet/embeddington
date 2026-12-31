@@ -66,7 +66,7 @@ def make_deps(rec):
     """The dependency bundle main() threads through the flow."""
     from installer.runner import RunResult
 
-    return {
+    deps = {
         # Unattended runs queue changes for a person; here nothing is ever queued.
         "propose": lambda kind, params, why: rec.proposed.append((kind, params, why)),
         "waiting": lambda: [],
@@ -113,6 +113,8 @@ def make_deps(rec):
         "index_absent": lambda: rec._record("index_absent") or False,
         "cron_present": lambda: rec._record("cron_present") or False,
         "cron_time": lambda: None,
+        "move_due": lambda: False,
+        "scheduler": lambda: "cron" if deps["cron_present"]() else None,
         "record_install_path": lambda: rec._record("record_install") or True,
         "record_update": lambda mode, pull_ok=None: (
             rec.recorded_pull.append(pull_ok) or rec._record("record_update") or True
@@ -136,6 +138,7 @@ def make_deps(rec):
         "desktop_declined": lambda: rec.desktop_declined,
         "remember_desktop_decline": lambda: rec.desktop_calls.append("remember"),
     }
+    return deps
 
 
 def run_main(argv, rec):
@@ -315,7 +318,7 @@ def test_cron_receipt_cron_down_warns():
 
 def test_cron_receipt_not_set_up_prints_manual_line():
     for outcome in ("declined", "skipped-unattended", "no-crontab"):
-        line = cli._cron_receipt(outcome, "/opt/emb")
+        line = cli._cron_receipt(outcome, "/opt/emb", platform="linux")
         assert "not set up" in line.lower()
         assert "cd /opt/emb" in line  # the manual crontab line is printed
 
@@ -575,6 +578,23 @@ def test_production_merge_env_writes_memory_cap(tmp_path):
     text = (tmp_path / "consumer" / ".env").read_text()
     assert "ARANGO_MEMORY_CAP=" in text  # real value written to the real path
     assert "ARANGO_ROOT_PASSWORD=secret" in text  # user value untouched
+
+
+@pytest.mark.parametrize("platform, expected", [("darwin", "launchd"), ("linux", None)])
+def test_production_deps_read_the_agent_only_on_a_mac(tmp_path, monkeypatch, platform, expected):
+    import types
+
+    from tests.installer.conftest import FakeRun, write_agent
+
+    monkeypatch.setattr(cli.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(cli.sys, "platform", platform)
+    write_agent(tmp_path, StartCalendarInterval={"Hour": 7, "Minute": 30})
+
+    deps = cli._production_deps(tmp_path, types.SimpleNamespace(), FakeRun())
+
+    assert deps["cron_present"]() is (expected is not None)
+    assert deps["scheduler"]() == expected
+    assert deps["cron_time"]() == ("07:30" if expected else None)
 
 
 # --- Claude wiring in both flows (issue #85) --------------------------------
@@ -902,7 +922,7 @@ def test_the_doctor_row_reports_age_and_version():
 
 
 def test_the_doctor_row_shows_the_installed_time():
-    _name, _ok, detail = cli._staleness_row(None, schedule="cron 07:30")
+    _name, _ok, detail = cli._staleness_row(None, label="cron 07:30")
     assert detail.endswith("cron 07:30")
     assert "cron" not in cli._staleness_row(None)[2]
 
@@ -2115,7 +2135,7 @@ def test_a_moved_install_ends_up_with_nothing_on_the_old_path(tmp_path, monkeypa
             "present", "verified", claude_step.refresh_user_scope(run, new)
         ),
         cron_present=lambda: cron.cron_line_present(run),
-        refresh_cron=lambda _c: cli.refresh_cron_line(run, new),
+        refresh_cron=lambda _c: cron.refresh_cron_line(run, new),
         write_shim=lambda: path_shim.write_shim(new, home),
         record_install_path=lambda: install_record.record_install_path(new, env={}, home=home),
     )

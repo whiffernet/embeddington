@@ -337,8 +337,9 @@ def ensure_claude_wiring(console, run, repo_root, *, http_post=None):
 
 
 EMBED_URL = "http://127.0.0.1:8100/embed"
-# Seconds for the search model's first answer. After an install GitHub's Intel Mac took 39.
-WAKE_PATIENCE = 120
+# Seconds for the search model's first answer. After an install GitHub's Intel Mac took 39 once,
+# and between two and three minutes another time.
+WAKE_PATIENCE = 300
 
 
 def wake_search_model(console, http_post):

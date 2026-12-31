@@ -128,14 +128,14 @@ def test_the_search_model_has_answered_before_the_server_is_started(tmp_path, fl
 
 
 @pytest.mark.parametrize("flow", FLOWS.values(), ids=FLOWS)
-def test_a_slow_search_model_gets_two_minutes_and_a_word(tmp_path, flow):
-    """After an install, GitHub's Intel Mac took 39 seconds for the first answer."""
+def test_a_slow_search_model_gets_five_minutes_and_a_word(tmp_path, flow):
+    """After an install, GitHub's Intel Mac took 39 seconds once, and over two minutes once."""
     model, con = Model(naps=1), console()
     flow(con, model.run, tmp_path, http_post=model.post)
     assert model.order == ["question", "question", "server"]
-    assert model.asked[1][2] == 120
+    assert model.asked[1][2] == 300
     said = " ".join(con.file.getvalue().split())
-    assert "The search model is slow to answer" in said and "up to 2 minutes" in said
+    assert "The search model is slow to answer" in said and "up to 5 minutes" in said
 
 
 @pytest.mark.parametrize("flow", FLOWS.values(), ids=FLOWS)

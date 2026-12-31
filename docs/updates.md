@@ -97,52 +97,83 @@ again (`embeddington releases add NAME`), which clears it first, and
 ## The daily job
 
 **The installer offers to schedule it.** During install (and on **Repair**) the wizard asks
-_"Set up daily auto-updates at 06:00?"_ — say yes and it writes the crontab entry
-idempotently (`embeddington-setup --uninstall` removes it). **The wizard's receipt prints the
-line for your own install**, with the right path already filled in from where it found
-`docker`; copy it from there. To write one by hand:
-
-```bash
-# crontab -e   — update daily at 06:00
-0 6 * * * PATH=/usr/local/bin:$PATH; cd $HOME/embeddington && set -a && . consumer/.env && set +a && .venv/bin/embeddington-setup --yes >> $HOME/embeddington-update.log 2>&1
-```
-
-It runs the same unattended **Update**, so a box that rebooted or had its container runtime
-die overnight self-heals at 06:00 rather than sitting there stale. The `cd` is what makes
-the relative `consumer/.env` resolve, which is where `ARANGO_ROOT_PASSWORD` comes from.
-
-**That `PATH=` is not optional.** cron runs with roughly `/usr/bin:/bin`, and on macOS every
-container runtime lives outside it — Docker Desktop in `/usr/local/bin`, OrbStack in
-`~/.orbstack/bin`, Colima via Homebrew in `/opt/homebrew/bin`. Without it the nightly job
-finds no `docker` and fails every night into a log nobody reads. `dirname "$(command -v
-docker)"` prints yours. Linux mostly gets away without it, since `/usr/bin/docker` is
-already on cron's path.
-
-**If your state directory isn't the default one**, the line needs that too, because cron
-doesn't see your shell's `EMBEDDINGTON_HOME` or `XDG_DATA_HOME`. The installer's line has
-it; in one you write by hand, put `EMBEDDINGTON_HOME=<that dir>` right before
-`.venv/bin/embeddington-setup`.
+_"Set up daily auto-updates at 06:00?"_ Say yes, and your computer runs the unattended
+**Update** every day: it pulls the code, brings the containers up and applies the data diffs, so
+a computer that rebooted, or whose container runtime died overnight, heals itself. On Linux and
+WSL2 that is a line in your crontab; on a Mac it is a launchd agent. Asking twice doesn't add a
+second one, and `embeddington-setup --uninstall` removes it.
 
 **To turn it off or on, or change the time:** `embeddington settings set updates.enabled off`
 (or `on`), and `embeddington settings set updates.time 07:30`. Off stays off, and so does a no
 when the installer asked: an unattended run doesn't suggest it again, and when the installer
 asks in your terminal, Enter means no.
 
-**How to tell whether any of that is actually happening.** Every way a scheduled update can
-fail is silent — the cron daemon isn't running, macOS won't let a background job read the
-folder, the laptop was asleep at 06:00 (cron skips; it does not catch up), the WSL2 distro
-was shut down. So the install records each successful run, and tells you when they stop:
+### On a Mac
+
+macOS's scheduler, launchd, runs the update:
+
+- **The Mac is asleep at that time:** it runs once when the Mac wakes.
+- **The Mac is off, or you are logged out, at that time:** it waits for the next night.
+- It runs only while you are logged in on the Mac's desktop.
+
+The commands above set it up and change it. Don't write its agent file by hand. Changing the
+time or turning the updates off stops one that is running just then; the next one picks it up.
+**Repair** renews what is there, at its own time, and doesn't ask.
+
+macOS may say that a background item was added. It lists it under System Settings → General →
+Login Items, perhaps as `sh`: that is the nightly update. Switched off there, it no longer runs,
+and `embeddington status` can't see that.
+
+**A Mac set up by an older version is still on cron.** The first update brings the new code,
+and the one after it (or a **Repair**) puts the move to launchd in Pending: approve it with the
+command it prints, or in the app. A no is kept, and cron goes on. A Mac you use only over SSH
+stays on cron and isn't asked. Nor is one whose clone is in a folder macOS keeps private
+(Documents, Desktop, Downloads, iCloud Drive), because macOS may not let the update read it
+there: [move the folder](#moving-the-install-folder) first.
+
+**A new Mac you use only over SSH:** say no to daily updates there and write the crontab line
+from the next section by hand; `crontab` works without a desktop login.
+
+### By hand
+
+**On Linux and WSL2 the wizard's receipt prints the crontab line for your own install** when you
+say no to the offer, with the right path already filled in from where it found `docker`; copy it
+from there. To write one by hand:
+
+```bash
+# crontab -e   — update daily at 06:00
+0 6 * * * PATH=/usr/local/bin:$PATH; cd $HOME/embeddington && set -a && . consumer/.env && set +a && .venv/bin/embeddington-setup --yes >> $HOME/embeddington-update.log 2>&1
+```
+
+The `cd` is what makes the relative `consumer/.env` resolve, which is where
+`ARANGO_ROOT_PASSWORD` comes from.
+
+**Keep the `PATH=`.** cron runs with roughly `/usr/bin:/bin`, and a job that can't find
+`docker` fails every night into a log nobody reads. `dirname "$(command -v docker)"` prints the
+folder to put there. `/usr/bin/docker` is already on cron's path.
+
+**If your state directory isn't the default one**, the line needs that too, because cron
+doesn't see your shell's `EMBEDDINGTON_HOME` or `XDG_DATA_HOME`. The installer's line has
+it; in one you write by hand, put `EMBEDDINGTON_HOME=<that dir>` right before
+`.venv/bin/embeddington-setup`.
+
+### Is it running?
+
+A scheduled update that fails does so silently: the cron daemon isn't running, macOS won't let a
+background job read the folder, the computer was asleep at that time (cron skips it) or off,
+nobody is logged in on a Mac's desktop, the WSL2 distro was shut down. So the install records
+each successful run, and tells you when they stop:
 
 ```bash
 embeddington check
 ```
 
 The `updates` row reads `last successful run 3d ago (v0.14.2)` on a healthy machine and says
-how far behind you are when it isn't, along with the version you're on. An install that has
-gone more than a month without updating also gets mentioned once through Claude — someone
-whose updates stopped is by definition not the person running the installer. Nothing is
-reported anywhere: the record is a local file, read locally, and removed by
-`embeddington-setup --uninstall`.
+how far behind you are when it isn't, along with the version you're on. What the runs printed is
+in `~/embeddington-update.log`. An install that has gone more than a month without updating also
+gets mentioned once through Claude — someone whose updates stopped is by definition not the
+person running the installer. Nothing is reported anywhere: the record is a local file, read
+locally, and removed by `embeddington-setup --uninstall`.
 
 If you'd rather run the data-only piece by hand for some reason — diffs and the keyword
 index, no container/config/venv changes — `embeddington-consume update` is still there for a
@@ -151,23 +182,19 @@ won't touch an install that holds releases ([EMB-97](troubleshooting.md#emb-97))
 
 ## Auto-updates on your platform
 
-The daily cron job is a plain crontab entry. On a normal Linux box with cron running it
-just works. Each platform has a wrinkle worth knowing:
+Each platform has a wrinkle worth knowing:
 
 - **Linux:** if the wizard warned that no cron daemon was detected, start it —
   `sudo service cron start` (or `sudo systemctl enable --now cron`), then the 06:00 job
   fires.
-- **macOS:** there is nothing to start: macOS starts cron by itself once a crontab exists.
-  Two real caveats: (1) if `crontab` fails to write, grant your terminal app
-  **Full Disk Access** (System Settings → Privacy & Security) and re-run; (2) cron jobs
-  inherit macOS privacy limits, so if you installed embeddington **under `~/Documents`,
-  `~/Desktop`, `~/Downloads`, or iCloud Drive**, the nightly `cd` into it can be blocked
-  and the update silently does nothing — install somewhere like `~/embeddington` or
-  `~/code/embeddington` to avoid this. The installer now warns before cloning into one of
-  those folders, and warns again on every run if you are already installed in one; if that
-  is you, the fix is to [move the folder](#moving-the-install-folder) (or grant Full Disk
-  Access to the program that runs the update) — until then, treat updates as something you
-  run by hand.
+- **macOS:** there is nothing to start. macOS blocks background jobs from some folders, so if
+  you installed embeddington **under `~/Documents`, `~/Desktop`, `~/Downloads`, or iCloud
+  Drive**, the nightly `cd` into it can be blocked and the update does nothing. Install
+  somewhere like `~/embeddington` or `~/code/embeddington`. The installer warns before cloning
+  into one of those folders, and on every run if you are already in one; if that is you,
+  [move the folder](#moving-the-install-folder), and until then update by hand. A Mac may also
+  see `crontab` itself refused: grant your terminal app **Full Disk Access** (System Settings →
+  Privacy & Security) and try again.
 - **WSL2:** a crontab entry only fires while the distro is running, and WSL2 shuts the
   distro down when idle and does not launch it at boot. For reliable 06:00 updates you
   need `systemd=true` in `/etc/wsl.conf` **and** something keeping the distro alive (e.g.

@@ -74,6 +74,21 @@ def test_check_install_dir_warns_for_macos_documents_desktop_downloads_icloud():
         assert "background" in got["protected-folder"].message
 
 
+def test_protected_folder_names_the_place_or_nothing(tmp_path):
+    home = tmp_path / "home"
+    (home / "Documents/code").mkdir(parents=True)
+    (home / "code").symlink_to(home / "Documents/code")
+
+    def ask(path, platform="darwin"):
+        return paths.protected_folder(path, home=home, platform=platform)
+
+    assert ask(home / "Documents/embeddington") == home / "Documents/embeddington"
+    assert ask(home / "library/mobile documents/x") == home / "library/mobile documents/x"
+    assert ask(home / "code/embeddington") == home / "Documents/code/embeddington"
+    assert ask(home / "embeddington") is None and ask(home / "Documents2/x") is None
+    assert ask(home / "Documents/embeddington", platform="linux") is None
+
+
 def test_check_install_dir_documents_is_fine_off_macos():
     got = _check(HOME / "Documents/embeddington", platform="linux", existing=[HOME])
     assert "protected-folder" not in got

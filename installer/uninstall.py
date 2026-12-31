@@ -20,7 +20,17 @@ from pathlib import Path
 from typing import NamedTuple
 
 from consumer import state_paths
-from installer import claude_step, desktop, import_step, mcp_clients, path_shim, port_owner, ui
+from installer import (
+    claude_step,
+    desktop,
+    import_step,
+    launchd,
+    mcp_clients,
+    path_shim,
+    port_owner,
+    schedule,
+    ui,
+)
 from installer.cron import CRON_MARKERS, strip_cron_lines
 from installer.errors import SetupError
 
@@ -190,6 +200,8 @@ def build_manifest(
     items = []
     if crontab_text and any(m in crontab_text for m in CRON_MARKERS):
         items.append(ManifestItem("cron", "daily-update crontab line", "1 line", "safe"))
+    if platform == "darwin" and launchd.present(home):
+        items.append(ManifestItem("launchd", "nightly-update launchd agent", "1 file", "safe"))
     if claude_step.user_scope_present(run):
         items.append(
             ManifestItem(
@@ -337,6 +349,10 @@ def run_uninstall(
     mkstemp = tempfile.mkstemp if mkstemp is None else mkstemp
     repo_root = Path(repo_root)
 
+    # Not known isn't empty: the list below would leave a line out without a word.
+    crontab_unread = (
+        platform == "darwin" and crontab_text is None and schedule.crontab_unreadable(run)
+    )
     if crontab_text is None:
         res = run(["crontab", "-l"])
         crontab_text = res.out if res.rc == 0 else ""
@@ -359,6 +375,11 @@ def run_uninstall(
         platform=platform,
         read_clients=read_clients,
     )
+    if crontab_unread:
+        console.print(
+            "[yellow]Your crontab couldn't be read, so an embeddington line may still be in "
+            "it. Look with `crontab -e`.[/yellow]"
+        )
     for item in manifest:
         tag = {
             "data": "[red]irreversible[/red]",
@@ -424,6 +445,17 @@ def run_uninstall(
         return True
 
     offer("cron", "Remove the daily-update crontab line?", rm_cron, default=assume_yes)
+
+    # 1a. a Mac's launchd agent: unloaded and deleted while the clone is still there
+    def rm_agent():
+        try:
+            launchd.remove(run, home=home)
+        except SetupError as err:
+            ui.show_error(console, err)
+            return False
+        return True
+
+    offer("launchd", "Remove the nightly-update launchd agent?", rm_agent, default=assume_yes)
 
     # 1b. the user-scope MCP registration — ours, and nothing else's: it is removed by
     # our own name, so a registration the user added by hand is never touched.

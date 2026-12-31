@@ -20,6 +20,7 @@ from installer.runlog import redact_urls
 CRON_MARKER = "embeddington-consume"  # legacy name kept for back-compat imports
 CRON_MARKERS = ("embeddington-setup", "embeddington-consume")
 DEFAULT_TIME = "06:00"
+OFFER_QUESTION = f"Set up daily auto-updates at {DEFAULT_TIME}?"
 _TIME = re.compile(r"(\d{1,2}):(\d{2})")
 
 
@@ -66,11 +67,28 @@ def _docker_dir(which):
     return str(Path(found).parent) if found else None
 
 
-def _state_folder(env, home):
-    """``EMBEDDINGTON_HOME=<dir> `` when the state folder isn't the default one, else ""."""
+def update_command(repo_root, *, quote, env=None, home=None):
+    """The shell command of the nightly full update, shared by cron and launchd.
+
+    A state folder that isn't the default one stands right before the program, so nothing
+    in consumer/.env outranks it.
+
+    Args:
+        repo_root: the clone root the command cd's into.
+        quote: Turns a path into one shell word, escaped for where the command is written.
+        env: Environment mapping the state folder is resolved from (default: os.environ).
+        home: The user's home directory (default: Path.home()).
+
+    Returns:
+        The command, without a PATH or a log redirect.
+    """
     env = os.environ if env is None else env
     custom = state_paths.custom_state_dir(env, Path.home() if home is None else home)
-    return f"EMBEDDINGTON_HOME={_cron_safe(custom)} " if custom else ""
+    state = f"EMBEDDINGTON_HOME={quote(custom)} " if custom else ""
+    return (
+        f"cd {quote(repo_root)} && set -a && . consumer/.env && set +a && "
+        f"{state}.venv/bin/embeddington-setup --yes"
+    )
 
 
 def cron_line(repo_root, *, which=None, time=DEFAULT_TIME, env=None, home=None):
@@ -116,12 +134,8 @@ def cron_line(repo_root, *, which=None, time=DEFAULT_TIME, env=None, home=None):
     if docker_dir:
         # Prepend, never replace: cron's own PATH still supplies sh, git and the rest.
         prefix = f"PATH={_cron_safe(docker_dir)}:$PATH; "
-    return (
-        f"{minute} {hour} * * * {prefix}cd {_cron_safe(repo_root)} && "
-        f"set -a && . consumer/.env && set +a && "
-        f"{_state_folder(env, home)}.venv/bin/embeddington-setup --yes "
-        f">> $HOME/embeddington-update.log 2>&1"
-    )
+    command = update_command(repo_root, quote=_cron_safe, env=env, home=home)
+    return f"{minute} {hour} * * * {prefix}{command} >> $HOME/embeddington-update.log 2>&1"
 
 
 def strip_cron_lines(crontab_text):
@@ -169,12 +183,13 @@ def _is_live(line):
     return not line.lstrip().startswith("#") and any(m in line for m in CRON_MARKERS)
 
 
-def _has_live_line(crontab_text):
+def has_live_line(crontab_text):
+    """True when the crontab body has an embeddington line that isn't commented out."""
     return any(_is_live(line) for line in crontab_text.splitlines())
 
 
-def _read_crontab(run):
-    """Read the current crontab for a caller that is about to rewrite it.
+def read_crontab(run):
+    """Read the current crontab for a caller that is about to change a schedule.
 
     Args:
         run: runner.run-compatible callable.
@@ -223,7 +238,7 @@ def cron_line_present(run):
     """
     try:
         res = run(["crontab", "-l"])
-        return res.rc == 0 and _has_live_line(res.out)
+        return res.rc == 0 and has_live_line(res.out)
     except Exception:  # noqa: BLE001 - best-effort detection must never raise
         return False
 
@@ -333,13 +348,11 @@ def install_cron(
     """
     if assume_yes:
         return "skipped-unattended"
-    if not ui.confirm(
-        console, "Set up daily auto-updates at 06:00?", default=default, input_fn=input_fn
-    ):
+    if not ui.confirm(console, OFFER_QUESTION, default=default, input_fn=input_fn):
         return "declined"
 
     try:
-        existing = _read_crontab(run)
+        existing = read_crontab(run)
         if existing is None:  # no crontab binary at all
             return "no-crontab"
         line = cron_line(repo_root, env=env, home=home)
@@ -401,7 +414,7 @@ def install_cron_line(
         SetupError: EMB-62 when there is no crontab command, the current crontab can't be
             read (nothing is written), or the write fails.
     """
-    existing = _read_crontab(run)
+    existing = read_crontab(run)
     if existing is None:
         raise _write_error()
     line = cron_line(repo_root, which=which, time=time, env=env, home=home)
@@ -421,8 +434,8 @@ def remove_cron_lines(run):
         SetupError: EMB-62 when the crontab can't be read (nothing is written) or the
             rewritten one couldn't be written.
     """
-    existing = _read_crontab(run)
-    if not existing or not _has_live_line(existing):
+    existing = read_crontab(run)
+    if not existing or not has_live_line(existing):
         return "absent"
     if not _write_crontab(run, strip_cron_lines(existing)):
         raise SetupError(
@@ -457,12 +470,12 @@ def refresh_cron_line(run, repo_root, *, time=None, which=None, strict=False, en
         SetupError: EMB-62 with ``strict`` when the crontab can't be read.
     """
     try:
-        existing = _read_crontab(run)
+        existing = read_crontab(run)
     except SetupError:
         if strict:
             raise
         return "failed"  # unreadable: never write over what we couldn't see
-    if not existing or not _has_live_line(existing):
+    if not existing or not has_live_line(existing):
         return "absent"
     keep = time or _time_in(existing) or DEFAULT_TIME
     line = cron_line(repo_root, which=which, time=keep, env=env, home=home)

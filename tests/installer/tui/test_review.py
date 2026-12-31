@@ -69,9 +69,9 @@ def test_review_modal_shows_the_preview():
         shown = texts(app)
         assert "Turn on nightly updates at 06:00" in shown
         assert "Before" in shown and "After" in shown
-        assert "• Nothing runs embeddington's update by itself." in shown
-        assert "• Your computer runs `embeddington update` every night at 06:00." in shown
-        assert "• Add one line to your crontab." in shown
+        assert "• embeddington has no nightly update on this Mac." in shown
+        assert "• macOS updates embeddington every night at 06:00, or when the Mac wakes." in shown
+        assert "• Load it, so that it runs from tonight." in shown
         assert "No backup needed." in shown
         assert "Undo: embeddington settings set updates.enabled off" in shown
         for ident in ("approve", "reject", "not-now"):

@@ -31,14 +31,14 @@ by `level`: the install does `just-do-it` ones; `preview-first` ones need the pe
 
 ## 3. Ask the person, and write down the answers
 
-Put every question to the person; in Claude Code, use your question tool, in batches if need be. Show the
-`prompt` and the `options` in their order, each `label` with its `reason`: the recommended one is first. Never
-take a `default` without asking. When a `label` says to start a runtime first, they do that before step 4.
-`releases` gives each download and the disk space: pass that on. On top come the containers and the search
-model, about 4 GB on disk, and a container runtime if there is none. On a Mac, a first install can take 30 GB
-at its fullest, and that room doesn't come back by itself. Three also take the person's own words:
-`install_dir` (a full path), `releases` (names, with commas between) and `updates_time` (24-hour, like 07:30:
-write the time, not `other`, and leave it out when `updates` is `off`). A computer asleep then skips it.
+Put every question to the person; in Claude Code, use your question tool, in batches if need be. Show the `prompt`
+and the `options` in their order, each `label` with its `reason`: the recommended one is first. Never take a
+`default` without asking. When a `label` says to start a runtime first, they do that before step 4. `releases` gives
+each download and the disk space: pass that on. On top come the containers and the search model, about 4 GB on disk,
+and a container runtime if there is none. On a Mac, a first install can take 30 GB at its fullest, and that room
+doesn't come back by itself. Three also take the person's own words: `install_dir` (a full path), `releases` (names,
+with commas between) and `updates_time` (24-hour, like 07:30: write the time, not `other`, and leave it out when
+`updates` is `off`). Where launchd runs the update, a Mac catches up after sleeping; cron skips that night.
 
 Write one JSON object to `~/embeddington-answers.json`: the `id` of each question the plan asked, with the
 `value` they chose. Keep it until the install is done. An example; your plan may ask and offer other things:

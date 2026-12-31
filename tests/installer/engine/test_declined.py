@@ -416,3 +416,18 @@ def test_the_receipt_of_an_install_with_everything_names_nothing_left_out(tmp_pa
         releases="all",
     )
     assert "eft out" not in "\n".join(cli._release_lines(result["releases"], ""))
+
+
+# --- moving a Mac from cron to launchd (#213) ------------------------------------------
+
+
+def test_a_rejected_move_lasts_and_turns_nothing_off(ctx_factory):
+    run = CrontabRun(NIGHTLY)
+    ctx = ctx_factory(run=run, platform="darwin", interactive=True)
+    settings.save(ctx, {"updates.enabled": "on"})
+    pending.reject(ctx, pending.propose(ctx, "schedule-move", {}, why="").id)
+    assert declined.stands(ctx.state_dir(), "schedule-move", {})
+    assert saved(ctx) == "on" and run.writes == [] and run.tab == NIGHTLY
+    queue = cli._ProposalQueue(lambda: ctx)
+    assert queue.propose("schedule-move", {}, "again") is None
+    assert pending.list_proposals(ctx) == []

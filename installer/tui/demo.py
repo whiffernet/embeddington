@@ -479,9 +479,12 @@ _SETTINGS = (
 def _proposal(pid, kind, title, *, why="", params=None):
     preview = Preview(
         title=title,
-        before=["Nothing runs embeddington's update by itself."],
-        after=["Your computer runs `embeddington update` every night at 06:00."],
-        steps=["Add one line to your crontab."],
+        before=["embeddington has no nightly update on this Mac."],
+        after=["macOS updates embeddington every night at 06:00, or when the Mac wakes."],
+        steps=[
+            "Write ~/Library/LaunchAgents/com.github.whiffernet.embeddington.update.plist.",
+            "Load it, so that it runs from tonight.",
+        ],
         backup=None,
         undo="embeddington settings set updates.enabled off",
     )

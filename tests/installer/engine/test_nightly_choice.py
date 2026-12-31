@@ -7,10 +7,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from rich.console import Console
 
-from installer import cli, cron
+from installer import cli, cron, launchd
 from installer.engine import pending, settings
 from installer.state import InstallState
-from tests.installer.engine.test_appliers_schedule import CrontabRun
+from tests.installer.conftest import write_agent
+from tests.installer.engine.test_appliers_schedule import MAY_RUN, CrontabRun, MacRun
 from tests.installer.test_cli import Recorder, StepRecorder, make_deps
 
 READY = InstallState(True, True, True, True, True, True)
@@ -25,14 +26,14 @@ def approve(ctx, kind, params):
     return pending.approve(ctx, pending.propose(ctx, kind, params, why="").id)
 
 
-def update(ctx, *argv, answer=""):
+def update(ctx, *argv, answer="", present=None):
     """Run the update on stubbed steps, with the real queue and the real nightly step."""
     rec, steps = Recorder(state=READY), StepRecorder()
     queue = cli._ProposalQueue(lambda: ctx)
     deps = make_deps(rec)
     deps["propose"], deps["waiting"] = queue.propose, queue.waiting
     deps["offer_path_entry"] = lambda console, assume_yes, input_fn: "on-path"
-    deps["cron_present"] = lambda: cron.cron_line_present(ctx.run)
+    deps["cron_present"] = lambda: cron.cron_line_present(ctx.run) if present is None else present
     deps["install_cron"] = lambda console, assume_yes, input_fn: cli.offer_nightly(
         console, ctx, assume_yes=assume_yes, input_fn=input_fn
     )
@@ -256,3 +257,111 @@ def test_every_edit_to_the_line_names_this_installs_state_folder(ctx_factory, tm
     assert part in run.tab
     settings.set_value(ctx, "updates.time", "07:30")
     assert part in run.tab and run.tab.startswith("30 7 ")
+
+
+# --- a Mac (#213) ----------------------------------------------------------------------
+
+
+def offer_on_a_mac(ctx, *, assume_yes=False, answer="y"):
+    console = Console(file=io.StringIO(), width=200)
+    return cli.offer_nightly(console, ctx, assume_yes=assume_yes, input_fn=lambda: answer)
+
+
+def test_an_unattended_run_on_a_mac_touches_no_schedule(ctx_factory):
+    run = MacRun("")
+    ctx = ctx_factory(run=run, platform="darwin", assume_yes=True)
+    assert offer_on_a_mac(ctx, assume_yes=True) == "skipped-unattended"
+    assert run.verbs() == [] and not launchd.present(ctx.home) and saved(ctx) is None
+
+
+def test_a_yes_that_waits_for_the_next_login_is_remembered(ctx_factory):
+    ctx = ctx_factory(run=MacRun("", login=False), platform="darwin", interactive=True)
+    assert offer_on_a_mac(ctx) == "installed-next-login"
+    assert saved(ctx) == "on" and launchd.present(ctx.home)
+
+
+@pytest.mark.parametrize("receipt", ["install", "update"])
+def test_the_receipt_says_when_a_mac_starts(receipt):
+    if receipt == "install":
+        text = cli._cron_receipt("installed-next-login", "/opt/emb", platform="darwin")
+    else:
+        did = {"data_mode": "up_to_date"}
+        text = cli._update_receipt(did, 1, 1, False, "installed-next-login", "/opt/emb")
+    assert "enabled (daily 06:00)" in text
+    assert "They start the next time you log in on this Mac's desktop." in text
+
+
+@pytest.mark.parametrize("outcome", ["declined", "skipped-unattended"])
+def test_a_macs_receipt_names_the_setting_and_no_crontab_line(outcome):
+    text = cli._cron_receipt(outcome, "/opt/emb", platform="darwin")
+    assert text == (
+        "  Auto-updates: not set up. To enable later: embeddington settings set updates.enabled on"
+    )
+
+
+def test_an_unattended_update_on_a_mac_finishes_when_nothing_can_be_proposed(ctx_factory):
+    ctx = ctx_factory(run=MacRun("", fail_read=True), platform="darwin", assume_yes=True)
+    text, steps = update(ctx, "--yes", present=False)
+    assert "so it was left alone" in " ".join(text.split())
+    assert pending.list_proposals(ctx) == [] and "Waiting for you" not in text
+    assert ("updates", "waiting", "schedule-install") not in steps
+
+
+def test_a_macs_receipt_after_a_failed_offer(ctx_factory):
+    run = MacRun(LINE, fail_write=True)
+    ctx = ctx_factory(run=run, platform="darwin", interactive=True)
+    write_agent(ctx.home)
+    outcome = offer_on_a_mac(ctx)
+    assert outcome == "failed" and saved(ctx) is None
+    assert cli._cron_receipt(outcome, "/x", platform="darwin") == (
+        "  Auto-updates: not changed, see the error above. To enable later: "
+        "embeddington settings set updates.enabled on"
+    )
+
+
+@pytest.mark.parametrize("answer, outcome, kept", [("y", "failed", None), ("n", "declined", "off")])
+def test_a_mac_with_an_unreadable_crontab_is_asked_and_a_no_is_saved(
+    ctx_factory, answer, outcome, kept
+):
+    """A line may still run: a no is saved and says so, and a yes can't be carried out."""
+    run = MacRun(LINE, fail_read=True)
+    ctx = ctx_factory(run=run, platform="darwin", interactive=True)
+    console = Console(file=io.StringIO(), width=200)
+    asked = []
+    got = cli.offer_nightly(
+        console, ctx, assume_yes=False, input_fn=lambda *_: asked.append(True) or answer
+    )
+    said = " ".join(console.file.getvalue().split())
+    assert (got, saved(ctx), asked) == (outcome, kept, [True])
+    assert (MAY_RUN in said) is (answer == "n") and ("EMB-62" in said) is (answer == "y")
+    assert run.verbs() == [] and not launchd.present(ctx.home)
+
+
+@pytest.mark.parametrize("before", [None, "on", "off"])
+@pytest.mark.parametrize("outcome", ["refreshed", "unchanged"])
+def test_renewing_a_macs_line_saves_no_answer(ctx_factory, outcome, before):
+    run = MacRun(LINE)
+    ctx = ctx_factory(run=run, platform="darwin", interactive=True)
+    if before:
+        settings.save(ctx, {"updates.enabled": before})
+    if outcome == "unchanged":
+        offer_on_a_mac(ctx)
+    assert offer_on_a_mac(ctx) == outcome
+    assert saved(ctx) == before and not launchd.present(ctx.home)
+
+
+def test_an_unattended_run_leaves_a_line_alone_after_an_off(ctx_factory):
+    run = MacRun(LINE)
+    ctx = ctx_factory(run=run, platform="darwin", assume_yes=True)
+    settings.save(ctx, {"updates.enabled": "off"})
+    assert offer_on_a_mac(ctx, assume_yes=True) == "turned-off"
+    assert run.tab == LINE and run.verbs() == []
+
+
+@pytest.mark.parametrize("outcome", ["refreshed", "unchanged"])
+@pytest.mark.parametrize("time, shown", [("07:30", "on (daily 07:30)."), (None, "on.")])
+def test_a_macs_receipt_after_a_renewal_has_the_time_and_the_way_off(outcome, time, shown):
+    text = cli._cron_receipt(outcome, "/opt/emb", platform="darwin", time=time)
+    assert text == (
+        f"  Auto-updates: {shown} To turn them off: embeddington settings set updates.enabled off"
+    )

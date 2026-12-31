@@ -15,7 +15,7 @@ from installer.engine import changes, jsonout, settings, verbs
 from installer.engine.levels import Level, Route
 from installer.errors import SetupError
 from installer.runner import RunResult
-from tests.installer.conftest import FakeRun
+from tests.installer.conftest import FakeRun, write_agent
 from tests.installer.engine.conftest import FakeChange
 from tests.installer.test_cli import ALL_GOOD, Recorder, make_deps
 
@@ -357,3 +357,45 @@ def test_a_commented_out_line_reads_as_updates_off(ctx_factory):
     assert views["updates.enabled"].value == "off"
     assert views["updates.time"].value == "06:00"
     assert views["updates.time"].source == "default"
+
+
+# --- a Mac's launchd agent ------------------------------------------------------------------
+
+NIGHTLY_LINE = "45 5 * * * cd /x && .venv/bin/embeddington-setup --yes\n"
+
+
+def test_a_launchd_agent_reads_as_updates_on(ctx_factory):
+    ctx = ctx_factory(platform="darwin", run=ByCommand(crontab=NIGHTLY_LINE))
+    write_agent(ctx.home, StartCalendarInterval={"Hour": 7, "Minute": 30})
+    views = by_key(ctx)
+    enabled, time = views["updates.enabled"], views["updates.time"]
+    assert (enabled.value, enabled.evidence) == ("on", "a launchd agent runs it")
+    assert (time.value, time.evidence) == ("07:30", "read from the launchd agent")
+    assert settings.schedule_install_params(ctx) == {"time": "07:30"}
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_a_crontab_line_keeps_todays_words(ctx_factory, platform):
+    views = by_key(ctx_factory(platform=platform, run=ByCommand(crontab=NIGHTLY_LINE)))
+    assert views["updates.enabled"].evidence == "an embeddington line is in your crontab"
+    assert views["updates.time"].evidence == "read from your crontab"
+
+
+def test_linux_does_not_see_an_agent(ctx_factory):
+    ctx = ctx_factory(run=ByCommand())
+    write_agent(ctx.home)
+    assert by_key(ctx)["updates.enabled"].value == "off"
+
+
+@pytest.mark.parametrize(
+    "platform, note",
+    [
+        ("darwin", "settings.toml says on, but this Mac has no nightly update"),
+        ("linux", "settings.toml says on, but your crontab has no embeddington line"),
+    ],
+)
+def test_a_saved_on_without_a_schedule_is_out_of_date(ctx_factory, platform, note):
+    ctx = ctx_factory(platform=platform, run=ByCommand())
+    settings.remember(ctx, "updates.enabled", "on")
+    view = by_key(ctx)["updates.enabled"]
+    assert (view.value, view.evidence) == ("off", note)

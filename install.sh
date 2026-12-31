@@ -523,10 +523,10 @@ gone_install_dir() {
   printf '%s' "$recorded"
 }
 
-# macOS blocks background jobs (cron, launchd) from reading these folders without an
-# explicit Full Disk Access grant, so a clone here updates by hand forever while the
-# nightly job silently does nothing. Case-folded: the default macOS filesystem is
-# case-insensitive, so ~/documents is the same folder as ~/Documents.
+# macOS blocks background jobs (cron, launchd) from reading these folders, so a clone here
+# updates by hand forever while the nightly job silently does nothing. Case-folded: the
+# default macOS filesystem is case-insensitive, so ~/documents is the same folder as
+# ~/Documents.
 is_protected_macos_path() {
   [ "$(uname -s)" = "Darwin" ] || return 1
   _lower="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
@@ -837,8 +837,7 @@ if is_protected_macos_path "$DIR"; then
     say "     Background jobs can't read it, so the nightly auto-update never runs — you"
     say "     will need to re-run this installer by hand to get updates. To fix it: move"
     say "     the folder somewhere like \$HOME/embeddington and run this installer again (it"
-    say "     asks where the folder went), or grant Full Disk Access to the program that"
-    say "     runs the update (System Settings -> Privacy & Security)."
+    say "     asks where the folder went)."
     say ""
   elif [ "$INTERACTIVE" -eq 1 ] && [ -z "$YES" ] && [ -z "$ANSWERS" ]; then
     say ""

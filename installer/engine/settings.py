@@ -147,19 +147,33 @@ def _validate_cap(raw):
 # ---- defaults and detection -------------------------------------------------------
 
 
-def _detect_updates_enabled(ctx):
-    from installer import cron
+def _scheduler(ctx):
+    from installer import schedule
 
-    if cron.cron_line_present(ctx.run):
+    return schedule.scheduler(ctx.run, platform=ctx.platform, home=ctx.home)
+
+
+def _installed_time(ctx):
+    from installer import schedule
+
+    return schedule.installed_time(ctx.run, platform=ctx.platform, home=ctx.home)
+
+
+def _detect_updates_enabled(ctx):
+    name = _scheduler(ctx)
+    if name == "launchd":
+        return "on", "a launchd agent runs it"
+    if name == "cron":
         return "on", "an embeddington line is in your crontab"
     return None
 
 
 def _detect_updates_time(ctx):
-    from installer import cron
-
-    found = cron.installed_time(ctx.run)
-    return (found, "read from your crontab") if found else None
+    found = _installed_time(ctx)
+    if not found:
+        return None
+    where = "the launchd agent" if _scheduler(ctx) == "launchd" else "your crontab"
+    return found, f"read from {where}"
 
 
 def _env_file(ctx):
@@ -217,15 +231,13 @@ def _schedule_kind(value):
 def _schedule_params(ctx, value):
     """Params for the schedule proposal: the time to install at, or none to remove.
 
-    A schedule that already exists keeps its own time (the crontab is the truth); with
+    A schedule that already exists keeps its own time (what is installed is the truth); with
     none, the time saved with ``updates.time`` is used, then the time of an install that is
     already waiting (someone asked for it by name), then the default.
     """
-    from installer import cron
-
     if value != "on":
         return {}
-    installed = cron.installed_time(ctx.run)
+    installed = _installed_time(ctx)
     if installed:
         return {"time": installed}
     waiting = [p for p in pending.list_proposals(ctx) if p.kind == _schedule_kind("on")]
@@ -256,29 +268,22 @@ def _default_updates_time(_ctx):
 
 
 def _apply_updates_time(ctx, value):
-    """Rewrite the time on an existing crontab line, at once; with none, do nothing.
+    """Rewrite the time of the schedule that is there, at once; with none, do nothing.
 
     Raises:
-        SetupError: EMB-62 when the crontab couldn't be read (with what ``crontab -l``
-            said as evidence) or rewritten.
+        SetupError: EMB-62 when the crontab or a Mac's agent couldn't be read or rewritten.
     """
-    from installer import cron
+    from installer import schedule
 
-    outcome = cron.refresh_cron_line(
+    schedule.set_time(
         ctx.run,
         ctx.repo_root,
-        time=value,
+        value,
         which=ctx.which,
-        strict=True,
+        platform=ctx.platform,
         env=ctx.env,
         home=ctx.home,
     )
-    if outcome == "failed":
-        raise SetupError(
-            "EMB-62",
-            "Couldn't write the crontab, so the update time wasn't changed.",
-            "Change the time yourself with `crontab -e`, or try again.",
-        )
 
 
 def _spec(
@@ -400,11 +405,11 @@ _SPECS = (
 SETTINGS: dict[str, SettingSpec] = {spec.key: spec for spec in _SPECS}
 
 # key -> callable(ctx, value) run before a just-do-it value is saved. A key with none is
-# just saved. ``updates.time`` rewrites the time on an existing crontab line.
+# just saved. ``updates.time`` rewrites the time of an existing schedule.
 APPLIERS: dict[str, Callable[[EngineContext, str], object]] = {"updates.time": _apply_updates_time}
 
-# Settings whose live value is read from the crontab: it outranks anything saved.
-_CRONTAB_TRUTH = ("updates.enabled", "updates.time")
+# Settings whose live value is read from the schedule: it outranks anything saved.
+_SCHEDULE_TRUTH = ("updates.enabled", "updates.time")
 
 
 # Settings whose live value is the line in consumer/.env: a saved value that no longer
@@ -632,8 +637,8 @@ def _stored_valid(spec, stored):
         return None
 
 
-def _view_from_crontab(ctx, spec, stored):
-    """View of a crontab-truth setting: the live line wins over what is saved."""
+def _view_from_schedule(ctx, spec, stored):
+    """View of a schedule-truth setting: the live schedule wins over what is saved."""
     saved = _stored_valid(spec, stored) if spec.changeable else None
     found = spec.detect(ctx)
     if found:
@@ -642,10 +647,12 @@ def _view_from_crontab(ctx, spec, stored):
             evidence += f"; settings.toml says {saved}"
         return _make_view(spec, found[0], "detected", evidence)
     if spec.key == "updates.enabled":
-        # No line means off, whatever was saved; a saved "on" is out of date.
+        # No schedule means off, whatever was saved; a saved "on" is out of date.
         note = None
         if saved == "on":
-            note = "settings.toml says on, but your crontab has no embeddington line"
+            from installer import schedule
+
+            note = f"settings.toml says on, but {schedule.missing(ctx.platform)}"
         return _make_view(spec, "off", "default", note)
     if saved is not None:
         return _make_view(spec, saved, "you", None)
@@ -664,10 +671,10 @@ def _view_one(ctx, spec, stored):
     note = None
     if spec.key in _ENV_TRUTH:
         return _view_from_env(ctx, spec, stored)
-    if spec.key in _CRONTAB_TRUTH:
-        crontab_view = _view_from_crontab(ctx, spec, stored)
-        if crontab_view is not None:
-            return crontab_view
+    if spec.key in _SCHEDULE_TRUTH:
+        schedule_view = _view_from_schedule(ctx, spec, stored)
+        if schedule_view is not None:
+            return schedule_view
     if spec.changeable and spec.key in stored:
         raw = stored[spec.key]
         try:

@@ -741,6 +741,7 @@ def _install_deps(machine, console, stills):
         "install_cron": lambda con, assume_yes, input_fn: cron.install_cron(
             con, machine.run, CLONE, assume_yes=assume_yes, input_fn=input_fn
         ),
+        "move_due": lambda: False,
         "record_install_path": lambda: True,
         "write_shim": lambda: "written",
         "command_target_present": lambda: True,
@@ -795,6 +796,7 @@ def draw_status(machine, stills):
         },
         "cron_present": lambda: True,
         "cron_time": lambda: "06:00",
+        "scheduler": lambda: "launchd",
         "network_open": lambda: False,
         "registration": lambda: claude_step.Registration(
             str(mcp_env.mcp_python(CLONE)), str(CLONE / "mcp" / "server.py"), None

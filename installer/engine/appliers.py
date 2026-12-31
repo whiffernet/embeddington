@@ -5,8 +5,8 @@ Importing this module registers each one in `installer.engine.changes.REGISTRY`.
 
 from pathlib import Path
 
-from installer import cron, docker_ladder, docker_probe, path_shim
-from installer.engine import display
+from installer import cron, docker_ladder, docker_probe, path_shim, schedule
+from installer.engine import display, paths
 from installer.engine.changes import Preview, register
 from installer.engine.levels import Level
 from installer.errors import SetupError
@@ -168,17 +168,108 @@ def _no_params(kind, params):
     )
 
 
-class ScheduleInstall:
-    """Turn on the nightly update by putting the embeddington line in your crontab.
+_NO_SCHEDULE_ON_A_MAC = "embeddington has no nightly update on this Mac."
+_UNREADABLE = "Your crontab couldn't be read, so an embeddington line may still be in it."
+_REMOVE_LINE = "Remove the embeddington line from your crontab."
+_PRIVATE_FOLDER = (
+    f"This clone is in {paths.MAC_PRIVATE}, so macOS may not let the update read it. "
+    "Move the folder first."
+)
 
-    Params: ``{"time": "HH:MM"}``, a 24-hour time. Only the embeddington line is added or
-    replaced (an older one is swapped for the new one); other lines are never touched.
+
+def _crontab_runs(run):
+    """The sentence about the crontab line a preview found."""
+    found = schedule.line_time(run)
+    where = f"at {found}" if found else "on its own schedule"
+    return f"Your crontab has an embeddington line that runs {where}."
+
+
+def _mac_found(ctx):
+    """What is scheduled on a Mac: the agent's sentence and the crontab's, or None for each."""
+    where = {"platform": ctx.platform, "home": ctx.home}
+    agent = line = None
+    if schedule.scheduler(ctx.run, **where) == "launchd":
+        time = schedule.installed_time(ctx.run, **where)
+        agent = (
+            f"macOS updates embeddington every night at {time}."
+            if time
+            else "macOS updates embeddington on its own schedule."
+        )
+    if schedule.on_cron_on_a_mac(ctx.run, **where):
+        line = _crontab_runs(ctx.run)
+    return agent, line
+
+
+def _unsure(ctx):
+    """True on a Mac whose crontab can't be read: what is scheduled there isn't known."""
+    return ctx.platform == "darwin" and schedule.crontab_unreadable(ctx.run)
+
+
+def _mac_install_preview(ctx, title, time, undo):
+    """The preview of turning the agent on at ``time``, and of dropping a crontab line."""
+    schedule.check_takeover(ctx.run)
+    agent, line = _mac_found(ctx)
+    command = schedule.agent_command(
+        ctx.repo_root, time=time, which=ctx.which, env=ctx.env, home=ctx.home
+    )
+    after = [
+        f"macOS updates embeddington every night at {time}, or when the Mac wakes.",
+        f"It runs: {command}",
+    ]
+    if paths.protected_folder(ctx.repo_root, home=ctx.home, platform=ctx.platform):
+        after.append(_PRIVATE_FOLDER)
+    before = [said for said in (agent, line) if said] or [_NO_SCHEDULE_ON_A_MAC]
+    where = {"platform": ctx.platform, "home": ctx.home}
+    if not line and agent and schedule.installed_time(ctx.run, **where) == time:
+        return Preview(
+            title=title,
+            before=before,
+            after=after,
+            steps=[],
+            backup=None,
+            undo="Nothing to undo: no change is needed.",
+        )
+    steps = [f"Write {schedule.AGENT_PATH}.", "Load it, so that it runs from tonight."]
+    # With a line and no login, check_takeover has refused already.
+    if not line and not schedule.desktop_login(ctx.run):
+        before.append("Nobody is logged in on this Mac's desktop.")
+        steps[1] = "macOS loads it the next time you log in on this Mac's desktop."
+    if line:
+        steps += [_REMOVE_LINE, _NO_BACKUP]
+    return Preview(title=title, before=before, after=after, steps=steps, backup=None, undo=undo)
+
+
+def _turn_on(ctx, time):
+    """Install the schedule at ``time`` and say what a person can expect."""
+    outcome = schedule.install(
+        ctx.run,
+        ctx.repo_root,
+        time=time,
+        which=ctx.which,
+        platform=ctx.platform,
+        env=ctx.env,
+        home=ctx.home,
+    )
+    message = f"Nightly updates are on, at {time}."
+    if outcome == "installed-cron-down":
+        message += " No cron daemon was detected, so the job won't run until cron is running."
+    elif outcome == "installed-next-login":
+        message += f" {schedule.NEXT_LOGIN}"
+    return message
+
+
+class ScheduleInstall:
+    """Turn on the nightly update: a launchd agent on a Mac, else a line in your crontab.
+
+    Params: ``{"time": "HH:MM"}``, a 24-hour time. Only embeddington's own agent and line are
+    added, replaced or removed; other lines and agents are never touched.
     """
 
     kind = "schedule-install"
     level = Level.PREVIEW_FIRST
     one_waiting = True  # there is one line, so a proposal for another time replaces this one
     setting = ("updates.enabled", "on")
+    ends = ("schedule-move",)  # on or off is the newer choice; the offer to move is moot
 
     def _time(self, params):
         """The validated ``"HH:MM"`` in params, after checking nothing else was passed."""
@@ -196,22 +287,25 @@ class ScheduleInstall:
             ) from None
 
     def preview(self, ctx, params):
-        """Describe the crontab edit as it would happen now.
+        """Describe the change as it would happen now.
 
         Args:
             ctx: The EngineContext.
             params: ``{"time": "HH:MM"}``.
 
         Returns:
-            The Preview. Its before line names the installed time, never other crontab lines.
+            The Preview. Its before lines name the installed time, never other crontab lines.
 
         Raises:
-            SetupError: EMB-72 for params other than a valid time.
+            SetupError: EMB-72 for params other than a valid time; EMB-62 on a Mac whose
+                schedule can't be changed from here.
         """
         time = self._time(params)
-        line = cron.cron_line(ctx.repo_root, which=ctx.which, time=time, env=ctx.env, home=ctx.home)
         title = f"Update embeddington every night at {time}"
         undo = "Run `embeddington settings set updates.enabled off`, then approve."
+        if ctx.platform == "darwin":
+            return _mac_install_preview(ctx, title, time, undo)
+        line = cron.cron_line(ctx.repo_root, which=ctx.which, time=time, env=ctx.env, home=ctx.home)
         if not cron.cron_line_present(ctx.run):
             before = "There is no embeddington line in your crontab."
             steps = ["Read your crontab.", "Add the embeddington line.", _NO_BACKUP]
@@ -225,9 +319,7 @@ class ScheduleInstall:
                 undo="Nothing to undo: no change is needed.",
             )
         else:
-            found = cron.installed_time(ctx.run)
-            where = f"at {found}" if found else "on its own schedule"
-            before = f"Your crontab has an embeddington line that runs {where}."
+            before = _crontab_runs(ctx.run)
             steps = [
                 "Read your crontab.",
                 "Replace the embeddington line with this one.",
@@ -238,7 +330,7 @@ class ScheduleInstall:
         )
 
     def is_done(self, ctx, params):
-        """True when the crontab already runs the embeddington line at that time.
+        """True when the schedule already runs at that time, and a Mac has no crontab line.
 
         Args:
             ctx: The EngineContext.
@@ -250,50 +342,56 @@ class ScheduleInstall:
         Raises:
             SetupError: EMB-72 for bad params.
         """
-        time = self._time(params)
-        return cron.cron_line_present(ctx.run) and cron.installed_time(ctx.run) == time
+        self._time(params)
+        return not _unsure(ctx) and self.took(ctx, params)
 
-    def apply(self, ctx, params):
-        """Write the line into the crontab.
+    def took(self, ctx, params):
+        """`is_done` for after `apply`: a crontab that can't be read counts as without a line.
 
         Args:
             ctx: The EngineContext.
             params: ``{"time": "HH:MM"}``.
 
         Returns:
-            One line saying the updates are on, with a note when no cron daemon was seen.
-
-        Raises:
-            SetupError: EMB-62 when the crontab couldn't be written; EMB-72 for bad params.
+            Whether the schedule is as asked.
         """
         time = self._time(params)
-        outcome = cron.install_cron_line(
-            ctx.run,
-            ctx.repo_root,
-            time=time,
-            which=ctx.which,
-            platform=ctx.platform,
-            env=ctx.env,
-            home=ctx.home,
+        where = {"platform": ctx.platform, "home": ctx.home}
+        return (
+            schedule.present(ctx.run, **where)
+            and schedule.installed_time(ctx.run, **where) == time
+            and not schedule.on_cron_on_a_mac(ctx.run, **where)
         )
-        message = f"Nightly updates are on, at {time}."
-        if outcome == "installed-cron-down":
-            message += " No cron daemon was detected, so the job won't run until cron is running."
-        return message
+
+    def apply(self, ctx, params):
+        """Write the schedule.
+
+        Args:
+            ctx: The EngineContext.
+            params: ``{"time": "HH:MM"}``.
+
+        Returns:
+            One line saying the updates are on, with a note when they can't start yet.
+
+        Raises:
+            SetupError: EMB-62 when the schedule couldn't be changed; EMB-72 for bad params.
+        """
+        return _turn_on(ctx, self._time(params))
 
 
 class ScheduleRemove:
-    """Turn off the nightly update by taking the embeddington line out of your crontab.
+    """Turn off the nightly update: a Mac's agent, and the line in your crontab.
 
-    It takes no params. Other crontab lines are never touched.
+    It takes no params. Other crontab lines and other agents are never touched.
     """
 
     kind = "schedule-remove"
     level = Level.PREVIEW_FIRST
     setting = ("updates.enabled", "off")
+    ends = ("schedule-move",)  # see ScheduleInstall.ends
 
     def preview(self, ctx, params):
-        """Describe the crontab edit as it would happen now.
+        """Describe the change as it would happen now.
 
         Args:
             ctx: The EngineContext.
@@ -309,6 +407,8 @@ class ScheduleRemove:
             _no_params(self.kind, params)
         title = "Stop updating embeddington every night"
         undo = "Run `embeddington settings set updates.enabled on`, then approve."
+        if ctx.platform == "darwin":
+            return self._mac_preview(ctx, title, undo)
         if not cron.cron_line_present(ctx.run):
             return Preview(
                 title=title,
@@ -318,19 +418,46 @@ class ScheduleRemove:
                 backup=None,
                 undo="Nothing to undo: no change is needed.",
             )
-        found = cron.installed_time(ctx.run)
-        where = f"at {found}" if found else "on its own schedule"
         return Preview(
             title=title,
-            before=[f"Your crontab has an embeddington line that runs {where}."],
+            before=[_crontab_runs(ctx.run)],
             after=["There is no embeddington line in your crontab."],
             steps=["Read your crontab.", "Remove the embeddington line.", _NO_BACKUP],
             backup=None,
             undo=undo,
         )
 
+    def _mac_preview(self, ctx, title, undo):
+        agent, line = _mac_found(ctx)
+        steps = ["Unload the launchd agent.", f"Delete {schedule.AGENT_PATH}."] if agent else []
+        if _unsure(ctx):
+            gone = ["macOS's scheduler no longer runs the update."] if agent else []
+            return Preview(
+                title=title,
+                before=[agent, _UNREADABLE] if agent else [_UNREADABLE],
+                after=[
+                    *gone,
+                    "embeddington remembers that you turned nightly updates off.",
+                    "An embeddington line in your crontab would still run: look with `crontab -e`.",
+                ],
+                steps=[*steps, "Save that nightly updates are off."],
+                backup=None,
+                undo="Once your crontab can be read, run `embeddington settings set "
+                "updates.enabled on`, then approve.",
+            )
+        if line:
+            steps += [_REMOVE_LINE, _NO_BACKUP]
+        return Preview(
+            title=title,
+            before=[said for said in (agent, line) if said] or [_NO_SCHEDULE_ON_A_MAC],
+            after=[_NO_SCHEDULE_ON_A_MAC],
+            steps=steps,
+            backup=None,
+            undo=undo if steps else "Nothing to undo: no change is needed.",
+        )
+
     def is_done(self, ctx, params):
-        """True when the crontab has no embeddington line.
+        """True when nothing is scheduled.
 
         Args:
             ctx: The EngineContext.
@@ -344,25 +471,141 @@ class ScheduleRemove:
         """
         if params:
             _no_params(self.kind, params)
-        return not cron.cron_line_present(ctx.run)
+        return not _unsure(ctx) and self.took(ctx, params)
 
-    def apply(self, ctx, params):
-        """Remove the line from the crontab.
+    def took(self, ctx, params):
+        """`is_done` for after `apply`: a crontab that can't be read counts as without a line.
 
         Args:
             ctx: The EngineContext.
             params: Must be empty.
 
         Returns:
-            One line saying the updates are off.
+            Whether nothing is scheduled.
+        """
+        return not schedule.present(ctx.run, platform=ctx.platform, home=ctx.home)
+
+    def apply(self, ctx, params):
+        """Remove the schedule.
+
+        Args:
+            ctx: The EngineContext.
+            params: Must be empty.
+
+        Returns:
+            One line saying the updates are off, and that a line in a Mac's crontab may still
+            run when that can't be read.
 
         Raises:
-            SetupError: EMB-62 when the crontab couldn't be written; EMB-72 for params.
+            SetupError: EMB-62 when the schedule couldn't be changed; EMB-72 for params.
         """
         if params:
             _no_params(self.kind, params)
-        cron.remove_cron_lines(ctx.run)
-        return "Nightly updates are off."
+        outcome = schedule.turn_off(ctx.run, platform=ctx.platform, home=ctx.home)
+        off = "Nightly updates are off."
+        return f"{off} {schedule.LINE_MAY_RUN}" if outcome == "unread" else off
+
+
+class ScheduleMove:
+    """Move a Mac's nightly update from your crontab to macOS's own scheduler, launchd.
+
+    It takes no params and keeps the time of the crontab line. It has no ``setting``: the
+    nightly update is on before and after, and a no leaves it on.
+    """
+
+    kind = "schedule-move"
+    level = Level.PREVIEW_FIRST
+
+    def _check(self, ctx, params):
+        if params:
+            _no_params(self.kind, params)
+        if ctx.platform != "darwin":
+            raise SetupError(
+                "EMB-72",
+                "The schedule-move change is only for a Mac: elsewhere cron runs the nightly "
+                "update.",
+                "Nothing to do here.",
+            )
+
+    def _time(self, ctx):
+        return schedule.line_time(ctx.run) or cron.DEFAULT_TIME
+
+    def preview(self, ctx, params):
+        """Describe the move as it would happen now.
+
+        Args:
+            ctx: The EngineContext.
+            params: Must be empty.
+
+        Returns:
+            The Preview.
+
+        Raises:
+            SetupError: EMB-72 for params, or outside a Mac; EMB-62 when the crontab can't
+                be read, or has the line while nobody is logged in on the desktop.
+        """
+        self._check(ctx, params)
+        title = "Let macOS run the nightly update"
+        if not schedule.check_takeover(ctx.run):
+            nothing = ["There is no embeddington line in your crontab."]
+            return Preview(
+                title=title,
+                before=nothing,
+                after=nothing,
+                steps=[],
+                backup=None,
+                undo="Nothing to undo: no change is needed.",
+            )
+        undo = (
+            "Run `embeddington settings set updates.enabled off`, then approve, to stop the "
+            "nightly update."
+        )
+        return _mac_install_preview(ctx, title, self._time(ctx), undo)
+
+    def is_done(self, ctx, params):
+        """True when no embeddington line is in the crontab.
+
+        Args:
+            ctx: The EngineContext.
+            params: Must be empty.
+
+        Returns:
+            Whether there is nothing left to move.
+
+        Raises:
+            SetupError: EMB-72 for params, or outside a Mac.
+        """
+        self._check(ctx, params)
+        return not _unsure(ctx) and self.took(ctx, params)
+
+    def took(self, ctx, params):
+        """`is_done` for after `apply`: a crontab that can't be read counts as without a line.
+
+        Args:
+            ctx: The EngineContext.
+            params: Must be empty.
+
+        Returns:
+            Whether the line is gone.
+        """
+        return not schedule.on_cron_on_a_mac(ctx.run, platform=ctx.platform, home=ctx.home)
+
+    def apply(self, ctx, params):
+        """Write and load the agent, then take the line out of the crontab.
+
+        Args:
+            ctx: The EngineContext.
+            params: Must be empty.
+
+        Returns:
+            One line saying the updates are on.
+
+        Raises:
+            SetupError: EMB-62 when the schedule couldn't be changed; EMB-72 for params, or
+                outside a Mac.
+        """
+        self._check(ctx, params)
+        return _turn_on(ctx, self._time(ctx))
 
 
 class DesktopConfig:
@@ -1243,6 +1486,7 @@ class RuntimeInstall:
 register(PathEntry())
 register(ScheduleInstall())
 register(ScheduleRemove())
+register(ScheduleMove())
 register(DesktopConfig())
 register(MemoryCap())
 register(NetworkAccess())

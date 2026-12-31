@@ -565,23 +565,25 @@ def approve(ctx, id):
 
 
 def _withdraw_rivals(ctx, applied):
-    """Withdraw the waiting changes that ``applied`` ends (R36).
+    """Withdraw the waiting changes that ``applied`` ends (R36, #213).
 
     A change kind may name ``rivals``: the other kinds that are one choice with it about the
     same thing (dropping a release, or adding it again). Once one is applied, a waiting rival
-    with the same params is marked "withdrawn", saying which change ended it. Withdrawn is not
-    a person's no: an unattended run may propose it again (``skip_if_rejected`` passes over
-    only "rejected").
+    with the same params is marked "withdrawn", saying which change ended it. So is a waiting
+    change of a kind in its ``ends``, whatever the params. Withdrawn is not a person's no: an
+    unattended run may propose it again (``skip_if_rejected`` passes over only "rejected").
 
     Args:
         ctx: The EngineContext.
         applied: The proposal just applied.
     """
-    rivals = getattr(_change(applied.kind), "rivals", ())
-    if not rivals:
+    change = _change(applied.kind)
+    rivals, ends = getattr(change, "rivals", ()), getattr(change, "ends", ())
+    if not rivals and not ends:
         return
     about = " of " + ", ".join(applied.params.values()) if applied.params else ""
     why = f"withdrawn: {applied.id} ({applied.kind}{about}) was approved"
     for other in list_proposals(ctx):
-        if other.id != applied.id and other.kind in rivals and other.params == applied.params:
+        rival = other.kind in rivals and other.params == applied.params
+        if other.id != applied.id and (rival or other.kind in ends):
             _resolve(ctx, other, "withdrawn", why)

@@ -627,7 +627,7 @@ conversation a client has). This code means that check failed, and the message n
 cause it was: the server's `.mcp-venv` is missing or incomplete, its dependencies aren't
 installed in it, no password is resolvable (`consumer/.env` is missing or empty and
 `mcp/.env` doesn't supply one), the local stack isn't answering (the stack being down, not
-the wiring being wrong; a slow search model gets two minutes to wake up first), the server started but never exited when its input closed
+the wiring being wrong; a slow search model gets five minutes to wake up first), the server started but never exited when its input closed
 (`timeout`), it didn't answer the MCP handshake in time (`handshake-timeout`; a stack
 that is still starting can be slow, so try again once `embeddington status` shows it up),
 it answered but is **missing tools** (the code and the install are out of
@@ -711,10 +711,24 @@ server on its port), the data volumes are kept, and the message says what to put
 nothing is running, they are deleted, as asked.
 
 <a id="emb-62"></a>
-### EMB-62 — crontab rewrite failed
+### EMB-62 — the nightly schedule couldn't be changed
 
-Uninstall couldn't rewrite your crontab to strip the embeddington line. Run
-`crontab -e` and remove the line yourself.
+embeddington couldn't read or change what runs your nightly update: your crontab, or on a Mac
+its launchd agent. The message says what is scheduled now, and the fix under it what to do. To
+do it by hand:
+
+- **The crontab** (Linux, WSL2, and a Mac still on cron): `crontab -e`, then remove or change
+  the embeddington line. If a Mac won't save it, give your terminal app Full Disk Access.
+- **A Mac's agent:** stop it with
+  `launchctl bootout gui/$(id -u)/com.github.whiffernet.embeddington.update`, then delete
+  `~/Library/LaunchAgents/com.github.whiffernet.embeddington.update.plist`, or macOS loads it
+  again at your next login.
+- **A Mac where nobody is logged in on the desktop** (over SSH, say): log in on the desktop,
+  and run `embeddington settings set updates.enabled on` there.
+- **A Mac whose administrator doesn't allow `crontab`:** embeddington can't turn the nightly
+  update on, because it can't know whether an old line still runs.
+  `embeddington settings set updates.enabled off` stops the reminders, and `embeddington update`
+  by hand does the rest.
 
 <a id="emb-63"></a>
 ### EMB-63 — clone self-delete handoff failed

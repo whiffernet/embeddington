@@ -13,15 +13,16 @@ a later "n" also keeps them.
 import io
 import shlex
 import tempfile
+from pathlib import Path
 
 import pytest
 from rich.console import Console
 
-from installer import uninstall
+from installer import launchd, uninstall
 from installer.cron import cron_line
 from installer.errors import SetupError
 from installer.runner import RunResult
-from tests.installer.conftest import FakeHttp
+from tests.installer.conftest import FakeHttp, write_agent
 
 KNOWN_QDRANT = (200, '{"result": {"collections": [{"name": "technology"}]}}')
 FOREIGN_QDRANT = (
@@ -679,3 +680,143 @@ def test_the_command_to_remove_the_clone_yourself_names_only_the_clone(tmp_path,
     command = failed.value.fix.partition("Remove the clone yourself: ")[2]
     assert shlex.split(command) == ["rm", "-rf", str(clone)]
     assert failed.value.fix_command is None
+
+
+# --- a Mac's launchd agent --------------------------------------------------------------
+
+AGENT_ASK = "Remove the nightly-update launchd agent?"
+CRON_ASK = "Remove the daily-update crontab line?"
+OUR_LINE = "0 6 * * * cd /x && .venv/bin/embeddington-setup --yes\n"
+
+
+def agent_file(tmp_path):
+    return launchd.agent_path(tmp_path)
+
+
+def receipt_line(out, start):
+    return next(line for line in out.splitlines() if line.strip().startswith(start))
+
+
+@pytest.mark.parametrize(
+    "agent, lined", [(True, False), (False, True), (True, True), (False, False)]
+)
+def test_each_schedule_is_listed_only_when_it_is_there(tmp_path, agent, lined):
+    if agent:
+        write_agent(tmp_path)
+    answers = ["n"] * (5 + agent + lined)
+    _, _, out = drive(tmp_path, answers, platform="darwin", crontab=OUR_LINE if lined else "")
+    assert ("nightly-update launchd agent  (1 file)" in out) is agent
+    assert (AGENT_ASK in out) is agent
+    assert (CRON_ASK in out) is lined
+    if agent and lined:
+        assert out.index(CRON_ASK) < out.index(AGENT_ASK) < out.index("Stop and remove")
+
+
+def test_the_agents_item_comes_right_after_the_crontab_line(tmp_path):
+    write_agent(tmp_path)
+    items = uninstall.build_manifest(
+        make_repo(tmp_path),
+        MapRun(),
+        env={},
+        home=tmp_path,
+        crontab_text=OUR_LINE,
+        platform="darwin",
+        read_clients=lambda: {},
+    )
+    assert [i.key for i in items][:2] == ["cron", "launchd"]
+    assert items[1] == uninstall.ManifestItem(
+        "launchd", "nightly-update launchd agent", "1 file", "safe"
+    )
+
+
+class Watching(MapRun):
+    """Keeps whether the agent's file was there at each launchctl and compose call."""
+
+    def __init__(self, home, mapping=None):
+        super().__init__(mapping)
+        self.home, self.saw = home, []
+
+    def __call__(self, cmd, **kwargs):
+        if cmd[0] == "launchctl" or cmd[:3] == ["docker", "compose", "down"]:
+            self.saw.append((cmd[1], launchd.agent_path(self.home).exists()))
+        return super().__call__(cmd, **kwargs)
+
+
+def test_yes_unloads_the_job_then_deletes_the_file_before_the_clone_goes(tmp_path):
+    write_agent(tmp_path)
+    run = Watching(tmp_path)
+    _, rec, out = drive(tmp_path, [], assume_yes=True, really=True, run=run, platform="darwin")
+    assert run.saw == [("bootout", True), ("compose", False)]
+    assert rec["execv"] and not agent_file(tmp_path).exists()
+    assert "launchd" in receipt_line(out, "Removed:")
+
+
+def test_a_no_keeps_the_agent_and_lists_it_as_kept(tmp_path):
+    write_agent(tmp_path)
+    run = MapRun()
+    _, _, out = drive(tmp_path, ["n"] * 6, run=run, platform="darwin")
+    assert agent_file(tmp_path).exists()
+    assert "launchd" in receipt_line(out, "Kept:")
+    assert not any(c.startswith("launchctl") for c in joined(run))
+
+
+@pytest.mark.parametrize("how", ["still loaded", "no launchctl", "file stays"])
+def test_an_agent_that_cant_be_removed_is_shown_and_listed_as_failed(tmp_path, monkeypatch, how):
+    write_agent(tmp_path)
+    monkeypatch.setitem(launchd.remove.__kwdefaults__, "sleep", lambda _s: None)
+    mapping = {}
+    if how == "still loaded":
+        mapping["launchctl bootout"] = RunResult(5, "", "Input/output error")
+    elif how == "no launchctl":
+        mapping["launchctl bootout"] = RunResult(127, "", "command not found: launchctl")
+    else:
+
+        def refuse(self, missing_ok=False):
+            raise PermissionError(13, "Permission denied", str(self))
+
+        monkeypatch.setattr(Path, "unlink", refuse)
+    _, _, out = drive(tmp_path, ["y"] + ["n"] * 5, run=MapRun(mapping), platform="darwin")
+    assert "EMB-62" in out
+    assert str(agent_file(tmp_path)) in "".join(out.split())
+    assert "launchd" in receipt_line(out, "FAILED")
+    assert "launchd" not in receipt_line(out, "Removed:")
+
+
+@pytest.mark.parametrize("platform", ["linux", "wsl2"])
+def test_off_a_mac_no_agent_is_looked_for(tmp_path, monkeypatch, platform):
+    def no(*_a, **_k):
+        raise AssertionError("looked for an agent")
+
+    write_agent(tmp_path)
+    monkeypatch.setattr(launchd, "present", no)
+    monkeypatch.setattr(launchd, "remove", no)
+    _, _, out = drive(tmp_path, [], assume_yes=True, platform=platform)
+    assert "launchd" not in out
+
+
+UNREAD = (
+    "Your crontab couldn't be read, so an embeddington line may still be in it. "
+    "Look with `crontab -e`."
+)
+
+
+@pytest.mark.parametrize(
+    "platform, listed, said",
+    [
+        ("darwin", RunResult(1, "", "crontab: permission denied"), True),
+        ("darwin", RunResult(0, "", ""), False),
+        ("darwin", RunResult(1, "", "crontab: no crontab for me"), False),
+        ("darwin", RunResult(127, "", "not found"), False),
+        ("linux", RunResult(1, "", "crontab: permission denied"), False),
+        ("wsl2", RunResult(1, "", "crontab: permission denied"), False),
+    ],
+)
+def test_a_mac_hears_of_a_crontab_that_couldnt_be_read(tmp_path, platform, listed, said):
+    run = MapRun({"crontab -l": listed})
+    _, _, out = drive(tmp_path, ["n"] * 5, run=run, platform=platform, crontab=None)
+    text = " ".join(out.split())
+    assert (UNREAD in text) is said
+    assert CRON_ASK not in text
+    if said:
+        assert text.index(UNREAD) < text.index("Stop and remove") < text.index("Receipt")
+        assert text.index(UNREAD) < text.index("docker containers")

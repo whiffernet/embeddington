@@ -54,6 +54,8 @@ class Change(Protocol):
 
     A kind may also name ``rivals``: the kinds that are one choice with it about the same
     thing. Applying it withdraws a waiting rival with the same params (`pending.approve`).
+    ``ends`` names the kinds that have nothing left to do once it is applied: those are
+    withdrawn whatever their params.
     ``one_waiting = True`` says only the newest proposal of the kind waits: a new one
     withdraws those with other params (`pending.propose`). ``setting`` is the
     ``(key, value)`` the change stands for, or a method that returns it for the params, saved

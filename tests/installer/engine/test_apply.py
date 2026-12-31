@@ -18,14 +18,24 @@ import pytest
 from rich.console import Console
 
 from consumer import state_paths
-from installer import cli, command, docker_ladder, docker_probe, path_shim, runner
+from installer import (
+    cli,
+    command,
+    cron,
+    docker_ladder,
+    docker_probe,
+    launchd,
+    path_shim,
+    runner,
+)
 from installer.claude_step import USER_SCOPE_NAME
 from installer.docker_probe import Runtime
 from installer.engine import appliers, cards, jsonout, pending, plan, settings
 from installer.engine.context import EngineContext
 from installer.errors import SetupError
 from installer.runner import RunResult
-from tests.installer.conftest import FakeRun
+from tests.installer.conftest import FakeRun, write_agent
+from tests.installer.engine.test_appliers_schedule import MacRun
 from tests.installer.test_cli import ALL_GOOD, FRESH, Recorder, make_deps
 
 UBUNTU = 'ID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n'
@@ -77,8 +87,9 @@ def box(ctx_factory, tmp_path, monkeypatch):
         runtimes=None,
         console=None,
         crontab=None,
+        run=None,
     ):
-        run = FakeRun() if crontab is None else CrontabRun(crontab)
+        run = run or (FakeRun() if crontab is None else CrontabRun(crontab))
         ctx = ctx_factory(platform=platform, run=run, console=console)
         mine = str(tmp_path)
         ctx = dataclasses.replace(
@@ -437,6 +448,19 @@ def test_rejected_path_entry_is_requeued_only_when_asked_for_by_name(box):
     [again] = pending.list_proposals(b.ctx)
     assert again.kind == "path-entry" and again.id != first.id
     assert result["pending"] == [{"id": again.id, "title": again.preview["title"]}]
+
+
+def test_explicit_updates_off_proposes_removing_a_launchd_agent(box, monkeypatch):
+    # The plan's part only: the change itself is stubbed as having something to do.
+    monkeypatch.setattr(appliers.ScheduleRemove, "is_done", lambda *_a: False)
+    b = box(state=ALL_GOOD, platform="darwin", crontab="")
+    write_agent(b.ctx.home)
+    b.deps["cron_present"], b.deps["scheduler"] = lambda: True, lambda: "launchd"
+    make_existing(b)
+    result = apply(b, "updates=off", "path_entry=no")
+    [p] = pending.list_proposals(b.ctx)
+    assert (p.kind, p.params) == ("schedule-remove", {})
+    assert not any(line.startswith("Nightly updates: off") for line in result["receipt"])
 
 
 def test_a_change_already_in_place_is_said_and_not_queued(box):
@@ -1053,3 +1077,101 @@ def test_answers_json_writes_progress_when_env_set(box, monkeypatch, capsys, tmp
     assert code in (0, 3)
     first = json.loads(path.read_text().splitlines()[0])
     assert (first["step"], first["state"]) == ("check", "start")
+
+
+def test_a_macs_install_finishes_when_the_schedule_cant_be_proposed(box):
+    b = box(platform="darwin", run=MacRun("", fail_read=True))
+    result = apply(b, "updates=on", "path_entry=no")
+    assert result["exit_code"] == 0 and result["errors"] == []
+    assert any("so it was left alone" in line for line in result["receipt"])
+    assert pending.list_proposals(b.ctx) == []
+
+
+HALF_SEVEN = NIGHTLY.replace("0 6", "30 7") + "\n"
+IN_PLACE = "Nothing to change for schedule-install: it's already in place."
+
+
+def nightly_lines(result):
+    return [line for line in result["receipt"] if "ightly" in line or "schedule-" in line]
+
+
+@pytest.mark.parametrize("login", [True, False], ids=["desktop", "ssh"])
+@pytest.mark.parametrize("answers", [(), ("updates_time=other",), ("updates_time=07:30",)])
+@pytest.mark.parametrize("mode", ["update", "repair"])
+def test_a_macs_line_is_left_on_cron_by_updates_on(box, answers, login, mode):
+    b = box(platform="darwin", run=MacRun(HALF_SEVEN, login=login), state=ALL_GOOD)
+    make_existing(b)
+    move = pending.propose(b.ctx, "schedule-move", {}, why="") if login else None
+    if move:
+        pending.reject(b.ctx, move.id)
+    result = apply(b, f"mode={mode}", "updates=on", "path_entry=no", *answers)
+    assert result["exit_code"] == 0 and result["pending"] == [] and result["errors"] == []
+    assert nightly_lines(result) == [IN_PLACE]
+    assert pending.list_proposals(b.ctx) == []
+    assert b.run.tab == HALF_SEVEN and not launchd.present(b.ctx.home)
+
+
+@pytest.mark.parametrize("login", [True, False], ids=["desktop", "ssh"])
+def test_a_named_time_is_given_to_a_macs_line_at_once(box, login):
+    others = "MAILTO=a\n0 1 * * * backup\n"
+    b = box(platform="darwin", run=MacRun(others + HALF_SEVEN, login=login))
+    result = apply(b, "updates=on", "updates_time=09:15", "path_entry=no")
+    assert result["exit_code"] == 0 and result["pending"] == [] and result["errors"] == []
+    assert nightly_lines(result) == ["Nightly updates: on, now at 09:15."]
+    assert cron.installed_time(b.run) == "09:15" and b.run.tab.startswith(others)
+    assert not launchd.present(b.ctx.home) and pending.list_proposals(b.ctx) == []
+    assert settings.load(b.ctx).get("updates.time") == "09:15"
+
+
+@pytest.mark.parametrize("fail_write", [False, True], ids=["saved", "refused"])
+@pytest.mark.parametrize("answers", [(), ("updates_time=09:15",)], ids=["no time", "a time"])
+def test_updates_on_ends_an_earlier_off_on_a_macs_cron(box, answers, fail_write):
+    b = box(platform="darwin", run=MacRun(HALF_SEVEN, fail_write=fail_write))
+    settings.remember(b.ctx, "updates.enabled", "off")  # said while the crontab was unreadable
+    apply(b, "updates=on", "path_entry=no", *answers)
+    assert not settings.nightly_turned_off(b.ctx)
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_updates_on_that_nobody_said_keeps_an_earlier_off(box, platform):
+    mac = {"run": MacRun(HALF_SEVEN)} if platform == "darwin" else {"crontab": HALF_SEVEN.strip()}
+    b = box(platform=platform, state=ALL_GOOD, **mac)
+    make_existing(b)
+    settings.remember(b.ctx, "updates.enabled", "off")
+    apply(b, "mode=update", "path_entry=no")
+    assert settings.nightly_turned_off(b.ctx)
+
+
+def test_a_named_time_goes_to_a_macs_agent_and_line_both(box):
+    b = box(platform="darwin", run=MacRun(HALF_SEVEN))
+    write_agent(b.ctx.home)  # at 06:00: the line's own time still leaves it to change
+    result = apply(b, "updates=on", "updates_time=07:30", "path_entry=no")
+    assert result["exit_code"] == 0 and nightly_lines(result) == [
+        "Nightly updates: on, now at 07:30."
+    ]
+    assert launchd.installed_time(b.ctx.home) == cron.installed_time(b.run) == "07:30"
+
+
+def test_a_named_time_a_macs_crontab_refuses_is_said_and_not_saved(box):
+    b = box(platform="darwin", run=MacRun(HALF_SEVEN, fail_write=True))
+    result = apply(b, "updates=on", "updates_time=09:15", "path_entry=no")
+    assert result["exit_code"] == 0 and result["errors"] == [] and result["pending"] == []
+    [said] = [line for line in result["receipt"] if line.startswith("EMB-62")]
+    assert "the update time wasn't changed" in said and "crontab -e" in said
+    assert b.run.tab == HALF_SEVEN and settings.load(b.ctx).get("updates.time") is None
+
+
+@pytest.mark.parametrize("platform", ["linux", "wsl2"])
+def test_a_named_time_off_a_mac_still_waits_for_a_person(box, platform):
+    b = box(platform=platform, crontab=HALF_SEVEN.strip())
+    result = apply(b, "updates=on", "updates_time=09:15", "path_entry=no")
+    [waiting] = pending.list_proposals(b.ctx)
+    assert (waiting.kind, waiting.params) == ("schedule-install", {"time": "09:15"})
+    assert result["exit_code"] == 3 and crontab_only_read(b.run)
+
+
+def test_a_macs_off_with_an_unreadable_crontab_waits_for_a_person(box):
+    b = box(platform="darwin", run=MacRun(NIGHTLY, fail_read=True))
+    apply(b, "updates=off", "path_entry=no")
+    assert [p.kind for p in pending.list_proposals(b.ctx)] == ["schedule-remove"]
+    assert settings.load(b.ctx).get("updates.enabled") != "off"

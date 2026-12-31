@@ -55,7 +55,7 @@ CODES = {
     "EMB-54": "Claude Desktop's config isn't valid JSON — left untouched",
     "EMB-55": "Claude Desktop never connected after wiring",
     "EMB-61": "could not inspect store contents before volume deletion",
-    "EMB-62": "crontab rewrite failed",
+    "EMB-62": "the nightly schedule couldn't be changed",
     "EMB-63": "clone self-delete handoff failed",
     "EMB-71": "settings file unreadable or not valid TOML",
     "EMB-72": "setting unknown, read-only, or value invalid",
