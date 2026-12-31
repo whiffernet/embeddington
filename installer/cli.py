@@ -2272,8 +2272,10 @@ class _Steps:
         self._open, self._end = None, ("done", None)
 
 
-def _install_flow(console, deps, st, args, input_fn, on_step=None):
+def _install_flow(console, deps, st, args, input_fn, on_step=None, *, repairing=False):
     """Fresh install, resume or repair: every step checks for itself what is left to do.
+
+    ``repairing``: the person asked for a repair, with ``--repair`` or in the menu.
 
     Returns:
         0 when it finished. 1, as for an update (R76), when it finished but a release
@@ -2289,19 +2291,21 @@ def _install_flow(console, deps, st, args, input_fn, on_step=None):
         lambda deps, on_step: _with_release_cards(
             console,
             flow,
-            lambda cards: _install_steps(console, deps, st, args, input_fn, cards, on_step),
+            lambda cards: _install_steps(
+                console, deps, st, args, input_fn, cards, on_step, repairing=repairing
+            ),
         ),
     )
 
 
-def _install_steps(console, deps, st, args, input_fn, cards, on_step=None):
+def _install_steps(console, deps, st, args, input_fn, cards, on_step=None, *, repairing=False):
     """`_install_flow`'s steps; each failed release's card goes in ``cards`` once known.
 
     ``on_step`` hears the ten `progress.INSTALL_STEPS` frames, in order.
     """
     steps = _Steps(on_step)
     try:
-        code = _install_body(console, deps, st, args, input_fn, cards, steps)
+        code = _install_body(console, deps, st, args, input_fn, cards, steps, repairing=repairing)
     except (Exception, KeyboardInterrupt) as exc:
         steps.fail(exc)
         raise
@@ -2309,7 +2313,7 @@ def _install_steps(console, deps, st, args, input_fn, cards, on_step=None):
     return code
 
 
-def _install_body(console, deps, st, args, input_fn, cards, steps):
+def _install_body(console, deps, st, args, input_fn, cards, steps, *, repairing=False):
     """The install steps proper, reporting each frame to ``steps``."""
     from installer.engine.plan import brought_up_to_date
 
@@ -2388,9 +2392,10 @@ def _install_body(console, deps, st, args, input_fn, cards, steps):
         data = "\n".join(_release_lines(result["releases"], "  Releases:  "))
     else:
         data = f"  Version:   {result['cursor']}"
-        # A first install's baseline is its data, not newer data.
+        # Only a repair says it: an install that goes on after a stop is still the first one,
+        # and a first baseline is the data itself, not newer data.
         first = result.get("mode") == "baseline" and not st.cursor_present
-        newer = None if first else brought_up_to_date(result)
+        newer = brought_up_to_date(result) if repairing and not first else None
         if newer:
             data += f"\n  Data:      {newer}"
     retiring = _retiring_line(result)
@@ -2436,7 +2441,7 @@ def _menu(console, deps, st, args, input_fn, on_step=None):
     if choice == "x":
         return deps["run_uninstall"](console, args.yes, args.really_delete_data, input_fn)
     if choice == "r":
-        return _install_flow(console, deps, st, args, input_fn, on_step)
+        return _install_flow(console, deps, st, args, input_fn, on_step, repairing=True)
     # Update: the fast idempotent pass (data + container config + .env + conditional venv).
     return _update_flow(console, deps, args, input_fn, on_step)
 
@@ -2635,7 +2640,7 @@ def main(
         if args.repair:
             # Repair is the install flow, where every step re-checks itself. Without this
             # flag only the menu reaches it, and an unattended menu takes Update.
-            return _install_flow(console, deps, st, args, input_fn, on_step)
+            return _install_flow(console, deps, st, args, input_fn, on_step, repairing=True)
 
         installed = st.containers_running and st.stores_populated and st.cursor_present
         if installed:

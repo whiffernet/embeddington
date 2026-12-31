@@ -1885,6 +1885,15 @@ def test_a_first_install_does_not_say_its_data_was_brought_up_to_date():
     assert _repaired(["--repair", "--yes"], first, state=FRESH) == []
 
 
+@pytest.mark.parametrize("mode", ["diffs", "baseline"])
+def test_an_install_that_goes_on_after_a_stop_is_still_the_first_one(mode):
+    """The baseline was in and its cursor written; then an update failed to download."""
+    stopped = replace(ALL_GOOD, containers_running=False, embed_running=False)
+    result = {"mode": mode, "applied": 2, "cursor": "abc"}
+    assert _repaired(["--yes"], result, state=stopped) == []
+    assert _repaired(["--repair", "--yes"], result, state=stopped) != []
+
+
 def test_on_error_sees_the_setup_error_that_ended_the_run():
     rec = Recorder(fail_at="compose")
     seen = []
