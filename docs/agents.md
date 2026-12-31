@@ -78,7 +78,7 @@ many minutes with nothing wrong. Tell the person now and then which step it is o
 `stopped`: it was cut off, say by a restart. Start it again the same way. Twice at the same step: go to step
 10. `finished`: read `run.result`. Its `receipt` is what the run did, line by line: tell it plainly. Whatever
 the `exit_code`, a line with "not connected", "not set up", "failed", "couldn't", "wouldn't" or "didn't stick"
-did go wrong, unless it's what they chose: tell them, with what it says to do, and each card in `warnings`. The `exit_code`:
+did go wrong, unless it's what they chose: tell them, with what it says to do. Each card in `warnings` too. `exit_code`:
 
 - `0`: done.
 - `3`: something waits for the person (step 7). A good install often ends like this, with `errors` empty. "The
