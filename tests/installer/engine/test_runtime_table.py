@@ -324,6 +324,15 @@ def test_7_who_gives_a_runtime_up_is_not_sent_back_to_it():
     all_of(broken)
 
 
+def test_7_every_sentence_of_a_text_is_finished():
+    broken = []
+    for world in off():
+        text = " ".join(docker_case.words(look(world)))
+        if re.search(r"[,:;]\s*\.|\s\.(\s|$)|\.\.|  ", text):
+            broken.append((str(world), text))
+    all_of(broken)
+
+
 # --- 6. A healthy computer --------------------------------------------------------------------
 
 

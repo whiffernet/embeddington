@@ -955,10 +955,11 @@ def _go_to(case, name):
 
 def _or_select(case):
     """The way to a runtime that is running while docker is set to use another."""
+    ways = [(name, _select(case, context_of(name, case.platform))) for name in case.others]
     return "".join(
-        f" If {runtime_name(name)} is the one that runs, "
-        f"{_select(case, context_of(name, case.platform))}."
-        for name in case.others
+        f" If {runtime_name(name)} is the one that runs, {select}."
+        for name, select in ways
+        if select  # docker is set to use its context already
     )
 
 
