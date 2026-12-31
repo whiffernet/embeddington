@@ -123,7 +123,8 @@ def _mode_question():
                 "repair",
                 "Repair it",
                 False,
-                "re-checks every part and fixes what's broken, which takes longer",
+                "re-checks every part, fixes what is broken and brings your data up to date, "
+                "as in an update; it takes longer",
                 {},
             ),
         ],
@@ -1095,21 +1096,45 @@ def _say_gathered_releases(job, raised):
 
 
 def _say_newer_data(job, mode):
-    """Receipt the updates a repair applied: it brings newer data as an update does.
+    """Receipt the newer data a repair brought: it brings that as an update does.
 
-    Only a repair says it here; an update is run for its data. A release that failed isn't
-    named, also when it broke off after its first update: its own lines say what happened.
+    Only a repair says it here; an update is run for its data.
     """
-    if mode != "repair":
-        return
-    result = job.import_result or {}
-    if result.get("releases"):
-        rows = [r for r in result["releases"].get("outcomes", []) if r["outcome"] == "updated"]
-        named = ", ".join(f"{row['release']} ({_updates(row['applied'])})" for row in rows)
-        if named:
-            job.receipt.append(f"Your data was brought up to date: {named}.")
-    elif result.get("applied"):
-        job.receipt.append(f"Your data was brought up to date ({_updates(result['applied'])}).")
+    said = brought_up_to_date(job.import_result) if mode == "repair" else None
+    if said:
+        job.receipt.append(said)
+
+
+def brought_up_to_date(result):
+    """The sentence that names the newer data an import brought to an install that had data.
+
+    It names only what is whole: a release's updates, a release that was added because the
+    install follows the current one, and on the single-release feed the updates and a new
+    baseline. A release that failed isn't named, also when it broke off after its first
+    update: its own lines say what happened. Nor is one the first install chose and couldn't
+    add until now: it wasn't there to bring up to date.
+
+    Args:
+        result: What ``import_step.run_import`` returned, or None when it didn't end.
+
+    Returns:
+        The sentence, or None when the import brought nothing newer.
+    """
+    result = result or {}
+    doc = result.get("releases")
+    if doc:
+        first_adds = doc.get("still_to_add", [])
+        named = []
+        for row in doc.get("outcomes", []):
+            if row["outcome"] == "updated":
+                named.append(f"{row['release']} ({_updates(row['applied'])})")
+            elif row["outcome"] == "added" and row["release"] not in first_adds:
+                named.append(f"{row['release']} (added)")
+        return f"Your data was brought up to date: {', '.join(named)}." if named else None
+    brought = ["a new baseline"] if result.get("mode") == "baseline" else []
+    if result.get("applied"):
+        brought.append(_updates(result["applied"]))
+    return f"Your data was brought up to date ({', '.join(brought)})." if brought else None
 
 
 def _updates(count):

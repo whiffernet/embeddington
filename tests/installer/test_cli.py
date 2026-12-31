@@ -1852,6 +1852,39 @@ def test_repair_flag_runs_the_install_flow_without_the_menu():
     assert "git_pull" not in rec.order and "uninstall" not in rec.order
 
 
+def _repaired(argv, result, state=ALL_GOOD):
+    """What a run of ``argv`` prints about the data in its receipt (``r`` at the menu)."""
+    from rich.console import Console
+
+    con = Console(record=True, width=200)
+    deps = {**make_deps(Recorder(state=state)), "run_import": lambda *_a, **_k: result}
+    assert cli.main(argv, console=con, deps=deps, input_fn=lambda: "r") == 0
+    lines = con.export_text().splitlines()
+    return [line.strip() for line in lines if "Your data was brought" in line]
+
+
+@pytest.mark.parametrize("argv", [["--repair", "--yes"], []], ids=["repair", "menu"])
+@pytest.mark.parametrize(
+    "result, said",
+    [
+        ({"mode": "diffs", "applied": 2, "cursor": "abc"}, "(2 updates)"),
+        ({"mode": "diffs", "applied": 1, "cursor": "abc"}, "(1 update)"),
+        ({"mode": "baseline", "applied": 0, "cursor": "abc"}, "(a new baseline)"),
+        ({"mode": "up_to_date", "applied": 0, "cursor": "abc"}, None),
+    ],
+)
+def test_the_wizards_repair_says_what_it_brought_on_the_single_release_feed(argv, result, said):
+    """In the words of the receipt that a repair from the app gives."""
+    line = [] if said is None else [f"Data:      Your data was brought up to date {said}."]
+    assert _repaired(argv, result) == line
+
+
+def test_a_first_install_does_not_say_its_data_was_brought_up_to_date():
+    first = {"mode": "baseline", "applied": 1, "cursor": "abc"}
+    assert _repaired(["--yes"], first, state=FRESH) == []
+    assert _repaired(["--repair", "--yes"], first, state=FRESH) == []
+
+
 def test_on_error_sees_the_setup_error_that_ended_the_run():
     rec = Recorder(fail_at="compose")
     seen = []

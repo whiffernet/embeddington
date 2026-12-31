@@ -209,6 +209,9 @@ def test_plan_for_existing_install_asks_mode_update_first(ctx_factory, tmp_path)
     assert first["value"] == "update" and first["recommended"]
     assert "keeps your data" in first["reason"] and "newest graph" in first["reason"]
     assert [o["value"] for o in q(doc, "mode")["options"]] == ["update", "repair"]
+    repair = q(doc, "mode")["options"][1]["reason"]  # both bring newer data, so both say it
+    assert "re-checks every part, fixes what is broken" in repair
+    assert "brings your data up to date, as in an update" in repair
     fresh = plan.build_install_plan(make(ctx_factory), launcher=False, runtimes=[rt()])
     assert q(fresh, "mode") is None
 

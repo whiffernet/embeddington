@@ -257,7 +257,8 @@ def run_import(
         which names the release; on a fresh install its fix is the release's add command),
         ``proposals`` (``kind``, ``release``, ``why``, for the caller to queue), ``warnings``
         (sentences), ``pruned`` (one line per migrate backup removed) and, on a fresh
-        install, ``chosen`` (the releases it tried, in the order it tried them).
+        install, ``chosen`` (the releases it tried, in the order it tried them), on any other
+        ``still_to_add`` (the ones a stopped or part-failed install had left to add).
 
     Raises:
         SetupError: Legacy path: EMB-41 network, EMB-42 checksum, EMB-43 guard refusal (the

@@ -2311,6 +2311,8 @@ def _install_steps(console, deps, st, args, input_fn, cards, on_step=None):
 
 def _install_body(console, deps, st, args, input_fn, cards, steps):
     """The install steps proper, reporting each frame to ``steps``."""
+    from installer.engine.plan import brought_up_to_date
+
     steps.begin("check")
     results = deps["run_preflight"](console)
     _gate_preflight(console, results)
@@ -2386,6 +2388,11 @@ def _install_body(console, deps, st, args, input_fn, cards, steps):
         data = "\n".join(_release_lines(result["releases"], "  Releases:  "))
     else:
         data = f"  Version:   {result['cursor']}"
+        # A first install's baseline is its data, not newer data.
+        first = result.get("mode") == "baseline" and not st.cursor_present
+        newer = None if first else brought_up_to_date(result)
+        if newer:
+            data += f"\n  Data:      {newer}"
     retiring = _retiring_line(result)
     if retiring:
         data += "\n" + retiring
