@@ -192,7 +192,7 @@ def test_update_json_result_shape(machine, capfd, verb):
     code, doc, err = run_json([verb, "--json", "--yes"], m.deps, capfd)
     assert code == 0
     # Only an update ends with a receipt; a start says one line, which `ok` says too.
-    assert set(doc) == RESULT_KEYS | ({"receipt"} if verb == "update" else set())
+    assert set(doc) == RESULT_KEYS | ({"receipt", "warnings"} if verb == "update" else set())
     assert (doc["schema"], doc["kind"]) == (1, f"{verb}-result")
     assert doc["ok"] is True and doc["exit_code"] == 0 and doc["errors"] == []
     assert set(doc["status"]) == STATUS_KEYS
@@ -706,6 +706,8 @@ def spawned(monkeypatch):
     calls = []
 
     class Recorded:
+        pid = 1
+
         def __init__(self, command, **kwargs):
             calls.append(SimpleNamespace(command=command, env=kwargs["env"]))
 
@@ -948,3 +950,138 @@ def test_with_a_run_going_a_start_only_says_so(standin, monkeypatch, capfd, trou
     assert (code, doc) == (0, started_doc(standin, "update", already_running=True))
     assert planned == [] and cards.recent_cards(standin.ctx.state_dir()) == []
     assert len(standin.started) == 1
+
+
+# --- stop --background ---------------------------------------------------------------------
+
+
+def test_stop_background_ends_the_run_and_leaves_the_containers(standin, capfd):
+    run_json(["update", "--background", "--json"], standin.deps, capfd)
+    code, doc, _ = run_json(["stop", "--background", "--json"], standin.deps, capfd)
+    assert (code, doc["schema"], doc["kind"], doc["ok"]) == (0, 1, "stop-result", True)
+    assert (doc["run"]["flow"], doc["run"]["state"]) == ("update", "stopped")
+    assert doc["run"]["go_on_with"] == f"{OWN} update --background"
+    assert "status" not in doc
+    assert not [c for c in standin.ctx.run.calls if "docker" in c["cmd"]]
+
+
+def test_stop_background_with_nothing_going(machine, capfd):
+    m = machine()
+    code, doc, _ = run_json(["stop", "--background", "--json"], m.deps, capfd)
+    assert (code, doc) == (0, {"schema": 1, "kind": "stop-result", "ok": True, "run": None})
+    assert command.main(["stop", "--background"], deps=m.deps) == 0
+    said = m.ctx.console.file.getvalue()
+    assert said == "No install or update is running in the background. Nothing was stopped.\n"
+    assert not [c for c in m.ctx.run.calls if "docker" in c["cmd"]]
+
+
+def test_stop_background_in_words(standin, capfd):
+    assert command.main(["update", "--background"], deps=standin.deps) == 0
+    standin.ctx.console.file.truncate(0)
+    standin.ctx.console.file.seek(0)
+    assert command.main(["stop", "--background"], deps=standin.deps) == 0
+    assert standin.ctx.console.file.getvalue().splitlines() == [
+        "Stopping the update in the background. This can take a minute.",
+        "The update has stopped. The containers were left as they are.",
+        f"To go on with it, run: {OWN} update --background",
+    ]
+
+
+@pytest.mark.parametrize("ok", [True, False])
+def test_stop_background_does_not_claim_a_run_that_ended_by_itself(machine, monkeypatch, capfd, ok):
+    m = machine()
+    ended = {"flow": "install", "state": "finished", "result": {"ok": ok, "status": {}}}
+    monkeypatch.setattr(background, "stop", lambda _state: {**ended, "go_on_with": None})
+    assert command.main(["stop", "--background"], deps=m.deps) == 0
+    said = m.ctx.console.file.getvalue().splitlines()
+    assert said[0] == "The install had ended by itself before it could be stopped."
+    assert said[1:] == [f"To see how it went, run: {OWN} status"]
+    _, doc, _ = run_json(["stop", "--background", "--json"], m.deps, capfd)
+    assert doc["run"]["result"] == {"ok": ok}
+
+
+def test_stop_background_that_takes_too_long_is_an_error_card(machine, monkeypatch, capfd):
+    m = machine()
+
+    def stop(_state):
+        raise SetupError("EMB-99", "The update is still ending.", "Look again.")
+
+    monkeypatch.setattr(background, "stop", stop)
+    code, doc, _ = run_json(["stop", "--background", "--json"], m.deps, capfd)
+    assert (code, doc["kind"]) == (1, "stop-result")
+    assert doc["error"]["summary"] == "The update is still ending."
+
+
+def test_the_command_to_go_on_with_an_install_gives_the_same_answers(standin, capfd):
+    answers = ["--answer", "updates=off"]
+    run_json(["install", *answers, "--background", "--json"], standin.deps, capfd)
+    kept = copy_of(standin).read_text()
+    _, doc, _ = run_json(["stop", "--background", "--json"], standin.deps, capfd)
+    argv = shlex.split(doc["run"]["go_on_with"])[1:]
+    code, again, _ = run_json([*argv, "--json"], standin.deps, capfd)
+    assert (code, again["already_running"]) == (0, False)
+    assert copy_of(standin).read_text() == kept
+
+
+@pytest.mark.parametrize("fails", [True, False])
+def test_an_update_whose_claude_tools_fail_their_check_warns(machine, capfd, fails):
+    """The code and the data are new, so it is done; the card is in a field of its own."""
+    m = machine()
+    m.deps["run_import"] = lambda *_a, **_k: {"mode": "diffs", "applied": 0}
+    if fails:
+        m.deps["smoke_test_server"] = lambda: ("missing-tools", "kg_path")
+    code, doc = _update(m, capfd)
+    assert (code, doc["exit_code"], doc["ok"], doc["errors"]) == (0, 0, True, [])
+    if not fails:
+        assert doc["warnings"] == []
+        return
+    [card] = doc["warnings"]
+    assert (card["code"], card["flow"]) == ("EMB-52", "update") and "kg_path" in card["summary"]
+    assert card["fix"] and card["at"]
+    assert "Claude tools: server check failed (missing-tools) — see EMB-52 below" in doc["receipt"]
+
+
+def test_an_update_that_stops_before_the_check_has_no_warnings(machine, capfd):
+    m = machine()
+    m.deps["compose_up"] = _refuses
+    code, doc = _update(m, capfd)
+    assert (code, doc["ok"], doc["warnings"]) == (1, False, [])
+    assert [card["code"] for card in doc["errors"]] == ["EMB-31"]
+
+
+def _refuses(_console):
+    raise SetupError("EMB-31", "no", "do")
+
+
+def _other_shell(m, monkeypatch, *, claude, found):
+    """The same machine, asked from a shell with another PATH."""
+    ours = m.ctx.home / ".local" / "bin"
+    env = {**m.ctx.env, "SHELL": "/bin/zsh", "PATH": f"{ours}:/usr/bin" if found else "/usr/bin"}
+
+    def which(name):
+        return "/usr/bin/claude" if claude and name == "claude" else None
+
+    ctx = dataclasses.replace(m.ctx, env=env, which=which)
+    monkeypatch.setattr(EngineContext, "production", classmethod(lambda cls, *a, **k: ctx))
+
+
+def test_the_command_to_go_on_is_accepted_in_another_shell(standin, capfd, monkeypatch):
+    """What the first shell asked, and what the other two don't, is kept for the next one."""
+    root = standin.ctx.repo_root
+    monkeypatch.chdir(root.parent)
+    _other_shell(standin, monkeypatch, claude=True, found=False)
+    argv = ["install", "--background", "--json", "--answer", "updates=off"]
+    argv += ["--answer", "claude_code=yes", "--answer", "path_entry=no"]
+    argv += ["--answer", f"install_dir={root.name}"]
+    code, _, _ = run_json(argv, standin.deps, capfd)
+    assert code == 0
+    kept = json.loads(copy_of(standin).read_text())
+    assert (kept["claude_code"], kept["path_entry"]) == ("yes", "no")
+    monkeypatch.chdir(ROOT)
+    for claude, found in ((False, True), (True, True), (False, False), (True, False)):
+        _, doc, _ = run_json(["stop", "--background", "--json"], standin.deps, capfd)
+        _other_shell(standin, monkeypatch, claude=claude, found=found)
+        argv = shlex.split(doc["run"]["go_on_with"])[1:]
+        code, again, _ = run_json([*argv, "--json"], standin.deps, capfd)
+        assert (code, again.get("error")) == (0, None), (claude, found)
+        assert json.loads(copy_of(standin).read_text()) == kept

@@ -14,7 +14,8 @@ from consumer import state_paths
 from consumer.releases import state as release_state
 from installer import desktop, disk_room, docker_ladder, install_record, preflight, stack
 from installer import state as install_state
-from installer.docker_probe import find_runtimes, rank_runtimes, runtime_name
+from installer.docker_case import runtime_name
+from installer.docker_probe import find_runtimes, rank_runtimes
 from installer.runner import RunResult
 
 OK, WARN, MISSING = "OK", "WARN", "MISSING"
@@ -141,6 +142,8 @@ def _runtime_finding(rt, key, name, others, another_works):
     if rt.supported and rt.answering:
         return Finding(key, label, OK, f"{name}, running", True, evidence)
     state = NOT_RUNNING if rt.supported else NOT_SUPPORTED
+    if rt.gone or (rt.case is not None and rt.case.install_first):
+        state = MISSING  # only its command or its context is left
     if rt.refuses_user:
         state = WARN  # it runs, only not for this user
     ok = None if another_works else False  # one is enough: a spare that is off hurts nothing

@@ -561,9 +561,13 @@ def test_history_table_says_when_empty_and_lists_runs(capsys):
         tmp_state(), flow="install", ok=False, code=None, started=now, finished=now,
         actor="you", points=None, entities=None, stopped=True,
     )  # fmt: skip
+    history.record(
+        tmp_state(), flow="tools", ok=True, code=None, started=now, finished=now,
+        actor="you", points=None, entities=None, warnings=["EMB-52"],
+    )  # fmt: skip
     assert run(["history"], Recorder(state=ALL_GOOD)) == 0
     out = capsys.readouterr().out
-    assert "FAILED EMB-30" in out
+    assert "FAILED EMB-30" in out and "OK, EMB-52" in out
     [stopped] = [line for line in out.splitlines() if "install" in line]
     assert "stopped" in stopped and "FAILED" not in stopped
 

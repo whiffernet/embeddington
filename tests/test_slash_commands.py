@@ -158,7 +158,7 @@ def test_update_quotes_the_receipt_as_the_code_prints_it():
     assert '"already current"' in body and "Data:     already current" in quiet
     assert cli._OUTCOME_WORDS["up-to-date"] == "already current"  # a release's line says so
     failed = cli._update_receipt(did, 1, 1, False, None, "/clone", smoke=("timeout", ""))
-    assert "see EMB-52 above" in body and "see EMB-52 above" in failed
+    assert "see EMB-52 below" in body and "see EMB-52 below" in failed
 
 
 def test_update_tells_when_the_new_code_could_not_be_fetched(machine, capfd):  # noqa: F811

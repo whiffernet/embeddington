@@ -27,6 +27,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widget import Widget
 from textual.widgets import Button, Static
 
+from installer.tui.beside import beside_run
 from installer.tui.bridge import BridgeError, PathCheck, SettingView, human_size, one_line
 from installer.tui.control.common import (
     BUSY_TEXT,
@@ -133,15 +134,16 @@ class PathsTab(VerticalScroll):
             self.app.close_for_uninstall()
 
     def _refused(self) -> bool:
-        """Say so when a run is going on any tab, or something is being saved."""
+        """Say so when a run is going, here or in the background, or something is being saved."""
         if getattr(self.screen, "flow_running", False):
             why = BUSY_TEXT
         elif any(w.group in WRITERS and not w.is_finished for w in self.app.workers):
             why = SAVING_TEXT
         else:
-            return False
-        self.app.notify(why, markup=False)
-        return True
+            why = beside_run(self.bridge)
+        if why is not None:
+            self.app.notify(why, markup=False)
+        return why is not None
 
     # ---- reading ------------------------------------------------------------------
 

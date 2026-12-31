@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from consumer.releases import errors
-from consumer.releases.lock import install_lock, install_lock_path
+from consumer.releases.lock import install_lock, install_lock_path, install_lock_taken
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -91,3 +91,22 @@ def test_lock_file_with_looser_mode_is_tightened(tmp_path):
         pass
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert path.exists()  # left in place after release
+
+
+def test_whether_another_process_holds_it_can_be_told_without_taking_it(tmp_path):
+    from tests.releases import fixtures as fx
+
+    assert not install_lock_taken(tmp_path / "never-installed")
+    assert not install_lock_taken(tmp_path)
+    assert list(tmp_path.iterdir()) == []
+    with fx.lock_held_by_another_process(tmp_path):
+        assert install_lock_taken(tmp_path)
+    assert not install_lock_taken(tmp_path)
+    with install_lock(tmp_path):
+        assert not install_lock_taken(tmp_path)  # this process isn't in its own way
+
+
+def test_a_lock_that_cannot_be_looked_at_is_not_a_free_one(tmp_path):
+    install_lock_path(tmp_path).symlink_to(install_lock_path(tmp_path))
+    with pytest.raises(OSError):
+        install_lock_taken(tmp_path)

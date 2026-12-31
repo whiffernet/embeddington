@@ -70,6 +70,7 @@ it:
 | `releases/NAME.restoring`       | Present while an add or drop of NAME runs; one left behind means it stopped part way                                                             |
 | `releases/backups/`             | A migrate's backup and the drops' journals ([the verbs](commands.md#the-verbs))                                                                  |
 | `install.lock`                  | Held while an update or a release change runs ([EMB-94](troubleshooting.md#emb-94))                                                              |
+| `setup.lock`                    | Held while `install.sh` gets the code and sets up the Python environment ([EMB-94](troubleshooting.md#emb-94))                                   |
 | `.cursor`                       | A single-release install's cursor                                                                                                                |
 | `legacy_retires_on`             | On a single-release install, the day its feed stops updating, when the feed names one (otherwise it is 2027-03-10)                               |
 | `work/`                         | Download scratch                                                                                                                                 |

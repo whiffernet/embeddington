@@ -18,30 +18,13 @@ or reconfigures anything. Two rules hold throughout:
 
 import json
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-# `timeout(1)`'s convention, reused so a timed-out probe is distinguishable from both
-# success and the rc 127 that runner.run returns for a missing binary.
-RC_TIMEOUT = 124
+from installer import docker_case
+from installer.docker_case import RC_TIMEOUT, find_docker_binaries
 
 DEFAULT_INFO_TIMEOUT = 20
-
-# Where a docker CLI lives when it is installed but not on this shell's PATH. Ordered
-# most- to least-specific; "~" is resolved against the caller's home. This list only
-# decides what to STAT — a path that isn't on disk is never mentioned to the user.
-CANDIDATE_PATHS = (
-    "~/.orbstack/bin/docker",  # OrbStack (PATH comes from a shell-init edit)
-    "~/.rd/bin/docker",  # Rancher Desktop
-    "~/.docker/bin/docker",  # recent Docker Desktop
-    "/usr/local/bin/docker",  # Docker Desktop's symlink, Colima on Intel
-    "/opt/homebrew/bin/docker",  # Homebrew on Apple silicon (Colima's client)
-    "/Applications/Docker.app/Contents/Resources/bin/docker",  # Desktop, symlinks declined
-    "/Applications/OrbStack.app/Contents/MacOS/xbin/docker",  # OrbStack, never opened yet
-    "/usr/bin/docker",  # distro packages
-)
-
-BIN_ENV_VAR = "EMBEDDINGTON_DOCKER_BIN"
 
 
 @dataclass(frozen=True)
@@ -67,43 +50,6 @@ def stderr_tail(text, lines=3):
     return "\n".join(kept[-lines:]).strip()
 
 
-def find_docker_binaries(*, exists, home, env):
-    """Every docker CLI on disk, most- to least-specific, for when `which` came back empty.
-
-    Args:
-        exists: callable(Path) -> bool (production: Path.exists).
-        home: the user's home directory, used to resolve the "~" candidates.
-        env: environment mapping; an explicit BIN_ENV_VAR override comes first.
-
-    Returns:
-        Every candidate that exists, deduplicated by resolved path (a symlink and its
-        target are one binary). Empty means "we found nothing", which callers must
-        render as a question, never as a suggested location.
-    """
-    home = Path(home)
-    override = (env or {}).get(BIN_ENV_VAR, "").strip()
-    candidates = ([override] if override else []) + list(CANDIDATE_PATHS)
-    found, seen = [], set()
-    for raw in candidates:
-        # A stale override falls through to sensing rather than dead-ending the run.
-        path = home / raw[2:] if raw.startswith("~/") else Path(raw)
-        if not exists(path):
-            continue
-        try:
-            key = path.resolve()
-        except OSError:
-            key = path
-        if key not in seen:
-            seen.add(key)
-            found.append(path)
-    return found
-
-
-def find_docker_binary(*, exists, home, env):
-    """The first docker CLI on disk, or None. See `find_docker_binaries`."""
-    return next(iter(find_docker_binaries(exists=exists, home=home, env=env)), None)
-
-
 # At most this many `info` probes per sensing run, across every binary and context. Each
 # can cost its full timeout against a wedged daemon, so the total is what bounds the wait.
 INFO_PROBE_BUDGET = 6
@@ -127,7 +73,10 @@ class Runtime:
         supported: False for runtimes we don't run the stack on yet.
         detail: A short plain-words note.
         refuses_user: True when it runs and only this user may not use it: they aren't in the
-            ``docker`` group (Linux and WSL2; see `refuses_this_user`).
+            ``docker`` group (Linux and WSL2; see `docker_case.refuses_this_user`).
+        case: Why no container runtime can be used. Only on the one docker is set to use, and
+            only when that doesn't answer.
+        gone: True when only its command or its context is left on this computer.
     """
 
     name: str
@@ -141,56 +90,8 @@ class Runtime:
     supported: bool
     detail: str
     refuses_user: bool = False
-
-
-# What people call each runtime. ``unknown`` is a docker command that isn't known to belong
-# to one of the others, so all that can be said about it is that it is docker.
-RUNTIME_NAMES = {
-    "orbstack": "OrbStack",
-    "docker-desktop": "Docker Desktop",
-    "colima": "Colima",
-    "rancher-desktop": "Rancher Desktop",
-    "docker-engine": "Docker Engine",
-    "podman": "Podman",
-    "unknown": "docker",
-}
-
-
-def runtime_name(name):
-    """The name people know a runtime by, for display.
-
-    Args:
-        name: A `Runtime.name`, such as ``docker-desktop``.
-
-    Returns:
-        Its display name, or ``name`` itself for one not in `RUNTIME_NAMES`.
-    """
-    return RUNTIME_NAMES.get(name, name)
-
-
-def _name_runtime(context, binary, platform, said=""):
-    """Name a runtime by its context, then by where its binary lives, then by what it dialed."""
-    ctx = (context or "").lower()
-    if ctx.startswith("orbstack"):
-        return "orbstack"
-    if ctx.startswith("desktop"):
-        return "docker-desktop"
-    if ctx.startswith("colima"):
-        return "colima"
-    if ctx.startswith("rancher-desktop"):
-        return "rancher-desktop"
-    if ctx == "default" and platform in ("linux", "wsl2"):
-        return "docker-engine"
-    path = str(binary)
-    if ".orbstack" in path or "OrbStack.app" in path:
-        return "orbstack"
-    if ".rd/" in path:
-        return "rancher-desktop"
-    if "Docker.app" in path or ".docker/bin" in path:
-        return "docker-desktop"
-    if platform in ("linux", "wsl2") and _ENGINE_SOCKET in said.lower():
-        return "docker-engine"
-    return "unknown"
+    case: docker_case.Case | None = None
+    gone: bool = False
 
 
 def _contexts(run, binary):
@@ -254,23 +155,31 @@ def find_runtimes(ctx, *, clock=None):
             seen.add(key)
             binaries.append(path)
 
-    runtimes, probes = [], 0
+    def named(context, binary, said=""):
+        return docker_case.name_of(
+            context, binary, said, platform=ctx.platform, which=ctx.which, exists=ctx.exists
+        )
+
+    runtimes, probes, first = [], 0, None
     for path in binaries:
         binary = str(path)
         listed = _contexts(ctx.run, binary)
         compose = _compose_version(ctx.run, binary)
         if listed is None:
             # A hung `context ls` is a runtime that didn't answer; it spends no info probe.
+            first = first or ("", RC_TIMEOUT, binary, None)
             runtimes.append(
                 Runtime(
-                    _name_runtime(None, binary, ctx.platform), binary, None, True, False,
+                    named(None, binary), binary, None, True, False,
                     None, None, compose, True, "no answer in time",
                 )
             )  # fmt: skip
             continue
         contexts = listed or [(None, True)]
+        chosen = contexts[0][0]  # the current one comes first
         for name, current in contexts:
             answering, ms, server, detail, said = False, None, None, "didn't answer", ""
+            rc = RC_TIMEOUT
             if probes >= INFO_PROBE_BUDGET:
                 detail = "not probed (probe limit reached)"
             else:
@@ -278,7 +187,8 @@ def find_runtimes(ctx, *, clock=None):
                 cmd = [binary]
                 if name is not None:
                     cmd += ["--context", name]
-                cmd += ["info", "--format", "{{.ServerVersion}}"]
+                plain = [*cmd, "info"]
+                cmd = [*plain, "--format", "{{.ServerVersion}}"]
                 started = clock()
                 try:
                     res = ctx.run(cmd, timeout=INFO_PROBE_TIMEOUT)
@@ -286,7 +196,7 @@ def find_runtimes(ctx, *, clock=None):
                     res = None
                     detail = "no answer in time"
                 if res is not None:
-                    said = res.err or ""
+                    said, rc = docker_case.what_it_said(res), res.rc
                 # The version, not only rc: Docker 23 to 28.0 ends an `info` that has a format
                 # with 0 when nothing answered it, and says so on stderr alone.
                 if res is not None and res.rc == 0 and res.out.strip():
@@ -294,16 +204,27 @@ def find_runtimes(ctx, *, clock=None):
                     ms = round((clock() - started) * 1000)
                     server = res.out.strip()
                     detail = "answering"
-                elif res is not None and res.rc == RC_TIMEOUT:
+                elif rc == RC_TIMEOUT:
                     detail = "no answer in time"
+                elif (
+                    name == chosen and not docker_case.says_why(said) and probes < INFO_PROBE_BUDGET
+                ):
+                    # Docker 20.10 keeps the reason to itself when `info` has a format.
+                    probes += 1
+                    try:
+                        said = docker_case.what_it_said(ctx.run(plain, timeout=INFO_PROBE_TIMEOUT))
+                    except subprocess.TimeoutExpired:
+                        detail, rc = "no answer in time", RC_TIMEOUT
+            if name == chosen and not answering:
+                first = first or (said, rc or 1, binary, listed)
             refuses = (
-                not answering and ctx.platform in ("linux", "wsl2") and refuses_this_user(said)
+                not answering and ctx.platform != "darwin" and docker_case.refuses_this_user(said)
             )
             if refuses:
                 detail = "refuses your user"
             runtimes.append(
                 Runtime(
-                    name=_name_runtime(name, binary, ctx.platform, said),
+                    name=named(name, binary, said),
                     binary=binary,
                     context=name,
                     current=current,
@@ -316,6 +237,8 @@ def find_runtimes(ctx, *, clock=None):
                     refuses_user=refuses,
                 )
             )
+    if not any(rt.current and rt.answering for rt in runtimes):
+        runtimes = _with_the_case(ctx, runtimes, first)
     podman = ctx.which("podman")
     if podman:
         runtimes.append(
@@ -326,13 +249,64 @@ def find_runtimes(ctx, *, clock=None):
     return runtimes
 
 
+def _with_the_case(ctx, runtimes, first):
+    """The runtimes, when the one docker is set to use doesn't answer: why, and which are gone.
+
+    Args:
+        ctx: The EngineContext.
+        runtimes: The Runtime list so far.
+        first: ``(what it said, exit code, docker command, contexts)`` for the one docker is set
+            to use, or None without a docker command.
+    """
+    said, rc, binary, listed = first or ("", 127, None, ())
+    case = docker_case.case_of(
+        said, rc=rc, platform=ctx.platform, which=ctx.which, exists=ctx.exists, home=ctx.home,
+        env=ctx.env, binary=binary, contexts=lambda: listed,
+    )  # fmt: skip
+    if not runtimes:
+        # No docker command, and still something to say. Docker Desktop's is a link into what it
+        # mounts in WSL2, for one, which leads nowhere while it is closed.
+        if case.way == docker_case.INSTALL:
+            return []
+        detail = "no docker command was found for it"
+        return [
+            Runtime(
+                case.name, "docker", None, True, False, None, None, None, True, detail, case=case
+            )
+        ]
+    out = []
+    for rt in runtimes:
+        gone = not rt.answering and not rt.refuses_user and docker_case.is_gone(case, rt.name)
+        if gone:
+            detail = "only the docker command was found"
+            if rt.name not in ("docker-engine", "unknown"):
+                detail = "not found, though docker still has a context for it"
+            rt = replace(rt, gone=True, detail=detail)
+        out.append(rt)
+    # Only a Docker that the group is for refuses a user in the sense of `Runtime.refuses_user`.
+    refuses = out[0].refuses_user and case.way == docker_case.JOIN_GROUP
+    return [replace(out[0], case=case, refuses_user=refuses), *out[1:]]
+
+
+def case_in(runtimes):
+    """Why no runtime can be used as docker is set up now, or None when one answers.
+
+    Args:
+        runtimes: Runtime list from `find_runtimes`.
+
+    Returns:
+        The `docker_case.Case`.
+    """
+    return next((rt.case for rt in runtimes if rt.case is not None), None)
+
+
 def rank_runtimes(runtimes):
     """Order runtimes so the one that actually answers comes first.
 
     Supported and answering first (the current context, then the quickest), then
     supported ones that are installed but silent (one with a name before a docker command
-    that isn't known to have a runtime), then unsupported ones. A runtime that is merely
-    first on disk gains nothing from that.
+    that isn't known to have a runtime), then unsupported ones. A runtime that is merely first
+    on disk gains nothing from that.
 
     Args:
         runtimes: Runtime list from `find_runtimes`.
@@ -352,16 +326,22 @@ def rank_runtimes(runtimes):
 
 
 def installed(runtimes, name):
-    """Whether a runtime is on this machine, answering or not.
+    """Whether a runtime is on this machine, so that installing it again wouldn't help.
 
     Args:
         runtimes: Runtime list from `find_runtimes`.
         name: A `Runtime.name`, such as ``orbstack``.
 
     Returns:
-        True when one of them has that name.
+        True when one of them has that name. When none can be used it is `docker_case` that says
+        what is here; one whose install brings the missing docker command then doesn't count.
     """
-    return any(rt.name == name for rt in runtimes)
+    case = case_in(runtimes)
+    if case is None:
+        return any(rt.name == name for rt in runtimes)
+    if case.way == docker_case.GET_COMMAND and case.install == name:
+        return False
+    return name in case.installed or any(rt.name == name and rt.answering for rt in runtimes)
 
 
 def docker_info(run, *, timeout=DEFAULT_INFO_TIMEOUT):
@@ -426,7 +406,7 @@ def diagnose(run, info, *, env=None):
     """
     if info.rc == 0:
         return DockerDiagnosis(reachable=True)
-    tail = stderr_tail(info.err) or stderr_tail(info.out)
+    tail = stderr_tail(docker_case.what_it_said(info)) or stderr_tail(info.out)
     if info.rc == 127:
         return DockerDiagnosis(reachable=False, stderr_tail=tail)
 
@@ -443,26 +423,34 @@ def diagnose(run, info, *, env=None):
     )
 
 
-# Where Docker Engine listens, as docker names it: under /run, or /var/run, which leads there.
-_ENGINE_SOCKET = "/run/docker.sock"
-
-
-def refuses_this_user(said):
-    """Whether docker's own words are that it runs and this user may not use it.
-
-    Only the socket the ``docker`` group opens counts, by its path: a denied config file, an
-    ssh login that failed or somebody else's rootless socket is not fixed by joining the
-    group. The words around the path differ between versions of docker.
+def contexts_of(run):
+    """Docker's contexts, for `docker_case.case_of`.
 
     Args:
-        said: What a failing `docker info` wrote to stderr.
+        run: runner.run-compatible callable.
 
     Returns:
-        True when a line has both "permission denied" and that socket.
+        ``[(name, current)]``, empty for a docker that has none, or None when it didn't list them
+        in time.
     """
-    return any(
-        "permission denied" in line and _ENGINE_SOCKET in line for line in said.lower().splitlines()
-    )
+    return _contexts(run, "docker")
+
+
+def case_for(ctx, result):
+    """`docker_case.case_of` for a docker command of an EngineContext that failed.
+
+    Args:
+        ctx: The EngineContext.
+        result: The command's RunResult.
+
+    Returns:
+        The `docker_case.Case`.
+    """
+    return docker_case.case_of(
+        docker_case.what_it_said(result), rc=result.rc, platform=ctx.platform, which=ctx.which,
+        exists=ctx.exists, home=ctx.home, env=ctx.env, binary=ctx.which("docker"),
+        contexts=lambda: contexts_of(ctx.run),
+    )  # fmt: skip
 
 
 def short_detail(diag):

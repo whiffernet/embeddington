@@ -854,6 +854,7 @@ def test_a_finished_run_is_in_the_document_without_its_own_status(tmp_path, last
         "last_line": None,
         "log": str(tmp_path / "state" / "run.log"),
         "result": {"schema": 1, "kind": "install-result", "ok": True},
+        "go_on_with": None,
     }
 
 
@@ -877,6 +878,15 @@ def test_a_run_that_did_not_go_well_gets_one_line(tmp_path, last_run, result, ho
     last_run(result=result)
     log = tmp_path / "state" / "run.log"
     assert rendered(tmp_path) == [f"Run:      ✗ the last background install {how}; see {log}"]
+
+
+def test_a_stopped_run_says_how_to_go_on(tmp_path, last_run):
+    last_run()
+    go_on = collect(tmp_path)["run"]["go_on_with"]
+    assert go_on.endswith("embeddington install")
+    out = Console(file=io.StringIO(), force_terminal=False, width=40)
+    status.render_status(out, collect(tmp_path))
+    assert f"To go on, run: {go_on}\n" in out.file.getvalue()  # in one piece, to copy
 
 
 @pytest.mark.parametrize("exit_code", [0, 3], ids=["done", "waiting"])

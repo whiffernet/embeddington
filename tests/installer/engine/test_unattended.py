@@ -242,7 +242,7 @@ def emb20(ctx, *, platform, os_release="", propose=None, brew=True):
 
 def test_emb20_under_yes_names_the_approve_id(ctx_factory):
     ctx = ctx_factory(assume_yes=True, run=no_runtime, platform="darwin")
-    ctx = dataclasses.replace(ctx, which=lambda n: "/opt/homebrew/bin/brew")
+    ctx = dataclasses.replace(ctx, which={"brew": "/opt/homebrew/bin/brew"}.get)
     queue = cli._ProposalQueue(lambda: ctx)
     err = emb20(ctx, platform="macos", propose=queue.propose)
     assert err.code == "EMB-20"

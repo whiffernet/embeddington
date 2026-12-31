@@ -48,6 +48,14 @@ def docker_and_systemctl(name):
     return f"/usr/bin/{name}" if name in ("docker", "systemctl") else None
 
 
+ORBSTACK_APP = "/Applications/OrbStack.app"
+
+
+def there(*files):
+    """An `exists` for a computer with these files."""
+    return lambda path: str(path) in files
+
+
 def brew_only(name):
     return "/opt/homebrew/bin/brew" if name == "brew" else None
 
@@ -215,7 +223,11 @@ def test_macos_without_brew_is_emb22():
 
 def test_macos_orbstack_consented_install_runs_brew_then_waits():
     run = FakeRun([ABSENT, OK, DOWN, UP, OK])  # info, brew install, poll, poll, compose
-    ensure(run, which=brew_only, answers=("o", "y", ""))
+
+    def installed(path):  # the app is there once Homebrew has run
+        return len(run.calls) > 1 and str(path) == ORBSTACK_APP
+
+    ensure(run, which=brew_only, answers=("o", "y", ""), exists=installed)
     brew_call = run.calls[1]["cmd"]
     assert brew_call[:2] == ["brew", "install"] and "orbstack" in brew_call
     assert run.calls[1]["stream"] is True  # user watches the install live
@@ -338,8 +350,9 @@ def waited(said, *, platform, first=None, assume_yes=True, answers=()):
     """How the ladder ends when docker is installed and says this until the time is up."""
     run = FakeRun([first or said, *NO_CONTEXT] + [said] * 50)
     return ensure_with_console(
-        run, platform=platform, assume_yes=assume_yes, which=docker_and_systemctl, answers=answers
-    )[1]
+        run, platform=platform, assume_yes=assume_yes, which=docker_and_systemctl, answers=answers,
+        exists=there("/usr/bin/dockerd"),
+    )[1]  # fmt: skip
 
 
 GROUP_COMMAND = "sudo usermod -aG docker $USER"
@@ -385,7 +398,7 @@ def waited_words(said, *, platform):
 
 def test_a_docker_that_refuses_after_it_was_started_is_told_by_its_last_words():
     """The first answer is from before the start, and says that nothing runs."""
-    err = waited(REFUSED, platform="linux", first=DOWN, assume_yes=False, answers=("n", ""))
+    err = waited(REFUSED, platform="linux", first=DOWN, assume_yes=False, answers=("n", "", "n"))
     assert err.friendly.startswith("Docker is running, but it refuses your user")
     assert "docker said: permission denied" in err.friendly and "Cannot connect" not in err.friendly
 
@@ -408,17 +421,8 @@ def test_a_docker_that_refuses_after_it_was_started_is_told_by_its_last_words():
             ),
         ),
         ("linux", RunResult(1, "", "t@10.0.0.2: Permission denied (publickey).")),
-        (
-            "linux",
-            RunResult(
-                1,
-                "",
-                "permission denied while trying to connect to the docker API at "
-                "unix:///run/user/1000/docker.sock",
-            ),
-        ),
     ],
-    ids=["a-mac", "down", "down-in-wsl", "its-config-file", "ssh", "somebody-elses-rootless"],
+    ids=["a-mac", "down", "down-in-wsl", "its-config-file", "ssh"],
 )
 def test_every_other_daemon_that_does_not_answer_keeps_its_words(platform, said):
     err = waited(said, platform=platform)
@@ -427,6 +431,17 @@ def test_every_other_daemon_that_does_not_answer_keeps_its_words(platform, said)
         f"The Docker daemon didn't answer within 10 seconds.\n\ndocker said: {said.err}"
     )
     assert err.fix == STARTS_IT
+
+
+def test_a_denied_rootless_socket_is_not_for_the_group_and_the_engine_is_named():
+    said = (
+        "permission denied while trying to connect to the docker API at "
+        "unix:///run/user/1000/docker.sock"
+    )
+    err = waited(RunResult(1, "", said), platform="linux")
+    assert err.code == "EMB-21" and said in err.friendly and "usermod" not in err.fix
+    assert "If Docker Engine is the one that runs" in err.fix
+    assert "`docker context use default`" in err.fix
 
 
 def test_a_no_to_the_check_with_sudo_still_ends_in_the_group():
@@ -458,7 +473,7 @@ def test_the_card_for_a_refused_user_is_in_the_troubleshooting_page():
 @pytest.mark.parametrize("added", [True, False])
 def test_the_group_offer_ends_in_the_same_words_as_the_unattended_card(added):
     """With the command only for who hasn't just run it."""
-    run = FakeRun([REFUSED, *NO_CONTEXT, OK, REFUSED, REFUSED, OK, OK])
+    run = FakeRun([DOWN, *NO_CONTEXT, OK, REFUSED, REFUSED, OK, OK])
     # info, two probes, start, poll, poll(timeout), sudo docker info, usermod
     answers = ("y", "y", "y" if added else "n")  # start, diagnostic, usermod
     _, err = ensure_with_console(run, platform="linux", which=docker_and_systemctl, answers=answers)
@@ -621,7 +636,10 @@ def test_stale_context_is_named_before_the_user_is_told_to_wait():
     dialing a socket that no longer exists. Telling them to start it wastes the wait."""
     run = FakeRun([DOWN, CTX_INSPECT, CTX_LS, UP, OK])
     out, err = ensure_with_console(
-        run, which=lambda n: "/usr/local/bin/docker" if n == "docker" else None, answers=("",)
+        run,
+        which=lambda n: "/usr/local/bin/docker" if n == "docker" else None,
+        answers=("",),
+        exists=there(ORBSTACK_APP),
     )
     assert err is None
     assert "unix:///Users/u/.docker/run/docker.sock" in out
@@ -636,6 +654,7 @@ def test_emb21_carries_the_endpoint_and_the_context_hint():
         which=lambda n: "/usr/local/bin/docker" if n == "docker" else None,
         answers=("",),
         wait_seconds=10,
+        exists=there(ORBSTACK_APP),
     )
     assert err.code == "EMB-21"
     assert "unix:///Users/u/.docker/run/docker.sock" in err.friendly

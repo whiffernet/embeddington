@@ -39,7 +39,7 @@ def _ctx(ctx_factory, *, platform="darwin", brew=True, run=None):
     return dataclasses.replace(
         ctx,
         which=lambda n: BREW if (n == "brew" and brew) else None,
-        exists=lambda p: str(p) == "/usr/bin/docker",
+        exists=lambda p: str(p) in ("/usr/bin/docker", "/Applications/OrbStack.app"),
     )
 
 
@@ -49,7 +49,8 @@ def test_runtime_install_is_registered_preview_first():
 
 
 def test_runtime_install_preview_lists_exact_commands(ctx_factory, monkeypatch):
-    mac = RuntimeInstall().preview(_ctx(ctx_factory), {"runtime": "orbstack"})
+    mac = dataclasses.replace(_ctx(ctx_factory), exists=lambda _p: False)
+    mac = RuntimeInstall().preview(mac, {"runtime": "orbstack"})
     assert mac.steps == ["brew install --cask orbstack"]
     assert mac.undo == "brew uninstall --cask orbstack"
     monkeypatch.setattr(appliers, "_read_os_release", lambda: UBUNTU)
@@ -60,8 +61,9 @@ def test_runtime_install_preview_lists_exact_commands(ctx_factory, monkeypatch):
 
 
 def test_runtime_install_refused_without_brew(ctx_factory):
+    mac = dataclasses.replace(_ctx(ctx_factory, brew=False), exists=lambda _p: False)
     with pytest.raises(SetupError) as err:
-        RuntimeInstall().preview(_ctx(ctx_factory, brew=False), {"runtime": "orbstack"})
+        RuntimeInstall().preview(mac, {"runtime": "orbstack"})
     assert err.value.code == "EMB-72" and "Homebrew" in err.value.friendly
 
 

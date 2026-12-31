@@ -11,6 +11,7 @@ nothing read from one reaches the terminal without `installer.engine.display`, a
 approval screen shows the preview rebuilt from the machine, never the stored one.
 """
 
+import contextlib
 import dataclasses
 import json
 import re
@@ -19,7 +20,7 @@ from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from pathlib import Path
 
-from installer import declined, path_shim, runlog, ui
+from installer import background, declined, path_shim, runlog, ui
 from installer.engine import (
     appliers,  # noqa: F401 - importing it registers the built-ins
     cards,
@@ -512,8 +513,10 @@ def apply_prepared(ctx, prepared):
 
     Raises:
         NeedsPerson: When ``ctx.interactive`` is false.
-        SetupError: EMB-72 when the preview rebuilt now differs from the one the person
-            saw (nothing is applied); EMB-81 when the proposal isn't waiting any more;
+        SetupError: EMB-94 while an install or update goes on in the background (nothing is
+            applied, and the proposal still waits); EMB-72 when the preview rebuilt now differs
+            from the one the person saw (nothing is applied); EMB-81 when the proposal isn't
+            waiting any more;
             EMB-82 (or the applier's own error) when applying failed, after the proposal
             is marked failed. An applier that raises anything else is a bug: the proposal
             is marked failed and EMB-99 is raised.
@@ -521,6 +524,10 @@ def apply_prepared(ctx, prepared):
     proposal = prepared.proposal
     if not ctx.interactive:
         raise NeedsPerson(proposal.id, ctx.env)
+    # The app and `approve` both end up here. A person is there, and a release change has its own
+    # lock: where it can't be told whether a run is going, the change goes on.
+    with contextlib.suppress(OSError):
+        background.refuse_beside(ctx.state_dir(), ctx.env, untouched="Nothing was changed.")
     proposal = _waiting(ctx, proposal.id)
     change = _change(proposal.kind)
     pinned = _pin(ctx, prepared.pinned_now)

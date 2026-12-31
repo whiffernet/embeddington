@@ -11,7 +11,8 @@ it is deliberately thin: ``check``, ``update``, ``start`` and ``uninstall`` map 
 in Pending; ``--plan`` wins over both). With no subcommand it opens the wizard on a
 terminal and prints the status report anywhere else.
 ``install`` with answers, and ``update``, take ``--background``: the run goes on in a process
-of its own, and ``status`` says how it is going (`installer.background`).
+of its own, and ``status`` says how it is going (`installer.background`). ``stop --background``
+ends that run, and leaves the containers alone.
 ``update`` and ``start`` with no terminal on stdin run unattended, exactly as with ``--yes``.
 
 Which front end opens (bare ``embeddington``, and ``install`` with no plan or answers flags)
@@ -77,6 +78,11 @@ def _build_parser():
                 help="run it on its own, as --yes; embeddington status says how it is going",
             )
     p = sub.add_parser("stop", help="stop the containers (your data stays)")
+    p.add_argument(
+        "--background",
+        action="store_true",
+        help="stop the install or update that runs in the background, not the containers",
+    )
     p.add_argument("--json", action="store_true", help="print one JSON document")
     p = sub.add_parser("uninstall", help="remove embeddington (asks before deleting anything)")
     p.add_argument("--yes", action="store_true", help="unattended: skips the plain questions")
@@ -387,6 +393,8 @@ def _dispatch(args, console, repo_root, deps, input_fn):
         ctx = EngineContext.production(repo_root, assume_yes=True, json_mode=args.json)
         if args.command == "update":
             return verbs.update_background_verb(args, ctx)
+        if args.command == "stop":
+            return verbs.stop_background_verb(args, ctx)
         return verbs.install_background_verb(args, ctx)
 
     if args.command == "install" and args.plan:

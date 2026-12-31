@@ -19,6 +19,7 @@ from rich.console import Console
 
 from consumer import state_paths
 from installer import (
+    background,
     cli,
     command,
     cron,
@@ -28,7 +29,7 @@ from installer import (
     path_shim,
     runner,
 )
-from installer.claude_step import USER_SCOPE_NAME
+from installer.claude_step import USER_SCOPE_NAME, WiringResult
 from installer.docker_probe import Runtime
 from installer.engine import appliers, cards, history, jsonout, pending, plan, settings
 from installer.engine.context import EngineContext
@@ -39,7 +40,9 @@ from tests.installer.engine.test_appliers_schedule import MacRun
 from tests.installer.test_cli import ALL_GOOD, FRESH, Recorder, make_deps
 
 UBUNTU = 'ID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n'
-RESULT_KEYS = {"schema", "kind", "ok", "exit_code", "receipt", "pending", "errors", "status"}
+RESULT_KEYS = {"schema", "kind", "ok", "exit_code", "receipt", "pending", "errors", "status"} | {
+    "warnings"
+}
 STATUS_KEYS = {
     "schema", "install_path", "version", "stack", "updates", "claude", "fix", "notices", "run",
 }  # fmt: skip
@@ -247,6 +250,7 @@ def ladder_colima_text():
             wait_seconds=0,
             exists=lambda _p: False,
             env={},
+            home="/home/t",
         )
     text = out.file.getvalue()
     return text[text.index("Colima needs") :].rstrip().splitlines(), exc.value.fix
@@ -863,9 +867,9 @@ def _mac_install(box):
 ASKED = ("updates=on", "updates_time=07:30", "path_entry=yes", "claude_desktop=config")
 
 
-def _answer_update(b, monkeypatch, capsys):
+def _answer_update(b, monkeypatch, capsys, *more):
     argv = ["install", "--json"]
-    for item in ("mode=update", *ASKED):
+    for item in ("mode=update", *ASKED, *more):
         argv += ["--answer", item]
     code = answers_main(b, monkeypatch, argv)
     return code, json.loads(capsys.readouterr().out)
@@ -1293,3 +1297,210 @@ def test_a_macs_off_with_an_unreadable_crontab_waits_for_a_person(box):
     apply(b, "updates=off", "path_entry=no")
     assert [p.kind for p in pending.list_proposals(b.ctx)] == ["schedule-remove"]
     assert settings.load(b.ctx).get("updates.enabled") != "off"
+
+
+NO_NEW_CODE = "git pull failed (local changes?) — updating what I can."
+THE_REST = "The rest was updated: the containers, the data and the settings."
+
+
+def test_an_answered_update_without_the_new_code_says_what_was_updated(box, monkeypatch, capsys):
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: _release_update()
+    b.deps["git_pull"] = lambda _console: RunResult(1, "", "Not possible to fast-forward")
+
+    code, doc = _answer_update(b, monkeypatch, capsys)
+
+    assert doc["receipt"][0] == NO_NEW_CODE  # as in an update's own receipt
+    assert doc["receipt"][1].startswith(THE_REST) and " update" in doc["receipt"][1]
+    assert "Updated embeddington." not in doc["receipt"]
+    assert (code, doc["errors"]) == (3, [])  # its proposals wait, as after any update
+
+
+def test_an_answered_update_without_code_or_a_release_claims_neither(box, monkeypatch, capsys):
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: _release_update(failed=("australia",))
+    b.deps["git_pull"] = lambda _console: RunResult(1, "", "Not possible to fast-forward")
+
+    _code, doc = _answer_update(b, monkeypatch, capsys)
+
+    assert doc["receipt"][0] == NO_NEW_CODE
+    assert "The update finished, but a release failed: australia." in doc["receipt"]
+    assert not any(line.startswith(("The rest was", "Updated")) for line in doc["receipt"])
+
+
+def test_an_answered_update_names_the_packages_it_could_not_refresh(box, monkeypatch, capsys):
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: _release_update()
+    b.deps["git_changed_files"] = lambda _pre: ["pyproject.toml"]
+    b.deps["resync_venv"] = lambda _console: RunResult(1, "", "no")
+
+    _code, doc = _answer_update(b, monkeypatch, capsys)
+
+    assert doc["receipt"][0] == "Updated embeddington."
+    assert doc["receipt"][1].startswith("Dependency re-sync failed")
+
+
+@pytest.mark.parametrize("failed", [(), ("australia",)], ids=["tools-only", "a-release-too"])
+def test_an_answered_update_whose_claude_tools_fail_warns(box, monkeypatch, capsys, failed):
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: _release_update(failed=failed)
+    b.deps["smoke_test_server"] = lambda: ("missing-tools", "kg_path")
+
+    code, doc = _answer_update(b, monkeypatch, capsys)
+
+    receipt = doc["receipt"]
+    assert ("Updated embeddington." in receipt) is (not failed)
+    at = receipt.index("A warning: the check of the Claude tools failed.")
+    assert receipt[at + 1].startswith("EMB-52: ") and "kg_path" in receipt[at + 1]
+    assert receipt[at + 2].startswith("To fix it: ")
+    [card] = doc["warnings"]
+    assert card["code"] == "EMB-52" and set(card) == set(cards.card(SetupError("EMB-52", "", "")))
+    assert [c["code"] for c in doc["errors"]] == ["EMB-41"] * len(failed)
+    assert code == doc["exit_code"] == (1 if failed else 3) and doc["ok"] is (not failed)
+    assert [run["warnings"] for run in history.read(b.ctx.state_dir())] == [["EMB-52"]]
+
+
+def test_an_answered_install_has_no_warnings_from_the_check_before_claude_desktop(box):
+    """Desktop's own line says that; only an update checks the tools as a step."""
+    b, _config = desktop_box(box)
+    b.deps["smoke_test_server"] = lambda: ("deps", "no module named mcp")
+    result = apply(b, "claude_desktop=extension", *QUIET)
+    assert (result["exit_code"], result["warnings"]) == (0, [])
+
+
+# --- answers to questions that aren't asked here ---------------------------------------------
+
+
+def shell(b, *, claude=True, path="/usr/bin"):
+    """The same machine from another shell: its PATH, and whether it finds Claude Code."""
+    env = {**b.ctx.env, "SHELL": "/bin/zsh", "PATH": path}
+    which = b.ctx.which
+    b.ctx = dataclasses.replace(
+        b.ctx, env=env, which=lambda name: which(name) if claude or name != "claude" else None
+    )
+    return b
+
+
+def on_path(b):
+    return f"{b.ctx.home / '.local' / 'bin'}:/usr/bin"
+
+
+@pytest.mark.parametrize("claude", [True, False])
+@pytest.mark.parametrize("found", [True, False])
+def test_an_answer_that_another_shell_does_not_ask_for_is_left_out(box, claude, found):
+    b = box()
+    shell(b, claude=claude, path=on_path(b) if found else "/usr/bin")
+    doc = plan_doc(b)
+    asked = {q["id"] for q in doc["questions"]}
+    assert ("claude_code" in asked, "path_entry" in asked) == (claude, not found)
+    got = plan.parse_answers(doc, ["claude_code=yes", "path_entry=yes", "updates=off"])
+    left = {} if claude else {"claude_code": "yes"}
+    left |= {"path_entry": "yes"} if found else {}
+    assert got.left_out == left
+    assert set(got) == asked and got.given == {"claude_code", "path_entry", "updates"} - set(left)
+    receipt = plan.apply_install(b.ctx, doc, got, deps=b.deps)["receipt"]
+    said = [line for line in receipt if line.startswith("Left out")]
+    assert len(said) == (1 if left else 0)
+    for qid in left:
+        assert qid in said[0]
+    if not claude:
+        assert "Claude Code wasn't found" in said[0]
+
+
+def kept_answers(b, **answers):
+    """The answers a run in the background keeps for the run that goes on after it."""
+    copy = background.folder(b.ctx.state_dir()) / "answers.json"
+    copy.write_text(json.dumps(answers))
+    return str(copy)
+
+
+def defaults_named(receipt):
+    return [line for line in receipt if "the default was used" in line]
+
+
+def test_the_receipt_names_the_defaults_that_the_kept_answers_leave_open(box, monkeypatch, capsys):
+    """The first shell didn't find Claude Code, so nobody was asked; this one connects it."""
+    b = box()
+    kept = kept_answers(b, runtime="use", updates="off", path_entry="no")
+    asked = {q["id"]: q["default"] for q in plan_doc(b)["questions"]}
+    assert asked["claude_code"] == "yes"
+    answers_main(b, monkeypatch, ["install", "--answers", kept, "--json"])
+    said = defaults_named(json.loads(capsys.readouterr().out)["receipt"])
+    open_ones = set(asked) - {"runtime", "updates", "path_entry"}
+    assert len(said) == 1 and "claude_code (yes)" in said[0]
+    for qid in open_ones - {"updates_time"}:
+        assert f"{qid} ({asked[qid]})" in said[0]
+    assert "updates_time" not in said[0]  # there is no nightly update to have a time
+    for qid in ("runtime", "updates (", "path_entry"):
+        assert qid not in said[0]
+
+
+def test_a_nightly_time_nobody_gave_is_named(box, monkeypatch, capsys):
+    b = box()
+    answers_main(b, monkeypatch, ["install", "--answers", kept_answers(b, updates="on"), "--json"])
+    said = defaults_named(json.loads(capsys.readouterr().out)["receipt"])
+    assert "updates_time (" in said[0]
+
+
+def test_kept_answers_that_answer_everything_name_no_default(box, monkeypatch, capsys):
+    b = box()
+    everything = {q["id"]: q["default"] for q in plan_doc(b)["questions"]}
+    argv = ["install", "--answers", kept_answers(b, **everything), "--json"]
+    answers_main(b, monkeypatch, argv)
+    assert defaults_named(json.loads(capsys.readouterr().out)["receipt"]) == []
+
+
+def test_answers_a_person_just_gave_name_no_default(box, monkeypatch, capsys, tmp_path):
+    """Only what comes from an earlier run can surprise; the plan was just read otherwise."""
+    b = box()
+    own = tmp_path / "answers.json"
+    own.write_text('{"updates": "off"}')
+    answers_main(b, monkeypatch, ["install", "--answers", str(own), "--json"])
+    assert defaults_named(json.loads(capsys.readouterr().out)["receipt"]) == []
+
+
+def test_an_answer_for_claude_desktop_is_left_out_where_it_is_not_found(box):
+    b = box()
+    got = plan.parse_answers(plan_doc(b), ["claude_desktop=extension"])
+    assert got.left_out == {"claude_desktop": "extension"} and "claude_desktop" not in got
+
+
+@pytest.mark.parametrize("bad", ["claude_code=maybe", "path_entry=extension", "claude_desktop=yes"])
+def test_a_wrong_value_is_refused_also_where_its_question_is_not_asked(box, bad):
+    b = box()
+    shell(b, claude=False, path=on_path(b))
+    with pytest.raises(SetupError) as exc:
+        plan.parse_answers(plan_doc(b), [bad])
+    assert exc.value.code == "EMB-73" and bad.partition("=")[2] in exc.value.friendly
+
+
+def test_what_may_be_left_out_takes_what_its_question_takes(box, monkeypatch):
+    """The values are kept apart from the questions, as the question isn't there to ask."""
+    b = box(platform="darwin", have=("claude", "brew"))
+    shell(b)
+    (b.ctx.home / "Applications" / "Claude.app").mkdir(parents=True)
+    asked = {q["id"]: [o["value"] for o in q["options"]] for q in plan_doc(b)["questions"]}
+    known = {qid: list(values) for qid, (values, _why) in plan.SOMETIMES_ASKED.items()}
+    assert known == {qid: asked.get(qid) for qid in known}
+
+
+@pytest.mark.parametrize("answer", [(), ("claude_code=yes",)], ids=["refreshed", "connected"])
+def test_an_answered_update_that_cannot_move_the_claude_server_warns(
+    box, monkeypatch, capsys, answer
+):
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: _release_update()
+    b.deps["mcp_deps_installed"] = lambda: False
+    error = SetupError("EMB-51", "Moving the MCP server failed.", "Run pip.")
+    failed = WiringResult("failed", "not-run", "not-offered", error=error)
+    b.deps["ensure_claude_wiring"] = lambda _console: failed
+    b.deps["claude_wiring"] = lambda _console, _yes, _input_fn: failed
+
+    _code, doc = _answer_update(b, monkeypatch, capsys, *answer)
+
+    receipt = doc["receipt"]
+    at = receipt.index("A warning: the packages of Claude's server couldn't be installed.")
+    assert receipt[at + 1] == "EMB-51: Moving the MCP server failed."
+    assert receipt[at + 2] == "To fix it: Run pip."
+    assert [card["code"] for card in doc["warnings"]] == ["EMB-51"]
+    assert (doc["ok"], doc["errors"]) == (True, [])

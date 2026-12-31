@@ -51,6 +51,7 @@ what it means for them. Say which `version` they had and have now. In particular
 - **`run.state` is `stopped`**: the update ended before it could finish. Starting it again is safe.
 
 If there is a card in `errors`, or an `error`, quote its `fix`; its `code` (`EMB-nn`) has an entry in
-`docs/troubleshooting.md`. A line of the receipt can name such a code without a card: "see EMB-52
-above" means that entry. Do not re-run the update hoping for a different result unless the card or
+`docs/troubleshooting.md`. Do the same with a card in `warnings`: the update is done, but something
+beside it is wrong. A line of the receipt can name such a code: "see EMB-52 below" means the card
+there. Do not re-run the update hoping for a different result unless the card or
 the entry says a retry is the fix.

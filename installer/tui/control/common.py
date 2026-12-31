@@ -24,6 +24,7 @@ from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Button, Static
 
+from installer.tui.beside import beside_run
 from installer.tui.bridge import (
     EDITS_ASIDE,
     INSTALL_STEPS,
@@ -34,10 +35,10 @@ from installer.tui.bridge import (
     make_card,
     one_line,
 )
-from installer.tui.install.done import RECEIPT_LIMIT, waiting_items
+from installer.tui.install.done import lines_beside_cards, waiting_items
 from installer.tui.install.run import UNEXPECTED_FIX, receipt_lines
 from installer.tui.review import ReviewModal
-from installer.tui.widgets import STEP_MARKS, CardView, format_size
+from installer.tui.widgets import STEP_MARKS, CardView, format_size, warning_views
 
 NAME_WIDTH = 18
 WAITING_TEXT = "The change is waiting in Pending. Press p to review it."
@@ -303,25 +304,6 @@ def repair_cards(code: int | None, doc: dict) -> list[dict]:
     return [flow_card("repair", code, doc)]
 
 
-def lines_beside_cards(doc: dict, cards: list[dict]) -> list[str]:
-    """The receipt's lines without the ones that ``cards``, shown next to them, say already.
-
-    Args:
-        doc: An ``install-result`` document.
-        cards: The cards shown with it.
-
-    Returns:
-        The other lines.
-    """
-    told = ["Also failed in this run:"] if cards else []
-    for card in cards:
-        code, summary = card.get("code"), card.get("summary")
-        told += [f"The run stopped: {code} {summary}", f"{code}: {summary}"]
-        told.append(f"To fix it: {card.get('fix')}")
-    said = {one_line(text, limit=RECEIPT_LIMIT) for text in told}
-    return [text for text in receipt_lines(doc) if text not in said]
-
-
 class _Question(ModalScreen[bool]):
     """A window with a **yes** and a **no** button; True for yes.
 
@@ -459,6 +441,8 @@ FLOW_TITLES = {
     "desktop": ("Claude Desktop", "Preparing the change…"),
     "release": ("Releases", "Working…"),
 }
+# The verbs that may run beside an install or update in the background: they change no part of it.
+ONLY_LOOKS = ("check", "desktop")
 # verb -> the steps its run reports, for the verbs whose steps the run panel shows
 FLOW_STEPS = {"update": UPDATE_STEPS, "repair": INSTALL_STEPS}
 
@@ -471,12 +455,14 @@ class FlowRunMixin:
     in ``__init__`` and may define `flow_started`, `flow_ended` and (for ``check``)
     ``_check_widgets(code, doc)`` (or, for ``desktop``, ``_desktop_widgets(code, doc)``, for
     ``release``, ``_release_widgets(code, doc)`` with the argv `start_flow` was given).
-    A run starts one at a time across all tabs; a start that is refused says so. Stopping
+    A run starts one at a time across all tabs, and none beside one in the background; a start
+    that is refused says so. Stopping
     runs ``flows.stop()`` as an event-loop task the run worker awaits, so leaving the tab
     can never cancel the stop half-way.
     """
 
     flows: Any
+    bridge: Any
 
     def init_run(self) -> None:
         """Set the run state; call from ``__init__``."""
@@ -510,6 +496,19 @@ class FlowRunMixin:
             self.app.notify(BUSY_TEXT, markup=False)
         return bool(busy)
 
+    def refused_beside_background(self) -> bool:
+        """Say so when an install or update goes on in the background.
+
+        Looked at now: one may have started since the tab was read.
+
+        Returns:
+            Whether one does. False when that can't be told.
+        """
+        why = beside_run(self.bridge)
+        if why is not None:
+            self.app.notify(why, markup=False, timeout=15)
+        return why is not None
+
     def start_flow(self, verb: str, argv: list[str] | None = None) -> None:
         """Run a child flow (``update``, ``check``, ...), unless one already runs anywhere.
 
@@ -519,6 +518,8 @@ class FlowRunMixin:
                 ``release`` verb always brings its own).
         """
         if self._verb is not None or not self.is_attached or self.refused_as_busy():
+            return
+        if verb not in ONLY_LOOKS and self.refused_beside_background():
             return
         self._verb = verb
         self._argv = argv
@@ -610,17 +611,18 @@ class FlowRunMixin:
 
     def _update_widgets(self, code: int | None, doc: dict) -> list[Widget]:
         receipt = [Static(Text(text), classes="line", markup=False) for text in receipt_lines(doc)]
+        warnings = warning_views(doc)
         if code == 0:
             head = Static("The update finished.", classes="line w-ok", markup=False)
-            return [head, *receipt]
+            return [head, *receipt, *warnings]
         if code == 3:
             head = Static(
                 "The update paused: a change is waiting for you. Press p to open Pending.",
                 classes="line w-warn",
                 markup=False,
             )
-            return [head, *receipt]
-        return [*receipt, CardView(flow_card("update", code, doc))]
+            return [head, *receipt, *warnings]
+        return [*receipt, CardView(flow_card("update", code, doc)), *warnings]
 
     def _repair_widgets(self, code: int | None, doc: dict) -> list[Widget]:
         """How a repair ended: what it did, what waits for a person, or every card it raised."""
@@ -638,7 +640,11 @@ class FlowRunMixin:
         """Ask `REPAIR_QUESTION` and start a repair on yes; say so when a run is going."""
         if self._verb is not None:
             self.app.notify(BUSY_TEXT, markup=False)
-        elif self._question is None and not self.refused_as_busy():
+        elif (
+            self._question is None
+            and not self.refused_as_busy()
+            and not self.refused_beside_background()
+        ):
             self._question = RepairConfirm()
             self.app.push_screen(self._question, self._repair_answered)
 
@@ -667,6 +673,12 @@ class FlowRunMixin:
 BUNDLE_BUSY_TEXT = "Already copying the bundle."
 
 
+# Settings that `set_setting` carries out at once, beyond saving them: the time is written into
+# the schedule, which an install or update puts right too. Every other one is only noted.
+CARRIED_OUT_AT_ONCE = ("updates.time",)
+WAIT_FOR_IT = "Wait until it has ended, then try again."
+
+
 class SaveSettingMixin:
     """Changing one setting from a tab, through ``bridge.set_setting``, one at a time.
 
@@ -689,11 +701,17 @@ class SaveSettingMixin:
     def save_setting(self, key: str, raw: str) -> None:
         """Ask the engine to change ``key`` to ``raw``, unless a change is being saved.
 
+        One of `CARRIED_OUT_AT_ONCE` fails with EMB-94 beside a run in the background.
+
         Args:
             key: The setting's key.
             raw: The new value.
         """
         if self._saving:
+            return
+        why = beside_run(self.bridge) if key in CARRIED_OUT_AT_ONCE else None
+        if why is not None:
+            self.save_failed(make_card("EMB-94", why, WAIT_FOR_IT))
             return
         self._saving = True
         self.save_started()
@@ -772,7 +790,10 @@ class EditsReviewMixin:
         return next((p.id for p in waiting if p.kind == EDITS_ASIDE), None)
 
     def review_edits(self) -> None:
-        """Open the change's review, unless an update may be pulling right now."""
+        """Open the change's review, unless an update of the app's own may be pulling now.
+
+        Beside a run in the background it opens, and can't be approved: see `ReviewModal`.
+        """
         waiting = self.edits_waiting()
         if waiting is None or self._reviewing or self.flow_running or self.refused_as_busy():
             return

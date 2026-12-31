@@ -32,7 +32,14 @@ from rich.console import Console
 
 from consumer.releases import state as release_state_mod
 from consumer.releases.sizes import human_size
-from installer import disk_room, import_step, install_record, release_choice, uninstall
+from installer import (
+    background,
+    disk_room,
+    import_step,
+    install_record,
+    release_choice,
+    uninstall,
+)
 from installer.claude_step import USER_SCOPE_NAME
 from installer.cron import normalize_time
 from installer.engine import (
@@ -638,6 +645,17 @@ class Bridge:
             "items": items,
             "unseen": [uninstall.CRONTAB_UNREAD] if found.crontab_unread else [],
         }
+
+    @_guarded
+    def background_run(self) -> dict | None:
+        """The install or update that goes on in the background, looked at now.
+
+        Only a lock and a small file are read, so this may be asked right before a run starts.
+
+        Returns:
+            A document with its ``flow``, or None when none is going.
+        """
+        return background.going(self.ctx.state_dir())
 
     @_guarded
     def installed(self) -> bool:

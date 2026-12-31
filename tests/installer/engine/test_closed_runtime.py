@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from installer import docker_ladder, docker_probe
+from installer import background, docker_ladder, docker_probe
 from installer.engine import plan
 from installer.runner import RunResult
 from tests.installer.engine.test_apply import (  # noqa: F401 - a fixture
@@ -45,18 +45,29 @@ class There(Computer):
         return super().__call__(cmd, **kwargs)
 
 
+CLOSED_ORBSTACK = CLOSED.replace(".docker", ".orbstack")
+
+
 COMPUTERS = {
-    "mac-orbstack": ("darwin", IN_THE_APP, CLOSED, "orbstack"),
+    "mac-orbstack": ("darwin", IN_THE_APP, CLOSED_ORBSTACK, "orbstack"),
     "mac-docker-desktop": ("darwin", "/usr/local/bin/docker", CLOSED, "desktop-linux"),
     "linux-stopped": ("linux", ENGINE, STOPPED, "default"),
     "linux-refuses": ("linux", ENGINE, REFUSED, "default"),
 }
 
 
+APPS = {
+    "mac-orbstack": "/Applications/OrbStack.app",
+    "mac-docker-desktop": "/Applications/Docker.app",
+    "linux-stopped": "/usr/bin/dockerd",
+}  # nothing for the refused one: docker's word is enough
+
+
 @pytest.fixture(params=COMPUTERS, ids=str)
 def start(request, box, monkeypatch, capsys):  # noqa: F811
     """Start the install the way a script does; the computer, and what a start came to."""
     platform, docker, said, listed = COMPUTERS[request.param]
+    there = [APPS[request.param]] if request.param in APPS else []
     computer = There(platform, docker, said, listed)
     b = box(platform=platform, have=("claude", "brew", "sudo"))
     for module in (plan, docker_probe):
@@ -64,7 +75,7 @@ def start(request, box, monkeypatch, capsys):  # noqa: F811
     which = {"docker": docker} if platform == "linux" else {"brew": "/opt/homebrew/bin/brew"}
 
     def exists(path, _before=b.ctx.exists):
-        return str(path) == docker or _before(path)
+        return str(path) in (docker, *there) or _before(path)
 
     b.ctx = dataclasses.replace(b.ctx, run=computer, exists=exists, which=which.get)
     b.deps["ensure_docker"] = lambda console, yes, input_fn: docker_ladder.ensure_docker(
@@ -121,4 +132,28 @@ def test_the_answers_from_before_the_install_was_approved_go_on_too(start):
     assert (code, [c["code"] for c in doc["errors"]], doc["pending"]) == (1, ["EMB-21"], [])
     computer.info = ANSWERS
     code, doc = run(f"runtime={same}")
+    assert_installed(b, code, doc)
+
+
+@pytest.mark.parametrize("answer", ["use", "install"])
+def test_a_stopped_install_goes_on_with_the_runtime_it_was_given(
+    start, answer, monkeypatch, capsys
+):
+    """Its answers are in a file of its own, from before the runtime was there or was closed."""
+    name, computer, b, _run = start
+    if name == "mac-docker-desktop" and answer == "install":
+        return  # OrbStack isn't there: that install is offered, as with the answer itself
+    own = "install:docker-engine" if name.startswith("linux") else "install:orbstack"
+    kept = background.answers_kept(b.ctx.state_dir())
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    kept.write_text(json.dumps({"runtime": "use" if answer == "use" else own, "updates": "off"}))
+
+    def go_on():
+        code = answers_main(b, monkeypatch, ["install", "--answers", str(kept), "--json"])
+        return code, json.loads(capsys.readouterr().out)
+
+    code, doc = go_on()
+    assert (code, [c["code"] for c in doc["errors"]], doc["pending"]) == (1, ["EMB-21"], [])
+    computer.info = ANSWERS
+    code, doc = go_on()
     assert_installed(b, code, doc)

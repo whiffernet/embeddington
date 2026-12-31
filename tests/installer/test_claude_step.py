@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from rich.console import Console
 
-from installer import claude_step
+from installer import claude_step, ui
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
 
@@ -248,6 +248,10 @@ def test_the_commands_in_a_server_card_run_from_any_folder(tmp_path, status):
     assert " .mcp-venv" not in fix and " mcp/" not in fix and " installer/" not in fix
 
 
+def _update_and_its_card(c, root):
+    ui.show_error(c, claude_step.ensure_claude_wiring(c, FakeRun(), root).error)
+
+
 # The three places that install the server's packages, so that can say it failed.
 _INSTALLS = {
     "wizard": lambda c, root: claude_step.offer_claude_wiring(
@@ -256,7 +260,7 @@ _INSTALLS = {
     "desktop": lambda c, root: claude_step.offer_desktop_only(
         c, FakeRun(), root, input_fn=lambda: "y", platform="darwin", home=root.parent
     ),
-    "update": lambda c, root: claude_step.ensure_claude_wiring(c, FakeRun(), root),
+    "update": _update_and_its_card,
 }
 
 
@@ -759,7 +763,7 @@ def test_a_hung_verify_leaves_the_registration_untouched(tmp_path):
 # --- a failed legacy migration (#164 F12-L81) -----------------------------------------
 
 
-def test_a_failed_legacy_migration_shows_emb51_and_never_touches_the_registration(tmp_path):
+def test_a_failed_legacy_migration_gives_emb51_and_never_touches_the_registration(tmp_path):
     # .mcp-venv can't import fastmcp, the old .venv can (a pre-.mcp-venv install), and
     # creating .mcp-venv fails.
     run = FakeRun(
@@ -767,8 +771,8 @@ def test_a_failed_legacy_migration_shows_emb51_and_never_touches_the_registratio
     )
     con = console()
     got = claude_step.ensure_claude_wiring(con, run, tmp_path)
-    assert "EMB-51" in con.file.getvalue()
-    assert got == claude_step.WiringResult("failed", "not-run", "not-offered")
+    assert got.error.code == "EMB-51" and con.file.getvalue() == ""  # its caller shows it
+    assert (got.deps, got.verify, got.registration) == ("failed", "not-run", "not-offered")
     assert _claude_cmds(run) == [], "no claude mcp remove or add"
     assert [c["cmd"][1:4] for c in run.calls] == [
         ["-P", "-c", "import fastmcp"],
@@ -968,3 +972,20 @@ def test_a_registration_that_fails_is_said_with_the_command_to_run(tmp_path):
     assert got.registration == "failed"
     assert "Claude Code didn't accept the registration" in out.getvalue()
     assert shlex.join(claude_step._mcp_add_argv(tmp_path)) in out.getvalue()
+
+
+@pytest.mark.parametrize("flow", ["wizard", "update"])
+def test_a_failed_install_of_the_servers_packages_is_in_the_result(tmp_path, monkeypatch, flow):
+    """An update tells it with its receipt, so there it isn't printed in the middle."""
+    monkeypatch.setattr(claude_step.mcp_env, "ensure_mcp_env", lambda run, root: "failed")
+    monkeypatch.setattr(claude_step.mcp_env, "mcp_deps_installed", lambda run, root: False)
+    monkeypatch.setattr(claude_step.mcp_env, "legacy_mcp_deps", lambda run, root: True)
+    out = Console(file=io.StringIO(), width=1000)
+    got = {
+        "wizard": lambda: claude_step.offer_claude_wiring(
+            out, FakeRun(), tmp_path, assume_yes=True, which=lambda _n: "/bin/claude", home=tmp_path
+        ),
+        "update": lambda: claude_step.ensure_claude_wiring(out, FakeRun(), tmp_path),
+    }[flow]()
+    assert (got.deps, got.error.code) == ("failed", "EMB-51")
+    assert ("EMB-51" in out.file.getvalue()) is (flow == "wizard")

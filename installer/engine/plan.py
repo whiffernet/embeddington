@@ -17,6 +17,7 @@ this module and everything it imports at module level stay light: the wizard and
 are imported inside `apply_install`.
 """
 
+import itertools
 import json
 import re
 from dataclasses import asdict, dataclass, field, replace
@@ -26,12 +27,15 @@ from installer import (
     cron,
     declined,
     disk_room,
+    docker_case,
     docker_ladder,
+    docker_probe,
     path_shim,
     release_choice,
     schedule,
 )
-from installer.docker_probe import find_runtimes, installed, rank_runtimes, runtime_name
+from installer.docker_case import runtime_name
+from installer.docker_probe import find_runtimes, installed, rank_runtimes
 from installer.engine import cards, jsonout, paths, settings
 from installer.engine.appliers import RuntimeInstall
 from installer.engine.findings import UNFINISHED, collect_findings, findings_to_json
@@ -233,41 +237,73 @@ def _installable(ctx, runtime):
     return True
 
 
-def _use_option(best, start):
-    """The option to use the runtime that is here; ``start`` when it can be started, if closed."""
-    evidence = {"runtime": best.name}
+def _use_option(best, case):
+    """The option to use the runtime that is here, or the one it can't be told about."""
+    answers = best.answering
+    evidence = {"runtime": best.name if answers or case is None else case.name}
     if best.answer_ms is not None:
         evidence["answered_in"] = f"{best.answer_ms} ms"
     if best.server_version:
         evidence["server"] = best.server_version
     if best.context:
         evidence["context"] = best.context
-    label = f"Use {runtime_name(best.name)}"
-    if best.answering:
+    name = runtime_name(best.name)
+    if answers and (case is None or best.current):
         reason = f"it's running and answered in {best.answer_ms} ms"
-    elif best.refuses_user:
-        label += " (it runs, but refuses your user)"
-        reason = (
-            "it's installed and running, but your user may not use it yet: the install says "
-            "how to fix that"
-        )
-    else:
-        label += " (start it first)"
-        reason = "it's installed, but it isn't running: start it before you go on"
-    return Option("use", label, best.answering or start, reason, evidence)
+        return Option("use", f"Use {name}", True, reason, evidence)
+    if answers:
+        reason = "it's running, but docker is set to use something else"
+        select = docker_case.how_to_select(case, best.context)
+        reason = f"{reason}: {select}" if select else f"{reason}. {_said(case)}"
+        return Option("use", f"Use {name} (select it first)", True, reason, evidence)
+    start = best.name != "unknown" if case is None else not case.install_first
+    if case is not None and case.name != "unknown":
+        name = runtime_name(case.name)
+    elif case is not None and start:
+        name = "the one you have"
+    if case is None or case.way == docker_case.JOIN_GROUP:
+        if best.refuses_user:
+            reason = (
+                "it's installed and running, but your user may not use it yet: the install says "
+                "how to fix that"
+            )
+            return Option(
+                "use", f"Use {name} (it runs, but refuses your user)", start, reason, evidence
+            )
+    if case is not None and case.install_first:
+        # Not the default, but either can be somewhere that nobody thought of.
+        elsewhere = "Choose this if you have one somewhere else"
+        if case.way == docker_case.GET_COMMAND:
+            elsewhere = "Choose this if you have the command somewhere else"
+        reason = f"{docker_case.words(case)[0]} {elsewhere}"
+        return Option("use", f"Use {name} all the same", False, reason, evidence)
+    how = "start and select it first"
+    if case is None or case.way != docker_case.SELECT:
+        how = "start it first"
+    reason = "it's installed, but it isn't running: start it before you go on"
+    if case is not None:
+        plain = case.way == docker_case.START and case.name != "unknown"
+        if not plain or case.windows or case.others:
+            reason = _said(case)
+    return Option("use", f"Use {name} ({how})", start, reason, evidence)
+
+
+def _said(case):
+    return " ".join(docker_case.words(case)).removesuffix(".")
 
 
 def _runtime_question(ctx, runtimes):
     """Which runtime to use: the one that is here, also when it is closed, before a new one."""
     ranked = rank_runtimes(runtimes)
     best = ranked[0] if ranked and ranked[0].supported else None
-    options = []
-    if best is not None:
-        # A docker command alone, such as Homebrew's, is nothing that a person can start.
-        options.append(_use_option(best, start=best.name != "unknown"))
+    case = docker_probe.case_in(runtimes)
+    options = [_use_option(best, case)] if best is not None else []
     here = any(o.recommended for o in options)
+    first = case.install if case is not None else None
 
     def new(runtime):
+        if runtime == "docker-engine" and ctx.platform == "wsl2" and best and best.answering:
+            return False  # it answers on the engine's own socket
         return _installable(ctx, runtime) and not installed(runtimes, runtime)
 
     if new("orbstack"):
@@ -275,14 +311,20 @@ def _runtime_question(ctx, runtimes):
             Option(
                 "install:orbstack",
                 "Install OrbStack",
-                not here,
+                not here and first != "colima",
                 "a Mac container runtime this installer can set up for you with Homebrew",
                 {"platform": ctx.platform},
             )
         )
     if ctx.platform == "darwin" and ctx.which("brew") and not installed(runtimes, "colima"):
         options.append(
-            Option("install:colima", "Install Colima", False, _COLIMA_REASON, {"via": "brew"})
+            Option(
+                "install:colima",
+                "Install Colima",
+                not here and first == "colima",
+                _COLIMA_REASON,
+                {"via": "brew"},
+            )
         )
     if new("docker-engine"):
         options.append(
@@ -560,6 +602,14 @@ _TIME_ANSWER = "updates_time"
 _NIGHTLY_ANSWERS = ("updates", _TIME_ANSWER)  # what the schedule comes from
 _FOLDER_ANSWER = "install_dir"
 _RELEASES_ANSWER = "releases"
+# Questions that are asked only where there is something to ask about, which another shell may
+# see differently: what each takes, and why it isn't asked. ``mode`` isn't one: to repair or
+# update what isn't there must not become an install.
+SOMETIMES_ASKED = {
+    "claude_code": (("yes", "no"), "Claude Code wasn't found"),
+    "claude_desktop": (("extension", "config", "no"), "Claude Desktop wasn't found"),
+    "path_entry": (("yes", "no"), "there is nothing to add to your PATH"),
+}
 _RELEASE_NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
 
@@ -570,17 +620,21 @@ class Answers(dict):
         given: The question ids the caller answered; every other answer came from the
             plan's defaults. A change a person rejected before is proposed again only for
             an answer the caller gave.
+        left_out: ``{question id: answer}`` of the answers that were given to a question the
+            plan doesn't ask here (`SOMETIMES_ASKED`). They aren't among the answers.
     """
 
-    def __init__(self, values, given):
+    def __init__(self, values, given, left_out=None):
         """Create the answers.
 
         Args:
             values: ``{question id: answer}``.
             given: The ids the caller answered.
+            left_out: The answers that aren't used here, by question id.
         """
         super().__init__(values)
         self.given = frozenset(given)
+        self.left_out = dict(left_out or {})
 
 
 def _mismatch(friendly, fix):
@@ -623,6 +677,10 @@ def _answers_from_items(items):
     return found
 
 
+def _not_an_answer(qid, value, choices):
+    return _mismatch(f"{value!r} isn't an answer to {qid}.", f"Answer {qid} with {choices}.")
+
+
 def _checked(question, value):
     """The answer to ``question`` as it will be used; EMB-73 when it isn't one it takes."""
     qid = question["id"]
@@ -640,7 +698,7 @@ def _checked(question, value):
         if names and all(n in allowed and n != "all" for n in names):
             return ",".join(names)
         choices = f"all, one release, or releases joined by commas ({', '.join(allowed[1:])})"
-    raise _mismatch(f"{value!r} isn't an answer to {qid}.", f"Answer {qid} with {choices}.")
+    raise _not_an_answer(qid, value, choices)
 
 
 def _releases_words(value):
@@ -657,15 +715,19 @@ def _releases_words(value):
 
 
 def _as_it_is_now(plan, qid, value):
-    """An answer to install the runtime that is here by now means using it.
+    """An answer to install a runtime that needs no install any more means using what is here.
 
     The same answers start the install again after a person approved that runtime, and the
     plan doesn't offer to install it any more.
     """
-    kind, _, name = value.partition(":")
-    if qid != "runtime" or kind != "install":
+    offered = {o["value"] for q in plan["questions"] if q["id"] == qid for o in q["options"]}
+    if qid != "runtime" or value in offered or not value.startswith("install:"):
         return value
-    return "use" if any(f["key"] == f"runtime:{name}" for f in plan["findings"]) else value
+    platform = next(f["evidence"]["platform"] for f in plan["findings"] if f["key"] == "os")
+    for_this_one = ("install:orbstack", "install:colima")
+    if platform != "darwin":
+        for_this_one = ("install:docker-engine",)
+    return "use" if value in for_this_one and "use" in offered else value
 
 
 def parse_answers(plan, items=None, path=None):
@@ -682,16 +744,19 @@ def parse_answers(plan, items=None, path=None):
         24-hour time (stored as ``HH:MM``), ``install_dir`` any folder, and ``releases``
         ``all`` or offered names joined by commas (any well-formed names when the plan
         doesn't ask it, since the install checks them against the index); every other
-        answer must be one of its question's options.
+        answer must be one of its question's options. An answer to a question that this
+        shell doesn't ask (`SOMETIMES_ASKED`) is in ``left_out`` instead: the answers may
+        come from a run that another shell started.
 
     Raises:
-        SetupError: EMB-73 for a question the plan doesn't ask, an answer that isn't one
-            of its options, a malformed item, or a file that isn't a JSON object of text.
+        SetupError: EMB-73 for a question the plan doesn't know, a ``mode`` it doesn't ask
+            for, an answer that isn't one of its question's options, a malformed
+            item, or a file that isn't a JSON object of text.
     """
     questions = {q["id"]: q for q in plan["questions"]}
     raw = _answers_from_file(path) if path is not None else {}
     raw.update(_answers_from_items(items))
-    answers = {}
+    answers, left_out = {}, {}
     for key, value in raw.items():
         if key == _FOLDER_ANSWER:
             # Always accepted: the launcher asks it before the clone exists, and
@@ -709,6 +774,11 @@ def parse_answers(plan, items=None, path=None):
             # it now reads as existing) can still be a fresh install that adds what was
             # answered. The names are checked against the index when it is read.
             answers[key] = _releases_words(value)
+        elif key in SOMETIMES_ASKED:
+            allowed, _why = SOMETIMES_ASKED[key]
+            if value not in allowed:
+                raise _not_an_answer(key, value, f"one of: {', '.join(allowed)}")
+            left_out[key] = value
         else:
             answerable = [*questions, *([] if _FOLDER_ANSWER in questions else [_FOLDER_ANSWER])]
             raise _mismatch(
@@ -718,7 +788,7 @@ def parse_answers(plan, items=None, path=None):
     given = set(answers)
     for qid, question in questions.items():
         answers.setdefault(qid, question["default"])
-    return Answers(answers, given)
+    return Answers(answers, given, left_out)
 
 
 # --- apply --------------------------------------------------------------------------------
@@ -729,6 +799,9 @@ _DONE = {
     "update": "Updated embeddington.",
     "repair": "Repaired embeddington: every part was re-checked.",
 }
+# How `cli`'s update begins the line that says that the code stayed as it was.
+_NO_NEW_CODE = "git pull failed"
+_THE_REST = "The rest was updated: the containers, the data and the settings."
 _INSTALLED = "Installed embeddington and started it."
 
 
@@ -764,6 +837,7 @@ class _Job:
         self.receipt = []
         self.pending = []
         self.errors = []
+        self.warnings = []
         self.failed = False
         self.held = False  # stopped to wait for a person, with nothing to approve
         self.wiring = None  # Claude Code's WiringResult, when the answers connect it
@@ -873,6 +947,22 @@ class _Job:
     def schedule_stuck(self, err):
         """Receipt a Mac's schedule that can't be changed from here: said, not a failed run."""
         self.receipt.append(f"{err.code}: {err.friendly} {err.fix}")
+
+
+def _say_left_out(job, left_out):
+    """Receipt, in one line, the answers to questions that aren't asked here."""
+    if left_out:
+        why = "; ".join(f"{qid} ({SOMETIMES_ASKED[qid][1]})" for qid in sorted(left_out))
+        job.receipt.append(f"Left out of your answers, as it isn't asked here: {why}.")
+
+
+def _say_defaults(job, answers):
+    """Receipt, in one line, the questions that took their default for want of an answer."""
+    unused = {_TIME_ANSWER} if answers.get("updates") == "off" else set()
+    open_ones = sorted(set(answers) - set(job.given) - unused)
+    if open_ones:
+        named = ", ".join(f"{qid} ({answers[qid]})" for qid in open_ones)
+        job.receipt.append(f"Your answers had none for these, so the default was used: {named}.")
 
 
 def check_folder(ctx, answers, given):
@@ -1049,15 +1139,19 @@ def _run_wizard(ctx, job, argv, steps, mode, log, on_step=None):
     """
     from installer import cli, runlog
 
-    raised = []
-    code = cli.main(
-        argv,
-        console=ctx.console,
-        deps=steps,
-        input_fn=_no_answer,
-        on_error=raised.append,
-        on_step=on_step,
-    )
+    raised, printed = [], []
+    with cards.warned() as warned:
+        code = cli.main(
+            argv,
+            console=ctx.console,
+            deps=steps,
+            input_fn=_no_answer,
+            on_error=raised.append,
+            on_step=on_step,
+            on_receipt=printed.extend,
+        )
+    for one in warned:
+        job.warnings.append({key: one[key] for key in one if key not in ("at", "flow")})
     earlier = len(job.errors)
     if any(err.code == "EMB-36" for err in raised) and _certificate_holds(job):
         return False
@@ -1071,8 +1165,16 @@ def _run_wizard(ctx, job, argv, steps, mode, log, on_step=None):
     job.errors.extend(no_certificate)
     if raised:
         _say_gathered_releases(job, raised)
+    # What an update says before its first result: the code or packages that it couldn't bring.
+    missed = list(itertools.takewhile(lambda line: not line.startswith("Data:"), printed))
+    old_code = any(line.startswith(_NO_NEW_CODE) for line in missed)
     if code == 0 and not raised:
-        job.receipt.append(_DONE.get(mode, _INSTALLED))
+        if old_code:
+            again = path_shim.person_command("update", env=ctx.env)
+            job.receipt += [*missed, f"{_THE_REST} To try for the new code again, run: {again}"]
+        else:
+            job.receipt += [_DONE.get(mode, _INSTALLED), *missed]
+        _say_warnings(job)
         _say_newer_data(job, mode)
         _say_release_notes(job)
         return True
@@ -1080,7 +1182,9 @@ def _run_wizard(ctx, job, argv, steps, mode, log, on_step=None):
     if failed_releases:
         # R79: the run finished and only releases failed (the wizard exits 1 for that,
         # R76). Name each with its card; the steps after the run still go ahead.
+        job.receipt += missed
         _say_failed_releases(job, mode, failed_releases)
+        _say_warnings(job)
         _say_newer_data(job, mode)
         _say_release_notes(job)
         return True
@@ -1129,6 +1233,20 @@ def _say_gathered_releases(job, raised):
         job.errors.append(cards.card(err))
         job.receipt.append(f"{err.code}: {err.friendly}")
         job.receipt.append(f"To fix it: {err.fix}")
+
+
+_WARNED_OF = {
+    "EMB-51": "the packages of Claude's server couldn't be installed.",
+    "EMB-52": "the check of the Claude tools failed.",
+}
+
+
+def _say_warnings(job):
+    """Receipt what an update warned of: only its step for the Claude tools does."""
+    for one in job.warnings:
+        job.receipt.append(f"A warning: {_WARNED_OF[one['code']]}")
+        job.receipt.append(f"{one['code']}: {one['summary']}")
+        job.receipt.append(f"To fix it: {one['fix']}")
 
 
 def _say_newer_data(job, mode):
@@ -1453,7 +1571,7 @@ def _status(ctx, steps, run, job):
         return None
 
 
-def apply_install(ctx, plan, answers, *, deps=None, on_step=None):
+def apply_install(ctx, plan, answers, *, deps=None, on_step=None, kept=False):
     """Carry out a set of answers: just-do-it work runs, the rest waits for a person.
 
     The wizard runs unattended (``embeddington-setup --yes``): ``--update`` for
@@ -1493,12 +1611,15 @@ def apply_install(ctx, plan, answers, *, deps=None, on_step=None):
             Tests inject stubs here.
         on_step: Optional callable(step, state, detail) told as each wizard step starts
             and ends (see `installer.engine.progress`); passed to ``cli.main``.
+        kept: The answers were kept from when the run was started, maybe by another shell,
+            which may have asked other questions: the receipt names those that had no answer.
 
     Returns:
         The ``install-result`` document: ``schema``, ``kind``, ``ok``, ``exit_code`` (0
         done, 3 waiting for a person, 1 failed), ``receipt`` (plain lines), ``pending``
         (``{id, title}`` of each change left waiting), ``errors`` (the cards this run
-        raised) and ``status`` (the ``status --json`` document afterwards).
+        raised), ``warnings`` (cards that don't make it a failed run) and ``status`` (the
+        ``status --json`` document afterwards).
 
     Raises:
         SetupError: EMB-73 when a given ``install_dir`` isn't this clone; nothing has run.
@@ -1506,6 +1627,9 @@ def apply_install(ctx, plan, answers, *, deps=None, on_step=None):
     given = getattr(answers, "given", frozenset(answers))
     check_folder(ctx, answers, given)
     job = _Job(ctx, given)
+    _say_left_out(job, getattr(answers, "left_out", None))
+    if kept:
+        _say_defaults(job, answers)
     mode = answers.get("mode")
     argv = {"update": ["--update", "--yes"], "repair": ["--repair", "--yes"]}.get(mode, ["--yes"])
     steps, run, log = _wizard_steps(ctx, argv, deps)
@@ -1536,5 +1660,6 @@ def apply_install(ctx, plan, answers, *, deps=None, on_step=None):
         "receipt": job.receipt,
         "pending": job.pending,
         "errors": job.errors,
+        "warnings": job.warnings,
         "status": status_doc,
     }

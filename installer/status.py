@@ -23,6 +23,7 @@ from installer import (
     background,
     claude_step,
     desktop,
+    docker_case,
     mcp_clients,
     mcp_env,
     network_access,
@@ -97,6 +98,18 @@ def relative_time(stamp, now=None):
     if seconds < 172800:
         return "yesterday"
     return f"{int(seconds // 86400)} days ago"
+
+
+def _docker_fix(st):
+    """The next step while docker can't be used: `docker_case.words`, where they say more."""
+    case = st.docker_case
+    if not st.docker_present and (case is None or case.way == docker_case.INSTALL):
+        return "Install Docker (OrbStack, Docker Desktop or Colima), then run: embeddington start"
+    if case is None or not case.says_more:
+        return "Start Docker, then run: embeddington start"
+    if case.way == docker_case.JOIN_GROUP:  # there is nothing to start
+        return " ".join(docker_case.words(case))
+    return " ".join(docker_case.advice(case, "run: embeddington start")).removesuffix(".")
 
 
 def _claude(deps, repo_root, env, home, platform):
@@ -390,12 +403,8 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
     claude = _claude(deps, repo_root, env, home, platform)
 
     fix = []
-    if not st.docker_present:
-        fix.append(
-            "Install Docker (OrbStack, Docker Desktop or Colima), then run: embeddington start"
-        )
-    elif docker == "not answering":
-        fix.append("Start Docker, then run: embeddington start")
+    if docker in ("not installed", "not answering"):
+        fix.append(_docker_fix(st))
     elif "down" in (qdrant, arango, embed):
         fix.append("Bring the stack up with: embeddington start")
     if stores_populated is False:
@@ -526,6 +535,8 @@ def _render_run(console, run):
         f"  Run:      [red]✗[/red] the last background {escape(flow)} {how}; "
         f"see {escape(run['log'])}"
     )
+    if run["state"] == "stopped" and run.get("go_on_with"):
+        console.print(f"            To go on, run: {escape(run['go_on_with'])}", soft_wrap=True)
 
 
 def _render_claude_code(console, claude):

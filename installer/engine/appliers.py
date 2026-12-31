@@ -5,7 +5,7 @@ Importing this module registers each one in `installer.engine.changes.REGISTRY`.
 
 from pathlib import Path
 
-from installer import cron, docker_ladder, docker_probe, path_shim, schedule
+from installer import cron, docker_case, docker_ladder, docker_probe, path_shim, schedule
 from installer.engine import display, paths
 from installer.engine.changes import Preview, register
 from installer.engine.levels import Level
@@ -1296,7 +1296,10 @@ def _usable_runtime(found):
 def _what_is_missing(runtime, found):
     """What an installed runtime needs before it answers, as ``(what is wrong, what to do)``."""
     if runtime == "docker-engine" and any(rt.refuses_user for rt in found):
-        return docker_ladder.REFUSES, f"{docker_ladder.group_fix()} Then start the install again."
+        return docker_case.REFUSES, f"{docker_case.group_fix()} Then start the install again."
+    case = docker_probe.case_in(found)
+    if case is not None and case.way == docker_case.SELECT and not case.setting.default:
+        return docker_case.advice(case, "start the install again")
     return "It doesn't answer yet.", f"{_HOW_TO_START[runtime]}, then start the install again."
 
 
@@ -1387,14 +1390,14 @@ class RuntimeInstall:
         """
         found = docker_probe.find_runtimes(ctx)
         usable = _usable_runtime(found)
-        name = docker_probe.runtime_name(self._runtime(params))
+        name = docker_case.runtime_name(self._runtime(params))
         if usable is None and docker_probe.installed(found, params["runtime"]):
             # Installing it once more can't help, and would only come back to this.
             wrong, fix = _what_is_missing(params["runtime"], found)
             raise SetupError("EMB-72", f"{name} is installed already. {wrong}", fix)
         runtime, argv, undo = self._command(ctx, params)
         if usable is not None:
-            running = docker_probe.runtime_name(usable.name)
+            running = docker_case.runtime_name(usable.name)
             before = [f"A container runtime already answers: {running}."]
         else:
             before = ["No supported container runtime answers on this machine."]
@@ -1438,7 +1441,7 @@ class RuntimeInstall:
         return _usable_runtime(docker_probe.find_runtimes(ctx)) is not None
 
     def took(self, ctx, params):
-        """True: `apply` raises unless the package manager did what it was asked.
+        """True: `apply` raises unless the package manager did it, and OrbStack's app is there.
 
         A new runtime seldom answers at once (OrbStack has to be opened, Docker Engine wants
         this user in its group), so `is_done` would call a good install a failure.
@@ -1463,8 +1466,8 @@ class RuntimeInstall:
             One line saying what was installed, and what to do before it answers.
 
         Raises:
-            SetupError: EMB-22 when the OrbStack install fails, EMB-23 when the Docker
-                Engine install fails; EMB-72 for params or a machine it doesn't fit.
+            SetupError: EMB-22 when the OrbStack install fails or leaves no app, EMB-23 when the
+                Docker Engine install fails; EMB-72 for params or a machine it doesn't fit.
         """
         runtime, argv, _undo = self._command(ctx, params)
         result = ctx.run(argv, stream=True)
@@ -1476,12 +1479,18 @@ class RuntimeInstall:
                 "Fix that error or install a runtime yourself, then propose the change again.",
                 fix_command=f"embeddington propose runtime-install runtime={runtime}",
             )
-        name = docker_probe.runtime_name(runtime)
+        if runtime == "orbstack":
+            missing = docker_ladder.orbstack_missing(
+                which=ctx.which, exists=ctx.exists, home=ctx.home, env=ctx.env
+            )
+            if missing is not None:
+                raise missing
+        name = docker_case.runtime_name(runtime)
         found = self._wait(ctx, runtime)
         usable = _usable_runtime(found)
         if usable is None:
             return f"Installed {name}. {' '.join(_what_is_missing(runtime, found))}"
-        who = "it" if usable.name == runtime else docker_probe.runtime_name(usable.name)
+        who = "it" if usable.name == runtime else docker_case.runtime_name(usable.name)
         return f"Installed {name}, and {who} answers. Now start the install again."
 
     def _wait(self, ctx, runtime):

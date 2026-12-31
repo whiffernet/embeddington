@@ -12,7 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from consumer import state_paths
-from installer import claude_step, docker_probe, mcp_env, stack
+from installer import claude_step, docker_ladder, docker_probe, mcp_env, stack
+from installer import docker_case as cases
 from installer.errors import SetupError
 from installer.runner import RunResult, in_time
 
@@ -73,6 +74,8 @@ class InstallState:
     # `docker info` ran out of the time a reading gives it: the runtime may be busy or stopped.
     # docker_reachable is False then. Never True in a flow, which waits.
     docker_late: bool = False
+    # Why docker can't be used, after a failed `docker info`.
+    docker_case: cases.Case | None = None
 
 
 def _has_key(env_file, key):
@@ -261,6 +264,22 @@ def running_services(run, repo_root):
     return set(ps.out.split()) if ps.rc == 0 else None
 
 
+def _case_here(env, home, run):
+    """`docker_case.case_of` for this computer, for `detect_state`."""
+
+    def case(info):
+        def which(name):
+            return shutil.which(name, path=env.get("PATH"))
+
+        return cases.case_of(
+            cases.what_it_said(info), rc=info.rc, platform=docker_ladder.detect_platform(),
+            which=which, exists=Path.exists, home=home, env=env, binary=which("docker"),
+            contexts=lambda: docker_probe.contexts_of(run),
+        )  # fmt: skip
+
+    return case
+
+
 def detect_state(
     repo_root,
     run,
@@ -271,6 +290,7 @@ def detect_state(
     home=None,
     find_spec=None,
     disk_usage=shutil.disk_usage,
+    docker_case=None,
 ):
     """Detect install state.
 
@@ -284,6 +304,8 @@ def detect_state(
             mcp_deps below).
         disk_usage: ``shutil.disk_usage``-compatible callable, for the free space where
             the container runtime keeps its data (injected in tests).
+        docker_case: ``info -> docker_case.Case``, asked only after a failed
+            ``docker info`` (default: `docker_case.case_of` for this computer).
 
     Returns:
         InstallState. Any store error reads as "not populated" — detection must never
@@ -314,6 +336,9 @@ def detect_state(
     info = in_time(lambda: run(["docker", "info"]), no_answer)
     docker_present = info.rc != 127
     docker_reachable = info.rc == 0
+    case = None
+    if not docker_reachable:
+        case = (docker_case or _case_here(env, home, run))(info)
 
     asked = running_services(run, repo_root) if docker_reachable else None
     services_known = asked is not None
@@ -377,5 +402,6 @@ def detect_state(
         qdrant_unauthorized=qdrant_unauthorized,
         env_unreadable=_unreadable(repo_root / "consumer" / ".env"),
         docker_late=info is no_answer,
+        docker_case=case,
         **releases,
     )

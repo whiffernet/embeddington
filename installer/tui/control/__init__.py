@@ -27,6 +27,7 @@ from textual.widgets import Static, TabbedContent, TabPane, Tabs
 from installer.tui.control.claude import ClaudeTab
 from installer.tui.control.common import (
     NAV,
+    ONLY_LOOKS,
     CountsChanged,
     FlowFinished,
     FlowStarted,
@@ -231,6 +232,8 @@ class ControlCenter(Screen):
         message.stop()
         if message.verb == "update" and self.updates is not None:
             self.updates.drop_news()
+        if message.verb not in ONLY_LOOKS and self.home is not None:
+            self.home.forget_run()
 
     def on_flow_finished(self, message: FlowFinished) -> None:
         """A child flow ended: every tab reads again."""

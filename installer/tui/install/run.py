@@ -65,6 +65,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Footer, Log, Static
 
+from installer.tui.beside import beside_run
 from installer.tui.bridge import (
     INSTALL_STEPS,
     UPDATE_STEPS,
@@ -123,7 +124,11 @@ TURN_STEPS = "Do what it says here, then press Continue install."
 TURN_APPROVED = "Approved. Now press Continue install."
 # The change's own words first: there can be something to do before the install can go on.
 TURN_APPROVED_SAID = "Approved. {said} Press Continue install when you're ready."
-TURN_REJECTED = "You rejected a change this install needs, so it stops here. Esc goes back."
+TURN_REJECTED = "You rejected a change this install needs, so it stops here."
+TURN_FAILED = "You approved a change this install needs, but it failed: {said}"
+TURN_WITHDRAWN = "A change this install needs no longer waits, so it stops here."
+TURN_BACK = "Esc goes back."
+TURN_AGAIN = "Esc goes back; Install there asks for it again."
 LOG_REVIEW = "Press Review, above this log, to go on."
 LOG_STEPS = "What to do is above this log, with the Continue install button."
 TICK_SECONDS = 0.25
@@ -132,12 +137,35 @@ LOG_LINES = 2000
 RECEIPT_LIMIT = 500
 _FINISHED = ("done", "skipped", "waiting")
 _PINS = ("  ▲  ", " ▲ ▲ ", "▲ ▲ ▲")
+WAIT_FOR_IT = "Wait until it has ended, then press Try again."
 # The engine's EMB-99 fix (`installer.engine.cards.unexpected_error`), for a run that
 # ended without a card of its own.
 UNEXPECTED_FIX = (
     "Run `embeddington bundle`, then open an issue at "
     "https://github.com/whiffernet/embeddington/issues and attach the file it writes."
 )
+
+
+def _how_it_ended(items: list[dict]) -> str:
+    """Why a paused install can't go on, once none of its changes waits any more.
+
+    Args:
+        items: `WaitingItems.items`, at least one of them not applied.
+
+    Returns:
+        A sentence for each way they ended, then the way back.
+    """
+    ended = {item["status"] for item in items}
+    lines = [TURN_REJECTED] if "rejected" in ended else []
+    lines += [
+        TURN_FAILED.format(said=item["said"] or "it gave no reason.")
+        for item in items
+        if item["status"] == "failed"
+    ]
+    if not lines:
+        lines.append(TURN_WITHDRAWN)
+    # Only a no stands: what failed or was withdrawn is asked for again.
+    return " ".join([*lines, TURN_BACK if "rejected" in ended else TURN_AGAIN])
 
 
 def download_size(offered: Iterable, releases: str | None) -> int | None:
@@ -516,12 +544,16 @@ class RunScreen(Screen[str]):
         outcome = None
         card = None
         try:
-            await asyncio.to_thread(write_private, path, answers_text(self.answers))
-            outcome = await self.flows.run(
-                ["install", "--answers", str(path), "--json"],
-                on_line=self._on_line,
-                on_step=self._on_step,
-            )
+            beside = await asyncio.to_thread(beside_run, self.bridge)
+            if beside is not None:
+                card = make_card("EMB-94", beside, WAIT_FOR_IT)
+            else:
+                await asyncio.to_thread(write_private, path, answers_text(self.answers))
+                outcome = await self.flows.run(
+                    ["install", "--answers", str(path), "--json"],
+                    on_line=self._on_line,
+                    on_step=self._on_step,
+                )
         except Exception as exc:  # noqa: BLE001 - shown as a card, never a traceback
             card = make_card(
                 "EMB-99",
@@ -668,7 +700,7 @@ class RunScreen(Screen[str]):
             if event.waiting_items.all_applied:
                 says.update(TURN_APPROVED_SAID.format(said=said) if said else TURN_APPROVED)
             elif "pending" not in statuses:
-                says.update(TURN_REJECTED)
+                says.update(_how_it_ended(event.waiting_items.items))
         cont = self.query_one("#continue", Button)
         cont.display = event.waiting_items.all_applied and not self._running
         if cont.display:

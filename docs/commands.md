@@ -52,7 +52,14 @@ stopped before that; a release that failed has its card in `errors`. When an upd
 the new code, the list starts with "git pull failed": the code stayed as it was, and the rest of
 the update went on. When something in the clone stopped it, such as your own edits
 ([EMB-38](troubleshooting.md#emb-38)), that line says what. The list starts in the same way with
-the packages it couldn't refresh.
+the packages it couldn't refresh. An `install-result` with `mode` `update` starts with that line too:
+it says what was updated in place of "Updated embeddington."
+
+Both also have `warnings`: cards, in the same shape as those in `errors`, of what went wrong without
+making it a failed run. It is always there, and empty when there are none. An update has one when its
+check of the Claude tools fails ([EMB-52](troubleshooting.md#emb-52)) or when it can't move Claude's
+server to an environment of its own ([EMB-51](troubleshooting.md#emb-51)): the code and the data are new,
+so `ok` stays `true` and the exit code doesn't change. `errors` has cards only when `ok` is `false`.
 
 When a verb fails under `--json`, you still get one document: the same `kind` with an
 `error` card in place of the result, and exit code 1. An unexpected problem becomes
@@ -85,7 +92,7 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   `state` (`running`, `finished`, or `stopped` when it ended without a result), the `step` it is
   on (`number` of `of`), `last_line` (the last thing it said, secrets masked), `started_at`,
   `finished_at`, `log`, and once it has finished its `result`: the document it would have printed,
-  without the `status`.
+  without the `status`. When it was stopped, `go_on_with` is the command that goes on with it.
 - `embeddington check` (`--json`): the health check. Changes nothing; exit 0 when healthy.
   On an install that holds releases, the `cursor` row reads "every held release has a
   cursor" or names the ones that don't. Three rows are advisory and never change the exit
@@ -103,7 +110,12 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   `--yes`: no container runtime is installed, no shell profile is edited, Claude Desktop is not
   touched. `embeddington update --background` starts the unattended update and returns at once;
   it goes on when you close the terminal.
-- `embeddington stop` (`--json`): stop the containers. Your data stays.
+- `embeddington stop` (`--json`): stop the containers. Your data stays. With `--background` it
+  stops the install or update that runs in the background instead, and leaves the containers
+  alone. It ends that run the way Ctrl-C would, and waits up to a minute for it. Under `--json`,
+  `run` is what `status` says about the run it stopped, or `null` when none was going (exit 0
+  too), and there is no `status`. A run that got to its end by itself first is `finished` in
+  there. If it is still ending after that minute, you get an error card, and it goes on ending.
 - `embeddington install` (`--yes`, `--plan`, `--answers FILE`, `--answer KEY=VALUE`,
   `--background`, `--json`, `--plain`): with no flags it opens the app on the install flow (`--plain`: the
   wizard). `--plan` prints what an install would do and changes nothing; it wins over the
@@ -111,6 +123,10 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   repeated `--answer KEY=VALUE` installs with your answers to the plan's questions: changes
   that are Just do it run, the rest wait in Pending (exit 3). `--json` goes with `--plan` or
   `--answers`. Answers that don't match the plan are [EMB-73](troubleshooting.md#emb-73).
+  `claude_code`, `claude_desktop` and `path_entry` are only asked where they apply, which can
+  differ between two shells. An answer to one that isn't asked is left out, and a line of the
+  `receipt` says so. A question without an answer takes its default. After a run with
+  `--background`, a line of the `receipt` names those questions and their defaults.
   On a finished install, `--answer mode=repair` repairs it without asking anything. Your data
   stays and is brought up to date, as in an update. It is what **Repair** in
   [the app](app.md#the-tabs) runs.
@@ -205,10 +221,13 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   It needs a terminal; without one it exits 3 and prints what to run. An id nobody
   proposed is [EMB-81](troubleshooting.md#emb-81). Where `embeddington` isn't on your `PATH`
   yet, the messages that ask you to run this give its full path.
+  While an install or update runs in the background it applies nothing: it stops with
+  [EMB-94](troubleshooting.md#emb-94), and the change still waits.
 - `embeddington reject ID` (`--json`): drop a waiting change without applying it.
 - `embeddington errors` (`--json`): the most recent error cards, newest first.
 - `embeddington history` (`--limit N`, `--json`): your recent installs and updates, newest
-  first: when, which flow, whether it worked (with the error code if not), how long it took,
+  first: when, which flow, whether it worked (with the error code if not, and under `warnings` the
+  codes of what a run that worked warned of), how long it took,
   who ran it, the vector and entity counts when the run proved them, `waiting`: true
   when the run left a change for you in Pending (so a failed run with `waiting` was
   paused, not broken), and `stopped`: true when somebody stopped it (Ctrl-C, the app's
@@ -252,7 +271,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
     account name of one or two letters on its own;
   - JSON spread over several lines outside a `json` code block, where a secret-named key
     opens a `{` and the value sits on a later line;
-  - a secret split across two lines;
+  - a secret split across two lines, such as one of more than 1000 characters in the output of a
+    background run;
   - a base64-encoded secret;
   - a secret under a name that doesn't look secret, printed with nothing around it;
   - a password with a space in it, a token with a raw `/` in it, or a user name with
@@ -277,6 +297,9 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   then, so the same things stay. The nightly update and the Claude registration are removed in
   every case. It exits 0 also when it kept something: the receipt says what was kept. When your
   container runtime doesn't list its volumes within 30 seconds, `--yes` keeps all of them.
+  While an install, an update or another change is running, it removes nothing, with or without
+  `--yes`: it stops with [EMB-94](troubleshooting.md#emb-94) and exits 1. It looks before it
+  asks anything and again right before it removes the first item.
 
 ## The change levels
 
@@ -310,7 +333,11 @@ curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/instal
 
 `--plan` needs `--json`, `--json` needs `--plan` or `--answers`, and `--background` needs
 `--answers`; anything else exits 2. The code and the Python environment are still set up before
-`--background` returns, which takes a minute or two. An AI assistant that installs for you has
+`--background` returns, which takes a minute or two. While a [background run](#the-verbs) is going,
+the installer changes nothing, whatever the flags: it says how to follow that run and how to stop
+it, and exits 0. With `--answers` it prints the `run-started` document then. It asks the installed
+Python environment for that. If that is missing or broken, the installer can't tell, and goes on as
+if none were running: it brings the new code and builds the environment again. An AI assistant that installs for you has
 [a page of its own](agents.md).
 With `--plan --json` or `--answers`, stdout carries only the one document; if the installer
 stops first, the document is an `error` card ([EMB-99](troubleshooting.md#emb-99) when it

@@ -79,7 +79,8 @@ On a machine with no install, the app walks you through it in four screens.
 
 ## The tabs
 
-- **Home**: the whole install at a glance: notices, the local stack and its memory, the
+- **Home**: the whole install at a glance: notices (one says when an install or update is running in
+  the background, and what became of it when it is over; the app starts none beside it), the local stack and its memory, the
   knowledge graph, Claude, updates, the recent runs and how the graph grew. **Update now**,
   **Health check**, **Repair** and **Copy for Claude** are its four buttons. **Repair**
   re-checks every part and fixes what is broken. Your data stays and is brought up to date, as
@@ -117,7 +118,8 @@ On a machine with no install, the app walks you through it in four screens.
   ones already decided.
 
 Approving is always you pressing **Approve** in the review. The app never answers a
-confirmation for you.
+confirmation for you. While an install or update is running in the background, you can read a change
+and reject it, but not approve it: the review says so.
 
 ## Every screen and its command
 

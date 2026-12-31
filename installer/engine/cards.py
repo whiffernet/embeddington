@@ -10,6 +10,7 @@ from installer.errors import SetupError, anchor
 JOURNAL = "errors.jsonl"
 KEEP = 200
 _collecting: list[list[dict]] = []  # one list per open `collected`, for `record` to add to
+_warning: list[list[dict]] = []  # and one per open `warned`, for `warn`
 
 
 def card(err: SetupError) -> dict:
@@ -78,6 +79,36 @@ def collected():
         yield mine
     finally:
         _collecting[:] = [other for other in _collecting if other is not mine]
+
+
+@contextlib.contextmanager
+def warned():
+    """Gather the cards of `warn`: what a run that counts as done has to tell all the same.
+
+    Yields:
+        A list that `warn` adds to, in the shape that `collected` gives.
+    """
+    mine: list[dict] = []
+    _warning.append(mine)
+    try:
+        yield mine
+    finally:
+        _warning[:] = [other for other in _warning if other is not mine]
+
+
+def warn(err, *, flow):
+    """Hand a warning to every `warned` that is open. The errors journal doesn't get it.
+
+    Args:
+        err: The SetupError; it is marked as a warning.
+        flow: Which flow it belongs to ("update").
+    """
+    from datetime import datetime, timezone
+
+    err.warning = True
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    for mine in _warning:
+        mine.append({**card(err), "at": stamp, "flow": flow})
 
 
 def record(state_dir, err, *, flow, at=None):

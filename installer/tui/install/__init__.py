@@ -17,12 +17,15 @@ answers; ``"control"`` (from the receipt) switches to the control center.
 
 from __future__ import annotations
 
+import contextlib
+
 from textual import work
 from textual.app import ComposeResult
 from textual.message import Message
 from textual.screen import Screen
 from textual.widgets import Footer, Static
 
+from installer.tui.beside import beside_run
 from installer.tui.bridge import BridgeError
 from installer.tui.install.answers import Answers
 from installer.tui.install.choices import ChoicesScreen
@@ -85,8 +88,17 @@ class InstallFlow(Screen):
         yield Footer()
 
     def on_mount(self) -> None:
-        """Open on what I found."""
+        """Open on what I found, and say so when a run is going in the background."""
         self._open_welcome()
+        self._look_for_background_run()
+
+    @work(thread=True, group="install-background-run")
+    def _look_for_background_run(self) -> None:
+        """Tell the person before they answer anything: no install starts beside that run."""
+        with contextlib.suppress(RuntimeError):  # the app is closing
+            text = beside_run(self.bridge)
+            if text is not None:
+                self.app.call_from_thread(self.app.notify, text, markup=False, timeout=30)
 
     def _open_welcome(self) -> None:
         self._welcome = WelcomeScreen(self.bridge)

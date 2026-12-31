@@ -41,6 +41,35 @@ def install_lock_path(state_dir: Path) -> Path:
     return Path(state_dir) / _LOCK_NAME
 
 
+def install_lock_taken(state_dir: Path) -> bool:
+    """Say whether another process is changing the install right now.
+
+    Looking takes the lock for an instant, so ask only before something a person started.
+
+    Args:
+        state_dir: The install's state directory. Nothing is created in it.
+
+    Returns:
+        True while another process holds the lock; False when none does, or this one.
+
+    Raises:
+        OSError: When that can't be told: the lock file is there and can't be looked at.
+    """
+    path = install_lock_path(state_dir)
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except (FileNotFoundError, NotADirectoryError):
+        return False  # nothing ever took it
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        with _guard:
+            return path.resolve() not in _held
+    finally:
+        os.close(fd)
+    return False
+
+
 @contextmanager
 def install_lock(state_dir: Path) -> Iterator[None]:
     """Hold the install's exclusive lock for the duration of the block.

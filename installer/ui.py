@@ -6,6 +6,7 @@ reading the /dev/tty that install.sh wired to stdin), so every prompt is unit-te
 
 from rich.console import Console
 from rich.panel import Panel
+from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
 
@@ -54,7 +55,15 @@ def show_banner(console):
 
 def rule(console, title):
     """Section divider."""
-    console.rule(f"[bold]{title}[/bold]")
+    draw_rule(console, f"[bold]{title}[/bold]")
+
+
+def draw_rule(console, title):
+    """A heading in a line across the terminal; a short line in a background run's output."""
+    if getattr(console, "width", 0) >= display.UNBROKEN:
+        console.print(Rule(title), width=display.RULE)
+    else:
+        console.rule(title)
 
 
 def show_error(console, err):
@@ -64,12 +73,16 @@ def show_error(console, err):
     inside, a long one is broken over rows with the border in between, and what a person
     copies is cut off. One the screen can't show as it is stays away (`display.copyable`).
     All of the error's text is shown as it is. It can name a folder, and `[...]` in a name
-    is not markup.
+    is not markup. One that is only a warning (``err.warning``) is yellow, with ``!``.
     """
+    mark, colour = ("!", "yellow") if err.warning else ("✗", "red")
     body = Text.assemble(
         f"{err.friendly}\n\n", ("Fix:", "bold"), f" {err.fix}\n\n", (errors.anchor(err.code), "dim")
     )
-    console.print(Panel(body, title=f"[red]✗ {err.code}[/red]", border_style="red"))
+    title = f"[{colour}]{mark} {err.code}[/{colour}]"
+    # As wide as its text in a background run's output, instead of as wide as the output.
+    fill = console.width < display.UNBROKEN
+    console.print(Panel(body, title=title, border_style=colour, expand=fill))
     command = display.copyable(err.fix_command)
     if command:
         console.print("The command, to copy:", style="dim")

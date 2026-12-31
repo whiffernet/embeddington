@@ -78,7 +78,8 @@ changed since then counts as your edit: you are told about that first
 If you deleted or only shortened one of these files yourself, it comes back.
 
 When it can't tell whether one of these files is yours, it writes nothing over it and names it.
-`embeddington status` and the app name it too, until you have run an update yourself.
+`embeddington status` and the app name it too, until you have run an update yourself. While an edit
+of yours keeps new code out, they leave it to the next update to say so.
 
 Two updates at the same moment take turns while they write the code. If one has to wait longer than
 a minute, it says that another update is still finishing, and goes on with your data.

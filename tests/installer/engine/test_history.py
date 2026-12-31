@@ -49,6 +49,7 @@ def test_record_and_read_newest_first(tmp_path):
         "entities": None,
         "waiting": False,
         "stopped": False,
+        "warnings": [],
     }
     assert runs[1]["points"] == 10 and runs[1]["entities"] == 3
     assert len(history.read(tmp_path, limit=1)) == 1

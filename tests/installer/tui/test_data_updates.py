@@ -9,7 +9,7 @@ from installer.tui.control import TAB_BUILDERS, ControlCenter
 from installer.tui.control import common as common_module
 from installer.tui.control.common import StopRunConfirm
 from installer.tui.control.data import DataTab
-from installer.tui.control.updates import UpdatesTab
+from installer.tui.control.updates import UpdatesTab, run_code
 from installer.tui.demo import DEMO_NOW, FakeBridge, FakeFlowRunner, block, line, result, step
 from installer.tui.review import ReviewModal
 from installer.tui.widgets import BarChart, CardView
@@ -1030,3 +1030,17 @@ def test_late_news_lands_quietly_when_its_panel_is_gone():
         assert app.is_running and not _failed_workers(app)
 
     run_app(app, scenario)
+
+
+@pytest.mark.parametrize(
+    ("run", "code"),
+    [
+        ({"code": None, "warnings": ["EMB-52"]}, "EMB-52"),
+        ({"code": "EMB-41", "warnings": ["EMB-52"]}, "EMB-41"),
+        ({"code": None, "warnings": []}, ""),
+        ({"code": None}, ""),  # an older version's entry
+        ({"warnings": "odd"}, ""),
+    ],
+)
+def test_the_code_of_a_run_is_what_ended_it_or_what_it_warned_of(run, code):
+    assert run_code(run) == code

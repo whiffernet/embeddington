@@ -5,6 +5,7 @@ Every mode that is a run first writes ``pid-PID`` there, so the test can end it.
 
     wait              wait for the file ``go``, then print a result document
     steps NAME:STATE  report these step events, then ``wait``
+    look              print what a run prints: a heading, a long line, an error card
     say               copy the file ``say`` to stderr, then ``wait``
     half              print half a result document
     leave             start a process that outlives this one, then print a result
@@ -12,10 +13,16 @@ Every mode that is a run first writes ``pid-PID`` there, so the test can end it.
     turn              report ``check``, say ``early``, wait for ``go``, then ``receipt``, ``late``
     start             start a background run of ``wait`` and print the ``run-started`` document;
                       ``start hold`` then stays, as a shell on a terminal does
+    deaf              count each SIGTERM in ``asked`` and go on, then ``wait``
+    ending            on SIGTERM print a result and end, as a run at its very end does
+    family            start a process that writes ``child-asked`` when it gets SIGTERM, ``wait``
+    approve           approve a change of its own, note how that went in ``approved``, ``wait``
+    heir              what ``family`` starts
     ignore-go         wait 60 s at most; what ``leave`` leaves behind
     write-on          what ``noisy`` leaves behind: write, and count the rounds in ``rounds``
 """
 
+import dataclasses
 import json
 import os
 import signal
@@ -24,9 +31,10 @@ import sys
 import time
 from pathlib import Path
 
-from installer import background
+from installer import background, cli, ui
 from installer.engine import progress
 from installer.engine.context import EngineContext
+from installer.errors import SetupError
 
 FOLDER = Path(os.environ["STANDIN_DIR"])
 
@@ -72,6 +80,23 @@ def write_on():
         time.sleep(0.05)
 
 
+def approve():
+    """Approve a change that does nothing, as a run that has a person to ask would."""
+    from installer.engine import changes, pending
+    from tests.installer.engine.conftest import FakeChange
+
+    changes.REGISTRY[FakeChange.kind] = FakeChange()
+    ctx = EngineContext.production(FOLDER)
+    ctx = dataclasses.replace(ctx, interactive=True)
+    try:
+        proposal = pending.propose(ctx, FakeChange.kind, {}, why="w")
+        said = pending.apply_prepared(ctx, pending.prepare_approval(ctx, proposal.id)).status
+    except Exception as exc:  # noqa: BLE001 - the test shows it
+        said = repr(exc)
+    (FOLDER / "approved.tmp").write_text(said)
+    (FOLDER / "approved.tmp").rename(FOLDER / "approved")
+
+
 def main(mode, *args):
     """Be the process ``mode`` names."""
     if mode == "ignore-go":
@@ -97,6 +122,25 @@ def main(mode, *args):
     if mode == "write-on":
         write_on()
         return
+    if mode == "heir":
+        signal.signal(signal.SIGTERM, lambda *_: ((FOLDER / "child-asked").touch(), sys.exit(0)))
+        (FOLDER / "heir-up").touch()
+        until(None)
+    if mode == "family":
+        left = subprocess.Popen([sys.executable, __file__, "heir"])
+        (FOLDER / f"pid-{left.pid}").touch()
+        until("heir-up")
+    if mode == "approve":
+        approve()
+    if mode == "deaf":
+
+        def count(*_args):
+            with open(FOLDER / "asked", "a") as f:
+                f.write("x")
+
+        signal.signal(signal.SIGTERM, count)
+    if mode == "ending":
+        signal.signal(signal.SIGTERM, lambda *_: (FOLDER / "go").touch())
     if mode == "noisy":
         left = subprocess.Popen([sys.executable, __file__, "write-on"])
         (FOLDER / f"pid-{left.pid}").touch()
@@ -117,6 +161,12 @@ def main(mode, *args):
         on_step = progress.from_env(os.environ, now=EngineContext.production(FOLDER).now)
         for event in args:
             on_step(*event.split(":"))
+    if mode == "look":
+        ctx = EngineContext.production(FOLDER, json_mode=True)
+        ui.rule(ctx.console, "Local stack")
+        cli._Kept(ctx.console).rule("Receipt")
+        ctx.console.print((FOLDER / "say").read_text(), markup=False)
+        ui.show_error(ctx.console, SetupError("EMB-21", "It is off. " * 20, "Start it."))
     if mode == "say":
         sys.stderr.write((FOLDER / "say").read_text())
         sys.stderr.flush()

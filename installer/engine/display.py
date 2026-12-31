@@ -13,6 +13,11 @@ import unicodedata
 from rich.markup import escape
 
 LINE_BREAK = " ⏎ "
+# The width a background run prints at. Nobody watches it, and a value that is broken over two
+# lines can't be masked. No terminal is this wide, so `installer.ui` knows it by that.
+UNBROKEN = 1000
+# How long a line of dashes is there.
+RULE = 80
 # Control (Cc), format (Cf: bidi overrides, zero-width marks) and lone surrogates (Cs).
 _DROPPED = frozenset({"Cc", "Cf", "Cs"})
 # What str.splitlines() treats as a line boundary.

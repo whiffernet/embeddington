@@ -139,18 +139,37 @@ def unsure_line(ctx):
 
     Returns:
         `line`'s answer while the next update repairs them. Else which ones differ from HEAD.
+        None while an edit of the person's, or something else, is in the way of the newest
+        version: the next update stops there and says so.
     """
+    from installer.engine import edits_change  # imports this module
+
     noted = _noted(ctx)
     other = sorted(noted & _changed(ctx).keys()) if noted else []
-    return (line(ctx) or f"{code_news.STOPPED}. {_unsure(ctx, other)}") if other else None
+    if not other:
+        return None
+    # A repair that was killed leaves the clone at the old commit.
+    newest = clone.published(ctx)
+    at_newest = newest is not None and clone.leads_to(ctx, newest, "HEAD")
+    if newest is not None and not at_newest:
+        try:
+            if any(edits_change.looked(ctx)):
+                return None
+        except SetupError:  # without git
+            return None
+    return line(ctx) or f"{code_news.STOPPED}. {_unsure(ctx, other, at_newest=at_newest)}"
 
 
-def _unsure(ctx, other):
+def _unsure(ctx, other, *, at_newest=True):
     names = ", ".join(shown(one) for one in other[:3])
     more = f" and {len(other) - 3} more" if len(other) > 3 else ""
     differ = "differs" if len(other) == 1 else "differ"
+    files = code_news.count_files(len(other))
+    said = f"The new code is here, but {files} {differ} from it"
+    if not at_newest:
+        said = f"{files} {differ} from the code that is here"
     return (
-        f"The new code is here, but {code_news.count_files(len(other))} {differ} from it and can "
+        f"{said} and can "
         f"hold your own changes, so nothing was overwritten: {names}{more}. If you didn't change "
         f"a file yourself, `git restore --staged --worktree` with its name puts it "
         f"back.{code_news.see_more(ctx)}"

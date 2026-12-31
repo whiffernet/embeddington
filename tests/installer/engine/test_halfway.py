@@ -868,6 +868,43 @@ def test_the_status_says_what_the_next_update_will_repair(ctx, cut_off_at_the_ne
     assert halfway.unsure_line(ctx) == code_news.HALFWAY
 
 
+@pytest.mark.parametrize("edited", ["a", "big"])
+def test_the_status_after_a_killed_repair_with_an_edit_in_the_way(ctx, repos, full, edited):
+    """The clone is at the old commit, and the next update stops at the edit and tells of it."""
+    repos.stop()
+    repos.version({"big": big("newest"), "a": "3\n"}, fetch=True)
+    with pytest.raises(SetupError):
+        halfway.finish(full)
+    assert halfway.unsure_line(ctx) == code_news.HALFWAY
+    repos.write(repos.clone, {edited: "mine\n"})
+    _files, (why, _fix) = edits_change.looked(ctx)
+    assert why.startswith("Your own edits keep new code out")
+    assert halfway.unsure_line(ctx) is None
+
+
+def test_the_status_claims_the_new_code_only_at_the_newest_known_commit(
+    nightly, ctx, repos, cut_off_at_the_newest
+):
+    repos.write(repos.clone, {"big": "mine\n"})
+    nightly()
+    assert "The new code is here, but 1 file differs" in halfway.unsure_line(ctx)
+    repos.version({"b": "2\n"}, fetch=True)  # one that has nothing for the edited file
+    line = halfway.unsure_line(ctx)
+    assert line.startswith("An update stopped halfway. 1 file differs from the code that is here")
+    assert "new code" not in line and "overwritten: big." in line
+    repos.pull()
+    assert "The new code is here, but 1 file differs" in halfway.unsure_line(ctx)
+
+
+def test_the_new_code_is_here_under_commits_of_their_own_too(
+    nightly, ctx, repos, cut_off_at_the_newest
+):
+    repos.write(repos.clone, {"big": "mine\n"})
+    nightly()
+    repos.git(repos.clone, "commit", "-q", "--allow-empty", "-m", "theirs")
+    assert "The new code is here" in halfway.unsure_line(ctx)
+
+
 def test_a_file_of_an_older_note_is_named_after_another_stop_too(
     update, ctx, repos, cut_off_at_the_newest
 ):

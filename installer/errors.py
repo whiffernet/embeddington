@@ -78,7 +78,7 @@ CODES = {
 # The errors an unattended repair clears once their cause is gone, each one shown by a test in
 # tests/installer/engine/test_repair.py, which also shows why these are not here: EMB-21 (a
 # repair doesn't start a container runtime) and EMB-44 (it doesn't fill emptied stores).
-# EMB-51 and EMB-52 are only printed, never kept in the errors list.
+# EMB-51 and EMB-52 are never kept in the errors list: an update warns of them.
 REPAIRABLE: frozenset[str] = frozenset({"EMB-31", "EMB-32", "EMB-41", "EMB-42"})
 # The runs whose steps a repair does again. A change to the releases, for one, is not in it.
 _REPAIRED_FLOWS = frozenset({"install", "update", "repair", "start"})
@@ -147,6 +147,8 @@ class SetupError(Exception):
         rerun: The fix starts by running the same command again. A caller that shows the
             card on another command's behalf names that command (R88).
     """
+
+    warning = False  # True for one that is only told: what ran goes on, and counts as done
 
     def __init__(self, code, friendly, fix, *, fix_command=None, evidence=None, rerun=False):
         if code not in CODES:

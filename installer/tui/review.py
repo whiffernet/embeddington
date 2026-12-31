@@ -6,6 +6,10 @@ what will change, and applies only when the person presses Approve. If the chang
 under it (applied elsewhere, or the machine changed) it shows the error card and keeps
 the person in charge: EMB-72 offers **Show the new preview**; EMB-81 and EMB-82 only offer
 to close, and nothing is applied a second time.
+
+While an install or update goes on in the background, a change can be read and rejected but
+not approved: it may start containers or move files under that run. The modal looks for one
+itself, when it opens and again right before it applies, so no opener has to.
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Log, Static
 
+from installer.tui.beside import beside_run
 from installer.tui.bridge import BridgeError, PreparedApproval, clean, one_line
 from installer.tui.lifetime import still_here
 from installer.tui.widgets import CardView
@@ -24,6 +29,7 @@ from installer.tui.widgets import CardView
 CHANGED_CODE = "EMB-72"  # the preview changed: offer a fresh one.
 TITLE_LIMIT = 200
 SAID_LIMIT = 600  # room for how to join the docker group, the longest a change says
+NOT_YET = "You can approve this once it is over."
 
 
 def _bullets(lines: list[str]) -> str:
@@ -62,6 +68,7 @@ class ReviewModal(ModalScreen["str | None"]):
     #review-buttons { height: auto; padding-top: 1; }
     #review-buttons Button { margin-right: 1; }
     #new-preview { display: none; }
+    #review-beside { display: none; height: auto; color: $warning; padding-top: 1; }
     """
 
     def __init__(self, bridge, proposal_id: str) -> None:
@@ -97,6 +104,7 @@ class ReviewModal(ModalScreen["str | None"]):
                 yield Static("", id="review-undo", markup=False)
                 yield Log(id="review-log", highlight=False)
                 yield Vertical(id="review-card")
+            yield Static("", id="review-beside", markup=False)
             with Horizontal(id="review-buttons"):
                 yield Button("Approve", id="approve", variant="success", disabled=True)
                 yield Button("Reject", id="reject", variant="error", disabled=True)
@@ -116,13 +124,18 @@ class ReviewModal(ModalScreen["str | None"]):
         except BridgeError as err:
             self.app.call_from_thread(self._show_error, err.card)
             return
-        self.app.call_from_thread(self._show_preview, prepared)
+        beside = beside_run(self.bridge)
+        self.app.call_from_thread(self._show_preview, prepared, beside)
 
     @work(thread=True, group="review")
     def _approve(self, prepared: PreparedApproval) -> None:
         def stream(line: str) -> None:
             self.app.call_from_thread(self._log_line, line)
 
+        beside = beside_run(self.bridge)
+        self.app.call_from_thread(self._show_beside, beside)
+        if beside is not None:
+            return
         try:
             applied = self.bridge.approve(prepared, on_line=stream)
         except BridgeError as err:
@@ -154,18 +167,38 @@ class ReviewModal(ModalScreen["str | None"]):
             return
         self.query_one("#review-log", Log).write_line(clean(line))
 
+    def _show_beside(self, why: str | None) -> None:
+        """Say why the change can't be approved now, or that nothing is in its way any more.
+
+        The buttons work again: approving looks anew, and rejecting is always possible.
+        """
+        if self.closed or not still_here(self):
+            return
+        note = self.query_one("#review-beside", Static)
+        note.update(f"{why} {NOT_YET}" if why else "")
+        note.display = why is not None
+        if why is not None and self.working:
+            self.working = False
+            self.query_one("#review-log", Log).remove_class("shown")
+            for button in self.query("#approve, #reject"):
+                button.disabled = False
+
     def _clear_card(self) -> None:
         self.query_one("#review-card").remove_children()
         self.query_one("#new-preview", Button).display = False
 
-    def _show_preview(self, prepared: PreparedApproval) -> None:
-        """Fill the modal from a fresh preview and let the person decide."""
+    def _show_preview(self, prepared: PreparedApproval, beside: str | None = None) -> None:
+        """Fill the modal from a fresh preview and let the person decide.
+
+        ``beside`` says why it can't be approved now, when a run goes on in the background.
+        """
         if self.closed or not still_here(self):
             return
         self.prepared = prepared
         self.working = False
         preview = prepared.preview
         self._clear_card()
+        self._show_beside(beside)
         self.query_one("#review-title", Static).update(one_line(preview.title, limit=TITLE_LIMIT))
         self.query_one("#review-before", Static).update(_bullets(preview.before))
         self.query_one("#review-after", Static).update(_bullets(preview.after))

@@ -70,15 +70,15 @@ is, `number` of `of`; `last_line` is the last thing it said.
 
 The long steps are `stack` (gets the containers and the search model) and `graph` (gets the releases and loads
 them). A first install takes half an hour or so, and much longer on a slow computer. A step can be quiet for
-many minutes with nothing wrong. There is no percentage. Tell the person now and then which step it is on. In
-every step, where the shell doesn't find `embeddington`, use the full path that `check_with` has.
+many minutes with nothing wrong. Tell the person now and then which step it is on. If they want it stopped, run
+`embeddington stop --background --json`. Where the shell doesn't find `embeddington`, use `check_with`'s path.
 
 ## 6. Read the result
 
 `stopped`: it was cut off, say by a restart. Start it again the same way. Twice at the same step: go to step
 10. `finished`: read `run.result`. Its `receipt` is what the run did, line by line: tell it plainly. Whatever
 the `exit_code`, a line with "not connected", "not set up", "failed", "couldn't", "wouldn't" or "didn't stick"
-did go wrong, unless it's what they chose: tell them, with what it says to do. The `exit_code`:
+did go wrong, unless it's what they chose: tell them, with what it says to do. Each card in `warnings` too. `exit_code`:
 
 - `0`: done.
 - `3`: something waits for the person (step 7). A good install often ends like this, with `errors` empty. "The

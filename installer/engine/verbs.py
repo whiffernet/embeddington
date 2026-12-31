@@ -7,7 +7,7 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from installer import background, path_shim, ui
+from installer import background, docker_case, docker_probe, path_shim, ui
 from installer.engine import (
     bundle,
     cards,
@@ -144,7 +144,9 @@ def history_verb(args, ctx):
         table.add_column(col)
     for r in runs:
         if r.get("ok"):
-            result = "OK"
+            codes = r.get("warnings")
+            told = ", ".join(map(str, codes)) if isinstance(codes, list) else ""
+            result = f"OK, {told}" if told else "OK"
         else:
             result = "stopped" if r.get("stopped") else f"FAILED {r.get('code') or ''}".strip()
         table.add_row(
@@ -469,7 +471,12 @@ def install_answers_verb(args, ctx, *, deps=None):
         try:
             doc, answers = _checked_answers(args, ctx)
             result = plan.apply_install(
-                ctx, doc, answers, deps=deps, on_step=progress.from_env(ctx.env, now=ctx.now)
+                ctx,
+                doc,
+                answers,
+                deps=deps,
+                on_step=progress.from_env(ctx.env, now=ctx.now),
+                kept=args.answers == str(background.answers_kept(ctx.state_dir())),
             )
         except SetupError as err:
             failure = err
@@ -509,9 +516,12 @@ def install_background_verb(args, ctx):
         try:
             _, answers = _checked_answers(args, ctx)
             plan.check_folder(ctx, answers, answers.given)
-            # Only what was answered: the run tells its own defaults from answers.
-            given = {k: v for k, v in answers.items() if k in answers.given}
-            copy = background.place_in(ctx.state_dir()) / "answers.json"
+            # Only what was answered: the run tells its own defaults from answers. What this
+            # shell doesn't ask stays in, as the next one may, and the run says it left it out.
+            given = {k: v for k, v in answers.items() if k in answers.given} | answers.left_out
+            if "install_dir" in given:  # it may be relative to the folder this shell is in
+                given["install_dir"] = str(ctx.repo_root)
+            copy = background.answers_kept(ctx.state_dir())
 
             def keep(_place):
                 with os.fdopen(background.fresh(copy), "w", encoding="utf-8") as f:
@@ -543,6 +553,46 @@ def update_background_verb(args, ctx):
     except SetupError as err:
         return _fail(ctx, args, err, "update-result")
     return _say_started(args, ctx, started)
+
+
+def stop_background_verb(args, ctx):
+    """End the run that is going in the background (``stop --background``). No container stops.
+
+    Args:
+        args: Parsed arguments: ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        0 when the run has ended or none was going, 1 on an error card (EMB-99 when it is
+        still ending after a minute, or can't be stopped).
+    """
+    state_dir = ctx.state_dir()
+    going = background.going(state_dir)
+    if going is not None and not args.json:
+        _say(
+            ctx, f"Stopping the {going['flow'] or 'run'} in the background. This can take a minute."
+        )
+    try:
+        run = background.stop(state_dir)
+    except SetupError as err:
+        return _fail(ctx, args, err, "stop-result")
+    if args.json:
+        if run and run.get("result"):  # as `status` has it: without its own, older picture
+            run["result"] = {k: v for k, v in run["result"].items() if k != "status"}
+        jsonout.emit({"schema": 1, "kind": "stop-result", "ok": True, "run": run})
+        return jsonout.EXIT_OK
+    if run is None:
+        _say(ctx, "No install or update is running in the background. Nothing was stopped.")
+        return jsonout.EXIT_OK
+    called = f"The {run['flow'] or 'run'}"
+    if run["state"] == "finished":
+        _say(ctx, f"{called} had ended by itself before it could be stopped.")
+        _say(ctx, f"To see how it went, run: {path_shim.own_command('status')}")
+        return jsonout.EXIT_OK
+    _say(ctx, f"{called} has stopped. The containers were left as they are.")
+    if run["go_on_with"]:
+        _say(ctx, f"To go on with it, run: {run['go_on_with']}")
+    return jsonout.EXIT_OK
 
 
 def _say_started(args, ctx, started):
@@ -605,10 +655,20 @@ def logs_verb(args, ctx):
     text, readable = bundle.logs_report(ctx, service=args.service, lines=args.lines)
     if not readable:
         tail = "\n".join(text.splitlines()[-20:])
+        # Only now that it failed: whether docker answers at all, and if not, why.
+        info = docker_probe.docker_info(ctx.run)
+        wrong = "Couldn't read any container logs."
+        fix = "Check that the container runtime is running and the stack is up: embeddington start"
+        if info.rc != 0:
+            case = docker_probe.case_for(ctx, info)
+            refused = case.way == docker_case.JOIN_GROUP
+            then = "try again" if refused else "run: embeddington start"
+            why, fix = docker_case.advice(case, then)
+            wrong = f"{wrong} {why}"
         err = SetupError(
             "EMB-21",
-            "Couldn't read any container logs.",
-            "Check that Docker is running and the stack is up: embeddington start",
+            wrong,
+            fix,
             evidence=Evidence("docker compose logs", None, tail),
         )
         return _fail(ctx, args, err, "logs")
@@ -666,7 +726,8 @@ def flow_json_verb(args, ctx, *, kind, argv, deps, input_fn):
     errors this run journaled (never those of another one that ran meanwhile), what is
     waiting in Pending, and the status afterwards. An update's also has its
     ``receipt``: what it printed at the end, as plain lines, and empty when it stopped before
-    that. A start prints no receipt, so its document has none.
+    that, and its ``warnings``: cards of what went wrong without making it a failed one. A
+    start has neither, so its document hasn't.
 
     Args:
         args: Parsed arguments.
@@ -685,7 +746,7 @@ def flow_json_verb(args, ctx, *, kind, argv, deps, input_fn):
     from installer import cli
 
     receipt: list[str] = []
-    with jsonout.stdout_to_stderr(), cards.collected() as raised:
+    with jsonout.stdout_to_stderr(), cards.collected() as raised, cards.warned() as warned:
         code = cli.main(
             argv,
             console=ctx.console,
@@ -710,7 +771,7 @@ def flow_json_verb(args, ctx, *, kind, argv, deps, input_fn):
             "kind": kind,
             "ok": exit_code != jsonout.EXIT_FAILED,
             "exit_code": exit_code,
-            **({"receipt": receipt} if kind == "update-result" else {}),
+            **({"receipt": receipt, "warnings": warned} if kind == "update-result" else {}),
             "errors": raised,
             "pending": waiting,
             "status": report,

@@ -9,7 +9,8 @@ data volumes go only when the container runtime listed them and each store that 
 looked into in this run, with nothing foreign in it. A store that answers without a volume in
 that list may be served by another runtime, so its data isn't gone either. While any
 of that is open, the containers, the state dir, the command and the clone stay: without those
-nothing could look into the stores again, or uninstall later. Every destructive action is
+nothing could look into the stores again, or uninstall later. Beside a run that is changing the
+install, nothing is removed (EMB-94). Every destructive action is
 rc-checked into removed/failed; shared runtimes are never removed.
 """
 
@@ -25,6 +26,7 @@ from typing import NamedTuple
 
 from consumer import state_paths
 from installer import (
+    background,
     claude_step,
     desktop,
     import_step,
@@ -90,6 +92,7 @@ _UNCHECKED = (
     "I couldn't check that what answers on their ports is this install's",
     "wait a minute and check that `docker compose ps` answers in the consumer folder",
 )
+NOTHING_REMOVED = "Nothing was removed."
 _WORDS = {"data": "irreversible", "safe": "recoverable", "info": "info"}
 
 
@@ -431,6 +434,70 @@ def _went(removed, failed, crontab_unread):
     return what and f"{what[0].upper()}{what[1:]} {'are' if len(gone) > 1 else 'is'} removed."
 
 
+class _BesideARun:
+    """Looks for a run that is changing the install that is about to go.
+
+    It would go on in a state folder and a clone that aren't there any more, and write into
+    them again. One can start while the questions wait, so this looks twice.
+    """
+
+    def __init__(self, console, env, home, input_fn):
+        """``input_fn`` is None when nobody can be asked."""
+        self._console, self._env, self._input_fn = console, env, input_fn
+        self._state_dir = state_paths.resolve_state_dir(env, home)
+        self._removing = self._told_to_go_on = False
+
+    def before_the_first_removal(self):
+        """Look again, once: from the first removal on, the uninstall goes through."""
+        if not self._removing:
+            self()
+            self._removing = True
+
+    def __call__(self):
+        """Raise EMB-94 beside a run, or when that can't be told and nobody says to go on."""
+        from consumer.releases.lock import install_lock_taken
+
+        # Each on its own: one that can't be read must not hide that the other is held.
+        unread, taken = None, False
+        try:
+            background.refuse_beside(self._state_dir, self._env, untouched=NOTHING_REMOVED)
+        except OSError as exc:
+            unread = exc
+        try:
+            taken = install_lock_taken(self._state_dir)
+        except OSError as exc:
+            unread = unread or exc
+        if taken:
+            raise SetupError(
+                "EMB-94",
+                f"Another embeddington change is running on this computer. {NOTHING_REMOVED}",
+                "Wait for it to finish, then uninstall again.",
+            )
+        if unread is not None:
+            self._ask_to_go_on(unread)
+
+    def _ask_to_go_on(self, exc):
+        """What can't be read must not make an uninstall impossible: a person may go on."""
+        if self._told_to_go_on:
+            return
+        unsure = f"I can't tell whether an install or update is running: {exc}."
+        if self._input_fn is not None:
+            display.say(self._console, unsure)
+            self._told_to_go_on = ui.confirm(
+                self._console,
+                "If one is, it can fail half way and leave files behind. Uninstall anyway?",
+                input_fn=self._input_fn,
+            )
+        if not self._told_to_go_on:
+            ask = path_shim.person_command("uninstall", env=self._env)
+            raise SetupError(
+                "EMB-94",
+                f"{unsure} {NOTHING_REMOVED}",
+                f"Check that {self._state_dir} can be read, then uninstall again. Or run {ask}, "
+                "without --yes, and say there that you want to go on.",
+            )
+
+
 def _self_delete(console, repo_root, *, mkstemp, execv):
     """Hand the clone's deletion to a throwaway script (we're running from inside it).
 
@@ -499,7 +566,12 @@ def run_uninstall(
             input, shutil.rmtree, os.execv, tempfile.mkstemp).
 
     Returns:
-        0 always — a declined or failed item lands in the receipt, not the exit code.
+        0 — a declined or failed item lands in the receipt, not the exit code.
+
+    Raises:
+        SetupError: EMB-94, before anything is removed: an install, an update or another change
+            is running, or that can't be told and nobody said to go on. EMB-63 when the clone
+            couldn't be handed over for deletion.
     """
     env = os.environ if env is None else env
     home = Path.home() if home is None else Path(home)
@@ -508,6 +580,8 @@ def run_uninstall(
     execv = os.execv if execv is None else execv
     mkstemp = tempfile.mkstemp if mkstemp is None else mkstemp
     repo_root = Path(repo_root)
+    beside = _BesideARun(console, env, home, None if assume_yes else input_fn)
+    beside()
 
     if http_get is None:
         from installer import runner as _runner
@@ -603,6 +677,7 @@ def run_uninstall(
         if key not in keys:
             return
         if ui.confirm(console, prompt, default=default, assume_yes=assume_yes, input_fn=input_fn):
+            beside.before_the_first_removal()
             record(key, action())
         else:
             kept.append(key)
@@ -656,6 +731,7 @@ def run_uninstall(
         if "path-shim" not in keys:
             return
         if path_shim.owned_shims(home):
+            beside.before_the_first_removal()
             path_shim.remove_shim_and_profile_block(home, profiles=False)
             record("path-shim", not path_shim.owned_shims(home))
         else:
@@ -775,6 +851,7 @@ def run_uninstall(
             unattended_shim()
         elif with_data:
             console.print("  volumes to delete: " + ", ".join(data))
+            beside.before_the_first_removal()
             record(data_label, _rm_volumes(run, data))
             if data_label not in failed:
                 unattended_shim()
@@ -826,6 +903,7 @@ def run_uninstall(
             "This cannot be undone.",
             input_fn=input_fn,
         ):
+            beside.before_the_first_removal()
             record(data_label, _rm_volumes(run, data))
         else:
             kept.append("data_volumes")
@@ -880,6 +958,8 @@ def run_uninstall(
             f"{' and what is listed above' if edits else ''})? This is irreversible.",
             input_fn=input_fn,
         )
+    if delete_clone:
+        beside.before_the_first_removal()
     (removed if delete_clone else kept).append("clone")
 
     # 7. receipt — AFTER every decision, including the clone's, and BEFORE the handoff.

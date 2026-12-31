@@ -22,8 +22,8 @@ from textual.widgets import Button, Footer, Static
 
 from installer.tui.bridge import BridgeError, one_line
 from installer.tui.lifetime import still_here
-from installer.tui.review import ReviewModal
-from installer.tui.widgets import state_class
+from installer.tui.review import SAID_LIMIT, ReviewModal
+from installer.tui.widgets import state_class, warning_views
 
 DONE_HEADER = "She's a real graph, man."
 OPEN_AGAIN = "Open this again any time: embeddington"
@@ -74,13 +74,32 @@ def receipt_lines(doc: dict | None) -> list[str]:
     return [text for text in lines if text]
 
 
+def lines_beside_cards(doc: dict, cards: list[dict]) -> list[str]:
+    """The receipt's lines without the ones that ``cards``, shown next to them, say already.
+
+    Args:
+        doc: An ``install-result`` document.
+        cards: The cards shown with it.
+
+    Returns:
+        The other lines.
+    """
+    told = ["Also failed in this run:"] if cards else []
+    for card in cards:
+        code, summary = card.get("code"), card.get("summary")
+        told += [f"The run stopped: {code} {summary}", f"{code}: {summary}"]
+        told.append(f"To fix it: {card.get('fix')}")
+    said = {one_line(text, limit=RECEIPT_LIMIT) for text in told}
+    return [text for text in receipt_lines(doc) if text not in said]
+
+
 class WaitingItems(Vertical):
     """Changes waiting for a person: one row each, with **Review** first and a status word.
 
     Attributes:
         bridge: The engine bridge the review modal uses.
         items: ``{"id", "title", "status", "said"}`` per change; ``status`` starts ``pending``,
-            and ``said`` is what the change said when it was applied here.
+            and ``said`` is what the change said when it was applied here, or why it failed.
     """
 
     DEFAULT_CSS = """
@@ -176,14 +195,17 @@ class WaitingItems(Vertical):
         except BridgeError:
             return  # the modal's own answer stands
         statuses = {p.id: p.status for p in proposals}
-        self.app.call_from_thread(self._apply_statuses, statuses)
+        results = {p.id: one_line(p.result or "", limit=SAID_LIMIT) for p in proposals}
+        self.app.call_from_thread(self._apply_statuses, statuses, results)
 
-    def _apply_statuses(self, statuses: dict[str, str]) -> None:
+    def _apply_statuses(self, statuses: dict[str, str], results: dict[str, str]) -> None:
         if not still_here(self):
             return  # the screen closed before the read came back
         for index, item in enumerate(self.items):
             status = statuses.get(item["id"])
             if status is not None and status != item["status"]:
+                if status == "failed":  # the review closed without a word of it
+                    item["said"] = results.get(item["id"], "")
                 self._set_status(index, status)
 
     def _set_status(self, index: int, status: str) -> None:
@@ -235,8 +257,10 @@ class DoneScreen(Screen[str]):
         """The header, the receipt, what is waiting, and the button."""
         yield Static(DONE_HEADER, id="done-header", classes="header", markup=False)
         with VerticalScroll(id="done-body"):
-            for text in receipt_lines(self.doc):
+            warnings = warning_views(self.doc)
+            for text in lines_beside_cards(self.doc, [view.card for view in warnings]):
                 yield Static(text, classes="receipt-line", markup=False)
+            yield from warnings
             yield Static(WAITING_HEADING, classes="section-head", markup=False)
             items = waiting_items(self.doc)
             if items:

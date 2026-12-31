@@ -344,6 +344,9 @@ because it can't consent on your behalf). Install OrbStack, Colima, Docker Deskt
 Docker Engine yourself, then re-run — or run interactively without `EMBEDDINGTON_YES` so the
 wizard can offer.
 
+**"The docker command is missing"** means that Docker Engine is here without the command that talks
+to it. Starting the engine doesn't help then. The install that is offered brings the command.
+
 <a id="emb-21"></a>
 ### EMB-21 — container runtime not reachable
 
@@ -356,6 +359,32 @@ isn't in the `docker` group yet, which is normal on a fresh install. Add it with
 out and back in, or run `newgrp docker` for that one terminal. A program that is open already, such
 as an AI assistant, has to be started again too. Then re-run. Know what you grant: whoever is in that
 group can do anything on the computer, as with `sudo`.
+
+**On WSL2 with Docker Desktop or Rancher Desktop**, the runtime is on Windows, so nothing you start
+inside WSL2 helps. Open it on Windows, and check under its settings that WSL integration is on for
+your distribution.
+
+**"No container runtime was found behind it"** means that the `docker` command is here, or a
+context that a removed runtime left behind, and the runtime isn't. The wizard and the install plan
+offer to install one. If you have one in an unusual place, start it and re-run.
+
+**"docker uses ..."** with another runtime that "is here" means that you need no install.
+Your runtime may even be running; docker asks somewhere else. The message gives the
+`docker context use` line for it. If `DOCKER_HOST` or `DOCKER_CONTEXT` is set, it beats that line:
+unset it first, also in the file where your shell sets it, and re-run in a new terminal.
+
+**"Something here points to one"** means that nothing answered, and that it can't be told whether you
+still have a runtime. The message names the sign: a docker context, `DOCKER_HOST`, a rootless Docker,
+Podman, the socket or service file of Docker Engine, or a folder or command of Docker Desktop or
+Rancher Desktop. If you have it, start it and re-run. If not, install one: the install plan offers
+that as the other choice. A command is named only for what was found on your computer.
+
+**With Podman**, docker has to ask Podman's socket. Start that socket, and set `DOCKER_HOST` to its
+address if docker isn't set to it yet. The system's socket of Podman lets only root in; your user has
+a socket of its own.
+
+`embeddington status`, `logs` and `metrics` say the same about each of these as the installer does.
+When docker's answer doesn't tell which it is, they only say that the runtime didn't answer.
 
 The error now carries what the client was actually doing — the socket it dialed, the
 active docker context, and the other contexts you have configured:
@@ -381,6 +410,14 @@ The wizard can't finish this install path for you — no Homebrew to install Orb
 with, an OrbStack brew install that failed, Colima's three-step manual setup, or
 Docker Desktop (a GUI download it can't script). Follow the printed steps or install
 a runtime yourself, then re-run.
+
+**"The docker command is missing"** on a Mac with Colima: Colima doesn't bring the `docker` command.
+The first of the printed steps installs it with Homebrew. Without Homebrew, install that first, or
+use OrbStack or Docker Desktop, which bring the command.
+
+**"The app isn't in your Applications folder"**: Homebrew still counts OrbStack as installed after
+you dragged it to the Trash, so it installs nothing. Put the app back, or run
+`brew reinstall --cask --force orbstack`. Then open OrbStack and re-run.
 
 <a id="emb-23"></a>
 ### EMB-23 — automatic container runtime install failed or unsupported
@@ -682,6 +719,9 @@ run from your embeddington folder:
 ```
 
 If `.mcp-venv` doesn't exist yet, create it first with `.venv/bin/python -m venv .mcp-venv`.
+
+After an update that moves an older install's server to its own environment, this is a warning only,
+shown and kept in the same places as one of [EMB-52](#emb-52).
 Once the cause is gone, `embeddington-setup --repair` finishes the job. Until then
 `embeddington check` shows `.mcp.json` in red, saying that the server's packages aren't
 installed in `.mcp-venv`.
@@ -701,8 +741,9 @@ that is still starting can be slow, so try again once `embeddington status` show
 it answered but is **missing tools** (the code and the install are out of
 step, so run `embeddington-setup` → Update and reopen Claude), or it failed outright
 (`failed`; the message shows the server's own words). After an update this is a warning
-only and the update still counts as done. Unless the cause is the stack being down, the
-update also leaves your Claude Code registration exactly as it was, rather than pointing it
+only and the update still counts as done. The warning is under the update's receipt, in the app too,
+in `warnings` under `--json`, and with the run in `embeddington history`. Unless the cause is
+the stack being down, the update also leaves your Claude Code registration exactly as it was, rather than pointing it
 at a server that just failed to start.
 
 Your knowledge graph is unaffected either way — this step only concerns querying it from
@@ -842,9 +883,10 @@ wouldn't help: the message says what it needs before it answers, such as opening
 ### EMB-73 — answers don't match the plan
 
 The answers you supplied don't fit the install plan: one answers a question the plan
-doesn't ask, one isn't a choice the plan offers, one is the wrong kind of value, or the
+doesn't have, one isn't a choice the plan offers, one is the wrong kind of value, or the
 install folder named isn't the embeddington folder you ran it from. The message names the
-question. A question you leave out takes the plan's default answer. Look at the plan
+question. An answer about Claude or your PATH where that isn't asked is no error: it is left
+out. A question you leave out takes the plan's default answer. Look at the plan
 again with `embeddington install --plan` and answer only what it asks.
 
 The one-line installer also stops here when the answers file or the install folder starts
@@ -921,6 +963,19 @@ Only one change to your releases runs at a time: an update, an add, a drop or a 
 holds the install while it runs. Nothing was changed. Wait for the other one to finish,
 then run the same command again.
 
+It can also mean that an install or update is running in the background. The app,
+`embeddington approve` and `embeddington uninstall` change nothing beside one.
+`embeddington status` says how it is going, and `embeddington stop --background` stops it.
+
+From `install.sh` it means that another one has been downloading and setting up embeddington for
+over 15 minutes. Of two installers started together, only one does that, and the other waits for it.
+Wait until it is done, or stop it with Ctrl-C in its terminal, then re-run. The one that waits also
+stops with this code when its wait was ended from outside.
+
+`embeddington uninstall` also stops with this code when it can't tell whether something is
+running, because the lock files in the state directory can't be read. In your own terminal it
+asks whether to go on. With `--yes` it removes nothing: run it without `--yes`.
+
 <a id="emb-95"></a>
 ### EMB-95 — the migrate or its undo can't run
 
@@ -971,6 +1026,11 @@ output, so scripts reading `--json` still get one clean answer. Run `embeddingto
 then open an issue at https://github.com/whiffernet/embeddington/issues and attach the
 file it writes. Passwords, tokens and keys are masked in that file, and your home folder and
 account name are hidden. [Read it before you post it](commands.md#the-verbs).
+
+From `embeddington stop --background`, it means that the run in the background hasn't stopped
+yet, that it can't be told which process it is, as when an older version started it, or that
+the files that say whether one is running can't be read. The message says which.
+`embeddington status` says when it is over.
 
 From `install.sh --plan --json` or `--answers`, EMB-99 means the installer stopped before
 it finished, with no error of its own to name. The message gives its exit status, and

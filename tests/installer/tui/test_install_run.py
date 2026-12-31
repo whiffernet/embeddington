@@ -14,7 +14,7 @@ from textual.app import App
 from textual.widgets import Button, Log, Static
 
 from installer.tui.app import EmbeddingtonApp
-from installer.tui.bridge import INSTALL_STEPS, UPDATE_STEPS, make_card
+from installer.tui.bridge import INSTALL_STEPS, UPDATE_STEPS, BridgeError, make_card
 from installer.tui.control import ControlCenter
 from installer.tui.demo import FakeBridge, FakeFlowRunner, block, line, result, sleep, step
 from installer.tui.flows import FlowRunner
@@ -574,9 +574,84 @@ def test_the_pause_says_what_comes_after_the_answer(tmp_path, status, says):
         await wait_until(pilot, lambda: mounted(app.screen, "#review-0"))
         screen = app.screen
         assert says not in texts(screen)
-        screen.query_one(WaitingItems)._apply_statuses({RUNTIME_ID: status})
+        screen.query_one(WaitingItems)._apply_statuses({RUNTIME_ID: status}, {})
         await wait_until(pilot, lambda: says in texts(screen))
         assert "Press Review" not in texts(screen)
+
+    run_app(app, scenario)
+
+
+def _failing(bridge, result):
+    """The bridge's approve fails as the engine's does: the change is failed, with its reason."""
+
+    def approve(prepared, *, on_line=None):
+        [proposal] = [p for p in bridge.proposals if p.id == prepared.proposal.id]
+        proposal.status, proposal.result = "failed", result
+        raise BridgeError(make_card("EMB-20", result, "Install it yourself."))
+
+    bridge.approve = approve
+
+
+def test_a_change_that_was_approved_and_failed_is_not_called_rejected(tmp_path):
+    bridge = FakeBridge()
+    bridge.add_proposal(RUNTIME_ID, "runtime-install", "Install Colima")
+    _failing(bridge, "EMB-20 The download [b]stopped[/b].")
+    runner = FakeFlowRunner(state_dir=tmp_path).script(result(3, paused_doc()))
+    app = run_host(runner, bridge=bridge)
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: mounted(app.screen, "#review-0"))
+        screen = app.screen
+        await press_button(pilot, screen, "#review-0")
+        await wait_until(pilot, lambda: on_top(app, ReviewModal))
+        modal = app.screen
+        await wait_until(pilot, lambda: not modal.query_one("#approve", Button).disabled)
+        await press_button(pilot, modal, "#approve")
+        await wait_until(pilot, lambda: mounted(modal, "#review-card CardView"))
+        await press_button(pilot, modal, "#not-now")
+        says = screen.query_one("#turn-says", Static)
+        await wait_until(pilot, lambda: "failed" in str(says.render()))
+        assert str(says.render()) == (
+            "You approved a change this install needs, but it failed: EMB-20 The download "
+            "[b]stopped[/b]. Esc goes back; Install there asks for it again."
+        )
+        assert "rejected" not in texts(screen)
+        assert not screen.query_one("#continue", Button).display
+
+    run_app(app, scenario)
+
+
+@pytest.mark.parametrize(
+    ("statuses", "says", "not_says"),
+    [
+        (
+            ("rejected", "failed"),
+            ("You rejected", "it failed: Why.", "Esc goes back."),
+            ("no longer", "again"),
+        ),
+        (("applied", "failed"), ("it failed: Why.",), ("You rejected", "Approved.")),
+        (("withdrawn", "applied"), ("no longer waits",), ("You rejected", "failed", "Approved.")),
+        (("pending", "failed"), ("Press Review",), ("You rejected", "it failed")),
+    ],
+)
+def test_the_pause_tells_every_way_a_change_can_end(tmp_path, statuses, says, not_says):
+    bridge = FakeBridge()
+    ids = [RUNTIME_ID, "company-certificate-1"]
+    for pid in ids:
+        bridge.add_proposal(pid, "runtime-install", "A change")
+    doc = paused_doc()
+    doc["pending"] = [{"id": pid, "title": "A change"} for pid in ids]
+    app = run_host(FakeFlowRunner(state_dir=tmp_path).script(result(3, doc)), bridge=bridge)
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: mounted(app.screen, "#review-1"))
+        screen = app.screen
+        ended = dict(zip(ids, statuses, strict=True))
+        screen.query_one(WaitingItems)._apply_statuses(ended, dict.fromkeys(ids, "Why."))
+        await pilot.pause()
+        said = str(screen.query_one("#turn-says", Static).render())
+        assert [part for part in says if part not in said] == []
+        assert [part for part in not_says if part in said] == []
 
     run_app(app, scenario)
 
@@ -633,6 +708,25 @@ def test_the_receipt_has_no_command_for_a_change_it_has_a_button_for(tmp_path, n
         assert f"approve {RUNTIME_ID}" not in shown and "Install Colima. Approve" in shown
         assert shown.count("Approve it in your own terminal") == 1
         assert "embeddington approve other-1" in shown  # no button for this one
+
+    run_app(app, scenario)
+
+
+def test_the_receipt_shows_a_warnings_card_once():
+    warning = {"code": "EMB-52", "summary": "It is missing tools.", "fix": "Reopen Claude."}
+    said = [
+        "A warning: the check failed.",
+        "EMB-52: It is missing tools.",
+        "To fix it: Reopen Claude.",
+    ]
+    doc = done_doc(receipt=["Updated embeddington.", *said], warnings=[warning])
+    app = Host(lambda app: DoneScreen(doc, bridge=app.bridge))
+
+    async def scenario(pilot):
+        await wait_until(pilot, lambda: mounted(app.screen, "CardView.warning"))
+        text = texts(app.screen)
+        assert "Updated embeddington." in text and "A warning: the check failed." in text
+        assert text.count("It is missing tools.") == text.count("Reopen Claude.") == 1
 
     run_app(app, scenario)
 

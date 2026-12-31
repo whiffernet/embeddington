@@ -11,12 +11,16 @@ here can pass against a copy that has drifted from what users download.
 
 import contextlib
 import json
+import os
+import pty
 import random
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1988,12 +1992,81 @@ def test_with_no_run_going_the_background_start_pulls_as_always(tmp_path, finish
     assert "already running" not in proc.stderr
 
 
-def test_without_background_a_run_going_changes_nothing_in_the_launcher(tmp_path):
+def test_answers_without_background_leave_the_running_install_alone_too(tmp_path):
     rig = _second_start_rig(tmp_path)
-    with _a_run_going(rig.home / ".local" / "share" / "embeddington"):
+    state = rig.home / ".local" / "share" / "embeddington"
+    with _a_run_going(state):
         proc = _whole(rig)
-    assert proc.returncode == 0, proc.stderr
-    assert _pulled(rig) and _logged(rig, "pip")
+    _answered_at_once(rig, proc, state)
+
+
+def _plain_install(rig, *args):
+    """The plain install, with no answers and no terminal."""
+    return subprocess.run(
+        [_BASH, str(_INSTALL_SH), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=rig.env,
+        cwd=rig.root,
+        start_new_session=True,
+        timeout=120,
+    )
+
+
+def _plain_install_in_a_terminal(rig, typed):
+    """The plain install in a terminal of its own, with ``typed`` waiting; code and output."""
+    pid, terminal = pty.fork()
+    if pid == 0:
+        os.chdir(rig.root)
+        os.execve(_BASH, [_BASH, str(_INSTALL_SH)], rig.env)
+    said = b""
+    os.write(terminal, typed.encode())
+    try:
+        while chunk := os.read(terminal, 4096):
+            said += chunk
+    except OSError:  # Linux: the other end is closed
+        pass
+    finally:
+        os.close(terminal)
+        _pid, ended = os.waitpid(pid, 0)
+    return os.waitstatus_to_exitcode(ended), said.decode().replace("\r\n", "\n")
+
+
+@pytest.mark.parametrize("how", ["--yes", "terminal"])
+@pytest.mark.parametrize("can_stop", [True, False])
+def test_the_plain_install_leaves_a_running_install_alone(tmp_path, how, can_stop):
+    rig = _second_start_rig(tmp_path)
+    if not can_stop:  # from before `embeddington stop --background`
+        (rig.clone / "installer").unlink()  # the link to this very checkout
+        shutil.copytree(_ROOT / "installer", rig.clone / "installer")
+        background = rig.clone / "installer" / "background.py"
+        background.write_text(background.read_text().replace("def stop(", "def _stop("))
+    before = sorted(rig.clone.rglob("*"))
+    with _a_run_going(rig.home / ".local" / "share" / "embeddington"):
+        if how == "terminal":
+            code, said = _plain_install_in_a_terminal(rig, "\n")
+        else:
+            proc = _plain_install(rig, how)
+            code, said = proc.returncode, proc.stdout
+    assert code == 0, said
+    assert f"An install or update is already running, so I'm leaving {rig.clone} as it is." in said
+    own = f"{rig.clone}/.venv/bin/embeddington"
+    assert f"To see how it is going: {own} status\n" in said
+    assert (f"To stop it: {own} stop --background\n" in said) == can_stop
+    assert '"already_running"' not in said and "Traceback" not in said
+    assert not _pulled(rig) and _logged(rig, "venv") == [] and _logged(rig, "pip") == []
+    assert _logged(rig, "embeddington") == _logged(rig, "embeddington-setup") == []
+    assert sorted(p for p in rig.clone.rglob("*") if "__pycache__" not in p.parts) == [
+        p for p in before if "__pycache__" not in p.parts
+    ]
+
+
+def test_the_plain_install_goes_on_when_no_run_is_going(tmp_path):
+    rig = _second_start_rig(tmp_path)
+    proc = _plain_install(rig, "--yes")
+    assert _pulled(rig) and _logged(rig, "pip"), proc.stderr
+    assert "already running" not in proc.stdout
 
 
 @pytest.mark.parametrize(
@@ -2547,7 +2620,7 @@ def test_a_moved_clones_python_environment_is_set_up_again(tmp_path):
     bootstrap may only ever call the environment's python. Run for real: a venv is made,
     its folder moved, and the shipped steps run in the new place."""
     text = _INSTALL_SH.read_text()
-    steps = re.search(r"if ! \{ (\"\$PY\" -m venv \.venv.*?); \} > ", text, re.S)
+    steps = re.search(r"&& ! \{ (\"\$PY\" -m venv \.venv.*?); \} > ", text, re.S)
     assert steps, "install.sh's bootstrap steps have moved"
     old, new = tmp_path / "old", tmp_path / "new"
     subprocess.run([sys.executable, "-m", "venv", old / ".venv"], check=True)
@@ -2614,6 +2687,9 @@ pwd > "$HOME/.local/share/embeddington/install_path"
 """
 
 
+_BUILD_LOCK = ("lock_build", "stopped_waiting", "take_build_lock", "end_build_lock")
+
+
 def _run_installer(rig, typed):
     """install.sh from its folder question to the end, with ``typed`` at the keyboard.
 
@@ -2625,12 +2701,14 @@ def _run_installer(rig, typed):
     shipped = text[text.index("\ndefault_install_dir\nDIR=") :]
     journal = ("journal_path", "journal_append", "journal_note", "journal_session")
     more = (*journal, "journal_clone_state", "clone_revision", "redact_secrets")
-    functions = "\n".join(_extract(name) for name in (*more, "is_protected_macos_path"))
+    functions = "\n".join(
+        _extract(name) for name in (*more, "is_protected_macos_path", *_BUILD_LOCK)
+    )
     script = f"{functions}\n{_extract('ask_where_it_went')}\n{_extract('hand_off')}\n{shipped}"
-    for there, here in (("> /dev/tty", ">&2"), ("< /dev/tty", "<&8"), ("[ -t 1 ]", "true")):
+    for there, here in (("> /dev/tty", ">&2"), ("< /dev/tty", "<&7"), ("[ -t 1 ]", "true")):
         script = script.replace(there, here)
-    constants = _constants("JOURNAL_MARKER", "JOURNAL_MAX_BYTES")
-    setup = f"{constants}\nparse_flags\nINTERACTIVE=1\nPY=python\nexec 8<'{keyboard}'"
+    constants = _constants("JOURNAL_MARKER", "JOURNAL_MAX_BYTES", "BUILD_WAIT_MINUTES")
+    setup = f"{constants}\nparse_flags\nINTERACTIVE=1\nPY=python\nexec 7<'{keyboard}'"
     return _launch(rig, f"{setup}\n{script}")
 
 
@@ -2664,3 +2742,164 @@ def test_install_then_move_then_run_the_installer_again(tmp_path):
     third = _run_installer(rig, "\n")
     assert third.returncode == 0, third.stderr
     assert _logged(rig, "wizard")[3:] == [f"app in {moved}"]
+
+
+# --- two launchers at once ------------------------------------------------------------------
+
+
+def _pip_waits_for(rig, *, then="exit 0"):
+    """The first launcher's pip says it is there, and goes on once ``go`` exists."""
+    path = rig.stubs / "venv-python"
+    path.write_text(
+        path.read_text().replace(
+            '*"-m pip"*) ',
+            '*"-m pip"*) if mkdir "$STUB_DIR/first" 2>/dev/null; then '
+            'while [ ! -e "$STUB_DIR/go" ]; do "$STUB_DIR/pause"; done; '
+            f"{then}; fi; ",
+        )
+    )
+    (rig.stubs / "pause").symlink_to(shutil.which("true"))
+
+
+def _start(rig, name, script=_INSTALL_SH):
+    """Start a launcher; what it says is in ``said``, a file, so that no reading can hang."""
+    said = rig.root / f"{name}.txt"
+    with said.open("w") as out:
+        proc = subprocess.Popen(
+            [_BASH, str(script), "--yes"], stdin=subprocess.DEVNULL, stdout=out,
+            stderr=subprocess.STDOUT, env=rig.env, cwd=rig.root, start_new_session=True,
+        )  # fmt: skip
+    proc.said = said
+    return proc
+
+
+def _until(reached, *procs):
+    end = time.monotonic() + 30
+    while not reached():
+        assert time.monotonic() < end, [p.said.read_text() for p in procs]
+        assert all(p.poll() is None for p in procs), [p.said.read_text() for p in procs]
+        time.sleep(0.02)
+
+
+def _says_it_waits(proc):
+    _until(lambda: _WAITS in proc.said.read_text(), proc)
+
+
+def _ended(proc):
+    proc.wait(60)
+    return proc.said.read_text()
+
+
+_WAITS = "Another installer is setting up embeddington. Waiting for it, for up to 15 minutes ..."
+
+
+@contextlib.contextmanager
+def _two(rig, second=_INSTALL_SH):
+    """The first launcher in the middle of its pip, and a second one started beside it."""
+    first = _start(rig, "first")
+    procs = [first]
+    try:
+        _until((rig.stubs / "first").exists, first)
+        procs.append(_start(rig, "second", second))
+        yield procs
+    finally:
+        (rig.stubs / "go").touch()
+        for proc in procs:
+            proc.kill()
+            proc.wait(30)
+
+
+def test_of_two_launchers_one_builds_and_the_other_waits_for_it(tmp_path):
+    rig = _second_start_rig(tmp_path, venv=False)
+    _pip_waits_for(rig)
+    with _two(rig) as (first, second):
+        _says_it_waits(second)
+        assert len(_logged(rig, "venv")) == 1
+        (rig.stubs / "go").touch()
+        assert "Waiting for it" not in _ended(first)
+        said = _ended(second)
+    assert (first.returncode, second.returncode) == (0, 0), said
+    assert len(_logged(rig, "venv")) == 1 and "Setting up the Python environment" not in said
+    assert _logged(rig, "embeddington") == ["--yes", "--yes"]  # both went on to the wizard
+    assert sum(" merge --ff-only " in line for line in _logged(rig, "git")) == 1
+
+
+@pytest.mark.parametrize("how", ["fails", "is killed"])
+def test_the_one_that_waited_builds_when_the_first_did_not_finish(tmp_path, how):
+    rig = _second_start_rig(tmp_path, venv=False)
+    _pip_waits_for(rig, then="exit 1")
+    with _two(rig) as (first, second):
+        _says_it_waits(second)
+        if how == "is killed":
+            first.kill()  # its pip ends a moment later
+        (rig.stubs / "go").touch()
+        said = _ended(second)
+    assert first.returncode != 0 and second.returncode == 0, said
+    assert len(_logged(rig, "venv")) == 2 and _logged(rig, "embeddington") == ["--yes"]
+
+
+def _helper_of(proc):
+    """The Python that waits for the lock on behalf of a launcher this test started, or None."""
+    children = Path(f"/proc/{proc.pid}/task/{proc.pid}/children").read_text().split()
+    for pid in children:
+        with contextlib.suppress(OSError):
+            if b"fcntl.flock(8" in Path(f"/proc/{pid}/cmdline").read_bytes():
+                return int(pid)
+    return None
+
+
+@pytest.mark.skipif(not Path("/proc/self/task").exists(), reason="needs /proc")
+def test_one_whose_wait_is_killed_stops_and_builds_nothing(tmp_path):
+    rig = _second_start_rig(tmp_path, venv=False)
+    _pip_waits_for(rig)
+    with _two(rig) as (first, second):
+        _says_it_waits(second)
+        _until(lambda: _helper_of(second), second)
+        os.kill(_helper_of(second), signal.SIGTERM)
+        said = _ended(second)
+        assert second.returncode == 1 and "[EMB-94]" in said
+        assert first.poll() is None and len(_logged(rig, "venv")) == 1
+
+
+def test_the_one_that_waits_gives_up_in_the_end(tmp_path):
+    rig = _second_start_rig(tmp_path, venv=False)
+    _pip_waits_for(rig)
+    text = _INSTALL_SH.read_text()
+    assert text.count("\nBUILD_WAIT_MINUTES=15\n") == 1
+    impatient = tmp_path / "impatient.sh"
+    impatient.write_text(text.replace("\nBUILD_WAIT_MINUTES=15\n", "\nBUILD_WAIT_MINUTES=0\n"))
+    with _two(rig, impatient) as (first, second):
+        said = _ended(second)
+        assert second.returncode == 1 and "[EMB-94]" in said
+        assert first.poll() is None and len(_logged(rig, "venv")) == 1
+
+
+_LOOKS = """import fcntl, os, sys
+fcntl.flock(open(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)
+print("free")
+try:
+    os.fstat(8)
+    print("still-open")
+except OSError:
+    pass
+"""
+
+
+def test_the_lock_is_let_go_before_the_wizard_starts(tmp_path):
+    """The app can stay open for hours."""
+    rig = _second_start_rig(tmp_path)
+    lock = rig.home / ".local" / "share" / "embeddington" / "setup.lock"
+    looks = tmp_path / "looks.py"
+    looks.write_text(_LOOKS)
+    python, look, held = (shlex.quote(str(p)) for p in (sys.executable, looks, lock))
+    _script(rig.stubs / "embeddington", f"exec {python} {look} {held}\n")
+    proc = _plain_install(rig, "--yes")
+    assert proc.returncode == 0 and "free" in proc.stdout, proc.stderr
+    assert "still-open" not in proc.stdout
+
+
+def test_a_state_folder_that_takes_no_lock_stops_nothing(tmp_path):
+    rig = _second_start_rig(tmp_path)
+    (rig.home / ".local").write_text("not a folder")
+    proc = _plain_install(rig, "--yes")
+    assert proc.returncode == 0 and _logged(rig, "embeddington") == ["--yes"], proc.stderr
