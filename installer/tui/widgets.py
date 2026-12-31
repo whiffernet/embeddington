@@ -9,10 +9,14 @@ or `clean` and handed to Rich as plain `Text`, never parsed as markup.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
+from rich.cells import cell_len
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Vertical
-from textual.widgets import Collapsible, Static
+from textual.widget import Widget
+from textual.widgets import Collapsible, Footer, Static
 
 from installer.tui.bridge import clean, copyable, one_line
 
@@ -331,3 +335,49 @@ STEP_MARKS: dict[str | None, tuple[str, str]] = {
     "failed": ("✕", "gutter"),
     "waiting": ("◆", "your turn"),
 }
+
+
+class KeyBar(Footer):
+    """The key bar, with whole hints only: one that doesn't fit is left out, never cut.
+
+    A key without a hint works as before, and the palette's list of keys still names it.
+    """
+
+    def __init__(self, *, first_out: tuple[str, ...] = ()) -> None:
+        """Say which hints go when there is no room.
+
+        Args:
+            first_out: The actions whose hints are left out first, in that order. After
+                them the others go, the last one first.
+        """
+        super().__init__()
+        self.first_out = first_out
+
+    def compose(self) -> ComposeResult:
+        """The hints of the keys that work now, as far as they fit."""
+        hints = list(super().compose())
+        self._leave_out(hints)
+        yield from hints
+
+    def on_resize(self) -> None:
+        """Another width has room for other hints."""
+        self._leave_out(self.children)
+
+    def _leave_out(self, hints: Iterable[Widget]) -> None:
+        """Show every hint of ``hints`` that has room and hide the others."""
+        room, keys = self.size.width, []
+        for hint in hints:
+            # A space on each side of the key and one after its words. The palette's hint stands
+            # at the right edge with a line before it instead of the first space: as wide.
+            width = cell_len(hint.key_display) + cell_len(hint.description) + 3
+            if hint.has_class("-command-palette"):
+                room -= width
+            else:
+                keys.append((hint, width))
+        order = {action: place for place, action in enumerate(self.first_out)}
+        leaving = sorted(reversed(keys), key=lambda k: order.get(k[0].action, len(order)))
+        needed = sum(width for _hint, width in keys) - 1  # the last space may go
+        for hint, width in leaving:
+            hint.display = needed <= room
+            if not hint.display:
+                needed -= width

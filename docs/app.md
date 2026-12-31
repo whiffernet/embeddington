@@ -32,6 +32,9 @@ before. `--yes`, `--plan` and `--answers` never open the app.
 - `u` updates now, `c` runs a health check and `b` copies a debug bundle for your own Claude.
   They work on Home; `u` also works on Updates and `b` on Errors. `p` opens Pending and `r`
   reads everything again.
+- The bar at the bottom names these keys. When the window is too narrow for all of them, it
+  leaves some out, `t` and `b` first; they work all the same, and the command palette's **Keys**
+  lists every one.
 - `t` picks a colour theme. `Ctrl+P` opens Textual's command palette. `Escape` closes a
   window. `q` quits; if an install is running it asks first, and **Yes** stops it.
 - Everything works from the keyboard. The mouse is optional.

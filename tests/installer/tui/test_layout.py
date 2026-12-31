@@ -13,6 +13,7 @@ from installer.tui.control import NAV, ControlCenter
 from installer.tui.demo import FakeBridge, FakeFlowRunner
 from tests.installer.tui.conftest import (
     on_top,
+    press_within,
     reads_in_flight,
     ready,
     run_app,
@@ -65,3 +66,53 @@ def test_the_control_center_is_as_high_as_its_window(size):
         assert tabs.bottom == bar.y  # nothing of a tab lies under the key bar
 
     run_app(app_on_the_demo(), scenario, size=size)
+
+
+@pytest.mark.parametrize(
+    "width, keys",
+    [(80, ["u", "c", "r", "p", "q"]), (100, ["u", "c", "b", "r", "p", "q", "t"])],
+)
+def test_the_key_bar_shows_only_whole_hints(width, keys):
+    async def scenario(pilot):
+        screen = await drawn(pilot)
+        await wait_until(pilot, lambda: shown_keys(screen) == keys)
+        await pilot.pause()
+        hints = {k.key: k.description for k in screen.query(FooterKey) if k.display}
+        text = bar_text(screen)
+        for key in keys:
+            assert f" {key} {hints[key]}" in text
+        assert PALETTE in text
+        assert text.split("▏")[0].split() == " ".join(f"{k} {hints[k]}" for k in keys).split()
+
+    run_app(app_on_the_demo(), scenario, size=(width, 32))
+
+
+def test_the_key_bar_follows_the_window_and_the_open_tab():
+    async def scenario(pilot):
+        screen = await drawn(pilot)
+        await wait_until(pilot, lambda: "b" not in shown_keys(screen))
+        await pilot.resize_terminal(120, 32)
+        await wait_until(pilot, lambda: shown_keys(screen) == list("ucbrpqt"))
+        await pilot.resize_terminal(80, 24)
+        await wait_until(pilot, lambda: shown_keys(screen) == list("ucrpq"))
+        await press_within(pilot, "8")  # Errors has no u and no c, so there is room
+        await wait_until(pilot, lambda: shown_keys(screen) == list("brpqt"))
+
+    run_app(app_on_the_demo(), scenario, size=(80, 24))
+
+
+def test_a_key_without_a_hint_still_works():
+    """At 80 columns ``b`` and ``t`` have none; the palette's list of keys names them."""
+    app = app_on_the_demo()
+
+    async def scenario(pilot):
+        screen = await drawn(pilot)
+        await wait_until(pilot, lambda: not {"b", "t"} & set(shown_keys(screen)))
+        assert {"b", "t"} <= set(screen.active_bindings)
+        await press_within(pilot, "b")
+        await wait_until(pilot, lambda: any(name == "bundle" for name, _ in app.bridge.calls))
+        await wait_until(pilot, lambda: not reads_in_flight(app))
+        await press_within(pilot, "t")
+        await wait_until(pilot, lambda: bool(app.screen.query("#theme-list")))
+
+    run_app(app, scenario, size=(80, 24))
