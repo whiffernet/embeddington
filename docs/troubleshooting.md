@@ -976,7 +976,8 @@ file it writes. Passwords, tokens and keys are masked in that file, and your hom
 account name are hidden. [Read it before you post it](commands.md#the-verbs).
 
 From `embeddington stop --background`, it means that the run in the background hasn't stopped
-yet, or that it can't be stopped because an older version started it. The message says which.
+yet, that it can't be told which process it is, as when an older version started it, or that
+the files that say whether one is running can't be read. The message says which.
 `embeddington status` says when it is over.
 
 From `install.sh --plan --json` or `--answers`, EMB-99 means the installer stopped before

@@ -758,7 +758,9 @@ def test_a_run_that_an_older_version_started_goes_on(runs):
     _described(runs, pid=None)
     with pytest.raises(SetupError) as caught:
         background.stop(runs.state, wait=0.3)
-    assert "older version" in caught.value.friendly and "still ending" not in caught.value.friendly
+    said = caught.value.friendly
+    assert "it can't be told which process it is" in said and "still ending" not in said
+    assert "One possible reason: an older version started it." in said
     assert _asked(runs) == 0 and runs.read()["state"] == "running"
 
 
@@ -823,6 +825,30 @@ def test_a_state_folder_that_cannot_be_read_is_not_taken_for_no_run(runs):
             background.stop(runs.state)
     finally:
         place.chmod(0o700)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads everything")
+def test_a_lock_that_cannot_be_opened_is_not_taken_for_no_run(runs):
+    runs.start("wait")
+    runs.up()
+    lock = runs.state / "background" / "run.lock"
+    lock.chmod(0)
+    try:
+        with pytest.raises(SetupError) as caught:
+            background.stop(runs.state)
+    finally:
+        lock.chmod(0o600)
+    assert caught.value.code == "EMB-99" and "run.lock" in caught.value.friendly
+    assert _asked(runs) == 0 and runs.read()["state"] == "running"
+
+
+def test_a_run_whose_files_go_while_it_ends_was_still_asked_to_stop(runs, monkeypatch):
+    runs.start("deaf")
+    runs.up()
+    lock = runs.state / "background" / "run.lock"
+    monkeypatch.setattr(background.time, "sleep", lambda _s: lock.unlink(missing_ok=True))
+    gone = background.stop(runs.state, wait=5)
+    assert (gone["flow"], gone["state"]) == ("install", None)
 
 
 @pytest.mark.parametrize(

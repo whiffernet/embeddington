@@ -327,7 +327,9 @@ curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/instal
 `--answers`; anything else exits 2. The code and the Python environment are still set up before
 `--background` returns, which takes a minute or two. While a [background run](#the-verbs) is going,
 the installer changes nothing, whatever the flags: it says how to follow that run and how to stop
-it, and exits 0. With `--answers` it prints the `run-started` document then. An AI assistant that installs for you has
+it, and exits 0. With `--answers` it prints the `run-started` document then. It asks the installed
+Python environment for that. If that is missing or broken, the installer can't tell, and goes on as
+if none were running: it brings the new code and builds the environment again. An AI assistant that installs for you has
 [a page of its own](agents.md).
 With `--plan --json` or `--answers`, stdout carries only the one document; if the installer
 stops first, the document is an `error` card ([EMB-99](troubleshooting.md#emb-99) when it

@@ -237,7 +237,7 @@ def stop(state_dir: Path, *, wait: float = 60) -> dict | None:
 def _ask_to_stop(place: Path) -> dict | None:
     """Send the run SIGTERM unless it had it already; its description, or None without a run."""
     with _gate(place, fcntl.LOCK_EX):  # no other run can start, nor another stop ask
-        if _outcome(place).get("state") != "running":
+        if not _held(place):
             return None
         described = _description(place)
         if described.get("stopping") is True:
@@ -246,8 +246,8 @@ def _ask_to_stop(place: Path) -> dict | None:
         if not _leads_a_session(pid):
             raise SetupError(
                 "EMB-99",
-                f"Can't stop {_called(described)}: it didn't note which process it is. An older "
-                "version may have started it. It goes on.",
+                f"Can't stop {_called(described)}: it can't be told which process it is. One "
+                "possible reason: an older version started it. It goes on.",
                 f"Let it finish. To see how it is going, run: {path_shim.own_command('status')}",
             )
         # The whole group, as Ctrl-C and the app's Stop do: git and the container runtime's
@@ -271,12 +271,13 @@ def _leads_a_session(pid: object) -> bool:
 
 
 def _is_going(place: Path, asked: dict) -> bool:
-    """Whether the run that was asked to stop still holds the lock."""
-    with _gate(place, fcntl.LOCK_SH):
-        if _outcome(place).get("state") != "running":
+    """Whether the run that was asked to stop still holds the lock (not when that is gone)."""
+    with contextlib.suppress(FileNotFoundError), _gate(place, fcntl.LOCK_SH):
+        if not _held(place):
             return False
         now = _description(place)
         return all(now.get(key) == asked.get(key) for key in ("pid", "started_at"))
+    return False
 
 
 def _called(described: dict) -> str:
@@ -400,16 +401,28 @@ def _go_on_with(place: Path, flow: str | None) -> str:
     return path_shim.own_command("install")
 
 
+def _held(place: Path) -> bool:
+    """Whether a run holds the lock.
+
+    Raises:
+        OSError: When that can't be told: ``run.lock`` is there and can't be opened, or it
+            isn't there.
+    """
+    fd = os.open(place / "run.lock", os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
 def _outcome(place: Path) -> dict:
     """``state``, and for a finished run ``finished_at`` and ``result``."""
     try:
-        fd = os.open(place / "run.lock", os.O_RDONLY)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
+        if _held(place):
             return {"state": "running"}
-        finally:
-            os.close(fd)
     except OSError:
         return {}
     try:
