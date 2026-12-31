@@ -116,7 +116,8 @@ class LineSink(io.TextIOBase):
     """A text file that hands each complete line written to it to a callback.
 
     Rich writes a console's output here, so engine messages reach the app's log one line
-    at a time instead of the terminal the app is drawing on.
+    at a time instead of the terminal the app is drawing on. A last line without a newline is
+    passed on by `close`, so whoever made the sink closes it once nothing writes any more.
     """
 
     def __init__(self, on_line: Callable[[str], None]):
@@ -138,6 +139,18 @@ class LineSink(io.TextIOBase):
         for line in done:
             self._on_line(line)
         return len(text)
+
+    def close(self) -> None:
+        """Pass on what was written after the last newline, if anything, then close.
+
+        Closing again does nothing.
+        """
+        rest, self._partial = self._partial, ""
+        try:
+            if rest:
+                self._on_line(rest)
+        finally:
+            super().close()
 
     def writable(self) -> bool:
         """Always true: this is an output stream."""
@@ -465,7 +478,10 @@ class Bridge:
             The Proposal, applied.
         """
         quiet = quiet_context(self.ctx, on_line or _drop)
-        return pending.apply_prepared(quiet, prepared)
+        try:
+            return pending.apply_prepared(quiet, prepared)
+        finally:
+            quiet.console.file.close()  # the `LineSink`: hands on a last line without a newline
 
     @_guarded
     def reject(self, id: str) -> Proposal:

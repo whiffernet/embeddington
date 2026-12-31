@@ -13,7 +13,7 @@ from installer.engine.levels import Level, Route
 from installer.errors import SetupError
 from installer.runner import RunResult
 from installer.tui import bridge
-from installer.tui.bridge import Bridge, BridgeError, quiet_context
+from installer.tui.bridge import Bridge, BridgeError, LineSink, quiet_context
 from installer.tui.demo import FakeBridge
 from tests.installer.conftest import FakeRun
 from tests.installer.engine.conftest import FIXED_NOW
@@ -191,6 +191,48 @@ def test_approve_passes_lines_and_no_prompt(ctx_factory, monkeypatch):
     assert seen["ctx"].interactive is True
     with pytest.raises(Exception):
         seen["ctx"].input_fn("?")
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_approve_hands_on_a_last_line_without_a_newline(ctx_factory, monkeypatch, fails):
+    def apply_prepared(ctx, prepared):
+        ctx.console.print("Writing the file")
+        ctx.console.print("Loading it", end="")
+        assert lines == ["Writing the file"]  # not while more of it may come
+        if fails:
+            raise RuntimeError("the change failed")
+        return "applied"
+
+    monkeypatch.setattr(pending, "apply_prepared", apply_prepared)
+    lines = []
+    b = Bridge(ctx_factory())
+    if fails:
+        with pytest.raises(BridgeError):
+            b.approve(object(), on_line=lines.append)
+    else:
+        assert b.approve(object(), on_line=lines.append) == "applied"
+    assert lines == ["Writing the file", "Loading it"]
+
+
+@pytest.mark.parametrize(
+    ("written", "handed_on"),
+    [
+        ((), []),
+        (("",), []),
+        (("one\n",), ["one"]),
+        (("one\n", "\n"), ["one", ""]),
+        (("one\ntw", "o"), ["one", "two"]),
+    ],
+)
+def test_a_closed_line_sink_has_handed_on_every_line_once(written, handed_on):
+    lines = []
+    sink = LineSink(lines.append)
+    for text in written:
+        sink.write(text)
+    sink.close()
+    sink.close()
+    del sink  # the finalizer of a file closes it too
+    assert lines == handed_on
 
 
 def test_prepare_and_reject_reach_pending(ctx_factory, fake):
