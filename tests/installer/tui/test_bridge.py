@@ -196,7 +196,10 @@ def test_approve_passes_lines_and_no_prompt(ctx_factory, monkeypatch):
 
 @pytest.mark.parametrize("fails", [False, True])
 def test_approve_hands_on_a_last_line_without_a_newline(ctx_factory, monkeypatch, fails):
+    kept = []
+
     def apply_prepared(ctx, prepared):
+        kept.append(ctx)  # else the sink is closed when nothing holds it any more
         ctx.console.print("Writing the file")
         ctx.console.print("Loading it", end="")
         assert lines == ["Writing the file"]  # not while more of it may come
