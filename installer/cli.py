@@ -378,6 +378,58 @@ def _own_edits(ctx, *, pulled=False):
     )
 
 
+def _left_behind(ctx):
+    """The files of a pull that stopped halfway, as `halfway.left_behind` names them."""
+    from installer.engine import halfway
+
+    return halfway.left_behind(ctx)
+
+
+def _finish_halfway(ctx):
+    """Bring those files to the newest version, as `halfway.finish` does; how many it were."""
+    from installer.engine import halfway
+
+    return halfway.finish(ctx)
+
+
+def _finished_halfway(pull, kept, console, deps):
+    """After a failed pull: finish what a pull that stopped halfway left, and pull once more.
+
+    Nothing is asked, because only published content is written over published content.
+
+    Args:
+        pull: The failed pull's RunResult.
+        kept: The `_Kept` console, for the lines a program gets too.
+        console: rich Console.
+        deps: the step-function bundle (needs "finish_halfway", "git_pull" and "own_edits").
+
+    Returns:
+        ``(pull, said)``: the RunResult that counts now, and whether a failed one is explained.
+    """
+    from installer.engine import halfway
+
+    try:
+        if not deps["finish_halfway"]():
+            return pull, False
+        pull = deps["git_pull"](console)
+        if pull.rc == 0:
+            return pull, False
+        count, _waiting, why = deps["own_edits"](pulled=True)
+        if count or why:  # the version that came out in the meantime meets them
+            return pull, False
+        said = halfway.words(pull)
+    except errors.SetupError as err:
+        said = err.friendly
+    update = path_shim.person_command("update")
+    line = (
+        f"The update stopped halfway: {said}. Settle that, then run `{update}` again; "
+        "it goes on where it stopped."
+    )
+    kept.keep(f"git pull failed: {line}")
+    console.print(line, style="yellow", markup=False, emoji=False, soft_wrap=True)
+    return pull, True
+
+
 def _said_what_stopped(kept, console, deps, steps):
     """After a failed pull: say what in the clone stopped it, and offer to move a person's edits.
 
@@ -572,6 +624,8 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
             ["git", "-C", str(repo_root), "pull", "--ff-only", "--no-rebase"]
         ),
         "own_edits": lambda **how: _own_edits(_engine_context(repo_root, args, run), **how),
+        "left_behind": lambda: _left_behind(_engine_context(repo_root, args, run)),
+        "finish_halfway": lambda: _finish_halfway(_engine_context(repo_root, args, run)),
         "ensure_docker": lambda console, assume_yes, input_fn: docker_ladder.ensure_docker(
             console,
             run,
@@ -1363,14 +1417,20 @@ def _update_steps(console, deps, args, input_fn, cards, on_step=None, on_receipt
 def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     """The update steps proper: each frame to ``steps``, the receipt to ``on_receipt``."""
     steps.begin("code")
-    pre = deps["git_head"]()
-    pull = deps["git_pull"](console)
+    pre, earlier = deps["git_head"](), bool(deps["left_behind"]())
+    pull, said = deps["git_pull"](console), False
     # What a program gets as the receipt. What went wrong on the way is kept too, here and
     # below: without it, the receipt of a stuck clone reads as a quiet update.
     kept = _Kept(console)
+    stopped = pull.rc != 0
+    if stopped:
+        pull, said = _finished_halfway(pull, kept, console, deps)
     if pull.rc == 0:
+        if earlier or stopped:
+            which = "An earlier update" if earlier else "The update"
+            kept.print(f"{which} stopped halfway. It is finished now.")
         _take_back_offer(deps)
-    elif not _said_what_stopped(kept, console, deps, steps):
+    elif not said and not _said_what_stopped(kept, console, deps, steps):
         kept.print("[yellow]git pull failed (local changes?) — updating what I can.[/yellow]")
     changed = deps["git_changed_files"](pre)  # [] when the pull failed or moved nothing
 
@@ -1830,6 +1890,10 @@ def _notice_if_stale(console, deps, *, updating=False):
         console.print(line, style="yellow", markup=False, emoji=False, soft_wrap=True)
     elif why:
         console.print(why, style="yellow", markup=False, emoji=False, soft_wrap=True)
+    elif stuck and deps["left_behind"]():
+        from installer.engine import code_news
+
+        console.print(code_news.HALFWAY, style="yellow", soft_wrap=True)
     elif stuck:
         update = path_shim.person_command("update")
         console.print(

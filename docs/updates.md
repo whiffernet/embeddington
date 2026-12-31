@@ -60,6 +60,21 @@ bring new code.
 Other things in the folder can keep new code out too, such as commits of your own.
 `embeddington update` and `embeddington news` then say what it is and what to do.
 
+## When an update stopped halfway
+
+A full disk, or a folder that can't be written in, can stop an update while it brings new code. The
+update says what git said, and your data is still updated. Settle that, then run
+`embeddington update` again: it finishes the code by itself, asks nothing, and says so. Until then
+`embeddington news`, `embeddington status` and the app say that an update stopped halfway.
+
+It writes only files that the stopped update left there, whose content is published. A file you
+changed since then counts as your edit: you are told about that first
+([above](#when-you-edited-files-in-the-install-folder)), and the update after it finishes the rest.
+If you deleted one of these files yourself, it comes back.
+
+If git's words name a file `index.lock`, another git command is running in the install folder, or
+one was killed there. When none is running, delete that file, then update again.
+
 ## Each release on its own feed
 
 Every release you hold updates from its own feed, on its own, and one that fails stops

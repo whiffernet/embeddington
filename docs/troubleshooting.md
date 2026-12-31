@@ -524,6 +524,10 @@ the file, then run `git add` on it: until you do, no update can bring new code.
 If you say no (`embeddington reject`), updates don't ask again while the same edits are in the
 way. To set them aside later, run `embeddington propose edits-aside`.
 
+**You edited nothing?** An update that stopped halfway, on a full disk for example, leaves changed
+files too. The next one [finishes it by itself](updates.md#when-an-update-stopped-halfway). Only
+when the very first file was cut off does it look like an edit: set it aside, nothing is lost.
+
 <a id="emb-41"></a>
 ### EMB-41 — download failed (network)
 

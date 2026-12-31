@@ -26,6 +26,9 @@ _SAID_LIMIT = 500
 _USAGE = 129  # what git exits with for an option it doesn't know
 _BOLD_START = re.compile(r"\*\*(.+?)\*\*")
 NO_NEW_CODE = "so an update can't bring new code."
+# What every surface says while files of a pull that stopped are left, and nothing else is
+# in the way (`installer.engine.halfway`).
+HALFWAY = "An update stopped halfway. The next one finishes it."
 
 
 @dataclass(frozen=True)
@@ -39,7 +42,8 @@ class News:
             has to be settled before an update brings it.
         notes: The headlines of what it brings, newest first, `MOST_NOTES` at most.
         more: How many headlines were left out.
-        reason: Why an update can't bring new code, and what to do or how to see more, or None.
+        reason: Why an update can't bring new code, and what to do or how to see more, or
+            None. `HALFWAY` when the next update finishes one that stopped.
         edits: In how many files somebody's own edits stop the waiting version, when they can
             be set aside.
     """
@@ -140,7 +144,9 @@ def told(doc: dict, *, get_it: str, env=None) -> list[str]:
     if doc["more"]:
         lines.append(f"…and {doc['more']} more: {CHANGELOG_URL}")
     if doc["reason"]:
-        return [*lines, doc["reason"]]
+        lines.append(doc["reason"])
+        if doc["reason"] != HALFWAY:
+            return lines
     lines.append(f"To get it: {get_it}")
     if doc["edits"]:
         aside = path_shim.person_command("propose", "edits-aside", env=env)
@@ -233,7 +239,7 @@ def own_commits(ctx, mine, theirs):
 
 def _compared(ctx, mine, theirs):
     """The news for two commits: the clone's own, and the one that is out."""
-    from installer.engine import edits_change  # imports this module
+    from installer.engine import edits_change, halfway  # they import this module
 
     installed, newest = _described(ctx, mine), _described(ctx, theirs)
     reason = own_commits(ctx, mine, theirs)
@@ -243,6 +249,8 @@ def _compared(ctx, mine, theirs):
     reason = " ".join(why_not) if why_not else None
     if mine == theirs:
         return News(installed, newest, False, [], 0, reason)
+    if not files and reason is None and halfway.left_behind(ctx):
+        reason = HALFWAY
     notes = _notes(ctx, mine, theirs)
     more = max(0, len(notes) - MOST_NOTES)
     return News(installed, newest, True, notes[:MOST_NOTES], more, reason, len(files))

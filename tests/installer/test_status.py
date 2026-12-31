@@ -128,6 +128,15 @@ def test_new_code_that_did_not_come_for_another_reason(tmp_path, why, todo):
     assert status.code_line(got) == line
 
 
+def test_an_update_that_stopped_halfway(tmp_path):
+    record = {"at": "2020-01-01T00:00:00Z", "pull": "failed"}
+    asked = {"own_edits": lambda: (0, None, None), "left_behind": lambda: ["a"]}
+    got = collect(tmp_path, rec=Recorder(state=UP, update_record=record), overrides=asked)
+    line = "An update stopped halfway. The next one finishes it."
+    assert got["updates"]["code_stuck"] == "other"
+    assert line in got["fix"] and status.code_line(got) == line
+
+
 @pytest.mark.parametrize("pull", ["ok", None])
 def test_code_that_is_not_stuck_is_not_in_the_document(tmp_path, pull):
     record = {"at": "2020-01-01T00:00:00Z", **({"pull": pull} if pull else {})}
