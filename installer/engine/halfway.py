@@ -72,7 +72,7 @@ def finish(ctx):
 
     if not left_behind(ctx):
         return 0
-    with _my_turn(ctx):
+    with my_turn(ctx):
         found = _looked(ctx)
         if found is None:
             return 0
@@ -107,10 +107,10 @@ def settle(ctx, names=(), since=None):
     Raises:
         SetupError: EMB-82 when a file couldn't be put right. The next update tries again.
     """
-    path = _git_path(ctx, _NOTE)
+    path = git_path(ctx, _NOTE)
     if not names and not (path and path.exists()):
         return None
-    with _my_turn(ctx):
+    with my_turn(ctx):
         base, marked = _marked(ctx, since) or (clone.commit(ctx, "HEAD"), set())
         handled = marked | set(names)
         handled_before = _noted(ctx)
@@ -146,15 +146,20 @@ def unsure_line(ctx):
 
 
 def _unsure(ctx, other):
-    shown = ", ".join(display.one_line(display.clean(one), limit=_NAME_LIMIT) for one in other[:3])
+    names = ", ".join(shown(one) for one in other[:3])
     more = f" and {len(other) - 3} more" if len(other) > 3 else ""
     differ = "differs" if len(other) == 1 else "differ"
     return (
         f"The new code is here, but {code_news.count_files(len(other))} {differ} from it and can "
-        f"hold your own changes, so nothing was overwritten: {shown}{more}. If you didn't change "
+        f"hold your own changes, so nothing was overwritten: {names}{more}. If you didn't change "
         f"a file yourself, `git restore --staged --worktree` with its name puts it "
         f"back.{code_news.see_more(ctx)}"
     )
+
+
+def shown(name):
+    """A file's name as a screen may show it."""
+    return display.one_line(display.clean(name), limit=_NAME_LIMIT)
 
 
 def line(ctx):
@@ -168,7 +173,7 @@ def line(ctx):
     """
     if not left_behind(ctx):
         return None
-    lock = _git_path(ctx, "index.lock")
+    lock = git_path(ctx, "index.lock")
     if lock is None or not lock.exists():
         return code_news.HALFWAY
     update = path_shim.person_command("update", env=ctx.env)
@@ -476,6 +481,14 @@ def _id_of_link(ctx, target):
     return kind(b"blob %d\0" % len(content) + content).hexdigest()
 
 
+def same_as(ctx, commit, names):
+    """``{name: True when the folder has that file as commit does}``."""
+    if not names:
+        return {}
+    here, there = _alike(ctx, _here(ctx, names), _tree(ctx, commit, names))
+    return {name: here[name] is not None and here[name] == there.get(name) for name in names}
+
+
 def _alike(ctx, *found):
     """``found`` without the executable bit where git doesn't look at it (``core.fileMode``)."""
     said = clone.git(ctx, "config", "--type=bool", "--get", "core.fileMode").out.strip()
@@ -494,14 +507,20 @@ class _Moved(Exception):
 
 
 @contextlib.contextmanager
-def _my_turn(ctx):
-    """Wait until no other update writes here: one could drop the note while another goes on.
+def my_turn(ctx):
+    """Wait until no other update writes here, and keep others waiting meanwhile.
 
-    The lock is on git's own folder, so no file is made for it, and it ends with the process.
+    One could drop the note while another goes on. And git writes its index before it moves HEAD:
+    a repair in between would take the new version's files for changes. The lock is on git's own
+    folder, so no file is made for it, and it ends with the process. Taken twice in one process
+    it waits for itself.
+
+    Raises:
+        SetupError: EMB-82 when another one is still at it after `_PATIENCE` seconds.
     """
     fd = None
     with contextlib.suppress(OSError):
-        fd = os.open(_git_path(ctx, ".") or ctx.repo_root, os.O_RDONLY)
+        fd = os.open(git_path(ctx, ".") or ctx.repo_root, os.O_RDONLY)
     try:
         if fd is not None:
             _wait_for(fd)
@@ -596,7 +615,8 @@ def _stop(said, evidence=None):
 # commits that it was written for: if a person got out with git, what they do later is theirs.
 
 
-def _git_path(ctx, name):
+def git_path(ctx, name):
+    """Where git keeps its file ``name`` for this clone, or None when it can't tell."""
     res = clone.git(ctx, "rev-parse", "--git-path", name)
     path = res.out.removesuffix("\n")
     return Path(ctx.repo_root) / path if res.rc == 0 and path else None
@@ -604,7 +624,7 @@ def _git_path(ctx, name):
 
 def _note(ctx):
     """What the note says, or None without one that can be read."""
-    path = _git_path(ctx, _NOTE)
+    path = git_path(ctx, _NOTE)
     try:
         return json.loads(path.read_text(encoding="utf-8")) if path else None
     except (OSError, ValueError, RecursionError):
@@ -657,7 +677,7 @@ def _mark(ctx, found):
 def _save(ctx, note):
     if _note(ctx) == note:
         return
-    path = _git_path(ctx, _NOTE)
+    path = git_path(ctx, _NOTE)
     if path is None:
         raise _stop("git didn't say where it keeps its files")
     new = path.with_name(f"{path.name}.{os.getpid()}")
@@ -671,7 +691,7 @@ def _save(ctx, note):
 
 
 def _unmark(ctx):
-    path = _git_path(ctx, _NOTE)
+    path = git_path(ctx, _NOTE)
     if path:
         with contextlib.suppress(OSError):
             path.unlink()

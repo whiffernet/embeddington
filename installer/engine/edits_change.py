@@ -13,7 +13,7 @@ import shlex
 from pathlib import Path
 
 from installer import path_shim
-from installer.engine import clone, code_news, display, halfway
+from installer.engine import clone, code_news, display, halfway, pull
 from installer.engine.changes import Preview, register
 from installer.engine.code_news import count_files
 from installer.engine.levels import Level
@@ -56,22 +56,34 @@ def looked(ctx, *, pulled=False):
             said = f"git still counts {_shown(name)} as unsettled, {code_news.NO_NEW_CODE}"
             return _stopped(ctx, said + code_news.see_more(ctx), f"Edit it, run {_add(ctx, name)}")
     where, reason = code_news.followed(ctx)
+    theirs = pull.merges(ctx) if pulled else None  # what that pull was bringing
     if where is None:
+        # git can bring one here all the same. Then what stopped it counts, if it is known, but
+        # not edits: setting them aside is offered only on a branch that follows a published one.
+        _files, why_not = _stands(ctx, here, theirs) if theirs else (None, None)
+        if why_not:
+            return [], why_not
         works = clone.commit(ctx, "HEAD") is not None
         back = "Get this folder back on the published branch"
         return _stopped(ctx, reason, back if works else "Get git to work here")
     # Not earlier: what is above stops a pull whether or not it reaches anybody.
     if pulled and clone.commit(ctx, "FETCH_HEAD") is None:
         return [], None
-    theirs = clone.published(ctx)
-    if theirs is None:
-        return [], None
+    theirs = theirs or clone.published(ctx)
+    return _stands(ctx, here, theirs) if theirs else ([], None)
+
+
+def _stands(ctx, here, theirs):
+    """`looked`'s answer for what is changed ``here`` and the commit ``theirs`` to bring."""
     reason = code_news.own_commits(ctx, "HEAD", theirs)
     if reason:
         return _stopped(ctx, reason, "Move them to a branch of their own")
     if here:  # what a pull that stopped halfway left is nobody's edit
         left = set(halfway.left_behind(ctx))
         here = [one for one in here if one[1] not in left]
+    added = clone.added(ctx, "HEAD", theirs)
+    ignored = [name for name, same in pull.ignored(ctx, theirs, added).items() if not same]
+    here += [("??", name) for name in ignored]  # git pull would delete these without a word
     return _met(ctx, here, clone.changes(ctx, "HEAD", theirs))
 
 

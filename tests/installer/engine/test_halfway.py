@@ -1109,7 +1109,7 @@ def ours():
 
 def git(cmd, **how):
     assert cmd[0] == "git", cmd
-    if "pull" in cmd and not before:
+    if "fetch" in cmd and not before:
         before.append(ours())
     return run(cmd, **{**how, "env": dict(os.environ)})
 

@@ -1024,6 +1024,7 @@ _LAUNCHER = (
     "install_folder",
     "hand_off",
     "way_out",
+    "newest_code",
     "json_string",
     "json_error",
     "on_exit",

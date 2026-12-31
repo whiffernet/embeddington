@@ -84,6 +84,31 @@ way_out() {
     "${ANCHOR}embeddington-doesnt-start-since-an-update-stopped-halfway"
 }
 
+# newest_code DIR: git pull --ff-only, unless it would delete a file of theirs without a word.
+# As installer/engine/pull.py, which says why; tests/installer/engine/test_pull.py runs both
+# through one table. The lock is the one an update holds while it writes.
+newest_code() {
+  local git_dir new name how=literal below=() lost
+  git -C "$1" fetch || return 1
+  git_dir=$(git -C "$1" rev-parse --absolute-git-dir) || return 1
+  new=$(awk -F '\t' '$2 == "" { print $1 }' "$git_dir/FETCH_HEAD" 2>/dev/null) || new=""
+  case "$new" in
+    "" | *[!0-9a-f]*) git -C "$1" pull --ff-only --no-rebase; return ;; # git says why it can't
+  esac
+  [ "$(git -C "$1" config --type=bool core.ignoreCase)" = true ] && how=icase,literal
+  while IFS= read -r -d '' name; do below+=(":($how)$name/"); done \
+    < <(git -C "$1" diff-tree -r -z --no-renames --diff-filter=A --name-only HEAD "$new")
+  {
+    "$PY" -c 'import fcntl, signal; signal.alarm(60); fcntl.flock(9, fcntl.LOCK_EX)' \
+      || [ $? -ne 142 ] || { say "Another update is still writing in $1."; return 1; }
+    # .git is never in the index: without a name git would list all that is staged.
+    lost=$(git -C "$1" diff-index --cached --no-renames --diff-filter=d --name-only HEAD \
+      -- .git ${below[@]+"${below[@]}"}) || return 1
+    [ -z "$lost" ] || { say "The new version would delete what you staged:" "$lost"; return 1; }
+    git -C "$1" merge --ff-only --no-overwrite-ignore "$new" 9<&-
+  } 9< "$git_dir"
+}
+
 # --- Flags ----------------------------------------------------------------------
 # Read before anything prints: --help and a usage error show no logo, and with
 # --plan --json even the logo has to go to stderr.
@@ -892,8 +917,7 @@ if [ -d "$DIR/.git" ]; then
   else
     say "Existing install found at $DIR — refreshing (the wizard will offer update/repair/uninstall)."
   fi
-  # With pull.rebase on, git would refuse to pull when any file in the clone is edited.
-  if git -C "$DIR" pull --ff-only --no-rebase; then
+  if newest_code "$DIR"; then
     PULL_OUTCOME="ok"
   else
     # Continuing is right — a clone that cannot fast-forward still installs and still
@@ -908,7 +932,7 @@ if [ -d "$DIR/.git" ]; then
     say ""
     say "  !  Could not pull new code — this run uses the code already in $DIR,"
     say "     which is NOT the latest. Whatever is in the way (a local edit, an update"
-    say "     that stopped halfway, a detached HEAD, a diverged branch) shows up in:"
+    say "     that stopped halfway, a detached HEAD, a diverged branch) is named above or in:"
     say ""
     say "         git -C $DIR status"
     say ""
