@@ -191,8 +191,7 @@ def test_update_json_result_shape(machine, capfd, verb):
     m = machine()
     code, doc, err = run_json([verb, "--json", "--yes"], m.deps, capfd)
     assert code == 0
-    # Only an update ends with a receipt; a start says one line, which `ok` says too.
-    assert set(doc) == RESULT_KEYS | ({"receipt", "warnings"} if verb == "update" else set())
+    assert set(doc) == RESULT_KEYS | {"receipt"} | ({"warnings"} if verb == "update" else set())
     assert (doc["schema"], doc["kind"]) == (1, f"{verb}-result")
     assert doc["ok"] is True and doc["exit_code"] == 0 and doc["errors"] == []
     assert set(doc["status"]) == STATUS_KEYS
@@ -356,6 +355,23 @@ def test_a_failed_pull_does_not_make_a_receipt_for_a_run_that_stops(machine, cap
     m.deps["compose_up"] = stops
     code, doc = _update(m, capfd)
     assert (code, doc["receipt"]) == (1, [])
+
+
+def test_an_update_that_stops_later_still_tells_a_program_of_qdrants_new_key(machine, capfd):
+    """The containers ask for it already, and the app shows only what the document says."""
+    m = machine()
+    m.deps["compose_up"] = lambda _console: True
+    m.rec.fail_at = "wait"
+    code, doc = _update(m, capfd)
+    assert (code, doc["receipt"]) == (1, [f"Qdrant:   {stack.KEY_NOTE}"])
+
+
+@pytest.mark.parametrize("made", [True, False], ids=["new key", "old key"])
+def test_a_starts_document_tells_of_qdrants_new_key(machine, capfd, made):
+    m = machine()
+    m.deps["compose_up"] = lambda _console: made
+    _code, doc, _err = run_json(["start", "--json", "--yes"], m.deps, capfd)
+    assert doc["receipt"] == [f"Qdrant:   {stack.KEY_NOTE}"] * made and "warnings" not in doc
 
 
 def test_the_receipt_names_the_one_time_upgrades_the_releases_and_the_news(machine, capfd):

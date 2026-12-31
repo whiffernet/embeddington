@@ -964,15 +964,20 @@ class MemoryCap:
                 evidence=exc.evidence,
             ) from exc
         return _with_key_note(
-            f"Set ARANGO_MEMORY_CAP to {value} ({was}) and recreated the containers.", new_key
+            f"Set ARANGO_MEMORY_CAP to {value} ({was}) and recreated the containers.",
+            new_key,
+            env.parent,
         )
 
 
-def _with_key_note(said, new_key):
-    """``said``, and that Qdrant got its key when starting the containers made one."""
+def _with_key_note(said, new_key, folder):
+    """``said``, and when starting the containers in ``folder`` made Qdrant a key, that too."""
     from installer import stack
 
-    return f"{said} {stack.KEY_NOTE}" if new_key else said
+    if not new_key:
+        return said
+    stack.key_note_told(folder)
+    return f"{said} {stack.KEY_NOTE}"
 
 
 class NetworkAccess:
@@ -1138,7 +1143,7 @@ class NetworkAccess:
             said = "Other computers can connect now, on ports 6333, 6334, 8529 and 8100."
         else:
             said = "Only this computer can connect now."
-        return _with_key_note(said, new_key)
+        return _with_key_note(said, new_key, env.parent)
 
 
 class CompanyCertificate:
@@ -1283,7 +1288,9 @@ class CompanyCertificate:
                 evidence=exc.evidence,
             ) from exc
         return _with_key_note(
-            "The search model's container now trusts this network's certificate.", new_key
+            "The search model's container now trusts this network's certificate.",
+            new_key,
+            Path(ctx.repo_root) / "consumer",
         )
 
 

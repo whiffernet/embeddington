@@ -730,7 +730,8 @@ def flow_json_verb(args, ctx, *, kind, argv, deps, input_fn):
     waiting in Pending, and the status afterwards. An update's also has its
     ``receipt``: what it printed at the end, as plain lines, and empty when it stopped before
     that, and its ``warnings``: cards of what went wrong without making it a failed one. A
-    start has neither, so its document hasn't.
+    start has only the ``receipt``. One line comes without a receipt too, so that no program
+    misses it: that Qdrant has a key now.
 
     Args:
         args: Parsed arguments.
@@ -774,7 +775,8 @@ def flow_json_verb(args, ctx, *, kind, argv, deps, input_fn):
             "kind": kind,
             "ok": exit_code != jsonout.EXIT_FAILED,
             "exit_code": exit_code,
-            **({"receipt": receipt, "warnings": warned} if kind == "update-result" else {}),
+            "receipt": receipt,
+            **({"warnings": warned} if kind == "update-result" else {}),
             "errors": raised,
             "pending": waiting,
             "status": report,

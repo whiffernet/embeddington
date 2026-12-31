@@ -123,6 +123,7 @@ def _atomic_write(path, content):
         path: Path to the file to replace (need not exist).
         content: The complete new file content.
     """
+    path = path.resolve()  # a link stays one
     mode = path.stat().st_mode if path.exists() else None
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
     try:

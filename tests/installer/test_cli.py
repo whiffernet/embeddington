@@ -1,5 +1,6 @@
 """CLI flow: flag parsing, doctor exit codes, step ordering, error rendering."""
 
+import contextlib
 import io
 import json
 from dataclasses import replace
@@ -86,6 +87,7 @@ def make_deps(rec):
         "read_password": rec.step("password", "pw"),
         "own_containers": lambda: None,
         "compose_up": rec.step("compose"),
+        "key_note_told": lambda: None,
         "wait_for_services": rec.step("wait"),
         "run_import": rec.step(
             "import",
@@ -282,8 +284,30 @@ def test_an_update_that_stops_after_the_start_still_tells_of_qdrants_new_key(mad
     deps = make_deps(rec)
     deps["compose_up"] = lambda _c: made
     con = console()
-    assert cli.main(["--update", "--yes"], console=con, deps=deps) == 1
-    assert con.file.getvalue().count(stack.KEY_NOTE) == made
+    deps["key_note_told"] = lambda: told.append(con.file.getvalue().count(stack.KEY_NOTE))
+    told, lines = [], []
+    argv = ["--update", "--yes"]
+    assert cli.main(argv, console=con, deps=deps, on_receipt=lines.extend) == 1
+    assert told == [1] * made  # ticked off once it was on the screen
+    assert lines == [f"Qdrant:   {stack.KEY_NOTE}"] * made
+
+
+def test_an_update_somebody_stops_leaves_qdrants_new_key_to_the_next_run():
+    """The app's Stop: such a run prints no document, so nobody would hear of it."""
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    told, lines = [], []
+
+    def stopped(*_args, **_kw):
+        raise KeyboardInterrupt
+
+    deps.update(
+        compose_up=lambda _c: True,
+        wait_for_services=stopped,
+        key_note_told=lambda: told.append(True),
+    )
+    with contextlib.suppress(KeyboardInterrupt):
+        cli.main(["--update", "--yes"], console=console(), deps=deps, on_receipt=lines.extend)
+    assert (told, lines) == ([], [])
 
 
 def test_failing_disk_preflight_aborts_before_any_mutation():
@@ -2667,17 +2691,22 @@ def test_the_doctor_leaves_the_row_out_when_compose_cannot_say():
     assert all(r[0] != "network" for r in cli._doctor_rows(deps)[1])
 
 
+KEY = "QDRANT__SERVICE__API_KEY"
+
+
 @pytest.mark.parametrize("made", [True, False])
 @pytest.mark.parametrize("flow", ["update", "start"])
 def test_the_run_that_gives_qdrant_a_key_says_so(flow, made):
     deps = make_deps(Recorder(state=ALL_GOOD))
     deps["compose_up"] = lambda _console: made
+    told = []
     con = console()
+    deps["key_note_told"] = lambda: told.append(KEY in con.file.getvalue())
     args = cli._build_parser().parse_args(["--yes"])
     (cli._update_flow if flow == "update" else cli._start_flow)(con, deps, args, lambda: "")
     said = " ".join(con.file.getvalue().split())
     assert ("Qdrant asks for a key now" in said) is made
-    assert ("QDRANT__SERVICE__API_KEY" in said) is made
+    assert (KEY in said) is made and told == [True] * made
 
 
 def test_the_desktop_receipt_is_true_for_an_added_entry_and_for_a_changed_one():

@@ -64,10 +64,10 @@ KEY_NOTE = (
 )
 
 
-# In consumer/.env from when an older install gets its key until its containers start with it,
-# which can take another run. A comment, because ArangoDB's container gets every setting in that
+# In consumer/.env from when an older install gets its key until the person was told, which can
+# take another run. A comment, because ArangoDB's container gets every setting in that
 # file: compose would make it again for one that comes and goes.
-_NOTE_DUE = "# embeddington: say that Qdrant asks for a key now, once it has started with it."
+_NOTE_DUE = "# embeddington: the person still has to hear that Qdrant asks for a key now."
 
 
 def ensure_qdrant_key(env_path):
@@ -88,16 +88,26 @@ def ensure_qdrant_key(env_path):
     env_file.set_key(env_path, qdrant_key.KEY, secrets.token_urlsafe(24))
 
 
-def _take_note_due(env_path):
-    """Whether the person still has to hear of Qdrant's key. The next call says no."""
+def _key_note_due(env_path):
+    """Whether the person still has to hear of Qdrant's key."""
     try:
-        due = _NOTE_DUE in env_path.read_text().splitlines()
+        return _NOTE_DUE in env_path.read_text().splitlines()
     except (OSError, UnicodeDecodeError):
         return False
-    if due:
+
+
+def key_note_told(consumer_dir):
+    """Keep that the person has seen `KEY_NOTE`, so that no later run says it. Never raises.
+
+    Only for after it was shown: a run that is killed before that leaves it to the next one.
+
+    Args:
+        consumer_dir: The folder with this install's ``.env``.
+    """
+    env_path = consumer_dir / ".env"
+    if _key_note_due(env_path):
         with contextlib.suppress(OSError):  # better said twice than never
             env_file.remove_line(env_path, _NOTE_DUE)
-    return due
 
 
 def unreadable_env_error(env_file, exc):
@@ -240,8 +250,9 @@ def compose_up(run, consumer_dir, *, note=None):
 
     Returns:
         True when Qdrant started with a key the person hasn't heard of: `ensure_qdrant_key` made
-        it now, or in a run whose start failed. The caller tells them (`KEY_NOTE`), as
-        anything of theirs that asks Qdrant needs it from here on.
+        it now, or in a run that ended before it could say so. The caller shows `KEY_NOTE`, as
+        anything of theirs that asks Qdrant needs it from here on, and then calls
+        `key_note_told`.
 
     Raises:
         SetupError: EMB-33 before compose runs when consumer/.env has no usable
@@ -284,7 +295,7 @@ def compose_up(run, consumer_dir, *, note=None):
             "file to send if you need a hand.",
             evidence=Evidence("docker compose up -d --build", result.rc, tail),
         )
-    return _take_note_due(consumer_dir / ".env")
+    return _key_note_due(consumer_dir / ".env")
 
 
 def compose_stop(run, consumer_dir):
