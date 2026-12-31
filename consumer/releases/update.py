@@ -3,7 +3,8 @@
 This is what the nightly update runs, unattended, so it never surprises the user: nothing is
 dropped, and nothing is downloaded in bulk except the current release an install that follows
 it has opted into. A run a person asked for (``refill``) also downloads a release again whose
-data is gone from the stores. The whole run holds the install lock.
+data is gone from the stores, or incomplete because an add of it stopped. The whole run holds
+the install lock.
 
 Each held release is handled on its own, in index order and then the ones the index no longer
 lists, and a failure stops only that release:
@@ -11,10 +12,12 @@ lists, and a failure stops only that release:
 - the index no longer lists it: ``not-offered``; its data is kept and nothing is proposed.
   This is checked first: with no index entry there is nothing to fetch or re-add. If its
   restoring marker is there too, the outcome and ``last_update`` say its data is incomplete;
-- its restoring marker is there (an add or re-add of it was killed before its baseline was
-  recorded, or a drop of it was killed part way): ``needs-readd``, marked incomplete, and a
+- its restoring marker is there (an add or re-add of it stopped before its baseline was
+  recorded, or a drop of it stopped part way): ``needs-readd``, marked incomplete, and a
   ``release-readd`` proposal; nothing is fetched or applied, so no diff is walked onto
-  half-merged or half-removed data;
+  half-merged or half-removed data. With ``refill``, one with an add's marker is added again
+  instead (``refilled``), whatever is left of it, once both stores answer. A drop's marker stays
+  a question: somebody wanted the release gone;
 - a store holds nothing of it (``stores.emptied``), whatever its cursor says: with ``refill`` it
   is added again in its mode (``refilled``). Without, it is ``failed`` with a `ReleaseEmptied`
   and a ``release-readd`` proposal, and nothing of it is fetched. One the index no longer lists
@@ -87,8 +90,8 @@ class ReleaseOutcome:
     Attributes:
         release: The release.
         outcome: ``"up-to-date"``, ``"updated"``, ``"added"``, ``"refilled"`` (its data was
-            gone from the stores and was downloaded again), ``"failed"``, ``"needs-readd"`` or
-            ``"not-offered"``.
+            gone from the stores, or incomplete, and was downloaded again), ``"failed"``,
+            ``"needs-readd"`` or ``"not-offered"``.
         applied: How many diffs were applied to it in this run (before a failure, for
             ``"failed"``).
         error: What failed, for ``"failed"``; None otherwise. Usually an ``EmbeddingtonError``;
@@ -96,10 +99,12 @@ class ReleaseOutcome:
             or store failure keeps its own type, so the caller can tell them apart.
         incomplete: The release's restoring marker is there: an add or re-add of it stopped
             before its baseline was recorded, or a drop of it stopped part way, so its data is
-            incomplete (``state.restoring_op`` says which). Set with ``"needs-readd"``, and with
-            ``"not-offered"``, where no re-add can be proposed.
-        emptied: Its data is gone from the stores, and this run didn't bring all of it back. Set
-            only with ``"failed"``: ``error`` is a `ReleaseEmptied`, or why filling it failed.
+            incomplete (``state.restoring_op`` says which). Set with ``"needs-readd"``, with
+            ``"not-offered"``, where no re-add can be proposed, and with ``"failed"`` when adding
+            it again failed: ``error`` says why.
+        emptied: Its data is gone from the stores, it has no marker, and this run didn't bring it
+            back. Set only with ``"failed"``: ``error`` is a `ReleaseEmptied`, or why filling it
+            failed.
     """
 
     release: str
@@ -213,8 +218,9 @@ def update_releases(
         add: Adds a release (``add_release``'s signature); replaced in tests.
         ops: The index ops (``ensure_payload_indexes``, ``ensure_lexical_index``); None wires
             the real ones to ``endpoints``. The nested add gets its own from ``add``.
-        refill: Download a held release again whose data is gone from the stores. Only for a
-            run a person asked for: it can be gigabytes.
+        refill: Download a held release again whose data is gone from the stores, or incomplete
+            because an add of it didn't finish. Only for a run a person asked for: it can be
+            gigabytes.
 
     Returns:
         An ``UpdateRun``: the pair ``(outcomes, proposals)``, with the run's ``warnings``.
@@ -453,12 +459,16 @@ def _update_one(
     """Handle one held release. Never raises: a failure is the release's ``failed`` outcome.
 
     Not-offered is checked before the marker: with no index entry there is no label, no feed and
-    no re-add to propose, only data to keep and report. The marker is checked before the stores:
-    an add or a drop that stopped can leave nothing of the release, and has its own way on.
+    no re-add to propose, only data to keep and report. A marker goes before what the stores
+    hold: an add or a drop that stopped can leave nothing of the release, or a part of it.
     """
-    unfinished = state_mod.restoring_path(state_dir, name).exists()
-    gone, unknown = (False, None) if unfinished else _is_emptied(qdrant, arango, name)
-    if gone:
+    op = state_mod.restoring_op(state_dir, name)
+    unfinished = op is not None
+    again = op == "add" and entry is not None and fill is not None
+    gone, unknown = _is_emptied(qdrant, arango, name) if again or not unfinished else (False, None)
+    if again and unknown is not None:  # a store that can't answer can't take the download
+        return ReleaseOutcome(name, "failed", 0, unknown, incomplete=True), None
+    if again or gone:
         if entry is None or fill is None:
             missing = ReleaseEmptied(name, offered=entry is not None)
             return ReleaseOutcome(name, "failed", 0, missing, emptied=True), (
@@ -470,14 +480,12 @@ def _update_one(
             return ReleaseOutcome(name, "refilled", fill(entry).diffs_applied), None
         except Exception as err:  # each release fails on its own
             # The add can fail after the data is back, in one of the updates that follow it.
-            still = state_mod.restoring_path(state_dir, name).exists() or _is_emptied(
-                qdrant, arango, name
-            ) != (False, None)
-            return ReleaseOutcome(name, "failed", 0, err, emptied=still), None
+            left = state_mod.restoring_path(state_dir, name).exists()
+            still = not left and _is_emptied(qdrant, arango, name) != (False, None)
+            return ReleaseOutcome(name, "failed", 0, err, incomplete=left, emptied=still), None
     if entry is None:
         return ReleaseOutcome(name, "not-offered", incomplete=unfinished), None
     if unfinished:
-        op = state_mod.restoring_op(state_dir, name)
         return ReleaseOutcome(name, "needs-readd", incomplete=True), _readd(
             entry, f"{entry.label}'s last {op} did not finish"
         )
@@ -586,7 +594,7 @@ def _record(state_dir: Path, outcome: ReleaseOutcome, now: Callable[[], str]) ->
     short line with any URL credentials hidden: ``errors.error_text``). When the release's
     previous ``last_update`` failed the same way (same class, module and message), it adds
     ``repeats``: how many runs in a row have now failed so (2 on the second). Incomplete data
-    adds ``incomplete: true`` and a ``message`` saying so.
+    adds ``incomplete: true`` and, unless a failure has said why, a ``message`` saying so.
     """
     latest = state_mod.load(state_dir)
     if latest is None or outcome.release not in latest.held:
@@ -603,9 +611,10 @@ def _record(state_dir: Path, outcome: ReleaseOutcome, now: Callable[[], str]) ->
             record["repeats"] = _repeats(previous) + 1
     if outcome.incomplete:
         record["incomplete"] = True
-        record["message"] = _incomplete_message(
-            outcome, state_mod.restoring_op(state_dir, outcome.release)
-        )
+        if outcome.error is None:
+            record["message"] = _incomplete_message(
+                outcome, state_mod.restoring_op(state_dir, outcome.release)
+            )
     latest.held[outcome.release].last_update = record
     state_mod.save(state_dir, latest)
 
