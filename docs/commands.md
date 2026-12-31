@@ -293,6 +293,9 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   then, so the same things stay. The nightly update and the Claude registration are removed in
   every case. It exits 0 also when it kept something: the receipt says what was kept. When your
   container runtime doesn't list its volumes within 30 seconds, `--yes` keeps all of them.
+  While an install, an update or another change is running, it removes nothing, with or without
+  `--yes`: it stops with [EMB-94](troubleshooting.md#emb-94) and exits 1. It looks before it
+  asks anything and again right before it removes the first item.
 
 ## The change levels
 

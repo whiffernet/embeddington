@@ -924,8 +924,15 @@ command that writes them again (`embeddington releases default <your default>`);
 
 Only one change to your releases runs at a time: an update, an add, a drop or a migrate
 holds the install while it runs. Nothing was changed. Wait for the other one to finish,
-then run the same command again. In the app it can also mean that an install or update is
-running in the background: `embeddington stop --background` stops that one.
+then run the same command again.
+
+It can also mean that an install or update is running in the background. The app,
+`embeddington approve` and `embeddington uninstall` change nothing beside one.
+`embeddington status` says how it is going, and `embeddington stop --background` stops it.
+
+`embeddington uninstall` also stops with this code when it can't tell whether something is
+running, because the lock files in the state directory can't be read. In your own terminal it
+asks whether to go on. With `--yes` it removes nothing: run it without `--yes`.
 
 <a id="emb-95"></a>
 ### EMB-95 — the migrate or its undo can't run

@@ -23,7 +23,7 @@ import signal
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -185,6 +185,38 @@ def going(state_dir: Path) -> dict | None:
             flow = _text(_description(place).get("flow"))
             return _started(state_dir, flow, already_running=True)
     return None
+
+
+def refuse_beside(state_dir: Path, env: Mapping[str, str], *, untouched: str) -> None:
+    """Refuse a change while an install or update goes on in the background.
+
+    Args:
+        state_dir: The install's state directory. Nothing is created in it.
+        env: The caller's environment. The run itself carries its progress file there: it isn't
+            in its own way.
+        untouched: The sentence that says what didn't happen, like "Nothing was changed."
+
+    Raises:
+        SetupError: EMB-94, naming the run and how to stop it.
+        OSError: When it can't be told whether one is going.
+    """
+    place = place_in(state_dir)
+    if env.get(progress.ENV_VAR) == str(place / "progress.jsonl"):
+        return
+    try:
+        with _gate(place, fcntl.LOCK_SH):
+            if not _held(place):
+                return
+            flow = _text(_description(place).get("flow"))
+    except (FileNotFoundError, NotADirectoryError):
+        return  # there never was a run
+    called = {"install": "An install", "update": "An update"}.get(flow, "A run")
+    raise SetupError(
+        "EMB-94",
+        f"{called} is running in the background. {untouched}",
+        f"Wait until it has ended, or stop it: {path_shim.own_command('stop', '--background')}. "
+        f"To see how it is going, run: {path_shim.own_command('status')}. Then run this again.",
+    )
 
 
 def stop(state_dir: Path, *, wait: float = 60) -> dict | None:
