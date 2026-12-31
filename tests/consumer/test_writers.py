@@ -1,5 +1,6 @@
 import pytest
 from arango.exceptions import ArangoServerError
+from qdrant_client import models as qmodels
 
 from consumer import writers
 from embeddington.apply import apply_diff
@@ -529,3 +530,38 @@ def test_release_counts_propagate_a_real_arango_failure(fake_arango_db, status_c
     assert exc.value.http_code == status_code
     with pytest.raises(ArangoServerError):
         w.count_edges_with_release("a")
+
+
+# --- bulk point writes ---
+
+
+def test_a_batch_with_one_bad_point_raises_and_sends_nothing(fake_qdrant_client):
+    w = writers.QdrantConsumerWriter(fake_qdrant_client, "technology")
+    good = {"filename": "a.md", "release": "a"}
+    with pytest.raises(ValueError):
+        w.upsert_points([("p1", [0.1], good), ("p2", "no vector", good)])
+    assert fake_qdrant_client.upsert_batches == []
+
+
+def test_deleting_several_files_leaves_other_files_and_releases(fake_qdrant_client):
+    w = writers.QdrantConsumerWriter(fake_qdrant_client, collection="technology")
+    _point(w, "p1", "a.md", "2026.01")
+    _point(w, "p2", "b.md", "2026.01")
+    _point(w, "p3", "c.md", "2026.01")
+    _point(w, "p4", "a.md", "2026.02")
+    w.delete_points_by_filenames_in_release(["a.md", "b.md", "none.md"], "2026.01")
+    assert set(fake_qdrant_client.points) == {"p3", "p4"}
+    (flt,) = fake_qdrant_client.filters
+    assert flt.must == [
+        qmodels.FieldCondition(
+            key="filename", match=qmodels.MatchAny(any=["a.md", "b.md", "none.md"])
+        ),
+        qmodels.FieldCondition(key="release", match=qmodels.MatchValue(value="2026.01")),
+    ]
+
+
+def test_deleting_no_files_sends_nothing(fake_qdrant_client):
+    w = writers.QdrantConsumerWriter(fake_qdrant_client, collection="technology")
+    _point(w, "p1", "a.md", "2026.01")
+    w.delete_points_by_filenames_in_release([], "2026.01")
+    assert set(fake_qdrant_client.points) == {"p1"} and fake_qdrant_client.filters == []

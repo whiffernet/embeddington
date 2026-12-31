@@ -73,6 +73,10 @@ class FakeQdrant:
         for pid in doomed:
             del self.points[pid]
 
+    def delete_points_by_filenames_in_release(self, filenames, release):
+        for filename in filenames:
+            self.delete_points_by_filename_in_release(filename, release)
+
     def upsert_points(self, points, batch=256):
         for point_id, vector, payload in points:
             self.upsert_point(point_id, vector, payload)

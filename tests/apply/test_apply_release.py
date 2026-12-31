@@ -298,6 +298,13 @@ class _SpyArango(FakeArango):
             "delete_entity",
             "delete_edge",
             "entity_has_edges",
+            "get_entities",
+            "get_edges",
+            "put_entities",
+            "put_edges",
+            "delete_entities",
+            "delete_edges",
+            "entity_ids_with_edges_excluding",
         ):
             super().__getattribute__("calls").append(name)
         return attr
@@ -312,7 +319,8 @@ def _assert_store_refusal(seed, bundle):
     with pytest.raises(errors.RecordError):
         _apply(bundle, "a", qdrant, arango)
     assert _snapshot(qdrant, arango) == before
-    assert set(arango.calls) <= {"get_entity", "get_edge"}
+    # The fake's bulk reads call its single ones.
+    assert set(arango.calls) <= {"get_entities", "get_edges", "get_entity", "get_edge"}
 
 
 def _seed_v4_edge(qdrant, arango):

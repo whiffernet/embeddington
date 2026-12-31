@@ -85,14 +85,17 @@ class FakeQdrantClient:
         return types.SimpleNamespace(count=len(self._matching(count_filter)))
 
     def _matching(self, flt):
-        """Ids of points whose payload equals every ``must`` condition (all of them if None)."""
+        """Ids of points whose payload meets every ``must`` condition (all of them if None)."""
         if flt is None:
             return list(self.points)
-        conds = {c.key: c.match.value for c in flt.must}
+        conds = {
+            c.key: c.match.any if isinstance(c.match, qmodels.MatchAny) else [c.match.value]
+            for c in flt.must
+        }
         return [
             pid
             for pid, v in self.points.items()
-            if all(v["payload"].get(k) == want for k, want in conds.items())
+            if all(v["payload"].get(k) in wanted for k, wanted in conds.items())
         ]
 
     def get_collection(self, collection_name):

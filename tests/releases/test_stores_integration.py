@@ -9,6 +9,7 @@ import os
 import uuid
 
 import pytest
+from arango.exceptions import DocumentInsertError
 
 from consumer import restore_ops, writers
 from consumer.releases import stores
@@ -113,6 +114,19 @@ def test_put_and_delete_many(live):
     arango.delete_edges(["e", "never"])
     arango.delete_entities(["X", "never"])
     assert arango.get_edges(["e"]) == {} and set(arango.get_entities(["X", "Y"])) == {"Y"}
+
+
+def test_one_bad_document_fails_the_whole_bulk_put_and_nothing_is_stored(live):
+    _, arango = live
+    ends = {"_from": _eid("X"), "_to": _eid("Y")}
+    with pytest.raises(DocumentInsertError):
+        arango.put_edges(
+            [{"_key": "e1", **ends}, {"_key": "e2", **ends, "_from": "x"}, {"_key": "e3", **ends}]
+        )
+    assert arango.edge_count() == 0
+    with pytest.raises(DocumentInsertError):
+        arango.put_entities([{"_key": "X"}, {"_key": "not a key"}, {"_key": "Y"}])
+    assert arango.entity_count() == 0
 
 
 def test_qdrant_primitives(both):

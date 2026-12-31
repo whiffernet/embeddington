@@ -506,6 +506,31 @@ class QdrantConsumerWriter:
             ),
         )
 
+    def delete_points_by_filenames_in_release(self, filenames: list[str], release: str) -> None:
+        """Delete the points of several documents within one release only, in one request.
+
+        Args:
+            filenames: The values to match against payload.filename; any of them counts.
+            release: The release value to match against payload.release.
+        """
+        if not filenames:
+            return
+        self._client.delete(
+            self._collection,
+            points_selector=qmodels.FilterSelector(
+                filter=qmodels.Filter(
+                    must=[
+                        qmodels.FieldCondition(
+                            key="filename", match=qmodels.MatchAny(any=list(filenames))
+                        ),
+                        qmodels.FieldCondition(
+                            key="release", match=qmodels.MatchValue(value=release)
+                        ),
+                    ]
+                )
+            ),
+        )
+
 
 class ArangoConsumerWriter:
     """Implements embeddington.apply.protocols.ArangoWriter against a python-arango db.
@@ -1046,8 +1071,13 @@ class ArangoConsumerWriter:
     def put_edges(self, docs: list[dict]) -> None:
         """Replace several edges wholesale, by ``_key``, in one bulk write.
 
+        One bad document fails the whole call, and nothing of it is stored.
+
         Args:
             docs: Full edge documents, each with ``_key``, ``_from`` and ``_to``.
+
+        Raises:
+            DocumentInsertError: The server refused a document.
         """
         if docs:
             self._edges.import_bulk(self._bulk_body(docs), on_duplicate="replace")
@@ -1055,8 +1085,13 @@ class ArangoConsumerWriter:
     def put_entities(self, docs: list[dict]) -> None:
         """Replace several entities wholesale, by ``_key``, in one bulk write.
 
+        One bad document fails the whole call, and nothing of it is stored.
+
         Args:
             docs: Full entity documents, each with ``_key``.
+
+        Raises:
+            DocumentInsertError: The server refused a document.
         """
         if docs:
             self._entities.import_bulk(self._bulk_body(docs), on_duplicate="replace")
