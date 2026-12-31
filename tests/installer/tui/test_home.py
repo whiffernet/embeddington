@@ -799,13 +799,33 @@ def test_the_run_keys_only_work_on_home():
     run_app(app, scenario)
 
 
+@pytest.mark.parametrize("key, tab", [("p", "pending"), ("3", "updates")])
+def test_a_tabs_key_works_while_a_button_is_selected(key, tab):
+    """As after **Update now**, whose result says "Press p to open Pending"."""
+    app, _, _ = make_app()
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        button = home.query_one("#check", Button)
+        await wait_until(pilot, lambda: not reads_in_flight(app))
+        button.focus()
+        await wait_until(pilot, lambda: app.focused is button)
+        await press_within(pilot, key)
+        # It opened and went back a moment later: wait for the selection to leave the button.
+        await wait_until(pilot, lambda: app.focused is not button)
+        await pilot.pause()
+        assert app.screen.query_one(TabbedContent).active == f"tab-{tab}"
+
+    run_app(app, scenario)
+
+
 def test_buttons_do_what_the_keys_do():
     app, bridge, runner = make_app()
 
     async def scenario(pilot):
         home = await loaded(pilot, app)
         labels = [str(b.label) for b in home.query("#home-buttons Button")]
-        assert labels == ["Update now", "Health check", "Copy for Claude"]
+        assert labels == ["Update now", "Health check", "Repair", "Copy for Claude"]
         home.query_one("#check", Button).press()
         await wait_until(pilot, lambda: runner.runs == [["check", "--json"]])
 

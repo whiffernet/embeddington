@@ -475,7 +475,7 @@ def test_one_run_at_a_time_across_tabs_for_the_claude_buttons():
         tab.query_one("#test-tools", Button).press()
         tab.query_one("#connect-desktop", Button).press()
         await wait_until(
-            pilot, lambda: any("Another update or check" in n.message for n in notes(app))
+            pilot, lambda: any("Another update, check or repair" in n.message for n in notes(app))
         )
         assert len(runner.runs) == 1
         runner.release()
@@ -766,7 +766,7 @@ def test_paths_state_folder_read_only_with_origin():
         volumes = texts(tab.query_one("#panel-volumes"))
         assert "embeddington_qdrant_data" in volumes and "embeddington_arango_data" in volumes
         assert MOVE_LINE in texts(tab)
-        assert not [b for b in tab.query(Button)]  # no move button this stage
+        assert [b.id for b in tab.query(Button)] == ["uninstall"]  # and none that moves it
 
     run_app(app, scenario)
 

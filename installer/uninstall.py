@@ -45,6 +45,12 @@ KNOWN_QDRANT_COLLECTIONS = {"technology"}
 # tests/installer/test_uninstall.py::test_a_v3_schema_technology_kg_is_not_foreign.
 KNOWN_ARANGO_DBS = {"technology_kg", "_system"}
 
+CRONTAB_UNREAD = (
+    "Your crontab couldn't be read, so an embeddington line may still be in it. "
+    "Look with `crontab -e`."
+)
+_WORDS = {"data": "irreversible", "safe": "recoverable", "info": "info"}
+
 
 @dataclass(frozen=True)
 class ManifestItem:
@@ -52,6 +58,28 @@ class ManifestItem:
     label: str
     detail: str
     kind: str  # "safe" (recoverable) | "data" (irreversible) | "info" (never offered)
+
+    @property
+    def word(self):
+        """What a person reads for `kind`."""
+        return _WORDS[self.kind]
+
+
+@dataclass(frozen=True)
+class Survey:
+    """What an uninstall would ask about, read without changing anything.
+
+    Attributes:
+        items: The `ManifestItem`s, in the order they are listed.
+        crontab_text: The crontab, "" when there is none or it couldn't be read.
+        crontab_unread: True when a Mac's crontab couldn't be read, so `items` may miss a line.
+        desktop_steps: What to do in Claude Desktop by hand (see `desktop_removal_steps`).
+    """
+
+    items: list
+    crontab_text: str
+    crontab_unread: bool
+    desktop_steps: list
 
 
 class Look(NamedTuple):
@@ -293,6 +321,51 @@ def build_manifest(
     return items
 
 
+def survey(run, repo_root, *, env, home, platform, read_clients=None, crontab_text=None):
+    """Look at what embeddington has on this machine. Asks, changes and prints nothing.
+
+    The command lists this before its questions, and the app shows it before it hands over to
+    the command. Neither the stores nor the container runtime are asked anything.
+
+    Args:
+        run: The command runner.
+        repo_root: The clone.
+        env: The environment that says where the state folder is.
+        home: The home directory.
+        platform: `sys.platform`-style name.
+        read_clients: Zero-argument callable returning the MCP client record; the real one's
+            reader by default.
+        crontab_text: The crontab, when it is already known.
+
+    Returns:
+        A `Survey`.
+    """
+    home = Path(home)
+    if read_clients is None:
+
+        def read_clients():
+            return mcp_clients.read_clients(env=env, home=home)
+
+    # Not known isn't empty: the list would leave a line out without a word.
+    crontab_unread = (
+        platform == "darwin" and crontab_text is None and schedule.crontab_unreadable(run)
+    )
+    if crontab_text is None:
+        res = run(["crontab", "-l"])
+        crontab_text = res.out if res.rc == 0 else ""
+    items = build_manifest(
+        repo_root,
+        run,
+        env=env,
+        home=home,
+        crontab_text=crontab_text,
+        platform=platform,
+        read_clients=read_clients,
+    )
+    steps = desktop_removal_steps(home, platform, read_clients, repo_root)
+    return Survey(items, crontab_text, crontab_unread, steps)
+
+
 def _rm_volumes(run, names):
     """docker volume rm, rc-checked — a failed rm must never be reported as removed."""
     return run(["docker", "volume", "rm", *names]).rc == 0
@@ -370,23 +443,11 @@ def run_uninstall(
     env = os.environ if env is None else env
     home = Path.home() if home is None else Path(home)
     platform = sys.platform if platform is None else platform
-    if read_clients is None:
-
-        def read_clients():
-            return mcp_clients.read_clients(env=env, home=home)
-
     rmtree = shutil.rmtree if rmtree is None else rmtree
     execv = os.execv if execv is None else execv
     mkstemp = tempfile.mkstemp if mkstemp is None else mkstemp
     repo_root = Path(repo_root)
 
-    # Not known isn't empty: the list below would leave a line out without a word.
-    crontab_unread = (
-        platform == "darwin" and crontab_text is None and schedule.crontab_unreadable(run)
-    )
-    if crontab_text is None:
-        res = run(["crontab", "-l"])
-        crontab_text = res.out if res.rc == 0 else ""
     if http_get is None:
         from installer import runner as _runner
 
@@ -396,27 +457,20 @@ def run_uninstall(
 
     ui.rule(console, "Uninstall — the manifest")
     # Read before anything is removed: the client record lives in the state dir.
-    desktop_steps = desktop_removal_steps(home, platform, read_clients, repo_root)
-    manifest = build_manifest(
-        repo_root,
+    found = survey(
         run,
+        repo_root,
         env=env,
         home=home,
-        crontab_text=crontab_text,
         platform=platform,
         read_clients=read_clients,
+        crontab_text=crontab_text,
     )
-    if crontab_unread:
-        console.print(
-            "[yellow]Your crontab couldn't be read, so an embeddington line may still be in "
-            "it. Look with `crontab -e`.[/yellow]"
-        )
-    for item in manifest:
-        tag = {
-            "data": "[red]irreversible[/red]",
-            "safe": "[green]recoverable[/green]",
-            "info": "[dim]info[/dim]",
-        }[item.kind]
+    if found.crontab_unread:
+        console.print(f"[yellow]{CRONTAB_UNREAD}[/yellow]")
+    for item in found.items:
+        color = {"data": "red", "safe": "green", "info": "dim"}[item.kind]
+        tag = f"[{color}]{item.word}[/{color}]"
         console.print(f"  • {item.label}  [dim]({item.detail})[/dim]  {tag}")
     console.print()
 
@@ -444,7 +498,7 @@ def run_uninstall(
     # receipt makes an over-match visible before and after, not just discoverable by
     # re-running `docker volume ls`.
     data_label = f"data_volumes ({', '.join(volumes['data'])})"
-    keys = {i.key for i in manifest}
+    keys = {i.key for i in found.items}
     removed, kept, failed = [], [], []
 
     def record(key, ok):
@@ -460,7 +514,7 @@ def run_uninstall(
 
     # 1. crontab line
     def rm_cron():
-        new_tab = strip_cron_lines(crontab_text)
+        new_tab = strip_cron_lines(found.crontab_text)
         with tempfile.NamedTemporaryFile("w", suffix=".cron", delete=False) as f:
             f.write(new_tab)
         if run(["crontab", f.name]).rc != 0:
@@ -672,14 +726,14 @@ def run_uninstall(
         "  • Docker / OrbStack / Colima / Homebrew (e.g. `brew uninstall --cask orbstack`)\n"
         "  • Python and pip\n"
     )
-    if desktop_steps:
+    if found.desktop_steps:
         # Never edited here, unattended or not: Desktop's config holds other servers'
         # entries (and their secrets), so this is the user's own step.
         console.print(
             "[bold]Claude Desktop still has embeddington.[/bold] Uninstall doesn't change "
             "Claude Desktop's settings, so remove it there yourself:"
         )
-        for number, step in enumerate(desktop_steps, 1):
+        for number, step in enumerate(found.desktop_steps, 1):
             console.print(f"  {number}. {step}", markup=False, highlight=False, soft_wrap=True)
         console.print()
 

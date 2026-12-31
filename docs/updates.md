@@ -15,9 +15,9 @@ Re-running the one-liner on a box that already has embeddington opens a short me
   keeps the keyword search index complete. Everything it does is safe to run as often as
   you like; when nothing changed, it's a quick no-op. Your data stays live throughout.
 - **Repair** — the bigger hammer. Use it when search returns nothing or a container
-  won't start: it re-verifies every step and rebuilds whatever's broken. If the embedder
-  image needs rebuilding that can take 10–20 minutes; if everything's actually healthy
-  it finishes fast.
+  won't start: it re-checks every part and fixes what is broken. Your data stays and is
+  brought up to date, as in an update. If the embedder image needs rebuilding that can take
+  10–20 minutes; if everything's actually healthy it finishes fast.
 
 **Coming from an older version?** The simplest way to move to this one is to re-run the
 one-line installer and choose **Update**. The installer pulls the new code, reinstalls, and

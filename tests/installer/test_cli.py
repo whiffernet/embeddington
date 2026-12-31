@@ -15,7 +15,7 @@ from installer.claude_step import WiringResult
 from installer.desktop import DesktopResult
 from installer.state import InstallState
 
-ALL_GOOD = InstallState(True, True, True, True, True, True)
+ALL_GOOD = InstallState(True, True, True, True, True, True, arango_accepted=True)
 FRESH = InstallState(False, False, False, False, False, False)
 
 
@@ -286,6 +286,91 @@ def test_repair_with_dead_embed_still_runs_compose():
     )
     assert result == 0
     assert "compose" in rec.order
+
+
+# Every copy's compose project is called "consumer", so in a second folder compose lists the first
+# install's containers as running. Its own .env doesn't open their ArangoDB.
+UP_NOT_OURS = InstallState(True, True, True, False, True, True)
+
+
+@pytest.mark.parametrize("argv", [["--yes"], ["--repair", "--yes"]], ids=["install", "repair"])
+@pytest.mark.parametrize(
+    "state",
+    [
+        replace(UP_NOT_OURS, env_present=False),
+        replace(UP_NOT_OURS, arango_unauthorized=True, qdrant_unauthorized=True),
+        UP_NOT_OURS,
+    ],
+    ids=["no-env", "refused", "no-answer"],
+)
+def test_running_containers_that_did_not_accept_our_password_are_left_alone(state, argv):
+    """compose up from here would start them again with this folder's settings."""
+    rec = Recorder(state=state)
+    assert cli.main(argv, console=console(), deps=make_deps(rec), input_fn=lambda: "") == 0
+    assert "compose" not in rec.order and "wait" in rec.order
+
+
+@pytest.mark.parametrize(
+    ("argv", "state"),
+    [
+        ([], ALL_GOOD),  # the menu's Repair
+        (["--repair", "--yes"], ALL_GOOD),
+        (
+            ["--repair", "--yes"],
+            replace(ALL_GOOD, stores_populated=False, qdrant_unauthorized=True),
+        ),
+        (["--yes"], replace(ALL_GOOD, stores_populated=False, cursor_present=False)),
+    ],
+    ids=["menu", "repair", "qdrant-refuses-our-key", "interrupted-install"],
+)
+def test_our_running_containers_are_built_and_started_again(argv, state):
+    """A build that failed in an update left the old ones running."""
+    rec = Recorder(state=state)
+    assert cli.main(argv, console=console(), deps=make_deps(rec), input_fn=lambda: "r") == 0
+    assert rec.order.count("compose") == 1
+    assert rec.order.index("compose") < rec.order.index("wait")
+
+
+@pytest.mark.parametrize(("in_the_file", "accepted"), [("the-stores", True), ("another", False)])
+def test_detection_counts_with_the_files_password_never_the_shells(
+    tmp_path, monkeypatch, in_the_file, accepted
+):
+    """Only a password from this folder's consumer/.env shows whose containers they are."""
+    from consumer import writers
+    from installer.runner import RunResult
+    from tests.installer.conftest import arango_error
+
+    monkeypatch.setenv("ARANGO_ROOT_PASSWORD", "the-stores")
+    (tmp_path / "consumer").mkdir()
+    (tmp_path / "consumer" / ".env").write_text(f"ARANGO_ROOT_PASSWORD={in_the_file}\n")
+
+    class Arango:
+        def __init__(self, password):
+            self.password = password
+
+        def entity_count(self):
+            if self.password != "the-stores":
+                raise arango_error(401)
+            return 1
+
+    monkeypatch.setattr(
+        writers.QdrantConsumerWriter,
+        "connect",
+        classmethod(lambda cls, *_a, **_k: SimpleNamespace(point_count=lambda: 1)),
+    )
+    monkeypatch.setattr(
+        writers.ArangoConsumerWriter,
+        "connect",
+        classmethod(lambda cls, _url, _db, _user, password, **_k: Arango(password)),
+    )
+
+    def run(cmd, **_kw):
+        listing = list(cmd)[:3] == ["docker", "compose", "ps"]
+        return RunResult(0, "qdrant\narango\nembed\n" if listing else "", "")
+
+    deps = cli._production_deps(tmp_path, SimpleNamespace(), run)
+    st = deps["detect_state"](console())
+    assert st.containers_running and st.arango_accepted is accepted
 
 
 def test_install_flow_offers_cron_after_claude():
@@ -1594,6 +1679,18 @@ def test_a_present_command_target_is_not_resynced():
     assert rc == 0
     assert "resync_venv" not in rec.order
     assert "embeddington status | update | start | check" in text
+
+
+def test_the_menu_says_when_to_pick_repair_and_what_it_does():
+    from rich.console import Console
+
+    con = Console(record=True, width=200)
+    rec = Recorder(state=ALL_GOOD)
+    assert cli.main([], console=con, deps=make_deps(rec), input_fn=lambda: "q") == 0
+    assert (
+        "Repair — search broken or a container won't start? "
+        "Re-checks every part and fixes what's broken."
+    ) in con.export_text()
 
 
 def test_menu_quit_writes_nothing():

@@ -35,7 +35,7 @@ Loaded in Claude, it shows up as **embeddington**.
 Type `embeddington` and the Dude's own lane opens in your terminal: what's running, what the
 graph holds, what's waiting for your OK, all of it a tab and a key away ([the app](docs/app.md)).
 
-![The embeddington app's Home, whole: notices, the three action buttons, the local stack with its memory meters, the knowledge graph's counts, Claude, updates, run history and graph growth, in a terminal](docs/images/app-home.svg)
+![The embeddington app's Home, whole: notices, the four action buttons, the local stack with its memory meters, the knowledge graph's counts, Claude, updates, run history and graph growth, in a terminal](docs/images/app-home.svg)
 
 ---
 
@@ -263,13 +263,13 @@ back for 14 days afterwards ([the details](docs/updates.md#moving-off-the-single
 
 > _"Sometimes there's a man... sometimes, there's a man."_
 
-`embeddington uninstall`, or the one-liner's **Uninstall** (not in the app yet). It shows everything
-embeddington owns (containers, volumes, state dir, nightly job, the Claude MCP registration, the
-clone) and asks about each item separately; every default is **No**. It looks _inside_ the stores
-first: collections or databases you created are named, and volume deletion isn't offered until you
-acknowledge. The knowledge-graph volumes require typing `delete`; a plain `y` won't do it. Shared
-infrastructure (Docker, OrbStack, Colima, Homebrew) is never removed; the receipt lists the manual
-commands if you want them gone too.
+`embeddington uninstall`, **Uninstall…** on the app's Paths tab, or the one-liner's **Uninstall**.
+It shows everything embeddington owns (containers, volumes, state dir, nightly job, the Claude MCP
+registration, the clone) and asks about each item separately; every default is **No**. It looks
+_inside_ the stores first: collections or databases you created are named, and volume deletion isn't
+offered until you acknowledge. The knowledge-graph volumes require typing `delete`; a plain `y`
+won't do it. Shared infrastructure (Docker, OrbStack, Colima, Homebrew) is never removed; the
+receipt lists the manual commands if you want them gone too.
 
 ---
 

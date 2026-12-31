@@ -25,6 +25,7 @@ from installer.cron import cron_line
 from installer.errors import SetupError
 from installer.runner import RunResult
 from tests.installer.conftest import FakeHttp, write_agent
+from tests.installer.uninstall_box import Box
 
 KNOWN_QDRANT = (200, '{"result": {"collections": [{"name": "technology"}]}}')
 FOREIGN_QDRANT = (
@@ -970,3 +971,78 @@ def test_a_mac_hears_of_a_crontab_that_couldnt_be_read(tmp_path, platform, liste
     if said:
         assert text.index(UNREAD) < text.index("Stop and remove") < text.index("Receipt")
         assert text.index(UNREAD) < text.index("docker containers")
+
+
+# --- the list on its own: what the app shows before it hands over ----------------------
+
+
+def a_full_machine(folder):
+    """Everything an uninstall can list is there."""
+    box = Box(
+        folder,
+        {
+            "crontab -l": RunResult(0, f"5 5 * * * mine\n{OUR_LINE}", ""),
+            "claude mcp get": RunResult(0, "embeddington: here", ""),
+        },
+    )
+    _seed_shim(box.home)
+    _desktop_config(box.home, json.dumps({"mcpServers": {"embeddington-local": {}}}))
+    write_agent(box.home)
+    return box
+
+
+EVERYWHERE = {"cron", "mcp-registration", "path-shim"}
+ON_A_MAC = {"launchd", "desktop"}
+
+
+@pytest.mark.parametrize(
+    "machine, platform, left_there",
+    [
+        (Box, "linux", set()),
+        (Box, "darwin", set()),
+        (a_full_machine, "linux", EVERYWHERE),
+        (a_full_machine, "darwin", EVERYWHERE | ON_A_MAC),
+    ],
+)
+def test_the_survey_lists_what_the_command_lists(
+    tmp_path, nothing_real, machine, platform, left_there
+):
+    box = machine(tmp_path / "box")
+    found = uninstall.survey(box.run, box.repo, **box.where(platform))
+    console = Console(file=io.StringIO(), width=500)
+    box.uninstall(console, False, False, lambda: "n", platform)
+    printed = console.file.getvalue().split("Stop and remove")[0].splitlines()
+    assert [line for line in printed if line.startswith("  •")] == [
+        f"  • {item.label}  ({item.detail})  {item.word}" for item in found.items
+    ]
+    assert {item.key for item in found.items} & (EVERYWHERE | ON_A_MAC) == left_there
+    assert box.run.strangers == []
+
+
+def test_the_survey_only_reads(tmp_path, nothing_real, monkeypatch, capsys):
+    monkeypatch.setattr("builtins.input", lambda *_a: pytest.fail("it asked something"))
+    box = a_full_machine(tmp_path / "box")
+    before = box.files()
+    found = uninstall.survey(box.run, box.repo, **box.where("darwin"))
+    assert box.files() == before
+    assert capsys.readouterr() == ("", "")
+    asked = {" ".join(call.split()[:2]) for call in box.run.calls}
+    assert asked == {"crontab -l", "claude mcp", "du -sh"}  # no container runtime, no store
+    assert found.crontab_text == f"5 5 * * * mine\n{OUR_LINE}" and not found.crontab_unread
+    assert found.desktop_steps[-1].startswith("Then quit Claude Desktop")
+
+
+def test_the_survey_says_when_the_crontab_couldnt_be_read(tmp_path, nothing_real):
+    box = Box(tmp_path / "box", {"crontab -l": RunResult(1, "", "crontab: permission denied")})
+    found = uninstall.survey(box.run, box.repo, **box.where("darwin"))
+    assert found.crontab_unread and found.crontab_text == ""
+    assert "cron" not in {item.key for item in found.items}
+    assert uninstall.CRONTAB_UNREAD == UNREAD
+
+
+def test_each_kind_of_item_has_its_word():
+    words = {
+        kind: uninstall.ManifestItem("key", "label", "detail", kind).word
+        for kind in ("data", "safe", "info")
+    }
+    assert words == {"data": "irreversible", "safe": "recoverable", "info": "info"}

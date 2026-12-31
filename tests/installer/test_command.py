@@ -2,6 +2,8 @@
 
 import io
 import json
+import os
+import select
 
 import pytest
 from rich.console import Console
@@ -118,6 +120,91 @@ def test_install_without_flags_opens_install_flow(monkeypatch):
     assert run(["install"], Recorder(state=ALL_GOOD)) == 0
     (app,) = _FakeApp.built
     assert app.ran and app.start == "install"
+
+
+def _app_that_ends(monkeypatch, result, code):
+    """The app ends at once with ``result``; returns what `cli.main` is then asked, in order."""
+    _patch_front_end(monkeypatch, "tui", installed=True)
+
+    def ends(self):
+        self.return_code = code
+        return result
+
+    asked = []
+    monkeypatch.setattr(_FakeApp, "run", ends)
+    monkeypatch.setattr(cli, "main", lambda argv, **how: asked.append((argv, how)) or 7)
+    return asked
+
+
+@pytest.mark.parametrize("argv", [[], ["install"]])
+def test_an_uninstall_chosen_in_the_app_is_the_commands_own(monkeypatch, argv):
+    asked = _app_that_ends(monkeypatch, "uninstall", 0)
+    out, deps, answer = console(), make_deps(Recorder(state=ALL_GOOD)), lambda: "mine"
+    assert command.main(argv, console=out, deps=deps, input_fn=answer) == 7
+    assert asked[0][1].pop("input_fn")() == "mine"
+    # No --yes and no --really-delete-data: a consent given in the app counts for nothing.
+    assert asked == [(["--uninstall"], {"console": out, "deps": deps})]
+    asked.clear()
+    assert command.main(["uninstall"], console=out, deps=deps, input_fn=answer) == 7
+    assert asked == [(["--uninstall"], {"console": out, "deps": deps, "input_fn": answer})]
+
+
+@pytest.mark.parametrize(
+    "result, code, exits",
+    [(None, 0, 0), (None, None, 0), (None, 143, 143), ("uninstall", 129, 129), ("other", 0, 0)],
+    ids=["quit", "no code", "killed", "the terminal was closed", "another answer"],
+)
+def test_any_other_end_of_the_app_uninstalls_nothing(monkeypatch, result, code, exits):
+    asked = _app_that_ends(monkeypatch, result, code)
+    assert run([], Recorder(state=ALL_GOOD)) == exits
+    assert asked == []
+
+
+@pytest.mark.parametrize("argv, left", [([], ""), (["uninstall"], "y\n")], ids=["app", "typed"])
+def test_only_the_apps_uninstall_drops_what_came_before_its_first_question(monkeypatch, argv, left):
+    _app_that_ends(monkeypatch, "uninstall", 0)
+    ours, theirs = os.openpty()
+    seen = []
+
+    def type_ahead(text):
+        os.write(ours, text)
+        assert select.select([theirs], [], [], 5)[0]
+
+    def answer():
+        waiting = select.select([theirs], [], [], 0)[0]
+        seen.append(os.read(theirs, 100).decode() if waiting else "")
+        if len(seen) == 1:
+            type_ahead(b"quick\n")
+        return ""
+
+    def main(_argv, input_fn, **_how):
+        type_ahead(b"y\n")  # while it lists what there is
+        input_fn()
+        input_fn()
+        return 0
+
+    monkeypatch.setattr(cli, "main", main)
+    try:
+        with open(theirs, closefd=False) as terminal:
+            monkeypatch.setattr("sys.stdin", terminal)
+            deps = make_deps(Recorder(state=ALL_GOOD))
+            assert command.main(argv, console=console(), deps=deps, input_fn=answer) == 0
+    finally:
+        os.close(ours)
+        os.close(theirs)
+    assert seen == [left, "quick\n"]
+
+
+@pytest.mark.parametrize("kind", ["none", "no file", "a file"])
+def test_the_apps_uninstall_asks_without_a_terminal_on_stdin_too(monkeypatch, tmp_path, kind):
+    asked = _app_that_ends(monkeypatch, "uninstall", 0)
+    (tmp_path / "answers").write_text("n\n")
+    with open(tmp_path / "answers") as answers:
+        stdin = {"none": None, "no file": io.StringIO("n\n")}.get(kind, answers)
+        monkeypatch.setattr("sys.stdin", stdin)
+        assert run([], Recorder(state=ALL_GOOD)) == 7
+        assert asked[0][1]["input_fn"]() == ""
+        assert stdin is None or stdin.read() == "n\n"
 
 
 def test_install_in_plain_mode_is_todays_wizard(monkeypatch):

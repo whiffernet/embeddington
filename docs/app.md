@@ -1,11 +1,11 @@
 # The embeddington app
 
-![The embeddington app's Home, whole: notices, the three action buttons, the local stack with its memory meters, the knowledge graph's counts, Claude, updates, run history and graph growth](images/app-home.svg)
+![The embeddington app's Home, whole: notices, the four action buttons, the local stack with its memory meters, the knowledge graph's counts, Claude, updates, run history and graph growth](images/app-home.svg)
 
 The app is a terminal screen for looking after your install: what is running, what the
 graph holds, when it last updated, and what is waiting for your OK. It changes nothing
 by itself. Anything that would change your computer is shown to you first and happens
-only when you press **Approve**. Everything the app does has a command that does the same
+only after your yes. Everything the app does has a command that does the same
 job; the list is [below](#every-screen-and-its-command).
 
 ## Opening it
@@ -77,7 +77,9 @@ On a machine with no install, the app walks you through it in four screens.
 
 - **Home**: the whole install at a glance: notices, the local stack and its memory, the
   knowledge graph, Claude, updates, the recent runs and how the graph grew. **Update now**,
-  **Health check** and **Copy for Claude** are its three buttons.
+  **Health check**, **Repair** and **Copy for Claude** are its four buttons. **Repair**
+  re-checks every part and fixes what is broken. Your data stays and is brought up to date, as
+  in an update. It says what it will do and asks before it starts.
 - **Data**: what the graph holds for each release (vectors, entities, relationships and the
   most common types), the volumes and the free disk.
 - **Updates**: the last run, how fresh the data is, the run history and the daily schedule.
@@ -95,12 +97,16 @@ On a machine with no install, the app walks you through it in four screens.
   with its state, memory and CPU, the switch that lets other computers connect to your
   databases (off unless you turn it on), and the latest log lines of one service.
 - **Paths**: the install folder and its checks, the state folder (read-only, with how it was
-  found) and the data volumes.
+  found) and the data volumes. **Uninstall…** lists what embeddington has on this computer and
+  removes nothing. If you go on, the app closes and your terminal asks before it removes
+  anything, as `embeddington uninstall` does. If the app was still reading something, it finishes
+  that first, which can take a minute.
 - **Releases**: the releases this install holds and the ones you could add, with sizes.
   **Add…**, **Drop…**, **Set default**, **Pin** and **Migrate** run the matching
   `embeddington releases` command; a change that needs your yes opens the review.
 - **Errors**: the recent error cards, newest first, with the one you pick shown in full.
-  **Copy for Claude** (or `b`) copies a debug bundle.
+  **Copy for Claude** (or `b`) copies a debug bundle. Under a card that a repair can fix there
+  is a **Repair** button, the same as the one on Home.
 - **Pending**: the changes waiting for you. **Review** (or Enter) shows what a change will
   do and lets you approve it, reject it or leave it for later. **Reject** opens the same
   review, so you see the change before you reject it. **Show resolved** also lists the
@@ -114,27 +120,25 @@ confirmation for you.
 Whatever a screen shows, a command prints it, and most take `--json`
 ([the documents](commands.md#the---json-documents)).
 
-| Screen          | Its command                                                                                         |
-| --------------- | --------------------------------------------------------------------------------------------------- |
-| Install screens | `embeddington install` (`--plan` to look first, `--answers FILE` to answer ahead)                   |
-| Home            | `embeddington status`, `metrics` and `history`; `u`, `c` and `b` are `update`, `check` and `bundle` |
-| Data            | `embeddington metrics` (`--json`)                                                                   |
-| Updates         | `embeddington news` and `history` (`--json`), `settings` and `settings set`, `update`               |
-| Claude          | `embeddington check` (`--json`) and `embeddington-setup --desktop`                                  |
-| Containers      | `embeddington metrics`, `logs` and `settings`                                                       |
-| Paths           | `embeddington status` and `settings`                                                                |
-| Releases        | `embeddington releases` and its `add`, `drop`, `default`, `pin` and `migrate`                       |
-| Errors          | `embeddington errors` (`--json`) and `bundle`                                                       |
-| Pending         | `embeddington pending`, `approve ID` and `reject ID`                                                |
+| Screen          | Its command                                                                                                                                       |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Install screens | `embeddington install` (`--plan` to look first, `--answers FILE` to answer ahead)                                                                 |
+| Home            | `embeddington status`, `metrics` and `history`; `u`, `c` and `b` are `update`, `check` and `bundle`; **Repair** is `install --answer mode=repair` |
+| Data            | `embeddington metrics` (`--json`)                                                                                                                 |
+| Updates         | `embeddington news` and `history` (`--json`), `settings` and `settings set`, `update`                                                             |
+| Claude          | `embeddington check` (`--json`) and `embeddington-setup --desktop`                                                                                |
+| Containers      | `embeddington metrics`, `logs` and `settings`                                                                                                     |
+| Paths           | `embeddington status` and `settings`; **Uninstall…** is `embeddington uninstall`                                                                  |
+| Releases        | `embeddington releases` and its `add`, `drop`, `default`, `pin` and `migrate`                                                                     |
+| Errors          | `embeddington errors` (`--json`) and `bundle`; **Repair** as on Home                                                                              |
+| Pending         | `embeddington pending`, `approve ID` and `reject ID`                                                                                              |
 
 ## What the app doesn't do yet
 
-Four things are in the command line only for now:
+Two things are in the command line only for now:
 
 - moving the install folder ([the steps](updates.md#moving-the-install-folder));
-- switching container apps in place (run the installer again and pick another);
-- repair (`embeddington-setup --repair` re-checks every part and fixes what's broken);
-- uninstall (`embeddington uninstall`).
+- switching container apps in place (run the installer again and pick another).
 
 ## See it without installing anything
 

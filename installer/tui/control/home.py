@@ -1,8 +1,8 @@
 """The control center's Home tab: the whole install at a glance.
 
 Seven panels (local stack, knowledge graph, Claude, updates, run history, graph growth,
-notices) and three actions (update now, health check, copy for Claude). Every panel is drawn
-from one of five engine reads (status, metrics, history, pending, cards), each in a thread
+notices) and four actions (update now, health check, repair, copy for Claude). Every panel is
+drawn from one of five engine reads (status, metrics, history, pending, cards), each in a thread
 worker of its own: a read that fails shows its error card in place of the panels it feeds
 and never blanks the others.
 
@@ -10,10 +10,10 @@ Reads never pile up: a second request for a read that is still going only marks 
 once more when it ends. Every worker result first checks the tab is still attached, so a
 late answer after the tab is gone changes nothing.
 
-The update and the health check run as child flows (``update --yes --json``,
-``check --json``) through the flow runner, one at a time, with their steps shown in a
-compact panel. All text from the engine or from files is untrusted: it is cleaned, shown as
-plain `Text`, and never read as markup.
+The update, the health check and the repair run as child flows (`common.FLOW_ARGS`) through
+the flow runner, one at a time, with their steps shown in a compact panel. All text from the
+engine or from files is untrusted: it is cleaned, shown as plain `Text`, and never read as
+markup.
 """
 
 from __future__ import annotations
@@ -120,7 +120,7 @@ def retire_notice(value: Any, *, today: date | None = None) -> str | None:
 
 
 class HomeTab(BundleCopyMixin, EditsReviewMixin, FlowRunMixin, SaveSettingMixin, VerticalScroll):
-    """Home: notices, the three actions, and the panels.
+    """Home: notices, the four actions, and the panels.
 
     Attributes:
         bridge: The engine bridge (or the demo's double).
@@ -182,6 +182,7 @@ class HomeTab(BundleCopyMixin, EditsReviewMixin, FlowRunMixin, SaveSettingMixin,
         with Horizontal(id="home-buttons"):
             yield Button("Update now", id="update", variant="primary")
             yield Button("Health check", id="check")
+            yield Button("Repair", id="repair")
             yield Button("Copy for Claude", id="bundle")
         run = Vertical(id="run-panel", classes="panel")
         run.border_title = "Running"
@@ -564,13 +565,15 @@ class HomeTab(BundleCopyMixin, EditsReviewMixin, FlowRunMixin, SaveSettingMixin,
     # ---- buttons ------------------------------------------------------------------
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        """The three actions, and the buttons of the notices."""
+        """The four actions, and the buttons of the notices."""
         event.stop()
         button = event.button.id
         if button == "update":
             self.start_flow("update")
         elif button == "check":
             self.start_flow("check")
+        elif button == "repair":
+            self.ask_to_repair()
         elif button == "bundle":
             self.copy_for_claude()
         elif button == "edits-review":

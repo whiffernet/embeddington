@@ -312,6 +312,38 @@ def test_a_qdrant_that_refuses_the_key_is_told_apart(tmp_path, status, refused):
     assert not st.stores_read and not st.stores_populated and not st.arango_unauthorized
 
 
+def _raises(exc):
+    def count():
+        raise exc
+
+    return count
+
+
+@pytest.mark.parametrize(
+    ("points", "entities", "accepted"),
+    [
+        (lambda: 1, lambda: 41_000, True),
+        (lambda: 1, lambda: 0, True),
+        (_raises(UnexpectedResponse(401, "", b"", httpx.Headers())), lambda: 1, True),
+        (lambda: 1, refusing_entity_count(), False),
+        (lambda: 1, _raises(arango_error(503)), False),
+        (lambda: 1, _raises(ConnectionError("still starting")), False),
+        (lambda: 1, lambda: None, False),
+    ],
+    ids=["counted", "empty", "qdrant-refuses", "refused", "starting", "no-answer", "no-number"],
+)
+def test_arango_accepted_our_password_only_when_it_counted(tmp_path, points, entities, accepted):
+    st = state.detect_state(
+        tmp_path,
+        FakeRun(list(_HEALTHY_DOCKER)),
+        points,
+        entities,
+        env={"EMBEDDINGTON_HOME": str(tmp_path / "state")},
+        home=tmp_path,
+    )
+    assert st.arango_accepted is accepted
+
+
 def test_a_401_from_arango_is_told_apart_from_other_store_failures(tmp_path):
     st = _detect_with(tmp_path, entities=refusing_entity_count())
     assert st.arango_unauthorized and not st.stores_read and not st.stores_populated

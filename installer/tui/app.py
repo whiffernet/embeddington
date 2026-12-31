@@ -9,6 +9,9 @@ theme picked there lasts for this session only and is never saved.
 Below 80×24 a notice covers the current screen, as a layer on it: the screen underneath
 stays mounted and keeps working, and comes back as it was when the window grows.
 
+The app ends with `UNINSTALL` when the person chose to uninstall: `installer.command` then runs
+``embeddington uninstall`` in the same terminal. The app itself removes nothing.
+
 No freezes: engine reads run in ``@work(thread=True)`` workers and post back with
 ``call_from_thread``; nothing here changes screens from a timer.
 """
@@ -18,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import signal
-from typing import Literal
+from typing import Any, Literal
 
 from textual import work
 from textual.app import App, ComposeResult
@@ -37,6 +40,10 @@ from installer.tui.themes import DEFAULT_THEME, THEMES
 
 MIN_WIDTH, MIN_HEIGHT = 80, 24
 CONTROL_MODE = "control"
+UNINSTALL = "uninstall"
+"""What the app returns when the command is to ask about an uninstall now."""
+# Some readings take a minute, and by then nothing else is on the screen.
+CLOSED = "The app has closed. It finishes what it was still reading, then the questions start."
 SIZE_NOTICE = "Make the window at least 80×24 — it's {width}×{height} now."
 
 
@@ -89,7 +96,7 @@ class ThemePicker(ModalScreen[str | None]):
         self.dismiss(None)
 
 
-class EmbeddingtonApp(App[None]):
+class EmbeddingtonApp(App[str]):
     """The embeddington terminal app.
 
     Attributes:
@@ -105,20 +112,30 @@ class EmbeddingtonApp(App[None]):
         Binding("t", "pick_theme", "Themes"),
     ]
 
-    def __init__(self, bridge, flows, *, start: Literal["install", "control"] = "control"):
+    def __init__(
+        self,
+        bridge,
+        flows,
+        *,
+        start: Literal["install", "control"] = "control",
+        parting: str = CLOSED,
+    ):
         """Build the app; nothing is read until it mounts.
 
         Args:
             bridge: The engine bridge.
             flows: The flow runner.
             start: The screen to open on.
+            parting: What the terminal says when the app has ended with `UNINSTALL`.
         """
         super().__init__()
         self.bridge = bridge
         self.flows = flows
         self.start = start
+        self.parting = parting
         self._theme_picked_here = False
         self._ending: asyncio.Future | None = None
+        self._handlers_before: dict[signal.Signals, Any] = {}
         for theme in THEMES.values():
             self.register_theme(theme)
         self.theme = DEFAULT_THEME
@@ -180,6 +197,53 @@ class EmbeddingtonApp(App[None]):
                 screen.ask_to_stop()
                 return
         self.exit()
+
+    async def run_async(self, **how: Any) -> str | None:
+        """Run the app; when it ended with `UNINSTALL`, say in the terminal what comes now.
+
+        Textual has given the terminal back by the end of this. `run` returns later: the event
+        loop first waits for the threads of the readings that still go on. Textual's handlers for
+        SIGTSTP and SIGCONT must not outlast the app: the second starts its screen again, on `fg`
+        and also when the window is closed, and then the process never ends. `exit` puts the old
+        ones back; an end without it does so here.
+
+        Args:
+            how: As for `textual.app.App.run_async`.
+
+        Returns:
+            What the app ended with.
+        """
+        self._handlers_before = {s: signal.getsignal(s) for s in (signal.SIGTSTP, signal.SIGCONT)}
+        try:
+            ended = await super().run_async(**how)
+        finally:
+            self._put_handlers_back()
+            self._handlers_before = {}
+        if ended == UNINSTALL and not self.return_code:
+            print(self.parting, flush=True)
+        return ended
+
+    def exit(self, *args: Any, **how: Any) -> None:
+        """End the app, with the handlers from before it back in place at once.
+
+        Textual gives the terminal back a moment before `run_async` ends, and a window can be
+        closed in that moment too.
+
+        Args:
+            args: As for `textual.app.App.exit`.
+            how: The same.
+        """
+        self._put_handlers_back()
+        super().exit(*args, **how)
+
+    def _put_handlers_back(self) -> None:
+        for s, handler in self._handlers_before.items():
+            if signal.getsignal(s) is not handler:
+                signal.signal(s, handler)
+
+    def close_for_uninstall(self) -> None:
+        """End the app with `UNINSTALL`: the command asks its questions in the terminal."""
+        self.exit(UNINSTALL)
 
     def show_control_center(self) -> None:
         """Make the control center the app's only screen, after the install's receipt.

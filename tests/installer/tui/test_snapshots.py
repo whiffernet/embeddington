@@ -20,6 +20,7 @@ from textual.widgets import Button, TabbedContent
 from installer.tui.app import EmbeddingtonApp
 from installer.tui.bridge import Offered
 from installer.tui.control import NAV, ControlCenter, common, home
+from installer.tui.control.uninstall import UninstallScreen
 from installer.tui.demo import (
     DEMO_NOW,
     FakeBridge,
@@ -184,6 +185,25 @@ async def news_ready(pilot):
     await settled(pilot)
 
 
+async def repair_asked(pilot):
+    """Home, after Repair was pressed."""
+    await home_ready(pilot)
+    button = pilot.app.screen.query_one("#home #repair", Button)
+    await focus_and_press(pilot, button, "enter")
+    await wait_until(pilot, lambda: on_top(pilot.app, common.RepairConfirm))
+    await pilot.pause()
+
+
+async def uninstall_asked(pilot):
+    """The Paths tab, after Uninstall was pressed, with the list there."""
+    await tab_ready(pilot, "6", "#volumes-body .line")
+    button = pilot.app.screen.query_one("#paths #uninstall", Button)
+    await focus_and_press(pilot, button, "enter")
+    await wait_until(pilot, lambda: on_top(pilot.app, UninstallScreen))
+    await wait_until(pilot, lambda: mounted(pilot.app.screen, ".uninstall-row"))
+    await pilot.pause()
+
+
 async def review_ready(pilot):
     await home_ready(pilot)
     await press_within(pilot, "p")
@@ -204,10 +224,14 @@ PAGES = {
     "scoreboard-graph-rolling": ("install", scoreboard_ready),
     "done": ("install", done_ready),
     "home": ("control", home_ready),
+    "repair-asked": ("control", repair_asked),
+    "paths": ("control", lambda pilot: tab_ready(pilot, "6", "#volumes-body .line")),
+    "uninstall-asked": ("control", uninstall_asked),
     "data": ("control", lambda pilot: tab_ready(pilot, "2", "#data .release")),
     "updates": ("control", news_ready),
     "pending-review": ("control", review_ready),
     "releases": ("control", lambda pilot: tab_ready(pilot, "7", "#tab-releases DataTable")),
+    "errors": ("control", lambda pilot: tab_ready(pilot, "8", "#errors-card CardView")),
 }
 
 
@@ -220,7 +244,7 @@ def test_page_at_100x32_in_lane_oil(snap_compare, page):
     assert snapshot(snap_compare, app, get_there, WIDE)
 
 
-@pytest.mark.parametrize("page", ["home", "choices"])
+@pytest.mark.parametrize("page", ["home", "errors", "choices", "uninstall-asked"])
 def test_page_at_80x24_in_lane_oil(snap_compare, page):
     start, get_there = PAGES[page]
     assert snapshot(snap_compare, demo(start), get_there, SMALL)

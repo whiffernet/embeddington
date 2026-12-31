@@ -547,7 +547,7 @@ class ReleasesTab(FlowRunMixin, VerticalScroll):
     # ---- buttons ------------------------------------------------------------------
 
     def _busy(self) -> bool:
-        """True while this tab's run goes or another tab's update or check does."""
+        """True while this tab's run goes or another tab's update, check or repair does."""
         elsewhere = getattr(self.screen, "other_flow_running", None)
         return self.flow_running or (callable(elsewhere) and bool(elsewhere(self)))
 

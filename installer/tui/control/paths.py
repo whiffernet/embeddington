@@ -8,7 +8,9 @@ metrics. A read that fails shows its error card in place of what it feeds and ne
 rest. A second request for a read still going only marks it to run once more.
 
 There is no button to move the install folder: that isn't in the app yet, and the tab
-says where the steps are.
+says where the steps are. **Uninstall…** shows what there is to remove (`UninstallScreen`) and, on
+yes, ends the app so that the command can ask in the terminal. It waits for a run and for what is
+being saved.
 Every worker result first checks the tab is still attached. All text from the engine is
 untrusted: cleaned, shown as plain `Text`, never read as markup.
 """
@@ -23,10 +25,17 @@ from textual import work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widget import Widget
-from textual.widgets import Static
+from textual.widgets import Button, Static
 
 from installer.tui.bridge import BridgeError, PathCheck, SettingView, human_size, one_line
-from installer.tui.control.common import broken_panel, count, line, unexpected_card
+from installer.tui.control.common import (
+    BUSY_TEXT,
+    broken_panel,
+    count,
+    line,
+    unexpected_card,
+)
+from installer.tui.control.uninstall import UninstallScreen
 from installer.tui.widgets import CardView, StateWord
 
 READING = "Reading…"
@@ -35,6 +44,10 @@ STATE_KEY = "state.dir"
 NAME_LIMIT = 40
 MOVE_TEXT = "To move the install folder, see Moving the install folder in docs/updates.md."
 READ_ONLY_TEXT = "Read-only: the app never moves or changes this folder."
+SAVING_TEXT = "Something is still being saved. Try again in a moment."
+# The app's workers that write: a setting, the theme, the debug bundle. An approved change writes
+# too, but its window covers the tabs until it is done.
+WRITERS = ("save-setting", "theme-save", "bundle-copy")
 SOURCES = ("settings", "metrics", "checks")
 PANEL_IDS = {"install": "#panel-install", "state": "#panel-state", "volumes": "#panel-volumes"}
 # Each panel and the reads it is drawn from.
@@ -66,6 +79,7 @@ class PathsTab(VerticalScroll):
     PathsTab .note { color: $text-muted; }
     PathsTab .svc-row { height: 1; }
     PathsTab .svc-row StateWord { margin-right: 1; }
+    PathsTab #uninstall { margin-top: 1; }
     """
 
     def __init__(self, bridge, flows) -> None:
@@ -82,11 +96,12 @@ class PathsTab(VerticalScroll):
         self._inflight: set[str] = set()
         self._again: set[str] = set()
         self._install_path: str | None = None  # what the checks are read for
+        self._asking = False  # the uninstall window is open
 
     # ---- layout -------------------------------------------------------------------
 
     def compose(self) -> ComposeResult:
-        """The three panels and the note about moving the install folder."""
+        """The three panels, the note about moving the install folder, and Uninstall."""
         for name, title in (
             ("install", "Install folder"),
             ("state", "State folder"),
@@ -100,6 +115,33 @@ class PathsTab(VerticalScroll):
             panel.border_title = title
             yield panel
         yield Static(MOVE_TEXT, classes="note", markup=False)
+        yield Button("Uninstall…", id="uninstall")
+
+    # ---- uninstalling ---------------------------------------------------------------
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Show what an uninstall would ask about, unless something has to end first."""
+        event.stop()
+        if not self._asking and not self._refused():
+            self._asking = True
+            self.app.push_screen(UninstallScreen(self.bridge), self._uninstall_answered)
+
+    def _uninstall_answered(self, yes: bool | None) -> None:
+        self._asking = False
+        # Asked again: a run may have started behind the window.
+        if yes and not self._refused():
+            self.app.close_for_uninstall()
+
+    def _refused(self) -> bool:
+        """Say so when a run is going on any tab, or something is being saved."""
+        if getattr(self.screen, "flow_running", False):
+            why = BUSY_TEXT
+        elif any(w.group in WRITERS and not w.is_finished for w in self.app.workers):
+            why = SAVING_TEXT
+        else:
+            return False
+        self.app.notify(why, markup=False)
+        return True
 
     # ---- reading ------------------------------------------------------------------
 
