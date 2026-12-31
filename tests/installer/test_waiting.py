@@ -237,6 +237,24 @@ def test_a_console_that_ends_the_program_in_the_thread_ends_it_at_the_next_start
     assert raised.value is closed
 
 
+@pytest.mark.parametrize("go_on", [lambda p: p.begin(estimate=5), lambda p: p.check()])
+def test_a_kept_exit_is_raised_before_anything_else_begins(go_on):
+    time, closed, reached = PassingTime(), SystemExit(1), []
+
+    def say(line):
+        if line.startswith("Still"):
+            raise closed
+
+    with pytest.raises(SystemExit) as raised:
+        with time.phases(say) as phases:
+            go_on(phases)  # nothing is kept yet
+            phases.start("One...", "doing one")
+            time.passes_until_the_thread_ends()
+            go_on(phases)
+            reached.append(True)
+    assert raised.value is closed and reached == []
+
+
 def test_two_adds_in_a_row_each_start_at_zero():
     time, lines = PassingTime(), []
     for name in ("a", "b"):

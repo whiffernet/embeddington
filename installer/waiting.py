@@ -156,12 +156,29 @@ class Phases:
 
         Args:
             estimate: Seconds this one was said to take, or None when nobody said.
+
+        Raises:
+            SystemExit: See `check`.
         """
         with self._lock:
             self._still: str | None = None
             self._estimate = estimate
             self._began = self._clock()
             self._said_slow = False
+        self.check()
+
+    def check(self) -> None:
+        """Stop here if the thread was told to end the program.
+
+        A console muted by a closed pipe raises nothing more, so a plain line doesn't stop the
+        work any longer. `start` and `begin` check; call this before anything that can't be
+        taken back and that neither of them comes before.
+
+        Raises:
+            SystemExit: What ``say`` raised in the thread.
+        """
+        if self._exit is not None:
+            raise self._exit
 
     def start(self, line: str, still: str) -> None:
         """Say that a phase starts, and make it the running one.
@@ -175,8 +192,7 @@ class Phases:
         """
         with self._lock:
             self._still = None
-            if self._exit is not None:
-                raise self._exit
+            self.check()
             self._say(line)
             self._run(still)
 
@@ -204,7 +220,7 @@ class Phases:
                     pause = self._speak()
         except SystemExit as stop:
             # Rich ends the program so when its pipe is closed, and mutes the console. Here
-            # that would only end the thread, so the next `start` raises it.
+            # that would only end the thread, so `check` raises it where the work goes on.
             self._exit = stop
         except BaseException:  # noqa: BLE001 - the work matters, not what is said about it
             return

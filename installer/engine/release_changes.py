@@ -447,6 +447,11 @@ def narrated_add_ops(phases, ops):
     Returns:
         The AddOps that speaks.
     """
+
+    def ensure_named_graph():
+        ops.ensure_named_graph()
+        phases.check()  # next, a re-add removes what the stores hold of the release
+
     return dataclasses.replace(
         ops,
         download=_phase(
@@ -472,7 +477,7 @@ def narrated_add_ops(phases, ops):
         ),
         ensure_named_graph=_phase(
             phases,
-            ops.ensure_named_graph,
+            ensure_named_graph,
             (
                 "Merging it into your stores and checking every other release...",
                 "merging it into your stores",
@@ -1040,7 +1045,13 @@ class ReleaseMigrate:
             dump_arango=_only_while(
                 phases, ops.dump_arango, "Backing up the graph...", "backing up the graph"
             ),
-            drop_kg=_once(say, ops.drop_kg, "Removing the single-release data..."),
+            # A phase, so that it lasts until the first add begins, and so that a pipe that
+            # closed during the backup stops the migrate here, with the live data in place.
+            drop_kg=_once(
+                lambda line: phases.start(line, "removing the single-release data"),
+                ops.drop_kg,
+                "Removing the single-release data...",
+            ),
             add=narrated_add_ops(phases, ops.add or _add_ops(wiring)),
         )
         say(

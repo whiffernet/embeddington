@@ -22,6 +22,7 @@ from consumer.releases import state as state_mod
 from installer import command, waiting
 from installer.engine import release_changes
 from installer.engine.context import EngineContext
+from tests.installer.closable_pipe import PipeConsole
 from tests.installer.engine.test_release_changes import (
     B_DOWNLOAD,
     sized_legacy,
@@ -289,7 +290,12 @@ def test_a_backup_that_is_over_is_not_said_to_run(ctx_factory, tmp_path, monkeyp
     before = time.now
     release_changes.ReleaseMigrate().apply(ctx, {"releases": "all"})
     assert time.now - before >= 5 * 90
-    assert repeats(said(ctx)) == []
+    lines = said(ctx)
+    assert lines.count("Removing the single-release data...") == 1
+    still = repeats(lines)  # the checks are quiet, and the removal is one phase
+    assert len(still) == 4 * 90 // 30
+    assert still[0] == "Still removing the single-release data: 30s so far."
+    assert still[-1] == "Still removing the single-release data: 6m 00s so far."
 
 
 @pytest.mark.parametrize("op", ["snapshot", "dump"])
@@ -347,12 +353,17 @@ def test_between_two_releases_a_migrate_does_not_say_the_first_still_runs(
     assert repeats(said(ctx)) == []
 
 
-def test_a_pipe_closed_in_the_last_phase_costs_neither_the_add_nor_the_document(tmp_path):
-    """In a process with real pipes: Rich answers a closed one by muting and by SystemExit."""
+def with_its_pipe_closed(folder, at, *args):
+    """Run closed_pipe_child with real pipes, and close the one it speaks to at the line ``at``.
+
+    Returns:
+        (its exit code, all of its stdout, or None when that is what was closed).
+    """
     env = {k: v for k, v in os.environ.items() if k not in ("FORCE_COLOR", "TTY_COMPATIBLE")}
-    env |= {"HOME": str(tmp_path), "EMBEDDINGTON_HOME": str(tmp_path / "state")}
+    env |= {"HOME": str(folder), "EMBEDDINGTON_HOME": str(folder / "state")}
+    program = Path(__file__).with_name("closed_pipe_child.py")
     child = subprocess.Popen(
-        [sys.executable, str(Path(__file__).with_name("closed_pipe_child.py")), str(tmp_path)],
+        [sys.executable, str(program), str(folder), *args],
         cwd=ROOT,
         env=env,
         stdin=subprocess.PIPE,
@@ -362,17 +373,22 @@ def test_a_pipe_closed_in_the_last_phase_costs_neither_the_add_nor_the_document(
     )
     limit = threading.Timer(60, child.kill)  # ends every read below, too
     limit.start()
+    speaks = child.stderr if "--json" in args else child.stdout
     try:
         heard = []
-        for line in child.stderr:
-            heard.append(line)
-            if KEYWORDS in line:
+        for line in speaks:
+            heard.append(line.strip())
+            if heard[-1] == at:
                 break
-        assert heard and KEYWORDS in heard[-1], "".join(heard)
-        child.stderr.close()
+        assert heard and heard[-1] == at, "\n".join(heard)
+        speaks.close()
         child.stdin.write("closed\n")
         child.stdin.flush()
-        out = child.stdout.read()
+        if speaks is child.stderr:
+            out = child.stdout.read()
+        else:
+            out = None
+            child.stderr.read()
         code = child.wait()
     finally:
         limit.cancel()
@@ -380,10 +396,76 @@ def test_a_pipe_closed_in_the_last_phase_costs_neither_the_add_nor_the_document(
         child.wait()
         for pipe in (child.stdin, child.stdout, child.stderr):
             pipe.close()
+    return code, out
+
+
+def test_a_pipe_closed_in_the_last_phase_costs_neither_the_add_nor_the_document(tmp_path):
+    code, out = with_its_pipe_closed(tmp_path, KEYWORDS, "add", "--json")
     assert code == 0
     doc = json.loads(out)
     assert doc["status"] == "applied" and "Added b" in doc["result"]
     assert sorted(state_mod.load(tmp_path / "state").held) == ["a", "b"]
+
+
+@pytest.mark.parametrize("flags", [(), ("--json",)], ids=["plain", "json"])
+def test_a_pipe_closed_in_a_backup_stops_a_migrate_before_it_removes_anything(tmp_path, flags):
+    code, _out = with_its_pipe_closed(tmp_path, "Backing up the graph...", "migrate", *flags)
+    end = json.loads((tmp_path / "end.json").read_text(encoding="utf-8"))
+    assert "dump" in end["ops"]
+    assert not {"drop_kg", "drop_view", "qdrant.delete_collection"} & set(end["ops"])
+    assert end["points"] == end["points_before"] > 0
+    assert code == 1
+
+
+def test_a_pipe_closed_in_one_add_of_a_migrate_stops_it_before_the_next(
+    ctx_factory, tmp_path, monkeypatch, time
+):
+    stack, fakes = sized_legacy(tmp_path)
+    console = PipeConsole()
+    console.closes_during(stack.recorder, "ensure_lexical_index", time)
+    use(monkeypatch, stack, fakes)
+    fetched = []
+    fetch = add_mod.fetch_feed_manifest
+
+    def noted(client, entry):
+        fetched.append(entry.name)
+        return fetch(client, entry)
+
+    monkeypatch.setattr(add_mod, "fetch_feed_manifest", noted)
+    with pytest.raises(SystemExit):
+        release_changes.ReleaseMigrate().apply(ctx_factory(console=console), {"releases": "all"})
+    assert fetched == ["a"]  # the next one's "Adding b" line would have stopped it, too
+    assert sorted(state_mod.load(stack.state_dir).held) == ["a"]
+
+
+def test_a_pipe_closed_as_the_merge_begins_stops_a_readd_before_it_removes_the_old_data(
+    ctx_factory, tmp_path, monkeypatch, time
+):
+    stack = sized_stack(tmp_path, "a", "b")
+    console = PipeConsole()
+    console.closes_during(stack.recorder, "ensure_named_graph", time)
+    use(monkeypatch, stack)
+    removed = []
+    monkeypatch.setattr(add_mod, "_remove_leftovers", lambda *a: removed.append(a))
+    with pytest.raises(SystemExit):
+        release_changes.ReleaseReadd().apply(ctx_factory(console=console), {"release": "b"})
+    assert removed == []
+
+
+def test_an_ops_own_exit_stays_as_it_is(ctx_factory, tmp_path, monkeypatch, time):
+    """Also when the thread keeps one of its own."""
+    stack = sized_stack(tmp_path, "a")
+    console, own = PipeConsole(), SystemExit(7)
+
+    def leaves(*_args, **_kwargs):
+        raise own
+
+    stack.recorder.restore_arango_dump = leaves
+    console.closes_during(stack.recorder, "restore_arango_dump", time)
+    use(monkeypatch, stack)
+    with pytest.raises(SystemExit) as raised:
+        release_changes.ReleaseAdd().apply(ctx_factory(console=console), {"release": "b"})
+    assert raised.value is own
 
 
 def test_repeats_stay_out_of_a_json_document(ctx_factory, tmp_path, monkeypatch, time, capfd):
