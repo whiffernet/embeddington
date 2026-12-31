@@ -426,7 +426,7 @@ def _went(removed, failed, crontab_unread):
     if schedules & set(removed) and not schedules & set(failed) and not crontab_unread:
         gone.append("the nightly update")
     if "mcp-registration" in removed:
-        gone.append("Claude's connection")
+        gone.append("Claude Code's connection")
     what = " and ".join(gone)
     return what and f"{what[0].upper()}{what[1:]} {'are' if len(gone) > 1 else 'is'} removed."
 

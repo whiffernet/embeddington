@@ -1369,13 +1369,13 @@ def test_a_stranger_is_still_called_one(tmp_path, way):
     assert (STRANGER in said) is (way != "a person")
 
 
-NIGHTLY, CLAUDE = "The nightly update is removed.", "Claude's connection is removed."
+NIGHTLY, CLAUDE = "The nightly update is removed.", "Claude Code's connection is removed."
 
 
 @pytest.mark.parametrize(
     ("change", "claim"),
     [
-        ({}, "The nightly update and Claude's connection are removed."),
+        ({}, "The nightly update and Claude Code's connection are removed."),
         ({"crontab": ""}, CLAUDE),
         ({"registered": False}, NIGHTLY),
         ({"crontab": "", "registered": False}, None),
