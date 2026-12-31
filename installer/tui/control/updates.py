@@ -488,8 +488,6 @@ class UpdatesTab(EditsReviewMixin, FlowRunMixin, SaveSettingMixin, VerticalScrol
 
     # ---- update now ---------------------------------------------------------------
 
-    flow_name = "updates"
-
     def flow_started(self) -> None:
         """Update now and What's new stay off while a run goes."""
         for button in self.query("#update, #whats-new"):

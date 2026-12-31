@@ -531,8 +531,6 @@ class HomeTab(BundleCopyMixin, EditsReviewMixin, FlowRunMixin, SaveSettingMixin,
 
     # ---- actions: update, check, copy ---------------------------------------------
 
-    flow_name = "home"
-
     def flow_started(self) -> None:
         """Nothing else on Home changes while a run goes."""
 

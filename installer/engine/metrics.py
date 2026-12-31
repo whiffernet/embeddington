@@ -295,8 +295,8 @@ def _error(ctx, exc) -> SetupError:
             "Run `embeddington start`: it starts Qdrant with that key, and your data stays.",
             fix_command="embeddington start",
         )
-    if state._refused_credentials(exc):
-        differs = state._exported_password_differs(Path(ctx.repo_root), ctx.env)
+    if state.refused_credentials(exc):
+        differs = state.exported_password_differs(Path(ctx.repo_root), ctx.env)
         return SetupError(
             "EMB-33",
             state.refused_store_login_text(differs),

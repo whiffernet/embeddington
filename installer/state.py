@@ -108,11 +108,17 @@ def _mcp_password_resolvable(repo_root):
     )
 
 
-def _refused_credentials(exc):
+def refused_credentials(exc):
     """True iff a store error is Arango answering HTTP 401, i.e. rejecting the password.
 
     python-arango raises one exception class for every failed response and carries the
     status on ``http_code``; anything without one (a refused connection) is not a 401.
+
+    Args:
+        exc: What python-arango raised.
+
+    Returns:
+        Whether it is a 401.
     """
     return getattr(exc, "http_code", None) == 401
 
@@ -155,7 +161,7 @@ def refused_store_login_text(exported_differs):
     )
 
 
-def _exported_password_differs(repo_root, env):
+def exported_password_differs(repo_root, env):
     """True iff env exports an ARANGO_ROOT_PASSWORD that differs from consumer/.env's.
 
     Compared for equality only, and neither value leaves this function. A store created
@@ -163,6 +169,13 @@ def _exported_password_differs(repo_root, env):
     this is the likely cause of a 401 to consumer/.env's password (issue 193). False when
     nothing is exported, or consumer/.env holds no usable password (that is EMB-33's case)
     or can't be read as text.
+
+    Args:
+        repo_root: The clone root, whose ``consumer/.env`` is read.
+        env: The environment to look in.
+
+    Returns:
+        Whether the two differ; never what they are.
     """
     exported = env.get("ARANGO_ROOT_PASSWORD") or ""
     if not exported.strip():
@@ -324,7 +337,7 @@ def detect_state(
         try:
             entities = entity_count()
         except Exception as exc:
-            arango_unauthorized = _refused_credentials(exc)
+            arango_unauthorized = refused_credentials(exc)
     stores_read = stores_populated = False
     if points is not None and entities is not None:
         try:
@@ -332,7 +345,7 @@ def detect_state(
             stores_read = True
         except Exception:  # a count that isn't a number reads as unreadable, as it did
             stores_populated = False
-    exported_password_differs = arango_unauthorized and _exported_password_differs(repo_root, env)
+    differs = arango_unauthorized and exported_password_differs(repo_root, env)
 
     releases = _release_fields(env, home)
     legacy_cursor = state_paths.default_cursor_path(env, home).exists()
@@ -360,7 +373,7 @@ def detect_state(
         container_free_bytes=_container_free_bytes(info, disk_usage),
         arango_unauthorized=arango_unauthorized,
         arango_accepted=isinstance(entities, int),
-        exported_password_differs=exported_password_differs,
+        exported_password_differs=differs,
         qdrant_unauthorized=qdrant_unauthorized,
         env_unreadable=_unreadable(repo_root / "consumer" / ".env"),
         docker_late=info is no_answer,
