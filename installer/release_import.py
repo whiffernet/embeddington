@@ -408,6 +408,8 @@ def _add_chosen(console, repo_root, state_dir, wiring, now, chosen, partial, pha
         except Exception as exc:  # noqa: BLE001 - one release failing stops only that one
             outcomes.append(ReleaseOutcome(name, "failed", 0, exc))
             continue
+        finally:
+            phases.now(None)  # what follows is records, not the add
         modes[name] = mode
         outcomes.append(ReleaseOutcome(name, "added", result.diffs_applied))
         warnings.extend(w for w in result.warnings if w not in warnings)

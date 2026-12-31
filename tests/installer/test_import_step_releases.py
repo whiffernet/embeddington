@@ -465,6 +465,21 @@ def test_after_an_updates_own_add_its_phase_is_over(tmp_path, monkeypatch):
     assert time.now - before == 90 and "Still " not in con.file.getvalue()
 
 
+def test_after_each_add_of_a_fresh_install_its_phase_is_over(tmp_path, monkeypatch):
+    stack, legacy = _fresh(tmp_path)
+    time, con = PassingTime().patch(monkeypatch), console()
+    monkeypatch.setattr(import_step, "_persist_kg_schema", lambda *_a: time.passes(90))
+    before = time.now
+    _run(
+        tmp_path,
+        stack.state_dir,
+        console=con,
+        wiring_fn=legacy,
+        release_wiring_fn=lambda: wiring(stack),
+    )
+    assert time.now - before >= 180 and "Still " not in con.file.getvalue()
+
+
 def test_a_slow_add_of_an_update_speaks_and_compares_with_no_estimate(tmp_path, monkeypatch):
     """The update adds the release its install follows without having named an estimate."""
     stack = sized_stack(tmp_path, "b")

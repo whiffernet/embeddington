@@ -165,7 +165,7 @@ class Phases:
             self._estimate = estimate
             self._began = self._clock()
             self._said_slow = False
-        self.check()
+            self._stop_if_told()
 
     def check(self) -> None:
         """Stop here if the thread was told to end the program.
@@ -177,6 +177,10 @@ class Phases:
         Raises:
             SystemExit: What ``say`` raised in the thread.
         """
+        with self._lock:  # the thread keeps it before it lets go of the lock
+            self._stop_if_told()
+
+    def _stop_if_told(self) -> None:
         if self._exit is not None:
             raise self._exit
 
@@ -192,7 +196,7 @@ class Phases:
         """
         with self._lock:
             self._still = None
-            self.check()
+            self._stop_if_told()
             self._say(line)
             self._run(still)
 
@@ -217,11 +221,14 @@ class Phases:
                 with self._lock:
                     if self._ended.is_set():
                         return
-                    pause = self._speak()
-        except SystemExit as stop:
-            # Rich ends the program so when its pipe is closed, and mutes the console. Here
-            # that would only end the thread, so `check` raises it where the work goes on.
-            self._exit = stop
+                    try:
+                        pause = self._speak()
+                    except SystemExit as stop:
+                        # Rich ends the program so when its pipe is closed, and mutes the
+                        # console. Here that would only end the thread, so `check` raises it
+                        # where the work goes on.
+                        self._exit = stop
+                        return
         except BaseException:  # noqa: BLE001 - the work matters, not what is said about it
             return
 
