@@ -6,10 +6,11 @@ second request for a read still going only marks it to run once more.
 
 The schedule is two controls drawn from ``bridge.settings()``: ``updates.enabled`` (a
 switch) and ``updates.time`` (a field taking an HH:MM time, checked with the engine's
-``normalize_time``). A change goes to ``bridge.set_setting``; the screen never writes
-anything itself. When the engine queues the change in Pending (turning updates on is
-preview-first) the review modal opens at once, on Not now. **Update now** runs the update
-child through the flow runner with its step lane, as Home's ``u`` does, one run at a time.
+``normalize_time``; it is there only while the updates are on). A change goes to
+``bridge.set_setting``; the screen never writes anything itself. When the engine queues the
+change in Pending (turning updates on is preview-first) the review modal opens at once, on
+Not now. **Update now** runs the update child through the flow runner with its step lane, as
+Home's ``u`` does, one run at a time.
 
 **What's new** is a fourth read, ``bridge.news()``. It asks GitHub, so only the button makes it:
 not the tab opening, not ``r``, not the end of a run. Its panel is hidden until then. An update
@@ -209,7 +210,7 @@ class UpdatesTab(EditsReviewMixin, FlowRunMixin, SaveSettingMixin, VerticalScrol
                 yield Switch(False, id="enabled", disabled=True, animate=False)
                 yield Static("", id="enabled-word", classes="sched-word", markup=False)
                 yield Static("", id="enabled-source", classes="sched-source", markup=False)
-            with Horizontal(classes="sched-row"):
+            with Horizontal(id="time-row", classes="sched-row"):
                 yield Static("", id="time-label", classes="sched-label", markup=False)
                 yield Input(id="time", disabled=True, placeholder="06:00")
                 yield Static("", id="time-source", classes="sched-source", markup=False)
@@ -398,6 +399,11 @@ class UpdatesTab(EditsReviewMixin, FlowRunMixin, SaveSettingMixin, VerticalScrol
             self._enabled = enabled.value == "on"
             switch.value = self._enabled
             self.query_one("#enabled-word", Static).update(Text("on" if self._enabled else "off"))
+        # Nothing runs at that time while they are off, so there is none to show or to set.
+        off = enabled is not None and not self._enabled
+        self.query_one("#time-row").display = not off
+        if off:
+            self.query_one("#time-error", Static).update("")
         if when is not None:
             self._time = when.value
             if not field.has_focus or not field.value:
