@@ -245,8 +245,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   first: when, which flow, whether it worked (with the error code if not, and under `warnings` the
   codes of what a run that worked warned of), how long it took,
   who ran it, the vector and entity counts when the run proved them, `waiting`: true
-  when the run left a change for you in Pending (so a failed run with `waiting` was
-  paused, not broken), and `stopped`: true when somebody stopped it (Ctrl-C, the app's
+  when a change that the run came to waits for you in Pending (a run that failed with
+  `waiting` may only need your yes), and `stopped`: true when somebody stopped it (Ctrl-C, the app's
   Stop, or a terminal that was closed). `--json` prints
   `{"schema": 1, "kind": "history", "runs": [...]}`.
 - `embeddington news` (`--json`): which newer version is out and what it brings, before you

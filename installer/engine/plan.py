@@ -1113,6 +1113,12 @@ def _for_this_run(ctx, plan, answers, steps, run, job):
 
     def waits_later(step):
         """The kind of the change that this step's answer will leave waiting, or None."""
+        try:
+            return forecast(step)
+        except Exception:  # noqa: BLE001 - it only words a step; `_after_the_run` says it
+            return None
+
+    def forecast(step):
         if step == "updates":
             change = _schedule_change(ctx, plan, answers, run, job)
         elif step == "command" and answers.get("path_entry") == "yes":

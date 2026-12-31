@@ -2854,8 +2854,9 @@ def test_one_whose_wait_is_killed_stops_and_builds_nothing(tmp_path):
     _pip_waits_for(rig)
     with _two(rig) as (first, second):
         _says_it_waits(second)
-        _until(lambda: _helper_of(second), second)
-        os.kill(_helper_of(second), signal.SIGTERM)
+        found = []  # looked up once: /proc can leave a child out for a moment
+        _until(lambda: found.append(_helper_of(second)) or found[-1], second)
+        os.kill(found[-1], signal.SIGTERM)
         said = _ended(second)
         assert second.returncode == 1 and "[EMB-94]" in said
         assert first.poll() is None and len(_logged(rig, "venv")) == 1

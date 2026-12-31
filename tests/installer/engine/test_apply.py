@@ -1617,3 +1617,11 @@ def test_a_stopped_run_waits_for_what_an_earlier_one_left_in_pending(box):
 
     b.deps["record_install_path"] = stops
     assert told(b, "updates=on", "path_entry=no")[1:3] == (True, 1)
+
+
+def test_a_forecast_that_breaks_does_not_end_the_run(box, monkeypatch):
+    b = box()
+    monkeypatch.setattr(pending, "would_wait", lambda *_a, **_k: 1 / 0)
+    ends, waits, code, kinds = told(b, "updates=on", "path_entry=yes")
+    assert (ends, waits, code) == ([], False, 3)  # the changes wait all the same
+    assert sorted(kinds) == ["path-entry", "schedule-install"]
