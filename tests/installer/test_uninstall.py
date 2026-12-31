@@ -24,7 +24,7 @@ from installer import launchd, runner, uninstall
 from installer.cron import cron_line
 from installer.errors import SetupError
 from installer.runner import RunResult
-from tests.installer.conftest import FakeHttp, write_agent
+from tests.installer.conftest import FakeHttp, Hangs, write_agent
 from tests.installer.uninstall_box import Box
 
 KNOWN_QDRANT = (200, '{"result": {"collections": [{"name": "technology"}]}}')
@@ -1046,3 +1046,58 @@ def test_each_kind_of_item_has_its_word():
         for kind in ("data", "safe", "info")
     }
     assert words == {"data": "irreversible", "safe": "recoverable", "info": "info"}
+
+
+# --- what doesn't answer in time -----------------------------------------------------
+
+
+def test_a_folder_that_takes_too_long_to_measure_is_listed_as_not_measured(tmp_path):
+    run = Hangs(MapRun(), "du")
+    rc, rec, out = drive(tmp_path, ["n"] * 5, run=run)
+    assert rc == 0 and rec["rmtree"] == [] and rec["execv"] == []
+    assert out.count("(size couldn't be read)") == 2  # the state folder and the clone
+    looked = [(limit, alone) for cmd, limit, alone in run.calls if cmd.startswith("du ")]
+    assert looked == [(uninstall.LOOK_SECONDS, True)] * 2
+
+
+def test_a_folder_that_cant_be_measured_says_so_too(tmp_path):
+    out = drive(tmp_path, ["n"] * 5, run=MapRun({"du -sh": RunResult(1, "", "denied")}))[2]
+    assert out.count("(size couldn't be read)") == 2
+
+
+def _no_names():
+    """A machine whose container runtime never lists its volumes."""
+    asked = MapRun()
+    return Hangs(asked, "docker volume ls"), asked
+
+
+def test_volumes_that_couldnt_be_listed_in_time_are_unknown_and_the_questions_stay(tmp_path):
+    run, asked = _no_names()
+    rc, _, out = drive(tmp_path, ["n", "y", "delete", "n", "n"], run=run)
+    said = " ".join(out.split())
+    assert rc == 0 and "names of the volumes couldn't be read" in said
+    assert said.index("couldn't be read") < said.index("Stop and remove the containers")
+    assert ("docker volume ls -q", uninstall.LOOK_SECONDS, True) in run.calls
+    # A person who says yes knows which names it is about, and that they are only the usual ones.
+    assert "volumes to delete: consumer_qdrant_storage, consumer_arango_data" in said
+    rm = [cmd for cmd in joined(asked) if "volume rm" in cmd]
+    assert rm == [
+        "docker volume rm consumer_embed_models",
+        "docker volume rm consumer_qdrant_storage consumer_arango_data",
+    ]
+
+
+def test_unattended_removes_no_volume_by_a_name_that_is_only_a_guess(tmp_path):
+    """With another project name, the usual names may be another install's."""
+    run, asked = _no_names()
+    _, _, out = drive(tmp_path, [], assume_yes=True, really=True, run=run)
+    assert not any("volume rm" in cmd for cmd in joined(asked))
+    kept = next(line for line in out.splitlines() if line.startswith("  Kept:"))
+    assert "embed_models" in kept and "data_volumes" in kept
+    assert "Data volumes KEPT: restart your container runtime, then uninstall again" in out
+
+
+def test_volumes_are_listed_without_a_warning_when_the_runtime_is_only_off(tmp_path):
+    run = MapRun({"docker volume ls": RunResult(1, "", "no daemon")})
+    out = drive(tmp_path, ["n"] * 5, run=run)[2]
+    assert "names of the volumes" not in " ".join(out.split())

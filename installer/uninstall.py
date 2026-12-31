@@ -34,6 +34,7 @@ from installer import (
 from installer.cron import CRON_MARKERS, strip_cron_lines
 from installer.engine import display
 from installer.errors import SetupError
+from installer.runner import TimeoutExpired
 
 KNOWN_QDRANT_COLLECTIONS = {"technology"}
 # DATABASE names, not collection names -- foreign-data detection for Arango
@@ -48,6 +49,16 @@ KNOWN_ARANGO_DBS = {"technology_kg", "_system"}
 CRONTAB_UNREAD = (
     "Your crontab couldn't be read, so an embeddington line may still be in it. "
     "Look with `crontab -e`."
+)
+# How long measuring one folder, or asking for the volumes' names, may keep the first question
+# waiting.
+LOOK_SECONDS = 30
+_LOOK = {"timeout": LOOK_SECONDS, "own_session": True}  # what runs out ends with all it started
+SIZE_UNREAD = "size couldn't be read"
+VOLUMES_UNREAD = (
+    f"Your container runtime didn't answer within {LOOK_SECONDS} seconds, so the names of the "
+    "volumes couldn't be read. The questions below are about the usual ones: "
+    "consumer_qdrant_storage, consumer_arango_data and consumer_embed_models."
 )
 _WORDS = {"data": "irreversible", "safe": "recoverable", "info": "info"}
 
@@ -143,9 +154,23 @@ def resolve_volume_names(run):
     file's directory, `consumer`), but COMPOSE_PROJECT_NAME changes it — a hardcoded
     `consumer_*` rm would silently no-op while the receipt claimed deletion. Falls back
     to the defaults when docker can't answer (the rm's rc-check still protects us).
+
+    Args:
+        run: The command runner.
+
+    Returns:
+        ``{"data": [name], "cache": [name]}``.
+
+    Raises:
+        TimeoutExpired: docker didn't answer in time. Then nothing is known, which isn't the
+            same as docker being off: a name that is only a guess may be somebody else's.
     """
-    res = run(["docker", "volume", "ls", "-q"])
-    names = res.out.split() if res.rc == 0 else []
+    res = run(["docker", "volume", "ls", "-q"], **_LOOK)
+    return _own_volumes(res.out.split() if res.rc == 0 else [])
+
+
+def _own_volumes(names):
+    """The ones among ``names`` that are the stack's; the default name where there is none."""
 
     def pick(suffix, default):
         matches = [n for n in names if n.endswith(suffix)]
@@ -251,10 +276,10 @@ def build_manifest(
 
     def du(path):
         try:
-            res = run(["du", "-sh", str(path)])
-            return res.out.split()[0] if res.rc == 0 and res.out.split() else "?"
+            res = run(["du", "-sh", str(path)], **_LOOK)
+            return res.out.split()[0] if res.rc == 0 and res.out.split() else SIZE_UNREAD
         except Exception:
-            return "?"
+            return SIZE_UNREAD
 
     items = []
     if crontab_text and any(m in crontab_text for m in CRON_MARKERS):
@@ -474,7 +499,11 @@ def run_uninstall(
         console.print(f"  • {item.label}  [dim]({item.detail})[/dim]  {tag}")
     console.print()
 
-    volumes = resolve_volume_names(run)
+    try:
+        volumes, volumes_unread = resolve_volume_names(run), False
+    except TimeoutExpired:
+        volumes, volumes_unread = _own_volumes([]), True
+        console.print(f"[yellow]{VOLUMES_UNREAD}[/yellow]")
     # [CRITIC] Look inside the stores BEFORE anything stops them. Inspection talks to
     # Qdrant and Arango over their published ports, so running it after the `docker
     # compose down` step below meant it could never succeed on a run that accepted that
@@ -493,6 +522,8 @@ def run_uninstall(
         inspected, foreign = False, []
         fix_first = "close what answers on ports 6333 and 8529 in their place"
         unseen = "what answers on their ports may be another server, through a tunnel perhaps"
+    if volumes_unread:  # unattended, nothing goes by a name that is only a guess
+        fix_first = " and ".join(filter(None, ["restart your container runtime", fix_first]))
     # [CRITIC] resolve_volume_names suffix-matches and can over-match a second compose
     # project's stopped volume; naming the resolved list at BOTH the prompt and the
     # receipt makes an over-match visible before and after, not just discoverable by
@@ -586,12 +617,15 @@ def run_uninstall(
     )
 
     # 3. embed_models cache volume (recoverable -> ordinary y/N)
-    offer(
-        "embed_models",
-        "Remove the embed_models volume (~2 GB, re-downloads on reinstall)?",
-        lambda: _rm_volumes(run, volumes["cache"]),
-        default=assume_yes,
-    )
+    if assume_yes and volumes_unread:
+        kept.append("embed_models")
+    else:
+        offer(
+            "embed_models",
+            "Remove the embed_models volume (~2 GB, re-downloads on reinstall)?",
+            lambda: _rm_volumes(run, volumes["cache"]),
+            default=assume_yes,
+        )
 
     # 4. data volumes — acknowledgment, typed delete (inspected up front, while the
     # stores were still answering)

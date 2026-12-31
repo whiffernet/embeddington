@@ -266,7 +266,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   and the state directory. Deleting your data needs a typed word; unattended, only
   `--yes --really-delete-data` together deletes the data volumes and the clone (a clone
   with local changes, or with edits in git's stash, is kept, and so is data embeddington
-  didn't put there, or that a running database wouldn't let it look at).
+  didn't put there, or that a running database wouldn't let it look at). When your container
+  runtime doesn't list its volumes within 30 seconds, `--yes` keeps all of them.
 
 ## The change levels
 
