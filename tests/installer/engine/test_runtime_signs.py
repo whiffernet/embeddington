@@ -17,6 +17,7 @@ from installer.engine import appliers, plan
 from installer.errors import SetupError
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
+from tests.installer.engine.test_runtime_case import says_logs, says_metrics
 
 ENGINE = "unix:///var/run/docker.sock"
 ROOTLESS = "unix:///run/user/1000/docker.sock"
@@ -128,8 +129,8 @@ COMPUTERS = {
         ("/Applications/OrbStack.app",), LOCAL,
     ),
     "mac-app-in-an-odd-place": C(
-        "darwin", USE, "start", {"desktop-linux": DESKTOP_MAC}, docker=LOCAL,
-        links={LOCAL: "/Volumes/X/Docker.app/Contents/Resources/bin/docker"},
+        "darwin", USE, "Use Docker Desktop (start it first)", {"desktop-linux": DESKTOP_MAC},
+        docker=LOCAL, links={LOCAL: "/Volumes/X/Docker.app/Contents/Resources/bin/docker"},
     ),
     "mac-far-context": C("darwin", USE, "`far`", {"far": FAR, "default": ENGINE}, docker=LOCAL),
 }  # fmt: skip
@@ -315,6 +316,42 @@ def test_a_refusal_of_20_10_is_read_from_either_stream(at, stream):
     assert found.docker_case.kind == docker_probe.REFUSED
 
 
+@pytest.mark.parametrize("said_by", [says_logs, says_metrics])
+@pytest.mark.parametrize("stream", ON)
+def test_logs_and_metrics_read_either_stream_too(at, stream, said_by):
+    class Old(Docker):
+        def answer(self, _what):
+            return ON[stream]
+
+    ctx = dataclasses.replace(at("linux-stopped"), run=Old(COMPUTERS["linux-stopped"]))
+    assert docker_ladder.REFUSES in said_by(ctx)
+
+
+def test_a_reason_on_stdout_needs_no_second_question(at):
+    class Said(Docker):
+        def answer(self, _what):
+            return ON["stdout"]
+
+    ctx = dataclasses.replace(at("linux-stopped"), run=Said(COMPUTERS["linux-stopped"]))
+    assert docker_probe.find_runtimes(ctx)[0].refuses_user
+    assert len([c for c in ctx.run.calls if "info" in c["cmd"]]) == 1
+
+
+def silent(name, *, current=False, gone=False):
+    kind = docker_probe.CLIENT_ONLY if gone else docker_probe.UNKNOWN
+    return docker_probe.Runtime(
+        name, DOCKER, name, current, False, None, None, None, True, "",
+        case=docker_probe.Case(kind, name, False if gone else None),
+    )  # fmt: skip
+
+
+def test_what_is_gone_comes_after_what_cannot_be_told_and_the_current_one_first():
+    gone, unknown = silent("docker-engine", gone=True, current=True), silent("unknown")
+    assert docker_probe.rank_runtimes([gone, unknown]) == [unknown, gone]
+    other, current = silent("colima"), silent("orbstack", current=True)
+    assert docker_probe.rank_runtimes([other, current]) == [current, other]
+
+
 # --- where OrbStack can be ------------------------------------------------------------------
 
 
@@ -346,6 +383,13 @@ def test_a_broken_option_is_no_crash():
 
 def test_orbctl_on_the_path_is_proof():
     assert missing(on_path=("orbctl",)) is None
+
+
+def test_an_app_in_a_subfolder_counts(monkeypatch):
+    seen = []
+    monkeypatch.setattr(docker_probe, "_in_a_subfolder", lambda *a: seen.append(a) or True)
+    assert missing() is None
+    assert (docker_probe.Path("/Applications"), "OrbStack.app") in seen
 
 
 def test_an_app_in_a_subfolder_is_found(tmp_path):
