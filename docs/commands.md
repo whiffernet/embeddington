@@ -265,9 +265,13 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   your shell profile, which you delete by hand), the containers, the embed_models volume
   and the state directory. Deleting your data needs a typed word; unattended, only
   `--yes --really-delete-data` together deletes the data volumes and the clone (a clone
-  with local changes, or with edits in git's stash, is kept, and so is data embeddington
-  didn't put there, or that a running database wouldn't let it look at). When your container
-  runtime doesn't list its volumes within 30 seconds, `--yes` keeps all of them.
+  with local changes, or with edits in git's stash, is kept). It keeps data embeddington
+  didn't put there, or that a running database wouldn't let it look at. When your container
+  runtime doesn't list its volumes within 30 seconds, `--yes` keeps all of them. Whenever
+  `--yes --really-delete-data` has to keep the data, it also keeps the containers, the
+  embed_models volume, the state directory, the command with its PATH lines and the clone,
+  so you can still uninstall; it says why, and what to run. If it couldn't remove the data
+  volumes, the state directory, the command and the clone stay.
 
 ## The change levels
 

@@ -735,8 +735,9 @@ warning, not a stopper. For an inspected deletion: `cd consumer && docker compos
 
 With `--yes --really-delete-data` nobody is there to weigh that. If a database is running but
 wouldn't let embeddington look (another password than the one in `consumer/.env`, or another
-server on its port), the data volumes are kept, and the message says what to put right. If
-nothing is running, they are deleted, as asked.
+server on its port), the data volumes are kept, and the message says what to put right. The
+containers, the state directory, the `embeddington` command and the clone stay too: put it right
+and run the same command again. If nothing is running, the data volumes are deleted, as asked.
 
 <a id="emb-62"></a>
 ### EMB-62 — the nightly schedule couldn't be changed

@@ -5,7 +5,9 @@ inspection before any volume deletion (foreign Qdrant collections / Arango datab
 are named and must be interactively acknowledged); the data volumes require typing
 `delete`; --yes never reads input and never deletes data without --really-delete-data
 (and never deletes foreign data, the data of a running store it couldn't look into, or a
-clone with edits, untracked files or a git stash at all); every destructive action is
+clone with edits, untracked files or a git stash at all). Data that such a run has to keep
+also keeps the containers, the state dir, the command and the clone: without them nothing
+could uninstall it later, or look into the stores again. Every destructive action is
 rc-checked into removed/failed; shared runtimes are never removed.
 """
 
@@ -65,6 +67,10 @@ USUAL_NAMES = (
     "consumer_arango_data and consumer_embed_models."
 )
 ALL_KEPT = "All of them are kept, the search model's too."
+STAYS = (
+    "The containers, the search model's volume, the state folder, the embeddington command and "
+    "the clone stay with it, so that you can still uninstall."
+)
 _WORDS = {"data": "irreversible", "safe": "recoverable", "info": "info"}
 
 
@@ -401,6 +407,15 @@ def _rm_volumes(run, names):
     return run(["docker", "volume", "rm", *names]).rc == 0
 
 
+def _gone(run, names):
+    """Whether none of these volumes is there any more. What can't be looked up may be there."""
+    try:
+        res = run(["docker", "volume", "ls", "-q"], **_LOOK)
+    except TimeoutExpired:
+        return False
+    return res.rc == 0 and not set(names) & set(res.out.split())
+
+
 def _self_delete(console, repo_root, *, mkstemp, execv):
     """Hand the clone's deletion to a throwaway script (we're running from inside it).
 
@@ -459,7 +474,8 @@ def run_uninstall(
         assume_yes: unattended — no prompt is EVER read (there is no stdin to read).
             Safe items default-remove; data items are kept unless really_delete_data.
         really_delete_data: unlocks unattended deletion of the data volumes (only when
-            no foreign data was found) and the clone (only when git is clean).
+            no foreign data was found) and the clone (only when git is clean and the data
+            volumes went). Data that has to stay keeps what it takes to uninstall it later.
         env / home: state-dir resolution seams.
         http_get / list_databases: store-inspection seams (production: runner.http_get
             and a python-arango _system databases() call built from consumer/.env).
@@ -530,6 +546,11 @@ def run_uninstall(
         unseen = "what answers on their ports may be another server, through a tunnel perhaps"
     if volumes_unread:  # unattended, nothing goes by a name that is only a guess
         fix_first = " and ".join(filter(None, ["restart your container runtime", fix_first]))
+    with_data = assume_yes and really_delete_data
+    # [CRITIC] The containers too: with nothing running there is nothing to look into, so the same
+    # command, run again, would delete the data that this run keeps.
+    keep_all = with_data and bool(foreign or fix_first)
+    again = path_shim.person_command("uninstall", "--yes", "--really-delete-data", env=env)
     # [CRITIC] resolve_volume_names suffix-matches and can over-match a second compose
     # project's stopped volume; naming the resolved list at BOTH the prompt and the
     # receipt makes an over-match visible before and after, not just discoverable by
@@ -593,8 +614,10 @@ def run_uninstall(
         path_shim.remove_shim_and_profile_block(home)
         return not path_shim.owned_items(home)  # rc-checked: anything left is a failure
 
-    if "path-shim" in keys and assume_yes:
-        # Unattended runs never edit a shell profile: only our shim goes.
+    def unattended_shim():
+        """Unattended runs never edit a shell profile: only our shim goes."""
+        if "path-shim" not in keys:
+            return
         if path_shim.owned_shims(home):
             path_shim.remove_shim_and_profile_block(home, profiles=False)
             record("path-shim", not path_shim.owned_shims(home))
@@ -606,6 +629,13 @@ def run_uninstall(
                 f"({path_shim.PROFILE_MARKER} / {path_shim.PROFILE_EXPORT}); "
                 "unattended mode doesn't edit shell profiles, so delete them by hand."
             )
+
+    if keep_all:
+        kept.extend(k for k in ("path-shim", "containers", "embed_models") if k in keys)
+    elif with_data:
+        pass  # only after the data volumes: if they can't be removed, the command stays
+    elif assume_yes:
+        unattended_shim()
     else:
         offer(
             "path-shim",
@@ -615,21 +645,28 @@ def run_uninstall(
         )
 
     # 2. containers
-    offer(
-        "containers",
-        "Stop and remove the containers (docker compose down)?",
-        lambda: run(["docker", "compose", "down"], cwd=repo_root / "consumer").rc == 0,
-        default=assume_yes,
-    )
+    if not keep_all:
+        offer(
+            "containers",
+            "Stop and remove the containers (docker compose down)?",
+            lambda: run(["docker", "compose", "down"], cwd=repo_root / "consumer").rc == 0,
+            default=assume_yes,
+        )
+
+    def rm_volumes(names):
+        # One that an earlier run removed makes docker fail too, and would keep the clone for good.
+        return _rm_volumes(run, names) or (with_data and _gone(run, names))
 
     # 3. embed_models cache volume (recoverable -> ordinary y/N)
-    if assume_yes and volumes_unread:
+    if keep_all:
+        pass  # noted above
+    elif assume_yes and volumes_unread:
         kept.append("embed_models")
     else:
         offer(
             "embed_models",
             "Remove the embed_models volume (~2 GB, re-downloads on reinstall)?",
-            lambda: _rm_volumes(run, volumes["cache"]),
+            lambda: rm_volumes(volumes["cache"]),
             default=assume_yes,
         )
 
@@ -648,6 +685,7 @@ def run_uninstall(
             ),
         )
 
+    keep_way = keep_all  # whether what it takes to uninstall later stays
     if assume_yes:
         # [CRITIC] Unattended mode NEVER reads a prompt here. Foreign data is never
         # acknowledged on the user's behalf — not even with --really-delete-data.
@@ -659,6 +697,20 @@ def run_uninstall(
             )
             for name in foreign:
                 console.print(f"    • {name}")
+            if keep_all:
+                ask = path_shim.person_command("uninstall", env=env)
+                display.say(
+                    console,
+                    f"To delete this data too, run {ask}, without --yes: it asks you first. "
+                    + STAYS,
+                )
+            kept.append("data_volumes")
+        elif keep_all:
+            display.say(
+                console,
+                f"Data volumes KEPT: {fix_first}, then run {again} again. Or run it without --yes "
+                f"to delete them unseen. {STAYS}",
+            )
             kept.append("data_volumes")
         elif fix_first:
             # Something runs there, so a look is possible once this is put right: nothing is
@@ -670,7 +722,20 @@ def run_uninstall(
             kept.append("data_volumes")
         elif really_delete_data:
             console.print("  volumes to delete: " + ", ".join(volumes["data"]))
-            record(data_label, _rm_volumes(run, volumes["data"]))
+            record(data_label, rm_volumes(volumes["data"]))
+            if data_label in failed:
+                keep_way = True
+                display.say(
+                    console,
+                    "The data volumes couldn't be removed, so the state folder, the embeddington "
+                    "command and the clone stay. Start your container runtime and stop what else "
+                    f"uses the volumes, then run {again} again. Or run it without --yes: it asks "
+                    "about each item.",
+                )
+                if "path-shim" in keys:
+                    kept.append("path-shim")
+            else:
+                unattended_shim()
         else:
             kept.append("data_volumes")
             console.print(
@@ -723,12 +788,15 @@ def run_uninstall(
             except OSError:
                 return False
 
-        offer(
-            "state",
-            f"Remove the state dir {state_dir} (cursor + scratch)?{warning}",
-            rm_state,
-            default=assume_yes,
-        )
+        if keep_way:
+            kept.append("state")
+        else:
+            offer(
+                "state",
+                f"Remove the state dir {state_dir} (cursor + scratch)?{warning}",
+                rm_state,
+                default=assume_yes,
+            )
 
     # 6. the clone decision (deletion itself happens after the receipt).
     names, total = dirty_files(run, repo_root)
@@ -739,7 +807,7 @@ def run_uninstall(
         if total > len(names):
             console.print(f"    … and {total - len(names)} more")
     if assume_yes:
-        delete_clone = really_delete_data and total == 0
+        delete_clone = really_delete_data and total == 0 and not keep_way
         if really_delete_data and total:
             console.print(
                 "[bold yellow]Clone KEPT: it holds what may be nowhere else, and "
