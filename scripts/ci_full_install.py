@@ -11,13 +11,15 @@ and stops at the first thing that isn't right:
    may not make the clone's Python environment again;
 2. ``embeddington check``: every row must be ok;
 3. a search and a graph lookup, through the MCP server as Claude Code starts it;
-4. ``embeddington update`` onto a newer commit, which may not ask again, and the check again,
+4. a second copy in another folder: neither its install nor its start may touch the first one's
+   containers, and the first one must still be well;
+5. ``embeddington update`` onto a newer commit, which may not ask again, and the check again,
    in the background and followed the same way; then once more, in the foreground, onto one
    that changes the search model, whose container alone is replaced;
-5. on a Mac, whether a run that cron starts can see the desktop login, then the move of the
+6. on a Mac, whether a run that cron starts can see the desktop login, then the move of the
    nightly update from a crontab line to launchd, approved as a person does it, and then one
    run that launchd starts;
-6. ``embeddington uninstall`` with the data: nothing may be left.
+7. ``embeddington uninstall`` with the data: nothing may be left.
 
 While a run is followed, the job's log gets a line with the time whenever its step or its last
 line changes. When a step fails, it gets the debug bundle (``embeddington bundle``): the run
@@ -463,6 +465,35 @@ def search(m):
         raise Wrong(f"Qdrant doesn't answer: {exc}") from None
 
 
+def second_copy(m):
+    """Clone and install a second time, and look that it leaves the first one's containers alone."""
+    folder, before = m.home / "second-copy", _containers(m)
+    where = {
+        "EMBEDDINGTON_CLONE_URL": f"file://{m.origin}",
+        "EMBEDDINGTON_INSTALL_DIR": str(folder),
+    }
+    said = m.run(
+        "bash", m.work / "install.sh", "--yes", ok=(0, 1), timeout=INSTALL_TIMEOUT, **where
+    )
+    env = folder / "consumer" / ".env"
+    if "EMB-39" not in said or env.exists():
+        raise Wrong(f"the install of a second copy didn't stop with EMB-39: {said[-2000:]}")
+    env.write_text("ARANGO_ROOT_PASSWORD=not-the-first-ones\n")
+    start = (folder / ".venv" / "bin" / "embeddington-setup", "--start", "--yes")
+    said = m.run(*start, ok=(0, 1), timeout=INSTALL_TIMEOUT)
+    if "EMB-39" not in said:
+        raise Wrong(f"the start of a second copy didn't stop with EMB-39: {said[-2000:]}")
+    if _containers(m) != before:
+        raise Wrong("the second copy changed the first one's containers")
+    shutil.rmtree(folder)
+    check(m)
+
+
+def _containers(m):
+    """The ids of all of embeddington's running containers."""
+    return sorted(m.run("docker", "ps", "-q", "--no-trunc", "--filter", PROJECT).split())
+
+
 def update(m):
     """Update onto a commit that changes no file, then onto one that changes the search model.
 
@@ -748,6 +779,7 @@ STEPS = [
     ("install", install),
     ("check", check),
     ("search", search),
+    ("second copy", second_copy),
     ("update", update),
     ("nightly", nightly),
     ("uninstall", uninstall),

@@ -379,6 +379,8 @@ class DemoMachine:
             return _ok("8326000000\n")  # a virtual machine made with 8 GB
         if argv == ["docker", "compose", "version"]:
             return _ok("Docker Compose version v2.31.0\n")
+        if argv[:3] == ["docker", "ps", "-a"]:
+            return _ok()  # no containers yet, so no other copy's either
         if argv == ["docker", "compose", "up", "-d", "--build"]:
             if stream:
                 self.console.print(COMPOSE_ELISION, style="dim", markup=False, highlight=False)
@@ -740,6 +742,7 @@ def _install_deps(machine, console, stills):
         "ensure_docker": ensure_docker,
         "ensure_env": lambda _con: CLONE / "consumer" / ".env",
         "read_password": lambda _con: "demo",
+        "own_containers": lambda: None,
         "compose_up": lambda _con: stack.compose_up(machine.run, CLONE / "consumer"),
         "wait_for_services": lambda con: stack.wait_for_services(
             con, machine.http_get, sleep=machine.sleep, clock=lambda: 0.0

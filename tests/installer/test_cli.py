@@ -84,6 +84,7 @@ def make_deps(rec):
         "ensure_docker": rec.step("docker"),
         "ensure_env": rec.step("env"),
         "read_password": rec.step("password", "pw"),
+        "own_containers": lambda: None,
         "compose_up": rec.step("compose"),
         "wait_for_services": rec.step("wait"),
         "run_import": rec.step(
@@ -218,6 +219,30 @@ def test_update_flow_runs_full_sequence_in_order():
     assert "merge_env" in rec.order
     # mcp/ changed -> the receipt must carry the restart hint (end-to-end, not just the renderer).
     assert "reopen Claude Desktop" in con.export_text()
+
+
+@pytest.mark.parametrize(
+    "argv, state, runtime, done",
+    [
+        (["--update", "--yes"], ALL_GOOD, True, ["state"]),
+        (["--yes"], FRESH, True, ["state"]),
+        (["--repair", "--yes"], ALL_GOOD, True, ["state"]),
+        (["--yes"], FRESH, False, ["state", "preflight", "docker"]),
+    ],
+    ids=["update", "install", "repair", "a runtime that had to be started"],
+)
+def test_another_copys_containers_stop_it_before_anything_changes(argv, state, runtime, done):
+    rec = Recorder(state=state)
+    deps = make_deps(rec)
+
+    def not_ours():
+        if runtime or "docker" in rec.order:
+            raise errors.SetupError("EMB-39", "They belong to another copy.", "Use that one.")
+
+    deps["own_containers"] = not_ours
+    ran = console()
+    assert cli.main(argv, console=ran, deps=deps, input_fn=lambda: "") == 1
+    assert [step for step in rec.order if step != "read_update_record"] == done
 
 
 def test_an_updates_printed_receipt_is_word_for_word_what_it_was(monkeypatch):

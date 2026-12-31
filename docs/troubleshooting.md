@@ -603,6 +603,24 @@ way. To set them aside later, run `embeddington propose edits-aside`.
 files too. The next one [finishes it by itself](updates.md#when-an-update-stopped-halfway). Only
 when the very first file was cut off does it look like an edit: set it aside, nothing is lost.
 
+<a id="emb-39"></a>
+### EMB-39 — the containers belong to another copy
+
+embeddington is on this computer twice, and the message names the other folder. All copies share
+one set of containers and one set of data. Started from here, the containers would get this
+folder's password and key, and the other copy would be locked out. So nothing was started.
+
+**You forgot about the other one?** Use that one: `embeddington status` works from any folder. Delete
+this folder by hand. Don't run its uninstall, which removes the containers you use.
+
+**You want this folder instead?** Copy `consumer/.env` from the other folder over the one here. It
+holds the password that your data was stored with. Then run the installer here: it also points
+Claude and the `embeddington` command at this folder. If you moved the folder rather than copied it,
+[Moving the install folder](updates.md#moving-the-install-folder) is all you need.
+
+A folder that is gone never causes this. If its password went with it, see
+[Every Arango call gets HTTP 401](#arango-401).
+
 <a id="emb-41"></a>
 ### EMB-41 — download failed (network)
 
