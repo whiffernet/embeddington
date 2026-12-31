@@ -578,7 +578,7 @@ def test_runtime_other_empty_is_not_accepted():
         await press_within(pilot, "enter")
         await pilot.pause()
         assert app.results == []
-        assert isinstance(app.screen, RuntimePicker)
+        assert on_top(app, RuntimePicker)
 
     run_app(app, scenario)
 
@@ -832,10 +832,9 @@ def test_change_buttons_open_the_real_pickers():
             await focus_and_press(pilot, app.screen.query_one(f"#change-{qid}"), "enter")
             await wait_until(pilot, lambda kind=kind: on_top(app, kind))
             await settle(pilot)
-            assert isinstance(app.screen, kind), qid
+            assert on_top(app, kind), qid
             await press_within(pilot, "escape")
             await wait_until(pilot, lambda: on_top(app, ChoicesScreen))
-            assert isinstance(app.screen, ChoicesScreen)
 
     run_app(app, scenario)
 
@@ -891,7 +890,6 @@ def test_release_change_falls_back_when_the_list_cannot_be_read():
         assert "EMB-41" in "".join(str(s.render()) for s in app.screen.query(Static))
         await press_within(pilot, "escape")
         await wait_until(pilot, lambda: on_top(app, ChoicesScreen))
-        assert isinstance(app.screen, ChoicesScreen)
 
     run_app(app, scenario)
 
@@ -919,10 +917,10 @@ def test_double_press_on_releases_change_opens_one_picker():
         screen.open_release_picker(screen.questions[2])
         await wait_until(pilot, lambda: on_top(app, ReleasePicker))
         await settle(pilot)
-        assert isinstance(app.screen, ReleasePicker)
+        assert on_top(app, ReleasePicker)
         await press_within(pilot, "escape")
         await wait_until(pilot, lambda: app.screen is screen and ready(screen))
-        assert isinstance(app.screen, ChoicesScreen)  # no second picker underneath
+        assert on_top(app, ChoicesScreen)  # no second picker underneath
         assert [c for c in bridge.calls if c[0] == "offered_releases"] == [("offered_releases", ())]
 
     run_app(app, scenario)
