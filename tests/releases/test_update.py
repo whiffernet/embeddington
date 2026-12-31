@@ -1178,7 +1178,7 @@ def test_no_diff_is_applied_to_a_release_nobody_could_ask_about(tmp_path, monkey
 
     outcomes, proposals = _update(stack, _index("a", "a"), refill=True)
 
-    assert _summary(outcomes) == [("a", "failed", 0, "ConnectionRefusedError")]
+    assert _summary(outcomes) == [("a", "failed", 0, "StoreNotReady")]
     assert not outcomes[0].emptied and proposals == []
     assert not [u for u in _requested(stack, "a") if u.endswith(".zst")]
 

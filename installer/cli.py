@@ -1368,6 +1368,20 @@ def _prove(console, deps, result):
     return *deps["proof_of_life"](console, **told), gone
 
 
+def _a_store_wasnt_ready(result):
+    """Whether a store couldn't answer when the import asked it about a held release."""
+    rows = (result.get("releases") or {}).get("outcomes", [])
+    return any(row.get("not_ready") for row in rows)
+
+
+def _settle(console, sleep):
+    """Say that the stores aren't ready yet, and give them a moment."""
+    console.print(
+        "[yellow]Stores still settling (database recovery?) — retrying in a moment...[/yellow]"
+    )
+    sleep(5)
+
+
 def _import_with_readiness_retry(console, deps, args, password, *, sleep=None, on_stop=None):
     """Run the import + proof-of-life; retry ONCE if the stores are momentarily not ready.
 
@@ -1375,7 +1389,9 @@ def _import_with_readiness_retry(console, deps, args, password, *, sleep=None, o
     leaves arangod replaying its WAL for a few seconds; the first read fails as EMB-44
     (proof-of-life) and the first diff-apply write fails as EMB-45 (run_import maps any
     unexpected store error to EMB-45 — see import_step Step 8). Both are transient here, so
-    wait briefly and retry once before surfacing the error. A genuinely broken store
+    wait briefly and retry once before surfacing the error. On an install that holds releases
+    each one fails on its own, so a row that says a store wasn't ready counts like that error;
+    nothing was downloaded for it yet. A genuinely broken store
     re-raises the same code on the second try. Auth-free; reuses the verified EMB-44/EMB-45
     signals (no availability probe — see the Task 3 WAL-readiness note for why that was
     rejected).
@@ -1408,15 +1424,14 @@ def _import_with_readiness_retry(console, deps, args, password, *, sleep=None, o
                 force_baseline=args.force_baseline,
                 refill=_may_refill(args),
             )
+            if attempt == 0 and _a_store_wasnt_ready(result):
+                _settle(console, sleep)
+                continue
             points, entities, _gone = _prove(console, deps, result)
             return result, points, entities
         except errors.SetupError as exc:
             if exc.code in ("EMB-44", "EMB-45") and attempt == 0:
-                console.print(
-                    "[yellow]Stores still settling (database recovery?) — retrying "
-                    "in a moment...[/yellow]"
-                )
-                sleep(5)
+                _settle(console, sleep)
                 continue
             if result is not None and on_stop is not None:
                 on_stop(result)

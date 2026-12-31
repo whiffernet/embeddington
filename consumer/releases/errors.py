@@ -155,6 +155,21 @@ class ReleaseEmptied(EmbeddingtonError):
         super().__init__(text)
 
 
+class StoreNotReady(EmbeddingtonError):
+    """A store couldn't say whether it holds a release, so nothing was changed for that release.
+
+    It is raised before anything is downloaded or written. The store may be starting still, so
+    trying again in a moment can be enough.
+
+    Attributes:
+        cause: What the store's client raised.
+    """
+
+    def __init__(self, cause: BaseException):
+        self.cause = cause
+        super().__init__(f"{type(cause).__name__}: {error_text(cause)}")
+
+
 class ReleaseNotHeld(EmbeddingtonError):
     """This install does not hold the release."""
 

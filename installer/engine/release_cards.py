@@ -379,6 +379,18 @@ def _emptied(code, exc, _work_dir):
     return not_whole([Trouble(exc.release, "emptied", exc.offered, exc.only)], code)
 
 
+def _not_ready(code, exc, _work_dir):
+    return SetupError(
+        code,
+        "Your stores couldn't be queried, so nothing was downloaded or changed for it "
+        f"({display.one_line(str(exc), limit=300)}).",
+        "Give the containers a few seconds to settle, then run the same command again; if it "
+        "persists, check `docker compose logs` in consumer/.",
+        rerun=True,
+        repair=True,
+    )
+
+
 def _missing_from_feed(exc: BaseException) -> bool:
     """The fetcher's 404: a FileNotFoundError naming the URL it asked for."""
     return bool(exc.args) and str(exc.args[0]).startswith(("https://", "http://"))
@@ -426,6 +438,7 @@ _RULES: tuple[_Rule, ...] = (
     _Rule("EMB-96", _migrate_incomplete, (rel.MigrateIncomplete,)),
     _Rule("EMB-96", _unfinished_add, (rel.UnfinishedAdd,)),
     _Rule("EMB-44", _emptied, (rel.ReleaseEmptied,)),
+    _Rule("EMB-44", _not_ready, (rel.StoreNotReady,)),
     _Rule("EMB-46", _not_offered, (rel.ReleaseNotOffered,)),
     _Rule("EMB-46", _not_held, (rel.ReleaseNotHeld,)),
     _Rule("EMB-47", _last_release, (rel.LastReleaseRefused,)),
@@ -484,6 +497,8 @@ def _filled_up(exc: BaseException, rule: _Rule | None, work_dir: Path | None) ->
     says it in other ways: a 500 from the store, or an input/output error (#224). Those count
     only with the disk almost full.
     """
+    if isinstance(exc, rel.StoreNotReady):  # a full disk is one reason for it
+        exc = exc.cause
     code = exc.errno if isinstance(exc, OSError) else None
     store_failed = (
         code == errno.EIO

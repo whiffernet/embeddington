@@ -12,19 +12,23 @@ import dataclasses
 import io
 import itertools
 import json
+import os
 import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from qdrant_client.http.exceptions import UnexpectedResponse
 from rich.console import Console
 
 from consumer import writers
 from consumer.releases import add as add_mod
+from consumer.releases import drop as drop_mod
 from consumer.releases import state as state_mod
 from consumer.releases import stores
 from consumer.releases.lock import install_lock
 from installer import cli, import_step, release_import, status
-from installer.engine import cards, levels
+from installer.engine import cards, levels, release_cards
 from installer.errors import SetupError, repair_helps
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
@@ -105,6 +109,10 @@ class Machine:
         urls = [u for one in self.asked for u in one.requested if u.endswith(".zst")]
         self.asked.clear()
         return urls
+
+    def baselines(self):
+        """The baseline files among `downloads`; one baseline is two of them."""
+        return [u for u in self.downloads() if ".qdrant." in u or ".arango." in u]
 
     # --- the places ---
 
@@ -427,12 +435,321 @@ def test_a_fill_that_stopped_anywhere_is_finished_by_the_next_repair(
     if night_first:
         code, said = machine.nightly()
         assert code == (0 if whole else 1) and "force-baseline" not in said
-        assert not [u for u in machine.downloads() if "base" in u]
+        assert not machine.baselines()
     doc = machine.repair()
     assert (doc["exit_code"], doc["errors"]) == (0, [])
     assert machine.broken() == set()
     _expect_told(machine, set())
     assert machine.nightly()[0] == 0
+
+
+# --- a person's drop that stops part way -----------------------------------------------------
+
+
+def _stop_drop_at(machine, step, kill):
+    """Make the next drop stop at ``step``, by an error or by the end of the process.
+
+    A drop puts the stores back after an error. A killed one can't, so its rollback ends too.
+    """
+    stack, patch, stopped = machine.stack, machine.monkeypatch, []
+
+    def stop():
+        if not stopped:
+            stopped.append(step)
+            raise Killed if kill else OSError(5, "Input/output error")
+
+    def before(owner, name, *, only=lambda *_a: True):
+        real = getattr(owner, name)
+
+        def wrapped(*args, **kwargs):
+            if only(*args):
+                stop()
+            return real(*args, **kwargs)
+
+        patch.setattr(owner, name, wrapped)
+
+    owner, name = {
+        "journal": (drop_mod, "write_journal"),
+        "marker": (state_mod.os, "replace"),
+        "points": (stack.qdrant, "delete_points_in_release"),
+        "edges": (stack.arango, "put_edges"),
+        "entities": (stack.arango, "put_entities"),
+        "checks": (drop_mod, "_removal_problems"),
+        "rollback": (drop_mod, "_removal_problems"),
+        "state": (state_mod, "save"),
+        "defaults": (state_mod, "publish_search_defaults"),
+    }[step]
+    before(owner, name, only=lambda *a: step != "marker" or str(a[-1]).endswith(".restoring"))
+
+    def killed(*_args):
+        raise Killed
+
+    if kill or step == "rollback":
+        patch.setattr(drop_mod, "_roll_back", killed)
+    return stopped
+
+
+NOT_YET = ("journal", "marker")  # nothing of the release is changed before these are done
+REMOVING = ("points", "edges", "entities", "checks", "rollback", "state")
+
+
+def _drop_that_stops(machine, step, kill):
+    """Drop a as a person does, stopped at ``step``; the patches are gone afterwards."""
+    with pytest.MonkeyPatch.context() as patch:
+        kept, machine.monkeypatch = machine.monkeypatch, patch
+        stopped = _stop_drop_at(machine, step, kill)
+        try:
+            if kill or step == "rollback":
+                with pytest.raises(Killed):
+                    machine.rig.run("releases", "drop", "a", interactive=True, answer="y")
+            else:
+                res = machine.rig.run("releases", "drop", "a", interactive=True, answer="y")
+                assert res.code == 1
+        finally:
+            machine.monkeypatch = kept
+    assert stopped, "the drop never came to this step"
+
+
+def _op(machine):
+    return state_mod.restoring_op(machine.stack.state_dir, "a")
+
+
+@pytest.mark.parametrize("pick", [0, -1], ids=["first", "last"])
+@pytest.mark.parametrize("kill", [False, True], ids=["error", "kill"])
+@pytest.mark.parametrize("step", REMOVING)
+@pytest.mark.parametrize("how", ["add", "add, nothing there"])
+def test_a_stopped_drop_of_an_incomplete_release_isnt_added_again_unasked(
+    install, how, step, kill, pick
+):
+    """The last thing a person asked for was to have it gone."""
+    machine = install("a", "b")
+    machine.put("a", how)
+    _drop_that_stops(machine, step, kill)
+
+    assert _op(machine) == "drop"
+    _expect_told(machine, {"a"})
+    machine.downloads()
+    assert machine.nightly()[0] == 1
+    for _again in range(2):
+        doc = machine.repair()
+        assert doc["exit_code"] == 1 and [c["repair"] for c in doc["errors"]] == [False]
+        assert machine.downloads() == [] and _op(machine) == "drop"
+    machine.follow(machine.places()["status"], pick)
+    assert machine.broken() == set() and _op(machine) is None
+    assert ("a" in state_mod.load(machine.stack.state_dir).held) is (pick == -1)
+
+
+@pytest.mark.parametrize("kill", [False, True], ids=["error", "kill"])
+@pytest.mark.parametrize("step", NOT_YET)
+def test_a_drop_that_stops_before_it_changes_anything_leaves_the_adds_marker(install, step, kill):
+    machine = install("a", "b")
+    machine.put("a", "add")
+    before = machine.marker("a").read_text()
+    _drop_that_stops(machine, step, kill)
+    assert machine.marker("a").read_text() == before
+    assert machine.repair()["exit_code"] == 0 and machine.broken() == set()
+
+
+def test_a_refused_drop_leaves_the_adds_marker(install):
+    machine = install("a")
+    machine.put("a", "add")
+    before = machine.marker("a").read_text()
+    assert machine.rig.run("releases", "drop", "a", interactive=True, answer="y").code == 1
+    assert machine.marker("a").read_text() == before
+
+
+@pytest.mark.parametrize("kill", [False, True], ids=["error", "kill"])
+def test_a_drop_that_stops_after_the_state_is_saved_is_done(install, kill):
+    """Nothing of it is left and it isn't held: no place asks to add it again."""
+    machine = install("a", "b")
+    machine.put("a", "add")
+    _drop_that_stops(machine, "defaults", kill)
+    assert "a" not in state_mod.load(machine.stack.state_dir).held and _op(machine) != "add"
+    assert machine.count("a") == stores.ReleaseCounts(0, 0, 0)
+    assert "partial data" not in machine.listed()
+    machine.downloads()
+    assert machine.repair()["exit_code"] == 0 and machine.downloads() == []
+
+
+@pytest.mark.parametrize("kill", [False, True], ids=["error", "kill"])
+@pytest.mark.parametrize("step", REMOVING)
+def test_a_stopped_drop_of_a_whole_release_is_a_question_or_undone(install, step, kill):
+    machine = install("a", "b")
+    _drop_that_stops(machine, step, kill)
+    undone = not kill and step != "rollback"
+    assert _op(machine) == (None if undone else "drop")
+    assert machine.broken() == (set() if undone else {"a"})
+
+
+@pytest.mark.parametrize("first", ["add", "drop"])
+def test_a_marker_is_replaced_whole_and_never_written_over(install, tmp_path, first):
+    """A second name for the old file shows whether anything wrote into it."""
+    machine = install("a", "b")
+    machine.put("a", first)
+    marker, old = machine.marker("a"), tmp_path / "old-marker"
+    before = marker.read_text()
+    os.link(marker, old)
+    replace, swaps = os.replace, []
+
+    def watched(new, path):
+        if str(path) == str(marker):
+            swaps.append((marker.read_text(), json.loads(Path(new).read_text()).get("op", "add")))
+        return replace(new, path)
+
+    machine.monkeypatch.setattr(state_mod.os, "replace", watched)
+    if first == "add":
+        _drop_that_stops(machine, "points", True)
+    else:
+        _add_that_stops(machine, "download", True)
+    assert swaps == [(before, "drop" if first == "add" else "add")]
+    assert old.read_text() == before
+
+
+# --- and the reverse: an add asked for after a drop that stopped --------------------------------
+
+
+def _add_that_stops(machine, step, kill):
+    with pytest.MonkeyPatch.context() as patch:
+        kept, machine.monkeypatch = machine.monkeypatch, patch
+        after = _stop_at(machine, step, kill)
+        try:
+            if kill:
+                with pytest.raises(Killed):
+                    machine.rig.run("releases", "add", "a", interactive=True, answer="y")
+            else:
+                res = machine.rig.run("releases", "add", "a", interactive=True, answer="y")
+                assert res.code == 1
+        finally:
+            machine.monkeypatch = kept
+    after()
+
+
+@pytest.mark.parametrize("kill", [False, True], ids=["error", "kill"])
+@pytest.mark.parametrize("step", [s for s in STEPS if s != "a diff"])
+def test_an_add_that_stops_after_a_stopped_drop_reads_as_a_stopped_add(install, step, kill):
+    machine = install("a", "b")
+    machine.put("a", "drop")
+    _add_that_stops(machine, step, kill)
+    assert _op(machine) == "add"
+    _expect_told(machine, {"a"})
+    machine.downloads()
+    assert machine.nightly()[0] == 1 and machine.downloads() == []
+    assert machine.repair()["exit_code"] == 0 and machine.broken() == set()
+
+
+def test_an_add_that_is_refused_leaves_the_drops_marker(install):
+    machine = install("a", "b")
+    machine.put("a", "drop")
+    machine.stack.recorder.free = 1
+    assert machine.rig.run("releases", "add", "a", interactive=True, answer="y").code == 1
+    assert _op(machine) == "drop"
+
+
+# --- a store that isn't ready yet at the import ---------------------------------------------------
+
+
+def _not_ready(machine, which, times):
+    """The import's first ``times`` questions to one store fail, as while it starts."""
+    writer, name = {
+        "qdrant": (machine.stack.qdrant, "has_points_in_release"),
+        "arango": (machine.stack.arango, "has_entities_tagged"),
+    }[which]
+    real, asked, imports = getattr(writer, name), [], []
+    run_import = machine.b.deps["run_import"]
+
+    def importing(*args, **kwargs):
+        imports.append(1)
+        return run_import(*args, **kwargs)
+
+    machine.b.deps["run_import"] = importing
+
+    def ask(release):
+        asked.extend([release] * bool(imports))
+        if imports and len(asked) <= times:
+            if which == "arango":
+                machine.stack.live.server_error = (503, "service unavailable", 503)
+                try:
+                    return real(release)
+                finally:
+                    machine.stack.live.server_error = None
+            raise UnexpectedResponse(503, "Service Unavailable", b"starting", None)
+        return real(release)
+
+    machine.monkeypatch.setattr(writer, name, ask)
+
+
+def _update(machine):
+    """An update that a person starts: (exit code, how often it waited, the cards it kept)."""
+    waits = []
+    with machine.monkeypatch.context() as patch:
+        for name in ("CLAUDECODE", "EMBEDDINGTON_ACTOR"):
+            patch.delenv(name, raising=False)
+        patch.setattr(levels, "is_interactive", lambda *_a: True)
+        patch.setattr(cli.time, "sleep", waits.append)
+        out = Console(file=io.StringIO(), width=400)
+        argv = ["--update", "--yes"]
+        code = cli.main(argv, console=out, deps=machine.b.deps, input_fn=lambda: "")
+    return code, waits, cards.recent_cards(machine.stack.state_dir)
+
+
+@pytest.mark.parametrize("which", ["qdrant", "arango"])
+@pytest.mark.parametrize("how", ["add", "gone", "behind"])
+def test_a_store_that_isnt_ready_once_gets_the_second_try(install, tmp_path, which, how):
+    machine = install("a")
+    if how == "behind":
+        _with_diffs(machine.stack, tmp_path, "a", _deletes_in_a())
+    else:
+        machine.put("a", how)
+    _not_ready(machine, which, 1)
+    code, waits, kept = _update(machine)
+    assert (code, waits, kept) == (0, [5], [])
+    if how == "behind":
+        assert state_mod.load(machine.stack.state_dir).held["a"].cursor == "a-d1"
+    else:
+        assert machine.broken() == set()
+        assert len(machine.baselines()) == 2
+
+
+@pytest.mark.parametrize("which", ["qdrant", "arango"])
+@pytest.mark.parametrize("how", ["add", "behind"])
+def test_a_store_that_stays_unready_has_the_stores_card(install, tmp_path, which, how):
+    machine = install("a")
+    if how == "behind":
+        _with_diffs(machine.stack, tmp_path, "a", _deletes_in_a())
+    else:
+        machine.put("a", how)
+    _not_ready(machine, which, 10**6)
+    code, waits, kept = _update(machine)
+    assert (code, waits) == (1, [5]) and machine.downloads() == []
+    assert kept and {card["code"] for card in kept} == {"EMB-44"}
+    for card in kept:
+        assert "queried" in card["summary"] or "could not query" in card["summary"]
+        assert "503" in card["summary"] and "issues" not in card["fix"]
+        assert repair_helps(card["code"], card["flow"], card["repair"])
+    last = state_mod.load(machine.stack.state_dir).held["a"].last_update
+    assert last["outcome"] == "failed" and "repeats" not in last  # one run, not two in a row
+    assert "in a row" not in "\n".join(machine.status()["fix"])
+
+
+def test_a_fill_that_a_full_disk_stops_isnt_downloaded_a_second_time(install):
+    machine = install("a", "b")
+    machine.put("a", "add")
+    after = _stop_at(machine, "first live write", False)
+    code, waits, kept = _update(machine)
+    after()
+    assert (code, waits) == (1, []) and [card["code"] for card in kept] == ["EMB-91"]
+    assert len(machine.baselines()) == 2
+
+
+def test_a_store_that_cant_answer_on_a_full_disk_keeps_the_disks_card(install, monkeypatch):
+    machine = install("a")
+    machine.put("a", "add")
+    _not_ready(machine, "arango", 10**6)
+    usage = SimpleNamespace(total=10**12, used=10**12, free=10**6)
+    monkeypatch.setattr(release_cards.shutil, "disk_usage", lambda _p: usage)
+    code, _waits, kept = _update(machine)
+    assert code == 1 and [card["code"] for card in kept] == ["EMB-91"]
+    assert machine.downloads() == []
 
 
 # --- a migrate or an undo that didn't finish, and a change that is running ----------------------

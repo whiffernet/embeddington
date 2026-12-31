@@ -258,6 +258,7 @@ def run_import(
         path, the same keys (``mode`` is ``"releases"``, ``cursor`` None) plus ``releases``:
         ``outcomes`` (one dict per release: ``release``, ``outcome``, ``applied``,
         ``incomplete``, ``emptied`` (its data is gone, and this run didn't bring it back),
+        ``not_ready`` (a store couldn't answer, before anything was done for the release),
         ``mode``, ``repeats`` and ``card``, the SetupError of a failed one,
         which names the release; on a fresh install its fix is the release's add command),
         ``proposals`` (``kind``, ``release``, ``why``, for the caller to queue), ``warnings``

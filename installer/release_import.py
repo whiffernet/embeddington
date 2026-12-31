@@ -78,7 +78,7 @@ def _release_doc(state_dir, outcomes, proposals, warnings, *, work_dir, modes=No
     and that this run left so has a card too: it isn't whole, and searches it answers may lack
     something.
     """
-    from consumer.releases.errors import ReleaseEmptied
+    from consumer.releases.errors import ReleaseEmptied, StoreNotReady
     from installer.engine import release_cards, release_health
 
     try:
@@ -112,6 +112,7 @@ def _release_doc(state_dir, outcomes, proposals, warnings, *, work_dir, modes=No
                 "applied": o.applied,
                 "incomplete": o.incomplete,
                 "emptied": o.emptied,
+                "not_ready": isinstance(o.error, StoreNotReady),
                 "mode": (modes or {}).get(o.release)
                 or (held[o.release].mode if o.release in held else None),
                 "repeats": repeats if isinstance(repeats, int) and repeats > 1 else 1,

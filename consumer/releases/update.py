@@ -71,7 +71,12 @@ from consumer.releases import state as state_mod
 from consumer.releases import stores
 from consumer.releases.add import AddOps, AddResult, add_release
 from consumer.releases.chain import apply_chain
-from consumer.releases.errors import ReleaseEmptied, ReleaseStateError, error_text
+from consumer.releases.errors import (
+    ReleaseEmptied,
+    ReleaseStateError,
+    StoreNotReady,
+    error_text,
+)
 from consumer.releases.index import ReleaseEntry, ReleaseIndex, fetch_feed_manifest, human_size
 from consumer.releases.lock import install_lock
 from consumer.releases.stores import StoreEndpoints
@@ -467,7 +472,7 @@ def _update_one(
     again = op == "add" and entry is not None and fill is not None
     gone, unknown = _is_emptied(qdrant, arango, name) if again or not unfinished else (False, None)
     if again and unknown is not None:  # a store that can't answer can't take the download
-        return ReleaseOutcome(name, "failed", 0, unknown, incomplete=True), None
+        return ReleaseOutcome(name, "failed", 0, StoreNotReady(unknown), incomplete=True), None
     if again or gone:
         if entry is None or fill is None:
             missing = ReleaseEmptied(name, offered=entry is not None)
@@ -502,7 +507,7 @@ def _update_one(
         if plan.mode == "up_to_date":
             return ReleaseOutcome(name, "up-to-date"), None
         if unknown is not None:
-            raise unknown
+            raise StoreNotReady(unknown)
         applied = apply_chain(
             name,
             plan.diffs,
@@ -593,7 +598,9 @@ def _record(state_dir: Path, outcome: ReleaseOutcome, now: Callable[[], str]) ->
     store client's ``ConnectionError`` is not the standard one) and ``message`` (its text, one
     short line with any URL credentials hidden: ``errors.error_text``). When the release's
     previous ``last_update`` failed the same way (same class, module and message), it adds
-    ``repeats``: how many runs in a row have now failed so (2 on the second). Incomplete data
+    ``repeats``: how many runs in a row have now failed so (2 on the second). A store that isn't
+    ready doesn't count there: it says nothing of the release, and one run can try it twice.
+    Incomplete data
     adds ``incomplete: true`` and, unless a failure has said why, a ``message`` saying so.
     """
     latest = state_mod.load(state_dir)
@@ -607,7 +614,7 @@ def _record(state_dir: Path, outcome: ReleaseOutcome, now: Callable[[], str]) ->
             record["error_module"] = cls.__module__
         record["message"] = error_text(outcome.error)
         previous = latest.held[outcome.release].last_update or {}
-        if _same_failure(previous, record):
+        if _same_failure(previous, record) and not isinstance(outcome.error, StoreNotReady):
             record["repeats"] = _repeats(previous) + 1
     if outcome.incomplete:
         record["incomplete"] = True
