@@ -357,6 +357,18 @@ out and back in, or run `newgrp docker` for that one terminal. A program that is
 as an AI assistant, has to be started again too. Then re-run. Know what you grant: whoever is in that
 group can do anything on the computer, as with `sudo`.
 
+**On WSL2 with Docker Desktop**, the runtime is on Windows, so nothing you start inside WSL2 helps.
+Open Docker Desktop on Windows, and check under its settings that WSL integration is on for your
+distribution.
+
+**"No container runtime was found behind it"** means that the `docker` command is here, or a
+context that a removed runtime left behind, and the runtime isn't. The wizard and the install plan
+offer to install one. If you have one in an unusual place, start it and re-run. When a second
+runtime is installed, the message names it and gives the `docker context use` line for it.
+
+`embeddington status`, `logs` and `metrics` say the same about each of these as the installer does.
+When docker's answer doesn't tell which it is, they only say that the runtime didn't answer.
+
 The error now carries what the client was actually doing — the socket it dialed, the
 active docker context, and the other contexts you have configured:
 
@@ -381,6 +393,10 @@ The wizard can't finish this install path for you — no Homebrew to install Orb
 with, an OrbStack brew install that failed, Colima's three-step manual setup, or
 Docker Desktop (a GUI download it can't script). Follow the printed steps or install
 a runtime yourself, then re-run.
+
+**"The app isn't in your Applications folder"**: Homebrew still counts OrbStack as installed after
+you dragged it to the Trash, so it installs nothing. Put the app back, or run
+`brew reinstall --cask --force orbstack`. Then open OrbStack and re-run.
 
 <a id="emb-23"></a>
 ### EMB-23 — automatic container runtime install failed or unsupported
@@ -929,6 +945,10 @@ then run the same command again.
 It can also mean that an install or update is running in the background. The app,
 `embeddington approve` and `embeddington uninstall` change nothing beside one.
 `embeddington status` says how it is going, and `embeddington stop --background` stops it.
+
+From `install.sh` it means that another one has been downloading and setting up embeddington for
+over 15 minutes. Of two installers started together, only one does that, and the other waits for it.
+Wait until it is done, or stop it with Ctrl-C in its terminal, then re-run.
 
 `embeddington uninstall` also stops with this code when it can't tell whether something is
 running, because the lock files in the state directory can't be read. In your own terminal it
