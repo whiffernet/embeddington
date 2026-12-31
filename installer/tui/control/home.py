@@ -174,6 +174,7 @@ class HomeTab(BundleCopyMixin, EditsReviewMixin, FlowRunMixin, SaveSettingMixin,
         self._inflight: set[str] = set()
         self._again: set[str] = set()
         self._run_timer: Timer | None = None  # goes only while a run in the background does
+        self._looking = False  # while a look at that run is going
         self._seen_run: Any = None  # when the run that Home last saw going had started
         self._saw_run = False
         self.init_run()
@@ -285,12 +286,14 @@ class HomeTab(BundleCopyMixin, EditsReviewMixin, FlowRunMixin, SaveSettingMixin,
 
     def _follow_run(self, status: Any) -> None:
         """Look for the end of the run that the status names, for as long as it goes."""
+        if isinstance(status, BridgeError):
+            return  # it says nothing about the run: who was looking goes on
         run = status.get("run") if isinstance(status, dict) else None
         going = isinstance(run, dict) and run.get("state") == "running"
         if going:
             self._saw_run, self._seen_run = True, run.get("started_at")
         if going and self._run_timer is None:
-            self._run_timer = self.set_interval(RUN_LOOK_SECONDS, self._look_at_run)
+            self._run_timer = self.set_interval(RUN_LOOK_SECONDS, self._look_again)
         elif not going:
             self._stop_looking()
 
@@ -299,13 +302,21 @@ class HomeTab(BundleCopyMixin, EditsReviewMixin, FlowRunMixin, SaveSettingMixin,
         if timer is not None:
             timer.stop()
 
-    @work(thread=True, exclusive=True, group="home-run")
+    def _look_again(self) -> None:
+        """Start a look, unless one is still going: its thread can't be ended."""
+        if not self._looking:
+            self._looking = True
+            self._look_at_run()
+
+    @work(thread=True, group="home-run")
     def _look_at_run(self) -> None:
         """Ask the lock alone, off the event loop: the whole status takes far longer."""
         try:
             over = self.bridge.background_run() is None
         except BridgeError:
             return  # it can't be told now; the next look may
+        finally:
+            self._looking = False
         if over:
             with contextlib.suppress(RuntimeError):  # the app is closing
                 self.app.call_from_thread(self._run_ended)

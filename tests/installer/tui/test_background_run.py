@@ -4,13 +4,14 @@ import contextlib
 import fcntl
 import json
 import os
+import threading
 from pathlib import Path
 
 import pytest
 from textual.widgets import Button, Input
 
 from installer import background
-from installer.tui.bridge import EDITS_ASIDE
+from installer.tui.bridge import EDITS_ASIDE, BridgeError, make_card
 from installer.tui.control import home as home_tab
 from installer.tui.control.claude import ClaudeTab
 from installer.tui.control.pending import PendingTab
@@ -269,6 +270,50 @@ def test_home_says_what_became_of_it_without_a_key(quick, ended, said):
         # Something newer from here takes its place.
         await press_within(pilot, "u")
         await wait_until(pilot, lambda: "in the background" not in texts(notes_))
+
+    run_app(app, scenario)
+
+
+def test_home_keeps_looking_after_a_status_that_could_not_be_read(quick):
+    bridge = going_bridge()
+    app, _, _ = make_app(bridge=bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        await wait_until(pilot, lambda: not reads_in_flight(app))
+        home._arrived("status", BridgeError(make_card("EMB-99", "No answer.", "Try again.")))
+        looks = len(called(bridge, "background_run"))
+        await wait_until(pilot, lambda: len(called(bridge, "background_run")) > looks + 1)
+        bridge.status_data["run"] |= {"state": "finished", "result": {"ok": True}}
+        bridge.background_data = None
+        said = "The update in the background has finished."
+        await wait_until(pilot, lambda: said in texts(home))
+
+    run_app(app, scenario)
+
+
+def test_home_starts_no_look_while_one_is_going(quick, monkeypatch):
+    """A folder on a slow disk: the thread of a look can't be ended, so they would pile up."""
+    bridge = going_bridge()
+    app, _, _ = make_app(bridge=bridge)
+    let_go, begun = threading.Event(), []
+
+    def slow():
+        begun.append(1)
+        assert let_go.wait(30)
+        return dict(GOING)
+
+    monkeypatch.setattr(bridge, "background_run", slow)
+
+    async def scenario(pilot):
+        await loaded(pilot, app)
+        try:
+            await wait_until(pilot, lambda: begun)
+            await pilot.pause(0.5)  # ten times as long as between two looks
+            assert len(begun) == 1
+        finally:
+            let_go.set()
+        await wait_until(pilot, lambda: len(begun) > 2)  # and then it goes on
 
     run_app(app, scenario)
 
