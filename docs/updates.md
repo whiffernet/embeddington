@@ -305,6 +305,19 @@ A baseline restore **replaces** your local collection rather than merging into i
 already stored is cleared first. Merging would leave the previous generation sitting alongside
 the new one, two copies of every document, and nobody wants that in their rug.
 
+## When a release's data is gone
+
+Every update of an install that holds releases looks whether your stores still hold something
+of each one. When Qdrant or ArangoDB has nothing of a release, for example because its volume was
+removed, the update tells you. If you started it, at a terminal or with **Update now** in the
+app, it downloads that release again, and so does a **Repair**. Your other releases stay as
+they are.
+
+The nightly update downloads nothing for it, and neither does one that a script or Claude Code
+runs. It counts as failed with [EMB-44](troubleshooting.md#emb-44), and leaves adding the release
+again in `embeddington pending`. `embeddington status`, `embeddington check` and the app name the
+release too. A store that doesn't answer isn't taken for an empty one.
+
 ## What it prints
 
 `embeddington update` ends with a receipt. On an install that holds releases, it gives one
@@ -318,8 +331,8 @@ line per release; a release that failed gets its error card after the receipt:
   Stack, index, and settings already current.
 ```
 
-A release can also read `added`, `incomplete, so it needs adding again`, `no longer offered`
-or `failed`.
+A release can also read `added`, `its data was gone from the stores, so it was downloaded
+again`, `incomplete, so it needs adding again`, `no longer offered` or `failed`.
 
 The single-release updater, `embeddington-consume update`, prints its own summary. Its
 **first run** (or the first run after a new baseline is cut) restores the whole graph:

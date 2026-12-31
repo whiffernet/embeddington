@@ -632,10 +632,24 @@ your own terminal and choose Update, or run `embeddington update` twice (the fir
 only bring the newer code). Don't use `--force-baseline` for this.
 
 <a id="emb-44"></a>
-### EMB-44 — proof-of-life query returned zero
+### EMB-44 — a store is empty, or a release is gone from it
 
 After import, a real query against Qdrant and ArangoDB found at least one store
-empty or unqueryable. Give the containers a few seconds to settle and re-run
+empty or unqueryable, or found nothing of a release this install holds. The message says which.
+
+**The data of a release is gone.** Its data was removed outside embeddington, for example
+with the container runtime's volumes. Choose **Repair** in the app or in the menu of
+`embeddington-setup`, or run `embeddington update` in a terminal. Either downloads that release
+again and leaves your other releases as they are. The nightly update doesn't, because of the
+size: it counts as failed, and leaves adding the release again in `embeddington pending` for
+`embeddington approve`. If getting it back fails too, the card has the code of what stopped it,
+and the next Repair tries again.
+
+When the release feed no longer offers that release, its data can't be downloaded again. Drop it
+with `embeddington releases drop NAME`. If it is the only release this install holds, add another
+one first ([EMB-47](#emb-47)).
+
+**A store can't be queried, or a single-release install is empty.** Give the containers a few seconds to settle and re-run
 `embeddington-setup --check`; if it persists, check `docker compose logs` in
 `consumer/`, or run `embeddington-consume update --force-baseline` for a clean
 restore.
@@ -1010,7 +1024,9 @@ them with `embeddington releases migrate`), so the single-release updater
 the install holds.
 
 `--force-baseline` is refused on it the same way: it re-restores a single-release install.
-To restore one release from a fresh download, drop it and add it again
+A release whose data is gone from your stores comes back with a Repair or with
+`embeddington update` in a terminal ([EMB-44](#emb-44)).
+To replace one that is still there with a fresh download, drop it and add it again
 (`embeddington releases drop <name>`, then `embeddington releases add <name>`). On a
 one-release install, add another release first: the only release can't be dropped
 ([EMB-47](#emb-47)). A release the feed no longer offers can't be added again, so don't
