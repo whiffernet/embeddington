@@ -235,7 +235,7 @@ class _PointBatches:
 
     def upsert(self, rec):
         """Take in a point upsert."""
-        # Taken out first, so that the last one also comes last.
+        # Taken out first, so that it takes the last place: a UUID has more than one spelling.
         self._points.pop(repr(rec["id"]), None)
         self._points[repr(rec["id"])] = (rec["id"], rec["vector"], rec["payload"])
         if len(self._points) >= POINT_BATCH:

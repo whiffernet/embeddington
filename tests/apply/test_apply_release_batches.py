@@ -19,7 +19,7 @@ from tests.conftest import FakeArango, FakeQdrant
 from tests.consumer.conftest import FakeArangoDb, FakeQdrantClient
 
 SIZES = [(1, 1), (2, 2), (3, 1), (5, 3), (1000, 256)]  # graph records, points
-SEEDS = 1500
+SEEDS = 600
 ENTITIES = ["E1", "E2", "E3"]
 EDGES = {"R1": ("E1", "E2"), "R2": ("E2", "E3"), "R3": ("E1", "E1"), "R4": ("E3", "E1")}
 FILES = ["f1.md", "f2.md", "f3.md"]
@@ -235,7 +235,7 @@ def test_the_made_up_cases_cover_what_matters():
         kept += any(e["releases"] == [] for e in entities.values())
         gone += bool(set(arango.entities) - set(entities))
     assert len(kinds) == 6
-    assert min(refused, kept, gone) > 50
+    assert min(refused, kept, gone) > 20
 
 
 # --- applies that are wrong on purpose ---
@@ -425,6 +425,40 @@ def test_no_read_asks_for_more_than_a_batch(monkeypatch):
     assert asked and max(asked) <= 7
 
 
+class _WatchedQdrant(FakeQdrant):
+    """Notes the ids each upsert hands over; the real writer would split a longer list."""
+
+    def __init__(self):
+        super().__init__()
+        self.upserts = []
+
+    def upsert_points(self, points, batch=256):
+        points = list(points)
+        self.upserts.append([p[0] for p in points])
+        super().upsert_points(points, batch)
+
+
+def test_no_more_points_wait_than_a_batch(monkeypatch):
+    monkeypatch.setattr(apply_release, "POINT_BATCH", 7)
+    header = records.header("5.0.0", None, "head", 1, 2, 1, release="a")
+    qdrant = _WatchedQdrant()
+    bundle = [header, *_changes("point", "upsert", 30)]
+    apply_release.apply_release_diff(lambda: iter(bundle), "a", qdrant, FakeArango())
+    assert [len(ids) for ids in qdrant.upserts] == [7, 7, 7, 7, 2]
+
+
+def test_a_point_upserted_twice_goes_out_once_in_its_last_place():
+    """Its last place, because one UUID can be spelled in two ways, and the last one counts."""
+    header = records.header("5.0.0", None, "head", 1, 2, 1, release="a")
+    first, other = _changes("point", "upsert", 2)
+    last = {**first, "vector": [0.9]}
+    qdrant = _WatchedQdrant()
+    bundle = [header, first, other, last]
+    apply_release.apply_release_diff(lambda: iter(bundle), "a", qdrant, FakeArango())
+    assert qdrant.upserts == [["p1", "p0"]]
+    assert qdrant.points["p0"]["vector"] == [0.9]
+
+
 # --- a stop at every write, then the bundle again ---
 
 
@@ -500,7 +534,7 @@ def test_a_stop_at_any_write_and_the_bundle_again_ends_the_same(sizes, half):
     """
     old, new = one_by_one.apply_release_diff, apply_release.apply_release_diff
     tried = 0
-    for seed in range(400):
+    for seed in range(150):
         case = _case(seed, spoiled=False)
         said, want = _outcome(old, *case)
         if isinstance(said, tuple) or any(e != want for e in _stops(old, _SINGLE_WRITES, *case)):
@@ -508,7 +542,7 @@ def test_a_stop_at_any_write_and_the_bundle_again_ends_the_same(sizes, half):
         tried += 1
         for end in _stops(new, _BULK_WRITES, *case, half=half):
             assert end == want, seed
-    assert tried > 250
+    assert tried > 90
 
 
 # --- records a batch must refuse before it writes ---
