@@ -80,7 +80,7 @@ On a machine with no install, the app walks you through it in four screens.
 ## The tabs
 
 - **Home**: the whole install at a glance: notices (one says when an install or update is running in
-  the background; the app starts none beside it), the local stack and its memory, the
+  the background, and what became of it when it is over; the app starts none beside it), the local stack and its memory, the
   knowledge graph, Claude, updates, the recent runs and how the graph grew. **Update now**,
   **Health check**, **Repair** and **Copy for Claude** are its four buttons. **Repair**
   re-checks every part and fixes what is broken. Your data stays and is brought up to date, as

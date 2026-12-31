@@ -26,10 +26,11 @@ from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.timer import Timer
 from textual.widget import Widget
 from textual.widgets import Button, Static
 
-from installer.tui.beside import background_text
+from installer.tui.beside import background_text, ended_text
 from installer.tui.bridge import (
     BridgeError,
     clean,
@@ -42,6 +43,7 @@ from installer.tui.control.common import (
     CodeLine,
     CountsChanged,
     EditsReviewMixin,
+    FlowFinished,
     FlowRunMixin,
     SaveSettingMixin,
     desktop_note,
@@ -88,6 +90,7 @@ PANELS = {
     "fix": ("status", "pending"),
 }
 READING = "Reading…"
+RUN_LOOK_SECONDS = 2.0  # between two looks at the lock of the run in the background
 
 
 def today() -> date:
@@ -170,6 +173,9 @@ class HomeTab(BundleCopyMixin, EditsReviewMixin, FlowRunMixin, SaveSettingMixin,
         self._retires_on: str | None = None
         self._inflight: set[str] = set()
         self._again: set[str] = set()
+        self._run_timer: Timer | None = None  # goes only while a run in the background does
+        self._seen_run: Any = None  # when the run that Home last saw going had started
+        self._saw_run = False
         self.init_run()
 
     # ---- layout -------------------------------------------------------------------
@@ -264,6 +270,8 @@ class HomeTab(BundleCopyMixin, EditsReviewMixin, FlowRunMixin, SaveSettingMixin,
         if source == "status" and not isinstance(value, BridgeError):
             value, self._retires_on = value
         self.data[source] = value
+        if source == "status":
+            self._follow_run(value)
         for name, sources in PANELS.items():
             if source in sources:
                 self._draw(name)
@@ -272,6 +280,63 @@ class HomeTab(BundleCopyMixin, EditsReviewMixin, FlowRunMixin, SaveSettingMixin,
         if source in self._again:
             self._again.discard(source)
             self._request(source)
+
+    # ---- the run in the background ------------------------------------------------
+
+    def _follow_run(self, status: Any) -> None:
+        """Look for the end of the run that the status names, for as long as it goes."""
+        run = status.get("run") if isinstance(status, dict) else None
+        going = isinstance(run, dict) and run.get("state") == "running"
+        if going:
+            self._saw_run, self._seen_run = True, run.get("started_at")
+        if going and self._run_timer is None:
+            self._run_timer = self.set_interval(RUN_LOOK_SECONDS, self._look_at_run)
+        elif not going:
+            self._stop_looking()
+
+    def _stop_looking(self) -> None:
+        timer, self._run_timer = self._run_timer, None
+        if timer is not None:
+            timer.stop()
+
+    @work(thread=True, exclusive=True, group="home-run")
+    def _look_at_run(self) -> None:
+        """Ask the lock alone, off the event loop: the whole status takes far longer."""
+        try:
+            over = self.bridge.background_run() is None
+        except BridgeError:
+            return  # it can't be told now; the next look may
+        if over:
+            with contextlib.suppress(RuntimeError):  # the app is closing
+                self.app.call_from_thread(self._run_ended)
+
+    def _run_ended(self) -> None:
+        """The run is over: every tab reads again, as after a run of the app's own."""
+        if self._run_timer is None or not self.is_attached:
+            return
+        self._stop_looking()
+        self.post_message(FlowFinished("background"))
+
+    def forget_run(self) -> None:
+        """Say no more what became of a run in the background: something newer started."""
+        if self._saw_run:
+            self._saw_run = False
+            self._draw("fix")
+
+    def _run_line(self, run: Any) -> list[Widget]:
+        """The run that is going, or what became of the one that Home saw going.
+
+        A run that was over before Home looked isn't news: the history has it.
+        """
+        if not isinstance(run, dict):
+            return []
+        if run.get("state") == "running":
+            text = background_text(run)
+        elif self._saw_run and run.get("started_at") == self._seen_run:
+            text = ended_text(run)
+        else:
+            return []
+        return [Static(text, classes="line", markup=False)]
 
     def _post_counts(self) -> None:
         cards, pending = self.data.get("cards"), self.data.get("pending")
@@ -500,11 +565,7 @@ class HomeTab(BundleCopyMixin, EditsReviewMixin, FlowRunMixin, SaveSettingMixin,
         if status is None or isinstance(status, BridgeError):
             return []
         about_code, review = code_line(status), self.edits_waiting() is not None
-        run = status.get("run")
-        going = isinstance(run, dict) and run.get("state") == "running"
-        out: list[Widget] = [
-            *([Static(background_text(run), classes="line", markup=False)] if going else []),
-        ]
+        out = self._run_line(status.get("run"))
         out += [
             CodeLine(text, review=True)
             if review and text == about_code

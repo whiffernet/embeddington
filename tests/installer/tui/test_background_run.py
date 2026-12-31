@@ -11,6 +11,7 @@ from textual.widgets import Button, Input
 
 from installer import background
 from installer.tui.bridge import EDITS_ASIDE
+from installer.tui.control import home as home_tab
 from installer.tui.control.claude import ClaudeTab
 from installer.tui.control.pending import PendingTab
 from installer.tui.control.releases import ReleasesTab
@@ -23,6 +24,7 @@ from tests.installer.tui.conftest import (
     mounted,
     on_top,
     press_within,
+    reads_in_flight,
     run_app,
     wait_until,
 )
@@ -207,6 +209,95 @@ def test_the_bridge_asks_the_lock_itself(ctx_factory):
     with contextlib.closing(os.fdopen(fd)):
         fcntl.flock(fd, fcntl.LOCK_EX)
         assert bridge.background_run()["flow"] == "install"
+
+
+# ---- what became of it ---------------------------------------------------------------------
+
+GO_ON = "embeddington update --background"
+FAILED = {"ok": False, "exit_code": 1, "errors": [{"code": "EMB-31", "summary": "No answer."}]}
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    monkeypatch.setattr(home_tab, "RUN_LOOK_SECONDS", 0.05)
+
+
+@pytest.mark.parametrize(
+    "ended, said",
+    [
+        ({"state": "finished", "result": {"ok": True, "exit_code": 0}}, "has finished."),
+        (
+            {"state": "finished", "result": {"ok": True, "exit_code": 3}},
+            "has finished. Something waits for you: see Pending.",
+        ),
+        ({"state": "finished", "result": FAILED}, "failed. EMB-31: No answer."),
+        (
+            {"state": "finished", "result": {"error": {"code": "EMB-73", "summary": "Odd."}}},
+            "failed. EMB-73: Odd.",
+        ),
+        ({"state": "finished", "result": {"ok": False}}, "failed. Its log: ~/run.log"),
+        (
+            {"state": "stopped", "go_on_with": GO_ON},
+            f"stopped before it finished. To go on with it: {GO_ON}",
+        ),
+        ({"state": None, "result": "odd"}, "is over. How it ended can't be told. Its log: "),
+    ],
+    ids=["done", "waiting", "failed", "refused", "no-reason", "stopped", "unknown"],
+)
+def test_home_says_what_became_of_it_without_a_key(quick, ended, said):
+    bridge = going_bridge(started_at="2026-12-31T10:00:00+00:00", log="~/run.log")
+    app, _, _ = make_app(bridge=bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        notes_ = home.query_one("#notes-fix")
+        assert "is running in the background" in texts(notes_)
+        await wait_until(pilot, lambda: not reads_in_flight(app))
+        reads, looks = len(called(bridge, "status")), len(called(bridge, "background_run"))
+        await wait_until(pilot, lambda: len(called(bridge, "background_run")) > looks + 1)
+        assert len(called(bridge, "status")) == reads, "read again only once it is over"
+        bridge.status_data["run"] |= ended
+        bridge.background_data = None
+        await wait_until(pilot, lambda: f"The update in the background {said}" in texts(notes_))
+        assert "is running in the background" not in texts(notes_)
+        # It isn't looked for any more.
+        await wait_until(pilot, lambda: not home._inflight)
+        looks = len(called(bridge, "background_run"))
+        await pilot.pause(0.3)
+        assert len(called(bridge, "background_run")) == looks
+        # Something newer from here takes its place.
+        await press_within(pilot, "u")
+        await wait_until(pilot, lambda: "in the background" not in texts(notes_))
+
+    run_app(app, scenario)
+
+
+def test_home_looks_for_no_run_while_it_shows_none(quick):
+    bridge = FakeBridge()
+    app, _, _ = make_app(bridge=bridge)
+
+    async def scenario(pilot):
+        await loaded(pilot, app)
+        await pilot.pause(0.3)
+        assert called(bridge, "background_run") == []
+
+    run_app(app, scenario)
+
+
+def test_home_keeps_looking_when_the_next_run_has_started_meanwhile(quick):
+    bridge = going_bridge(started_at="first")
+    app, _, _ = make_app(bridge=bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        bridge.status_data["run"] |= {"flow": "install", "started_at": "second"}
+        bridge.background_data = None  # seen between the two
+        await wait_until(pilot, lambda: "An install is running" in texts(home))
+        bridge.status_data["run"] |= {"state": "stopped", "go_on_with": "embeddington install"}
+        said = "The install in the background stopped before it finished."
+        await wait_until(pilot, lambda: said in texts(home))
+
+    run_app(app, scenario)
 
 
 # ---- a review ------------------------------------------------------------------------------
