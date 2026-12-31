@@ -972,6 +972,10 @@ then open an issue at https://github.com/whiffernet/embeddington/issues and atta
 file it writes. Passwords, tokens and keys are masked in that file, and your home folder and
 account name are hidden. [Read it before you post it](commands.md#the-verbs).
 
+From `embeddington stop --background`, it means that the run in the background hasn't stopped
+yet, or that it can't be stopped because an older version started it. The message says which.
+`embeddington status` says when it is over.
+
 From `install.sh --plan --json` or `--answers`, EMB-99 means the installer stopped before
 it finished, with no error of its own to name. The message gives its exit status, and
 the lines above it on the error output say what went wrong.

@@ -24,6 +24,7 @@ from types import SimpleNamespace
 import pytest
 
 from installer import background
+from installer.engine import history
 from installer.errors import SetupError
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -151,6 +152,7 @@ def test_start_returns_while_the_run_goes_on(runs):
     assert done["result"]["own_session"] is True
     assert done["result"]["progress"] == str(runs.state / "background" / "progress.jsonl")
     assert set(done) == {
+        "go_on_with",
         "flow",
         "state",
         "step",
@@ -668,3 +670,187 @@ def test_going_names_the_run_that_is_going_and_creates_nothing(runs):
     runs.go()
     runs.over()
     assert background.going(runs.state) is None
+
+
+# --- stop --------------------------------------------------------------------------------
+
+
+def _asked(runs):
+    """How many times the stand-in ``deaf`` was asked to end."""
+    path = runs.box / "asked"
+    return len(path.read_text()) if path.exists() else 0
+
+
+def _described(runs, **changed):
+    """Rewrite what ``run.lock`` says, in place: the lock is on this very file."""
+    path = runs.state / "background" / "run.lock"
+    doc = {k: v for k, v in {**json.loads(path.read_text()), **changed}.items() if v is not None}
+    path.write_text(json.dumps(doc))
+
+
+def test_stop_ends_the_run_and_says_which(runs):
+    runs.start("steps", "graph:start", flow="update")
+    runs.up()
+    gone = background.stop(runs.state)
+    assert (gone["flow"], gone["state"], gone["step"]) == ("update", "stopped", "graph")
+    assert gone == runs.read()
+    assert background.going(runs.state) is None
+    assert runs.start("wait")["already_running"] is False
+
+
+def test_stop_with_nothing_going_changes_and_creates_nothing(runs):
+    assert background.stop(runs.state) is None
+    assert not runs.state.exists()
+    runs.start("wait")
+    runs.go()
+    last = runs.over()
+    assert background.stop(runs.state) is None
+    assert runs.read() == last
+
+
+def test_stop_reaches_what_the_run_started_as_ctrl_c_does(runs):
+    runs.start("family")
+    runs.up()
+    background.stop(runs.state)
+    until((runs.box / "child-asked").exists, "the child being asked")
+
+
+def test_a_run_that_ends_by_itself_meanwhile_keeps_its_result(runs):
+    runs.start("ending")
+    runs.up()
+    gone = background.stop(runs.state)
+    assert gone["state"] == "finished" and gone["result"]["kind"] == "install-result"
+
+
+def test_a_run_that_does_not_end_in_time_says_so_and_is_asked_once(runs):
+    runs.start("deaf", flow="update")
+    runs.up()
+    for _ in range(2):  # the second must not cut short how it cleans up
+        with pytest.raises(SetupError) as caught:
+            background.stop(runs.state, wait=0.3)
+        assert "still ending" in caught.value.friendly and "update" in caught.value.friendly
+        assert "0.3" not in caught.value.friendly
+        assert "status" in caught.value.fix
+    assert _asked(runs) == 1 and runs.read()["state"] == "running"
+    runs.go()
+    assert background.stop(runs.state)["state"] == "finished"
+
+
+def test_two_stops_at_once_both_say_what_became_of_the_run(runs):
+    runs.start("ending")
+    runs.up()
+    said = []
+    threads = [
+        threading.Thread(target=lambda: said.append(background.stop(runs.state))) for _ in range(4)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(LIMIT)
+    assert len(said) == 4
+    assert {one["state"] for one in said if one is not None} == {"finished"}
+
+
+def test_a_run_that_an_older_version_started_goes_on(runs):
+    """It noted no process id."""
+    runs.start("deaf")
+    runs.up()
+    _described(runs, pid=None)
+    with pytest.raises(SetupError) as caught:
+        background.stop(runs.state, wait=0.3)
+    assert "older version" in caught.value.friendly and "still ending" not in caught.value.friendly
+    assert _asked(runs) == 0 and runs.read()["state"] == "running"
+
+
+@pytest.mark.parametrize("pid", [0, 1, -1, True, "7", 7.0, 2**40, "own", "child"])
+def test_only_the_runs_own_process_is_ever_signalled(runs, monkeypatch, pid):
+    """The file is in a private folder, but a number in it is still only a number."""
+    runs.start("family")
+    runs.up()
+    [run] = [int(p.name.split("-")[1]) for p in runs.box.glob("up-*")]
+    others = {"own": os.getpid(), "child": next(p for p in runs.pids() if p != run)}
+    _described(runs, pid=others.get(pid, pid))
+    sent = []
+    monkeypatch.setattr(os, "killpg", lambda *args: sent.append(args))
+    monkeypatch.setattr(os, "kill", lambda *args: sent.append(args))
+    try:
+        with pytest.raises(SetupError):
+            background.stop(runs.state, wait=0.2)
+        assert sent == []
+    finally:
+        monkeypatch.undo()
+
+
+def test_a_number_in_a_file_of_a_run_that_is_over_is_not_signalled(runs, monkeypatch):
+    runs.start("wait")
+    runs.go()
+    runs.over()
+    other = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    _described(runs, pid=other.pid)
+    assert background.stop(runs.state) is None and other.poll() is None
+
+
+def test_a_run_that_starts_right_after_the_stopped_one_is_left_alone(runs, monkeypatch):
+    runs.start("wait", flow="install")
+    runs.up()
+    real, begun = time.sleep, []
+
+    def sleep(seconds):
+        """Between two looks, the first run ends and another one starts."""
+        if not begun:
+            begun.append(1)
+            until(lambda: background.going(runs.state) is None, "the first run's end")
+            runs.start("deaf", flow="update")
+            runs.up(2)
+        real(seconds)
+
+    monkeypatch.setattr(background.time, "sleep", sleep)
+    gone = background.stop(runs.state, wait=5)
+    if begun:
+        assert (gone["flow"], gone["state"]) == ("install", None)
+        assert _asked(runs) == 0 and runs.read()["flow"] == "update"
+
+
+def test_a_state_folder_that_cannot_be_read_is_not_taken_for_no_run(runs):
+    runs.start("wait")
+    runs.up()
+    place = runs.state / "background"
+    place.chmod(0)
+    try:
+        if os.geteuid() == 0:
+            pytest.skip("root reads everything")
+        with pytest.raises(SetupError):
+            background.stop(runs.state)
+    finally:
+        place.chmod(0o700)
+
+
+@pytest.mark.parametrize(
+    "flow, copy, how",
+    [
+        ("update", False, "update --background"),
+        ("install", True, "install --answers {copy} --background"),
+        ("install", False, "install"),
+    ],
+)
+def test_a_stopped_run_says_how_to_go_on(runs, flow, copy, how):
+    runs.start("wait", flow=flow)
+    runs.up()
+    assert runs.read()["go_on_with"] is None
+    path = runs.state / "background" / "answers.json"
+    if copy:
+        path.write_text("{}")
+    gone = background.stop(runs.state)
+    assert gone["go_on_with"] == f"{OWN} " + how.format(copy=shlex.quote(str(path)))
+
+
+def test_a_real_update_that_is_stopped_closes_its_step_and_is_in_the_history(runs):
+    env = {"EMBEDDINGTON_HOME": str(runs.state), "HOME": str(runs.box)}
+    command = [sys.executable, "-m", "tests.installer.engine.stopped_run", "update", "json"]
+    background.start(runs.ctx(env=env), "update", command)
+    until(lambda: runs.read()["last_line"] == "ready", "the step")
+    gone = background.stop(runs.state)
+    assert (gone["flow"], gone["state"], gone["step"]) == ("update", "stopped", "stack")
+    assert gone["last_line"] == "Stopped. Run it again when you're ready."
+    [entry] = history.read(runs.state)
+    assert (entry["flow"], entry["stopped"]) == ("update", True)

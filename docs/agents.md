@@ -70,8 +70,8 @@ is, `number` of `of`; `last_line` is the last thing it said.
 
 The long steps are `stack` (gets the containers and the search model) and `graph` (gets the releases and loads
 them). A first install takes half an hour or so, and much longer on a slow computer. A step can be quiet for
-many minutes with nothing wrong. There is no percentage. Tell the person now and then which step it is on. In
-every step, where the shell doesn't find `embeddington`, use the full path that `check_with` has.
+many minutes with nothing wrong. Tell the person now and then which step it is on. If they want it stopped, run
+`embeddington stop --background --json`. Where the shell doesn't find `embeddington`, use `check_with`'s path.
 
 ## 6. Read the result
 

@@ -706,6 +706,8 @@ def spawned(monkeypatch):
     calls = []
 
     class Recorded:
+        pid = 1
+
         def __init__(self, command, **kwargs):
             calls.append(SimpleNamespace(command=command, env=kwargs["env"]))
 
@@ -948,3 +950,74 @@ def test_with_a_run_going_a_start_only_says_so(standin, monkeypatch, capfd, trou
     assert (code, doc) == (0, started_doc(standin, "update", already_running=True))
     assert planned == [] and cards.recent_cards(standin.ctx.state_dir()) == []
     assert len(standin.started) == 1
+
+
+# --- stop --background ---------------------------------------------------------------------
+
+
+def test_stop_background_ends_the_run_and_leaves_the_containers(standin, capfd):
+    run_json(["update", "--background", "--json"], standin.deps, capfd)
+    code, doc, _ = run_json(["stop", "--background", "--json"], standin.deps, capfd)
+    assert (code, doc["schema"], doc["kind"], doc["ok"]) == (0, 1, "stop-result", True)
+    assert (doc["run"]["flow"], doc["run"]["state"]) == ("update", "stopped")
+    assert doc["run"]["go_on_with"] == f"{OWN} update --background"
+    assert "status" not in doc
+    assert not [c for c in standin.ctx.run.calls if "docker" in c["cmd"]]
+
+
+def test_stop_background_with_nothing_going(machine, capfd):
+    m = machine()
+    code, doc, _ = run_json(["stop", "--background", "--json"], m.deps, capfd)
+    assert (code, doc) == (0, {"schema": 1, "kind": "stop-result", "ok": True, "run": None})
+    assert command.main(["stop", "--background"], deps=m.deps) == 0
+    said = m.ctx.console.file.getvalue()
+    assert said == "No install or update is running in the background. Nothing was stopped.\n"
+    assert not [c for c in m.ctx.run.calls if "docker" in c["cmd"]]
+
+
+def test_stop_background_in_words(standin, capfd):
+    assert command.main(["update", "--background"], deps=standin.deps) == 0
+    standin.ctx.console.file.truncate(0)
+    standin.ctx.console.file.seek(0)
+    assert command.main(["stop", "--background"], deps=standin.deps) == 0
+    assert standin.ctx.console.file.getvalue().splitlines() == [
+        "Stopping the update in the background. This can take a minute.",
+        "The update has stopped. The containers were left as they are.",
+        f"To go on with it, run: {OWN} update --background",
+    ]
+
+
+@pytest.mark.parametrize("ok", [True, False])
+def test_stop_background_does_not_claim_a_run_that_ended_by_itself(machine, monkeypatch, capfd, ok):
+    m = machine()
+    ended = {"flow": "install", "state": "finished", "result": {"ok": ok, "status": {}}}
+    monkeypatch.setattr(background, "stop", lambda _state: {**ended, "go_on_with": None})
+    assert command.main(["stop", "--background"], deps=m.deps) == 0
+    said = m.ctx.console.file.getvalue().splitlines()
+    assert said[0] == "The install had ended by itself before it could be stopped."
+    assert said[1:] == [f"To see how it went, run: {OWN} status"]
+    _, doc, _ = run_json(["stop", "--background", "--json"], m.deps, capfd)
+    assert doc["run"]["result"] == {"ok": ok}
+
+
+def test_stop_background_that_takes_too_long_is_an_error_card(machine, monkeypatch, capfd):
+    m = machine()
+
+    def stop(_state):
+        raise SetupError("EMB-99", "The update is still ending.", "Look again.")
+
+    monkeypatch.setattr(background, "stop", stop)
+    code, doc, _ = run_json(["stop", "--background", "--json"], m.deps, capfd)
+    assert (code, doc["kind"]) == (1, "stop-result")
+    assert doc["error"]["summary"] == "The update is still ending."
+
+
+def test_the_command_to_go_on_with_an_install_gives_the_same_answers(standin, capfd):
+    answers = ["--answer", "updates=off"]
+    run_json(["install", *answers, "--background", "--json"], standin.deps, capfd)
+    kept = copy_of(standin).read_text()
+    _, doc, _ = run_json(["stop", "--background", "--json"], standin.deps, capfd)
+    argv = shlex.split(doc["run"]["go_on_with"])[1:]
+    code, again, _ = run_json([*argv, "--json"], standin.deps, capfd)
+    assert (code, again["already_running"]) == (0, False)
+    assert copy_of(standin).read_text() == kept

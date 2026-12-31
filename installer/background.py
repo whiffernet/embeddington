@@ -5,6 +5,9 @@ own and comes back to ask about it. Everything is in ``<state_dir>/background``.
 there is both the lock and the run's description: the run holds the kernel lock for its whole
 life, so "running" is never read from a process id and a killed run can't look alive.
 
+`stop` ends a run the way Ctrl-C does. It needs the process id, which the start notes in
+``run.lock``, and believes it only while the lock is held.
+
 Looking at that lock takes it for an instant, which a start would take for a run. So starting
 and reading each hold a lock on the folder itself while they do it.
 """
@@ -16,8 +19,10 @@ import fcntl
 import json
 import os
 import re
+import signal
 import subprocess
 import threading
+import time
 from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,6 +37,8 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 _ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?)")
 TAIL_BYTES = 65_536
 _LINE_LIMIT = 200
+# Seconds between two looks at whether a run that was asked to stop has ended.
+_LOOK_EVERY = 0.1
 
 
 def place_in(state_dir: Path) -> Path:
@@ -180,6 +187,114 @@ def going(state_dir: Path) -> dict | None:
     return None
 
 
+def stop(state_dir: Path, *, wait: float = 60) -> dict | None:
+    """End the run that is going, as Ctrl-C would, and wait until it has ended.
+
+    A run is asked once. Asking again would only reach what it runs to clean up behind itself,
+    so a second stop just waits.
+
+    Args:
+        state_dir: The install's state directory. Nothing is created in it.
+        wait: Seconds to wait for its end.
+
+    Returns:
+        None when no run was going. Otherwise what `read` says about that run: ``stopped``, or
+        ``finished`` when it got to its end by itself first. When another run has started since,
+        only its ``flow`` is known and ``state`` is None.
+
+    Raises:
+        SetupError: EMB-99. It is still ending; or which process it is isn't known, and it goes
+            on; or that can't be told.
+    """
+    place = place_in(state_dir)
+    try:
+        asked = _ask_to_stop(place)
+        if asked is None:
+            return None
+        deadline = time.monotonic() + wait
+        while _is_going(place, asked):
+            if time.monotonic() >= deadline:
+                raise _still_ending(asked)
+            time.sleep(_LOOK_EVERY)
+    except (FileNotFoundError, NotADirectoryError):
+        return None  # no folder: there never was a run
+    except OSError as exc:
+        raise SetupError(
+            "EMB-99",
+            f"Couldn't stop the run in the background: {exc}",
+            f"Check that {place} can be read and written, then try again.",
+        ) from exc
+    run = read(state_dir)
+    if run and run["state"] != "running" and run["started_at"] == asked.get("started_at"):
+        return run
+    return {
+        **dict.fromkeys(run or ("state",)),
+        "flow": _text(asked.get("flow")),
+        "log": str(runlog.log_path(state_dir)),
+    }
+
+
+def _ask_to_stop(place: Path) -> dict | None:
+    """Send the run SIGTERM unless it had it already; its description, or None without a run."""
+    with _gate(place, fcntl.LOCK_EX):  # no other run can start, nor another stop ask
+        if _outcome(place).get("state") != "running":
+            return None
+        described = _description(place)
+        if described.get("stopping") is True:
+            return described
+        pid = described.get("pid")
+        if not _leads_a_session(pid):
+            raise SetupError(
+                "EMB-99",
+                f"Can't stop {_called(described)}: it didn't note which process it is. An older "
+                "version may have started it. It goes on.",
+                f"Let it finish. To see how it is going, run: {path_shim.own_command('status')}",
+            )
+        # The whole group, as Ctrl-C and the app's Stop do: git and the container runtime's
+        # commands clean up behind themselves.
+        with contextlib.suppress(ProcessLookupError):  # it has just ended
+            os.killpg(pid, signal.SIGTERM)
+        described["stopping"] = True
+        with contextlib.suppress(OSError), open(place / "run.lock", "r+b") as f:
+            f.write(json.dumps(described).encode())  # longer than what was there
+        return described
+
+
+def _leads_a_session(pid: object) -> bool:
+    """Whether ``pid`` can be a run's: `_spawn` gives each a session of its own."""
+    if type(pid) is not int or pid <= 1:
+        return False
+    try:
+        return os.getsid(pid) == pid != os.getsid(0)
+    except (OSError, OverflowError):
+        return False
+
+
+def _is_going(place: Path, asked: dict) -> bool:
+    """Whether the run that was asked to stop still holds the lock."""
+    with _gate(place, fcntl.LOCK_SH):
+        if _outcome(place).get("state") != "running":
+            return False
+        now = _description(place)
+        return all(now.get(key) == asked.get(key) for key in ("pid", "started_at"))
+
+
+def _called(described: dict) -> str:
+    flow = _text(described.get("flow"))
+    return f"the {flow} in the background" if flow else "the run in the background"
+
+
+def _still_ending(described: dict) -> SetupError:
+    called = _called(described)
+    return SetupError(
+        "EMB-99",
+        f"{called[0].upper()}{called[1:]} was asked to stop, and is still ending. It finishes "
+        "what it can't leave half done.",
+        "Give it a few minutes. To see whether it has ended, run: "
+        f"{path_shim.own_command('status')}",
+    )
+
+
 def _spawn(ctx, place: Path, lock: int, flow: str, command: list[str]) -> None:
     """Describe the run in the locked file, give it new files, and start it."""
     os.fchmod(lock, 0o600)
@@ -212,6 +327,9 @@ def _spawn(ctx, place: Path, lock: int, flow: str, command: list[str]) -> None:
                 f"Check that {command[0]} exists and can be run, then run it again.",
                 rerun=True,
             ) from exc
+    described["pid"] = run.pid
+    with contextlib.suppress(OSError):  # it is going all the same, only `stop` can't end it
+        os.pwrite(lock, json.dumps(described).encode(), 0)
     # Waited for on the side: a dropped Popen that still runs warns, and stays a zombie in a
     # caller that lives on. A caller that exits just drops the thread; the run goes on.
     with contextlib.suppress(RuntimeError):  # no thread to be had; the run is going all the same
@@ -238,15 +356,16 @@ def read(state_dir: Path) -> dict | None:
     Returns:
         None when there never was a background run. Otherwise a dict with ``flow``,
         ``state`` (``running``, ``finished`` or ``stopped``), ``step``, ``number``, ``of``,
-        ``started_at``, ``finished_at``, ``last_line``, ``log`` and ``result``. What can't
-        be read is None. It never raises.
+        ``started_at``, ``finished_at``, ``last_line``, ``log``, ``result`` and
+        ``go_on_with`` (for a stopped run, the command that goes on with it). What can't be
+        read is None. It never raises.
     """
     place = place_in(state_dir)
     run = dict.fromkeys(
         ("flow", "state", "step", "number", "of", "started_at", "finished_at", "last_line")
     )
     run["log"] = str(runlog.log_path(state_dir))
-    run["result"] = None
+    run["result"] = run["go_on_with"] = None
     try:
         (place / "run.lock").stat()
     except (FileNotFoundError, NotADirectoryError):
@@ -265,8 +384,20 @@ def read(state_dir: Path) -> dict | None:
         run.update(_outcome(place))
         run.update(_step(place))
         tail = _last_line(place / "output.log")
+        if run["state"] == "stopped":
+            run["go_on_with"] = _go_on_with(place, run["flow"])
     run["last_line"], run["result"] = _masked(tail, run["result"])
     return run
+
+
+def _go_on_with(place: Path, flow: str | None) -> str:
+    """The command that starts a stopped run again: with its own answers, for an install."""
+    if flow == "update":
+        return path_shim.own_command("update", "--background")
+    answers = place / "answers.json"
+    if answers.is_file():
+        return path_shim.own_command("install", "--answers", str(answers), "--background")
+    return path_shim.own_command("install")
 
 
 def _outcome(place: Path) -> dict:

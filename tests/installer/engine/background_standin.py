@@ -12,6 +12,10 @@ Every mode that is a run first writes ``pid-PID`` there, so the test can end it.
     turn              report ``check``, say ``early``, wait for ``go``, then ``receipt``, ``late``
     start             start a background run of ``wait`` and print the ``run-started`` document;
                       ``start hold`` then stays, as a shell on a terminal does
+    deaf              count each SIGTERM in ``asked`` and go on, then ``wait``
+    ending            on SIGTERM print a result and end, as a run at its very end does
+    family            start a process that writes ``child-asked`` when it gets SIGTERM, ``wait``
+    heir              what ``family`` starts
     ignore-go         wait 60 s at most; what ``leave`` leaves behind
     write-on          what ``noisy`` leaves behind: write, and count the rounds in ``rounds``
 """
@@ -97,6 +101,23 @@ def main(mode, *args):
     if mode == "write-on":
         write_on()
         return
+    if mode == "heir":
+        signal.signal(signal.SIGTERM, lambda *_: ((FOLDER / "child-asked").touch(), sys.exit(0)))
+        (FOLDER / "heir-up").touch()
+        until(None)
+    if mode == "family":
+        left = subprocess.Popen([sys.executable, __file__, "heir"])
+        (FOLDER / f"pid-{left.pid}").touch()
+        until("heir-up")
+    if mode == "deaf":
+
+        def count(*_args):
+            with open(FOLDER / "asked", "a") as f:
+                f.write("x")
+
+        signal.signal(signal.SIGTERM, count)
+    if mode == "ending":
+        signal.signal(signal.SIGTERM, lambda *_: (FOLDER / "go").touch())
     if mode == "noisy":
         left = subprocess.Popen([sys.executable, __file__, "write-on"])
         (FOLDER / f"pid-{left.pid}").touch()

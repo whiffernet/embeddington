@@ -85,7 +85,7 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   `state` (`running`, `finished`, or `stopped` when it ended without a result), the `step` it is
   on (`number` of `of`), `last_line` (the last thing it said, secrets masked), `started_at`,
   `finished_at`, `log`, and once it has finished its `result`: the document it would have printed,
-  without the `status`.
+  without the `status`. When it was stopped, `go_on_with` is the command that goes on with it.
 - `embeddington check` (`--json`): the health check. Changes nothing; exit 0 when healthy.
   On an install that holds releases, the `cursor` row reads "every held release has a
   cursor" or names the ones that don't. Three rows are advisory and never change the exit
@@ -103,7 +103,12 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   `--yes`: no container runtime is installed, no shell profile is edited, Claude Desktop is not
   touched. `embeddington update --background` starts the unattended update and returns at once;
   it goes on when you close the terminal.
-- `embeddington stop` (`--json`): stop the containers. Your data stays.
+- `embeddington stop` (`--json`): stop the containers. Your data stays. With `--background` it
+  stops the install or update that runs in the background instead, and leaves the containers
+  alone. It ends that run the way Ctrl-C would, and waits up to a minute for it. Under `--json`,
+  `run` is what `status` says about the run it stopped, or `null` when none was going (exit 0
+  too), and there is no `status`. A run that got to its end by itself first is `finished` in
+  there. If it is still ending after that minute, you get an error card, and it goes on ending.
 - `embeddington install` (`--yes`, `--plan`, `--answers FILE`, `--answer KEY=VALUE`,
   `--background`, `--json`, `--plain`): with no flags it opens the app on the install flow (`--plain`: the
   wizard). `--plan` prints what an install would do and changes nothing; it wins over the

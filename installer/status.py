@@ -526,6 +526,8 @@ def _render_run(console, run):
         f"  Run:      [red]✗[/red] the last background {escape(flow)} {how}; "
         f"see {escape(run['log'])}"
     )
+    if run["state"] == "stopped" and run.get("go_on_with"):
+        console.print(f"            To go on, run: {escape(run['go_on_with'])}", soft_wrap=True)
 
 
 def _render_claude_code(console, claude):

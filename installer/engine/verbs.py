@@ -545,6 +545,46 @@ def update_background_verb(args, ctx):
     return _say_started(args, ctx, started)
 
 
+def stop_background_verb(args, ctx):
+    """End the run that is going in the background (``stop --background``). No container stops.
+
+    Args:
+        args: Parsed arguments: ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        0 when the run has ended or none was going, 1 on an error card (EMB-99 when it is
+        still ending after a minute, or can't be stopped).
+    """
+    state_dir = ctx.state_dir()
+    going = background.going(state_dir)
+    if going is not None and not args.json:
+        _say(
+            ctx, f"Stopping the {going['flow'] or 'run'} in the background. This can take a minute."
+        )
+    try:
+        run = background.stop(state_dir)
+    except SetupError as err:
+        return _fail(ctx, args, err, "stop-result")
+    if args.json:
+        if run and run.get("result"):  # as `status` has it: without its own, older picture
+            run["result"] = {k: v for k, v in run["result"].items() if k != "status"}
+        jsonout.emit({"schema": 1, "kind": "stop-result", "ok": True, "run": run})
+        return jsonout.EXIT_OK
+    if run is None:
+        _say(ctx, "No install or update is running in the background. Nothing was stopped.")
+        return jsonout.EXIT_OK
+    called = f"The {run['flow'] or 'run'}"
+    if run["state"] == "finished":
+        _say(ctx, f"{called} had ended by itself before it could be stopped.")
+        _say(ctx, f"To see how it went, run: {path_shim.own_command('status')}")
+        return jsonout.EXIT_OK
+    _say(ctx, f"{called} has stopped. The containers were left as they are.")
+    if run["go_on_with"]:
+        _say(ctx, f"To go on with it, run: {run['go_on_with']}")
+    return jsonout.EXIT_OK
+
+
 def _say_started(args, ctx, started):
     """Print the ``run-started`` document, or the same in two lines; return exit 0."""
     if args.json:
