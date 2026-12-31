@@ -312,6 +312,13 @@ def _cmd_update(args):
     except updater.BaselineRefused as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 3
+    except lexical_index.LexicalIndexError as exc:
+        print(
+            f"error: the search index isn't complete: {exc}\n"
+            "  Fix: check that Qdrant is running, then run the update again.",
+            file=sys.stderr,
+        )
+        return 1
     print(_format_update(result))
     return 0
 
