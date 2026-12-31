@@ -252,7 +252,9 @@ def _use_option(best, case):
         reason = f"it's running and answered in {best.answer_ms} ms"
         return Option("use", f"Use {name}", True, reason, evidence)
     if answers:
-        reason = f"it's running, but docker is set to use something else. {_said(case)}"
+        reason = "it's running, but docker is set to use something else"
+        select = docker_case.how_to_select(case, best.context)
+        reason = f"{reason}: {select}" if select else f"{reason}. {_said(case)}"
         return Option("use", f"Use {name} (select it first)", True, reason, evidence)
     start = best.name != "unknown" if case is None else not case.install_first
     if case is not None and case.name != "unknown":
@@ -269,8 +271,11 @@ def _use_option(best, case):
                 "use", f"Use {name} (it runs, but refuses your user)", start, reason, evidence
             )
     if case is not None and case.install_first:
-        # Not the default, but a runtime can be somewhere that nobody thought of.
-        reason = f"{docker_case.words(case)[0]} Choose this if you have one somewhere else"
+        # Not the default, but either can be somewhere that nobody thought of.
+        elsewhere = "Choose this if you have one somewhere else"
+        if case.way == docker_case.GET_COMMAND:
+            elsewhere = "Choose this if you have the command somewhere else"
+        reason = f"{docker_case.words(case)[0]} {elsewhere}"
         return Option("use", f"Use {name} all the same", False, reason, evidence)
     how = "start and select it first"
     if case is None or case.way != docker_case.SELECT:
@@ -722,7 +727,7 @@ def _as_it_is_now(plan, qid, value):
     for_this_one = ("install:orbstack", "install:colima")
     if platform != "darwin":
         for_this_one = ("install:docker-engine",)
-    return "use" if value in for_this_one else value
+    return "use" if value in for_this_one and "use" in offered else value
 
 
 def parse_answers(plan, items=None, path=None):

@@ -76,11 +76,14 @@ COMPUTERS = {
     "linux-far-context": C("linux", USE, "`far`", {"far": FAR, "default": ENGINE}),
     "linux-far-not-current": C("linux", USE, "`far`", {"default": ENGINE, "far": FAR}),
     "linux-far-up": C("linux", USE, contexts={"far": UP, "default": ENGINE}),
+    # The context alone: how to start it isn't known, so no command is named.
     "linux-rootless": C(
-        "linux", USE, "systemctl --user start docker", {"rootless": ROOTLESS, "default": ENGINE}
+        "linux", USE, "start your own docker without root",
+        {"rootless": ROOTLESS, "default": ENGINE},
     ),
     "linux-rootless-not-current": C(
-        "linux", USE, "systemctl --user start docker", {"default": ENGINE, "rootless": ROOTLESS}
+        "linux", USE, "start your own docker without root",
+        {"default": ENGINE, "rootless": ROOTLESS},
     ),
     "linux-rootless-by-its-service": C(
         "linux", USE, "systemctl --user start docker",
@@ -283,7 +286,8 @@ def test_a_sign_is_said_with_the_install_as_the_other_way(at, name):
     _doc, question = planned(at(name))
     values = [o["value"] for o in question["options"]]
     _queued, said = wizard(at(name))
-    signs = (DOCKERD, "/var/run/docker.sock", "/lib/systemd/system/docker.service")
+    # Its socket alone doesn't tell how it is started.
+    signs = (DOCKERD, "/lib/systemd/system/docker.service")
     engine = any(f in COMPUTERS[name].files for f in signs)
     if COMPUTERS[name].platform != "darwin":
         assert (INSTALL_ENGINE in values) is (DOCKERD not in COMPUTERS[name].files)

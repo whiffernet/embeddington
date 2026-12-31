@@ -91,6 +91,7 @@ COMPUTERS = {
     "wsl-desktop": (lambda: Docker(down(ENGINE)), "wsl2", [WSL]),
     "wsl-desktop-gone-from-path": (lambda: Docker("", binary=None), "wsl2", [WSL]),
     "unsure": (lambda: Docker(down(ENGINE)), "linux", ["/var/run/docker.sock"]),
+    "service": (lambda: Docker(down(ENGINE)), "linux", ["/lib/systemd/system/docker.service"]),
 }
 REFUSED = ["refused", "refused-20.10"]
 WINDOWS = ["wsl-desktop", "wsl-desktop-gone-from-path"]
@@ -129,6 +130,7 @@ def runtime_question(ctx):
         ("refused", "use", []),
         ("refused-20.10", "use", []),
         ("unsure", "use", ["install:docker-engine"]),
+        ("service", "use", ["install:docker-engine"]),
         ("wsl-desktop", "use", ["install:docker-engine"]),
         ("wsl-desktop-gone-from-path", "use", ["install:docker-engine"]),
     ],
@@ -234,7 +236,7 @@ def test_the_wizard_does_not_wait_for_what_it_cannot_see(ctx_factory):
     assert caught.value.code == "EMB-21" and "unset DOCKER_HOST" in caught.value.fix
 
 
-@pytest.mark.parametrize("name", ["stopped", "unsure"])
+@pytest.mark.parametrize("name", ["stopped", "service"])
 def test_the_wizard_still_offers_to_start_an_engine_that_may_only_be_stopped(at, name):
     said, err, _ = wizard(at(name), "n", "")
     assert "sudo service docker start" in said and "apt-get" not in said and err.code == "EMB-21"

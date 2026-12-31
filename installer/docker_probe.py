@@ -283,7 +283,9 @@ def _with_the_case(ctx, runtimes, first):
                 detail = "not found, though docker still has a context for it"
             rt = replace(rt, gone=True, detail=detail)
         out.append(rt)
-    return [replace(out[0], case=case), *out[1:]]
+    # Only a Docker that the group is for refuses a user in the sense of `Runtime.refuses_user`.
+    refuses = out[0].refuses_user and case.way == docker_case.JOIN_GROUP
+    return [replace(out[0], case=case, refuses_user=refuses), *out[1:]]
 
 
 def case_in(runtimes):

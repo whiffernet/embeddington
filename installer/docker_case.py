@@ -11,7 +11,7 @@ Nothing here runs a command, and nothing here is asked while a runtime answers.
 import os
 import re
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 RC_TIMEOUT = 124  # `docker_probe.docker_info` gives it for a docker that didn't answer in time
@@ -91,18 +91,25 @@ class Setting:
         name: The runtime, a key of `RUNTIME_NAMES`; None when it is none that is known here.
         elsewhere: True for an address or a context that no runtime on this computer has.
         context: The docker context in use, when it is known.
-        variable: ``DOCKER_HOST`` or ``DOCKER_CONTEXT`` when that decides; it beats
-            ``docker context use``.
+        variables: Those of ``DOCKER_HOST`` and ``DOCKER_CONTEXT`` that are set, in the order in
+            which they count; each of them beats ``docker context use``.
         default: True when nobody chose anything: docker asks its default socket.
         maybe: True when it can't be ruled out that this is somewhere, on or off this computer.
+        address: Where Podman's socket is, when it is that.
     """
 
     name: str | None = None
     elsewhere: bool = False
     context: str | None = None
-    variable: str | None = None
+    variables: tuple[str, ...] = ()
     default: bool = False
     maybe: bool = False
+    address: str = ""
+
+    @property
+    def variable(self):
+        """The variable that decides, or None."""
+        return self.variables[0] if self.variables else None
 
     @property
     def told(self):
@@ -120,11 +127,16 @@ class Setting:
     def label(self):
         """What docker is set to use, as a noun phrase."""
         if self.variable == "DOCKER_HOST":
-            return "the address in DOCKER_HOST"
+            whose = "Podman's address" if self.name == "podman" else "the address"
+            return f"{whose} in DOCKER_HOST"
         if self.elsewhere or self.name is None:
-            named = f"the docker context `{self.context}`" if self.context else "another address"
-            return f"{named}, from DOCKER_CONTEXT" if self.variable else named
-        return runtime_name(self.name)
+            named = f"the context `{self.context}`" if self.context else "another address"
+            return f"{named} from DOCKER_CONTEXT" if self.variable else named
+        if self.name == "podman":
+            return "Podman, where docker's own socket leads"
+        return (
+            "your own Docker without root" if self.name == "rootless" else runtime_name(self.name)
+        )
 
 
 @dataclass(frozen=True)
@@ -154,6 +166,8 @@ class Case:
         installed: The runtimes on this computer, those a person would use first in front.
         hints: What points to others.
         command: Where the docker command is, for `ADD_TO_PATH`.
+        starts: How to start those whose way to start depends on what is on this computer.
+        brew: Whether Homebrew is here, for what a Mac gets with it.
     """
 
     way: str
@@ -162,6 +176,8 @@ class Case:
     installed: tuple[str, ...] = ()
     hints: tuple[Hint, ...] = ()
     command: str | None = None
+    starts: dict[str, str] = field(default_factory=dict)
+    brew: bool = True
 
     @property
     def names(self):
@@ -180,7 +196,10 @@ class Case:
     def name(self):
         """The runtime that the way is about, or ``unknown`` when that can't be told."""
         names = [name for name in dict.fromkeys(self.names) if name]
-        return names[0] if names and (self.way == SELECT or len(names) == 1) else "unknown"
+        chosen = self.way == LOOK and self.setting and names[:1] == [self.setting.name]
+        if names and (self.way == SELECT or chosen or len(names) == 1):
+            return names[0]
+        return "unknown"
 
     @property
     def others(self):
@@ -215,10 +234,18 @@ class Case:
         """True when starting Docker Engine is what to try, here on this computer."""
         if self.platform in _MAC or self.setting is None or self.others:
             return False
+        if self.way == LOOK and "`" not in self.starts.get("docker-engine", ""):
+            return False  # nothing here is known to start it
         names = self.names or ("unknown",)
         ways = {START: "docker-engine", LOOK: "docker-engine", UNSURE: names[0]}
         engine = names[0] in ("docker-engine", "unknown")
         return engine and names == (ways.get(self.way),)
+
+    @property
+    def has_group(self):
+        """True where the docker group decides who may use what docker is set to use."""
+        podman = self.setting is not None and self.setting.name == "podman"
+        return self.platform not in _MAC and not podman
 
     @property
     def says_more(self):
@@ -337,6 +364,8 @@ _ENGINE_FILES = (
     "/usr/local/bin/dockerd",
     "/snap/docker/current/bin/dockerd",
 )
+# What starts a Docker without root, in the home folder.
+_OWN_SERVICE = ".config/systemd/user/docker.service"
 # What starts the engine. It can be left behind, and then starting it does nothing. (`apt remove`
 # leaves /etc/init.d/docker, which therefore isn't even a hint.)
 _ENGINE_SERVICES = (
@@ -466,6 +495,28 @@ def _on_windows(pc, binary=None):
     return []
 
 
+def _own_program(pc):
+    """The program that starts a Docker without root, or None. It needs a dockerd."""
+    name = "dockerd-rootless.sh"
+    if not (pc.which("dockerd") or pc.has(pc.home / "bin/dockerd", *_ENGINE_FILES)):
+        return None
+    if pc.which(name):
+        return name
+    at_home = pc.home / "bin" / name
+    return str(at_home) if pc.has(at_home) else None
+
+
+def _has_the_engine(pc):
+    """Whether Docker Engine is here. The one in a home folder is Docker without root's."""
+    path = pc.which("dockerd")
+    if pc.has(*_ENGINE_FILES) or path in _ENGINE_FILES:
+        return True
+    if not path:
+        return False
+    folder = Path(path).parent
+    return pc.home not in folder.parents and not pc.has(folder / "dockerd-rootless.sh")
+
+
 def _is_installed(pc, name, binary=None):
     """Whether a runtime is on this computer, by its files."""
     if name == "colima":
@@ -483,9 +534,12 @@ def _is_installed(pc, name, binary=None):
             )
         )
     if name == "docker-engine":
-        return bool(pc.which("dockerd")) or pc.has(*_ENGINE_FILES)
-    if name == "rootless":  # it makes its socket when it starts, and nothing else is proof
-        return pc.has(f"{pc.runtime_dir()}/docker.sock")
+        return _has_the_engine(pc)
+    if name == "rootless":  # it makes its socket when it starts
+        # The engine's package has the program too, for whoever wants to set it up.
+        set_up = pc.has(pc.home / _OWN_SERVICE) or not _has_the_engine(pc)
+        program = _own_program(pc) is not None
+        return (program and set_up) or pc.has(f"{pc.runtime_dir()}/docker.sock")
     if pc.platform == "wsl2":
         return name in _on_windows(pc, binary)
     return name in ("docker-desktop", "rancher-desktop") and pc.has(f"/opt/{name}")
@@ -521,31 +575,64 @@ def _hints(pc, contexts, installed):
         add("unknown", "docker, which didn't list its contexts in time")
     listed = [name for name, _current in contexts or ()]
     if pc.platform not in _MAC:
-        files = (
-            pc.home / ".config/systemd/user/docker.service",
-            pc.home / "bin/dockerd-rootless.sh",
-        )
-        if "rootless" in listed or pc.which("dockerd-rootless.sh") or pc.has(*files):
+        if "rootless" in listed or pc.has(pc.home / _OWN_SERVICE):
             add("rootless", "a Docker without root, of your own user")
-        if pc.has(*_ENGINE_SOCKETS):
+        if pc.has(*_ENGINE_SOCKETS) and "podman" not in _leads_to(_ENGINE_SOCKETS[0]):
             add("docker-engine", "the socket of Docker Engine")
         elif pc.has(*_ENGINE_SERVICES):
             add("docker-engine", "the service file of Docker Engine")
     for context in listed:
         name = _name_runtime(context, "", pc.platform)
         if context not in ("default", "rootless") and not _can_be_ruled_out(pc.platform, name):
-            add(name, f"the docker context `{context}`", context)
+            add(name, f"the context `{context}`", context)
     for name, folder in (("rancher-desktop", ".rd"), ("docker-desktop", ".docker/desktop")):
         if pc.has(pc.home / folder):
             add(name, f"a folder of {runtime_name(name)}, ~/{folder}")
     if pc.which("podman"):
-        add("podman", "Podman, which embeddington doesn't support by itself")
+        add("podman", "Podman, which embeddington can't use by itself")
     for command in pc.commands():
         drive = pc.platform == "wsl2" and _A_WINDOWS_DRIVE.search(command)
         if (".app/" in command or drive) and not installed:
             whose = "Windows" if drive else "an app"
             add("unknown", f"your docker command, which belongs to {whose}: {command}")
     return tuple(found)
+
+
+def _starts(pc, setting, reply, installed):
+    """How to start those for which that depends on what is here; see `Case.starts`.
+
+    A command is named only when what it starts was seen.
+    """
+    starts = {"docker-engine": "Start Docker Engine"}
+    if "docker-engine" in installed or pc.has(*_ENGINE_SERVICES):
+        starts["docker-engine"] += f" with {START_ENGINE}"
+    if pc.has(pc.home / _OWN_SERVICE):
+        starts["rootless"] = (
+            "Start your own Docker without root with `systemctl --user start docker`"
+        )
+    elif program := _own_program(pc):
+        starts["rootless"] = f"Start your own Docker without root with `{program}`"
+    if not pc.which("podman"):
+        return starts
+    set_it = (
+        "start its own socket for your user with `systemctl --user start podman.socket`, and set "
+        "DOCKER_HOST to that socket"
+    )
+    if pc.platform in _MAC:
+        set_it = (
+            "start it with `podman machine start`, and set DOCKER_HOST to the address that it shows"
+        )
+    starts["podman"] = f"If docker should use Podman, {set_it}"
+    if setting and setting.name == "podman" and reply != "refused":
+        user = setting.address.startswith("/run/user/")
+        starts["podman"] = "Start Podman's socket with " + (
+            "`systemctl --user start podman.socket`"
+            if user
+            else "`sudo systemctl start podman.socket`"
+        )
+        if pc.platform in _MAC:
+            starts["podman"] = "Start Podman with `podman machine start`"
+    return starts
 
 
 # --- what docker is set to use, and how that answered ----------------------------------------
@@ -561,18 +648,23 @@ def _setting(pc, said, contexts, binary=None):
     """What docker is set to use, by its environment, its context and the address it tried."""
     host = pc.env.get("DOCKER_HOST", "").strip()
     named = pc.env.get("DOCKER_CONTEXT", "").strip()
-    variable = "DOCKER_HOST" if host else "DOCKER_CONTEXT" if named else None
+    variables = tuple(name for name in ("DOCKER_HOST", "DOCKER_CONTEXT") if pc.env.get(name))
     current = next((name for name, current in contexts or () if current), None)
     context = None if host else named or current
     tried = _ADDRESS.search(said) if says_why(said) else None  # its own words come first
     address = host or (tried.group(0) if tried else "")
-    chosen = {"context": context, "variable": variable}
+    chosen = {"context": context, "variables": variables}
 
+    default = not host and context in (None, "default")
+    socket = address.removeprefix("unix://")
+    at_engine = socket in _ENGINE_SOCKETS
+    leads = _leads_to(socket) if at_engine else socket
+    if "podman" in leads:
+        return Setting("podman", maybe=True, default=default, address=leads, **chosen)
     if context == "rootless" or "/run/user/" in address:
         return Setting("rootless", maybe=True, **chosen)
     if address and not address.startswith("unix://"):
         return Setting(elsewhere=True, maybe=True, **chosen)
-    at_engine = address.removeprefix("unix://") in _ENGINE_SOCKETS
     name = _name_runtime(context, "", pc.platform)
     if name == "docker-engine" and address and not at_engine:
         name = "unknown"  # the default context, with an address from somewhere else
@@ -584,11 +676,11 @@ def _setting(pc, said, contexts, binary=None):
         name = "docker-engine"
     if name == "docker-engine":
         name = _engine_or_windows(pc, binary)
-        return Setting(name, default=not variable and context in (None, "default"), **chosen)
+        return Setting(name, default=default, **chosen)
     if name != "unknown":
         return Setting(name, maybe=not _can_be_ruled_out(pc.platform, name), **chosen)
     if at_engine:  # on a Mac, a link that a runtime makes when it starts
-        return Setting(default=not variable and context in (None, "default"), **chosen)
+        return Setting(default=default, **chosen)
     if address or context not in (None, "default"):
         return Setting(elsewhere=True, maybe=True, **chosen)
     return Setting(**chosen)
@@ -675,7 +767,7 @@ def _way(platform, here, setting, reply, installed, hints):
             return GET_COMMAND
         app = any(_brings_the_command(hint.name, platform) for hint in hints)
         return LOOK if app else INSTALL
-    if reply == "refused":
+    if reply == "refused" and setting.name != "podman":  # only root may use the system's Podman
         return JOIN_GROUP
     if platform == "wsl2" and setting.name in _ON_WINDOWS and setting.name in installed:
         return START
@@ -683,6 +775,8 @@ def _way(platform, here, setting, reply, installed, hints):
         return UNSURE
     if setting.name in installed:
         return START
+    if setting.name in ("rootless", "podman") and any(h.name == setting.name for h in hints):
+        return LOOK  # a person's own choice, of which something is here
     if installed:
         return SELECT
     if setting.maybe or hints:
@@ -727,9 +821,12 @@ def case_of(
     setting = _setting(pc, said, listed, binary) if here else None
     if platform not in _MAC and refuses_this_user(said):
         reply = "refused"  # so it runs, wherever its files are
-        installed = tuple(dict.fromkeys((setting.name or "docker-engine", *installed)))
+        if setting and setting.name != "podman":
+            installed = tuple(dict.fromkeys((setting.name or "docker-engine", *installed)))
     elif rc == RC_TIMEOUT:
         reply = "late"
+    elif setting and setting.name == "podman" and "permission denied" in low:
+        reply = "refused"
     else:
         reply = "down" if any(words in low for words in _NO_ANSWER) else "unclear"
     way = _way(platform, here, setting, reply, installed, hints)
@@ -740,7 +837,9 @@ def case_of(
         hints = (Hint(setting.name or "unknown", sign, own), *rest)
     if way == LOOK and not here:
         hints = tuple(hint for hint in hints if _brings_the_command(hint.name, platform))
-    return Case(way, platform, setting, installed, hints)
+    starts = _starts(pc, setting, reply, installed)
+    brew = bool(which("brew"))
+    return Case(way, platform, setting, installed, hints, starts=starts, brew=brew)
 
 
 # --- what a person is told -------------------------------------------------------------------
@@ -778,22 +877,28 @@ _START = {
     "docker-desktop": "Open Docker Desktop",
     "rancher-desktop": "Open Rancher Desktop",
     "colima": "Start Colima with `colima start`",
-    "docker-engine": f"Start Docker Engine with {START_ENGINE}",
-    "rootless": "Start your own Docker without root with `systemctl --user start docker`",
+    "rootless": "Start your own Docker without root",
 }
 _ENGINE_GUIDE = "https://docs.docker.com/engine/install/"
 _INTEGRATION = "check that its settings have WSL integration turned on for this distribution"
 
 
 def _start(case, name):
-    if name == "podman":
-        socket = "podman machine start"
-        if case.platform not in _MAC:
-            socket = "sudo systemctl start podman.socket"
-        return f"If docker should run on Podman, start its socket with `{socket}`"
+    if name in case.starts:
+        return case.starts[name]
     if case.platform == "wsl2" and name in _ON_WINDOWS:
         return f"{_START[name]} on Windows, and {_INTEGRATION}"
     return _START.get(name, "Start the one that belongs to it, on whichever computer that is")
+
+
+def _low(sentence):
+    return sentence[0].lower() + sentence[1:]
+
+
+def _or(ways):
+    """Several ways, as sentences: the first one, then each other one with "Or"."""
+    first, *others = dict.fromkeys(ways)
+    return ". Or ".join([first, *map(_low, others)])
 
 
 def _select(case, context):
@@ -802,20 +907,46 @@ def _select(case, context):
     if setting is None or context is None or context == setting.context:
         return ""
     use = f"`docker context use {context}`"
-    if setting.variable:
-        return f"unset {setting.variable}, also where your shell sets it, and run {use}"
+    if setting.variables:
+        return f"{_unset(setting)}, and run {use}"
     return "" if context == setting.reaches else f"select it with {use}"
+
+
+def _unset(setting):
+    them = "it" if len(setting.variables) == 1 else "them"
+    return f"unset {' and '.join(setting.variables)}, also where your shell sets {them}"
+
+
+def how_to_select(case, context):
+    """How to have docker use a runtime that is known to run.
+
+    Args:
+        case: The `Case`.
+        context: The docker context it answers on.
+
+    Returns:
+        A clause, or "" when the setting isn't what is in the way.
+    """
+    return _select(case, context)
 
 
 def _install_one(case):
     """An install, with what else docker needs to use it, as a clause."""
+    if case.installed and case.setting:  # it needs no install
+        return _low(_or(_go_to(case, name) for name in case.installed))
     if case.platform in _MAC:
         what = "install OrbStack, Docker Desktop or Colima"
         # Each of them selects its own context when it starts.
-        variable = case.setting.variable if case.setting else None
-        return f"{what}, and unset {variable}, also where your shell sets it" if variable else what
+        variables = case.setting is not None and case.setting.variables
+        return f"{what}, and {_unset(case.setting)}" if variables else what
     after = _select(case, "default")
     return f"install Docker Engine ({_ENGINE_GUIDE})" + (f", and {after}" if after else "")
+
+
+def _go_to(case, name):
+    """The way to a runtime that is here while docker is set to use another."""
+    select = _select(case, context_of(name, case.platform))
+    return f"{_start(case, name)}, unless it runs already" + (select and f", and {select}")
 
 
 def _or_select(case):
@@ -830,7 +961,7 @@ def _or_select(case):
 def _say_start(case):
     names = case.names
     called = " or ".join(runtime_name(name) for name in names)
-    todo = ". Or: ".join(_start(case, name) for name in names) + "."
+    todo = _or(_start(case, name) for name in names) + "."
     if not case.windows:
         what = f"{called} is installed, but it doesn't answer."
         return what, todo + _or_select(case)
@@ -844,20 +975,14 @@ def _say_select(case):
     there = "doesn't answer"
     if setting.name and not setting.maybe and setting.variable != "DOCKER_HOST":
         there = "wasn't found on this computer"
-    what = f"docker is set to use {setting.label}, which {there}"
+    what = f"docker uses {setting.label}, which {there}"
     if setting.name is None and not setting.elsewhere:
-        what = "docker is set to use its default address, where nothing answers"
+        what = "docker uses its default address, where nothing answers"
     here = " and ".join(runtime_name(name) for name in case.installed)
-    ways = []
-    for name in case.installed:
-        select = _select(case, context_of(name, case.platform))
-        ways.append(
-            f"{_start(case, name)}, unless it runs already" + (select and f", and {select}")
-        )
-    todo = ". Or: ".join(ways) + "."
+    todo = _or(_go_to(case, name) for name in case.installed) + "."
     if setting.maybe:
         own = _start(case, setting.name) if setting.name else "Start that one"
-        todo += f" If you want to go on with {setting.label} instead, {own[0].lower()}{own[1:]}."
+        todo += f" If you want to go on with {setting.label} instead, {_low(own)}."
     return f"{what}. {here} {'is' if len(case.installed) == 1 else 'are'} here.", todo
 
 
@@ -879,10 +1004,11 @@ def _say_command(case):
     here = " and ".join(runtime_name(name) for name in case.installed)
     what = f"The docker command is missing. {here} alone doesn't bring it."
     if case.platform in _MAC:
-        return what, (
-            "Get it with `brew install docker docker-compose docker-buildx`, and start Colima "
-            "with `colima start`."
-        )
+        brew = "`brew install docker docker-compose docker-buildx`, and start Colima"
+        first = f"Get it with {brew}"
+        if not case.brew:
+            first = f"Install Homebrew (https://brew.sh), get the command with {brew}"
+        return what, f"{first} with `colima start`."
     return what, f"Install the package of Docker Engine, which brings it ({_ENGINE_GUIDE})."
 
 
@@ -892,7 +1018,7 @@ def _say_look(case):
     for hint in case.hints:
         select = _select(case, hint.context)
         ways.append(_start(case, hint.name) + (f", and {select}" if select else ""))
-    todo = ". Or: ".join(dict.fromkeys(ways))
+    todo = _or(ways)
     return (
         f"No container runtime answered, but something here points to one: {signs}.",
         f"{todo}. If you don't use that for docker any more, {_install_one(case)}.",
@@ -913,7 +1039,7 @@ def _say_install(case):
     there = "wasn't found on this computer"
     if case.setting.variable == "DOCKER_HOST":
         there = "belongs to a runtime that wasn't found on this computer"
-    return f"docker is set to use {case.setting.label}, which {there}.", todo
+    return f"docker uses {case.setting.label}, which {there}.", todo
 
 
 def _say_unsure(case):

@@ -220,7 +220,7 @@ def test_each_case_says_what_to_do(which):
     what, do = words(case(said, platform, *files))
     assert todo in do and what.endswith(".") and do.endswith(".")
     starts = "systemctl" in do
-    assert starts == (which in ("engine-stopped", "socket"))
+    assert starts == (which == "engine-stopped")
     if which in ("engine-gone", "orbstack-gone"):
         # The files may be somewhere else: right for that person too.
         assert "start it" in do
@@ -285,3 +285,109 @@ def test_an_install_is_named_with_what_docker_needs_to_use_it():
     got = case(down(FAR), "linux", context="default", env={"DOCKER_HOST": FAR})
     todo = words(got)[1]
     assert todo.index("install Docker Engine") < todo.index("unset DOCKER_HOST")
+
+
+# --- Docker without root, and Podman --------------------------------------------------------
+
+OWN = "unix:///run/user/1000/docker.sock"
+SERVICE, PROGRAM = "/home/t/.config/systemd/user/docker.service", "/home/t/bin/dockerd-rootless.sh"
+
+
+def own(*files, dockerd="/home/t/bin/dockerd", context="rootless", platform="linux", **how):
+    """A computer whose user has a Docker without root; ``dockerd`` is the one on the PATH."""
+    paths = {"dockerd": dockerd, "podman": how.pop("podman", None)}
+    return case_of(
+        how.pop("said", down(OWN)), platform=platform, which=paths.get, home=HOME,
+        exists=lambda path: str(path) in files, contexts=lambda: [(context, True)], **how,
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("files", "command"),
+    [
+        ([SERVICE, PROGRAM], "systemctl --user start docker"),
+        ([PROGRAM], PROGRAM),  # without systemd it is started by hand
+    ],
+)
+def test_a_docker_without_root_that_is_stopped_is_started_itself(files, command):
+    """The dockerd in the home folder is its own, not Docker Engine's."""
+    got = own(*files)
+    what, todo = words(got)
+    assert (got.way, got.name, got.installed) == (START, "rootless", ("rootless",))
+    assert f"`{command}`" in todo and "Docker Engine" not in what + todo
+
+
+def test_it_comes_first_beside_the_engine_too():
+    """Another engine would have none of the data that is in this one."""
+    got = own(
+        SERVICE, "/usr/bin/dockerd", "/usr/bin/dockerd-rootless.sh", dockerd="/usr/bin/dockerd"
+    )
+    assert got.way in (START, LOOK) and got.name == "rootless"
+    todo = words(got)[1]
+    assert todo.startswith("Start your own Docker without root with `systemctl --user")
+    assert "docker context use default" in todo
+
+
+@pytest.mark.parametrize("folder", ["/home/t/tools", "/opt/own"])
+def test_a_dockerd_beside_the_rootless_program_is_not_the_engine(folder):
+    got = own(f"{folder}/dockerd-rootless.sh", dockerd=f"{folder}/dockerd")
+    assert "docker-engine" not in got.installed
+    assert "docker-engine" in own(dockerd="/opt/engine/dockerd").installed
+
+
+@pytest.mark.parametrize(
+    ("socket", "command"),
+    [
+        ("/run/user/1000/podman/podman.sock", "`systemctl --user start podman.socket`"),
+        ("/run/podman/podman.sock", "`sudo systemctl start podman.socket`"),
+    ],
+)
+def test_podmans_address_is_podman_with_the_command_for_that_socket(socket, command):
+    host = f"unix://{socket}"
+    got = own(said=down(host), env={"DOCKER_HOST": host}, dockerd=None, podman="/usr/bin/podman",
+              context="default")  # fmt: skip
+    what, todo = words(got)
+    assert (got.way, got.name) == (LOOK, "podman") and "Podman's address" in what
+    assert command in todo and "without root" not in todo
+
+
+def test_the_systems_podman_that_lets_only_root_in_is_no_docker_group():
+    host = "unix:///run/podman/podman.sock"
+    said = f"permission denied while trying to connect to the docker API at {host}"
+    got = own(said=said, env={"DOCKER_HOST": host}, dockerd=None, podman="/usr/bin/podman")
+    assert got.way == LOOK and not got.has_group
+    todo = words(got)[1]
+    assert "usermod" not in todo and "set DOCKER_HOST to that socket" in todo
+
+
+def test_podman_that_docker_does_not_ask_needs_docker_set_to_it():
+    todo = words(case(down(ENGINE), "linux", which=["podman"], context="default"))[1]
+    assert "If docker should use Podman" in todo and "set DOCKER_HOST to that socket" in todo
+
+
+@pytest.mark.parametrize("files", [[], ["/Applications/OrbStack.app"]])
+def test_a_variable_that_names_the_default_context_is_the_default(files):
+    got = case(down(ENGINE), "macos", *files, context="default", env={"DOCKER_CONTEXT": "default"})
+    assert got.way == (SELECT if files else INSTALL)
+    assert "unset DOCKER_CONTEXT" in words(got)[1]
+
+
+def test_both_variables_are_unset():
+    env = {"DOCKER_HOST": FAR, "DOCKER_CONTEXT": "far"}
+    todo = words(case(down(FAR), "linux", "/usr/bin/dockerd", context="default", env=env))[1]
+    assert "unset DOCKER_HOST and DOCKER_CONTEXT, also where your shell sets them" in todo
+
+
+@pytest.mark.parametrize("brew", [True, False])
+def test_colimas_docker_command_needs_homebrew(brew):
+    which = ["brew"] if brew else []
+    todo = words(case("", "macos", "/usr/local/bin/colima", which=which, rc=127))[1]
+    assert ("Install Homebrew (https://brew.sh)" in todo) is not brew
+    assert "brew install docker" in todo
+
+
+def test_the_wording_of_a_context_and_of_a_second_way():
+    got = case(down(FAR), "wsl2", WSL, "/usr/bin/dockerd", context="far")
+    what, todo = words(got)
+    assert what.startswith("docker uses the context `far`, which doesn't answer.")
+    assert ". Or start Docker Engine" in todo and "Or:" not in todo

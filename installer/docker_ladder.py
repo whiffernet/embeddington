@@ -778,14 +778,17 @@ def ensure_docker(
                     sleep,
                     wait_seconds,
                     diag,
-                    has_group=platform in ("linux", "wsl2"),
+                    has_group=case.has_group,
                     case=case,
                     look=look,
                 )
         elif case.install == "colima":
             # A manual install, attended or not.
-            console.print(COLIMA_STEPS)
-            raise SetupError("EMB-22", words(case)[0], COLIMA_FIX)
+            what, todo = advice(case, "re-run the installer")
+            if case.brew:
+                console.print(COLIMA_STEPS)
+                todo = COLIMA_FIX
+            raise SetupError("EMB-22", what, todo)
         elif assume_yes:
             nothing = "No container runtime found"
             if case.way == docker_case.GET_COMMAND:
