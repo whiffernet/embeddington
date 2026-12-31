@@ -597,6 +597,22 @@ def test_an_empty_install_says_no_release_is_held_not_that_a_record_failed():
     run_app(app, scenario)
 
 
+@pytest.mark.parametrize("gone", [["zurich"], [], None])
+def test_a_held_release_whose_data_is_gone_is_named_with_the_way_back(gone):
+    """#266: a 0 in the table says neither that it is wrong nor what to do."""
+    bridge = FakeBridge()
+    bridge.status_data["releases"]["emptied"] = gone
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_releases(pilot, app)
+        said = "The data of zurich is gone from your stores. Repair, on Home, downloads it again."
+        assert (said in texts(tab)) is bool(gone)
+        await wait_until(pilot, lambda: not reads_in_flight(app))
+
+    run_app(app, scenario)
+
+
 def test_a_metrics_failure_never_says_the_record_couldnt_be_read():
     bridge = FakeBridge(fail={"metrics": "EMB-33"})
     bridge.status_data["releases"] = None
