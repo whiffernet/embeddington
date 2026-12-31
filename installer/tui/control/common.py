@@ -24,6 +24,7 @@ from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Button, Static
 
+from installer.tui.beside import beside_run
 from installer.tui.bridge import (
     EDITS_ASIDE,
     INSTALL_STEPS,
@@ -35,7 +36,7 @@ from installer.tui.bridge import (
     one_line,
 )
 from installer.tui.install.done import lines_beside_cards, waiting_items
-from installer.tui.install.run import UNEXPECTED_FIX, background_text, receipt_lines
+from installer.tui.install.run import UNEXPECTED_FIX, receipt_lines
 from installer.tui.review import ReviewModal
 from installer.tui.widgets import STEP_MARKS, CardView, format_size, warning_views
 
@@ -503,13 +504,10 @@ class FlowRunMixin:
         Returns:
             Whether one does. False when that can't be told.
         """
-        try:
-            going = self.bridge.background_run()
-        except BridgeError:
-            return False
-        if going is not None:
-            self.app.notify(background_text(going), markup=False, timeout=15)
-        return going is not None
+        why = beside_run(self.bridge)
+        if why is not None:
+            self.app.notify(why, markup=False, timeout=15)
+        return why is not None
 
     def start_flow(self, verb: str, argv: list[str] | None = None) -> None:
         """Run a child flow (``update``, ``check``, ...), unless one already runs anywhere.
@@ -675,6 +673,12 @@ class FlowRunMixin:
 BUNDLE_BUSY_TEXT = "Already copying the bundle."
 
 
+# Settings that `set_setting` carries out at once, beyond saving them: the time is written into
+# the schedule, which an install or update puts right too. Every other one is only noted.
+CARRIED_OUT_AT_ONCE = ("updates.time",)
+WAIT_FOR_IT = "Wait until it has ended, then try again."
+
+
 class SaveSettingMixin:
     """Changing one setting from a tab, through ``bridge.set_setting``, one at a time.
 
@@ -697,11 +701,17 @@ class SaveSettingMixin:
     def save_setting(self, key: str, raw: str) -> None:
         """Ask the engine to change ``key`` to ``raw``, unless a change is being saved.
 
+        One of `CARRIED_OUT_AT_ONCE` fails with EMB-94 beside a run in the background.
+
         Args:
             key: The setting's key.
             raw: The new value.
         """
         if self._saving:
+            return
+        why = beside_run(self.bridge) if key in CARRIED_OUT_AT_ONCE else None
+        if why is not None:
+            self.save_failed(make_card("EMB-94", why, WAIT_FOR_IT))
             return
         self._saving = True
         self.save_started()
@@ -780,11 +790,12 @@ class EditsReviewMixin:
         return next((p.id for p in waiting if p.kind == EDITS_ASIDE), None)
 
     def review_edits(self) -> None:
-        """Open the change's review, unless an update may be pulling right now."""
+        """Open the change's review, unless an update of the app's own may be pulling now.
+
+        Beside a run in the background it opens, and can't be approved: see `ReviewModal`.
+        """
         waiting = self.edits_waiting()
         if waiting is None or self._reviewing or self.flow_running or self.refused_as_busy():
-            return
-        if self.refused_beside_background():
             return
         self._reviewing = True
         modal = ReviewModal(self.bridge, waiting)

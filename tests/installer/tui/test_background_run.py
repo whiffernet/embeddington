@@ -4,17 +4,29 @@ import contextlib
 import fcntl
 import json
 import os
+from pathlib import Path
 
 import pytest
-from textual.widgets import Button
+from textual.widgets import Button, Input
 
 from installer import background
 from installer.tui.bridge import EDITS_ASIDE
+from installer.tui.control.claude import ClaudeTab
+from installer.tui.control.pending import PendingTab
 from installer.tui.control.releases import ReleasesTab
 from installer.tui.demo import FakeBridge, FakeFlowRunner, result
 from installer.tui.install import InstallFlow, RunScreen
 from installer.tui.install.answers import Answers
-from tests.installer.tui.conftest import mounted, press_within, run_app, wait_until
+from installer.tui.review import ReviewModal
+from tests.installer.tui.conftest import (
+    focus_and_press,
+    mounted,
+    on_top,
+    press_within,
+    run_app,
+    wait_until,
+)
+from tests.installer.tui.test_edits_in_the_way import EDITS
 from tests.installer.tui.test_home import loaded, make_app, texts
 from tests.installer.tui.test_install_run import run_host
 
@@ -80,13 +92,10 @@ def test_home_says_what_kind_of_run_it_is_as_far_as_it_is_known(flow, said):
     run_app(app, scenario)
 
 
-@pytest.mark.parametrize("how", ["update", "repair", "edits"])
+@pytest.mark.parametrize("how", ["update", "repair"])
 def test_nothing_that_changes_the_install_starts_beside_it(how):
     """What was read last doesn't count: a run may have started since."""
     bridge = FakeBridge()
-    if how == "edits":
-        bridge.status_data["updates"]["code_stuck"] = "edits"
-        bridge.add_proposal("edits-aside-1", EDITS_ASIDE, "Set your edits aside")
     runner = FakeFlowRunner([[result(0, {})]])
     app, _, _ = make_app(bridge=bridge, flows=runner)
 
@@ -95,10 +104,8 @@ def test_nothing_that_changes_the_install_starts_beside_it(how):
         bridge.background_data = dict(GOING)
         if how == "update":
             await press_within(pilot, "u")
-        elif how == "repair":
-            home.query_one("#repair", Button).press()
         else:
-            home.review_edits()
+            home.query_one("#repair", Button).press()
         await wait_until(pilot, lambda: any(STOP_IT in note for note in notes(app)))
         assert any("An update is running in the background" in note for note in notes(app))
         assert runner.runs == [] and not home.flow_running
@@ -200,3 +207,173 @@ def test_the_bridge_asks_the_lock_itself(ctx_factory):
     with contextlib.closing(os.fdopen(fd)):
         fcntl.flock(fd, fcntl.LOCK_EX)
         assert bridge.background_run()["flow"] == "install"
+
+
+# ---- a review ------------------------------------------------------------------------------
+
+
+def called(bridge, name):
+    return [args for what, args in bridge.calls if what == name]
+
+
+async def reviewed(pilot, app):
+    """The review, once its change is shown."""
+    await wait_until(pilot, lambda: on_top(app, ReviewModal))
+    await wait_until(pilot, lambda: not app.screen.query_one("#reject", Button).disabled)
+    return app.screen
+
+
+async def from_pending(pilot, app, bridge):
+    await press_within(pilot, "8")
+    tab = app.screen.query_one(PendingTab)
+    await wait_until(pilot, lambda: not tab.query_one("#review", Button).disabled)
+    tab.query_one("#review", Button).press()
+
+
+async def from_claude(pilot, app, bridge):
+    tab = app.screen.query_one(ClaudeTab)
+    tab._proposal_id = bridge.proposals[0].id  # what the propose run gave it
+    tab.flow_ended()
+
+
+async def from_releases(pilot, app, bridge):
+    tab = app.screen.query_one(ReleasesTab)
+    tab._review_id = bridge.proposals[0].id
+    tab.flow_ended()
+
+
+async def from_edits(pilot, app, bridge):
+    bridge.status_data["updates"]["code_stuck"] = "edits"
+    bridge.status_data["fix"] = [EDITS]
+    bridge.add_proposal("edits-aside-1", EDITS_ASIDE, "Set your edits aside")
+    home = app.screen.query_one("#home")
+    home.refresh_data()
+    await wait_until(pilot, lambda: mounted(home, "#edits-review"))
+    home.query_one("#edits-review", Button).press()
+
+
+async def from_a_setting(pilot, app, bridge):
+    app.screen.query_one("#home").save_setting("updates.enabled", "off")
+
+
+OPENERS = [from_pending, from_claude, from_releases, from_edits, from_a_setting]
+
+
+@pytest.mark.parametrize("opens", OPENERS, ids=lambda one: one.__name__)
+def test_a_change_can_be_read_beside_it_but_not_approved(opens):
+    bridge = FakeBridge()
+    app, _, _ = make_app(bridge=bridge)
+
+    async def scenario(pilot):
+        await loaded(pilot, app)
+        bridge.background_data = dict(GOING)
+        await opens(pilot, app, bridge)
+        modal = await reviewed(pilot, app)
+        note = modal.query_one("#review-beside")
+        await wait_until(pilot, lambda: note.display)
+        said = str(note.render())
+        assert "An update is running in the background" in said and STOP_IT in said
+        assert "You can approve this once it is over." in said
+        await focus_and_press(pilot, modal.query_one("#approve", Button), "enter")
+        await wait_until(pilot, lambda: not modal.working)
+        await pilot.pause()
+        assert called(bridge, "approve") == [] and app.screen is modal
+        # Once it is over, the same button applies it.
+        bridge.background_data = None
+        await wait_until(pilot, lambda: not modal.query_one("#approve", Button).disabled)
+        modal.query_one("#approve", Button).press()
+        await wait_until(pilot, lambda: len(called(bridge, "approve")) == 1)
+
+    run_app(app, scenario)
+
+
+def test_a_change_can_be_turned_down_beside_it():
+    bridge = going_bridge()
+    app, _, _ = make_app(bridge=bridge)
+
+    async def scenario(pilot):
+        await loaded(pilot, app)
+        await from_pending(pilot, app, bridge)
+        modal = await reviewed(pilot, app)
+        modal.query_one("#reject", Button).press()
+        await wait_until(pilot, lambda: len(called(bridge, "reject")) == 1)
+
+    run_app(app, scenario)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_run_that_starts_behind_the_review_is_seen_at_approve(fails):
+    """One that can't be asked about stops nothing, as everywhere in the app."""
+    bridge = FakeBridge(fail={"background_run": "EMB-99"} if fails else {})
+    app, _, _ = make_app(bridge=bridge)
+
+    async def scenario(pilot):
+        await loaded(pilot, app)
+        await from_pending(pilot, app, bridge)
+        modal = await reviewed(pilot, app)
+        assert not modal.query_one("#review-beside").display
+        bridge.background_data = dict(GOING)
+        modal.query_one("#approve", Button).press()
+        if fails:
+            await wait_until(pilot, lambda: len(called(bridge, "approve")) == 1)
+            return
+        await wait_until(pilot, lambda: modal.query_one("#review-beside").display)
+        assert called(bridge, "approve") == [] and not modal.working
+        assert not modal.query_one("#approve", Button).disabled
+        assert not modal.query_one("#reject", Button).disabled
+
+    run_app(app, scenario)
+
+
+# ---- what is written at once ---------------------------------------------------------------
+
+
+def test_every_setting_that_is_carried_out_at_once_waits_for_it():
+    from installer.engine import settings
+    from installer.tui.control.common import CARRIED_OUT_AT_ONCE
+
+    assert set(CARRIED_OUT_AT_ONCE) == set(settings.APPLIERS)
+
+
+def test_the_time_of_the_schedule_does_not_change_beside_it():
+    """The run puts the schedule right itself, and both rewrite the whole of it."""
+    bridge = going_bridge()
+    app, _, _ = make_app(bridge=bridge)
+
+    async def scenario(pilot):
+        await loaded(pilot, app)
+        await press_within(pilot, "3")
+        field = app.screen.query_one("#time", Input)
+        await wait_until(pilot, lambda: field.value != "" and not field.disabled)
+        field.value = ""
+        await focus_and_press(pilot, field, "0", "7", "colon", "3", "0", "enter")
+        panel = app.screen.query_one("#panel-schedule")
+        await wait_until(pilot, lambda: "EMB-94" in texts(panel))
+        assert STOP_IT in texts(panel) and called(bridge, "set_setting") == []
+        bridge.background_data = None
+        await press_within(pilot, "enter")  # what was typed is still there
+        await wait_until(pilot, lambda: len(called(bridge, "set_setting")) == 1)
+
+    run_app(app, scenario)
+
+
+def test_no_uninstall_beside_it():
+    bridge = going_bridge()
+    app, _, _ = make_app(bridge=bridge)
+
+    async def scenario(pilot):
+        await loaded(pilot, app)
+        await press_within(pilot, "6")
+        await focus_and_press(pilot, app.screen.query_one("#uninstall", Button), "enter")
+        await wait_until(pilot, lambda: any(STOP_IT in note for note in notes(app)))
+        assert called(bridge, "uninstall_list") == []
+
+    run_app(app, scenario)
+
+
+def test_only_the_review_approves_anything():
+    """It looks for a run itself, so a new screen can't forget to."""
+    app = Path(background.__file__).parent / "tui"
+    doors = {"bridge.py", "demo.py"}
+    sources = [path for path in app.rglob("*.py") if path.name not in doors]
+    assert {p.name for p in sources if ".approve(" in p.read_text()} == {"review.py"}

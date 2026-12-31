@@ -29,6 +29,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widget import Widget
 from textual.widgets import Button, Static
 
+from installer.tui.beside import background_text
 from installer.tui.bridge import (
     BridgeError,
     clean,
@@ -55,7 +56,6 @@ from installer.tui.control.common import card_line as _card_line
 from installer.tui.control.common import count as _count
 from installer.tui.control.common import flow_card as _flow_card
 from installer.tui.control.common import line as _line
-from installer.tui.install.run import background_text
 from installer.tui.widgets import (
     BarChart,
     CardView,

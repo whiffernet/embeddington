@@ -118,7 +118,8 @@ On a machine with no install, the app walks you through it in four screens.
   ones already decided.
 
 Approving is always you pressing **Approve** in the review. The app never answers a
-confirmation for you.
+confirmation for you. While an install or update is running in the background, you can read a change
+and reject it, but not approve it: the review says so.
 
 ## Every screen and its command
 

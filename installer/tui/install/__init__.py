@@ -25,11 +25,12 @@ from textual.message import Message
 from textual.screen import Screen
 from textual.widgets import Footer, Static
 
+from installer.tui.beside import beside_run
 from installer.tui.bridge import BridgeError
 from installer.tui.install.answers import Answers
 from installer.tui.install.choices import ChoicesScreen
 from installer.tui.install.done import DoneScreen
-from installer.tui.install.run import RunScreen, background_text, download_size
+from installer.tui.install.run import RunScreen, download_size
 from installer.tui.install.welcome import INSTALL_HEADER, WelcomeScreen
 from installer.tui.lifetime import still_here
 
@@ -94,10 +95,9 @@ class InstallFlow(Screen):
     @work(thread=True, group="install-background-run")
     def _look_for_background_run(self) -> None:
         """Tell the person before they answer anything: no install starts beside that run."""
-        with contextlib.suppress(BridgeError, RuntimeError):  # RuntimeError: the app is closing
-            going = self.bridge.background_run()
-            if going is not None:
-                text = background_text(going)
+        with contextlib.suppress(RuntimeError):  # the app is closing
+            text = beside_run(self.bridge)
+            if text is not None:
                 self.app.call_from_thread(self.app.notify, text, markup=False, timeout=30)
 
     def _open_welcome(self) -> None:
