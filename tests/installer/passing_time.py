@@ -20,6 +20,7 @@ class _Pause:
     def __init__(self, time: PassingTime) -> None:
         self.thread: threading.Thread | None = None
         self.left: float | None = None  # what is left of the pause; None while it is awake
+        self.stuck = False  # it slept on when the test had long gone past it
         self._time = time
         self._asked = 0.0
         self._asleep = threading.Semaphore(0)
@@ -40,7 +41,9 @@ class _Pause:
                 return True
         self._asked = seconds
         self._asleep.release()
-        self._go.acquire()
+        if not self._go.acquire(timeout=SAFETY):
+            self.stuck = True
+            return True
         self._time.on_wake()
         return ended.is_set() and not self._time.never_says_ended
 
@@ -80,9 +83,16 @@ class PassingTime:
         return [pause.thread for pause in self.pauses if pause.thread is not None]
 
     def phases(self, say, **kwargs) -> waiting.Phases:
-        """Return a `Phases` on this clock."""
-        self.pauses.append(_Pause(self))
-        return self._make(say, clock=lambda: self.now, wait=self.pauses[-1].wait, **kwargs)
+        """Return a `Phases` on this clock, which fails the test when its thread did not end."""
+        pause = _Pause(self)
+        self.pauses.append(pause)
+
+        class Watched(self._make):  # type: ignore[misc, name-defined]
+            def __exit__(self, *exc) -> None:
+                super().__exit__(*exc)
+                assert not pause.stuck, "the thread paused again after the phases had ended"
+
+        return Watched(say, clock=lambda: self.now, wait=pause.wait, **kwargs)
 
     def patch(self, monkeypatch) -> PassingTime:
         """Put every `Phases` the installer makes on this clock."""

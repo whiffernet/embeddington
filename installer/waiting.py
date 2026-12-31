@@ -19,10 +19,10 @@ from collections.abc import Callable
 from rich.text import Text
 
 REPEAT_SECONDS = 30
-SLOWER = (
-    "This takes longer than the estimate, as it does on a slower computer. "
-    "It is still working on it."
-)
+SLOW_AFTER = 120  # seconds before anything is called slow: "under a minute" was announced, too
+# Two lines, because the app's log doesn't wrap one.
+SLOWER = "This takes longer than the estimate, as it does on a slower computer or connection."
+STILL_WORKING = "It is still working on it."
 
 
 def elapsed_text(seconds: float) -> str:
@@ -219,7 +219,9 @@ class Phases:
             return left
         self._said_at = now
         self._say(f"Still {self._still}: {elapsed_text(now - self._started)} so far.")
-        if self._estimate and not self._said_slow and now - self._began > 2 * self._estimate:
-            self._said_slow = True
-            self._say(SLOWER)
+        if self._estimate and not self._said_slow:
+            if now - self._began > max(2 * self._estimate, SLOW_AFTER):
+                self._said_slow = True
+                self._say(SLOWER)
+                self._say(STILL_WORKING)
         return REPEAT_SECONDS

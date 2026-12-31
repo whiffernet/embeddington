@@ -411,6 +411,19 @@ def _phase(phases, fn, words, then=None):
     return inner
 
 
+def _only_while(phases, fn, line, still):
+    """``fn``, as a phase that ends when ``fn`` does: what follows is other, quiet work."""
+
+    def inner(*args, **kwargs):
+        phases.start(line, still)
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            phases.now(None)
+
+    return inner
+
+
 def _quiet(phases, fn):
     """``fn``, with no phase running: a failed add drops its staging database this way too."""
 
@@ -451,7 +464,7 @@ def narrated_add_ops(phases, ops):
             lambda _db, _dump, import_data=True: (
                 (
                     "Restoring the graph into a staging database and checking it...",
-                    "restoring the graph",
+                    "restoring and checking the graph",
                 )
                 if import_data
                 else ("Creating the graph's structure...", "creating the graph's structure")
@@ -1018,10 +1031,15 @@ class ReleaseMigrate:
         ops = wiring.migrate_ops or migrate_mod.MigrateOps.real(wiring.endpoints)
         ops = dataclasses.replace(
             ops,
-            snapshot_qdrant=_before(
-                say, ops.snapshot_qdrant, "Backing up the Qdrant collection..."
+            snapshot_qdrant=_only_while(
+                phases,
+                ops.snapshot_qdrant,
+                "Backing up the Qdrant collection...",
+                "backing up the Qdrant collection",
             ),
-            dump_arango=_before(say, ops.dump_arango, "Backing up the graph..."),
+            dump_arango=_only_while(
+                phases, ops.dump_arango, "Backing up the graph...", "backing up the graph"
+            ),
             drop_kg=_once(say, ops.drop_kg, "Removing the single-release data..."),
             add=narrated_add_ops(phases, ops.add or _add_ops(wiring)),
         )

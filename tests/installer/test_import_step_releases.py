@@ -395,7 +395,7 @@ def test_each_slow_add_of_a_fresh_install_speaks_from_zero_with_its_own_estimate
     [second] = [i for i, line in enumerate(lines) if line.startswith("Adding ") and "(b)" in line]
     for one in (lines[:second], lines[second:]):
         said = [line for line in one if line.startswith("Still ")]
-        assert said[0] == "Still restoring the graph: 30s so far."
+        assert said[0] == "Still restoring and checking the graph: 30s so far."
         assert one.count(waiting.SLOWER) == 1
     assert len(time.pauses) == 2 and not any(t.is_alive() for t in time.threads)
 
@@ -412,7 +412,8 @@ def test_a_slow_add_of_an_update_speaks_and_compares_with_no_estimate(tmp_path, 
 
     assert ("a", "added") in [(r["release"], r["outcome"]) for r in result["releases"]["outcomes"]]
     said = con.file.getvalue()
-    assert "Still restoring the graph: 11m 30s so far." in said and waiting.SLOWER not in said
+    assert "Still restoring and checking the graph: 11m 30s so far." in said
+    assert waiting.SLOWER not in said
     assert not any(t.is_alive() for t in time.threads)
 
 

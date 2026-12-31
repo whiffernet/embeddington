@@ -9,10 +9,10 @@ from installer import waiting as waiting_mod
 from installer.waiting import REPEAT_SECONDS, Waiting, elapsed_text
 from tests.installer.passing_time import PassingTime
 
-SLOW = (
-    "This takes longer than the estimate, as it does on a slower computer. "
-    "It is still working on it."
-)
+SLOW = [
+    "This takes longer than the estimate, as it does on a slower computer or connection.",
+    "It is still working on it.",
+]
 
 
 def console(terminal):
@@ -253,41 +253,46 @@ def test_two_adds_in_a_row_each_start_at_zero():
 
 def test_begin_starts_another_add_at_zero_with_its_own_estimate():
     time, lines = PassingTime(), []
-    with time.phases(lines.append, estimate=20) as phases:
+    with time.phases(lines.append, estimate=70) as phases:
         phases.start("a...", "adding a")
-        time.passes(60)
-        phases.begin(estimate=40)
+        time.passes(150)
+        phases.begin(estimate=80)
         time.passes(60)  # what is between two adds is no phase of the first
-        phases.begin(estimate=40)
+        phases.begin(estimate=80)
         phases.start("b...", "adding b")
-        time.passes(90)
-    assert lines == [
-        "a...",
-        "Still adding a: 30s so far.",
-        "Still adding a: 1m 00s so far.",
-        SLOW,
-        "b...",
-        "Still adding b: 30s so far.",
-        "Still adding b: 1m 00s so far.",
-        "Still adding b: 1m 30s so far.",
-        SLOW,
-    ]
+        time.passes(180)
+    second = lines.index("b...")
+    assert lines[second - 3 : second] == ["Still adding a: 2m 30s so far.", *SLOW]
+    assert lines[second + 1] == "Still adding b: 30s so far."
+    assert lines[-3:] == ["Still adding b: 3m 00s so far.", *SLOW]
+    assert lines.count(SLOW[0]) == 2
 
 
 def test_past_twice_the_estimate_it_says_once_that_this_computer_is_slower():
     """The estimate is the whole add's, so the phases before count too."""
     time, lines = PassingTime(), []
-    with time.phases(lines.append, estimate=50) as phases:
+    with time.phases(lines.append, estimate=100) as phases:
         phases.start("One...", "doing one")
         time.passes(50)
         phases.start("Two...", "doing two")
-        time.passes(50)
-        assert SLOW not in lines  # 100 s is twice the estimate, not more
-        time.passes(10)
-        assert lines[-2:] == ["Still doing two: 1m 00s so far.", SLOW]
+        time.passes(150)
+        assert SLOW[0] not in lines  # 200 s is twice the estimate, not more
+        time.passes(30)
+        assert lines[-3:] == ["Still doing two: 3m 00s so far.", *SLOW]
         phases.start("Three...", "doing three")
         time.passes(600)
-    assert lines.count(SLOW) == 1
+    assert [lines.count(line) for line in SLOW] == [1, 1]
+
+
+def test_a_small_add_is_not_called_slow_within_two_minutes():
+    """Its estimate is a few seconds, but what was announced is "under a minute"."""
+    time, lines = PassingTime(), []
+    with time.phases(lines.append, estimate=5) as phases:
+        phases.start("One...", "doing one")
+        time.passes(120)
+        assert SLOW[0] not in lines
+        time.passes(30)
+    assert lines[-3:] == ["Still doing one: 2m 30s so far.", *SLOW]
 
 
 def test_without_an_estimate_it_never_compares():
@@ -295,7 +300,7 @@ def test_without_an_estimate_it_never_compares():
     with time.phases(lines.append) as phases:
         phases.start("One...", "doing one")
         time.passes(3600)
-    assert SLOW not in lines and lines[-1] == "Still doing one: 1h 00m so far."
+    assert SLOW[0] not in lines and lines[-1] == "Still doing one: 1h 00m so far."
 
 
 def test_a_computer_that_starts_no_thread_still_adds(monkeypatch):
