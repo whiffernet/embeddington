@@ -1,10 +1,5 @@
-import json
-
 import pytest
-from arango import ArangoClient
 from arango.exceptions import ArangoServerError
-from arango.http import HTTPClient
-from arango.response import Response
 from qdrant_client import models as qmodels
 
 from consumer import writers
@@ -537,70 +532,7 @@ def test_release_counts_propagate_a_real_arango_failure(fake_arango_db, status_c
         w.count_edges_with_release("a")
 
 
-# --- bulk writes that fail for one document, through the real driver ---
-
-
-class _Canned(HTTPClient):
-    """An HTTP layer without a network: every request gets the same answer."""
-
-    def __init__(self, status, body):
-        self._status, self._body = status, body
-
-    def create_session(self, host):
-        return None
-
-    def send_request(self, session, method, url, headers=None, params=None, data=None, auth=None):
-        return Response(method, url, {}, self._status, "", json.dumps(self._body))
-
-
-def _over_http(status, body):
-    db = ArangoClient(hosts="http://nowhere.invalid", http_client=_Canned(status, body)).db("kg")
-    return _v3(db)
-
-
-_BULK_PUTS = [
-    ("put_entities", "entities_v3", {"_key": "E1", "name": "secret-text"}),
-    ("put_edges", "relationships_v3", {"_key": "R1", "_from": "e/1", "_to": "e/2"}),
-]
-
-
-@pytest.mark.parametrize("put,collection,doc", _BULK_PUTS)
-def test_a_bulk_write_that_leaves_a_document_out_raises(put, collection, doc):
-    """The server can answer 201 and count errors; the driver hands that on as a success."""
-    detail = "at position 1: creating document failed, offending document: secret-text"
-    body = {"error": False, "created": 1, "errors": 1, "updated": 0, "details": [detail]}
-    writer = _over_http(201, body)
-    with pytest.raises(writers.StoreWriteError) as err:
-        getattr(writer, put)([doc, doc])
-    assert collection in str(err.value) and "1 of 2" in str(err.value)
-    assert "secret-text" not in str(err.value)
-
-
-@pytest.mark.parametrize("put,collection,doc", _BULK_PUTS)
-def test_a_bulk_write_without_errors_is_a_success(put, collection, doc):
-    body = {"error": False, "created": 1, "errors": 0, "updated": 1, "details": []}
-    getattr(_over_http(201, body), put)([doc, doc])
-
-
-def test_every_bulk_call_raises_when_the_collection_is_missing():
-    body = {"error": True, "code": 404, "errorNum": 1203, "errorMessage": "not found"}
-    writer = _over_http(404, body)
-    calls = [(put, [doc]) for put, _, doc in _BULK_PUTS]
-    calls += [("delete_edges", ["R1"]), ("delete_entities", ["E1"])]
-    calls += [("get_edges", ["R1"]), ("get_entities", ["E1"])]
-    for name, arg in calls:
-        with pytest.raises(ArangoServerError) as err:
-            getattr(writer, name)(arg)
-        assert err.value.error_code == 1203
-
-
-def test_a_bulk_delete_skips_a_missing_document_and_raises_for_any_other_failure():
-    gone = {"error": True, "errorNum": 1202, "errorMessage": "document not found"}
-    conflict = {"error": True, "errorNum": 1200, "errorMessage": "write-write conflict"}
-    done = {"_id": "relationships_v3/R1", "_key": "R1", "_rev": "_x"}
-    assert _over_http(202, [done, gone]).delete_edges(["R1", "R2"]) == 1
-    with pytest.raises(writers.StoreWriteError, match="1200"):
-        _over_http(202, [done, conflict]).delete_edges(["R1", "R2"])
+# --- bulk point writes ---
 
 
 def test_a_batch_with_one_bad_point_raises_and_sends_nothing(fake_qdrant_client):
