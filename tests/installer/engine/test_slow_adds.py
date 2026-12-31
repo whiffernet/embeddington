@@ -173,7 +173,7 @@ def test_newer_updates_after_the_keyword_lane_are_not_called_the_keyword_lane(
     slow(add_mod_for(monkeypatch, "apply_chain"), "apply_chain", time, 31)
     ctx = ctx_factory()
     release_changes.ReleaseAdd().apply(ctx, {"release": "b"})
-    assert after(said(ctx), KEYWORDS) == "Still finishing the add: 30s so far."
+    assert after(said(ctx), KEYWORDS) == "Still applying the newer data updates: 30s so far."
 
 
 def test_an_add_goes_on_speaking_after_a_keyword_lane_that_failed(
@@ -186,7 +186,7 @@ def test_an_add_goes_on_speaking_after_a_keyword_lane_that_failed(
     slow(add_mod_for(monkeypatch, "apply_chain"), "apply_chain", time, 31)
     ctx = ctx_factory()
     release_changes.ReleaseAdd().apply(ctx, {"release": "b"})
-    assert after(said(ctx), KEYWORDS) == "Still finishing the add: 30s so far."
+    assert after(said(ctx), KEYWORDS) == "Still applying the newer data updates: 30s so far."
 
 
 @pytest.mark.parametrize("where", ["in the restore", "in its checks"])

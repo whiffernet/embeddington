@@ -495,7 +495,7 @@ def narrated_add_ops(phases, ops):
             phases,
             ops.ensure_lexical_index,
             ("Filling the keyword search lane...", "filling the keyword search lane"),
-            then="finishing the add",  # its newer updates, which say nothing themselves
+            then="applying the newer data updates",  # they say nothing themselves
         ),
     )
 
