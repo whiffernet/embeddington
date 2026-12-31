@@ -329,7 +329,7 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
 
     Args:
         deps: the step-function bundle (needs detect_state, read_update_record, own_edits,
-            halfway_line, cron_time, scheduler, registration, network_open).
+            halfway_line, unsure_line, cron_time, scheduler, registration, network_open).
         run: runner.run-compatible callable (for the clone's version).
         repo_root: the clone root.
         env: environment mapping (default: os.environ).
@@ -382,9 +382,10 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
         "days": days,
         "schedule": in_time(lambda: schedule_label(deps), "unknown"),
     }
-    code_line = None
     if update_record.code_is_stuck(record):
         updates["code_stuck"], code_line = _code_stuck(deps, env)
+    else:
+        code_line = in_time(deps["unsure_line"], None)
 
     claude = _claude(deps, repo_root, env, home, platform)
 

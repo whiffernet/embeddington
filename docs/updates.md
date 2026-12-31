@@ -72,6 +72,9 @@ changed since then counts as your edit: you are told about that first
 ([above](#when-you-edited-files-in-the-install-folder)), and the update after it finishes the rest.
 If you deleted or only shortened one of these files yourself, it comes back.
 
+When it can't tell whether one of these files is yours, it writes nothing over it and names it.
+`embeddington status` and the app name it too, until you have run an update yourself.
+
 If git's words name a file `index.lock`, another git command is running in the install folder, or
 one was killed there. When none is running, delete that file, then update again.
 

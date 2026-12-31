@@ -138,6 +138,17 @@ def test_an_update_that_stopped_halfway(tmp_path):
     assert line in got["fix"] and status.code_line(got) == line
 
 
+@pytest.mark.parametrize("pull", ["ok", "failed"])
+def test_a_file_that_a_stopped_update_may_have_cut_off(tmp_path, pull):
+    """While the code is stuck, the line about that comes first."""
+    record = {"at": "2020-01-01T00:00:00Z", "pull": pull}
+    said = "An update stopped halfway. The new code is here, but 1 file differs from it"
+    asked = {"own_edits": lambda: (0, None, None), "unsure_line": lambda: said}
+    got = collect(tmp_path, rec=Recorder(state=UP, update_record=record), overrides=asked)
+    assert set(got) == KEYS
+    assert (said in got["fix"]) == (pull == "ok") == (status.code_line(got) == said)
+
+
 @pytest.mark.parametrize("pull", ["ok", None])
 def test_code_that_is_not_stuck_is_not_in_the_document(tmp_path, pull):
     record = {"at": "2020-01-01T00:00:00Z", **({"pull": pull} if pull else {})}

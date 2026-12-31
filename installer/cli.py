@@ -408,6 +408,13 @@ def _halfway_line(ctx):
     return halfway.line(ctx)
 
 
+def _unsure_line(ctx):
+    """What `halfway.unsure_line` says about files that a stopped update handled, or None."""
+    from installer.engine import halfway
+
+    return halfway.unsure_line(ctx)
+
+
 def _load_the_program():
     """Import every module of this program that an update may use, before it brings new code.
 
@@ -703,6 +710,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
             _engine_context(repo_root, args, run), names, since
         ),
         "halfway_line": lambda: _halfway_line(_engine_context(repo_root, args, run)),
+        "unsure_line": lambda: _unsure_line(_engine_context(repo_root, args, run)),
         "ensure_docker": lambda console, assume_yes, input_fn: docker_ladder.ensure_docker(
             console,
             run,

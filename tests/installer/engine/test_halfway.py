@@ -613,6 +613,7 @@ def test_without_git(ctx_factory):
 
     ctx = ctx_factory(run=none)
     assert halfway.left_behind(ctx) == [] and halfway.finish(ctx) == 0
+    assert halfway.unsure_line(ctx) is None and halfway.settle(ctx) is None
 
 
 @pytest.mark.parametrize(
@@ -792,6 +793,81 @@ def test_a_file_that_is_still_cut_off_after_a_newer_version_came_another_way(
     assert repos.as_published() and "halfway" not in update()
 
 
+@pytest.fixture
+def nightly(repos, ctx_factory):
+    """The update that the schedule runs, as `updater` gives it."""
+
+    def updating(**env):
+        with pytest.MonkeyPatch.context() as patch:
+            ctx = ctx_factory(run=run, env={**repos.bare, **env}, interactive=False)
+            return updater(ctx, patch)()
+
+    return updating
+
+
+@pytest.mark.parametrize("what", ["cut off", "deleted"])
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_person_gets_to_see_what_a_nightly_run_named(
+    update, nightly, ctx, repos, cut_off_at_the_newest, what, moved
+):
+    """Also with a note that still counts, about a file that has an edit in it."""
+    note = repos.clone / ".git" / "embeddington-halfway"
+    if moved:
+        repos.version({"b": "2\n"})
+        repos.pull()
+        if what == "deleted":
+            (repos.clone / "big").unlink()
+    else:
+        repos.write(repos.clone, {"big": "mine\n"})
+    text = repos.text("big") if (repos.clone / "big").exists() else None
+    stands = repos.status()
+    assert len(stands) == 1
+    for _night in range(2):
+        assert "1 file differs from it" in nightly()
+    assert "1 file differs from it" in nightly(CLAUDECODE="1")
+    if not moved:  # from now on it is only to be named, so a deletion stays, too
+        assert halfway.left_behind(ctx) == []
+    before = snapshot(repos), note.read_bytes()
+    line = halfway.unsure_line(ctx)
+    assert line.startswith("An update stopped halfway. The new code is here, but 1 file differs")
+    assert "overwritten: big." in line and (snapshot(repos), note.read_bytes()) == before
+    assert "1 file differs from it" in update()
+    assert not note.exists() and halfway.unsure_line(ctx) is None
+    assert "halfway" not in update() and "halfway" not in nightly()
+    assert repos.status() == stands
+    assert (repos.text("big") if text is not None else None) == text
+
+
+def test_an_update_from_the_app_is_a_persons(nightly, ctx, repos, cut_off_at_the_newest):
+    repos.version({"b": "2\n"})
+    repos.pull()
+    assert "1 file differs from it" in nightly(EMBEDDINGTON_ACTOR="app")
+    assert halfway.unsure_line(ctx) is None and "halfway" not in nightly()
+
+
+def test_a_named_file_that_is_whole_again(nightly, ctx, repos, cut_off_at_the_newest):
+    repos.version({"b": "2\n"})
+    repos.pull()
+    assert "1 file differs from it" in nightly()
+    repos.git(repos.clone, "restore", "big")
+    assert halfway.unsure_line(ctx) is None
+    assert "halfway" not in nightly()
+    assert not (repos.clone / ".git" / "embeddington-halfway").exists()
+
+
+def test_a_file_that_was_only_named_is_never_written(nightly, repos, cut_off_at_the_newest):
+    """Not even when it is deleted at the commit where the nightly run named it."""
+    repos.write(repos.clone, {"big": "mine\n"})
+    nightly()
+    (repos.clone / "big").unlink()
+    assert "1 file differs from it" in nightly() and repos.status() == ["D big"]
+
+
+def test_the_status_says_what_the_next_update_will_repair(ctx, cut_off_at_the_newest):
+    """The note still counts, and the last update may have been recorded as good."""
+    assert halfway.unsure_line(ctx) == code_news.HALFWAY
+
+
 def test_a_file_of_an_older_note_is_named_after_another_stop_too(
     update, ctx, repos, cut_off_at_the_newest
 ):
@@ -809,7 +885,11 @@ def test_a_file_of_an_older_note_is_named_after_another_stop_too(
 
 
 @NOT_ROOT
-def test_a_note_that_cannot_be_removed_does_not_stop_the_update(ctx, repos, cut_off_at_the_newest):
+@pytest.mark.parametrize("person", [True, False])
+def test_a_note_that_cannot_be_changed_does_not_stop_the_update(
+    repos, ctx_factory, cut_off_at_the_newest, person
+):
+    ctx = ctx_factory(run=run, env=repos.bare, interactive=person)
     repos.version({"b": "2\n"})
     repos.pull()
     with locked(repos.clone / ".git"):

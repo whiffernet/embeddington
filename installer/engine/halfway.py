@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from installer import path_shim, runlog
-from installer.engine import clone, code_news, display
+from installer.engine import clone, code_news, display, levels
 from installer.errors import Evidence, SetupError
 
 _SAID_LIMIT = 200
@@ -100,8 +100,9 @@ def settle(ctx, names=(), since=None):
 
     Returns:
         None when they all are. Else, as sentences, which ones have content that can be a
-        person's, and what to do. The files of a note that no longer counts are named too, once:
-        nothing is written over them, and one can still be cut off.
+        person's, and what to do. The files of a note that no longer counts are named too:
+        nothing is written over them, and one can still be cut off. Each run names them until
+        a person started one.
 
     Raises:
         SetupError: EMB-82 when a file couldn't be put right. The next update tries again.
@@ -112,7 +113,7 @@ def settle(ctx, names=(), since=None):
     with _my_turn(ctx):
         base, marked = _marked(ctx, since) or (clone.commit(ctx, "HEAD"), set())
         handled = marked | set(names)
-        noted = _names(_note(ctx)) | _names(_note(ctx), "over")
+        handled_before = _noted(ctx)
         # More than once: a folder comes back only after the file in its place is gone.
         for _again in range(3):
             found = _looked(ctx, target="HEAD", note=(base, handled))
@@ -121,10 +122,30 @@ def settle(ctx, names=(), since=None):
             _bring(ctx, found)
         else:
             raise _stop("some files still aren't as the new version has them")
-        _unmark(ctx)
-    other = sorted((handled | noted) & _changed(ctx).keys())
-    if not other:
-        return None
+        other = sorted((handled | handled_before) & _changed(ctx).keys())
+        if other and levels.actor(ctx.env, interactive=ctx.interactive) != "you":
+            with contextlib.suppress(SetupError):  # then the old note stays, which names them too
+                _save(ctx, {"over": other})
+        else:
+            _unmark(ctx)
+    return _unsure(ctx, other) if other else None
+
+
+def unsure_line(ctx):
+    """What the status says about the files of the note, or None. Nothing is changed.
+
+    Args:
+        ctx: The EngineContext.
+
+    Returns:
+        `line`'s answer while the next update repairs them. Else which ones differ from HEAD.
+    """
+    noted = _noted(ctx)
+    other = sorted(noted & _changed(ctx).keys()) if noted else []
+    return (line(ctx) or f"{code_news.STOPPED}. {_unsure(ctx, other)}") if other else None
+
+
+def _unsure(ctx, other):
     shown = ", ".join(display.one_line(display.clean(one), limit=_NAME_LIMIT) for one in other[:3])
     more = f" and {len(other) - 3} more" if len(other) > 3 else ""
     differ = "differs" if len(other) == 1 else "differ"
@@ -591,11 +612,16 @@ def _note(ctx):
 
 
 def _names(note, key="names"):
-    """The note's files; with "over" those of an older note that counts no longer."""
+    """The note's files; with "over" those that are only to be named, and never written."""
     try:
         return {*map(str, note[key])}
     except (TypeError, KeyError):
         return set()
+
+
+def _noted(ctx):
+    note = _note(ctx)
+    return _names(note) | _names(note, "over")
 
 
 def _marked(ctx, since=None):
@@ -620,12 +646,15 @@ def _marked(ctx, since=None):
 def _mark(ctx, found):
     marked = _marked(ctx)
     names = {*found.left, *found.noted, *(marked[1] if marked else ())}
-    # They are only to be named, by `settle`.
     over = _names(_note(ctx), "over") | (set() if marked else _names(_note(ctx)))
     # HEAD can be a third one when another update went on.
     at = {found.head, found.newest, clone.commit(ctx, "HEAD") or found.head}
     note = {"base": found.base, "at": sorted(at), "names": sorted(names)}
     note["over"] = sorted(over - names)
+    _save(ctx, note)
+
+
+def _save(ctx, note):
     if _note(ctx) == note:
         return
     path = _git_path(ctx, _NOTE)

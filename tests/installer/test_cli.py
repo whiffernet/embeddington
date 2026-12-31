@@ -78,6 +78,7 @@ def make_deps(rec):
         "finish_halfway": lambda: 0,
         "settle_halfway": lambda _names, _since: None,
         "halfway_line": lambda: None,
+        "unsure_line": lambda: None,
         "withdraw": lambda _kind, _reason: None,
         "ensure_docker": rec.step("docker"),
         "ensure_env": rec.step("env"),
