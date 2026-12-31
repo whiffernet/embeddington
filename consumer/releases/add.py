@@ -31,7 +31,6 @@ from disk twice (once to check, once to write), never held in memory whole.
 
 from __future__ import annotations
 
-import json
 import shutil
 import sys
 from collections.abc import Callable, Iterator
@@ -436,7 +435,7 @@ def _add_release_locked(
     scratch = Path(work_dir) / f"add-{release}"
     for name in (*baseline["assets"].values(), *(d["asset"] for d in plan.diffs)):
         asset_path(scratch, name)  # every download stays in scratch, checked before any
-    _write_marker(marker, release, now)
+    state_mod.write_restoring(state_dir, release, "add", now())  # over a stopped drop's, too
 
     progress = _Progress()
     try:
@@ -740,13 +739,6 @@ def _marked_releases(state_dir: Path) -> set[str]:
         except ManifestError:
             continue
     return found
-
-
-def _write_marker(marker: Path, release: str, now: Callable[[], str]) -> None:
-    marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(
-        json.dumps({"release": release, "started_at": now()}) + "\n", encoding="utf-8"
-    )
 
 
 def _count(n: int, one: str, many: str) -> str:

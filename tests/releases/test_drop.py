@@ -1232,7 +1232,8 @@ def test_an_incomplete_rollback_leaves_the_drop_marker(tmp_path, monkeypatch, fa
     assert json.loads(marker.read_text())["op"] == "drop"
 
 
-def test_a_rolled_back_drop_leaves_an_earlier_add_marker_as_it_was(tmp_path, monkeypatch):
+def test_a_rolled_back_drop_of_an_incomplete_release_leaves_the_drops_marker(tmp_path, monkeypatch):
+    """The stores are as before, so it is incomplete still; the last thing asked was to drop it."""
     stack = _stack(tmp_path, "a", "b")
     marker = state.restoring_path(stack.state_dir, "a")
     marker.write_text('{"release": "a", "started_at": "then"}\n', encoding="utf-8")
@@ -1241,7 +1242,7 @@ def test_a_rolled_back_drop_leaves_an_earlier_add_marker_as_it_was(tmp_path, mon
     with pytest.raises(errors.ReleaseCheckFailed):
         _drop(stack, "a")
 
-    assert marker.read_text() == '{"release": "a", "started_at": "then"}\n'
+    assert json.loads(marker.read_text())["op"] == "drop"
 
 
 # --- final review: R itself is gone after the removal (F8) ---
