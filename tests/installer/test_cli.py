@@ -2267,7 +2267,7 @@ def test_failed_step_emits_failed_and_stops():
 
 def test_proposed_step_emits_waiting():
     rec, steps = Recorder(state=FRESH), StepRecorder()
-    cli.main(["--yes"], console=console(), deps=make_deps(rec), on_step=steps)
+    cli.main(["--yes"], console=console(), deps=_proposing_deps(rec), on_step=steps)
     assert ("updates", "waiting", "schedule-install") in steps.calls
     assert ("updates", "done", None) not in steps.calls
 
@@ -2333,6 +2333,7 @@ def test_nothing_queued_means_done_not_waiting():
     deps["offer_path_entry"] = lambda console, assume_yes, input_fn: "pending-unattended"
     cli.main(["--yes"], console=console(), deps=deps, on_step=steps)
     assert ("command", "done", None) in steps.calls
+    assert ("updates", "done", None) in steps.calls
 
 
 def test_the_production_preflight_knows_its_own_starting_container(tmp_path, monkeypatch):

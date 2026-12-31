@@ -313,13 +313,15 @@ def _queue_schedule(console, deps, outcome):
     if outcome != "skipped-unattended":
         return outcome, False
     try:
-        deps["propose"]("schedule-install", {}, "Keep embeddington up to date every night.")
+        proposed = deps["propose"](
+            "schedule-install", {}, "Keep embeddington up to date every night."
+        )
     except errors.SetupError as err:
         if err.code != "EMB-62":
             raise
         ui.show_error(console, err)
         return "failed", False
-    return outcome, True
+    return outcome, proposed is not None  # None: the person has turned it down before
 
 
 def _queue_move(console, deps, outcome):
