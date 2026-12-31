@@ -6,7 +6,6 @@ print, stream a child's output, raise a SetupError, or raise something nobody ex
 
 import dataclasses
 import json
-import os
 import shlex
 import subprocess
 import sys
@@ -1066,18 +1065,19 @@ def _other_shell(m, monkeypatch, *, claude, found):
     monkeypatch.setattr(EngineContext, "production", classmethod(lambda cls, *a, **k: ctx))
 
 
-def test_the_command_to_go_on_is_accepted_in_another_shell(standin, capfd, monkeypatch, tmp_path):
+def test_the_command_to_go_on_is_accepted_in_another_shell(standin, capfd, monkeypatch):
     """What the first shell asked, and what the other two don't, is kept for the next one."""
-    monkeypatch.chdir(ROOT)
+    root = standin.ctx.repo_root
+    monkeypatch.chdir(root.parent)
     _other_shell(standin, monkeypatch, claude=True, found=False)
     argv = ["install", "--background", "--json", "--answer", "updates=off"]
     argv += ["--answer", "claude_code=yes", "--answer", "path_entry=no"]
-    argv += ["--answer", f"install_dir={os.path.relpath(standin.ctx.repo_root)}"]
+    argv += ["--answer", f"install_dir={root.name}"]
     code, _, _ = run_json(argv, standin.deps, capfd)
     assert code == 0
     kept = json.loads(copy_of(standin).read_text())
     assert (kept["claude_code"], kept["path_entry"]) == ("yes", "no")
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.chdir(ROOT)
     for claude, found in ((False, True), (True, True), (False, False), (True, False)):
         _, doc, _ = run_json(["stop", "--background", "--json"], standin.deps, capfd)
         _other_shell(standin, monkeypatch, claude=claude, found=found)
