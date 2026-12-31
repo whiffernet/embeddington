@@ -821,7 +821,7 @@ EMB_GOING
 # environment yet, older code, a broken Python) or the answer isn't one JSON object.
 run_is_going() {
   [ -x "$1/.venv/bin/python" ] || return 1
-  RUN_STARTED="$(ask_run_is_going "$1" 2>/dev/null)" || return 1
+  RUN_STARTED="$(ask_run_is_going "$1" 2>/dev/null)" && [ -n "$RUN_STARTED" ] || return 1
   printf '%s' "$RUN_STARTED" | "$PY" -I -c \
     'import json, sys; sys.exit(not isinstance(json.load(sys.stdin), dict))' 2>/dev/null
 }
@@ -919,10 +919,17 @@ if is_protected_macos_path "$DIR"; then
 fi
 
 # --- A second start ------------------------------------------------------------
-# Answered here, at once: nothing in the running install is touched or needed again.
-if [ -n "$BACKGROUND" ] && run_is_going "$DIR"; then
+# Answered here, at once: nothing in the running install is touched or needed again. An
+# exit code of 0, with or without --background: what was asked for is being done.
+if run_is_going "$DIR"; then
   say "An install or update is already running, so I'm leaving $DIR as it is."
-  printf '%s\n' "$RUN_STARTED" >&3
+  own_command="$(printf '%q' "$DIR/.venv/bin/embeddington")"
+  say "  To see how it is going: $own_command status"
+  # An older version can't stop it.
+  if grep -q '^def stop(' "$DIR/installer/background.py" 2>/dev/null; then
+    say "  To stop it: $own_command stop --background"
+  fi
+  if [ -n "$ANSWERS" ]; then printf '%s\n' "$RUN_STARTED" >&3; fi
   exit 0
 fi
 

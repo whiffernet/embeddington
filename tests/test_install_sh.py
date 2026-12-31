@@ -11,6 +11,8 @@ here can pass against a copy that has drifted from what users download.
 
 import contextlib
 import json
+import os
+import pty
 import random
 import re
 import shlex
@@ -1988,12 +1990,81 @@ def test_with_no_run_going_the_background_start_pulls_as_always(tmp_path, finish
     assert "already running" not in proc.stderr
 
 
-def test_without_background_a_run_going_changes_nothing_in_the_launcher(tmp_path):
+def test_answers_without_background_leave_the_running_install_alone_too(tmp_path):
     rig = _second_start_rig(tmp_path)
-    with _a_run_going(rig.home / ".local" / "share" / "embeddington"):
+    state = rig.home / ".local" / "share" / "embeddington"
+    with _a_run_going(state):
         proc = _whole(rig)
-    assert proc.returncode == 0, proc.stderr
-    assert _pulled(rig) and _logged(rig, "pip")
+    _answered_at_once(rig, proc, state)
+
+
+def _plain_install(rig, *args):
+    """The plain install, with no answers and no terminal."""
+    return subprocess.run(
+        [_BASH, str(_INSTALL_SH), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=rig.env,
+        cwd=rig.root,
+        start_new_session=True,
+        timeout=120,
+    )
+
+
+def _plain_install_in_a_terminal(rig, typed):
+    """The plain install in a terminal of its own, with ``typed`` waiting; code and output."""
+    pid, terminal = pty.fork()
+    if pid == 0:
+        os.chdir(rig.root)
+        os.execve(_BASH, [_BASH, str(_INSTALL_SH)], rig.env)
+    said = b""
+    os.write(terminal, typed.encode())
+    try:
+        while chunk := os.read(terminal, 4096):
+            said += chunk
+    except OSError:  # Linux: the other end is closed
+        pass
+    finally:
+        os.close(terminal)
+        _pid, ended = os.waitpid(pid, 0)
+    return os.waitstatus_to_exitcode(ended), said.decode().replace("\r\n", "\n")
+
+
+@pytest.mark.parametrize("how", ["--yes", "terminal"])
+@pytest.mark.parametrize("can_stop", [True, False])
+def test_the_plain_install_leaves_a_running_install_alone(tmp_path, how, can_stop):
+    rig = _second_start_rig(tmp_path)
+    if not can_stop:  # from before `embeddington stop --background`
+        (rig.clone / "installer").unlink()  # the link to this very checkout
+        shutil.copytree(_ROOT / "installer", rig.clone / "installer")
+        background = rig.clone / "installer" / "background.py"
+        background.write_text(background.read_text().replace("def stop(", "def _stop("))
+    before = sorted(rig.clone.rglob("*"))
+    with _a_run_going(rig.home / ".local" / "share" / "embeddington"):
+        if how == "terminal":
+            code, said = _plain_install_in_a_terminal(rig, "\n")
+        else:
+            proc = _plain_install(rig, how)
+            code, said = proc.returncode, proc.stdout
+    assert code == 0, said
+    assert f"An install or update is already running, so I'm leaving {rig.clone} as it is." in said
+    own = f"{rig.clone}/.venv/bin/embeddington"
+    assert f"To see how it is going: {own} status\n" in said
+    assert (f"To stop it: {own} stop --background\n" in said) == can_stop
+    assert '"already_running"' not in said and "Traceback" not in said
+    assert not _pulled(rig) and _logged(rig, "venv") == [] and _logged(rig, "pip") == []
+    assert _logged(rig, "embeddington") == _logged(rig, "embeddington-setup") == []
+    assert sorted(p for p in rig.clone.rglob("*") if "__pycache__" not in p.parts) == [
+        p for p in before if "__pycache__" not in p.parts
+    ]
+
+
+def test_the_plain_install_goes_on_when_no_run_is_going(tmp_path):
+    rig = _second_start_rig(tmp_path)
+    proc = _plain_install(rig, "--yes")
+    assert _pulled(rig) and _logged(rig, "pip"), proc.stderr
+    assert "already running" not in proc.stdout
 
 
 @pytest.mark.parametrize(
