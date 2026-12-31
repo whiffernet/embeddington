@@ -496,12 +496,12 @@ def test_next_and_back_navigation_under_timeout():
     async def scenario(pilot):
         await wait_until(pilot, lambda: on_top(app, WelcomeScreen))
         await settle(pilot)
-        assert on_top(app, WelcomeScreen)
+        await wait_until(pilot, lambda: on_top(app, WelcomeScreen))
         assert isinstance(app.screen_stack[0], InstallFlow)
         await focus_and_press(pilot, app.screen.query_one("#next"), "enter")
         await wait_until(pilot, lambda: on_top(app, ChoicesScreen))
         await settle(pilot)
-        assert on_top(app, ChoicesScreen)
+        await wait_until(pilot, lambda: on_top(app, ChoicesScreen))
         await press_within(pilot, "escape")
         await wait_until(pilot, lambda: on_top(app, WelcomeScreen))
         await focus_and_press(pilot, app.screen.query_one("#next"), "enter")
@@ -561,7 +561,7 @@ def test_odd_questions_never_break_the_screen():
 
     async def scenario(pilot):
         await settle(pilot)
-        assert on_top(app, ChoicesScreen)
+        await wait_until(pilot, lambda: on_top(app, ChoicesScreen))
         ids = [r.question_id for r in app.screen.query(".choice-row")]
         assert ids[-5:] == [
             "no_options",

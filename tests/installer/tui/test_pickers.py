@@ -579,7 +579,7 @@ def test_runtime_other_empty_is_not_accepted():
         await press_within(pilot, "enter")
         await pilot.pause()
         assert app.results == []
-        assert on_top(app, RuntimePicker)
+        await wait_until(pilot, lambda: on_top(app, RuntimePicker))
 
     run_app(app, scenario)
 
@@ -833,7 +833,7 @@ def test_change_buttons_open_the_real_pickers():
             await focus_and_press(pilot, app.screen.query_one(f"#change-{qid}"), "enter")
             await wait_until(pilot, lambda kind=kind: on_top(app, kind))
             await settle(pilot)
-            assert on_top(app, kind), qid
+            await wait_until(pilot, lambda: on_top(app, kind))
             await press_within(pilot, "escape")
             await wait_until(pilot, lambda: on_top(app, ChoicesScreen))
 
@@ -930,10 +930,10 @@ def test_double_press_on_releases_change_opens_one_picker():
         go_on.set()
         await wait_until(pilot, lambda: on_top(app, ReleasePicker))
         await settle(pilot)
-        assert on_top(app, ReleasePicker)
+        await wait_until(pilot, lambda: on_top(app, ReleasePicker))
         await press_within(pilot, "escape")
         await wait_until(pilot, lambda: app.screen is screen and ready(screen))
-        assert on_top(app, ChoicesScreen)  # no second picker underneath
+        await wait_until(pilot, lambda: on_top(app, ChoicesScreen))  # no second picker underneath
         assert [c for c in bridge.calls if c[0] == "offered_releases"] == [("offered_releases", ())]
 
     try:

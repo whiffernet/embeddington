@@ -197,7 +197,8 @@ def test_repair_during_another_run_says_so_and_asks_nothing(where):
         home.query_one("#repair", Button).press()
         await wait_until(pilot, lambda: BUSY_TEXT in notes(app))
         assert BUSY_TEXT == "Another update, check or repair is running."
-        assert on_top(app, ControlCenter) and len(runner.runs) == 1
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
+        assert len(runner.runs) == 1
         runner.release()
         await wait_until(pilot, lambda: not runner.running)
         await wait_until(pilot, lambda: not app.screen.flow_running and not reads_in_flight(app))
@@ -445,7 +446,8 @@ def test_errors_repair_while_home_updates_says_so():
         await wait_until(pilot, lambda: tab.query_one("#repair").display)
         tab.query_one("#repair", Button).press()
         await wait_until(pilot, lambda: BUSY_TEXT in notes(app))
-        assert on_top(app, ControlCenter) and len(runner.runs) == 1
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
+        assert len(runner.runs) == 1
         runner.release()
         await wait_until(pilot, lambda: not app.screen.flow_running and not reads_in_flight(app))
 

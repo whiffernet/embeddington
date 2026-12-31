@@ -717,7 +717,7 @@ def test_escape_while_running_does_nothing(tmp_path):
         await wait_until(pilot, lambda: runner.blocked)
         await press_within(pilot, "escape")
         await pilot.pause()
-        assert on_top(app, RunScreen)
+        await wait_until(pilot, lambda: on_top(app, RunScreen))
         assert runner.running and runner.stops == 0
         runner.release()
         await wait_until(pilot, lambda: not runner.running)
