@@ -857,7 +857,7 @@ def _say_select(case):
     todo = ". Or: ".join(ways) + "."
     if setting.maybe:
         own = _start(case, setting.name) if setting.name else "Start that one"
-        todo += f" If you want to go on with {setting.label} instead: {own}."
+        todo += f" If you want to go on with {setting.label} instead, {own[0].lower()}{own[1:]}."
     return f"{what}. {here} {'is' if len(case.installed) == 1 else 'are'} here.", todo
 
 
