@@ -624,7 +624,11 @@ def test_a_change_that_was_approved_and_failed_is_not_called_rejected(tmp_path):
 @pytest.mark.parametrize(
     ("statuses", "says", "not_says"),
     [
-        (("rejected", "failed"), ("You rejected", "it failed: Why."), ("no longer",)),
+        (
+            ("rejected", "failed"),
+            ("You rejected", "it failed: Why.", "Esc goes back."),
+            ("no longer", "again"),
+        ),
         (("applied", "failed"), ("it failed: Why.",), ("You rejected", "Approved.")),
         (("withdrawn", "applied"), ("no longer waits",), ("You rejected", "failed", "Approved.")),
         (("pending", "failed"), ("Press Review",), ("You rejected", "it failed")),
