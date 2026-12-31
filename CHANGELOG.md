@@ -1,6 +1,10 @@
 # Changelog
 
+Every merge to `main` is released under its own git tag, so new entries stay under
+"Unreleased". `embeddington status` says which version you have, `embeddington news` what is new.
+
 ## Unreleased
+- **DOCS: one version, and who builds the search index** (#70, #71). The version is the git tag that `embeddington status` shows; `pyproject.toml` and `mcp/RESPONSE_SHAPES.md` no longer name an old one. The docs said that the MCP server builds the lexical index when it starts. The install and the updates do, and `embeddington update` repairs a missing one.
 - **FIX: an uninstall notices an install in another terminal** (#281). An install, update or repair holds a lock from its start to its end, also outside the background. Beside it, `embeddington uninstall`, `approve`, the app and a second install or update change nothing and say what is running (EMB-94).
 - **FIX: an install from answers says rightly what waits for you** (#274). A step ended as "done" though its change waited in Pending: turning nightly updates back on, a new update time, turning them off, the command on your PATH and Claude Desktop's config. And a run that stopped could say in `embeddington history` that something waited when nothing did.
 - **FIX: the app no longer waits for good for a program that hangs** (#271). When git, `crontab` or another program it asks never answered, a screen could stay empty until you closed the app. Now each question has a time limit, 30 seconds for most, and then the screen says what didn't answer. Settings that couldn't be read show "unknown" and not "off". When closing the app takes a moment because a database is still being asked, the terminal says so.
@@ -541,7 +545,8 @@ fusion, plus a minimum-score floor on the dense lane).
   collection and drops it. New standalone `ensure-index` command
   (`embeddington-consume ensure-index`), and a baseline import now warms it
   automatically as part of the restore (measured: 152,191/152,194 points
-  materialized in ~3m30s on the reference stack).
+  materialized in ~3m30s on the reference stack). _Later changed: the server
+  only looks at the index now. The install and the updates build it._
 - BEHAVIORAL: when the `chunk_text` index isn't `"ready"` (`"building"`,
   `"absent"`, or `"unavailable"`) and the query itself contains identifier
   tokens, the lexical lane is skipped for that call. `enrich`'s `warnings`

@@ -57,9 +57,8 @@ def record_path(env=None, home=None):
 def clone_version(repo_root, run):
     """The release this clone is on, e.g. "v0.11.12", or "unknown".
 
-    `git describe --tags --always`, deliberately NOT importlib.metadata: pyproject declares
-    0.3.0 while the shipped release is v0.11.x (issue #70), so package metadata would report
-    a wrong version into exactly the support conversations this field exists to serve.
+    `git describe --tags --always`, deliberately NOT importlib.metadata: the tag is the only
+    version there is, and pyproject.toml names none (issue #70).
     Verified against the `--depth 1` clone install.sh creates — the tag pointing at HEAD is
     fetched, so describe returns the real release. `--always` degrades to a short SHA rather
     than failing on a clone with no tags.

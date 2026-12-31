@@ -4,7 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "embeddington"
-version = "0.4.0"
+# Not the version of a release. That is the git tag each merge to main gets, which
+# `embeddington status` shows. tests/test_docs_facts.py keeps it this way.
+version = "0.0.0"
 description = "Install and keep current a shared Qdrant + ArangoDB knowledge graph"
 requires-python = ">=3.12"
 # Everything `embeddington-consume` needs to restore and apply updates.
