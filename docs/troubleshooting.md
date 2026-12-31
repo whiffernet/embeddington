@@ -160,8 +160,10 @@ git merge --ff-only --no-overwrite-ignore FETCH_HEAD
 ```
 
 If the last one names a file of yours that is in the way, move that out of the way and run it
-again. (`git pull` would delete a file that git ignores, without a word.) Then run the installer
-again. It brings the rest up to date.
+again. (`git pull` would delete a file that git ignores, without a word.) If it says
+`Already up to date.` although you had switched to another branch or version, run
+`git switch main` and then the last two again. Then run the installer again. It brings the rest
+up to date.
 
 The first command puts everything that differs from the installed version into git's stash: what
 the update left there, and also your own edits and the files you added. (What git ignores, such as

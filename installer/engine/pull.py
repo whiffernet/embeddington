@@ -51,8 +51,10 @@ def newest(ctx):
             break
     else:
         if found is None:
-            return Refused(1, "", "something else fetches here at the same moment.")
-        return Refused(1, "", "git fetched several versions, and it isn't clear which is meant.")
+            return Refused(1, "", "something else fetches here at the same moment. Try again.")
+        said = "git fetched several versions, and it isn't clear which is meant. Try again."
+        look = "git config --get-regexp '^branch.*merge$'"
+        return Refused(1, "", f"{said} If it stays, `{look}` shows more than one for a branch.")
     if not found:
         return _why_not(ctx)
     old = clone.commit(ctx, "HEAD")
@@ -107,12 +109,14 @@ def _why_not(ctx):
 
     It fetches again for that, and by then another git may have marked something. So it gets an
     index that it can't lock: it does that first, and without it writes no file and moves no HEAD.
+    Nor may it clean up then: what is staged would look unused to it.
     """
     nowhere = halfway.git_path(ctx, "embeddington-nowhere/index")
     if nowhere is None:
         return Refused(1, "", "git can't read this folder.")
     env = {**ctx.env, "GIT_INDEX_FILE": str(nowhere.absolute())}
-    return _git(ctx, "pull", "--ff-only", "--no-rebase", env=env)
+    quiet = ("-c", "gc.auto=0", "-c", "maintenance.auto=false")
+    return _git(ctx, *quiet, "pull", "--ff-only", "--no-rebase", env=env)
 
 
 def _apply(ctx, old, new):

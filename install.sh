@@ -99,9 +99,15 @@ newest_code() {
     case "$new" in *[!0-9a-f]*) ;; *) break ;; esac
   done
   case "$new" in
-    *[!0-9a-f]*) say "git found no version or several: does something else fetch in $1?"; return 1 ;;
-    "") # git says why it can't, with an index that it can't write to, so that it changes nothing
-      GIT_INDEX_FILE="$git_dir/embeddington-nowhere/index" git -C "$1" pull --ff-only --no-rebase
+    *[!0-9a-f]*)
+      say "git found no version or several. Try again: something else may be fetching in $1."
+      say "If it stays, this shows more than one for a branch:"
+      say "  git config --get-regexp '^branch.*merge$'"
+      return 1 ;;
+    "") # git says why it can't. With an index that it can't write to, and no cleaning up, it
+      # changes nothing.
+      GIT_INDEX_FILE="$git_dir/embeddington-nowhere/index" git -C "$1" -c gc.auto=0 \
+        -c maintenance.auto=false pull --ff-only --no-rebase
       return ;;
   esac
   [ "$(git -C "$1" config --type=bool core.ignoreCase)" = true ] && how=icase,literal

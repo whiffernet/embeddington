@@ -5,6 +5,8 @@ update's own step and through install.sh, which has to pull before this program 
 """
 
 import fcntl
+import hashlib
+import itertools
 import os
 import re
 import shlex
@@ -701,6 +703,9 @@ def test_a_fetch_that_leaves_nothing_or_several_is_done_again(
         assert repos.head() == old and commands() == ["fetch"] * 3
         words = {"nothing": "at the same moment", "several": "several versions"}[what]
         assert (words if way == "update" else "no version or several") in said
+        assert "ry again" in said
+        if what == "several" or way == "install.sh":
+            assert "config --get-regexp '^branch.*merge$'" in said
 
 
 @WAYS
@@ -729,6 +734,32 @@ def test_where_git_only_says_why_it_can_write_nothing(repos, ctx_factory, meddle
     assert "\t\t" in (repos.clone / ".git" / "FETCH_HEAD").read_text(), "nothing was marked"
     assert (repos.head(), repos.status()) == before
     assert repos.text("d/mine") == MINE and repos.text("a.ign") == MINE
+
+
+@WAYS
+def test_git_does_not_clean_up_while_it_says_why(repos, ctx_factory, meddled, way):
+    """It has no index then, so to git what is staged would be of no use to anyone."""
+    full_clone(repos)
+    repos.git(repos.clone, "switch", "-q", "--detach")
+    mine(repos, {"mine": MINE}, stage=True)
+    # git counts the loose objects in one folder to see whether it is time to clean up.
+    texts = (f"{number}\n" for number in itertools.count())
+    seventeen = (
+        text
+        for text in texts
+        if hashlib.sha1(f"blob {len(text)}\0{text}".encode()).hexdigest().startswith("17")
+    )
+    for number, text in enumerate(itertools.islice(seventeen, 3)):
+        loose = repos.home / f"loose{number}"
+        loose.write_text(text)
+        repos.git(repos.clone, "hash-object", "-w", str(loose))
+    settings = {"gc.auto": "1", "gc.autoDetach": "false", "gc.pruneExpire": "now"}
+    clean_up = "; ".join(
+        f'"$GIT" -C "${{F%/.git/*}}" config {name} {value}' for name, value in settings.items()
+    )
+    commands = meddled(before_pull=clean_up)
+    assert not brought(way, repos, ctx_factory)[0] and commands() == ["fetch", "pull"]
+    assert repos.git(repos.clone, "show", ":mine") == MINE.strip()
 
 
 @WAYS
