@@ -218,6 +218,27 @@ def test_approve_hands_on_a_last_line_without_a_newline(ctx_factory, monkeypatch
     assert lines == ["Writing the file", "Loading it"]
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_last_line_nobody_takes_changes_no_outcome(ctx_factory, monkeypatch, fails):
+    def apply_prepared(ctx, prepared):
+        ctx.console.print("Loading it", end="")
+        if fails:
+            raise SetupError("EMB-82", "The change failed.", "Try again.")
+        return "applied"
+
+    def gone(_line):
+        raise RuntimeError("the app is closing")
+
+    monkeypatch.setattr(pending, "apply_prepared", apply_prepared)
+    b = Bridge(ctx_factory())
+    if fails:
+        with pytest.raises(BridgeError) as caught:
+            b.approve(object(), on_line=gone)
+        assert caught.value.card["code"] == "EMB-82"
+    else:
+        assert b.approve(object(), on_line=gone) == "applied"
+
+
 @pytest.mark.parametrize(
     ("written", "handed_on"),
     [

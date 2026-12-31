@@ -17,6 +17,7 @@ what will happen and taken their yes.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import dataclasses
 import functools
@@ -505,7 +506,10 @@ class Bridge:
         try:
             return pending.apply_prepared(quiet, prepared)
         finally:
-            quiet.console.file.close()  # the `LineSink`: hands on a last line without a newline
+            # The `LineSink`: hands on a last line without a newline. By now the change is applied
+            # or has failed, so a line that nobody takes any more must not say otherwise.
+            with contextlib.suppress(Exception):
+                quiet.console.file.close()
 
     @_guarded
     def reject(self, id: str) -> Proposal:
