@@ -356,7 +356,9 @@ def test_refresh_an_unreadable_crontab_is_not_taken_for_an_empty_one(tmp_path, h
         old_agent(tmp_path)
     outcome, said = renew(Machine(LINE, unreadable=True), tmp_path)
     if has_agent:  # it came once the line was gone, or on a person's word that there is none
-        assert (outcome, said) == ("refreshed", "")
+        assert outcome == "refreshed" and "may still run" in said and "EMB-62" not in said
+        # A nightly update that changes nothing doesn't say it again.
+        assert renew(Machine(LINE, unreadable=True), tmp_path) == ("unchanged", "")
         return
     assert outcome == "failed"
     assert "Couldn't read your crontab" in said and "so it was left alone" in said

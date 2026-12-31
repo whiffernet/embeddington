@@ -27,7 +27,12 @@ LINE_MAY_RUN = (
 # answer does. Turning the agent on there needs their yes to it.
 UNREAD_RISK = (
     "Your crontab couldn't be read. If an old embeddington line is in it, the update runs twice "
-    "every night. If embeddington was never on this Mac before, there is none."
+    "every night. A Mac that had no embeddington before this install has none. If you aren't "
+    "sure, give your terminal app Full Disk Access and try again."
+)
+_VOUCH = (
+    "On a Mac where `crontab` isn't allowed, `embeddington settings set updates.enabled on` "
+    "still turns the nightly update on, once you say that no old line is in it."
 )
 NO_LINE_QUESTION = "Turn the nightly update on, because there is no such line?"
 _NOR_THE_LINE = "Your crontab couldn't be changed either: look with `crontab -e`."
@@ -206,6 +211,12 @@ def check_takeover(run):
             logged in on the desktop.
     """
     line = _line_there(run)
+    _need_login_for(run, line)
+    return line
+
+
+def _need_login_for(run, line):
+    """Raise EMB-62 for a ``line`` to take over while nobody is logged in on the desktop."""
     if line and not desktop_login(run):
         raise SetupError(
             "EMB-62",
@@ -214,7 +225,6 @@ def check_takeover(run):
             f"Log in on the Mac's desktop, then run `{_TURN_ON}` there.",
             fix_command=_TURN_ON,
         )
-    return line
 
 
 def _also(err, sentence):
@@ -226,6 +236,11 @@ def _also(err, sentence):
         fix_command=err.fix_command,
         evidence=err.evidence,
     )
+
+
+def _may_vouch(err):
+    """``err`` for an unreadable crontab, with the way that needs none."""
+    return SetupError(err.code, err.friendly, f"{err.fix} {_VOUCH}", evidence=err.evidence)
 
 
 def _line_there(run):
@@ -279,7 +294,13 @@ def install(
             env=env,
             home=home,
         )
-    line = False if no_line and crontab_unreadable(run) else check_takeover(run)
+    try:
+        line = _line_there(run)
+    except SetupError as err:
+        if not no_line:
+            raise _may_vouch(err) from err
+        line = False
+    _need_login_for(run, line)
     had_agent = launchd.present(home)
     try:
         outcome = launchd.install(run, repo_root, time=time, which=which, env=env, home=home)
@@ -432,9 +453,9 @@ def set_time(run, repo_root, time, *, which=None, platform=None, env=None, home=
         return _set_line_time(run, repo_root, time, **kw)
     try:
         line = _line_there(run)
-    except SetupError:
+    except SetupError as err:
         if not launchd.present(home):
-            raise
+            raise _may_vouch(err) from err
         line = False  # as in `refresh`
     try:
         agent = launchd.refresh(run, repo_root, time=time, strict=True, **kw)
@@ -474,9 +495,10 @@ def refresh(console, run, repo_root, *, which=None, platform=None, env=None, hom
     """Renew what is scheduled, so that it points at this clone and runtime. Never raises.
 
     On a Mac the agent and a crontab line are each renewed when they are there, and a
-    failure is shown. A crontab that can't be read is none beside an agent: the agent came only
-    once the line was gone, or a person had said that there is none. Elsewhere it is the
-    crontab line alone, silently.
+    failure is shown. Beside an agent a crontab that can't be read is no failure, or every
+    update would fail on a Mac that doesn't allow `crontab`. A line can still be in it (one
+    written by hand, or one that couldn't be removed), so `LINE_MAY_RUN` is shown when the agent
+    changed. Elsewhere it is the crontab line alone, silently.
 
     Args:
         console: rich Console.
@@ -507,6 +529,8 @@ def refresh(console, run, repo_root, *, which=None, platform=None, env=None, hom
     except SetupError as err:
         if agent in ("refreshed", "unchanged") and crontab_unreadable(run):
             line = "absent"
+            if agent == "refreshed":
+                console.print(LINE_MAY_RUN)
         else:
             line_error = err
     if agent_error:

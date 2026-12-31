@@ -742,7 +742,7 @@ class SaveSettingMixin:
         elif outcome.route is Route.QUEUE:
             self.app.notify(WAITING_TEXT, markup=False)
         else:
-            self.app.notify("Saved.", markup=False)
+            self.app.notify(f"Saved. {outcome.note}".rstrip(), markup=False)
         read_anew(self)
 
     def _setting_reviewed(self, result: str | None) -> None:

@@ -388,10 +388,11 @@ def test_a_mac_with_an_unreadable_crontab_goes_by_what_a_person_says(
     console = Console(file=io.StringIO(), width=200)
     left = list(answers)
     got = cli.offer_nightly(console, ctx, assume_yes=False, input_fn=lambda *_: left.pop(0))
-    said = " ".join(console.file.getvalue().split())
+    said = " ".join(console.file.getvalue().replace("│", " ").split())
     assert (got, saved(ctx), left) == (outcome, kept, [])
     assert (MAY_RUN in said) is (outcome == "declined")
     assert ("EMB-62" in said) is (outcome == "failed")
+    assert ("still turns the nightly update on" in said) is (outcome == "failed")
     assert launchd.present(ctx.home) is (outcome == "installed")
 
 

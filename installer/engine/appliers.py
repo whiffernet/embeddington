@@ -253,7 +253,7 @@ def _mac_install_preview(ctx, title, time, undo):
 def _turn_on(ctx, time, *, no_line=False):
     """Install the schedule at ``time`` and say what a person can expect.
 
-    ``no_line``: the preview they approved had `schedule.UNREAD_RISK` in it, if it applies.
+    ``no_line``: they said yes to `schedule.UNREAD_RISK`.
     """
     outcome = schedule.install(
         ctx.run,
@@ -380,7 +380,27 @@ class ScheduleInstall:
         Raises:
             SetupError: EMB-62 when the schedule couldn't be changed; EMB-72 for bad params.
         """
-        return _turn_on(ctx, self._time(params), no_line=True)
+        return _turn_on(ctx, self._time(params))
+
+    def apply_seen(self, ctx, params, preview):
+        """`apply` on a person's yes to ``preview``.
+
+        Only a yes to `schedule.UNREAD_RISK` is their word that no line is in a crontab that
+        can't be read: it can also have turned unreadable since the preview.
+
+        Args:
+            ctx: The EngineContext.
+            params: ``{"time": "HH:MM"}``.
+            preview: The Preview they approved.
+
+        Returns:
+            As `apply`.
+
+        Raises:
+            SetupError: As `apply`.
+        """
+        asked = schedule.UNREAD_RISK in preview.before
+        return _turn_on(ctx, self._time(params), no_line=asked)
 
 
 class ScheduleRemove:
@@ -446,8 +466,7 @@ class ScheduleRemove:
                 ],
                 steps=[*steps, "Save that nightly updates are off."],
                 backup=None,
-                undo="Once your crontab can be read, run `embeddington settings set "
-                "updates.enabled on`, then approve.",
+                undo=undo,
             )
         if line:
             steps += [_REMOVE_LINE, _NO_BACKUP]

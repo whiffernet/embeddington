@@ -719,12 +719,14 @@ def test_mac_set_time_with_an_unreadable_crontab_needs_an_agent(ctx_factory, age
     ctx = mac(ctx_factory, run)
     if agent:
         write_agent(ctx.home)
-        settings.set_value(ctx, "updates.time", "07:45")
+        assert settings.set_value(ctx, "updates.time", "07:45").note == MAY_RUN
         assert launchd.installed_time(ctx.home) == "07:45"
+        run.fail_read = False
+        assert settings.set_value(ctx, "updates.time", "08:00").note == ""
         return
     with pytest.raises(SetupError) as exc:
         settings.set_value(ctx, "updates.time", "07:45")
-    assert "so it was left alone" in exc.value.friendly
+    assert "so it was left alone" in exc.value.friendly and VOUCH in exc.value.fix
     assert agent_of(ctx) is None and "updates.time" not in settings.load(ctx)
 
 
@@ -764,6 +766,9 @@ def test_the_crontab_goes_after_the_agent_is_loaded(ctx_factory):
 
 
 # --- through the approval path: propose, then approve, as a person does -----------------
+
+
+VOUCH = "`embeddington settings set updates.enabled on` still turns the nightly update on"
 
 
 def person(ctx_factory, run):
@@ -827,6 +832,31 @@ def test_mac_a_crontab_that_turned_unreadable_since_the_preview_needs_a_new_yes(
     assert exc.value.code == "EMB-72" and agent_of(ctx) is None
 
 
+@pytest.mark.parametrize("good", range(10))
+def test_mac_a_yes_to_a_preview_without_the_risk_vouches_for_nothing(ctx_factory, good):
+    """However late `crontab -l` starts to fail, a line they were never asked about counts."""
+    run = MacRun(cron_job(ctx_factory))
+    left = [None]
+
+    def flaky(cmd, **kw):
+        if cmd == ["crontab", "-l"] and left[0] is not None:
+            left[0] -= 1
+            run.fail_read = left[0] < 0
+        return run(cmd, **kw)
+
+    ctx = person(ctx_factory, flaky)
+    proposal = pending.propose(ctx, "schedule-install", {"time": "06:00"}, why="")
+    prepared = pending.prepare_approval(ctx, proposal.id)
+    assert schedule.UNREAD_RISK not in prepared.preview.before
+    left[0] = good
+    try:
+        pending.apply_prepared(ctx, prepared)
+    except SetupError:
+        assert agent_of(ctx) is None and "embeddington" in run.tab
+    else:
+        assert agent_of(ctx) and "embeddington" not in run.tab
+
+
 @pytest.mark.parametrize("login", [True, False], ids=["desktop", "ssh"])
 @pytest.mark.parametrize("agent", [True, False], ids=["agent", "no agent"])
 def test_mac_the_install_preview_says_what_a_wrong_yes_does(ctx_factory, agent, login):
@@ -858,7 +888,7 @@ def test_mac_a_preview_of_a_move_with_an_unreadable_crontab_raises(ctx_factory):
     ctx = mac(ctx_factory, MacRun("", fail_read=True))
     said = refused(lambda: ScheduleMove().preview(ctx, {}))
     assert "so it was left alone" in said.friendly
-    assert "`embeddington settings set updates.enabled on` still turns" in said.fix
+    assert VOUCH not in said.fix  # their line was seen when the move was offered
 
 
 @pytest.mark.parametrize("agent", [True, False], ids=["agent", "no agent"])
@@ -878,7 +908,7 @@ def test_mac_the_remove_preview_of_an_unreadable_crontab_says_what_is_known(ctx_
         "An embeddington line in your crontab would still run: look with `crontab -e`.",
     ]
     assert preview.steps == [*steps, "Save that nightly updates are off."]
-    assert preview.undo == f"Once your crontab can be read, run `{TURN_ON}`, then approve."
+    assert preview.undo == f"Run `{TURN_ON}`, then approve."
 
 
 @pytest.mark.parametrize("agent", [True, False], ids=["agent", "no agent"])

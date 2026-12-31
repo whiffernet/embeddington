@@ -107,12 +107,14 @@ class SetOutcome:
         route: APPLY (done), CONFIRM (approved on this terminal) or QUEUE (waiting in
             Pending for a person).
         proposal_id: The Pending id when a change was proposed, else None.
+        note: What the person should know beside it, or "".
     """
 
     key: str
     value: str
     route: Route
     proposal_id: str | None
+    note: str = ""
 
 
 # ---- validation -------------------------------------------------------------------
@@ -270,6 +272,10 @@ def _default_updates_time(_ctx):
 def _apply_updates_time(ctx, value):
     """Rewrite the time of the schedule that is there, at once; with none, do nothing.
 
+    Returns:
+        `schedule.LINE_MAY_RUN` when a Mac's crontab can't be read, so that a line in it would
+        keep its old time; else "".
+
     Raises:
         SetupError: EMB-62 when the crontab or a Mac's agent couldn't be read or rewritten.
     """
@@ -284,6 +290,8 @@ def _apply_updates_time(ctx, value):
         env=ctx.env,
         home=ctx.home,
     )
+    unread = ctx.platform == "darwin" and schedule.crontab_unreadable(ctx.run)
+    return schedule.LINE_MAY_RUN if unread else ""
 
 
 def _spec(
@@ -759,10 +767,9 @@ def set_value(ctx, key, raw):
     how = route(spec.level, interactive=ctx.interactive, assume_yes=ctx.assume_yes)
     if how is Route.APPLY:
         applier = APPLIERS.get(key)
-        if applier is not None:
-            applier(ctx, value)
+        note = applier(ctx, value) if applier is not None else None
         store()
-        return SetOutcome(key, value, Route.APPLY, None)
+        return SetOutcome(key, value, Route.APPLY, None, note or "")
     kind = spec.change_kind(value) if callable(spec.change_kind) else spec.change_kind
     if kind is None or how not in (Route.CONFIRM, Route.QUEUE):
         raise _not_available(f"{key} can't be changed from here.")

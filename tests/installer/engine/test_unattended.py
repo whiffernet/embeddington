@@ -543,6 +543,7 @@ def test_moved_renews_an_agent_beside_an_unreadable_crontab(ctx_factory, monkeyp
     code, text, _steps = mac_update(monkeypatch, ctx, argv=("--moved",))
     assert code == 0 and "✓ Nightly updates uses the new folder" in text and "EMB-62" not in text
     assert str(ctx.repo_root) in agent_of(ctx).decode()
+    assert "an embeddington line in it may still run" in " ".join(text.split())
 
 
 def test_moved_never_passes_over_an_unreadable_crontab_without_an_agent(ctx_factory, monkeypatch):

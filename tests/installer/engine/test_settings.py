@@ -399,3 +399,19 @@ def test_a_saved_on_without_a_schedule_is_out_of_date(ctx_factory, platform, not
     settings.remember(ctx, "updates.enabled", "on")
     view = by_key(ctx)["updates.enabled"]
     assert (view.value, view.evidence) == ("off", note)
+
+
+@pytest.mark.parametrize("as_json", [True, False], ids=["json", "text"])
+def test_a_new_update_time_says_that_an_unseen_crontab_line_may_run(ctx_factory, capsys, as_json):
+    run = FakeRun([RunResult(1, "", "crontab: permission denied")] * 20)
+    ctx = ctx_factory(
+        platform="darwin",
+        run=lambda cmd, **kw: run(cmd, **kw) if cmd[0] == "crontab" else RunResult(0, "", ""),
+    )
+    write_agent(ctx.home)
+    args = Namespace(settings_action="set", key="updates.time", value="07:45", json=as_json)
+    assert verbs.settings_verb(args, ctx) == jsonout.EXIT_OK
+    said = ctx.console.file.getvalue()
+    if as_json:
+        said = json.loads(capsys.readouterr().out)["note"]
+    assert "an embeddington line in it may still run" in " ".join(said.split())
