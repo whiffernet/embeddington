@@ -1,6 +1,7 @@
 """Builds the lexical index: the ``chunk_text`` payload field and its full-text index.
 
-The install and the updates run this; nothing else does. The MCP server only looks at the
+The install, the updates, an added release and ``embeddington-consume ensure-index`` run this.
+The MCP server only looks at the
 index (``chunk_text_status`` in ``mcp/qdrant_client.py``) and never writes to Qdrant, so while
 the index is missing its lexical search lane stays off, also after a restart.
 

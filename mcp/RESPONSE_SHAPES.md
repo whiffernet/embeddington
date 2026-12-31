@@ -517,7 +517,7 @@ a `lexical` field in the response.
 
 **`chunk_text` index lifecycle:** the field and its full-text index live on
 the consumer's own Qdrant collection — never part of the published
-baseline/diff snapshots. The install and the updates build them. The MCP server
+baseline/diff snapshots. The install, the updates and an added release build them. The MCP server
 never writes to Qdrant: it looks at the index when it starts and, while it isn't
 `"ready"`, again on `enrich`/`vector_search` calls, at most once per 60s per
 process. So it notices a finished index without a restart, but a restart doesn't
@@ -564,11 +564,10 @@ _Changelog of shape-affecting releases: upstream v0.3.0 (vector_search collectio
 param), upstream v0.3.4 (edge `source_document` + `source_quote`), upstream
 v0.3.5 (edge `releases` + `extraction_type`; entity `description`→
 `source_documents`+`releases`; node `releases`) — legacy references predating
-embeddington's own version line, see the note under "Current as of" above._
+embeddington's own version line, see the notes at the top._
 
 _embeddington `v0.3.0`: `enrich` response-level `edge_budget` (concept dedup,
 predicate-diversity selection, explicit `truncation`/`suggest`, per-concept
 error scoping, `predicates` filter), server-side `EMBEDDINGTON_MAX_RESPONSE_TOKENS`
 ceiling, `kg_neighbors` explicit `truncation`, entity `degree`. Full details in
-`CHANGELOG.md` (repo root) — that file, plus `pyproject.toml` / git tags, is
-the current, tag-tracked version history going forward._
+`CHANGELOG.md` (repo root)._

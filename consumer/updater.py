@@ -311,9 +311,9 @@ def _update_locked(
         force_baseline: Ignore the local cursor entirely and re-restore the baseline. This
             is the ONLY way to recover a corrupted store whose cursor is still intact, so it
             must short-circuit before the cursor is even read.
-        ensure_index: Optional zero-arg callable run once after the stores are brought
-            current (any mode except up_to_date), used to keep the chunk_text lexical
-            index complete. None (default) preserves the pre-existing behavior.
+        ensure_index: Optional zero-arg callable run once when the stores are current, also
+            when there was nothing to do: an earlier run may have been cut off before it.
+            Used to keep the chunk_text lexical index complete. None (default) runs nothing.
         current_release_path: Where to save the producer-declared ``current_release`` from
             the manifest. Defaults to ``current_release`` beside the cursor file, which is
             where the MCP looks (same machine-global state directory). A manifest that does
@@ -363,6 +363,9 @@ def _update_locked(
         asset_path(work_dir, diff["asset"])
 
     if plan.mode == "up_to_date":
+        # A complete index costs one empty page; one that an earlier run left is finished.
+        if ensure_index is not None:
+            ensure_index()
         return {
             "mode": "up_to_date",
             "applied": 0,
@@ -416,8 +419,7 @@ def _update_locked(
         discard(dest)
         applied += 1
 
-    # Keep the lexical index complete for the points we just brought in. up_to_date
-    # returned early above, so this runs only when the stores actually changed.
+    # Keep the lexical index complete for the points we just brought in.
     if ensure_index is not None:
         ensure_index()
 

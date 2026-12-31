@@ -210,7 +210,8 @@ def test_ensure_index_called_after_diffs(tmp_path, fake_qdrant_client, fake_aran
     assert calls == ["ran"]
 
 
-def test_ensure_index_not_called_when_up_to_date(tmp_path, fake_qdrant_client, fake_arango_db):
+def test_ensure_index_also_runs_when_up_to_date(tmp_path, fake_qdrant_client, fake_arango_db):
+    """An earlier run may have been cut off after the data and before the index."""
     rc, _ = _setup(tmp_path)
     qw = writers.QdrantConsumerWriter(fake_qdrant_client, "technology")
     aw = writers.ArangoConsumerWriter(fake_arango_db)
@@ -228,7 +229,7 @@ def test_ensure_index_not_called_when_up_to_date(tmp_path, fake_qdrant_client, f
         ensure_index=lambda: calls.append("ran"),
     )
     assert result["mode"] == "up_to_date"
-    assert calls == []
+    assert calls == ["ran"]
 
 
 def test_ensure_index_default_none_is_backward_compatible(
