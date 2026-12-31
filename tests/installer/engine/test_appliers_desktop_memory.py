@@ -232,8 +232,8 @@ def test_memory_cap_preview_apply_and_undo_note(ctx_factory, tmp_path):
     assert "4G" in message and "2G" in message
     assert "ARANGO_MEMORY_CAP=4G" in env.read_text()
     assert "ARANGO_ROOT_PASSWORD=CANARYPASS" in env.read_text()
-    assert run.calls[0]["cmd"][:3] == ["docker", "compose", "up"]
-    assert run.calls[0]["cwd"] == ctx.repo_root / "consumer"
+    assert run.calls[-1]["cmd"][:3] == ["docker", "compose", "up"]
+    assert run.calls[-1]["cwd"] == ctx.repo_root / "consumer"
     assert change.is_done(ctx, {"value": "4G"}) is True
 
 

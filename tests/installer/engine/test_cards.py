@@ -92,10 +92,14 @@ def test_wizard_failure_is_journaled_as_a_card(tmp_path, capsys):
     assert got[0]["summary"] == "compose died"
 
 
+NO_CONTAINERS = RunResult(0, "", "")  # so none of another copy: asked before each start
+
+
 def test_compose_failure_card_has_the_log_tail(tmp_path):
     (tmp_path / ".env").write_text("ARANGO_ROOT_PASSWORD=CANARY-pw\n")  # compose_up reads it
     logs = "\n".join(f"line {i}" for i in range(60)) + "\n"
-    run = FakeRun([RunResult(17, "", ""), RunResult(0, "ps ok", ""), RunResult(0, logs, "")])
+    said = [RunResult(17, "", ""), RunResult(0, "ps ok", ""), RunResult(0, logs, "")]
+    run = FakeRun([NO_CONTAINERS, *said])
     with pytest.raises(SetupError) as exc:
         stack.compose_up(run, tmp_path)
     ev = exc.value.evidence
@@ -107,7 +111,7 @@ def test_compose_failure_card_has_the_log_tail(tmp_path):
 def test_compose_evidence_is_redacted(tmp_path):
     (tmp_path / ".env").write_text("ARANGO_ROOT_PASSWORD=CANARY-pw\n")
     leaky = RunResult(0, "arango --server.password CANARY-pw\n", "")
-    run = FakeRun([RunResult(1, "", ""), RunResult(0, "ps", ""), leaky])
+    run = FakeRun([NO_CONTAINERS, RunResult(1, "", ""), RunResult(0, "ps", ""), leaky])
     with pytest.raises(SetupError) as exc:
         stack.compose_up(run, tmp_path)
     assert "CANARY-pw" not in exc.value.evidence.output_tail

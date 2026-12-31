@@ -12,7 +12,7 @@ import subprocess
 import time
 
 from consumer import env_file, qdrant_key
-from installer import docker_ladder, docker_probe, network_access
+from installer import container_owner, docker_ladder, docker_probe, network_access
 from installer.errors import Evidence, SetupError, anchor, docs_url
 from installer.waiting import Waiting
 
@@ -225,7 +225,8 @@ def compose_up(run, consumer_dir, *, note=None):
 
     Raises:
         SetupError: EMB-33 before compose runs when consumer/.env has no usable
-            ARANGO_ROOT_PASSWORD; EMB-31 if docker compose exits with non-zero status.
+            ARANGO_ROOT_PASSWORD; EMB-39, before it too, when the containers belong to another
+            copy of embeddington; EMB-31 if docker compose exits with non-zero status.
 
     The compose file hands Arango its password through env_file, which (unlike the
     ${VAR:?} interpolation it replaced, issue 193) doesn't stop on an empty value, and
@@ -233,6 +234,7 @@ def compose_up(run, consumer_dir, *, note=None):
     Every installer path that brings the stack up comes through here, so it checks first.
     """
     read_password(consumer_dir / ".env")
+    container_owner.require_own(run, consumer_dir)
     new_key = ensure_qdrant_key(consumer_dir / ".env")
     env = network_access.compose_env(os.environ, consumer_dir / ".env")
     # The file's own, whatever the shell exports: it is what every tool here will send.

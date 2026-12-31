@@ -25,6 +25,7 @@ from consumer import lexical_index, state_paths
 from consumer.releases.sizes import human_size
 from installer import (
     claude_step,
+    container_owner,
     declined,
     desktop,
     disk_room,
@@ -736,6 +737,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
             repo_root / "consumer", memory_cap=memory_cap
         ),
         "read_password": lambda _c: stack.read_password(repo_root / "consumer" / ".env"),
+        "own_containers": lambda: container_owner.require_own(run, repo_root / "consumer"),
         "compose_up": lambda _c: stack.compose_up(run, repo_root / "consumer", note=note),
         "trust_certificate": lambda console, assume_yes, input_fn: trust_certificate(
             console,
@@ -1590,6 +1592,7 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
 
     steps.begin("code")
     _load_the_program()
+    deps["own_containers"]()  # before new code comes: a copy that can't update stays as it is
     pre, earlier = deps["git_head"](), deps["left_behind"]()
     pull, said = deps["git_pull"](console), False
     # What a program gets as the receipt. What went wrong on the way is kept too, here and
@@ -2584,10 +2587,12 @@ def _install_body(console, deps, st, args, input_fn, cards, steps, *, repairing=
     from installer.engine.plan import brought_up_to_date
 
     steps.begin("check")
+    deps["own_containers"]()  # before the disk and the ports, which would be the wrong advice
     results = deps["run_preflight"](console)
     _gate_preflight(console, results)
     steps.begin("docker")
     deps["ensure_docker"](console, args.yes, input_fn)
+    deps["own_containers"]()  # again: the container runtime may answer only now
 
     steps.begin("stack")
     ui.rule(console, "Local stack")

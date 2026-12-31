@@ -12,6 +12,12 @@ from installer.runner import RunResult
 from tests.installer.conftest import FakeHttp, FakeRun
 
 
+@pytest.fixture(autouse=True)
+def own_containers(monkeypatch):
+    """Whose they are is asked right before a start, and tested in test_container_owner.py."""
+    monkeypatch.setattr(stack.container_owner, "require_own", lambda _run, _folder: None)
+
+
 def test_ensure_env_file_generates_600_and_never_echoes(tmp_path, capsys):
     env = stack.ensure_env_file(tmp_path, token_fn=lambda n: "sekrit-token")
     body = env.read_text()

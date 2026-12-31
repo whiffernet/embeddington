@@ -603,6 +603,35 @@ way. To set them aside later, run `embeddington propose edits-aside`.
 files too. The next one [finishes it by itself](updates.md#when-an-update-stopped-halfway). Only
 when the very first file was cut off does it look like an edit: set it aside, nothing is lost.
 
+<a id="emb-39"></a>
+### EMB-39 — the containers belong to another copy
+
+embeddington is on this computer twice, and the message names the other folder. All copies share
+one set of containers and one set of data. Started from here, the containers would get this
+folder's password and key, and the other copy would be locked out. So nothing was started.
+
+Before you delete either folder, keep its `consumer/.env`. ArangoDB only takes the password that your
+data was first stored with, and that file can be the only place that has it.
+
+**The other one works?** Use it, and delete the folder you just tried by hand. Don't run its
+uninstall, which removes the containers you use. To have embeddington in this folder instead, delete
+it, then [move the other one here](updates.md#moving-the-install-folder).
+
+**The other one doesn't work?** Then this folder may be the right one: usually it's the older one, also
+if you moved it since. Run `docker compose down` in the other folder's `consumer/`. That removes the
+containers and keeps the data (never add `-v`, which deletes it). Then run the installer for the
+right folder:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/install.sh | EMBEDDINGTON_INSTALL_DIR=~/embeddington bash
+```
+
+`embeddington check` shows whether you picked the right one: if not, its `stores` row says that
+ArangoDB refused the password. Then do the same with the other folder.
+
+A folder that is gone never causes this, and one on a drive that isn't connected counts as gone. If
+its password went with it, see [Every Arango call gets HTTP 401](#arango-401).
+
 <a id="emb-41"></a>
 ### EMB-41 — download failed (network)
 

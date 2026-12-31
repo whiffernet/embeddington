@@ -461,6 +461,7 @@ def test_compose_failure_diagnostics_reach_the_journal(tmp_path):
     (tmp_path / "consumer" / ".env").write_text("ARANGO_ROOT_PASSWORD=CANARY-pw\n")
     run = FakeRun(
         [
+            RunResult(0, "", ""),  # no containers yet, so none of another copy
             RunResult(17, "", ""),
             RunResult(0, "arango   Exited (1)\n", ""),
             RunResult(0, "arango | FATAL cannot allocate memory\n", ""),

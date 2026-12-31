@@ -177,8 +177,23 @@ elif me == "docker":
         sys.exit(0)
     if stack.exists() or fault == "somebody-elses":
         print("consumer-qdrant-1" if args[0] == "ps" else "consumer_qdrant_storage")
+        if (world / "taken-over").exists():
+            print("consumer-qdrant-2")
 elif me == "claude":
     sys.exit(0 if (world / "registered").exists() else 1)
+elif me == "embeddington-setup" or "EMBEDDINGTON_INSTALL_DIR" in os.environ:
+    if me == "installer":
+        folder = pathlib.Path(os.environ["EMBEDDINGTON_INSTALL_DIR"])
+        (folder / "consumer").mkdir(parents=True)
+        (folder / ".venv/bin").mkdir(parents=True)
+        shutil.copy(__file__, folder / ".venv/bin/embeddington-setup")
+        if fault == "second-copy-password":
+            (folder / "consumer/.env").touch()
+    elif fault == "second-copy-takes-over":
+        (world / "taken-over").touch()
+    if fault != ("second-copy-installs" if me == "installer" else "second-copy-starts"):
+        print("EMB-39 another copy")
+        sys.exit(1)
 elif me == "installer":
     if args[:1] == ["--plan"]:
         names = ["all"] if fault == "no-release-list" else ["all", "zurich", "brazil"]
@@ -417,7 +432,9 @@ def test_a_good_install_passes_every_step(world, capfd):
     }
     mine = [args[0] for args in _calls(world, "embeddington")]
     looks = ["status"] * 5
-    assert mine == [*looks, "check", "update", *looks, "check", "update", "check", "uninstall"]
+    again = ["update", "check", "uninstall"]
+    # The second check comes after the attempt with a second copy.
+    assert mine == [*looks, "check", "check", "update", *looks, "check", *again]
     updates = [args for args in _calls(world, "embeddington") if args[0] == "update"]
     assert updates == [["update", "--background", "--json"], ["update", "--yes", "--json"]]
     starts = [args for args in _calls(world, "installer") if "--answers" in args]
@@ -632,6 +649,10 @@ FAULTS = {
     "graph-empty": "kg_find_entities",
     "server-dies": "stopped",
     "server-hangs": "stopped",
+    "second-copy-installs": "the install of a second copy didn't stop",
+    "second-copy-password": "the install of a second copy didn't stop",
+    "second-copy-starts": "the start of a second copy didn't stop",
+    "second-copy-takes-over": "changed the first one's containers",
     "update-fails": "the update ended with exit code 1",
     "asks-again": "Update every night",
     "update-pulls-nothing": "pull",
