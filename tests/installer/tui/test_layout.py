@@ -10,6 +10,7 @@ from textual.widgets._footer import FooterKey
 
 from installer.tui.app import EmbeddingtonApp
 from installer.tui.control import NAV, ControlCenter
+from installer.tui.control.common import CountsChanged
 from installer.tui.demo import FakeBridge, FakeFlowRunner
 from tests.installer.tui.conftest import (
     on_top,
@@ -116,3 +117,23 @@ def test_a_key_without_a_hint_still_works():
         await wait_until(pilot, lambda: bool(app.screen.query("#theme-list")))
 
     run_app(app, scenario, size=(80, 24))
+
+
+def test_the_nine_tab_labels_fit_in_80_columns():
+    """With two-digit counts too: a label past the edge is out of sight, with no sign of it."""
+
+    async def scenario(pilot):
+        screen = await drawn(pilot)
+        screen.post_message(CountsChanged(errors=99, pending=99))
+        tabs = screen.query_one(TabbedContent)
+        await wait_until(pilot, lambda: "99" in tabs.get_tab("tab-errors").label_text)
+        await pilot.pause()
+        regions = [tabs.get_tab(f"tab-{entry.id}").region for entry in NAV]
+        assert sum(region.width for region in regions) <= 80
+        assert regions[-1].right <= 80
+        for entry, region in zip(NAV, regions, strict=True):
+            label = tabs.get_tab(f"tab-{entry.id}").label_text
+            assert region.width == len(label) + 1, label  # one space, and the label whole
+        assert tabs.get_tab("tab-pending").label_text == "Pending (99)"
+
+    run_app(app_on_the_demo(), scenario, size=(80, 24))
