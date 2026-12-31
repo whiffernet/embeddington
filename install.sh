@@ -66,10 +66,19 @@ fail() { # fail EMB-nn "friendly" "fix"
 }
 
 # way_out DIR: the fix for a clone that git can't update. -u: a pull that stopped halfway
-# leaves new files, too, and git refuses while they are there.
+# leaves new files, too, and git refuses while they are there. DIR is quoted, so that the
+# command can be pasted: the replacement in quotes and the assignment without, as in
+# json_string.
 way_out() {
+  local dir="$1" quote="'" escaped="'\\''"
+  case "$dir" in
+    *[!a-zA-Z0-9_./-]*)
+      dir=${dir//$quote/"$escaped"}
+      dir="'$dir'"
+      ;;
+  esac
   printf '%s %s %s %s' \
-    "cd $1 && git stash push -u && git pull --ff-only, then re-run the installer." \
+    "cd $dir && git stash push -u && git pull --ff-only, then re-run the installer." \
     "Your own edits and added files are then in git's stash;" \
     "how to get them back:" \
     "${ANCHOR}embeddington-doesnt-start-since-an-update-stopped-halfway"

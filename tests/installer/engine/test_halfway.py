@@ -756,7 +756,7 @@ def test_an_edit_in_nobodys_way_does_not_stop_the_repair(
 def test_a_file_deleted_on_purpose_after_a_way_out_with_plain_git(
     update, ctx, repos, cut_off_at_the_newest
 ):
-    """The clone moved on since, so what the note says is over."""
+    """The clone moved on since, so it stays deleted. It could be cut off, so it is named once."""
     note = repos.clone / ".git" / "embeddington-halfway"
     repos.git(repos.clone, "stash", "push", "-u")
     repos.version({"b": "2\n"})
@@ -764,9 +764,57 @@ def test_a_file_deleted_on_purpose_after_a_way_out_with_plain_git(
     (repos.clone / "big").unlink()
     assert note.exists() and halfway.left_behind(ctx) == [] and halfway.line(ctx) is None
     repos.version({"c": "2\n"})
-    assert "halfway" not in update()
+    text = update()
+    assert "An earlier update stopped halfway." in text and "1 file differs from it" in text
+    assert "finished" not in text and not note.exists()
     assert repos.head() == repos.head(repos.origin) and repos.status() == ["D big"]
-    assert not note.exists()
+    assert "halfway" not in update() and repos.status() == ["D big"]
+
+
+def test_a_file_that_is_still_cut_off_after_a_newer_version_came_another_way(
+    update, ctx, repos, full
+):
+    """As when install.sh pulls, before it starts the update. Nobody was told of the file."""
+    repos.stop()
+    repos.version({"big": big("old"), "a": "3\n"}, fetch=True)
+    with pytest.raises(SetupError):
+        halfway.finish(full)
+    repos.version({"b": "2\n"})
+    repos.pull()
+    cut = repos.text("big")
+    receipt = []
+    text = update(on_receipt=receipt.extend)
+    assert "finished" not in text and repos.text("big") == cut
+    [line] = [one for one in receipt if "halfway" in one]
+    assert line in text and "1 file differs from it" in line and "overwritten: big." in line
+    [command] = re.findall("`(git restore [^`]*)`", line)
+    repos.git(repos.clone, *command.split()[1:], "big")
+    assert repos.as_published() and "halfway" not in update()
+
+
+def test_a_file_of_an_older_note_is_named_after_another_stop_too(
+    update, ctx, repos, cut_off_at_the_newest
+):
+    """The note of the second stop takes the place of the first one."""
+    cut = repos.text("big")
+    repos.version({"b": "2\n"})
+    repos.pull()
+    repos.version({"a": "4\n", "big2": big("two")}, fetch=True)
+    done = repos.limited("git", "-C", str(repos.clone), "pull", "--ff-only")
+    assert done.returncode != 0 and halfway.left_behind(ctx) == ["a", "big2"]
+    text = update()
+    assert "1 file differs from it" in text and "overwritten: big." in text
+    assert repos.text("big") == cut and repos.status() == ["M big"]
+    assert repos.head() == repos.head(repos.origin) and "halfway" not in update()
+
+
+@NOT_ROOT
+def test_a_note_that_cannot_be_removed_does_not_stop_the_update(ctx, repos, cut_off_at_the_newest):
+    repos.version({"b": "2\n"})
+    repos.pull()
+    with locked(repos.clone / ".git"):
+        assert "overwritten: big." in halfway.settle(ctx)
+    assert (repos.clone / ".git" / "embeddington-halfway").exists()
 
 
 def test_a_repair_that_fails_at_an_even_newer_version(
@@ -842,8 +890,10 @@ def test_a_note_that_cannot_be_read_or_is_of_another_time(ctx, repos):
     for text in damaged:
         note.write_text(text)
         assert halfway.left_behind(ctx) == []
-        assert halfway.settle(ctx) is None and repos.status() == ["D a"]
-        assert not note.exists()
+        told = halfway.settle(ctx)
+        assert repos.status() == ["D a"] and not note.exists()
+        # What can still be read of it names the file.
+        assert (told is not None) == ('["a"]' in text)
     note.write_text(json.dumps({"base": first, "at": [head], "names": ["a"]}))
     assert halfway.left_behind(ctx) == ["a"]
 

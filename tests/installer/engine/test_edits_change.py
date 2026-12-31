@@ -702,7 +702,7 @@ def updater(ctx, monkeypatch):
     """What `update` gives, for a context of one's own."""
     monkeypatch.setattr(cli, "_engine_context", lambda *_a: ctx)
 
-    def updating(**more):
+    def updating(*, on_receipt=None, **more):
         real = cli._production_deps(ctx.repo_root, SimpleNamespace(yes=True), git)
         deps = make_deps(Recorder(state=InstallState(True, True, True, True, True, True)))
         asks = ("git_pull", "own_edits", "left_behind", "finish_halfway", "settle_halfway")
@@ -712,7 +712,8 @@ def updater(ctx, monkeypatch):
         deps["cron_present"] = lambda: True
         out = Console(file=io.StringIO(), width=1000)
         argv = ["--update", "--yes"]
-        assert cli.main(argv, console=out, deps=deps, input_fn=lambda: "") == 0
+        how = {"input_fn": lambda: "", "on_receipt": on_receipt}
+        assert cli.main(argv, console=out, deps=deps, **how) == 0
         return out.file.getvalue()
 
     def git(cmd, **how):

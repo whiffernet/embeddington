@@ -100,7 +100,8 @@ def settle(ctx, names=(), since=None):
 
     Returns:
         None when they all are. Else, as sentences, which ones have content that can be a
-        person's, and what to do.
+        person's, and what to do. The files of a note that no longer counts are named too, once:
+        nothing is written over them, and one can still be cut off.
 
     Raises:
         SetupError: EMB-82 when a file couldn't be put right. The next update tries again.
@@ -111,6 +112,7 @@ def settle(ctx, names=(), since=None):
     with _my_turn(ctx):
         base, marked = _marked(ctx, since) or (clone.commit(ctx, "HEAD"), set())
         handled = marked | set(names)
+        noted = _names(_note(ctx)) | _names(_note(ctx), "over")
         # More than once: a folder comes back only after the file in its place is gone.
         for _again in range(3):
             found = _looked(ctx, target="HEAD", note=(base, handled))
@@ -120,7 +122,7 @@ def settle(ctx, names=(), since=None):
         else:
             raise _stop("some files still aren't as the new version has them")
         _unmark(ctx)
-    other = sorted(handled & _changed(ctx).keys())
+    other = sorted((handled | noted) & _changed(ctx).keys())
     if not other:
         return None
     shown = ", ".join(display.one_line(display.clean(one), limit=_NAME_LIMIT) for one in other[:3])
@@ -588,6 +590,14 @@ def _note(ctx):
         return None
 
 
+def _names(note, key="names"):
+    """The note's files; with "over" those of an older note that counts no longer."""
+    try:
+        return {*map(str, note[key])}
+    except (TypeError, KeyError):
+        return set()
+
+
 def _marked(ctx, since=None):
     """``(base, names)``: the commit before the update that stopped, and its files; or None.
 
@@ -595,7 +605,7 @@ def _marked(ctx, since=None):
     """
     note, head = _note(ctx), clone.commit(ctx, "HEAD")
     try:
-        base, at, names = note["base"], note["at"], {*map(str, note["names"])}
+        base, at = note["base"], note["at"]
         if not isinstance(at, list) or (head not in at and since not in at):
             return None
     except (TypeError, KeyError):
@@ -604,15 +614,18 @@ def _marked(ctx, since=None):
         return None
     if clone.commit(ctx, base) is None or not clone.leads_to(ctx, base, "HEAD"):
         return None
-    return base, names
+    return base, _names(note)
 
 
 def _mark(ctx, found):
     marked = _marked(ctx)
     names = {*found.left, *found.noted, *(marked[1] if marked else ())}
+    # They are only to be named, by `settle`.
+    over = _names(_note(ctx), "over") | (set() if marked else _names(_note(ctx)))
     # HEAD can be a third one when another update went on.
     at = {found.head, found.newest, clone.commit(ctx, "HEAD") or found.head}
     note = {"base": found.base, "at": sorted(at), "names": sorted(names)}
+    note["over"] = sorted(over - names)
     if _note(ctx) == note:
         return
     path = _git_path(ctx, _NOTE)
@@ -629,5 +642,7 @@ def _mark(ctx, found):
 
 
 def _unmark(ctx):
-    with contextlib.suppress(OSError):
-        _git_path(ctx, _NOTE).unlink()
+    path = _git_path(ctx, _NOTE)
+    if path:
+        with contextlib.suppress(OSError):
+            path.unlink()

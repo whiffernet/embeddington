@@ -940,6 +940,21 @@ def test_an_outdated_clone_is_told_a_way_out_that_takes_new_files_along():
     assert link in said
 
 
+@pytest.mark.parametrize(
+    "name",
+    ["plain-1.0", "my dir", "it's", 'say "x"', "a\\b", "$HOME `x` & 100%s", "'", "jos\u00e9"],
+)
+def test_the_way_out_can_be_pasted(tmp_path, name):
+    folder = tmp_path / name
+    folder.mkdir()
+    said = _bash(["way_out"], f"way_out {shlex.quote(str(folder))}", prelude='ANCHOR="#"')
+    command = said.partition(" && ")[0]
+    done = subprocess.run([_BASH, "-c", f"{command} && pwd"], capture_output=True, text=True)
+    assert done.stdout == f"{folder}\n", done.stderr
+    if name == "plain-1.0":
+        assert command == f"cd {folder}"
+
+
 def test_the_loud_warning_fires_only_on_the_failure_path():
     """Alarm fatigue would make it worthless exactly when it matters."""
     text = _INSTALL_SH.read_text()
