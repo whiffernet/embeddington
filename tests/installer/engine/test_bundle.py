@@ -49,7 +49,7 @@ class Router:
         self.compose_rc = compose_rc
         self.compose_err = compose_err
 
-    def __call__(self, cmd, *, cwd=None, env=None, timeout=None, stream=False, stdin_devnull=False):
+    def __call__(self, cmd, *, timeout=None, stream=False, **_how):
         self.calls.append({"cmd": list(cmd), "timeout": timeout, "stream": stream})
         if cmd[:3] == ["docker", "compose", "logs"]:
             if self.compose_error is not None:
@@ -1456,6 +1456,6 @@ def test_the_default_status_deps_get_real_args(ctx_factory, monkeypatch):
     monkeypatch.setattr(cli, "_production_deps", production_deps)
     monkeypatch.setattr(status, "collect_status", lambda deps, **_kw: {"claude": {}})
     ctx = make_ctx(ctx_factory)
-    assert bundle._status_doc(ctx, None) == {"claude": {}}
+    assert bundle.status_document(ctx) == {"claude": {}}
     [args] = seen
     assert isinstance(args, argparse.Namespace) and args.yes is False

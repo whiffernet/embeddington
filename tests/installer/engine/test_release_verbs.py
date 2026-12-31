@@ -17,9 +17,10 @@ from consumer.releases import migrate as migrate_mod
 from consumer.releases import state as state_mod
 from consumer.releases.index import human_size
 from installer import command
-from installer.engine import cards, pending, release_cards, release_changes
+from installer.engine import cards, pending, release_cards, release_changes, release_verbs
 from installer.engine.context import EngineContext
 from installer.errors import SetupError
+from installer.tui.bridge import Bridge
 from tests.installer.engine.test_release_changes import (
     A_DOWNLOAD,
     B_DOWNLOAD,
@@ -283,6 +284,17 @@ def test_list_on_a_single_release_install_says_to_migrate(rig):
     assert "embeddington releases migrate" in res.said
     doc = rig.run("releases", "list", "--json").doc
     assert doc["install"] == "single-release" and doc["held"] == []
+
+
+@pytest.mark.parametrize("kind", ["releases", "single-release", "none"])
+def test_the_app_and_the_list_say_the_same_kind_of_install(rig, kind):
+    if kind == "single-release":
+        rig.legacy()
+    else:
+        rig.held(*(["a"] if kind == "releases" else []))
+    assert rig.run("releases", "list", "--json").doc["install"] == kind
+    assert Bridge(rig.ctx).release_state()["install"] == kind
+    assert release_verbs.install_kind(rig.ctx, rig.state()) == kind
 
 
 def _offline(rig, monkeypatch):

@@ -33,12 +33,13 @@ from textual.widgets import Button, Static
 from installer.tui.bridge import USER_SCOPE_NAME, BridgeError, one_line
 from installer.tui.control import common
 from installer.tui.control.common import (
-    FlowFinished,
     FlowRunMixin,
     broken_panel,
     desktop_note,
     flow_card,
+    late_cards,
     line,
+    read_after_review,
     relative_time,
     unexpected_card,
 )
@@ -234,7 +235,7 @@ class ClaudeTab(FlowRunMixin, VerticalScroll):
             return [CardView(status.card)]
         claude = status.get("claude") if isinstance(status.get("claude"), dict) else {}
         if name == "code":
-            return self._code(claude)
+            return [*self._code(claude), *map(CardView, late_cards(status, "claude"))]
         return self._desktop(claude)
 
     @staticmethod
@@ -399,12 +400,9 @@ class ClaudeTab(FlowRunMixin, VerticalScroll):
         return [CardView(flow_card("desktop", code, doc))]
 
     def _review_closed(self, result: str | None) -> None:
-        """The review closed: read again, and tell the other tabs when something was decided."""
-        if not self.is_attached:
-            return
-        self.refresh_data()
-        if result is not None:
-            self.post_message(FlowFinished("review"))
+        """The review closed: read again."""
+        if self.is_attached:
+            read_after_review(self, result)
 
     # ---- buttons ------------------------------------------------------------------
 

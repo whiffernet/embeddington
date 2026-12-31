@@ -10,6 +10,10 @@ Usage: ``fake_flow.py MODE [EXIT_CODE]``.
 - ``sleep``: starts a grandchild, names both pids on stderr, then sleeps 60 s.
 - ``stubborn``: ignores SIGTERM, says so on stderr, then sleeps 60 s.
 - ``orphan``: starts a 6 s grandchild that keeps stderr open, names it, exits 0 at once.
+- ``unfinished N``: a whole line and then one without a newline on stderr, exits N.
+- ``unfinished sleep``: the same, then sleeps 60 s.
+- ``silent``: writes nothing at all, exits 0.
+- ``flood``: 5 MB of lines on stderr and a 5 MB document on stdout, in turns, exits 0.
 - ``detached``: starts a 6 s grandchild in its own session that keeps stderr open, names
   both pids, then sleeps 60 s.
 """
@@ -21,6 +25,10 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timezone
+
+# What ``flood`` writes on each of its two pipes: 5 MB.
+FLOOD_CHUNK = 1000
+FLOOD_TURNS = 5000
 
 
 def say(text):
@@ -85,6 +93,25 @@ def main(argv):
             return 0
         say(f"child {os.getpid()}")
         time.sleep(60)
+        return 0
+    if mode == "unfinished":
+        say("whole")
+        sys.stderr.write("no newline")
+        sys.stderr.flush()
+        if argv[1] == "sleep":
+            time.sleep(60)
+            return 0
+        return int(argv[1])
+    if mode == "silent":
+        return 0
+    if mode == "flood":
+        # In turns: a reader that empties one pipe before the other leaves this stuck.
+        sys.stdout.write('{"schema": 1, "kind": "fake", "filler": "')
+        for _ in range(FLOOD_TURNS):
+            sys.stdout.write("x" * FLOOD_CHUNK)
+            sys.stdout.flush()
+            say("y" * (FLOOD_CHUNK - 1))
+        print('"}', flush=True)
         return 0
     if mode == "stubborn":
         signal.signal(signal.SIGTERM, signal.SIG_IGN)

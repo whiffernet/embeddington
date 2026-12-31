@@ -419,7 +419,7 @@ def test_a_consumer_env_that_isnt_valid_utf8_is_not_a_differing_export(tmp_path)
     (tmp_path / "consumer").mkdir()
     (tmp_path / "consumer" / ".env").write_bytes(b"ARANGO_ROOT_PASSWORD=CANARY-\xff\n")
     env = {"ARANGO_ROOT_PASSWORD": _EXPORTED_PASSWORD}
-    assert state._exported_password_differs(tmp_path, env) is False
+    assert state.exported_password_differs(tmp_path, env) is False
 
 
 # --- Arango is asked only when it can answer (issue 193, fix round 1) -------------------

@@ -313,13 +313,15 @@ def _queue_schedule(console, deps, outcome):
     if outcome != "skipped-unattended":
         return outcome, False
     try:
-        deps["propose"]("schedule-install", {}, "Keep embeddington up to date every night.")
+        proposed = deps["propose"](
+            "schedule-install", {}, "Keep embeddington up to date every night."
+        )
     except errors.SetupError as err:
         if err.code != "EMB-62":
             raise
         ui.show_error(console, err)
         return "failed", False
-    return outcome, True
+    return outcome, proposed is not None  # None: turned down before, or already in place
 
 
 def _queue_move(console, deps, outcome):
@@ -448,7 +450,7 @@ def _move_due(run, repo_root):
     )
 
 
-def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
+def _production_deps(repo_root, args, run=None, note=None, *, propose=None, reading=None):
     """The real step functions, partially applied with production wiring.
 
     Args:
@@ -466,6 +468,9 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
             the steps are built, so replacing ``deps["propose"]`` afterwards, or in a copy,
             doesn't reach the ladder: a caller that wants no proposals passes one here
             (``install --answers`` does).
+        reading: the `installer.engine.reading.Reading` these steps look for, whose limits
+            the stores get too (default: none, and the stores may take as long as they need).
+            `run` is its context's.
     """
     from consumer import writers
     from embeddington.apply import schema_names
@@ -473,10 +478,12 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
     run = runner.run if run is None else run
     note = (lambda _text: None) if note is None else note
 
+    limit = {} if reading is None else {"timeout": reading.store_seconds}
+
     def counters():
         password = stack.read_password(repo_root / "consumer" / ".env")
         qdrant = writers.QdrantConsumerWriter.connect(
-            import_step.QDRANT_URL, import_step.COLLECTION
+            import_step.QDRANT_URL, import_step.COLLECTION, **limit
         )
         # Doctor/proof-of-life must count the collections this install's stores are
         # CURRENTLY named for -- a v3 install's entities live in entities_v3, and
@@ -491,7 +498,10 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
             password,
             entities=names["entities"],
             relationships=names["relationships"],
+            **limit,
         )
+        if reading is not None:
+            return reading.count(qdrant.point_count), reading.count(arango.entity_count)
         return qdrant.point_count, arango.entity_count
 
     def detect(_console):
@@ -1057,10 +1067,11 @@ def _retiring_line(result):
 def _feed_ended(day, today=None):
     """Whether the single-release feed's last day ``day`` (ISO) has come (#18).
 
-    The same test as the doctor's ``feed`` row and the Claude tools' notice: the day itself
-    counts as passed. A date that can't be read hasn't.
+    The receipt and the doctor's ``feed`` row go by it, and the app's notice counts the same
+    way: from the date where the person is, and the day itself counts as passed. A date that
+    can't be read hasn't.
     """
-    today = today or datetime.now(timezone.utc).date()
+    today = today or datetime.now(timezone.utc).astimezone().date()
     try:
         return date.fromisoformat(day) <= today
     except (TypeError, ValueError):
@@ -2263,8 +2274,10 @@ class _Steps:
         self._open, self._end = None, ("done", None)
 
 
-def _install_flow(console, deps, st, args, input_fn, on_step=None):
+def _install_flow(console, deps, st, args, input_fn, on_step=None, *, repairing=False):
     """Fresh install, resume or repair: every step checks for itself what is left to do.
+
+    ``repairing``: the person asked for a repair, with ``--repair`` or in the menu.
 
     Returns:
         0 when it finished. 1, as for an update (R76), when it finished but a release
@@ -2280,19 +2293,21 @@ def _install_flow(console, deps, st, args, input_fn, on_step=None):
         lambda deps, on_step: _with_release_cards(
             console,
             flow,
-            lambda cards: _install_steps(console, deps, st, args, input_fn, cards, on_step),
+            lambda cards: _install_steps(
+                console, deps, st, args, input_fn, cards, on_step, repairing=repairing
+            ),
         ),
     )
 
 
-def _install_steps(console, deps, st, args, input_fn, cards, on_step=None):
+def _install_steps(console, deps, st, args, input_fn, cards, on_step=None, *, repairing=False):
     """`_install_flow`'s steps; each failed release's card goes in ``cards`` once known.
 
     ``on_step`` hears the ten `progress.INSTALL_STEPS` frames, in order.
     """
     steps = _Steps(on_step)
     try:
-        code = _install_body(console, deps, st, args, input_fn, cards, steps)
+        code = _install_body(console, deps, st, args, input_fn, cards, steps, repairing=repairing)
     except (Exception, KeyboardInterrupt) as exc:
         steps.fail(exc)
         raise
@@ -2300,8 +2315,10 @@ def _install_steps(console, deps, st, args, input_fn, cards, on_step=None):
     return code
 
 
-def _install_body(console, deps, st, args, input_fn, cards, steps):
+def _install_body(console, deps, st, args, input_fn, cards, steps, *, repairing=False):
     """The install steps proper, reporting each frame to ``steps``."""
+    from installer.engine.plan import brought_up_to_date
+
     steps.begin("check")
     results = deps["run_preflight"](console)
     _gate_preflight(console, results)
@@ -2377,6 +2394,16 @@ def _install_body(console, deps, st, args, input_fn, cards, steps):
         data = "\n".join(_release_lines(result["releases"], "  Releases:  "))
     else:
         data = f"  Version:   {result['cursor']}"
+        # Only a repair says it: an install that goes on after a stop is still the first one,
+        # and a first baseline is the data itself, not newer data.
+        # A baseline that was asked for is said by any run.
+        baseline = result.get("mode") == "baseline"
+        forced = baseline and args.force_baseline
+        first = baseline and not st.cursor_present
+        says = forced or (repairing and not first)
+        newer = brought_up_to_date(result, forced=forced) if says else None
+        if newer:
+            data += f"\n  Data:      {newer}"
     retiring = _retiring_line(result)
     if retiring:
         data += "\n" + retiring
@@ -2405,8 +2432,8 @@ def _menu(console, deps, st, args, input_fn, on_step=None):
             ("u", "Update — get the latest (data, config, small fixes). Start here."),
             (
                 "r",
-                "Repair — search broken or a container won't start? Re-checks every part and "
-                "fixes what's broken.",
+                "Repair — search broken or a container won't start? Re-checks every part, "
+                "fixes what is broken and brings your data up to date, as in an update.",
             ),
             ("x", "Uninstall — remove embeddington (interactive, per-item)"),
             ("q", "Quit"),
@@ -2420,7 +2447,7 @@ def _menu(console, deps, st, args, input_fn, on_step=None):
     if choice == "x":
         return deps["run_uninstall"](console, args.yes, args.really_delete_data, input_fn)
     if choice == "r":
-        return _install_flow(console, deps, st, args, input_fn, on_step)
+        return _install_flow(console, deps, st, args, input_fn, on_step, repairing=True)
     # Update: the fast idempotent pass (data + container config + .env + conditional venv).
     return _update_flow(console, deps, args, input_fn, on_step)
 
@@ -2444,7 +2471,8 @@ def _build_parser():
     parser.add_argument(
         "--repair",
         action="store_true",
-        help="run the repair flow directly (no menu): re-check every part, fix what's broken",
+        help="run the repair flow directly (no menu): re-check every part, fix what is broken "
+        "and bring your data up to date, as in an update",
     )
     parser.add_argument("--start", action="store_true", help="bring the local stack up")
     parser.add_argument(
@@ -2619,7 +2647,7 @@ def main(
         if args.repair:
             # Repair is the install flow, where every step re-checks itself. Without this
             # flag only the menu reaches it, and an unattended menu takes Update.
-            return _install_flow(console, deps, st, args, input_fn, on_step)
+            return _install_flow(console, deps, st, args, input_fn, on_step, repairing=True)
 
         installed = st.containers_running and st.stores_populated and st.cursor_present
         if installed:

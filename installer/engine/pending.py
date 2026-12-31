@@ -240,25 +240,12 @@ def propose(ctx, kind, params, *, why, skip_if_rejected=False):
             resolved_at=now,
             result=ALREADY_DONE,
         )
-    try:
-        preview, unfit = change.preview(ctx, params), None
-    except SetupError as err:
-        preview, unfit = None, err
-    # Read after the preview, which can take a while: a person may have decided meanwhile.
-    same = [
-        old
-        for old in list_proposals(ctx, include_resolved=True)
-        if old.kind == kind and old.params == params
-    ]
-    proposal = next((old for old in same if old.status == "pending"), None)
-    if unfit is not None and proposal is None:
-        raise unfit
-    if unfit is None and (proposal is None or proposal.fingerprint != fingerprint(preview)):
-        for old in same if skip_if_rejected else ():
-            if old.status == "rejected" and old.fingerprint == fingerprint(preview):
-                if proposal is not None:
-                    _resolve(ctx, proposal, "withdrawn", f"withdrawn: {old.id} was rejected")
-                return old
+    preview, proposal, refused = _standing(ctx, change, params, skip_if_rejected)
+    if refused is not None:
+        if proposal is not None:
+            _resolve(ctx, proposal, "withdrawn", f"withdrawn: {refused.id} was rejected")
+        return refused
+    if preview is not None:
         if proposal is None:
             proposal = Proposal(
                 id=_new_id(ctx, kind),
@@ -274,6 +261,61 @@ def propose(ctx, kind, params, *, why, skip_if_rejected=False):
         _save(ctx, proposal)
     _withdraw_older(ctx, proposal)
     return proposal
+
+
+def would_wait(ctx, kind, params, *, skip_if_rejected=False):
+    """Whether `propose` would leave this change waiting for a person now. Writes nothing.
+
+    Args:
+        ctx: The EngineContext.
+        kind: A kind in `REGISTRY`.
+        params: The change's parameters.
+        skip_if_rejected: As `propose` takes it.
+
+    Returns:
+        True for a change that `propose` would queue or that waits already; False for one that
+        is in place or, with ``skip_if_rejected``, was rejected.
+
+    Raises:
+        SetupError: As `propose` does.
+    """
+    change = _change(kind)
+    params = {str(key): str(value) for key, value in params.items()}
+    if change.is_done(ctx, params):
+        return False
+    return _standing(ctx, change, params, skip_if_rejected)[2] is None
+
+
+def _standing(ctx, change, params, skip_if_rejected):
+    """How a change that isn't in place stands with the person. Writes nothing.
+
+    Returns:
+        ``(preview, waiting, refused)``: the preview to save, or None when the entry that waits
+        is good as it is; that entry, or None; and the rejected entry that settles it, or None.
+
+    Raises:
+        SetupError: The change doesn't fit this machine or these params, and none waits.
+    """
+    try:
+        preview, unfit = change.preview(ctx, params), None
+    except SetupError as err:
+        preview, unfit = None, err
+    # Read after the preview, which can take a while: a person may have decided meanwhile.
+    same = [
+        old
+        for old in list_proposals(ctx, include_resolved=True)
+        if old.kind == change.kind and old.params == params
+    ]
+    waiting = next((old for old in same if old.status == "pending"), None)
+    if unfit is not None:
+        if waiting is None:
+            raise unfit
+        return None, waiting, None
+    now = fingerprint(preview)
+    if waiting is not None and waiting.fingerprint == now:
+        return None, waiting, None
+    rejected = (old for old in same if old.status == "rejected" and old.fingerprint == now)
+    return preview, waiting, next(rejected, None) if skip_if_rejected else None
 
 
 def _withdraw_older(ctx, kept):

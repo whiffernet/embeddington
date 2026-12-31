@@ -70,7 +70,10 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   While `claude.desktop` starts with `connected`, `claude.desktop_server` says which
   embeddington Claude Desktop reached: `this install`, or `unknown` when the record can't tell.
   While the last update couldn't bring new code, `updates.code_stuck` is `edits` when only your own
-  edits stop it, and `other` for any other reason.
+  edits stop it, `unknown` when git didn't answer in time, and `other` for any other reason.
+  When something doesn't answer in time, what it would have said is `unknown` or `null`, which
+  doesn't mean missing or off, and `unavailable` holds a card for that section (`stack`, `claude`
+  or `updates`) with what didn't answer and what to do. The key is there only then.
   On an install that holds releases it adds a `Releases:` line (the releases held, which one
   searches use, and the newest on offer), a `Still to add:` line while an interrupted install
   has releases left to add, and a `Kept:` line for each migrate backup or drop journal on
@@ -262,8 +265,17 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   your shell profile, which you delete by hand), the containers, the embed_models volume
   and the state directory. Deleting your data needs a typed word; unattended, only
   `--yes --really-delete-data` together deletes the data volumes and the clone (a clone
-  with local changes, or with edits in git's stash, is kept, and so is data embeddington
-  didn't put there, or that a running database wouldn't let it look at).
+  with local changes, or with edits in git's stash, is kept). It deletes the data volumes only
+  when your container runtime listed them and it could look into each database that has one,
+  and found nothing there that isn't embeddington's. So embeddington has to be running
+  (`embeddington start`). Otherwise the containers, the embed_models volume, the state
+  directory, the command with its PATH lines and the clone stay with the data, so you can still
+  uninstall; it says why, and what to do. If the data volumes can't be removed, the state
+  directory, the command and the clone stay. Without data volumes, everything else goes, unless
+  something still answers on a database's port: another container runtime may hold your data
+  then, so the same things stay. The nightly update and the Claude registration are removed in
+  every case. It exits 0 also when it kept something: the receipt says what was kept. When your
+  container runtime doesn't list its volumes within 30 seconds, `--yes` keeps all of them.
 
 ## The change levels
 
@@ -325,7 +337,7 @@ The installer and menu. All flags are optional.
 | `--moved`              | Point Claude, the daily job and the command at this folder, after [moving it](updates.md#moving-the-install-folder) |
 | `--uninstall`          | Interactively remove embeddington, asking about each owned item separately |
 | `--yes`                | Unattended: defaults everywhere, no prompts                                |
-| `--really-delete-data` | With `--yes`: allow unattended deletion of data volumes/clone              |
+| `--really-delete-data` | With `--yes`: allow unattended deletion of the data volumes, once it looked into them, and the clone |
 | `--force-baseline`     | Forwarded to the updater: re-restore the full baseline                     |
 
 ## The `embeddington` launcher

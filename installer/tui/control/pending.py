@@ -32,8 +32,8 @@ from installer.tui.bridge import BridgeError, one_line
 from installer.tui.control import common
 from installer.tui.control.common import (
     CountsChanged,
-    FlowFinished,
     broken_panel,
+    read_after_review,
     relative_time,
     unexpected_card,
 )
@@ -310,16 +310,11 @@ class PendingTab(Vertical):
         self.app.push_screen(modal, lambda result: self._review_closed(result, modal.said))
 
     def _review_closed(self, result: str | None, said: str) -> None:
-        """The review closed: show what an applied change said, and read the list again.
-
-        The other tabs hear of it when something was decided.
-        """
+        """The review closed: show what an applied change said, and read again."""
         self._reviewing = False
         if not self.is_attached:
             return
         if said:
             seconds = max(5, len(said) / READING_SPEED)
             self.app.notify(said, timeout=seconds, markup=False)
-        self.refresh_data()
-        if result is not None:
-            self.post_message(FlowFinished("review"))
+        read_after_review(self, result)

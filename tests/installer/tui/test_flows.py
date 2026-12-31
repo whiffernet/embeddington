@@ -4,6 +4,7 @@ import asyncio
 import os
 import signal
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -11,6 +12,7 @@ import pytest
 
 from installer.tui import flows
 from installer.tui.flows import FlowResult, FlowRunner
+from tests.installer.tui.fake_flow import FLOOD_CHUNK, FLOOD_TURNS
 
 FAKE = Path(__file__).with_name("fake_flow.py")
 
@@ -226,3 +228,165 @@ def test_a_failing_line_callback_does_not_stop_the_drain(tmp_path):
     # Every line was still read and handed on, and the run ended with the child.
     assert seen == ["Checking this computer", "[bold]x[/] [link=y]z", "Done"]
     assert list((tmp_path / "state" / "progress").iterdir()) == []
+
+
+# ---- one child at a time -----------------------------------------------------------------
+
+
+def _ignore(_what):
+    """A callback for a run whose lines and steps don't matter."""
+
+
+async def _started(runner, mode, lines):
+    """Start ``mode`` and return its task once its first line is there."""
+    first = asyncio.Event()
+
+    def on_line(line):
+        lines.append(line)
+        first.set()
+
+    task = asyncio.create_task(runner.run(mode, on_line=on_line, on_step=_ignore))
+    await asyncio.wait_for(first.wait(), 10)
+    return task
+
+
+def test_a_second_run_is_refused_and_the_first_goes_on_untouched(tmp_path, monkeypatch):
+    runner = _runner(tmp_path)
+    lines, others = [], []
+    prepared, make = [], flows.ProgressFile
+    monkeypatch.setattr(flows, "ProgressFile", lambda path: prepared.append(path) or make(path))
+
+    async def scenario():
+        first = await _started(runner, ["ok", "3"], lines)
+        child = runner._proc
+        with pytest.raises(RuntimeError, match="one run at a time"):
+            await runner.run(["ok", "0"], on_line=others.append, on_step=others.append)
+        assert runner._proc is child  # `stop` still reaches the first child
+        assert len(prepared) == 1  # the refused run set nothing up
+        return await first
+
+    result = _run(scenario())
+    assert result.exit_code == 3 and result.doc["kind"] == "fake"
+    assert lines == ["Checking this computer", "[bold]x[/] [link=y]z", "Done"]
+    assert others == []
+
+
+def test_of_two_runs_asked_for_at_the_same_moment_one_is_refused(tmp_path):
+    """The first has no child yet when the second asks: the claim comes before the start."""
+    runner = _runner(tmp_path)
+
+    async def scenario():
+        runs = [runner.run(["silent"], on_line=_ignore, on_step=_ignore) for _ in range(2)]
+        return await asyncio.gather(*runs, return_exceptions=True)
+
+    first, second = _run(scenario())
+    assert first == FlowResult(0, None)
+    assert isinstance(second, RuntimeError)
+
+
+def test_of_two_threads_that_ask_at_once_one_is_refused(tmp_path):
+    runner = _runner(tmp_path)
+    together = threading.Barrier(2, timeout=10)
+    ends = []
+
+    def ask():
+        async def one():
+            together.wait()
+            return await runner.run(["ok", "0"], on_line=_ignore, on_step=_ignore)
+
+        try:
+            ends.append(_run(one()).exit_code)
+        except RuntimeError as exc:
+            ends.append(str(exc))
+
+    threads = [threading.Thread(target=ask) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert len(ends) == 2 and ends.count(0) == 1, ends
+    assert any("one run at a time" in str(end) for end in ends)
+
+
+def test_the_next_run_starts_once_the_one_before_has_ended_however_it_ended(tmp_path):
+    runner = _runner(tmp_path)
+    command = runner.command
+
+    def fine():
+        return runner.run(["silent"], on_line=_ignore, on_step=_ignore)
+
+    async def scenario():
+        assert await fine() == FlowResult(0, None)
+        runner.command = [str(tmp_path / "missing")]
+        with pytest.raises(FileNotFoundError):
+            await fine()
+        runner.command = command
+        assert await fine() == FlowResult(0, None)
+        stopped = await _started(runner, ["sleep"], [])
+        await runner.stop()
+        assert (await stopped).exit_code == -signal.SIGTERM
+        assert await fine() == FlowResult(0, None)
+
+    _run(scenario())
+
+
+def test_a_run_given_up_on_counts_until_its_child_has_gone(tmp_path, monkeypatch):
+    monkeypatch.setattr(flows, "STOP_GRACE", 0.5)
+    runner = _runner(tmp_path)
+
+    async def scenario():
+        lines = []
+        given_up = await _started(runner, ["stubborn"], lines)  # SIGTERM alone doesn't end it
+        given_up.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await given_up
+        with pytest.raises(RuntimeError, match="one run at a time"):
+            await runner.run(["silent"], on_line=_ignore, on_step=_ignore)
+        while runner.running:  # until the SIGKILL that follows
+            await asyncio.sleep(0.05)
+        assert _gone(int(lines[0].split()[1]))
+        return await runner.run(["silent"], on_line=_ignore, on_step=_ignore)
+
+    assert _run(scenario()) == FlowResult(0, None)
+
+
+# ---- a last line without a newline -------------------------------------------------------
+
+
+def test_the_childs_last_line_needs_no_newline(tmp_path):
+    lines = []
+    result = _run(_runner(tmp_path).run(["unfinished", "1"], on_line=lines.append, on_step=_ignore))
+    assert (result.exit_code, lines) == (1, ["whole", "no newline"])
+
+
+def test_a_stopped_childs_last_line_needs_no_newline(tmp_path):
+    runner, lines = _runner(tmp_path), []
+
+    async def scenario():
+        task = await _started(runner, ["unfinished", "sleep"], lines)
+        await asyncio.sleep(0.2)  # the rest of its output is in the pipe by now
+        assert lines == ["whole"]  # not handed on while more may come
+        await runner.stop()
+        return await task
+
+    assert _run(scenario()).exit_code == -signal.SIGTERM
+    assert lines == ["whole", "no newline"]
+
+
+def test_a_child_that_writes_nothing_hands_on_no_line(tmp_path):
+    lines = []
+    _run(_runner(tmp_path).run(["silent"], on_line=lines.append, on_step=_ignore))
+    assert lines == []
+
+
+# ---- a lot of output -----------------------------------------------------------------------
+
+
+def test_five_megabytes_on_both_pipes_at_once_end_and_keep_the_document(tmp_path):
+    """Both pipes are emptied side by side; one after the other would leave the child stuck."""
+    lines = []
+    result = _run(_runner(tmp_path).run(["flood"], on_line=lines.append, on_step=_ignore))
+    assert result.exit_code == 0
+    assert result.doc is not None and len(result.doc["filler"]) == FLOOD_CHUNK * FLOOD_TURNS
+    assert len(lines) == FLOOD_TURNS
+    assert set(lines) == {"y" * (FLOOD_CHUNK - 1)}

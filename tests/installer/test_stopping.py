@@ -3,6 +3,8 @@
 import signal
 import threading
 
+import pytest
+
 from installer import stopping
 
 
@@ -23,6 +25,20 @@ def test_the_handlers_are_put_back(capsys):
     assert not set(during) & set(before) and _handlers() == before
     assert stopping.run(lambda: 3) == 3 and _handlers() == before
     assert capsys.readouterr().err.count("Stopped.") == 1
+
+
+@pytest.mark.parametrize("before", [signal.default_int_handler, signal.SIG_IGN])
+def test_a_second_ctrl_c_needs_no_python(before):
+    """Python waits for its threads at its end, and there a KeyboardInterrupt is a traceback."""
+
+    def work():
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGINT, before)
+    assert stopping.run(lambda: 3) == 3 and signal.getsignal(signal.SIGINT) is before
+    assert stopping.run(work) == 130
+    ignored = before is signal.SIG_IGN
+    assert signal.getsignal(signal.SIGINT) is (signal.SIG_IGN if ignored else signal.SIG_DFL)
 
 
 def test_another_thread_changes_nothing():

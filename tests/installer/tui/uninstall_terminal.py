@@ -4,14 +4,19 @@ Usage: ``uninstall_terminal.py FOLDER MODE``. MODE is ``app`` (open the app, cho
 and go on), ``slow`` (the same, and a reading ends once FOLDER.go-on is there), ``quit`` (that
 reading too, but the app is quit the ordinary way), ``listing`` (as ``app``, and the command's list
 waits for that file), ``command`` (``embeddington uninstall`` as typed), or ``program``, ``file``
-or ``cut``, which try the guard. The questions are answered on the terminal. ``FOLDER/pid`` says
-which process this is, and ``FOLDER/report.json`` at the end how it went.
+or ``cut``, which try the guard. In ``hang`` the app's numbers come from the real bridge, and from
+the ``docker`` that is in ``FOLDER/no-programs``; ``hang-slowly`` gives it a minute to end when it
+is asked to, and ``hang-uninstall`` goes on to the uninstall while it runs. ``status`` is
+``embeddington status`` with that ``docker``. The questions are answered on the terminal.
+``FOLDER/pid`` says which process this is, and ``FOLDER/report.json`` at the end how it went.
 
 Nothing real is in reach. The first thing here is a guard that ends this process on a program that
-is started, a connection, and a file written or removed outside FOLDER; it writes down which.
+is started from outside FOLDER, a connection, and a file written or removed outside FOLDER; it
+writes down which.
 """
 
 import os
+import shutil
 import sys
 
 FOLDER = os.path.realpath(sys.argv[1])
@@ -25,7 +30,6 @@ NEVER = {
     "pty.spawn",
     "shutil.rmtree",
     "socket.connect",
-    "subprocess.Popen",
 }
 FILES = {
     "os.chmod",
@@ -49,6 +53,9 @@ def _inside(path):
 def _guard(event, args):
     if event in NEVER:
         wrong = True
+    elif event == "subprocess.Popen":
+        found = shutil.which(args[0])  # PATH holds FOLDER's own programs, if there are any
+        wrong = found is not None and not _inside(found)
     elif event in FILES:
         wrong = not all(_inside(a) for a in args[:2] if isinstance(a, str | bytes | os.PathLike))
     elif event == "open":
@@ -73,7 +80,8 @@ if sys.argv[2] == "file":
 if sys.argv[2] == "cut":
     os.truncate(FOLDER + ".outside", 0)
 
-import json  # noqa: E402 - the guard comes first
+import asyncio  # noqa: E402 - the guard comes first
+import json  # noqa: E402
 import signal  # noqa: E402
 import termios  # noqa: E402
 import threading  # noqa: E402
@@ -81,7 +89,8 @@ import time  # noqa: E402
 
 from textual.widgets import Button  # noqa: E402
 
-from installer import cli, command, runner, tui  # noqa: E402
+from installer import cli, command, runner, state, tui  # noqa: E402
+from installer.engine import metrics  # noqa: E402
 from installer.engine.context import EngineContext  # noqa: E402
 from installer.tui import app as app_module  # noqa: E402
 from installer.tui import bridge as bridge_module  # noqa: E402
@@ -136,6 +145,19 @@ class SlowBridge(FakeBridge):
         raise RuntimeError("a reading that ended late")
 
 
+class HangingBridge(FakeBridge):
+    """The demo's bridge with the real one's numbers: they wait for the ``docker`` in FOLDER."""
+
+    def __init__(self, real):
+        super().__init__()
+        self.new_round, self.metrics, self.end_reads = real.new_round, real.metrics, real.end_reads
+
+
+def no_stores(_ctx):
+    """Stand in for the databases."""
+    raise RuntimeError("no databases here")
+
+
 def refuse(*_args, **_kwargs):
     """Stand in for what would act on the real machine."""
     os._exit(REFUSED)
@@ -145,6 +167,8 @@ async def choose_uninstall(pilot):
     """Go through the app to the way on."""
     app = pilot.app
     try:
+        if MODE.startswith("hang"):
+            await wait_until(pilot, lambda: os.path.exists(FOLDER + "/hanging"))
         await wait_until(pilot, lambda: app.screen.query(PathsTab))
         await press_within(pilot, "6")
         await focus_and_press(pilot, app.screen.query_one("#uninstall", Button), "enter")
@@ -185,19 +209,55 @@ def _readers():
 
 if MODE == "listing":
     box.run = SlowRun(READS)
+metrics.read_graph = no_stores
+real_ctx = EngineContext.production(box.repo)
+real_bridge = bridge_module.Bridge(real_ctx)
+wait_for_threads = asyncio.BaseEventLoop.shutdown_default_executor
+
+
+async def say_that_it_waits(loop, *args):
+    """Leave ``FOLDER/waiting`` once the app's end waits for its reading threads."""
+    with open(os.path.join(FOLDER, "waiting"), "w", encoding="utf-8"):
+        pass
+    await wait_for_threads(loop, *args)
+
+
+if MODE == "hang-slowly":
+    runner._GRACE = 60
+    asyncio.BaseEventLoop.shutdown_default_executor = say_that_it_waits
 runner.run = refuse
 cli._production_deps = refuse
 cli._repo_root = lambda: box.repo
 tui.choose_front_end = lambda **_how: "tui"
-EngineContext.production = classmethod(lambda cls, *_a, **_k: None)
-bridge_module.Bridge = lambda _ctx: SlowBridge() if MODE in ("slow", "quit") else FakeBridge()
+EngineContext.production = classmethod(lambda cls, *_a, **_k: real_ctx)
+
+
+def the_bridge(_ctx):
+    """The bridge this mode is about."""
+    if MODE.startswith("hang"):
+        return HangingBridge(real_bridge)
+    return SlowBridge() if MODE in ("slow", "quit") else FakeBridge()
+
+
+bridge_module.Bridge = the_bridge
 flows_module.FlowRunner = FakeFlowRunner
 real_run = app_module.EmbeddingtonApp.run
 pilot_of_the_app = quit_while_reading if MODE == "quit" else choose_uninstall
-app_module.EmbeddingtonApp.run = lambda self: real_run(self, auto_pilot=pilot_of_the_app)
+if MODE != "hang":  # there the test types itself
+    app_module.EmbeddingtonApp.run = lambda self: real_run(self, auto_pilot=pilot_of_the_app)
 
 deps = make_deps(Recorder(state=ALL_GOOD)) | {"run_uninstall": box.uninstall}
-code = command.main(["uninstall"] if MODE == "command" else [], deps=deps, input_fn=answer)
+
+
+def status_deps(repo, _args, run, **_how):
+    """The made-up machine, but the container runtime is asked with the command's own run."""
+    return deps | {"detect_state": lambda _console: state.detect_state(repo, run, refuse, refuse)}
+
+
+if MODE == "status":
+    cli._production_deps = status_deps
+typed = {"command": ["uninstall"], "status": ["status"]}.get(MODE, [])
+code = command.main(typed, deps=None if MODE == "status" else deps, input_fn=answer)
 report |= {
     "same_files": box.files() == before,
     "deleted": box.deleted,

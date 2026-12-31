@@ -113,7 +113,7 @@ def connect(ctx) -> Wiring:
     )
 
 
-def connect_stores(ctx) -> tuple[Any, Any, Any]:
+def connect_stores(ctx, *, timeout: int | None = None) -> tuple[Any, Any, Any]:
     """This machine's local stores alone, without the release index (`connect`'s first half).
 
     ``embeddington releases list`` uses it when the index can't be read (I6). No store is
@@ -121,6 +121,8 @@ def connect_stores(ctx) -> tuple[Any, Any, Any]:
 
     Args:
         ctx: The EngineContext.
+        timeout: Seconds one call may take, for what only reads (default: as long as a change
+            to a whole release needs).
 
     Returns:
         (the ``StoreEndpoints``, the Qdrant writer, the Arango writer bound to the feeds' KG
@@ -145,7 +147,10 @@ def connect_stores(ctx) -> tuple[Any, Any, Any]:
         kg_schema=FEED_KG_SCHEMA,
     )
     names = resolve_schema_names(FEED_KG_SCHEMA)
-    qdrant = writers.QdrantConsumerWriter.connect(endpoints.qdrant_url, endpoints.collection)
+    limit = {} if timeout is None else {"timeout": timeout}
+    qdrant = writers.QdrantConsumerWriter.connect(
+        endpoints.qdrant_url, endpoints.collection, **limit
+    )
     arango = writers.ArangoConsumerWriter.connect(
         endpoints.arango_url,
         endpoints.database,
@@ -153,6 +158,7 @@ def connect_stores(ctx) -> tuple[Any, Any, Any]:
         password,
         entities=names["entities"],
         relationships=names["relationships"],
+        **limit,
     )
     return endpoints, qdrant, arango
 

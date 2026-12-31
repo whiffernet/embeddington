@@ -1,0 +1,211 @@
+"""Time limits for the readings a person waits for: nothing behind them may hang for good.
+
+The app's tabs share one reading of each document, so a program or a store that never answers
+would keep them all waiting. The limits are given here, on the reading's side. An install, an
+update, a repair and an uninstall use many of the same functions, and there a slow answer is
+worth waiting for: they never come through this module.
+
+A reading that runs out of time is an error like any other, and `ran_out` makes its card. The
+metrics document has a place for each section's. For the status document, whose steps go on when
+one answer is missing, the `Reading` keeps them.
+
+Who reads may leave before the answer is there, as the app does when it is closed. A `Reader`
+then ends what was started for it.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import itertools
+
+from installer import runner
+from installer.engine import cards
+from installer.errors import SetupError
+
+COMMAND_SECONDS = 30
+# `docker system df -v` measures every volume. On a busy computer it took 50 seconds.
+VOLUMES_SECONDS = 120
+STORE_SECONDS = 60  # for one call: a store that is importing answers a count slowly
+Left = runner.Left
+_BUSY = "It may only be busy: try again in a few minutes. If it keeps happening, "
+# What each store's client library raises, by name: importing them here would load both.
+_STORES = {
+    ("httpx", "TimeoutException"): ("Qdrant", "qdrant"),
+    ("requests", "Timeout"): ("ArangoDB", "arango"),
+}
+# program -> (the status document's section it is asked for, the card's code, what happened,
+# what to do when it keeps happening). Any other program isn't asked for anything shown.
+_PROGRAMS = {
+    "docker": (
+        "stack",
+        "EMB-21",
+        "The container runtime didn't answer",
+        "restart your container runtime, then run `embeddington start`.",
+    ),
+    "claude": (
+        "claude",
+        "EMB-52",
+        "Claude Code didn't answer",
+        "run `{asked}` in a terminal to see what it waits for.",
+    ),
+    "crontab": (
+        "updates",
+        "EMB-62",
+        "Your crontab couldn't be read",
+        "run `crontab -l` in a terminal to see what it waits for.",
+    ),
+    "git": (
+        "updates",
+        "EMB-99",
+        "git didn't answer",
+        "run `git status` in the embeddington folder to see what it waits for.",
+    ),
+}
+
+
+def ran_out(exc: BaseException) -> SetupError | None:
+    """The card of a reading that ran out of time.
+
+    Args:
+        exc: What the reading raised.
+
+    Returns:
+        The card, which says what didn't answer and after how many seconds; None when ``exc``
+        is anything else.
+    """
+    found = _late(exc)
+    return None if found is None else found[1]
+
+
+class Reader:
+    """Somebody who reads and may leave, such as the app. Only what reads belongs here."""
+
+    def __init__(self) -> None:
+        """Nobody has left yet, and nothing is read."""
+        self._programs = runner.Readings()
+
+    def context(self, ctx):
+        """``ctx`` for what this reader reads.
+
+        Args:
+            ctx: The EngineContext.
+
+        Returns:
+            One whose programs have no terminal and end when the reader leaves. After that
+            nothing is asked through it any more: it raises `Left`.
+        """
+        programs = self._programs
+
+        def run(cmd, **how):
+            programs.go_on()
+            return ctx.run(cmd, **{**how, "own_session": True, "among": programs})
+
+        def http_get(*args, **how):
+            programs.go_on()
+            return ctx.http_get(*args, **how)
+
+        return dataclasses.replace(ctx, run=run, http_get=http_get, go_on=programs.go_on)
+
+    def leave(self, *, now: bool = False) -> None:
+        """End the programs that read for this reader, and let no other start. Never blocks.
+
+        A program that doesn't listen is killed two seconds later. A store that is being asked
+        can't be ended: that one answer takes until it is there, or its time limit is over.
+
+        Args:
+            now: Kill them at once.
+        """
+        self._programs.end(now=now)
+
+
+class Reading:
+    """One document's reading under time limits. Nobody waits twice for what doesn't answer.
+
+    Once a program has run out of time, this reading doesn't start it again: whatever asks for
+    it gets the same error at once, and so the same card. The next reading starts afresh.
+
+    Attributes:
+        ctx: The context to read with. Every command it runs ends, and so does all that it
+            started: after `COMMAND_SECONDS`, or the limit it is called with, ``run`` raises
+            `runner.TimeoutExpired`.
+        store_seconds: How long one call to a store may take. The metrics' queries to ArangoDB
+            have longer (`consumer.writers.AQL_READ_TIMEOUT`).
+        unavailable: The card of what ran out, by section of the status document. A section
+            has one, for what ran out first.
+    """
+
+    def __init__(self, ctx) -> None:
+        """Begin a reading.
+
+        Args:
+            ctx: The EngineContext.
+        """
+
+        def run(cmd, *, timeout=None, **how):
+            how |= {"timeout": COMMAND_SECONDS if timeout is None else timeout}
+            return self._ask([cmd[0]], lambda: ctx.run(cmd, **{**how, "own_session": True}))
+
+        self.ctx = dataclasses.replace(ctx, run=run)
+        self.store_seconds = STORE_SECONDS
+        self.unavailable: dict[str, dict] = {}
+        self._over: dict[str, Exception] = {}
+
+    def count(self, ask):
+        """A store's count for the status document, which shows one answer for both stores.
+
+        Args:
+            ask: Callable without arguments that asks a store.
+
+        Returns:
+            The callable to use in its place. It asks nothing once the other store or the
+            container runtime ran out of time: then the answer couldn't be shown.
+        """
+
+        def asked():
+            self.ctx.go_on()
+            return ask()
+
+        return lambda: self._ask(["a store", "docker"], asked)
+
+    def _ask(self, whom, ask):
+        """``ask()``, unless one of `whom` ran out before; the first of them is who is asked."""
+        for name in whom:
+            if name in self._over:
+                raise self._over[name]
+        try:
+            return ask()
+        except Exception as exc:
+            found = _late(exc)
+            if found is not None:
+                self.unavailable.setdefault(found[0], cards.card(found[1]))
+            if found is not None or isinstance(exc, runner.TimeoutExpired):
+                self._over[whom[0]] = exc
+            raise
+
+
+def _late(exc: BaseException) -> tuple[str, SetupError] | None:
+    """The section and the card of what ran out of time, or None."""
+    if isinstance(exc, runner.TimeoutExpired):
+        if exc.cmd[0] not in _PROGRAMS:
+            return None
+        section, code, what, advice = _PROGRAMS[exc.cmd[0]]
+        asked = " ".join(itertools.takewhile(lambda word: not word.startswith("-"), exc.cmd))
+        return section, SetupError(
+            code,
+            f"{what} within {exc.timeout:g} seconds{f' ({asked})' if ' ' in asked else ''}.",
+            _BUSY + advice.format(asked=asked),
+        )
+    raised = getattr(exc, "source", exc)  # Qdrant's client wraps what its HTTP library raised
+    for kind in type(raised).__mro__:
+        store = _STORES.get((kind.__module__.partition(".")[0], kind.__name__))
+        if store:
+            name, service = store
+            seconds = getattr(raised, "seconds", STORE_SECONDS)  # a query has longer
+            command = f"embeddington logs --service {service}"
+            return "stack", SetupError(
+                "EMB-31",
+                f"{name} didn't answer within {seconds:g} seconds.",
+                f"{_BUSY}see what it says: {command}",
+                fix_command=command,
+            )
+    return None

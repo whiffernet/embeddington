@@ -5,6 +5,7 @@ import json
 import stat
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from rich.console import Console
 
 from installer import cli, errors
@@ -112,6 +113,18 @@ def test_one_entry_per_run_and_output_unchanged(tmp_path):
     assert "history" not in out.file.getvalue().lower()
 
 
+@pytest.mark.parametrize(
+    ("argv", "choice", "flow"),
+    [(["--repair", "--yes"], "", "install"), ([], "r", "install"), ([], "u", "update")],
+    ids=["--repair", "repair in the menu", "update in the menu"],
+)
+def test_the_flag_and_the_menu_record_one_line_each(tmp_path, argv, choice, flow):
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    assert cli.main(argv, console=_console(), deps=deps, input_fn=lambda: choice) == 0
+    lines = (tmp_path / history.NAME).read_text().splitlines()
+    assert [json.loads(line)["flow"] for line in lines] == [flow]
+
+
 def test_history_json_twin_matches_file(tmp_path):
     _rec(tmp_path, 0)
     assert json.loads(json.dumps({"runs": history.read(tmp_path)}))["runs"][0]["flow"] == "update"
@@ -156,10 +169,15 @@ def test_run_with_a_waiting_step_is_marked_waiting(tmp_path):
 
 def test_plain_ok_run_is_not_waiting(tmp_path):
     deps = make_deps(Recorder(state=ALL_GOOD))
-    deps["propose"] = lambda kind, params, why: None  # nothing queued: nobody waits
-    assert cli.main(["--update"], console=_console(), deps=deps, input_fn=lambda: "") == 0
+    deps["cron_present"] = lambda: True  # the nightly update is there: nothing to propose
+    seen = []
+    assert cli.main(
+        ["--update"], console=_console(), deps=deps, input_fn=lambda: "",
+        on_step=lambda s, st, d=None: seen.append(st),
+    ) == 0  # fmt: skip
+    assert "waiting" not in seen
     [run] = history.read(tmp_path)
-    assert run["ok"] is True
+    assert run["ok"] is True and run["waiting"] is False
 
 
 def test_recording_trouble_never_changes_the_outcome(tmp_path, monkeypatch, capsys):

@@ -44,6 +44,7 @@ from installer.tui.control.common import (
     FlowRunMixin,
     SaveSettingMixin,
     desktop_note,
+    late_cards,
     now,
     relative_time,
     runtime_memory,
@@ -92,9 +93,9 @@ def today() -> date:
     """Today's date; tests replace it with a fixed one.
 
     Returns:
-        The current UTC date.
+        The date where the person is: a feed's last day comes with their own midnight.
     """
-    return now().date()
+    return now().astimezone().date()
 
 
 def retire_notice(value: Any, *, today: date | None = None) -> str | None:
@@ -338,19 +339,21 @@ class HomeTab(BundleCopyMixin, EditsReviewMixin, FlowRunMixin, SaveSettingMixin,
                     )
                 )
             out.append(Horizontal(*row, classes="svc-row"))
-        out.extend(self._metrics_extras(metrics))
+        told = late_cards(status, "stack")
+        out.extend(map(CardView, told))
+        out.extend(self._metrics_extras(metrics, [card.get("fix") for card in told]))
         return out
 
-    def _metrics_extras(self, metrics: Any) -> list[Widget]:
-        """The runtime's memory, volumes, free disk and unreadable sections' cards."""
+    def _metrics_extras(self, metrics: Any, told: list) -> list[Widget]:
+        """The runtime's memory, volumes, free disk and unreadable sections' cards.
+
+        A card whose advice is in ``told`` is left out: the status found the same.
+        """
         if isinstance(metrics, BridgeError):
             return [CardView(metrics.card)]
         if not isinstance(metrics, dict):
             return []
         out: list[Widget] = [*runtime_memory(metrics)]
-        unavailable = (
-            metrics.get("unavailable") if isinstance(metrics.get("unavailable"), dict) else {}
-        )
         volumes = metrics.get("volumes")
         if isinstance(volumes, list) and volumes:
             parts = []
@@ -362,9 +365,8 @@ class HomeTab(BundleCopyMixin, EditsReviewMixin, FlowRunMixin, SaveSettingMixin,
         free = _count(metrics.get("disk_free_bytes"))
         if free is not None:
             out.append(_line("disk free", format_size(free)))
-        for section in ("services", "volumes", "disk_free_bytes"):
-            if isinstance(unavailable.get(section), dict):
-                out.append(CardView(unavailable[section]))
+        cards = late_cards(metrics, "services", "volumes", "disk_free_bytes")
+        out.extend(CardView(card) for card in cards if card.get("fix") not in told)
         return out
 
     def _build_kg(self) -> list[Widget]:
@@ -421,6 +423,7 @@ class HomeTab(BundleCopyMixin, EditsReviewMixin, FlowRunMixin, SaveSettingMixin,
             *desktop_note(claude),
             _line("MCP python", f"{python_word}  {path}", state_class(python_word)),
             _line("last connected", seen_text),
+            *map(CardView, late_cards(status, "claude")),
         ]
 
     def _build_updates(self) -> list[Widget]:
@@ -442,6 +445,7 @@ class HomeTab(BundleCopyMixin, EditsReviewMixin, FlowRunMixin, SaveSettingMixin,
             _line("last run", last_text),
             _line("staleness", tier, TIER_CLASSES.get(tier, "info")),
             _line("schedule", str(schedule) if schedule else "no schedule"),
+            *map(CardView, late_cards(status, "updates")),
         ]
 
     def _build_runs(self) -> list[Widget]:
@@ -526,8 +530,6 @@ class HomeTab(BundleCopyMixin, EditsReviewMixin, FlowRunMixin, SaveSettingMixin,
         return out
 
     # ---- actions: update, check, copy ---------------------------------------------
-
-    flow_name = "home"
 
     def flow_started(self) -> None:
         """Nothing else on Home changes while a run goes."""

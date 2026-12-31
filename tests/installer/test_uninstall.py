@@ -24,7 +24,7 @@ from installer import launchd, runner, uninstall
 from installer.cron import cron_line
 from installer.errors import SetupError
 from installer.runner import RunResult
-from tests.installer.conftest import FakeHttp, write_agent
+from tests.installer.conftest import FakeHttp, Hangs, write_agent
 from tests.installer.uninstall_box import Box
 
 KNOWN_QDRANT = (200, '{"result": {"collections": [{"name": "technology"}]}}')
@@ -41,14 +41,20 @@ class MapRun:
 
     The default world has NO user-scope MCP registration: `claude mcp get` fails, so the
     manifest carries no registration item and these tests answer only the prompts they
-    were written for. A test that wants one maps that prefix to rc 0.
+    were written for. A test that wants one maps that prefix to rc 0. The usual volumes are there.
     """
 
-    NO_REGISTRATION = {"claude mcp get": RunResult(1, "", "no server found")}
+    USUAL = {
+        "claude mcp get": RunResult(1, "", "no server found"),
+        "docker volume ls": RunResult(
+            0, "consumer_qdrant_storage\nconsumer_arango_data\nconsumer_embed_models\n", ""
+        ),
+        "docker compose ps": RunResult(0, "qdrant\narango\nembed\n", ""),
+    }
 
     def __init__(self, mapping=None):
         self.calls = []
-        self.mapping = dict(self.NO_REGISTRATION, **dict(mapping or {}))
+        self.mapping = dict(self.USUAL, **dict(mapping or {}))
 
     def __call__(self, cmd, *, cwd=None, stream=False, **_how):
         self.calls.append({"cmd": list(cmd), "cwd": cwd, "stream": stream})
@@ -518,7 +524,7 @@ def test_foreign_data_is_still_detectable_after_the_containers_are_removed(tmp_p
     in exactly the runs it exists for."""
     run = StackAwareRun()
     http = StackAwareHttp(run, {":6333/collections": FOREIGN_QDRANT})
-    rc, _, out = drive(tmp_path, [], assume_yes=True, really=True, run=run, http_get=http)
+    rc, _, out = drive(tmp_path, [], assume_yes=True, really=False, run=run, http_get=http)
 
     assert rc == 0
     assert run.stack_down, "the containers step must still have run"
@@ -801,18 +807,6 @@ def test_unattended_keeps_the_data_of_a_running_store_it_couldnt_look_into(
     assert not _deletes_data(run)
 
 
-def test_unattended_still_deletes_when_the_stack_isnt_running(tmp_path):
-    """Nothing to look at, and --really-delete-data was asked for: a broken stack uninstalls."""
-
-    def nobody_there():
-        raise ConnectionAbortedError("Can't connect to host(s) within limit (3)")
-
-    run = MapRun()
-    kw = {"run": run, "http_get": FakeHttp(), "list_databases": nobody_there}
-    _, _, out = drive(tmp_path, [], assume_yes=True, really=True, **kw)
-    assert "EMB-61" in out and _deletes_data(run)
-
-
 @pytest.mark.parametrize("name", ["my code", "o'brien"])
 def test_the_command_to_remove_the_clone_yourself_names_only_the_clone(tmp_path, name):
     """A person runs it as it stands: an unquoted space would delete two other folders."""
@@ -1046,3 +1040,535 @@ def test_each_kind_of_item_has_its_word():
         for kind in ("data", "safe", "info")
     }
     assert words == {"data": "irreversible", "safe": "recoverable", "info": "info"}
+
+
+# --- what doesn't answer in time -----------------------------------------------------
+
+
+def test_a_folder_that_takes_too_long_to_measure_is_listed_as_not_measured(tmp_path):
+    run = Hangs(MapRun(), "du")
+    rc, rec, out = drive(tmp_path, ["n"] * 5, run=run)
+    assert rc == 0 and rec["rmtree"] == [] and rec["execv"] == []
+    assert out.count("(size couldn't be read)") == 2  # the state folder and the clone
+    looked = [(limit, alone) for cmd, limit, alone in run.calls if cmd.startswith("du ")]
+    assert looked == [(uninstall.LOOK_SECONDS, True)] * 2
+
+
+def test_a_folder_that_cant_be_measured_says_so_too(tmp_path):
+    out = drive(tmp_path, ["n"] * 5, run=MapRun({"du -sh": RunResult(1, "", "denied")}))[2]
+    assert out.count("(size couldn't be read)") == 2
+
+
+def _no_names():
+    """A machine whose container runtime never lists its volumes."""
+    asked = MapRun()
+    return Hangs(asked, "docker volume ls"), asked
+
+
+def test_volumes_that_couldnt_be_listed_in_time_are_unknown_and_the_questions_stay(tmp_path):
+    run, asked = _no_names()
+    rc, _, out = drive(tmp_path, ["n", "y", "delete", "n", "n"], run=run)
+    said = " ".join(out.split())
+    assert rc == 0 and "names of the volumes couldn't be read" in said
+    assert said.index("couldn't be read") < said.index("Stop and remove the containers")
+    assert ("docker volume ls -q", uninstall.LOOK_SECONDS, True) in run.calls
+    # A person who says yes knows which names it is about, and that they are only the usual ones.
+    assert "volumes to delete: consumer_qdrant_storage, consumer_arango_data" in said
+    rm = [cmd for cmd in joined(asked) if "volume rm" in cmd]
+    assert rm == [
+        "docker volume rm consumer_embed_models",
+        "docker volume rm consumer_qdrant_storage consumer_arango_data",
+    ]
+
+
+def test_unattended_removes_no_volume_by_a_name_that_is_only_a_guess(tmp_path):
+    """With another project name, the usual names may be another install's."""
+    run, asked = _no_names()
+    _, rec, out = drive(tmp_path, [], assume_yes=True, really=True, run=run)
+    assert not any("volume rm" in cmd for cmd in joined(asked))
+    kept = next(line for line in out.splitlines() if line.startswith("  Kept:"))
+    assert "embed_models" in kept and "data_volumes" in kept
+    assert "Data volumes KEPT: your container runtime didn't list its volumes" in out
+    assert rec["execv"] == [] and rec["rmtree"] == [] and "clone" in kept
+
+
+@pytest.mark.parametrize("really", [False, True])
+def test_unattended_says_that_it_keeps_the_volumes_it_couldnt_list(tmp_path, really):
+    """It asks nothing, so it must not speak of questions, nor keep the model's without a word."""
+    run, asked = _no_names()
+    said = " ".join(drive(tmp_path, [], assume_yes=True, really=really, run=run)[2].split())
+    assert (
+        "Your container runtime didn't answer within 30 seconds, so the names of the volumes "
+        "couldn't be read. All of them are kept, the search model's too."
+    ) in said
+    assert "questions" not in said and "consumer_embed_models" not in said
+    assert not any("volume rm" in cmd for cmd in joined(asked))
+
+
+def test_volumes_are_listed_without_a_warning_when_the_runtime_is_only_off(tmp_path):
+    run = MapRun({"docker volume ls": RunResult(1, "", "no daemon")})
+    out = drive(tmp_path, ["n"] * 5, run=run)[2]
+    assert "names of the volumes" not in " ".join(out.split())
+
+
+# --- unattended with --really-delete-data: only what was looked into goes --------------
+
+BOTH = ("consumer_qdrant_storage", "consumer_arango_data")
+VOLUMES = ("consumer_embed_models", *BOTH)
+STAYS = (
+    "The containers, the search model's volume, the state folder, the embeddington command and "
+    "the clone stay too, so that you can still uninstall."
+)
+EVERYTHING = "path-shim, containers, embed_models, data_volumes, state, clone"
+
+
+def _command(*args):
+    from installer import path_shim
+
+    return path_shim.person_command(*args, env={})
+
+
+NOT_OURS = ("stranger", "twin")
+
+
+class Machine(MapRun):
+    """A runtime with real answers about its volumes, and stores that end with the containers.
+
+    Attributes:
+        volumes: The volumes that are there.
+        listing: Whether listing them "works", "fails" or comes "late".
+        stores: Each store's state: "clean", "foreign" (with somebody else's data in it),
+            "refused" (it doesn't let us in), "down", "stranger" (another server on its port,
+            whose contents look like ours), "silent" (it answers too late), or for ArangoDB
+            "twin" (a stranger that takes our password) or "starting".
+        ps_fails: Whether compose can't say which services run.
+        crontab: The crontab.
+        in_use: The volumes that something else holds on to.
+        last: The commands of the last uninstall.
+    """
+
+    def __init__(self, folder, volumes=VOLUMES, listing="works", qdrant="clean", arango="clean"):
+        super().__init__()
+        self.folder = folder
+        self.volumes = set(volumes)
+        self.listing = listing
+        self.stores = {"Qdrant": qdrant, "ArangoDB": arango}
+        self.in_use = set()
+        self.registered = True
+        self.ps_fails = False
+        self.crontab = cron_line(folder)
+        self.last = []
+        folder.mkdir(exist_ok=True)
+        _seed_shim(folder)
+
+    def __call__(self, cmd, **how):
+        reply = super().__call__(cmd, **how)
+        match cmd[:3]:
+            case ["claude", "mcp", "get"]:
+                return RunResult(0 if self.registered else 1, "", "")
+            case ["claude", "mcp", "remove"]:
+                self.registered = reply.rc != 0
+            case ["docker", "compose", "exec"]:  # asked only about what answers in ours' place
+                return RunResult(7, "", "")
+            case ["docker", "compose", "ps"] if self.ps_fails:
+                return RunResult(1, "", "no answer")
+            case ["docker", "compose", "ps"]:
+                ours = [n for n, now in self.stores.items() if now not in ("down", *NOT_OURS)]
+                services = {"Qdrant": "qdrant", "ArangoDB": "arango"}
+                return RunResult(0, "\n".join(services[name] for name in ours), "")
+            case ["docker", "compose", "down"]:
+                for name, now in self.stores.items():
+                    self.stores[name] = now if now in NOT_OURS else "down"
+            case ["docker", "volume", "ls"]:
+                if self.listing == "late":
+                    raise runner.TimeoutExpired(cmd, how["timeout"])
+                if self.listing == "fails":
+                    return RunResult(1, "", "no daemon")
+                return RunResult(0, "\n".join(sorted(self.volumes)), "")
+            case ["docker", "volume", "rm"]:
+                asked = set(cmd[3:])
+                there = asked & self.volumes - self.in_use
+                self.volumes -= there
+                return RunResult(0 if there == asked else 1, "", "")
+        return reply
+
+    def start(self):
+        """What ``embeddington start`` does, once nothing is wrong any more."""
+        self.listing = "works"
+        self.stores = {"Qdrant": "clean", "ArangoDB": "clean"}
+        self.volumes |= {name.replace("consumer", self.project) for name in VOLUMES}
+
+    @property
+    def project(self):
+        return next((name.partition("_")[0] for name in self.volumes), "consumer")
+
+    def http(self, url, timeout=5):
+        store = "Qdrant" if ":6333" in url else "ArangoDB"
+        now = self.stores[store]
+        if now == "silent":
+            raise TimeoutError("timed out")
+        if now == "starting":
+            return 503, ""
+        if now == "down" or (url.endswith("/telemetry") and now != "stranger"):
+            raise ConnectionRefusedError("nobody there")
+        if store == "ArangoDB":
+            return (200 if now == "stranger" else 401), ""
+        if now == "refused":
+            return 401, ""
+        return FOREIGN_QDRANT if now == "foreign" else KNOWN_QDRANT
+
+    def databases(self):
+        now = self.stores["ArangoDB"]
+        if now == "down":
+            raise ConnectionAbortedError("Can't connect to host(s) within limit (3)")
+        if now in ("refused", "silent", "starting"):
+            _locked_out()
+        return ["technology_kg", "_system"] + ["somebody_elses"] * (now == "foreign")
+
+    def uninstall(self, really=True, answers=None):
+        """Run it, unattended without ``answers``.
+
+        Returns:
+            What was removed from disk, and the text in one line.
+        """
+        before = len(self.calls)
+        _, rec, out = drive(
+            self.folder,
+            answers or [],
+            assume_yes=answers is None,
+            really=really,
+            run=self,
+            http_get=self.http,
+            list_databases=self.databases,
+            crontab=self.crontab,
+        )
+        self.last = joined(self)[before:]
+        return rec, " ".join(out.split())
+
+    def data(self):
+        """The data volumes that are there."""
+        return {name for name in self.volumes if not name.endswith("_embed_models")}
+
+    def kept_it_all(self, rec):
+        """Nothing it takes to look again, or to uninstall later, was touched."""
+        from installer import path_shim
+
+        touched = [cmd for cmd in self.last if "volume rm" in cmd or "compose down" in cmd]
+        return (
+            touched == []
+            and rec == {"rmtree": [], "execv": []}
+            and not list(self.folder.glob("*farewell*"))
+            and bool(path_shim.owned_shims(self.folder))
+        )
+
+    def removed_it_all(self, rec):
+        from installer import path_shim
+
+        return (
+            self.volumes == set()
+            and rec["rmtree"] == [str(self.folder / "state")]
+            and bool(rec["execv"])
+            and not path_shim.owned_shims(self.folder)
+        )
+
+
+START = f"start embeddington ({_command('start')}), wait until it runs"
+AGAIN = (
+    f"then run {_command('uninstall', '--yes', '--really-delete-data')} again. Or run it without "
+    "--yes, where you can delete the data unseen."
+)
+UNLISTED = "your container runtime didn't list its volumes"
+STRANGER = "close what answers on ports 6333 and 8529 in their place"
+
+
+@pytest.mark.parametrize(
+    ("machine", "why", "first"),
+    [
+        ({"qdrant": "down", "arango": "down"}, "I couldn't look inside Qdrant and ArangoDB", ""),
+        ({"arango": "down"}, "I couldn't look inside ArangoDB", ""),
+        ({"qdrant": "down"}, "I couldn't look inside Qdrant", ""),
+        (
+            {"arango": "refused"},
+            "I couldn't look inside ArangoDB",
+            "check the password in consumer/.env, ",
+        ),
+        ({"qdrant": "stranger"}, "I couldn't look inside Qdrant and ArangoDB", f"{STRANGER}, "),
+        ({"arango": "twin"}, "I couldn't look inside ArangoDB", f"{STRANGER}, "),
+        ({"listing": "late"}, UNLISTED, "restart your container runtime, "),
+        ({"listing": "fails"}, UNLISTED, "start your container runtime, "),
+    ],
+    ids=[
+        "nothing runs",
+        "no arango",
+        "no qdrant",
+        "password",
+        "stranger",
+        "twin",
+        "late",
+        "no runtime",
+    ],
+)
+def test_data_that_wasnt_looked_into_keeps_everything_until_it_was(tmp_path, machine, why, first):
+    machine = Machine(tmp_path, **machine)
+    profile = (tmp_path / ".zshrc").read_bytes()
+    for _ in range(2):  # the same command again changes nothing
+        rec, said = machine.uninstall()
+        assert machine.kept_it_all(rec) and machine.volumes == set(VOLUMES)
+    assert (tmp_path / ".zshrc").read_bytes() == profile and "by hand" not in said
+    assert (
+        f"Data volumes KEPT: {why}, and an unattended uninstall deletes no data unseen. To "
+        f"remove everything, {first}{START}, {AGAIN} {STAYS}"
+    ) in said
+    assert f"Kept: {EVERYTHING} " in said and "FAILED" not in said
+    assert "proceed knowing" not in said
+
+    machine.start()
+    rec, said = machine.uninstall()
+    assert machine.removed_it_all(rec) and "Kept: nothing" in said and "FAILED" not in said
+
+
+WAIT = "wait a minute and check that `docker compose ps` answers in the consumer folder"
+
+
+@pytest.mark.parametrize(
+    ("why", "way"),
+    [
+        *((why, way) for why in ("starting", "silent") for way in ("a person", "--yes")),
+        *((why, "both flags") for why in ("starting", "silent", "compose can't say")),
+    ],
+)
+def test_a_store_that_couldnt_be_checked_isnt_called_a_stranger(tmp_path, why, way):
+    """It is most likely the person's own, so closing it is the wrong advice."""
+    machine = Machine(tmp_path)
+    if why == "starting":
+        machine.stores["ArangoDB"] = "starting"
+    elif why == "silent":
+        machine.stores = {"Qdrant": "silent", "ArangoDB": "silent"}
+    else:
+        machine.ps_fails = True
+    answers = ["n"] * 8 if way == "a person" else None
+    rec, said = machine.uninstall(really=way == "both flags", answers=answers)
+
+    assert "I couldn't check that what answers on their ports is this install's" in said
+    assert "another server" not in said and "close what answers" not in said
+    assert machine.data() == set(BOTH)
+    if way == "both flags":
+        assert machine.kept_it_all(rec) and f"To remove everything, {WAIT}, {START}, " in said
+    elif way == "--yes":
+        assert f"Data volumes KEPT: {WAIT}, then uninstall again." in said
+    else:
+        assert f"{WAIT.capitalize()}, then re-run the uninstall. Or proceed knowing" in said
+
+
+@pytest.mark.parametrize("way", ["a person", "--yes", "both flags"])
+def test_a_stranger_is_still_called_one(tmp_path, way):
+    machine = Machine(tmp_path, qdrant="stranger")
+    answers = ["n"] * 8 if way == "a person" else None
+    _, said = machine.uninstall(really=way == "both flags", answers=answers)
+    assert "may be another server" in said and "couldn't check" not in said
+    assert (STRANGER in said) is (way != "a person")
+
+
+NIGHTLY, CLAUDE = "The nightly update is removed.", "Claude Code's connection is removed."
+
+
+@pytest.mark.parametrize(
+    ("change", "claim"),
+    [
+        ({}, "The nightly update and Claude Code's connection are removed."),
+        ({"crontab": ""}, CLAUDE),
+        ({"registered": False}, NIGHTLY),
+        ({"crontab": "", "registered": False}, None),
+        ({"mapping": {"crontab": RunResult(1, "", "no")}}, CLAUDE),
+        ({"mapping": {"claude mcp remove": RunResult(1, "", "no")}}, NIGHTLY),
+    ],
+    ids=["both", "no schedule", "no claude", "neither", "schedule stays", "claude stays"],
+)
+def test_what_goes_all_the_same_is_named_only_when_it_went(tmp_path, change, claim):
+    machine = Machine(tmp_path, qdrant="foreign")
+    for name, value in change.items():
+        setattr(machine, name, value)
+    rec, said = machine.uninstall()
+    assert machine.kept_it_all(rec)
+    after = said.partition(STAYS)[2].partition(" ─")[0].strip()
+    if claim is None:
+        assert "removed." not in after
+    else:
+        assert after.startswith(claim)
+
+
+@pytest.mark.parametrize(
+    ("removed", "failed", "unread", "claim"),
+    [
+        (["cron", "launchd"], [], False, NIGHTLY),
+        (["cron"], ["launchd"], False, ""),
+        (["launchd"], ["cron"], False, ""),
+        (["launchd"], [], True, ""),
+    ],
+)
+def test_the_nightly_update_is_gone_only_when_nothing_of_it_may_be_left(
+    removed, failed, unread, claim
+):
+    """A Mac can have both a crontab line and an agent, and a crontab nobody could read."""
+    assert uninstall._went(removed, failed, unread) == claim
+
+
+@pytest.mark.parametrize("store", ["qdrant", "arango"])
+def test_foreign_data_keeps_everything_and_only_a_person_can_delete_it(tmp_path, store):
+    machine = Machine(tmp_path, **{store: "foreign"})
+    for _ in range(2):
+        rec, said = machine.uninstall()
+        assert machine.kept_it_all(rec) and machine.volumes == set(VOLUMES)
+    assert {"qdrant": "my_precious_data", "arango": "somebody_elses"}[store] in said
+    way = f"To delete this data too, run {_command('uninstall')}, without --yes: it asks you first."
+    assert f"{way} {STAYS}" in said and f"Kept: {EVERYTHING} " in said
+    assert "--really-delete-data again" not in said
+
+
+def test_a_second_set_of_volumes_may_be_another_installs(tmp_path):
+    """Only one of them is mounted, so only that one was looked into."""
+    machine = Machine(tmp_path, volumes=[*VOLUMES, "other_qdrant_storage"])
+    rec, said = machine.uninstall()
+    assert machine.kept_it_all(rec) and "other_qdrant_storage" in machine.volumes
+    assert "more than one volume could be Qdrant's" in said
+    assert (
+        "(consumer_qdrant_storage, other_qdrant_storage), and only the one in use can be looked "
+        "into. One of them may be another project's: `docker volume rm NAME` removes just one, "
+        "and an uninstall without --yes removes them all."
+    ) in said
+    way = f"To delete this data too, run {_command('uninstall')}, without --yes: it asks you first."
+    assert way in said and "--really-delete-data again" not in said
+
+
+def test_names_that_were_only_a_guess_never_count_as_removed(tmp_path):
+    """The list failed once, and later worked without the usual names in it."""
+
+    class Hiccup(Machine):
+        def __call__(self, cmd, **how):
+            reply = super().__call__(cmd, **how)
+            if cmd[:3] == ["docker", "volume", "ls"]:
+                self.listing = "works"
+            return reply
+
+    mine = {"mine_embed_models", "mine_qdrant_storage", "mine_arango_data"}
+    machine = Hiccup(tmp_path, volumes=mine, listing="fails")
+    rec, said = machine.uninstall()
+    assert machine.kept_it_all(rec) and machine.volumes == mine
+    assert "Removed: cron, mcp-registration Kept:" in said
+
+
+def test_a_stranger_that_left_doesnt_open_the_way_to_unseen_data(tmp_path):
+    """It held our port, so our own containers never started: nothing answers once it's closed."""
+    machine = Machine(tmp_path, qdrant="stranger", arango="down")
+    machine.uninstall()
+    machine.stores["Qdrant"] = "down"
+    rec, _ = machine.uninstall()
+    assert machine.kept_it_all(rec) and machine.volumes == set(VOLUMES)
+
+
+def test_yes_alone_first_doesnt_open_the_way_either(tmp_path):
+    """It stops the containers (issue 275)."""
+    machine = Machine(tmp_path, qdrant="foreign")
+    machine.uninstall(really=False)
+    assert machine.data() == set(BOTH) and machine.stores["Qdrant"] == "down"
+    rec, said = machine.uninstall()
+    assert machine.data() == set(BOTH) and rec["execv"] == []
+    assert not any("volume rm" in cmd for cmd in machine.last) and "Data volumes KEPT" in said
+
+
+@pytest.mark.parametrize("volumes", [(), ("consumer_embed_models",)])
+def test_without_data_volumes_there_is_nothing_to_keep(tmp_path, volumes):
+    machine = Machine(tmp_path, volumes=volumes, qdrant="down", arango="down")
+    rec, said = machine.uninstall()
+    assert machine.removed_it_all(rec) and "There are no data volumes." in said
+    assert [cmd for cmd in machine.last if "volume rm" in cmd] == [
+        f"docker volume rm {name}" for name in volumes
+    ]
+    assert "EMB-61" not in said and "FAILED" not in said and "Kept: nothing" in said
+
+
+@pytest.mark.parametrize(
+    ("volumes", "stores", "answering"),
+    [
+        ((), {}, ["Qdrant", "ArangoDB"]),
+        ((), {"qdrant": "foreign"}, ["Qdrant", "ArangoDB"]),
+        ((), {"qdrant": "stranger", "arango": "down"}, ["Qdrant"]),
+        ((), {"qdrant": "down", "arango": "refused"}, ["ArangoDB"]),
+        (BOTH[:1], {}, ["ArangoDB"]),
+    ],
+    ids=["clean", "foreign", "stranger", "refused", "one volume"],
+)
+def test_a_store_that_answers_without_a_volume_keeps_everything(
+    tmp_path, volumes, stores, answering
+):
+    """Another container runtime is selected than the one that serves our stores."""
+    machine = Machine(tmp_path, volumes=volumes, **stores)
+    for _ in range(2):
+        rec, said = machine.uninstall()
+        assert machine.kept_it_all(rec) and machine.data() == set(volumes)
+    ports = {"Qdrant": 6333, "ArangoDB": 8529}
+    for store, port in ports.items():
+        line = (
+            f"Something answers on port {port}, {store}'s, but your container runtime has no "
+            "volume for it."
+        )
+        assert (line in said) is (store in answering)
+    assert (
+        "Check which container runtime is selected (`docker context ls`), then run "
+        f"{_command('uninstall', '--yes', '--really-delete-data')} again. If what answers isn't "
+        f"embeddington's, run {_command('uninstall')}, without --yes: it asks about each item. "
+        + STAYS
+    ) in said
+    assert "There are no data volumes" not in said and "asks you first" not in said
+    assert ("my_precious_data" in said) is (stores.get("qdrant") == "foreign")
+
+    machine.start()  # with the right runtime selected: all its volumes are listed
+    rec, _ = machine.uninstall()
+    assert machine.removed_it_all(rec)
+
+
+def test_data_volumes_that_cant_be_removed_keep_the_way_to_uninstall(tmp_path):
+    from installer import path_shim
+
+    machine = Machine(tmp_path)
+    machine.in_use = {"consumer_arango_data"}
+    rec, said = machine.uninstall()
+    assert machine.volumes == {"consumer_arango_data"}
+    assert rec == {"rmtree": [], "execv": []} and path_shim.owned_shims(tmp_path)
+    assert "FAILED (still present!): data_volumes" in said
+    assert "Kept: path-shim, state, clone " in said and "by hand" not in said
+    assert (
+        "The data volumes couldn't be removed, so the state folder, the embeddington command and "
+        f"the clone stay. To remove everything, stop what else uses the volumes, {START}, {AGAIN}"
+    ) in said
+
+    machine.in_use = set()
+    machine.start()
+    rec, said = machine.uninstall()
+    assert machine.removed_it_all(rec) and "FAILED" not in said
+
+
+@pytest.mark.parametrize("listing", ["works", "fails", "late"])
+@pytest.mark.parametrize("volumes", [BOTH, BOTH[:1], BOTH[1:], ()], ids=["both", "q", "a", "none"])
+def test_data_goes_only_when_it_was_looked_into(tmp_path, listing, volumes):
+    """Every state of the two stores: either the data was seen to be ours, or everything stays."""
+    states = ("clean", "foreign", "refused", "down", "stranger")
+    deleted = 0
+    for qdrant in states:
+        for arango in (*states, "twin"):
+            where = f"{qdrant}-{arango}"
+            there = {"consumer_embed_models", *volumes}
+            machine = Machine(tmp_path / where, there, listing, qdrant, arango)
+            rec, _ = machine.uninstall()
+
+            # A store without a volume in the list may be another runtime's: it has to be quiet.
+            may = listing == "works" and all(
+                now == ("clean" if name in volumes else "down")
+                for name, now in zip(BOTH, (qdrant, arango), strict=True)
+            )
+            if may:
+                assert machine.removed_it_all(rec), where
+                deleted += 1
+            else:
+                assert machine.kept_it_all(rec) and machine.volumes == there, where
+    assert deleted == (listing == "works")

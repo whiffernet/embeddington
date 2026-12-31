@@ -262,7 +262,7 @@ def _said_of_the_data(doc):
     return [line for line in doc["receipt"] if line.startswith("Your data was brought up to date")]
 
 
-def _imported(*rows):
+def _imported(*rows, still_to_add=()):
     """The import's result on the feeds per release; a row is ``(release, outcome, applied)``."""
     card = SetupError("EMB-41", "The download failed.", "Run it again.")
     outcomes = [
@@ -270,7 +270,8 @@ def _imported(*rows):
         | {"card": card if outcome == "failed" else None}
         for name, outcome, applied in rows
     ]
-    return {"mode": "releases", "applied": 0, "cursor": None, "releases": {"outcomes": outcomes}}
+    doc = {"outcomes": outcomes, "still_to_add": list(still_to_add)}
+    return {"mode": "releases", "applied": 0, "cursor": None, "releases": doc}
 
 
 def test_a_repair_applies_what_was_published_since_and_says_so_once(broken, tmp_path):
@@ -285,6 +286,28 @@ def test_a_repair_applies_what_was_published_since_and_says_so_once(broken, tmp_
     assert _said_of_the_data(apply(b, *REPAIR)) == []
 
 
+def test_a_repair_names_the_new_current_release_it_added(broken, tmp_path):
+    """The install follows the current release, and a newer one became it."""
+    b = broken()
+    held_stack = _release_install(b, tmp_path, "b")  # it follows, and the feed's current is a
+    repaired = apply(b, *REPAIR)
+    assert clean(repaired) and set(release_state.load(held_stack.state_dir).held) == {"a", "b"}
+    assert _said_of_the_data(repaired) == ["Your data was brought up to date: a (added)."]
+    assert _said_of_the_data(apply(b, *REPAIR)) == []
+
+
+def test_a_repair_that_finishes_the_install_s_own_adds_names_none_as_new(broken, tmp_path):
+    """Its first add had failed: that is the repair, not newer data."""
+    from installer import pending_adds
+
+    b = broken()
+    held_stack = _release_install(b, tmp_path, "a")
+    pending_adds.write(held_stack.state_dir, ["b"])
+    repaired = apply(b, *REPAIR)
+    assert clean(repaired) and set(release_state.load(held_stack.state_dir).held) == {"a", "b"}
+    assert _said_of_the_data(repaired) == []
+
+
 BRAZIL, ZURICH = ("brazil", "updated", 2), ("zurich", "updated", 1)
 
 
@@ -296,10 +319,15 @@ BRAZIL, ZURICH = ("brazil", "updated", 2), ("zurich", "updated", 1)
         (_imported(("brazil", "up-to-date", 0)), None),
         (_imported(("australia", "failed", 0), BRAZIL), ": brazil (2 updates)."),
         (_imported(("australia", "failed", 1)), None),  # it broke off after its first update
-        (_imported(("australia", "added", 1)), None),  # it wasn't there to bring up to date
+        (_imported(ZURICH, ("brazil", "added", 1)), ": zurich (1 update), brazil (added)."),
+        (_imported(("brazil", "added", 0)), ": brazil (added)."),
+        # What the first install chose and couldn't add: it wasn't there to bring up to date.
+        (_imported(("australia", "added", 1), still_to_add=["australia"]), None),
         ({"mode": "diffs", "applied": 2, "cursor": "abc"}, " (2 updates)."),
         ({"mode": "diffs", "applied": 1, "cursor": "abc"}, " (1 update)."),
         ({"mode": "up_to_date", "applied": 0, "cursor": "abc"}, None),
+        ({"mode": "baseline", "applied": 0, "cursor": "abc"}, " (a new baseline)."),
+        ({"mode": "baseline", "applied": 2, "cursor": "abc"}, " (a new baseline, 2 updates)."),
     ],
 )
 def test_a_repair_says_when_it_brought_newer_data(broken, result, said):
@@ -310,13 +338,28 @@ def test_a_repair_says_when_it_brought_newer_data(broken, result, said):
     assert _said_of_the_data(apply(b, "mode=update")) == []
 
 
-def test_a_repair_that_stops_after_it_brought_newer_data_says_so_too(broken):
+@pytest.mark.parametrize(
+    "result, said",
+    [
+        (_imported(BRAZIL, ("zurich", "added", 0)), ": brazil (2 updates), zurich (added)."),
+        ({"mode": "baseline", "applied": 0, "cursor": "abc"}, " (a new baseline)."),
+    ],
+)
+def test_a_repair_that_stops_after_it_brought_newer_data_says_so_too(broken, result, said):
     b = broken()
-    b.deps["run_import"] = lambda *_a, **_k: _imported(BRAZIL)
+    b.deps["run_import"] = lambda *_a, **_k: result
     b.rec.fail_at = "proof"
     doc = apply(b, *REPAIR)
     assert doc["exit_code"] == 1 and not clean(doc)
-    assert _said_of_the_data(doc) == ["Your data was brought up to date: brazil (2 updates)."]
+    assert _said_of_the_data(doc) == ["Your data was brought up to date" + said]
+
+
+def test_a_repair_whose_import_fails_claims_nothing_about_the_data(broken):
+    """It can have applied some of the updates; which ones, nothing tells."""
+    b = broken()
+    b.rec.fail_at = "import"
+    doc = apply(b, *REPAIR)
+    assert doc["exit_code"] == 1 and _said_of_the_data(doc) == []
 
 
 # ---- a Qdrant that gets its key from a repair ------------------------------------------------

@@ -193,6 +193,7 @@ def _update_releases(console, repo_root, state_dir, release_wiring_fn, now):
     doc = _release_doc(
         state_dir, outcomes, proposals, warnings, work_dir=wiring.work_dir, adds=adds
     )
+    doc["still_to_add"] = recorded
     if any(row["mode"] for row in doc["outcomes"]):
         import_step.persist_legacy_releases(repo_root, True)
     return _release_result(doc)

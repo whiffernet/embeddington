@@ -1,7 +1,13 @@
 """The control center shell and its Home tab: panels, failing reads, keys, update and bundle."""
 
+import asyncio
+import os
+import signal
+import sys
 import threading
+import time
 from datetime import date, datetime, timezone
+from pathlib import Path
 
 import pytest
 from textual.widgets import Button, Static, TabbedContent
@@ -14,8 +20,11 @@ from installer.tui.control import home as home_module
 from installer.tui.control.common import StopRunConfirm
 from installer.tui.control.home import HomeTab, relative_time
 from installer.tui.demo import DEMO_NOW, FakeBridge, FakeFlowRunner, block, line, result, step
+from installer.tui.flows import FlowRunner
 from installer.tui.widgets import HistorySquares
 from tests.installer.tui.conftest import (
+    late_card,
+    mounted,
     on_top,
     press_within,
     reads_in_flight,
@@ -35,6 +44,9 @@ NAV_IDS = [
     "errors",
     "pending",
 ]
+
+
+FAKE = Path(__file__).with_name("fake_flow.py")
 
 
 @pytest.fixture(autouse=True)
@@ -307,6 +319,66 @@ def test_home_survives_each_failing_read(method, panel, others):
         for other, expected in others.items():
             assert expected in texts(home.query_one(other)), (method, other)
         assert "Traceback" not in texts(home)
+
+    run_app(app, scenario)
+
+
+LATE = [
+    # section, what hung, what the panel says with its card, what it doesn't say
+    ("stack", ("docker", "info"), {"docker": "unknown"}, "EMB-21", "not answering"),
+    ("claude", ("claude", "mcp", "get"), {"code": "unknown"}, "EMB-52", "not registered"),
+    ("updates", ("crontab", "-l"), {"schedule": "unknown"}, "EMB-62", "no schedule"),
+]
+
+
+@pytest.mark.parametrize("section,hung,fields,code,wrong", LATE, ids=[c[0] for c in LATE])
+def test_home_shows_the_card_of_what_did_not_answer_in_time(section, hung, fields, code, wrong):
+    bridge = FakeBridge()
+    bridge.status_data[section].update(fields)
+    bridge.status_data["unavailable"] = {section: late_card(*hung)}
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        for name in ("stack", "claude", "updates"):
+            panel = texts(home.query_one(f"#panel-{name}"))
+            assert (code in panel) is (name == section)
+        shown = texts(home.query_one(f"#panel-{section}"))
+        assert "unknown" in shown and wrong not in shown
+        assert "within 30 seconds" in shown and "try again in a few minutes" in shown
+
+    run_app(app, scenario)
+
+
+@pytest.mark.parametrize("status_too", [True, False])
+def test_home_says_once_that_the_runtime_did_not_answer(status_too):
+    """Both documents ask it, and in the metrics two sections do. That is one thing to know."""
+    bridge = FakeBridge()
+    if status_too:
+        bridge.status_data["unavailable"] = {"stack": late_card("docker", "info")}
+    bridge.metrics_data["services"] = bridge.metrics_data["volumes"] = None
+    card = late_card("docker", "stats")
+    bridge.metrics_data["unavailable"] = {"services": card, "volumes": card}
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        shown = texts(home.query_one("#panel-stack"))
+        assert shown.count("The container runtime didn't answer") == 1
+        assert ("docker info" in shown) is status_too
+
+    run_app(app, scenario)
+
+
+@pytest.mark.parametrize("odd", ["CANARY", {"stack": "CANARY", "claude": 7}, None])
+def test_odd_unavailable_values_show_nothing_and_break_nothing(odd):
+    bridge = FakeBridge()
+    bridge.status_data["unavailable"] = odd
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        assert "EMB-99" not in texts(home) and "CANARY" not in texts(home)
 
     run_app(app, scenario)
 
@@ -589,6 +661,33 @@ def test_u_runs_update_child_and_refreshes():
         await wait_until(pilot, lambda: sum(1 for n, _ in bridge.calls if n == "status") > statuses)
         panel = texts(home.query_one("#run-panel"))
         assert "╳ receipt" in panel and "Everything is up to date." in panel
+
+    run_app(app, scenario)
+
+
+def test_a_run_the_runner_refuses_shows_a_card_and_leaves_the_first_child_alone(tmp_path):
+    """The tabs start one run at a time, so only a mistake in the app gets this far."""
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path / "home")}
+    runner = FlowRunner([sys.executable, str(FAKE)], env, tmp_path / "state")
+    app, _bridge, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        lines = []
+        first = asyncio.create_task(
+            runner.run(["sleep"], on_line=lines.append, on_step=lambda _e: None)
+        )
+        try:
+            await wait_until(pilot, lambda: len(lines) == 2, 10)
+            await press_within(pilot, "u")
+            await wait_until(pilot, lambda: mounted(home, "#run-result CardView"))
+            panel = texts(home.query_one("#run-panel"))
+            assert "EMB-99" in panel and "RuntimeError" in panel
+            assert not home.flow_running  # the tab is free again
+            assert runner.running and not first.done()
+        finally:
+            await runner.stop()
+        assert (await first).exit_code == -signal.SIGTERM
 
     run_app(app, scenario)
 
@@ -913,6 +1012,48 @@ def test_retire_notice_agrees_with_the_health_check_on_whether_the_day_has_come(
     today = date.fromisoformat(day)
     notice = home_module.retire_notice("2027-03-10", today=today)
     assert ("retired on" in notice) == cli._feed_ended("2027-03-10", today)
+
+
+@pytest.fixture
+def in_zone(monkeypatch):
+    """Put this process in a time zone, by its POSIX name, and back in its own afterwards."""
+
+    def put(name):
+        monkeypatch.setenv("TZ", name)
+        time.tzset()
+
+    yield put
+    monkeypatch.undo()  # the zone from before first, then read it
+    time.tzset()
+
+
+@pytest.mark.parametrize(
+    "zone, instant, verb",
+    [
+        # 23:30 the evening before the last day, eight hours west: 07:30 of that day in UTC.
+        ("WEST8", datetime(2027, 3, 10, 7, 30, tzinfo=timezone.utc), "retires"),
+        # 00:30 of the last day, nine hours east: 15:30 the day before in UTC.
+        ("EAST-9", datetime(2027, 3, 9, 15, 30, tzinfo=timezone.utc), "retired"),
+    ],
+)
+def test_the_feeds_last_day_comes_with_the_date_where_the_person_is(
+    monkeypatch, in_zone, zone, instant, verb
+):
+    """In the app's notice and in the command's receipt and health check alike."""
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz)
+
+    in_zone(zone)
+    monkeypatch.setattr(home_module, "now", lambda: instant)
+    monkeypatch.setattr(cli, "datetime", Clock)
+    ended = verb == "retired"
+    assert f"feed {verb} on 2027-03-10" in home_module.retire_notice("2027-03-10")
+    assert cli._feed_ended("2027-03-10") == ended
+    line = cli._retiring_line({"mode": "diffs", "retires_on": "2027-03-10"})
+    assert ("stopped updating" in line) == ended
 
 
 def test_malformed_retire_date_shows_no_notice_and_a_past_one_says_retired(monkeypatch):

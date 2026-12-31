@@ -31,6 +31,7 @@ from tests.installer.engine.test_apply import (  # noqa: F401 - fixtures
     apply,
     box,
     desktop_box,
+    waiting_kinds,
 )
 from tests.installer.engine.test_company_certificate import (  # noqa: F401 - fixtures
     MacRun,
@@ -516,7 +517,8 @@ def test_after_a_stop_for_a_container_runtime_only_use_goes_on(
     said = _prose("Read the result")
     assert "set `runtime` to `use` in the answers file" in said
     if not blocked:
-        assert code in (0, 3) and "import" in b.rec.order
+        # Not 0: nobody answered `path_entry`, and its default is a change that waits for a person.
+        assert (code, waiting_kinds(doc)) == (3, ["path-entry"]) and "import" in b.rec.order
         return
     # Docker runs, but not for this person: a card that says so and what to do about it, which
     # is why the guide has no words of its own for it. And nothing new to approve.

@@ -183,6 +183,12 @@ FolderPicker, RuntimePicker, ReleasePicker {
     margin-right: 2;
 }
 
+/* The rows the title and the key bar leave. With its own height, auto, it takes the whole window's,
+   because the tabs in it have relative heights, and the screen is then one row too high. */
+ControlCenter #tabs {
+    height: 1fr;
+}
+
 /* Nine tab labels, two of them with counts, must all fit in 80 columns: one space between. */
 ControlCenter Tab {
     padding: 0 0 0 1;

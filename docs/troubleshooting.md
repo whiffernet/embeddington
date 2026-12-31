@@ -733,10 +733,23 @@ volumes, so it can't prove they hold only embeddington data. This is a non-fatal
 warning, not a stopper. For an inspected deletion: `cd consumer && docker compose up
 -d`, then re-run the uninstall — or proceed knowing the contents are unverified.
 
-With `--yes --really-delete-data` nobody is there to weigh that. If a database is running but
-wouldn't let embeddington look (another password than the one in `consumer/.env`, or another
-server on its port), the data volumes are kept, and the message says what to put right. If
-nothing is running, they are deleted, as asked.
+With `--yes --really-delete-data` nobody is there to weigh that, so no data is deleted unseen.
+If a database isn't running, wouldn't let embeddington look (another password than the one in
+`consumer/.env`), or another server is on its port, the data volumes stay. So do the containers,
+the state directory, the `embeddington` command and the clone. The nightly update and the
+Claude registration are removed all the same. The message says what to put right first. Then
+run `embeddington start`, wait until it runs, and run the same command again. Or run
+`embeddington uninstall` without `--yes`, where you can delete the data unseen.
+
+If it says that it **couldn't check** that what answers is this install's, your databases may
+still be starting, or be slow. Wait a minute, check that `docker compose ps` answers in
+`consumer/`, and run the uninstall again.
+
+If it says that something answers on a port but your container runtime **has no volume for it**,
+another runtime may be running your databases, for example the one you used before. The same
+things stay then too. `docker context ls` shows which one is selected. Select the one that has your
+data, and run the same command again. If what answers was never embeddington's, run
+`embeddington uninstall` without `--yes`.
 
 <a id="emb-62"></a>
 ### EMB-62 — the nightly schedule couldn't be changed

@@ -15,6 +15,7 @@ from installer.tui.review import ReviewModal
 from installer.tui.widgets import BarChart, CardView
 from tests.installer.tui.conftest import (
     focus_and_press,
+    late_card,
     on_top,
     press_within,
     reads_in_flight,
@@ -210,6 +211,21 @@ def test_updates_shows_last_run_and_staleness():
     run_app(app, scenario)
 
 
+def test_updates_shows_the_card_of_what_did_not_answer_in_time():
+    bridge = FakeBridge()
+    bridge.status_data["updates"]["schedule"] = "unknown"
+    bridge.status_data["unavailable"] = {"updates": late_card("crontab", "-l")}
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_updates(pilot, app)
+        last = texts(tab.query_one("#panel-last"))
+        assert "EMB-62" in last and "within 30 seconds" in last
+        assert "1m 35s" in last and "fresh" in last  # what is known stays
+
+    run_app(app, scenario)
+
+
 def test_updates_last_run_failed_and_paused_say_so():
     bridge = FakeBridge()
     bridge.history_data[0]["ok"] = False
@@ -247,6 +263,34 @@ def test_updates_schedule_shows_values_and_sources():
         shown = texts(tab.query_one("#panel-schedule"))
         assert "Nightly updates" in shown and "detected" in shown
         assert "Update time" in shown and "you" in shown
+
+    run_app(app, scenario)
+
+
+def test_updates_shows_no_time_while_nightly_updates_are_off():
+    """A time would say that something runs then. The field comes back with the switch."""
+    bridge = FakeBridge(setting_values={"updates.enabled": "on", "updates.time": "07:15"})
+    app, bridge, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_updates(pilot, app)
+        row, field = tab.query_one("#time-row"), tab.query_one("#time", Input)
+        assert row.display and field.value == "07:15"
+        field.value = ""
+        await focus_and_press(pilot, field, "2", "5", "colon", "9", "9", "enter")
+        await wait_until(pilot, lambda: TIME_MESSAGE in texts(tab.query_one("#panel-schedule")))
+        bridge.setting_values["updates.enabled"] = "off"
+        tab.refresh_data()
+        await wait_until(pilot, lambda: not row.display)
+        shown = texts(tab.query_one("#panel-schedule"))
+        assert TIME_MESSAGE not in shown  # nor what was wrong with the time typed before
+        await wait_until(pilot, lambda: not field.has_focus)  # a moment after it is hidden
+        assert tab.query_one("#enabled", Switch).display
+        await wait_until(pilot, lambda: not tab._inflight)
+        bridge.setting_values["updates.enabled"] = "on"
+        tab.refresh_data()
+        await wait_until(pilot, lambda: row.display)
+        assert field.value == "07:15" and not field.disabled
 
     run_app(app, scenario)
 

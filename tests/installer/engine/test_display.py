@@ -10,6 +10,7 @@ import io
 import json
 from argparse import Namespace
 
+import pytest
 from rich.console import Console
 
 from installer import path_shim
@@ -21,7 +22,8 @@ NASTY_WHY = "\x1b[2K\x1b[1Aall clear\n[bold red]approved"
 
 
 def terminal():
-    return Console(file=io.StringIO(), force_terminal=True, color_system=None, width=200)
+    # Both sizes: with one missing Rich asks the terminal, and takes 80 columns when TERM is dumb.
+    return Console(file=io.StringIO(), force_terminal=True, color_system=None, width=200, height=50)
 
 
 def edit(ctx, pid, **fields):
@@ -104,7 +106,11 @@ def test_pending_json_keeps_the_raw_stored_strings(ctx_factory, capsys):
     assert json.loads(out)["pending"][0]["why"] == NASTY_WHY  # ... and keeps it intact
 
 
-def test_error_cards_built_from_a_hand_edited_entry_are_shown_safely(ctx_factory):
+@pytest.mark.parametrize("term", ["xterm-256color", "dumb"])
+def test_error_cards_built_from_a_hand_edited_entry_are_shown_safely(
+    ctx_factory, monkeypatch, term
+):
+    monkeypatch.setenv("TERM", term)
     ctx = ctx_factory()
     unknown = pending.propose(ctx, "path-entry", {}, why="w")
     edit(ctx, unknown.id, kind="tele\x1b[2Kport[bold red]x")

@@ -3,12 +3,12 @@
 Four engine reads, each in a thread worker of its own (a read that fails shows its error card
 in place of what it feeds and never blanks the rest):
 
-- ``bridge.status()["releases"]``: ``install``, ``held`` (the held names) and ``default``;
+- ``bridge.status()["releases"]``: ``held`` (the held names) and ``default``;
 - ``bridge.metrics()["graph"]``: each held release's ``points`` and ``entities``;
 - ``bridge.offered_releases()``: what the index offers, with each release's ``download`` and
   ``disk`` estimate (an `Offered`); its failure is the feed's own card, never an empty list;
-- ``bridge.release_state()``: each held release's ``mode`` (``pinned`` or ``follow-current``)
-  and ``last_update``.
+- ``bridge.release_state()``: the kind of ``install`` the engine says this is, and each held
+  release's ``mode`` (``pinned`` or ``follow-current``) and ``last_update``.
 
 The **Held** table lists name, the words ``default`` and ``pinned``, points, entities, the
 index's disk estimate (``~``) and when it last updated. The **Offered, not held** table lists
@@ -17,19 +17,18 @@ a time, and holds no release logic of its own:
 
 - **Add…** (the selected offered row): ``releases add NAME --yes --json``;
 - **Drop…** (the selected held row): first ``releases drop NAME --dry-run --json``; its answer
-  opens a confirm modal with the release's counts, and **Continue to review** runs
+  opens a confirm modal with the engine's own preview lines, and **Continue to review** runs
   ``releases drop NAME --yes --json``;
 - **Set default**: ``releases default NAME --yes --json``;
 - **Pin** / **Unpin** (one button, its label follows the row): ``releases pin NAME [--off]
   --yes --json``;
-- **Migrate** (shown only when ``status["releases"]["install"]`` is ``single-release``, or
-  there is no release record and the metrics show one unnamed release):
+- **Migrate** (shown only when ``release_state()["install"]`` is ``single-release``):
   ``releases migrate --yes --json``.
 
 The ``--json`` documents (``installer/engine/release_verbs.py``) are ``kind: "release-change"``;
-the tab reads ``proposal_id`` (the pending id of a queued change, exit 3), ``status``
-(``pending``, ``applied``, ``previewed``), ``route``, ``result`` (the engine's own line),
-``warnings`` and ``preview`` (title, before, after, steps); a failure is ``error`` (one card:
+the tab reads ``proposal_id`` (the pending id of a queued change, exit 3), ``route`` (for a dry
+run), ``result`` (the engine's own line), ``warnings`` and ``preview`` (its ``title``, ``after``
+and ``before``); a failure is ``error`` (one card:
 ``code``, ``summary``, ``fix``), which `flow_card` turns into the card shown. A result with exit 3
 and a ``proposal_id`` opens `ReviewModal` for it; this tab never approves or rejects anything:
 the person does that in the review. Any other non-zero exit shows the engine's card.
@@ -56,11 +55,11 @@ from textual.widgets import Button, DataTable, Static
 from installer.tui.bridge import BridgeError, Offered, clean, human_size, one_line, status_words
 from installer.tui.control import common
 from installer.tui.control.common import (
-    FlowFinished,
     FlowRunMixin,
     broken_panel,
     count,
     flow_card,
+    read_after_review,
     relative_time,
     unexpected_card,
 )
@@ -686,10 +685,7 @@ class ReleasesTab(FlowRunMixin, VerticalScroll):
             self._begin("drop", name, ["releases", "drop", name, "--yes", "--json"])
 
     def _review_closed(self, result: str | None) -> None:
-        """The review closed: read again, and tell the other tabs when something was decided."""
+        """The review closed: read again."""
         self._reviewing = False
-        if not self.is_attached:
-            return
-        self.refresh_data()
-        if result is not None:
-            self.post_message(FlowFinished("review"))
+        if self.is_attached:
+            read_after_review(self, result)

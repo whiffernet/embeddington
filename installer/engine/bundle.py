@@ -35,7 +35,7 @@ from datetime import timezone
 from pathlib import Path
 
 from installer import background, mcp_clients, mcp_env, runlog, update_record
-from installer.engine import cards, display, files, history, pending, personal, settings
+from installer.engine import cards, display, files, history, pending, personal, reading, settings
 from installer.engine.findings import collect_findings, findings_to_json
 from installer.errors import SetupError
 
@@ -593,28 +593,11 @@ def _settings(ctx):
     return {"settings": shown, "warning": warning}
 
 
-def _status_doc(ctx, deps):
-    from installer import status
-
-    if deps is None:
-        import argparse
-
-        from installer import cli
-
-        # Shaped like parsed args: the proposal queue reads args.yes. A bundle never says yes.
-        deps = cli._production_deps(ctx.repo_root, argparse.Namespace(yes=False), ctx.run)
-    return status.collect_status(
-        deps,
-        run=ctx.run,
-        repo_root=ctx.repo_root,
-        env=ctx.env,
-        home=ctx.home,
-        platform="darwin" if ctx.platform == "darwin" else "linux",
-    )
-
-
 def status_document(ctx, *, deps=None):
-    """The ``status --json`` document for this machine, as the bundle's Status section reads it.
+    """The status document: what the app, ``embeddington status`` and the bundle all show.
+
+    Everything it asks has a time limit (`installer.engine.reading`), so it always ends. A flow
+    that wants the document at its own pace calls `installer.status.collect_status` itself.
 
     Args:
         ctx: The EngineContext.
@@ -622,9 +605,31 @@ def status_document(ctx, *, deps=None):
             never says yes to a proposal).
 
     Returns:
-        The status document (see `installer.status.collect_status`).
+        The document (see `installer.status.collect_status`). While something didn't answer in
+        time it has ``unavailable`` too: the error card by section (``stack``, ``claude``,
+        ``updates``), whose fields say "unknown" or None.
     """
-    return _status_doc(ctx, deps)
+    from installer import status
+
+    late = reading.Reading(ctx)
+    ctx = late.ctx
+    if deps is None:
+        import argparse
+
+        from installer import cli
+
+        # Shaped like parsed args: the proposal queue reads args.yes. A reader never says yes.
+        args = argparse.Namespace(yes=False)
+        deps = cli._production_deps(ctx.repo_root, args, ctx.run, reading=late)
+    doc = status.collect_status(
+        deps,
+        run=ctx.run,
+        repo_root=ctx.repo_root,
+        env=ctx.env,
+        home=ctx.home,
+        platform="darwin" if ctx.platform == "darwin" else "linux",
+    )
+    return {**doc, "unavailable": late.unavailable} if late.unavailable else doc
 
 
 def _claude_block(status_doc, error, secrets):
@@ -852,7 +857,7 @@ def build_bundle(ctx, *, deps=None):
 
     def status_section():
         try:
-            holder["doc"] = _status_doc(ctx, deps)
+            holder["doc"] = status_document(ctx, deps=deps)
         except Exception as exc:  # noqa: BLE001 - reported in this section and in the wiring one
             holder["error"] = exc
             raise

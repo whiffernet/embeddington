@@ -12,8 +12,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from consumer import state_paths
-from installer import claude_step, mcp_env, stack
+from installer import claude_step, docker_probe, mcp_env, stack
 from installer.errors import SetupError
+from installer.runner import RunResult, in_time
 
 
 @dataclass(frozen=True)
@@ -69,6 +70,9 @@ class InstallState:
     qdrant_unauthorized: bool = False
     # consumer/.env is there but can't be read: not UTF-8 text, or not this user's to read.
     env_unreadable: bool = False
+    # `docker info` ran out of the time a reading gives it: the runtime may be busy or stopped.
+    # docker_reachable is False then. Never True in a flow, which waits.
+    docker_late: bool = False
 
 
 def _has_key(env_file, key):
@@ -104,11 +108,17 @@ def _mcp_password_resolvable(repo_root):
     )
 
 
-def _refused_credentials(exc):
+def refused_credentials(exc):
     """True iff a store error is Arango answering HTTP 401, i.e. rejecting the password.
 
     python-arango raises one exception class for every failed response and carries the
     status on ``http_code``; anything without one (a refused connection) is not a 401.
+
+    Args:
+        exc: What python-arango raised.
+
+    Returns:
+        Whether it is a 401.
     """
     return getattr(exc, "http_code", None) == 401
 
@@ -151,7 +161,7 @@ def refused_store_login_text(exported_differs):
     )
 
 
-def _exported_password_differs(repo_root, env):
+def exported_password_differs(repo_root, env):
     """True iff env exports an ARANGO_ROOT_PASSWORD that differs from consumer/.env's.
 
     Compared for equality only, and neither value leaves this function. A store created
@@ -159,6 +169,13 @@ def _exported_password_differs(repo_root, env):
     this is the likely cause of a 401 to consumer/.env's password (issue 193). False when
     nothing is exported, or consumer/.env holds no usable password (that is EMB-33's case)
     or can't be read as text.
+
+    Args:
+        repo_root: The clone root, whose ``consumer/.env`` is read.
+        env: The environment to look in.
+
+    Returns:
+        Whether the two differ; never what they are.
     """
     exported = env.get("ARANGO_ROOT_PASSWORD") or ""
     if not exported.strip():
@@ -292,7 +309,9 @@ def detect_state(
     # missing binary (runner.run's contract); any other non-zero is a daemon that is not
     # answering. Querying compose in that state buys a guaranteed failure and a confusing
     # error line, so skip it and report the container state as unknown-hence-not-running.
-    info = run(["docker", "info"])
+    # Only what is read for a person gives its `run` a time limit; the flows wait.
+    no_answer = RunResult(docker_probe.RC_TIMEOUT, "", "")
+    info = in_time(lambda: run(["docker", "info"]), no_answer)
     docker_present = info.rc != 127
     docker_reachable = info.rc == 0
 
@@ -318,7 +337,7 @@ def detect_state(
         try:
             entities = entity_count()
         except Exception as exc:
-            arango_unauthorized = _refused_credentials(exc)
+            arango_unauthorized = refused_credentials(exc)
     stores_read = stores_populated = False
     if points is not None and entities is not None:
         try:
@@ -326,7 +345,7 @@ def detect_state(
             stores_read = True
         except Exception:  # a count that isn't a number reads as unreadable, as it did
             stores_populated = False
-    exported_password_differs = arango_unauthorized and _exported_password_differs(repo_root, env)
+    differs = arango_unauthorized and exported_password_differs(repo_root, env)
 
     releases = _release_fields(env, home)
     legacy_cursor = state_paths.default_cursor_path(env, home).exists()
@@ -336,7 +355,7 @@ def detect_state(
     # the one .mcp.json launches — and the repo's own `mcp/` directory (no __init__.py)
     # is importable as a namespace package, so find_spec("mcp") can report success on a
     # machine with no SDK installed at all. Ask the interpreter that does the work.
-    mcp_deps = mcp_env.mcp_deps_installed(run, repo_root)
+    mcp_deps = in_time(lambda: mcp_env.mcp_deps_installed(run, repo_root), False)
     return InstallState(
         env_present,
         containers_running,
@@ -347,15 +366,16 @@ def detect_state(
         docker_present,
         docker_reachable,
         _mcp_password_resolvable(repo_root),
-        claude_step.user_scope_present(run),
+        in_time(lambda: claude_step.user_scope_present(run), False),
         frozenset(services),
         services_known,
         stores_read,
         container_free_bytes=_container_free_bytes(info, disk_usage),
         arango_unauthorized=arango_unauthorized,
         arango_accepted=isinstance(entities, int),
-        exported_password_differs=exported_password_differs,
+        exported_password_differs=differs,
         qdrant_unauthorized=qdrant_unauthorized,
         env_unreadable=_unreadable(repo_root / "consumer" / ".env"),
+        docker_late=info is no_answer,
         **releases,
     )

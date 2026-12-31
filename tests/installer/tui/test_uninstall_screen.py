@@ -168,7 +168,7 @@ def test_only_an_end_that_leads_to_the_questions_says_so(monkeypatch, capsys, en
 
     monkeypatch.setattr(App, "run_async", ended)
     assert make_app().run() == end
-    line = "The app has closed. It finishes what it was still reading, then the questions start.\n"
+    line = "The app has closed. The questions start once its last readings have ended.\n"
     assert capsys.readouterr().out == (line if says else "")
 
 
@@ -392,7 +392,8 @@ def test_a_run_on_any_tab_comes_first(tab, verb):
         await wait_until(pilot, lambda: app.flows.blocked)
         await focus_and_press(pilot, paths.query_one("#uninstall", Button), "enter")
         await wait_until(pilot, lambda: BUSY_TEXT in messages(app))
-        assert on_top(app, ControlCenter) and app.return_code is None
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
+        assert app.return_code is None
         app.flows.release()
         await wait_until(pilot, lambda: not app.screen.flow_running)
         await listed(pilot, app)
@@ -412,7 +413,8 @@ def test_a_run_that_started_behind_the_window_comes_first():
         await wait_until(pilot, lambda: app.focused is screen.query_one("#yes", Button))
         await press_within(pilot, "enter")
         await wait_until(pilot, lambda: BUSY_TEXT in messages(app))
-        assert on_top(app, ControlCenter) and app.return_code is None
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
+        assert app.return_code is None
         app.flows.release()
 
     run_app(app, scenario)
@@ -438,7 +440,7 @@ def test_what_is_being_saved_comes_first(held, start):
         await wait_until(pilot, lambda: bridge.waiting)
         await focus_and_press(pilot, tab.query_one("#uninstall", Button), "enter")
         await wait_until(pilot, lambda: SAVING_TEXT in messages(app))
-        assert on_top(app, ControlCenter)
+        await wait_until(pilot, lambda: on_top(app, ControlCenter))
         bridge.let_go.set()
 
     run_app(app, scenario)

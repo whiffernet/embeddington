@@ -75,6 +75,22 @@ def _say(ctx, text):
 _FEED_CODES = frozenset({"EMB-41", "EMB-45"})
 
 
+def install_kind(ctx, current) -> str:
+    """What kind of install this is: one rule, for ``releases list`` and for the app.
+
+    Args:
+        ctx: The EngineContext.
+        current: The install's release state, or None when it has none.
+
+    Returns:
+        ``"releases"`` with a release state, ``"single-release"`` with none but the legacy
+        cursor, else ``"none"``.
+    """
+    if current is not None:
+        return "releases"
+    return "single-release" if rc.legacy_cursor(ctx).exists() else "none"
+
+
 def _list(args, ctx):
     """Show what the install holds and what the index offers; changes nothing.
 
@@ -138,12 +154,6 @@ def _list(args, ctx):
             searches, note = state_mod.resolve_default(current, wiring.index)
         else:  # what the last update or release change published
             searches = _read_line(state_dir / "current_release")
-    if current is not None:
-        install = "releases"
-    elif rc.legacy_cursor(ctx).exists():
-        install = "single-release"
-    else:
-        install = "none"
     with release_cards.as_cards():
         partial = state_mod.partial_releases_not_held(state_dir, current)
     from consumer.releases import drop
@@ -152,7 +162,7 @@ def _list(args, ctx):
     doc = {
         "schema": 1,
         "kind": LIST_KIND,
-        "install": install,
+        "install": install_kind(ctx, current),
         "default": current.default_release if current is not None else None,
         "searches": searches,
         "searches_note": note,

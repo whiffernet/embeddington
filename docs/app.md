@@ -32,6 +32,9 @@ before. `--yes`, `--plan` and `--answers` never open the app.
 - `u` updates now, `c` runs a health check and `b` copies a debug bundle for your own Claude.
   They work on Home; `u` also works on Updates and `b` on Errors. `p` opens Pending and `r`
   reads everything again.
+- The bar at the bottom names these keys. When the window is too narrow for all of them, it
+  leaves some out, `t` and `b` first; they work all the same, and the command palette's **Keys**
+  lists every one.
 - `t` picks a colour theme. `Ctrl+P` opens Textual's command palette. `Escape` closes a
   window. `q` quits; if an install is running it asks first, and **Yes** stops it.
 - Everything works from the keyboard. The mouse is optional.
@@ -83,11 +86,11 @@ On a machine with no install, the app walks you through it in four screens.
 - **Data**: what the graph holds for each release (vectors, entities, relationships and the
   most common types), the volumes and the free disk.
 - **Updates**: the last run, how fresh the data is, the run history and the daily schedule.
-  You can switch daily updates on or off and set their time here; turning them on is a change
-  you approve first. **Update now** is here too. **What's new** says which newer version is out
-  and what it brings, before you update; it asks GitHub only when you press it. When your own
-  edits keep new code out, it says so here and on Home, and **Review** shows the change that sets
-  them aside.
+  You can switch daily updates on or off here and, while they are on, set their time; turning
+  them on is a change you approve first. **Update now** is here too. **What's new** says which
+  newer version is out and what it brings, before you update; it asks GitHub only when you press
+  it. When your own edits keep new code out, it says so here and on Home, and **Review** shows
+  the change that sets them aside.
 - **Claude**: how Claude Code and Claude Desktop reach the server, where to look for it in
   Claude Code, a question to try first, and how to add it when it isn't registered. **Test
   the tools** runs the health check and shows its Claude rows, including the server's own
@@ -99,8 +102,8 @@ On a machine with no install, the app walks you through it in four screens.
 - **Paths**: the install folder and its checks, the state folder (read-only, with how it was
   found) and the data volumes. **Uninstall…** lists what embeddington has on this computer and
   removes nothing. If you go on, the app closes and your terminal asks before it removes
-  anything, as `embeddington uninstall` does. If the app was still reading something, it finishes
-  that first, which can take a minute.
+  anything, as `embeddington uninstall` does. If the app was still asking a database for its
+  numbers, the questions start once it has answered, which can take a minute.
 - **Releases**: the releases this install holds and the ones you could add, with sizes.
   **Add…**, **Drop…**, **Set default**, **Pin** and **Migrate** run the matching
   `embeddington releases` command; a change that needs your yes opens the review.

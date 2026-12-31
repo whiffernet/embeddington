@@ -5,7 +5,9 @@
 so its keys are a contract: ``schema`` is bumped when one is renamed or removed.
 
 A field the machine cannot actually know says so ("unknown", None) instead of guessing:
-a daemon that did not answer means the containers' state is unknown, not "down".
+a daemon that did not answer means the containers' state is unknown, not "down". The same goes
+for a program that ran out of the time limit a caller's ``run`` can have, and ``fix`` doesn't
+take it for missing. `installer.engine.bundle.status_document` reads with such limits.
 """
 
 import os
@@ -26,6 +28,7 @@ from installer import (
     network_access,
     update_record,
 )
+from installer.runner import in_time
 
 STATUS_SCHEMA = 1
 _NO_NEW_CODE = "The last update couldn't bring new code. "
@@ -100,9 +103,12 @@ def _claude(deps, repo_root, env, home, platform):
     """The ``claude`` section: Claude Code and Desktop wiring, interpreter health, contact."""
     expected = mcp_env.mcp_python(repo_root)
     on_path = shutil.which("claude", path=env.get("PATH")) is not None
-    registered = deps["registration"]() if on_path else None
+    late = object()
+    registered = in_time(deps["registration"], late) if on_path else None
     if not on_path:
         code = "not installed"
+    elif registered is late:
+        code, registered = "unknown", None
     else:
         code = "registered" if registered is not None else "not registered"
 
@@ -288,7 +294,10 @@ def _code_stuck(deps, env):
     """What keeps new code out since the last update, and the line about it for ``fix``."""
     from installer.engine import edits_change
 
-    count, waiting, why = deps["own_edits"]()
+    found = in_time(deps["own_edits"], None)
+    if found is None:
+        return "unknown", f"{_NO_NEW_CODE}To see why, run: embeddington news"
+    count, waiting, why = found
     if count:
         return "edits", f"{edits_change.keep_out(count)} {edits_change.advice(waiting, env)}"
     todo = "see why, run: embeddington news" if why else "try again, run: embeddington update"
@@ -331,8 +340,8 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
         notices (news that needs no fixing) and run (the last background run, or None), plus
         ``claude.desktop_server`` ("this install" or "unknown") while Desktop is connected,
         ``updates.code_stuck`` while the last update couldn't bring new code ("edits" when only
-        the person's own edits stop it, else "other"), and
-        ``releases`` (held, default, newest, repeated_failures, kept) on an install with a
+        the person's own edits stop it, "unknown" when git didn't say in time, else "other"),
+        and ``releases`` (held, default, newest, repeated_failures, kept) on an install with a
         release state or kept backups.
     """
     env = os.environ if env is None else env
@@ -343,6 +352,8 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
     st = deps["detect_state"](None)
     if not st.docker_present:
         docker = "not installed"
+    elif st.docker_late:
+        docker = "unknown"
     else:
         docker = "running" if st.docker_reachable else "not answering"
 
@@ -366,7 +377,7 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
         "last": (record or {}).get("at"),
         "tier": tier,
         "days": days,
-        "schedule": schedule_label(deps),
+        "schedule": in_time(lambda: schedule_label(deps), "unknown"),
     }
     code_line = None
     if update_record.code_is_stuck(record):
@@ -379,7 +390,7 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
         fix.append(
             "Install Docker (OrbStack, Docker Desktop or Colima), then run: embeddington start"
         )
-    elif not st.docker_reachable:
+    elif docker == "not answering":
         fix.append("Start Docker, then run: embeddington start")
     elif "down" in (qdrant, arango, embed):
         fix.append("Bring the stack up with: embeddington start")
@@ -430,7 +441,7 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
     doc = {
         "schema": STATUS_SCHEMA,
         "install_path": str(repo_root),
-        "version": update_record.clone_version(repo_root, run),
+        "version": in_time(lambda: update_record.clone_version(repo_root, run), "unknown"),
         "stack": {
             "docker": docker,
             "qdrant": qdrant,
@@ -575,6 +586,8 @@ def render_status(console, status, now=None):
         console.print(f"  Last client connection: {when}")
     _render_releases(console, status.get("releases"))
     _render_run(console, status.get("run"))
+    for card in status.get("unavailable", {}).values():
+        console.print(f"  [yellow]→ {escape(card['summary'])} {escape(card['fix'])}[/yellow]")
     for line in status["fix"]:
         console.print(f"  [yellow]→ {line}[/yellow]")
     for item in status["notices"]:

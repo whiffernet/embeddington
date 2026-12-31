@@ -620,20 +620,13 @@ def logs_verb(args, ctx):
     return jsonout.EXIT_OK
 
 
-def _status_document(ctx, get_deps):
-    """The ``status --json`` document for this machine, collected without changing anything."""
-    from installer import status
-
-    return status.collect_status(get_deps(), run=ctx.run, repo_root=ctx.repo_root)
-
-
-def stop_verb(args, ctx, *, get_deps):
+def stop_verb(args, ctx, *, deps=None):
     """Stop the containers (``embeddington stop``). Just-do-it: the data stays in its volumes.
 
     Args:
         args: Parsed arguments: ``json``.
         ctx: The EngineContext.
-        get_deps: Callable returning the step-function bundle, for the status document.
+        deps: The step-function bundle for the status document, or None for the production one.
 
     Returns:
         0 when stopped, 1 with an error card (EMB-35) when docker couldn't.
@@ -650,7 +643,7 @@ def stop_verb(args, ctx, *, get_deps):
             try:
                 stack.compose_stop(runlog.wrap(ctx.run, log, redact=redact), consumer)
                 runlog.note(log, "stop: the containers are stopped", redact=redact)
-                report = _status_document(ctx, get_deps) if args.json else None
+                report = bundle.status_document(ctx, deps=deps) if args.json else None
             except SetupError as err:
                 runlog.note(log, f"{err.code} {err.friendly}", redact=redact)
                 failure = err
@@ -665,7 +658,7 @@ def stop_verb(args, ctx, *, get_deps):
     return jsonout.EXIT_OK
 
 
-def flow_json_verb(args, ctx, *, kind, argv, deps, get_deps, input_fn):
+def flow_json_verb(args, ctx, *, kind, argv, deps, input_fn):
     """Run ``update`` or ``start`` and print one result document (``--json``).
 
     The flow runs exactly as without ``--json`` (``--json`` is not forwarded), with its
@@ -680,8 +673,8 @@ def flow_json_verb(args, ctx, *, kind, argv, deps, get_deps, input_fn):
         ctx: The EngineContext, whose console writes to stderr.
         kind: ``"update-result"`` or ``"start-result"``.
         argv: The arguments for ``installer.cli.main``, without ``--json``.
-        deps: The step-function bundle for the flow, or None for the production one.
-        get_deps: Callable returning a step-function bundle, for the status document.
+        deps: The step-function bundle for the flow and the status document, or None for the
+            production one.
         input_fn: Prompt reader for the flow.
 
     Returns:
@@ -701,7 +694,7 @@ def flow_json_verb(args, ctx, *, kind, argv, deps, get_deps, input_fn):
             on_step=progress.from_env(ctx.env, now=ctx.now),
             on_receipt=receipt.extend,
         )
-        report = _status_document(ctx, get_deps)
+        report = bundle.status_document(ctx, deps=deps)
     waiting = [
         {"id": p.id, "title": p.preview.get("title", p.kind)} for p in pending.list_proposals(ctx)
     ]

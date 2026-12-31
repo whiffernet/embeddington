@@ -2,17 +2,18 @@
 
 import argparse
 import io
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from rich.console import Console
 
 from installer import cli, cron, launchd
-from installer.engine import pending, settings
+from installer.engine import history, pending, settings, verbs
 from installer.state import InstallState
 from tests.installer.conftest import write_agent
 from tests.installer.engine.test_appliers_schedule import MAY_RUN, CrontabRun, MacRun
-from tests.installer.test_cli import Recorder, StepRecorder, make_deps
+from tests.installer.test_cli import FRESH, Recorder, StepRecorder, make_deps
 
 READY = InstallState(True, True, True, True, True, True)
 LINE = "0 6 * * * cd /x && .venv/bin/embeddington-setup --yes\n"
@@ -157,6 +158,54 @@ def test_the_real_wizard_step_knows_it_was_turned_off(ctx_factory):
     assert deps["install_cron"](quiet, True, lambda: "") == "turned-off"
     assert deps["install_cron"](quiet, False, lambda: "") == "declined"
     assert run.writes == []
+
+
+# ---- whether an unattended run waits for the person --------------------------------------
+
+
+def unattended(ctx, argv, capsys):
+    """Run ``argv`` with ``--json`` on the real queue: its exit code, the end of its updates
+    step, its history entry and what it says is waiting."""
+    steps = StepRecorder()
+    queue = cli._ProposalQueue(lambda: ctx)
+    deps = make_deps(Recorder(state=READY if "--update" in argv else FRESH))
+    deps["propose"], deps["waiting"] = queue.propose, queue.waiting
+    deps["install_cron"] = lambda console, assume_yes, input_fn: cli.offer_nightly(
+        console, ctx, assume_yes=assume_yes, input_fn=input_fn
+    )
+    main = cli.main
+
+    def watched(*args, on_step=None, **kwargs):
+        return main(*args, on_step=steps, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(cli, "main", watched)
+        code = verbs.flow_json_verb(
+            argparse.Namespace(json=True), ctx, kind="update-result", argv=argv, deps=deps,
+            input_fn=lambda: "",
+        )  # fmt: skip
+    doc = json.loads(capsys.readouterr().out)
+    [end] = [(state, what) for step, state, what in steps.calls if step == "updates"][1:]
+    return (
+        code,
+        end,
+        history.read(cli._state_dir())[0]["waiting"],
+        [p["id"] for p in doc["pending"]],
+    )
+
+
+@pytest.mark.parametrize("argv", [["--update", "--yes"], ["--yes"]], ids=["update", "install"])
+def test_a_run_waits_for_the_person_only_while_the_schedule_does(ctx_factory, capsys, argv):
+    ctx = ctx_factory(run=CrontabRun(""), assume_yes=True)
+
+    newly_queued = unattended(ctx, argv, capsys)
+    [proposal] = schedules(ctx)
+    waits = (3, ("waiting", "schedule-install"), True, [proposal.id])
+    assert newly_queued == waits
+    assert unattended(ctx, argv, capsys) == waits  # the same one, from the run before
+
+    pending.reject(ctx, proposal.id)
+    assert unattended(ctx, argv, capsys) == (0, ("done", None), False, [])
 
 
 def test_turned_on_again_means_it_can_be_proposed_again(ctx_factory):

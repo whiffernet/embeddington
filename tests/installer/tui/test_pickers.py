@@ -2,6 +2,7 @@
 
 import os
 import stat
+import threading
 from pathlib import Path
 
 import pytest
@@ -578,7 +579,7 @@ def test_runtime_other_empty_is_not_accepted():
         await press_within(pilot, "enter")
         await pilot.pause()
         assert app.results == []
-        assert isinstance(app.screen, RuntimePicker)
+        await wait_until(pilot, lambda: on_top(app, RuntimePicker))
 
     run_app(app, scenario)
 
@@ -832,10 +833,9 @@ def test_change_buttons_open_the_real_pickers():
             await focus_and_press(pilot, app.screen.query_one(f"#change-{qid}"), "enter")
             await wait_until(pilot, lambda kind=kind: on_top(app, kind))
             await settle(pilot)
-            assert isinstance(app.screen, kind), qid
+            await wait_until(pilot, lambda: on_top(app, kind))
             await press_within(pilot, "escape")
             await wait_until(pilot, lambda: on_top(app, ChoicesScreen))
-            assert isinstance(app.screen, ChoicesScreen)
 
     run_app(app, scenario)
 
@@ -891,7 +891,6 @@ def test_release_change_falls_back_when_the_list_cannot_be_read():
         assert "EMB-41" in "".join(str(s.render()) for s in app.screen.query(Static))
         await press_within(pilot, "escape")
         await wait_until(pilot, lambda: on_top(app, ChoicesScreen))
-        assert isinstance(app.screen, ChoicesScreen)
 
     run_app(app, scenario)
 
@@ -909,20 +908,35 @@ def test_folder_picker_is_never_given_unchecked_dir_to_use_without_a_word():
 
 
 def test_double_press_on_releases_change_opens_one_picker():
+    """The second press comes while the first one's list is still being read."""
     bridge = FakeBridge()
+    read, begun, go_on = bridge.offered_releases, [], threading.Event()
+
+    def slow():
+        begun.append(1)
+        assert go_on.wait(5)
+        return read()
+
+    bridge.offered_releases = slow
     app, _ = choices_host(bridge)
 
     async def scenario(pilot):
         await settle(pilot)
         screen = app.screen
         screen.open_release_picker(screen.questions[2])
+        await wait_until(pilot, lambda: begun)
         screen.open_release_picker(screen.questions[2])
+        await pilot.pause()
+        go_on.set()
         await wait_until(pilot, lambda: on_top(app, ReleasePicker))
         await settle(pilot)
-        assert isinstance(app.screen, ReleasePicker)
+        await wait_until(pilot, lambda: on_top(app, ReleasePicker))
         await press_within(pilot, "escape")
         await wait_until(pilot, lambda: app.screen is screen and ready(screen))
-        assert isinstance(app.screen, ChoicesScreen)  # no second picker underneath
+        await wait_until(pilot, lambda: on_top(app, ChoicesScreen))  # no second picker underneath
         assert [c for c in bridge.calls if c[0] == "offered_releases"] == [("offered_releases", ())]
 
-    run_app(app, scenario)
+    try:
+        run_app(app, scenario)
+    finally:
+        go_on.set()

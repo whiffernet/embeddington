@@ -1689,8 +1689,17 @@ def test_the_menu_says_when_to_pick_repair_and_what_it_does():
     assert cli.main([], console=con, deps=make_deps(rec), input_fn=lambda: "q") == 0
     assert (
         "Repair — search broken or a container won't start? "
-        "Re-checks every part and fixes what's broken."
+        "Re-checks every part, fixes what is broken and brings your data up to date, "
+        "as in an update."
     ) in con.export_text()
+
+
+def test_the_help_says_that_a_repair_brings_the_data_up_to_date(monkeypatch):
+    monkeypatch.setenv("COLUMNS", "300")  # a narrow terminal breaks a line at "re-check"
+    helped = " ".join(cli._build_parser().format_help().split())
+    assert (
+        "re-check every part, fix what is broken and bring your data up to date, as in an update"
+    ) in helped
 
 
 def test_menu_quit_writes_nothing():
@@ -1850,6 +1859,69 @@ def test_repair_flag_runs_the_install_flow_without_the_menu():
     assert run_main(["--repair", "--yes"], rec) == 0
     assert "preflight" in rec.order and "import" in rec.order
     assert "git_pull" not in rec.order and "uninstall" not in rec.order
+
+
+def _repaired(argv, result, state=ALL_GOOD):
+    """What a run of ``argv`` prints about the data in its receipt (``r`` at the menu)."""
+    from rich.console import Console
+
+    con = Console(record=True, width=200)
+    deps = {**make_deps(Recorder(state=state)), "run_import": lambda *_a, **_k: result}
+    assert cli.main(argv, console=con, deps=deps, input_fn=lambda: "r") == 0
+    lines = con.export_text().splitlines()
+    return [line.strip() for line in lines if "Your data was" in line]
+
+
+@pytest.mark.parametrize("argv", [["--repair", "--yes"], []], ids=["repair", "menu"])
+@pytest.mark.parametrize(
+    "result, said",
+    [
+        ({"mode": "diffs", "applied": 2, "cursor": "abc"}, "(2 updates)"),
+        ({"mode": "diffs", "applied": 1, "cursor": "abc"}, "(1 update)"),
+        ({"mode": "baseline", "applied": 0, "cursor": "abc"}, "(a new baseline)"),
+        ({"mode": "up_to_date", "applied": 0, "cursor": "abc"}, None),
+    ],
+)
+def test_the_wizards_repair_says_what_it_brought_on_the_single_release_feed(argv, result, said):
+    """In the words of the receipt that a repair from the app gives."""
+    line = [] if said is None else [f"Data:      Your data was brought up to date {said}."]
+    assert _repaired(argv, result) == line
+
+
+def test_a_first_install_does_not_say_its_data_was_brought_up_to_date():
+    first = {"mode": "baseline", "applied": 1, "cursor": "abc"}
+    assert _repaired(["--yes"], first, state=FRESH) == []
+    assert _repaired(["--repair", "--yes"], first, state=FRESH) == []
+
+
+CURSOR_LOST = replace(ALL_GOOD, cursor_present=False)  # and the stores are full
+
+
+@pytest.mark.parametrize(
+    "argv, state",
+    [
+        (["--repair", "--yes", "--force-baseline"], ALL_GOOD),
+        (["--force-baseline"], ALL_GOOD),  # the menu's Repair
+        (["--repair", "--yes", "--force-baseline"], CURSOR_LOST),
+        (["--yes", "--force-baseline"], CURSOR_LOST),  # what the refusal without the flag advises
+    ],
+    ids=["repair", "menu", "repair-cursor-lost", "install-cursor-lost"],
+)
+@pytest.mark.parametrize("applied, updates", [(0, ""), (1, " (1 update)"), (2, " (2 updates)")])
+def test_a_forced_baseline_is_a_restore_and_no_newer_data(argv, state, applied, updates):
+    """It can be the same baseline again."""
+    result = {"mode": "baseline", "applied": applied, "cursor": "abc"}
+    line = f"Data:      Your data was restored from the baseline{updates}."
+    assert _repaired(argv, result, state=state) == [line]
+
+
+@pytest.mark.parametrize("mode", ["diffs", "baseline"])
+def test_an_install_that_goes_on_after_a_stop_is_still_the_first_one(mode):
+    """The baseline was in and its cursor written; then an update failed to download."""
+    stopped = replace(ALL_GOOD, containers_running=False, embed_running=False)
+    result = {"mode": mode, "applied": 2, "cursor": "abc"}
+    assert _repaired(["--yes"], result, state=stopped) == []
+    assert _repaired(["--repair", "--yes"], result, state=stopped) != []
 
 
 def test_on_error_sees_the_setup_error_that_ended_the_run():
@@ -2195,7 +2267,7 @@ def test_failed_step_emits_failed_and_stops():
 
 def test_proposed_step_emits_waiting():
     rec, steps = Recorder(state=FRESH), StepRecorder()
-    cli.main(["--yes"], console=console(), deps=make_deps(rec), on_step=steps)
+    cli.main(["--yes"], console=console(), deps=_proposing_deps(rec), on_step=steps)
     assert ("updates", "waiting", "schedule-install") in steps.calls
     assert ("updates", "done", None) not in steps.calls
 
@@ -2261,6 +2333,7 @@ def test_nothing_queued_means_done_not_waiting():
     deps["offer_path_entry"] = lambda console, assume_yes, input_fn: "pending-unattended"
     cli.main(["--yes"], console=console(), deps=deps, on_step=steps)
     assert ("command", "done", None) in steps.calls
+    assert ("updates", "done", None) in steps.calls
 
 
 def test_the_production_preflight_knows_its_own_starting_container(tmp_path, monkeypatch):

@@ -1,4 +1,4 @@
-"""The app on canned data: no network, no container runtime, nothing written.
+"""The app on canned data (`installer.tui.demo_data`): no network, no runtime, nothing written.
 
 `FakeBridge` answers every bridge call from fixed data covering every tab: findings, a
 plan, status, metrics for three releases, twelve runs of history, a waiting version, one error
@@ -20,7 +20,6 @@ import copy
 import dataclasses
 import tempfile
 from collections.abc import Callable, Iterable
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +40,27 @@ from installer.tui.bridge import (
     SettingView,
     make_card,
 )
-from installer.tui.flows import FlowResult
+from installer.tui.demo_data import (
+    CARDS,
+    CHECK_DOC,
+    DEMO_NOW,
+    FINDINGS,
+    INSTALLED,
+    LOGS,
+    METRICS,
+    NEWS,
+    OFFERED,
+    PLAN,
+    RELEASE_STATE,
+    REPAIRED,
+    SETTINGS,
+    STATUS,
+    UNINSTALL_END,
+    UNINSTALL_LIST,
+    make_proposal,
+    run_history,
+)
+from installer.tui.flows import BUSY, FlowResult
 
 __all__ = [
     "INSTALL_STEPS",
@@ -56,518 +75,6 @@ __all__ = [
     "sleep",
     "step",
 ]
-
-# Every canned time is fixed, so snapshots never change with the clock.
-DEMO_NOW = datetime(2026, 12, 12, 9, 30, tzinfo=timezone.utc)
-GB = 1_000_000_000
-
-# ---- canned data ------------------------------------------------------------------
-
-FINDINGS = [
-    Finding("os", "Operating system", "OK", "macOS 15.2", True, {"platform": "darwin"}),
-    Finding("memory", "Memory", "OK", "32 GB", True, {"total": "32 GB"}),
-    Finding("disk", "Disk space", "WARN", "38 GB free", None, {"detail": "38 GB free"}),
-    Finding(
-        "runtime:orbstack",
-        "Container runtime",
-        "OK",
-        "OrbStack, running",
-        True,
-        {"context": "orbstack", "answered_in": "41 ms", "server": "27.3.1"},
-    ),
-    Finding(
-        "runtime:docker-desktop",
-        "Container runtime",
-        "NOT RUNNING",
-        "Docker Desktop, didn't answer",
-        None,
-        {"context": "desktop-linux"},
-    ),
-    Finding(
-        "runtime:podman",
-        "Container runtime",
-        "NOT SUPPORTED",
-        "Podman, not supported yet",
-        None,
-        {},
-    ),
-    Finding("existing_install", "Existing install", "MISSING", "none yet", None, {}),
-    Finding("claude_code", "Claude Code", "OK", "installed", True, {"path": "~/.local/bin"}),
-    Finding("claude_desktop", "Claude Desktop", "OK", "installed", True, {}),
-    Finding("ports", "Ports", "OK", "6333, 6334, 8529 and 8100 are free", True, {}),
-    Finding("git", "git", "OK", "2.47.1", True, {}),
-]
-
-
-def _option(value, label, recommended, reason, evidence=None):
-    return {
-        "value": value,
-        "label": label,
-        "recommended": recommended,
-        "reason": reason,
-        "evidence": evidence or {},
-    }
-
-
-def _question(qid, prompt, options):
-    return {"id": qid, "prompt": prompt, "options": options, "default": options[0]["value"]}
-
-
-PLAN = {
-    "schema": 1,
-    "kind": "install-plan",
-    "findings": [dataclasses.asdict(f) for f in FINDINGS],
-    "questions": [
-        _question(
-            "install_dir",
-            "Where should embeddington live?",
-            [
-                _option(
-                    "~/embeddington",
-                    "Install into ~/embeddington",
-                    True,
-                    "a folder of its own",
-                    {"writable": "ok: You can write here.", "disk": "warn: 38 GB free."},
-                )
-            ],
-        ),
-        _question(
-            "runtime",
-            "Which container runtime should run the stack?",
-            [
-                _option(
-                    "use",
-                    "Use OrbStack",
-                    True,
-                    "it's running and answered in 41 ms",
-                    {"runtime": "OrbStack", "answered_in": "41 ms", "context": "orbstack"},
-                ),
-                _option("install:colima", "Install Colima", False, "a free runtime from Homebrew"),
-                _option("other", "I'll start or install one myself", False, "you stay in charge"),
-            ],
-        ),
-        _question(
-            "releases",
-            "Which ServiceNow releases should this install hold?",
-            [
-                _option(
-                    "all",
-                    "All three: 1.8 GB download, about 7.2 GB on disk",
-                    True,
-                    "searches can use any of them, and the newest one is followed as it updates",
-                    {"releases": "yokohama, zurich, australia"},
-                ),
-                _option("yokohama", "Yokohama only", False, "frozen since 2026-03-12"),
-                _option("zurich", "Zurich only", False, "frozen since 2026-09-10"),
-                _option("australia", "Australia only", False, "current"),
-            ],
-        ),
-        _question(
-            "claude_code",
-            "Connect Claude Code to embeddington?",
-            [
-                _option(
-                    "yes",
-                    "Connect Claude Code",
-                    True,
-                    "Claude Code is installed, and this lets it search your graph",
-                ),
-                _option("no", "No, skip this", False, "you can connect it later"),
-            ],
-        ),
-        _question(
-            "claude_desktop",
-            "How should Claude Desktop connect to embeddington?",
-            [
-                _option(
-                    "extension",
-                    "One-click extension",
-                    True,
-                    "Claude Desktop's own install window does the work",
-                ),
-                _option(
-                    "config",
-                    "Add it to the config file",
-                    False,
-                    "adds one entry after showing you the change",
-                ),
-                _option("no", "No, skip this", False, "you can connect it later"),
-            ],
-        ),
-        _question(
-            "updates",
-            "Update embeddington every night?",
-            [
-                _option(
-                    "on",
-                    "Yes, every night",
-                    True,
-                    "keeps your graph fresh without you thinking about it",
-                ),
-                _option(
-                    "off",
-                    "No, I'll update by hand",
-                    False,
-                    "nothing runs by itself; turn it on later with: "
-                    "embeddington settings set updates.enabled on",
-                ),
-            ],
-        ),
-        _question(
-            "updates_time",
-            "What time should the nightly update run?",
-            [
-                _option("06:00", "At 06:00", True, "a quiet hour, before you start work"),
-                _option(
-                    "other",
-                    "Another time",
-                    False,
-                    "pick it later with: embeddington settings set updates.time HH:MM",
-                ),
-            ],
-        ),
-        _question(
-            "path_entry",
-            "Add ~/.local/bin to your PATH so `embeddington` works anywhere?",
-            [
-                _option(
-                    "yes",
-                    "Add it to my shell profile",
-                    True,
-                    "~/.local/bin isn't on your PATH yet; the change is shown to you first",
-                ),
-                _option("no", "No, skip this", False, "you can run it by its full path instead"),
-            ],
-        ),
-    ],
-    "actions": [
-        {"id": "install", "label": "Install embeddington and start it", "level": "just-do-it"},
-        {"id": "claude_code", "label": "Connect Claude Code", "level": "just-do-it"},
-        {"id": "updates", "label": "Update every night at 06:00", "level": "preview-first"},
-        {"id": "path_entry", "label": "Add ~/.local/bin to your PATH", "level": "preview-first"},
-    ],
-    "notes": [],
-}
-
-STATUS = {
-    "schema": 1,
-    "install_path": "~/embeddington",
-    "version": "0.4.0",
-    "stack": {
-        "docker": "running",
-        "qdrant": "running",
-        "arango": "running",
-        "embed": "running",
-        "stores_populated": True,
-        "network_open": False,
-    },
-    "updates": {
-        "last": "2026-12-12T06:00:41+00:00",
-        "tier": "fresh",
-        "days": 0,
-        "schedule": "every night at 06:00",
-    },
-    "claude": {
-        "code": "registered",
-        "code_connected": None,
-        "code_settings": "~/.claude.json",
-        "desktop": "not wired",
-        "mcp_python": "~/embeddington/.venv/bin/python",
-        "mcp_python_ok": True,
-        "last_connected": "2026-12-12T08:12:03+00:00",
-    },
-    "fix": [
-        "To use the graph from Claude Desktop too, run: embeddington-setup --desktop",
-    ],
-    "notices": [],
-    "releases": {
-        "install": "releases",
-        "held": ["australia", "yokohama", "zurich"],
-        "default": "current",
-        "newest": "australia",
-        "repeated_failures": [],
-        "kept": [],
-        "pending_adds": [],
-    },
-}
-
-NEWS = {
-    "installed": "v0.4.0",
-    "newest": "v0.5.0",
-    "waiting": True,
-    "notes": [
-        "NEW: see what a waiting version brings before you update",
-        "FIX: a slow computer no longer loses an install while the graph is merged",
-    ],
-    "more": 4,
-    "reason": None,
-    "edits": 0,
-}
-
-MiB = 1024 * 1024
-METRICS = {
-    "schema": 1,
-    "kind": "metrics",
-    "graph": [
-        {
-            "release": name,
-            "points": points,
-            "entities": entities,
-            "edges": edges,
-            "types": [["Table", entities // 3], ["Field", entities // 4], ["Role", entities // 9]],
-            "predicates": [["HAS_FIELD", edges // 2], ["EXTENDS", edges // 5]],
-        }
-        for name, points, entities, edges in (
-            ("australia", 412_880, 96_214, 301_877),
-            ("yokohama", 398_102, 91_540, 288_010),
-            ("zurich", 405_377, 94_002, 295_416),
-        )
-    ],
-    "services": [
-        {
-            "name": "qdrant",
-            "state": "running",
-            "mem_used_bytes": 912 * MiB,
-            "mem_limit_bytes": None,
-            "cpu_percent": 1.4,
-        },
-        {
-            "name": "arango",
-            "state": "running",
-            "mem_used_bytes": 1690 * MiB,
-            "mem_limit_bytes": 2048 * MiB,
-            "cpu_percent": 3.2,
-        },
-        {
-            "name": "embed",
-            "state": "running",
-            "mem_used_bytes": 640 * MiB,
-            "mem_limit_bytes": None,
-            "cpu_percent": 0.3,
-        },
-    ],
-    "mem_total_bytes": 16 * 1024 * MiB,
-    "volumes": [
-        {"name": "embeddington_qdrant_data", "bytes": 3_100_000_000},
-        {"name": "embeddington_arango_data", "bytes": 1_900_000_000},
-    ],
-    "disk_free_bytes": 38 * GB,
-    "unavailable": {},
-}
-
-
-def _history():
-    """Twelve runs, newest first: mostly strikes, one gutter, one paused for a person."""
-    runs = []
-    for i in range(12):
-        day = 12 - i
-        ok, code, waiting = True, None, False
-        if i == 3:
-            ok, code = False, "EMB-41"
-        if i == 7:
-            waiting = True
-        runs.append(
-            {
-                "at": f"2026-12-{day:02d}T06:00:00+00:00",
-                "flow": "install" if i == 11 else "update",
-                "ok": ok,
-                "code": code,
-                "seconds": 95.0 + i * 7,
-                "actor": "you" if i == 11 else "an unattended run",
-                "points": None if not ok else 1_216_359 - i * 4_000,
-                "entities": None if not ok else 281_756 - i * 1_500,
-                "waiting": waiting,
-            }
-        )
-    return runs
-
-
-CARDS = [
-    {
-        **make_card(
-            "EMB-41",
-            "The graph download stopped part way (ConnectionError).",
-            "Check your internet connection, then run: embeddington update",
-            fix_command="embeddington update",
-            evidence=("embeddington update", 1, "fetching australia: connection reset by peer"),
-        ),
-        "at": "2026-12-09T06:01:12+00:00",
-        "flow": "update",
-    }
-]
-
-OFFERED = [
-    Offered("yokohama", "Yokohama", "frozen", 540_000_000, 2_200_000_000, "2026-03-12"),
-    Offered("zurich", "Zurich", "frozen", 610_000_000, 2_400_000_000, "2026-09-10"),
-    Offered("australia", "Australia", "current", 650_000_000, 2_600_000_000, None),
-]
-
-# What `Bridge.release_state` says about the three held releases: their modes and last updates.
-RELEASE_STATE = {
-    "install": "releases",
-    "default": "current",
-    "held": {
-        "australia": {
-            "mode": "follow-current",
-            "last_update": {"at": "2026-12-12T06:00:41+00:00", "outcome": "updated", "applied": 3},
-        },
-        "yokohama": {
-            "mode": "pinned",
-            "last_update": {"at": "2026-12-09T06:00:12+00:00", "outcome": "up-to-date"},
-        },
-        "zurich": {
-            "mode": "pinned",
-            "last_update": {"at": "2026-12-10T06:00:30+00:00", "outcome": "up-to-date"},
-        },
-    },
-}
-
-LOGS = {
-    "qdrant": "== qdrant ==\nqdrant: HTTP listening on 6333\nqdrant: collection ready\n",
-    "arango": "== arango ==\narangod: ready for business\n",
-    "embed": "== embed ==\nembed: model loaded\nembed: serving on 8100\n",
-}
-
-_SETTINGS = (
-    # key, label, default, level, changeable, help
-    ("ui.theme", "Colour theme", "lane-oil", Level.JUST_DO_IT, True, "How the app looks."),
-    (
-        "updates.enabled",
-        "Nightly updates",
-        "on",
-        Level.PREVIEW_FIRST,
-        True,
-        "Whether your computer updates embeddington every night (on or off).",
-    ),
-    (
-        "updates.time",
-        "Update time",
-        "06:00",
-        Level.JUST_DO_IT,
-        True,
-        "When the nightly update runs, as a 24-hour time like 06:00.",
-    ),
-    (
-        "stack.arango_memory_cap",
-        "Graph database memory limit",
-        "2G",
-        Level.PREVIEW_FIRST,
-        True,
-        "How much memory the graph database may use, like 2G (at least 1G).",
-    ),
-    (
-        "stack.network_access",
-        "Let other computers connect",
-        "off",
-        Level.PREVIEW_FIRST,
-        True,
-        "Whether other computers on your network can connect to your databases (on or off).",
-    ),
-    (
-        "install.path",
-        "Install folder",
-        "~/embeddington",
-        Level.PREVIEW_FIRST,
-        False,
-        "Where embeddington is installed. Read-only here.",
-    ),
-    (
-        "state.dir",
-        "Data folder",
-        "~/.local/share/embeddington",
-        Level.PREVIEW_FIRST,
-        False,
-        "Where embeddington keeps its own files. Read-only here.",
-    ),
-    (
-        "runtime.active",
-        "Container app",
-        "orbstack",
-        Level.PREVIEW_FIRST,
-        False,
-        "The container app embeddington runs on. Read-only here.",
-    ),
-)
-
-
-UNINSTALL_END = "This was the demo: nothing was removed, and nothing is uninstalled."
-UNINSTALL_LIST: dict[str, list] = {
-    "items": [
-        {"label": label, "detail": detail, "kind": kind, "word": word}
-        for label, detail, kind, word in (
-            (
-                "Claude MCP registration (embeddington-local)",
-                "1 entry, user scope",
-                "safe",
-                "recoverable",
-            ),
-            (
-                "the embeddington command and its PATH line",
-                "~/.local/bin/embeddington, PATH line in ~/.zshrc",
-                "safe",
-                "recoverable",
-            ),
-            (
-                "docker containers (qdrant, arango, embed)",
-                "stopped & removed, images kept",
-                "safe",
-                "recoverable",
-            ),
-            (
-                "embed_models volume (bge-m3 model cache)",
-                "~2 GB (estimate), re-downloads on reinstall",
-                "safe",
-                "recoverable",
-            ),
-            (
-                "qdrant_storage + arango_data volumes (THE knowledge graph)",
-                "re-import costs ~1 GB",
-                "data",
-                "irreversible",
-            ),
-            ("state dir ~/.local/share/embeddington", "148K", "safe", "recoverable"),
-            (
-                "MCP server deps (inside the clone's .venv)",
-                "removed with the clone",
-                "info",
-                "info",
-            ),
-            (
-                "embeddington in Claude Desktop",
-                "remove it in Claude Desktop yourself; steps at the end",
-                "info",
-                "info",
-            ),
-            ("the clone at ~/embeddington", "412M", "data", "irreversible"),
-        )
-    ],
-    "unseen": [],
-}
-
-
-def _proposal(pid, kind, title, *, why="", params=None):
-    preview = Preview(
-        title=title,
-        before=["embeddington has no nightly update on this Mac."],
-        after=["macOS updates embeddington every night at 06:00, or when the Mac wakes."],
-        steps=[
-            "Write ~/Library/LaunchAgents/com.github.whiffernet.embeddington.update.plist.",
-            "Load it, so that it runs from tonight.",
-        ],
-        backup=None,
-        undo="embeddington settings set updates.enabled off",
-    )
-    return Proposal(
-        id=pid,
-        kind=kind,
-        params=params or {"value": "on"},
-        proposed_by="an unattended run",
-        proposed_at="2026-12-12T09:10:00+00:00",
-        why=why,
-        preview=preview.to_dict(),
-        fingerprint="demo",
-    )
-
 
 # ---- the bridge double --------------------------------------------------------------
 
@@ -608,7 +115,7 @@ class FakeBridge:
         self.calls: list[tuple[str, tuple]] = []
         self.clipboard_works = True  # what the engine's clipboard tools report for bundle()
         self.fail: dict[str, Any] = dict(fail or {})
-        self.setting_values = {key: default for key, _l, default, *_ in _SETTINGS}
+        self.setting_values = {key: default for key, _l, default, *_ in SETTINGS}
         self.setting_values.update(setting_values or {})
         self.setting_sources: dict[str, str] = {key: "default" for key in self.setting_values}
         self.setting_evidence: dict[str, str | None] = {
@@ -617,7 +124,7 @@ class FakeBridge:
         }
         self.setting_sources.update({key: "detected" for key in self.setting_evidence})
         self.proposals: list[Proposal] = [
-            _proposal(
+            make_proposal(
                 "updates-schedule-3f9a1c",
                 "updates-schedule",
                 "Turn on nightly updates at 06:00",
@@ -631,7 +138,7 @@ class FakeBridge:
         self.plan_data = copy.deepcopy(PLAN)
         self.status_data = copy.deepcopy(STATUS)
         self.metrics_data = copy.deepcopy(METRICS)
-        self.history_data = _history()
+        self.history_data = run_history()
         self.news_data = copy.deepcopy(NEWS)
         self.cards_data = copy.deepcopy(CARDS)
         self.offered_data = list(OFFERED)
@@ -645,6 +152,12 @@ class FakeBridge:
         ]
         self.scripted: dict[str, list[Any]] = {}
         self._next_id = 0
+
+    def new_round(self) -> None:
+        """Nothing to do: every call is answered from the canned data."""
+
+    def end_reads(self, *, now: bool = False) -> None:
+        """Nothing to do: the demo starts no program."""
 
     def add_proposal(
         self, pid: str, kind: str, title: str, *, params: dict | None = None
@@ -660,7 +173,7 @@ class FakeBridge:
         Returns:
             The new proposal.
         """
-        proposal = _proposal(pid, kind, title, params=params)
+        proposal = make_proposal(pid, kind, title, params=params)
         self.proposals.append(proposal)
         return proposal
 
@@ -751,7 +264,7 @@ class FakeBridge:
                 changeable,
                 help_text,
             )
-            for key, label, _default, level, changeable, help_text in _SETTINGS
+            for key, label, _default, level, changeable, help_text in SETTINGS
         ]
 
     def set_setting(self, key: str, raw: str) -> SetOutcome:
@@ -760,7 +273,7 @@ class FakeBridge:
         Like the engine, one that is already so is saved at once: there is nothing to preview.
         """
         self._call("set_setting", key, raw)
-        level = next(spec[3] for spec in _SETTINGS if spec[0] == key)
+        level = next(spec[3] for spec in SETTINGS if spec[0] == key)
         if level is Level.JUST_DO_IT or raw == self.setting_values[key]:
             self.setting_values[key] = raw
             self.setting_sources[key] = "you"
@@ -768,7 +281,9 @@ class FakeBridge:
         self._next_id += 1
         pid = f"setting-{self._next_id:06x}"
         self.proposals.append(
-            _proposal(pid, "setting", f"Set {key} to {raw}", params={key: raw}, why=f"set {key}")
+            make_proposal(
+                pid, "setting", f"Set {key} to {raw}", params={key: raw}, why=f"set {key}"
+            )
         )
         return SetOutcome(key, raw, Route.QUEUE, pid)
 
@@ -899,25 +414,6 @@ def block() -> tuple[str, Any]:
 def result(exit_code: int, doc: dict | None = None) -> tuple[str, Any]:
     """A script event: end the run with this `FlowResult`."""
     return ("result", FlowResult(exit_code, doc))
-
-
-CHECK_DOC = {
-    "schema": 1,
-    "healthy": True,
-    "preflight": [
-        {"name": "Python", "ok": True, "detail": "3.12"},
-        {"name": "Container runtime", "ok": True, "detail": "answering"},
-    ],
-    "rows": [
-        {"name": "Local stack", "ok": True, "detail": "qdrant, arango and embed are running"},
-        {"name": "Claude Code", "ok": True, "detail": "registered"},
-        {"name": "Updates", "ok": True, "detail": "every night at 06:00"},
-    ],
-}
-
-
-INSTALLED = "embeddington is installed and running."
-REPAIRED = "Repaired embeddington: every part was re-checked."
 
 
 def _default_script(args: list[str], delay: float) -> list[tuple[str, Any]]:
@@ -1099,7 +595,12 @@ class FakeFlowRunner:
         Returns:
             The script's `FlowResult`; ``FlowResult(-15, None)`` when stopped, and
             ``FlowResult(0, None)`` for a script with no ``result`` event.
+
+        Raises:
+            RuntimeError: Another run is playing; it goes on (as `FlowRunner.run`).
         """
+        if self.running:
+            raise RuntimeError(BUSY)
         self.runs.append(list(args))
         if self.scripts:
             events = self.scripts.pop(0)

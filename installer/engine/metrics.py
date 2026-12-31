@@ -5,8 +5,9 @@ section that can't be read is ``None`` in the document, and its error card sits 
 ``unavailable``. Everything is read-only. Containers and volumes come from the container
 runtime through ``ctx.run`` (``docker stats``, ``docker inspect`` for each container's own
 memory limit, ``docker info`` and ``docker system df -v``); the graph counts
-come from the same stores the release verbs use (``release_changes.connect_stores`` and
-``consumer.releases.stores.count_release``); free disk is ``shutil.disk_usage``.
+come from the same stores the release verbs use (``release_changes.connect_stores``);
+free disk is ``shutil.disk_usage``. Every command and every store call has a time limit
+(`installer.engine.reading`), and before each store call `EngineContext.go_on` may end it all.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import shutil
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from installer.engine import cards, release_cards, release_changes
+from installer.engine import cards, reading, release_cards, release_changes
 from installer.engine.bundle import SERVICES
 from installer.errors import SetupError
 
@@ -207,7 +208,10 @@ def read_volumes(ctx) -> list[VolumeUsage]:
     Raises:
         SetupError: EMB-21 when the container runtime doesn't answer.
     """
-    result = ctx.run(["docker", "system", "df", "-v", "--format", "{{json .}}"])
+    result = ctx.run(
+        ["docker", "system", "df", "-v", "--format", "{{json .}}"],
+        timeout=reading.VOLUMES_SECONDS,
+    )
     if result.rc != 0:
         raise _docker_down("docker system df")
     wanted = f"{_COMPOSE_LABEL}={compose_project(ctx)}"
@@ -240,22 +244,24 @@ def read_graph(ctx) -> list[GraphCounts]:
         SetupError: EMB-33 without a usable password, EMB-92 for a damaged release state.
         Exception: Whatever the stores raise when they don't answer.
     """
-    from consumer.releases import stores
+
+    def ask(question, *args, **how):
+        ctx.go_on()
+        return question(*args, **how)
 
     state = release_changes.load_state(ctx)
-    _endpoints, qdrant, arango = release_changes.connect_stores(ctx)
+    _endpoints, qdrant, arango = release_changes.connect_stores(ctx, timeout=reading.STORE_SECONDS)
     if state is not None and state.held:
         rows = []
         for name in sorted(state.held):
-            found = stores.count_release(qdrant, arango, name)
             rows.append(
                 GraphCounts(
                     name,
-                    found.points,
-                    found.entities,
-                    found.edges,
-                    arango.counts_by_type(TOP, release=name),
-                    arango.counts_by_predicate(TOP, release=name),
+                    ask(qdrant.count_points_in_release, name),
+                    ask(arango.count_entities_tagged, name),
+                    ask(arango.count_edges_with_release, name),
+                    ask(arango.counts_by_type, TOP, release=name),
+                    ask(arango.counts_by_predicate, TOP, release=name),
                 )
             )
         return rows
@@ -268,11 +274,11 @@ def read_graph(ctx) -> list[GraphCounts]:
     return [
         GraphCounts(
             None,
-            qdrant.point_count(),
-            arango.entity_count(),
-            arango.edge_count(),
-            arango.counts_by_type(TOP),
-            arango.counts_by_predicate(TOP),
+            ask(qdrant.point_count),
+            ask(arango.entity_count),
+            ask(arango.edge_count),
+            ask(arango.counts_by_type, TOP),
+            ask(arango.counts_by_predicate, TOP),
         )
     ]
 
@@ -281,6 +287,9 @@ def _error(ctx, exc) -> SetupError:
     """The card for a failed read; a store's 401 gets the installer's own wording (issue 193)."""
     from installer import state
 
+    slow = reading.ran_out(exc)
+    if slow is not None:
+        return slow
     if state.qdrant_refused(exc):
         return SetupError(
             "EMB-33",
@@ -288,8 +297,8 @@ def _error(ctx, exc) -> SetupError:
             "Run `embeddington start`: it starts Qdrant with that key, and your data stays.",
             fix_command="embeddington start",
         )
-    if state._refused_credentials(exc):
-        differs = state._exported_password_differs(Path(ctx.repo_root), ctx.env)
+    if state.refused_credentials(exc):
+        differs = state.exported_password_differs(Path(ctx.repo_root), ctx.env)
         return SetupError(
             "EMB-33",
             state.refused_store_login_text(differs),
@@ -311,8 +320,11 @@ def collect(ctx, *, disk_usage=shutil.disk_usage) -> dict:
         ``{"schema": 1, "kind": "metrics", "graph", "services", "mem_total_bytes", "volumes",
         "disk_free_bytes", "unavailable"}``. ``unavailable`` maps each unreadable section's
         name to its error card; ``mem_total_bytes`` has none, and is None when the services
-        can't be read either. Never raises for a down stack.
+        can't be read either. Never raises for a down stack. What doesn't answer in time is
+        unreadable, so this always ends. The container runtime isn't asked again then: what
+        it would have been asked for gets the same card.
     """
+    ctx = reading.Reading(ctx).ctx
     unavailable: dict[str, dict] = {}
 
     def section(name, read, shape):

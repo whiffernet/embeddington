@@ -12,7 +12,11 @@ import pytest
 from installer import docker_ladder, docker_probe
 from installer.engine import plan
 from installer.runner import RunResult
-from tests.installer.engine.test_apply import answers_main, box  # noqa: F401 - a fixture
+from tests.installer.engine.test_apply import (  # noqa: F401 - a fixture
+    answers_main,
+    box,
+    waiting_kinds,
+)
 from tests.installer.engine.test_approve_runtime import (
     ANSWERS,
     ENGINE,
@@ -92,12 +96,18 @@ def test_without_an_answer_it_asks_for_a_start_and_installs_nothing(start):
         assert "Start it (open OrbStack/Docker Desktop" in said
 
 
+def assert_installed(b, code, doc):
+    """It went through. Not 0: nobody answered `path_entry`, whose default waits for a person."""
+    assert (code, doc["errors"], waiting_kinds(doc)) == (3, [], ["path-entry"])
+    assert "import" in b.rec.order
+
+
 def test_once_it_answers_the_same_start_goes_on(start):
     _name, computer, b, run = start
     run()
     computer.info = ANSWERS
     code, doc = run()
-    assert (code in (0, 3), doc["errors"]) == (True, []) and "import" in b.rec.order
+    assert_installed(b, code, doc)
 
 
 def test_the_answers_from_before_the_install_was_approved_go_on_too(start):
@@ -111,4 +121,4 @@ def test_the_answers_from_before_the_install_was_approved_go_on_too(start):
     assert (code, [c["code"] for c in doc["errors"]], doc["pending"]) == (1, ["EMB-21"], [])
     computer.info = ANSWERS
     code, doc = run(f"runtime={same}")
-    assert (code in (0, 3), doc["errors"]) == (True, []) and "import" in b.rec.order
+    assert_installed(b, code, doc)

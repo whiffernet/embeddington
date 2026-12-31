@@ -4,8 +4,12 @@ Safety rules (spec §7 + critique): manifest first; per-item consent defaulting 
 inspection before any volume deletion (foreign Qdrant collections / Arango databases
 are named and must be interactively acknowledged); the data volumes require typing
 `delete`; --yes never reads input and never deletes data without --really-delete-data
-(and never deletes foreign data, the data of a running store it couldn't look into, or a
-clone with edits, untracked files or a git stash at all); every destructive action is
+(and never deletes a clone with edits, untracked files or a git stash at all). Unattended, the
+data volumes go only when the container runtime listed them and each store that has one was
+looked into in this run, with nothing foreign in it. A store that answers without a volume in
+that list may be served by another runtime, so its data isn't gone either. While any
+of that is open, the containers, the state dir, the command and the clone stay: without those
+nothing could look into the stores again, or uninstall later. Every destructive action is
 rc-checked into removed/failed; shared runtimes are never removed.
 """
 
@@ -29,11 +33,13 @@ from installer import (
     path_shim,
     port_owner,
     schedule,
+    state,
     ui,
 )
 from installer.cron import CRON_MARKERS, strip_cron_lines
 from installer.engine import display
 from installer.errors import SetupError
+from installer.runner import TimeoutExpired
 
 KNOWN_QDRANT_COLLECTIONS = {"technology"}
 # DATABASE names, not collection names -- foreign-data detection for Arango
@@ -48,6 +54,41 @@ KNOWN_ARANGO_DBS = {"technology_kg", "_system"}
 CRONTAB_UNREAD = (
     "Your crontab couldn't be read, so an embeddington line may still be in it. "
     "Look with `crontab -e`."
+)
+# How long measuring one folder, or asking for the volumes' names, may keep the first question
+# waiting.
+LOOK_SECONDS = 30
+_LOOK = {"timeout": LOOK_SECONDS, "own_session": True}  # what runs out ends with all it started
+SIZE_UNREAD = "size couldn't be read"
+VOLUMES_UNREAD = (
+    f"Your container runtime didn't answer within {LOOK_SECONDS} seconds, so the names of the "
+    "volumes couldn't be read."
+)
+# What follows from it: for a person who is asked, and for an unattended run.
+USUAL_NAMES = (
+    "The questions below are about the usual ones: consumer_qdrant_storage, "
+    "consumer_arango_data and consumer_embed_models."
+)
+ALL_KEPT = "All of them are kept, the search model's too."
+STAYS = (
+    "The containers, the search model's volume, the state folder, the embeddington command and "
+    "the clone stay too, so that you can still uninstall."
+)
+# Each store's data volume and the search model's, by how compose ends their names.
+_VOLUMES = {"Qdrant": "_qdrant_storage", "ArangoDB": "_arango_data", "cache": "_embed_models"}
+# Each store's port, and an address that anything there answers.
+_STORES = {
+    "Qdrant": (6333, f"{import_step.QDRANT_URL}/collections"),
+    "ArangoDB": (8529, f"{import_step.ARANGO_URL}/_api/version"),
+}
+# Why nothing on their ports was looked into, and what to do first: another's, or not known whose.
+_ANOTHERS = (
+    "what answers on their ports may be another server, through a tunnel perhaps",
+    "close what answers on ports 6333 and 8529 in their place",
+)
+_UNCHECKED = (
+    "I couldn't check that what answers on their ports is this install's",
+    "wait a minute and check that `docker compose ps` answers in the consumer folder",
 )
 _WORDS = {"data": "irreversible", "safe": "recoverable", "info": "info"}
 
@@ -89,12 +130,12 @@ class Look(NamedTuple):
         foreign: What isn't embeddington's, from every store that could be read.
         unread: The stores that are running but couldn't be read (they refused us, or
             answered something else).
-        inspected: Whether both were read; when not, the contents are unknown, not clean.
+        read: The stores that were read. What is in any other one is unknown, not clean.
     """
 
     foreign: list
     unread: list
-    inspected: bool
+    read: list
 
 
 def inspect_stores(http_get, list_databases):
@@ -114,47 +155,54 @@ def inspect_stores(http_get, list_databases):
     def arango():
         return [f"arango db: {n}" for n in sorted(set(list_databases()) - KNOWN_ARANGO_DBS)]
 
-    foreign, unread, inspected = [], [], True
-    for name, url, read in (
-        ("Qdrant", f"{import_step.QDRANT_URL}/collections", qdrant),
-        ("ArangoDB", f"{import_step.ARANGO_URL}/_api/version", arango),
-    ):
+    foreign, unread, read = [], [], []
+    for name, look in (("Qdrant", qdrant), ("ArangoDB", arango)):
         try:
-            foreign += read()
+            foreign += look()
+            read.append(name)
         except Exception:  # noqa: BLE001 - any failure means this store wasn't read
-            inspected = False
-            if _is_running(http_get, url):
+            if _answers(http_get, name):
                 unread.append(name)
-    return Look(foreign, unread, inspected)
+    return Look(foreign, unread, read)
 
 
-def _is_running(http_get, url):
+def _answers(http_get, store):
+    """Whether anything at all is on this store's port."""
     try:
-        http_get(url)
+        http_get(_STORES[store][1])
     except OSError as exc:
         return not port_owner.refused(exc)
     return True
 
 
-def resolve_volume_names(run):
-    """Actual volume names, resolved from docker itself.
+def list_volumes(run):
+    """The names of all volumes, from docker itself.
 
     [CRITIC] compose prefixes volumes with the project name (default: the compose
     file's directory, `consumer`), but COMPOSE_PROJECT_NAME changes it — a hardcoded
-    `consumer_*` rm would silently no-op while the receipt claimed deletion. Falls back
-    to the defaults when docker can't answer (the rm's rc-check still protects us).
+    `consumer_*` rm would silently no-op while the receipt claimed deletion.
+
+    Args:
+        run: The command runner.
+
+    Returns:
+        The names, or None when docker couldn't list them (it is off, or not installed).
+
+    Raises:
+        TimeoutExpired: docker didn't answer in time.
     """
-    res = run(["docker", "volume", "ls", "-q"])
-    names = res.out.split() if res.rc == 0 else []
+    res = run(["docker", "volume", "ls", "-q"], **_LOOK)
+    return res.out.split() if res.rc == 0 else None
 
-    def pick(suffix, default):
-        matches = [n for n in names if n.endswith(suffix)]
-        return matches if matches else [default]
 
+def _own_volumes(names, *, guess):
+    """The stack's own among ``names``, by `_VOLUMES`' keys.
+
+    With ``guess``, one that isn't there has its default name: for a person, who sees it first.
+    """
     return {
-        "data": pick("_qdrant_storage", "consumer_qdrant_storage")
-        + pick("_arango_data", "consumer_arango_data"),
-        "cache": pick("_embed_models", "consumer_embed_models"),
+        key: [n for n in names if n.endswith(suffix)] or [f"consumer{suffix}"] * guess
+        for key, suffix in _VOLUMES.items()
     }
 
 
@@ -251,10 +299,10 @@ def build_manifest(
 
     def du(path):
         try:
-            res = run(["du", "-sh", str(path)])
-            return res.out.split()[0] if res.rc == 0 and res.out.split() else "?"
+            res = run(["du", "-sh", str(path)], **_LOOK)
+            return res.out.split()[0] if res.rc == 0 and res.out.split() else SIZE_UNREAD
         except Exception:
-            return "?"
+            return SIZE_UNREAD
 
     items = []
     if crontab_text and any(m in crontab_text for m in CRON_MARKERS):
@@ -371,6 +419,18 @@ def _rm_volumes(run, names):
     return run(["docker", "volume", "rm", *names]).rc == 0
 
 
+def _went(removed, failed, crontab_unread):
+    """A sentence on what a run removed although the data stays; "" when that is nothing."""
+    schedules = {"cron", "launchd"}
+    gone = []
+    if schedules & set(removed) and not schedules & set(failed) and not crontab_unread:
+        gone.append("the nightly update")
+    if "mcp-registration" in removed:
+        gone.append("Claude Code's connection")
+    what = " and ".join(gone)
+    return what and f"{what[0].upper()}{what[1:]} {'are' if len(gone) > 1 else 'is'} removed."
+
+
 def _self_delete(console, repo_root, *, mkstemp, execv):
     """Hand the clone's deletion to a throwaway script (we're running from inside it).
 
@@ -428,8 +488,9 @@ def run_uninstall(
         console / run / repo_root: as elsewhere.
         assume_yes: unattended — no prompt is EVER read (there is no stdin to read).
             Safe items default-remove; data items are kept unless really_delete_data.
-        really_delete_data: unlocks unattended deletion of the data volumes (only when
-            no foreign data was found) and the clone (only when git is clean).
+        really_delete_data: unlocks unattended deletion of the data volumes (only when they
+            were looked into and hold nothing foreign) and the clone (only when git is clean
+            and no data volume stays). See the module's docstring.
         env / home: state-dir resolution seams.
         http_get / list_databases: store-inspection seams (production: runner.http_get
             and a python-arango _system databases() call built from consumer/.env).
@@ -474,7 +535,15 @@ def run_uninstall(
         console.print(f"  • {item.label}  [dim]({item.detail})[/dim]  {tag}")
     console.print()
 
-    volumes = resolve_volume_names(run)
+    with_data = assume_yes and really_delete_data
+    try:
+        names, late = list_volumes(run), False
+    except TimeoutExpired:
+        names, late = None, True
+        so = ALL_KEPT if assume_yes else USUAL_NAMES
+        console.print(f"[yellow]{VOLUMES_UNREAD} {so}[/yellow]")
+    volumes = _own_volumes(names or [], guess=not with_data)
+    data = [name for store in _STORES for name in volumes[store]]
     # [CRITIC] Look inside the stores BEFORE anything stops them. Inspection talks to
     # Qdrant and Arango over their published ports, so running it after the `docker
     # compose down` step below meant it could never succeed on a run that accepted that
@@ -485,19 +554,45 @@ def run_uninstall(
     unseen, fix_first = "daemon down?", None
     try:
         port_owner.require_ours(run, http_get, repo_root)
-        foreign, unread, inspected = inspect_stores(http_get, list_databases)
+        foreign, unread, read = inspect_stores(http_get, list_databases)
         if unread:
             unseen = f"{' and '.join(unread)} answered, but wouldn't let me in"
             fix_first = "check the password in consumer/.env"
-    except SetupError:  # what answers may not be ours, so it says nothing about our volumes
-        inspected, foreign = False, []
-        fix_first = "close what answers on ports 6333 and 8529 in their place"
-        unseen = "what answers on their ports may be another server, through a tunnel perhaps"
-    # [CRITIC] resolve_volume_names suffix-matches and can over-match a second compose
+    except SetupError as err:  # what answers may not be ours: it says nothing about our volumes
+        foreign, read = [], []
+        unseen, fix_first = _ANOTHERS if err.fix == port_owner.FIX else _UNCHECKED
+    # A login doesn't show whose ArangoDB it is: another one may have the same password.
+    if with_data and "ArangoDB" in read:
+        services = state.running_services(run, repo_root)
+        if services is None or "arango" not in services:
+            read.remove("ArangoDB")
+            unseen, fix_first = _UNCHECKED if services is None else _ANOTHERS
+    if late:  # unattended, nothing goes by a name that is only a guess
+        fix_first = " and ".join(filter(None, ["restart your container runtime", fix_first]))
+    elif with_data and names is None:
+        fix_first = " and ".join(filter(None, ["start your container runtime", fix_first]))
+    # [CRITIC] Unattended, data goes only when it was looked into: "nothing answers" isn't "nothing
+    # is in it". The containers then stay too, or there would be nothing to look into next time.
+    unseen_in = [store for store in _STORES if volumes[store] and store not in read]
+    doubled = [store for store in _STORES if len(volumes[store]) > 1]  # only one is mounted
+    elsewhere = [  # another runtime may serve these, with the volume that isn't in the list
+        store
+        for store in _STORES
+        if names is not None and not volumes[store] and _answers(http_get, store)
+    ]
+    keep_all = with_data and bool(names is None or foreign or unseen_in or doubled or elsewhere)
+    start = path_shim.person_command("start", env=env)
+    ask = path_shim.person_command("uninstall", env=env)
+    same = path_shim.person_command("uninstall", "--yes", "--really-delete-data", env=env)
+    again = (
+        f"start embeddington ({start}), wait until it runs, then run {same} again. Or run it "
+        "without --yes, where you can delete the data unseen."
+    )
+    # [CRITIC] _own_volumes suffix-matches and can over-match a second compose
     # project's stopped volume; naming the resolved list at BOTH the prompt and the
     # receipt makes an over-match visible before and after, not just discoverable by
     # re-running `docker volume ls`.
-    data_label = f"data_volumes ({', '.join(volumes['data'])})"
+    data_label = f"data_volumes ({', '.join(data)})"
     keys = {i.key for i in found.items}
     removed, kept, failed = [], [], []
 
@@ -556,8 +651,10 @@ def run_uninstall(
         path_shim.remove_shim_and_profile_block(home)
         return not path_shim.owned_items(home)  # rc-checked: anything left is a failure
 
-    if "path-shim" in keys and assume_yes:
-        # Unattended runs never edit a shell profile: only our shim goes.
+    def unattended_shim():
+        """Unattended runs never edit a shell profile: only our shim goes."""
+        if "path-shim" not in keys:
+            return
         if path_shim.owned_shims(home):
             path_shim.remove_shim_and_profile_block(home, profiles=False)
             record("path-shim", not path_shim.owned_shims(home))
@@ -569,6 +666,13 @@ def run_uninstall(
                 f"({path_shim.PROFILE_MARKER} / {path_shim.PROFILE_EXPORT}); "
                 "unattended mode doesn't edit shell profiles, so delete them by hand."
             )
+
+    if keep_all:
+        kept.extend(k for k in ("path-shim", "containers", "embed_models") if k in keys)
+    elif with_data:
+        pass  # only after the data volumes: if they can't be removed, the command stays
+    elif assume_yes:
+        unattended_shim()
     else:
         offer(
             "path-shim",
@@ -578,36 +682,49 @@ def run_uninstall(
         )
 
     # 2. containers
-    offer(
-        "containers",
-        "Stop and remove the containers (docker compose down)?",
-        lambda: run(["docker", "compose", "down"], cwd=repo_root / "consumer").rc == 0,
-        default=assume_yes,
-    )
+    if not keep_all:
+        offer(
+            "containers",
+            "Stop and remove the containers (docker compose down)?",
+            lambda: run(["docker", "compose", "down"], cwd=repo_root / "consumer").rc == 0,
+            default=assume_yes,
+        )
 
     # 3. embed_models cache volume (recoverable -> ordinary y/N)
-    offer(
-        "embed_models",
-        "Remove the embed_models volume (~2 GB, re-downloads on reinstall)?",
-        lambda: _rm_volumes(run, volumes["cache"]),
-        default=assume_yes,
-    )
+    if keep_all:
+        pass  # noted above
+    elif assume_yes and late:
+        kept.append("embed_models")
+    elif volumes["cache"]:
+        offer(
+            "embed_models",
+            "Remove the embed_models volume (~2 GB, re-downloads on reinstall)?",
+            lambda: _rm_volumes(run, volumes["cache"]),
+            default=assume_yes,
+        )
 
     # 4. data volumes — acknowledgment, typed delete (inspected up front, while the
     # stores were still answering)
-    if not inspected:
+    if len(read) < len(_STORES) and (keep_all or not with_data):
         # EMB-61's registered condition, shown with its code (non-fatal warning).
+        look = (
+            "For an inspected deletion: cd consumer && docker compose up -d, re-run the uninstall."
+        )
+        if unseen == _UNCHECKED[0]:
+            look = f"{_UNCHECKED[1].capitalize()}, then re-run the uninstall."
         ui.show_error(
             console,
             SetupError(
                 "EMB-61",
                 f"I couldn't look inside the stores ({unseen}), so I can't prove the "
                 "volumes hold only embeddington data.",
-                "For an inspected deletion: cd consumer && docker compose up -d, re-run "
-                "the uninstall. Or proceed knowing the contents are unverified.",
+                "An unattended uninstall deletes no data unseen. What to do is below."
+                if with_data
+                else f"{look} Or proceed knowing the contents are unverified.",
             ),
         )
 
+    keep_way = keep_all  # whether what it takes to uninstall later stays
     if assume_yes:
         # [CRITIC] Unattended mode NEVER reads a prompt here. Foreign data is never
         # acknowledged on the user's behalf — not even with --really-delete-data.
@@ -619,18 +736,66 @@ def run_uninstall(
             )
             for name in foreign:
                 console.print(f"    • {name}")
+        if keep_all:
+            kept.append("data_volumes")
+            for store in doubled:
+                display.say(
+                    console,
+                    f"Data volumes KEPT: more than one volume could be {store}'s "
+                    f"({', '.join(volumes[store])}), and only the one in use can be looked into. "
+                    "One of them may be another project's: `docker volume rm NAME` removes just "
+                    "one, and an uninstall without --yes removes them all.",
+                )
+            for store in elsewhere:
+                display.say(
+                    console,
+                    f"Something answers on port {_STORES[store][0]}, {store}'s, but your container "
+                    "runtime has no volume for it.",
+                )
+            if elsewhere:
+                way = (
+                    "Check which container runtime is selected (`docker context ls`), then run "
+                    f"{same} again. If what answers isn't embeddington's, run {ask}, without "
+                    "--yes: it asks about each item."
+                )
+            elif foreign or doubled:  # the same command would keep it again
+                way = f"To delete this data too, run {ask}, without --yes: it asks you first."
+            else:
+                why = "your container runtime didn't list its volumes"
+                if names is not None:
+                    why = f"I couldn't look inside {' and '.join(unseen_in)}"
+                way = (
+                    f"Data volumes KEPT: {why}, and an unattended uninstall deletes no data "
+                    f"unseen. To remove everything, {f'{fix_first}, ' if fix_first else ''}{again}"
+                )
+            went = _went(removed, failed, found.crontab_unread)
+            display.say(console, f"{way} {STAYS} {went}".rstrip())
+        elif with_data and not data:
+            console.print("  There are no data volumes.")
+            unattended_shim()
+        elif with_data:
+            console.print("  volumes to delete: " + ", ".join(data))
+            record(data_label, _rm_volumes(run, data))
+            if data_label not in failed:
+                unattended_shim()
+            else:
+                keep_way = True
+                if "path-shim" in keys:
+                    kept.append("path-shim")
+                display.say(
+                    console,
+                    "The data volumes couldn't be removed, so the state folder, the embeddington "
+                    "command and the clone stay. To remove everything, stop what else uses the "
+                    f"volumes, {again}",
+                )
+        elif foreign:
             kept.append("data_volumes")
         elif fix_first:
-            # Something runs there, so a look is possible once this is put right: nothing is
-            # deleted unseen. A stack that isn't running at all still uninstalls.
             console.print(
                 f"[bold yellow]Data volumes KEPT: {fix_first}, then uninstall again. Or "
                 "uninstall without --yes to delete them unseen.[/bold yellow]"
             )
             kept.append("data_volumes")
-        elif really_delete_data:
-            console.print("  volumes to delete: " + ", ".join(volumes["data"]))
-            record(data_label, _rm_volumes(run, volumes["data"]))
         else:
             kept.append("data_volumes")
             console.print(
@@ -654,14 +819,14 @@ def run_uninstall(
                 input_fn=input_fn,
             )
         if proceed_to_gate:
-            console.print("  volumes to delete: " + ", ".join(volumes["data"]))
+            console.print("  volumes to delete: " + ", ".join(data))
         if proceed_to_gate and ui.typed_confirm(
             console,
             "Delete qdrant_storage + arango_data — the knowledge graph itself? "
             "This cannot be undone.",
             input_fn=input_fn,
         ):
-            record(data_label, _rm_volumes(run, volumes["data"]))
+            record(data_label, _rm_volumes(run, data))
         else:
             kept.append("data_volumes")
 
@@ -683,23 +848,26 @@ def run_uninstall(
             except OSError:
                 return False
 
-        offer(
-            "state",
-            f"Remove the state dir {state_dir} (cursor + scratch)?{warning}",
-            rm_state,
-            default=assume_yes,
-        )
+        if keep_way:
+            kept.append("state")
+        else:
+            offer(
+                "state",
+                f"Remove the state dir {state_dir} (cursor + scratch)?{warning}",
+                rm_state,
+                default=assume_yes,
+            )
 
     # 6. the clone decision (deletion itself happens after the receipt).
-    names, total = dirty_files(run, repo_root)
-    if names:
+    edits, total = dirty_files(run, repo_root)
+    if edits:
         console.print("[yellow]The clone holds this, which may be nowhere else:[/yellow]")
-        for name in names:
+        for name in edits:
             display.say(console, f"    • {name}")
-        if total > len(names):
-            console.print(f"    … and {total - len(names)} more")
+        if total > len(edits):
+            console.print(f"    … and {total - len(edits)} more")
     if assume_yes:
-        delete_clone = really_delete_data and total == 0
+        delete_clone = really_delete_data and total == 0 and not keep_way
         if really_delete_data and total:
             console.print(
                 "[bold yellow]Clone KEPT: it holds what may be nowhere else, and "
@@ -709,7 +877,7 @@ def run_uninstall(
         delete_clone = ui.typed_confirm(
             console,
             f"Delete the clone at {repo_root} (including .venv"
-            f"{' and what is listed above' if names else ''})? This is irreversible.",
+            f"{' and what is listed above' if edits else ''})? This is irreversible.",
             input_fn=input_fn,
         )
     (removed if delete_clone else kept).append("clone")

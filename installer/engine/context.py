@@ -48,6 +48,8 @@ class EngineContext:
         input_fn: Callable(prompt) -> str for prompts.
         which: Callable(name) -> path or None.
         exists: Callable(path) -> bool.
+        go_on: Callable without arguments that a reading calls between two questions to a
+            store. It raises `installer.runner.Left` once nobody wants the answer any more.
     """
 
     repo_root: Path
@@ -64,6 +66,7 @@ class EngineContext:
     input_fn: Callable[..., str]
     which: Callable[[str], str | None]
     exists: Callable[[Path], bool]
+    go_on: Callable[[], None] = lambda: None
 
     @classmethod
     def production(cls, repo_root, *, assume_yes=False, json_mode=False):

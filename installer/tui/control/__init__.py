@@ -5,11 +5,13 @@ digit keys 1-9). Each tab's widget comes from `TAB_BUILDERS`, a mapping of nav i
 function ``(control_center) -> Widget``; a nav id with no entry gets a labelled placeholder.
 **To plug in a tab, add its builder here** (import its module, add one line to the dict); the
 widget may define ``refresh_data()`` and may post `CountsChanged`. Reads refresh on mount,
-on ``r`` and whenever a tab posts `FlowFinished`.
+on ``r`` and whenever a tab posts `FlowFinished`. Each refresh is a round of the bridge: tabs
+that show the same document share one read of it.
 
 Home keys: ``u`` update now, ``c`` health check, ``b`` copy for Claude (they work only
 while Home is the open tab; ``u`` also on Updates and ``b`` on Errors), ``r`` read
-everything again, ``p`` the Pending tab.
+everything again, ``p`` the Pending tab. The key bar shows whole hints only (`KeyBar`): at 80
+columns ``t`` and ``b`` have none on Home, and work all the same.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.screen import Screen
 from textual.widget import Widget
-from textual.widgets import Footer, Static, TabbedContent, TabPane, Tabs
+from textual.widgets import Static, TabbedContent, TabPane, Tabs
 
 from installer.tui.control.claude import ClaudeTab
 from installer.tui.control.common import (
@@ -39,6 +41,7 @@ from installer.tui.control.paths import PathsTab
 from installer.tui.control.pending import PendingTab
 from installer.tui.control.releases import ReleasesTab
 from installer.tui.control.updates import UpdatesTab
+from installer.tui.widgets import KeyBar
 
 __all__ = [
     "NAV",
@@ -65,6 +68,8 @@ TAB_BUILDERS: dict[str, Callable[[ControlCenter], Widget]] = {
 }
 
 HOME_ONLY = ("update_now", "health_check")
+# The hints the key bar leaves out first when the window has no room for all of them.
+HINTS_FIRST_OUT = ("pick_theme", "copy_for_claude")
 
 
 class ControlCenter(Screen):
@@ -110,7 +115,7 @@ class ControlCenter(Screen):
                     tab = build(self) if build is not None else TabPlaceholder(entry.label)
                     self._tabs.append(tab)
                     yield tab
-        yield Footer()
+        yield KeyBar(first_out=HINTS_FIRST_OUT)
 
     def on_mount(self) -> None:
         """Read every tab's data once the tabs are up."""
@@ -213,6 +218,7 @@ class ControlCenter(Screen):
         What was found before is dropped, because an update may have run since, or the edits
         that stopped one may be out of the way.
         """
+        self.bridge.new_round()
         if self.updates is not None:
             self.updates.drop_news()
         for widget in self._tab_widgets():

@@ -6,6 +6,9 @@ the engine's names (dataclasses, step lists, the text cleaners) from the re-expo
 card a person reads: a `SetupError` keeps its code, anything else becomes EMB-99 naming
 only the exception's type. Screens catch `BridgeError` and nothing else.
 
+What only reads runs on `Bridge._reads`, whose programs end when the app does (`end_reads`). What
+changes something runs on `Bridge.ctx`: it has its own rules for stopping, or isn't stopped.
+
 Writes that could otherwise reach the terminal run on `quiet_context`: no streamed child
 output, no console, and any prompt raises, because the app has already shown the person
 what will happen and taken their yes.
@@ -13,16 +16,20 @@ what will happen and taken their yes.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import copy
 import dataclasses
 import functools
 import io
+import threading
 from collections.abc import Callable
+from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
 
 from rich.console import Console
 
-from consumer import state_paths
 from consumer.releases import state as release_state_mod
 from consumer.releases.sizes import human_size
 from installer import disk_room, import_step, install_record, release_choice, uninstall
@@ -38,7 +45,9 @@ from installer.engine import (
     paths,
     pending,
     plan,
+    reading,
     release_cards,
+    release_verbs,
     settings,
 )
 from installer.engine.changes import Preview
@@ -113,7 +122,8 @@ class LineSink(io.TextIOBase):
     """A text file that hands each complete line written to it to a callback.
 
     Rich writes a console's output here, so engine messages reach the app's log one line
-    at a time instead of the terminal the app is drawing on.
+    at a time instead of the terminal the app is drawing on. A last line without a newline is
+    passed on by `close`, so whoever made the sink closes it once nothing writes any more.
     """
 
     def __init__(self, on_line: Callable[[str], None]):
@@ -135,6 +145,18 @@ class LineSink(io.TextIOBase):
         for line in done:
             self._on_line(line)
         return len(text)
+
+    def close(self) -> None:
+        """Pass on what was written after the last newline, if anything, then close.
+
+        Closing again does nothing.
+        """
+        rest, self._partial = self._partial, ""
+        try:
+            if rest:
+                self._on_line(rest)
+        finally:
+            super().close()
 
     def writable(self) -> bool:
         """Always true: this is an output stream."""
@@ -219,6 +241,9 @@ def _guarded(method: Callable[..., Any]) -> Callable[..., Any]:
             return method(self, *args, **kwargs)
         except BridgeError:
             raise
+        except reading.Left:
+            # The app is closing. Textual lets a cancelled worker go without a word.
+            raise asyncio.CancelledError from None
         except SetupError as err:
             raise BridgeError(cards.card(err)) from err
         except Exception as exc:  # noqa: BLE001 - every failure becomes a card on screen
@@ -227,12 +252,71 @@ def _guarded(method: Callable[..., Any]) -> Callable[..., Any]:
     return wrapper
 
 
+class _Round:
+    """What the tabs ask for in one round of refreshing: each thing is read once, for all.
+
+    A read belongs to the round it began in. The next round is another object, so whoever
+    asks there never gets an answer from before it, and this one goes when its last caller
+    has been answered.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._reads: dict[str, Future] = {}
+
+    def answer(self, name: str, read: Callable[[], Any]) -> Any:
+        """The answer to ``name``: read now if nobody has asked yet, else the same one.
+
+        Args:
+            name: What is asked for.
+            read: Reads it. Called by the first caller only, in that caller's thread.
+
+        Returns:
+            A copy of the answer that is the caller's own.
+
+        Raises:
+            BridgeError: The read failed. Every caller gets one of its own, with the same card.
+        """
+        mine: Future = Future()
+        with self._lock:  # held to see who is first, never while reading
+            shared = self._reads.setdefault(name, mine)
+        if shared is mine:
+            try:
+                mine.set_result(read())
+            except BaseException as exc:  # noqa: BLE001 - whatever it is, the others must not hang
+                mine.set_exception(exc)
+        failure = shared.exception()  # waits until the read has ended
+        if isinstance(failure, BridgeError):
+            raise BridgeError(copy.deepcopy(failure.card)) from failure
+        return copy.deepcopy(shared.result())
+
+
+def _once_a_round(method: Callable[..., Any]) -> Callable[..., Any]:
+    """Let all calls of a read (a bridge method without arguments) in one round share one answer.
+
+    The read is guarded in here too: a failure becomes its card once, not once per caller.
+    """
+    read = _guarded(method)
+
+    @functools.wraps(method)
+    def wrapper(self):
+        current = self._round
+        if current is None:
+            return read(self)
+        return current.answer(method.__name__, lambda: read(self))
+
+    return wrapper
+
+
 class Bridge:
     """The engine reads and writes the app uses.
 
-    Every method is synchronous and may be slow (it can ask the container runtime or the
-    stores), so screens call it from a thread worker. Every method raises only
-    `BridgeError`.
+    Every method but `new_round` and `end_reads` is synchronous and may be slow (it can ask the
+    container runtime or the stores), so screens call it from a thread worker. Every method raises
+    only `BridgeError`, and a read `asyncio.CancelledError` once the app is closing.
+
+    Several tabs show what `status` and `metrics` say, and ask for it at the same moment. All
+    calls of one of the two in one round (`new_round`) share one read. Nothing else is shared.
 
     Attributes:
         ctx: The EngineContext the engine runs on.
@@ -247,7 +331,35 @@ class Bridge:
                 production one (built by the engine when status is read).
         """
         self.ctx = ctx
+        self._reader = reading.Reader()
         self._deps = deps
+        self._round: _Round | None = None
+
+    @property
+    def _reads(self) -> EngineContext:
+        """`ctx` for what only reads: `end_reads` ends its programs."""
+        return self._reader.context(self.ctx)
+
+    def new_round(self) -> None:
+        """Start a round of refreshing: what is asked from now on is read anew.
+
+        Call it before a refresh, whatever the reason for that is: what was read before may be
+        older than the reason. A read that is still going goes on for those who asked before,
+        and nobody who asks from now on gets its answer. Never blocks, so the event loop may
+        call it. Before the first round (the app's install screens, say) every call reads for
+        itself.
+        """
+        self._round = _Round()
+
+    def end_reads(self, *, now: bool = False) -> None:
+        """The app is closing: end the programs that only read for it, and start no other.
+
+        Never blocks (see `installer.engine.reading.Reader.leave`).
+
+        Args:
+            now: Kill them at once.
+        """
+        self._reader.leave(now=now)
 
     @_guarded
     def findings(self) -> list[Finding]:
@@ -256,7 +368,7 @@ class Bridge:
         Returns:
             The findings, in the engine's order.
         """
-        return findings.collect_findings(self.ctx)
+        return findings.collect_findings(self._reads)
 
     @_guarded
     def plan(self) -> dict:
@@ -265,7 +377,7 @@ class Bridge:
         Returns:
             The ``install-plan`` document (questions with the recommended option first).
         """
-        return plan.build_install_plan(self.ctx, launcher=False)
+        return plan.build_install_plan(self._reads, launcher=False)
 
     @_guarded
     def check_dir(self, path: str) -> list[PathCheck]:
@@ -285,22 +397,26 @@ class Bridge:
         )
 
     @_guarded
+    @_once_a_round
     def status(self) -> dict:
-        """The ``status --json`` document.
+        """The ``status --json`` document, read once per round.
 
         Returns:
             The status document.
         """
-        return bundle.status_document(self.ctx, deps=self._deps)
+        return bundle.status_document(self._reads, deps=self._deps)
 
     @_guarded
+    @_once_a_round
     def metrics(self) -> dict:
-        """Graph, container and volume numbers; an unreadable section carries its card.
+        """Graph, container and volume numbers, read once per round.
+
+        A section that can't be read carries its card.
 
         Returns:
             The ``metrics`` document.
         """
-        return metrics.collect(self.ctx)
+        return metrics.collect(self._reads)
 
     @_guarded
     def history(self, limit: int = 30) -> list[dict]:
@@ -321,7 +437,7 @@ class Bridge:
         Returns:
             The `installer.engine.code_news.News`, as a dict.
         """
-        return dataclasses.asdict(code_news.look(self.ctx))
+        return dataclasses.asdict(code_news.look(self._reads))
 
     @_guarded
     def settings(self) -> list[SettingView]:
@@ -330,7 +446,7 @@ class Bridge:
         Returns:
             The settings, in registry order.
         """
-        return settings.view(self.ctx)
+        return settings.view(self._reads)
 
     @_guarded
     def set_setting(self, key: str, raw: str) -> SetOutcome:
@@ -371,7 +487,7 @@ class Bridge:
         Returns:
             The `PreparedApproval` to show and later pass to `approve`.
         """
-        return pending.prepare_approval(self.ctx, id)
+        return pending.prepare_approval(self._reads, id)
 
     @_guarded
     def approve(
@@ -387,7 +503,13 @@ class Bridge:
             The Proposal, applied.
         """
         quiet = quiet_context(self.ctx, on_line or _drop)
-        return pending.apply_prepared(quiet, prepared)
+        try:
+            return pending.apply_prepared(quiet, prepared)
+        finally:
+            # The `LineSink`: hands on a last line without a newline. By now the change is applied
+            # or has failed, so a line that nobody takes any more must not say otherwise.
+            with contextlib.suppress(Exception):
+                quiet.console.file.close()
 
     @_guarded
     def reject(self, id: str) -> Proposal:
@@ -424,7 +546,7 @@ class Bridge:
             ``(path, text, copied)``: where the file went, its text, and whether a
             clipboard tool took it.
         """
-        text = bundle.build_bundle(self.ctx, deps=self._deps)
+        text = bundle.build_bundle(self._reads, deps=self._deps)
         path = bundle.write_bundle(self.ctx, text)
         return path, text, bool(bundle.copy_to_clipboard(self.ctx, text))
 
@@ -439,7 +561,7 @@ class Bridge:
         Returns:
             ``(text, any_readable)``.
         """
-        return bundle.logs_report(self.ctx, service=service, lines=lines)
+        return bundle.logs_report(self._reads, service=service, lines=lines)
 
     @_guarded
     def offered_releases(self) -> list[Offered]:
@@ -451,7 +573,7 @@ class Bridge:
         A failure gets the release feed's card: offline is EMB-41, with its network fix.
         """
         try:
-            return release_choice.read_offered(self.ctx.http_get)
+            return release_choice.read_offered(self._reads.http_get)
         except SetupError:
             raise
         except Exception as exc:  # noqa: BLE001 - the release cards' table picks the card
@@ -461,9 +583,7 @@ class Bridge:
     def release_state(self) -> dict:
         """What the install's release record says: its kind, default and each held release.
 
-        The kind is the engine's own definition (``releases list``): ``releases`` with a
-        release record, ``single-release`` with no record but the legacy cursor, else
-        ``none``.
+        The kind is the engine's own (`release_verbs.install_kind`), as in ``releases list``.
 
         Returns:
             ``{"install": "releases" | "single-release" | "none", "default": "current" or a
@@ -472,12 +592,11 @@ class Bridge:
         """
         with release_cards.as_cards():
             current = release_state_mod.load(self.ctx.state_dir())
+        kind = release_verbs.install_kind(self.ctx, current)
         if current is None:
-            cursor = state_paths.default_cursor_path(self.ctx.env, self.ctx.home)
-            kind = "single-release" if cursor.exists() else "none"
             return {"install": kind, "default": None, "held": {}}
         return {
-            "install": "releases",
+            "install": kind,
             "default": current.default_release,
             "held": {
                 name: {"mode": held.mode, "last_update": held.last_update}
@@ -505,11 +624,11 @@ class Bridge:
             command's own list, and a sentence for each thing that couldn't be read.
         """
         found = uninstall.survey(
-            self.ctx.run,
-            self.ctx.repo_root,
-            env=self.ctx.env,
-            home=self.ctx.home,
-            platform=self.ctx.platform,
+            self._reads.run,
+            self._reads.repo_root,
+            env=self._reads.env,
+            home=self._reads.home,
+            platform=self._reads.platform,
         )
         items = [
             {"label": i.label, "detail": i.detail, "kind": i.kind, "word": i.word}

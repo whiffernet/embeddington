@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[3]
 CHILD = "tests.installer.tui.uninstall_terminal"
 ASKED = re.compile(r"\[y/N\] $|to confirm: $")
 FIRST = "Stop and remove the containers (docker compose down)? [y/N] "
-CLOSED = "The app has closed. It finishes what it was still reading, then the questions start."
+CLOSED = "The app has closed. The questions start once its last readings have ended."
 SCREEN_ON, SCREEN_OFF = "\x1b[?1049h", "\x1b[?1049l"
 # A shell with the child as its job. Ctrl-Z stops the job, and the shell brings it back.
 SHELL = ["/bin/bash", "--noprofile", "--norc", "-c", 'set -m; "$@"; echo stopped; fg', "-"]
@@ -131,11 +131,12 @@ class Terminal:
         """End what the child waits for in the modes ``slow`` and ``listing``."""
         Path(f"{self.folder}.go-on").touch()
 
-    def end(self):
+    def end(self, within=25.0):
         """Wait for the end; returns the exit code and the child's report."""
-        self.until(lambda: self.child.poll() is not None)
+        self.until(lambda: self.child.poll() is not None, within)
+        deadline = time.monotonic() + within  # a program left behind keeps the terminal open
         while self._read():
-            pass
+            assert time.monotonic() < deadline, "somebody still has the terminal open"
         refused = self.folder / "refused"
         assert not refused.exists(), refused.read_text()
         return self.child.returncode, json.loads((self.folder / "report.json").read_text())

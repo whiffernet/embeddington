@@ -1,19 +1,24 @@
 """The bridge: engine reads and writes for the app, with every failure turned into a card."""
 
+import asyncio
+import copy
 import dataclasses
+import threading
+from concurrent.futures import Future
 
 import pytest
 
 from installer import uninstall
-from installer.engine import changes, history, pending, settings
+from installer.engine import changes, history, pending, reading, settings
 from installer.engine.levels import Level, Route
 from installer.errors import SetupError
 from installer.runner import RunResult
 from installer.tui import bridge
-from installer.tui.bridge import Bridge, BridgeError, quiet_context
+from installer.tui.bridge import Bridge, BridgeError, LineSink, quiet_context
 from installer.tui.demo import FakeBridge
 from tests.installer.conftest import FakeRun
 from tests.installer.engine.conftest import FIXED_NOW
+from tests.installer.tui.conftest import WAIT, HeldReads
 from tests.installer.uninstall_box import Box
 
 
@@ -187,6 +192,72 @@ def test_approve_passes_lines_and_no_prompt(ctx_factory, monkeypatch):
     assert seen["ctx"].interactive is True
     with pytest.raises(Exception):
         seen["ctx"].input_fn("?")
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_approve_hands_on_a_last_line_without_a_newline(ctx_factory, monkeypatch, fails):
+    kept = []
+
+    def apply_prepared(ctx, prepared):
+        kept.append(ctx)  # else the sink is closed when nothing holds it any more
+        ctx.console.print("Writing the file")
+        ctx.console.print("Loading it", end="")
+        assert lines == ["Writing the file"]  # not while more of it may come
+        if fails:
+            raise RuntimeError("the change failed")
+        return "applied"
+
+    monkeypatch.setattr(pending, "apply_prepared", apply_prepared)
+    lines = []
+    b = Bridge(ctx_factory())
+    if fails:
+        with pytest.raises(BridgeError):
+            b.approve(object(), on_line=lines.append)
+    else:
+        assert b.approve(object(), on_line=lines.append) == "applied"
+    assert lines == ["Writing the file", "Loading it"]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_last_line_nobody_takes_changes_no_outcome(ctx_factory, monkeypatch, fails):
+    def apply_prepared(ctx, prepared):
+        ctx.console.print("Loading it", end="")
+        if fails:
+            raise SetupError("EMB-82", "The change failed.", "Try again.")
+        return "applied"
+
+    def gone(_line):
+        raise RuntimeError("the app is closing")
+
+    monkeypatch.setattr(pending, "apply_prepared", apply_prepared)
+    b = Bridge(ctx_factory())
+    if fails:
+        with pytest.raises(BridgeError) as caught:
+            b.approve(object(), on_line=gone)
+        assert caught.value.card["code"] == "EMB-82"
+    else:
+        assert b.approve(object(), on_line=gone) == "applied"
+
+
+@pytest.mark.parametrize(
+    ("written", "handed_on"),
+    [
+        ((), []),
+        (("",), []),
+        (("one\n",), ["one"]),
+        (("one\n", "\n"), ["one", ""]),
+        (("one\ntw", "o"), ["one", "two"]),
+    ],
+)
+def test_a_closed_line_sink_has_handed_on_every_line_once(written, handed_on):
+    lines = []
+    sink = LineSink(lines.append)
+    for text in written:
+        sink.write(text)
+    sink.close()
+    sink.close()
+    del sink  # the finalizer of a file closes it too
+    assert lines == handed_on
 
 
 def test_prepare_and_reject_reach_pending(ctx_factory, fake):
@@ -370,3 +441,263 @@ def test_release_state_of_a_damaged_record_is_the_engines_card(ctx_factory):
     with pytest.raises(BridgeError) as caught:
         Bridge(ctx).release_state()
     assert caught.value.card["code"] == "EMB-92"
+
+
+# ---- one read per round of refreshing ----------------------------------------------------
+
+SHARED = {
+    "metrics": "installer.engine.metrics.collect",
+    "status": "installer.engine.bundle.status_document",
+}
+
+
+@pytest.fixture
+def held():
+    """Reads the test holds; they end with it, also when it fails half-way."""
+    reads = HeldReads({"graph": [{"release": "a", "points": 5}]})
+    yield reads
+    reads.open_all()
+
+
+def in_a_thread(call):
+    """Make ``call`` in a thread of its own, as a tab does; a future for what comes of it.
+
+    A daemon thread: a caller that waits for ever fails its test, and doesn't keep pytest from
+    ending.
+    """
+    outcome = Future()
+
+    def run():
+        try:
+            outcome.set_result(call())
+        except BaseException as exc:  # noqa: BLE001 - the test looks at it
+            outcome.set_exception(exc)
+
+    threading.Thread(target=run, daemon=True).start()
+    return outcome
+
+
+def ask_together(b, name, held, joined, callers=5):
+    """Ask for ``name`` from ``callers`` threads while its first read is held.
+
+    Returns:
+        One future per caller, the one that reads first. All of them are waiting.
+    """
+    asked = [in_a_thread(getattr(b, name))]
+    assert held.began[0].wait(WAIT)
+    asked += [in_a_thread(getattr(b, name)) for _ in range(callers - 1)]
+    assert joined.wait_for(callers - 1), "a caller didn't wait for the read that is going"
+    return asked
+
+
+@pytest.mark.parametrize("name", SHARED)
+def test_whoever_asks_in_one_round_shares_one_read(ctx_factory, monkeypatch, held, joined, name):
+    monkeypatch.setattr(SHARED[name], held)
+    b = Bridge(ctx_factory())
+    b.new_round()
+    asked = ask_together(b, name, held, joined)
+    held.let_go[0].set()
+    answers = [one.result(WAIT) for one in asked]
+    answers.append(getattr(b, name)())  # a tab that is opened late, in the same round
+    assert held.count == 1
+    assert all(one == answers[0] and one["n"] == 1 for one in answers)
+    assert len({id(one) for one in answers}) == len(answers)
+
+
+@pytest.mark.parametrize("name", SHARED)
+def test_what_one_caller_changes_no_other_sees(ctx_factory, monkeypatch, held, name):
+    monkeypatch.setattr(SHARED[name], held)
+    held.open_all()
+    b = Bridge(ctx_factory())
+    b.new_round()
+    read, given = getattr(b, name)(), getattr(b, name)()  # who read it, and who was given it
+    as_read = copy.deepcopy(read)
+    for mine in (read, given):
+        mine["graph"][0]["points"] = -1
+        mine["graph"].append("mine")
+        del mine["n"]
+        assert getattr(b, name)() == as_read
+    assert held.count == 1
+
+
+@pytest.mark.parametrize("name", SHARED)
+def test_a_new_round_never_gets_the_answer_of_a_read_from_before_it(
+    ctx_factory, monkeypatch, held, joined, name
+):
+    monkeypatch.setattr(SHARED[name], held)
+    b = Bridge(ctx_factory())
+    b.new_round()
+    before = ask_together(b, name, held, joined, callers=3)
+    b.new_round()  # something changed, and the read from before it is still going
+    after = in_a_thread(getattr(b, name))
+    assert held.began[1].wait(WAIT), "the new round didn't read for itself"
+    held.let_go[1].set()
+    assert after.result(WAIT)["n"] == 2
+    assert not any(one.done() for one in before)
+    held.let_go[0].set()  # the old read ends last
+    assert [one.result(WAIT)["n"] for one in before] == [1, 1, 1]
+    assert getattr(b, name)()["n"] == 2
+    assert held.count == 2
+
+
+@pytest.mark.parametrize("name", SHARED)
+def test_a_finished_read_is_not_kept_longer_than_its_round(ctx_factory, monkeypatch, held, name):
+    monkeypatch.setattr(SHARED[name], held)
+    held.open_all()
+    b = Bridge(ctx_factory())
+    seen = []
+    for _ in range(2):
+        b.new_round()
+        seen += [getattr(b, name)()["n"], getattr(b, name)()["n"]]
+    assert seen == [1, 1, 2, 2]
+
+
+@pytest.mark.parametrize("name", SHARED)
+@pytest.mark.parametrize(
+    "raised,code",
+    [
+        (SetupError("EMB-21", "The runtime didn't answer.", "Start it."), "EMB-21"),
+        (RuntimeError("CANARY-secret-text"), "EMB-99"),
+    ],
+)
+def test_a_failed_read_is_everyones_card_until_the_next_round(
+    ctx_factory, monkeypatch, capsys, held, joined, name, raised, code
+):
+    monkeypatch.setattr(SHARED[name], held)
+    held.fail[1] = raised
+    b = Bridge(ctx_factory())
+    b.new_round()
+    asked = ask_together(b, name, held, joined)
+    held.let_go[0].set()
+    errors = [one.exception(WAIT) for one in asked]
+    with pytest.raises(BridgeError) as late:
+        getattr(b, name)()
+    errors.append(late.value)
+    assert held.count == 1  # not asked again within the round
+    assert all(type(one) is BridgeError and one.card["code"] == code for one in errors)
+    assert all(one.card == errors[0].card for one in errors)
+    # An exception of its own for each: one that is raised in several threads collects tracebacks.
+    assert len({id(one) for one in errors}) == len({id(one.card) for one in errors}) == 6
+    assert all(one.__cause__ is not None for one in errors)
+    # What nobody expected is printed for whoever looks into it: once, not once per tab.
+    assert capsys.readouterr().err.count("RuntimeError: CANARY") == (code == "EMB-99")
+    b.new_round()
+    held.let_go[1].set()
+    assert getattr(b, name)()["n"] == 2
+
+
+def test_what_one_caller_does_to_a_card_no_other_sees(ctx_factory, monkeypatch, held):
+    monkeypatch.setattr(SHARED["metrics"], held)
+    held.fail[1] = SetupError("EMB-21", "The runtime didn't answer.", "Start it.")
+    held.open_all()
+    b = Bridge(ctx_factory())
+    b.new_round()
+    for _ in range(3):  # who read it, and who was given it
+        with pytest.raises(BridgeError) as caught:
+            b.metrics()
+        assert caught.value.card["code"] == "EMB-21"
+        caught.value.card.clear()
+    assert held.count == 1
+
+
+def test_a_read_that_ends_in_no_ordinary_way_leaves_nobody_waiting(
+    ctx_factory, monkeypatch, held, joined
+):
+    monkeypatch.setattr(SHARED["metrics"], held)
+    held.fail[1] = SystemExit(2)
+    b = Bridge(ctx_factory())
+    b.new_round()
+    asked = ask_together(b, "metrics", held, joined)
+    held.let_go[0].set()
+    assert [type(one.exception(WAIT)) for one in asked] == [SystemExit] * 5
+
+
+def test_only_who_asks_for_the_same_waits_for_a_shared_read(ctx_factory, monkeypatch, held):
+    monkeypatch.setattr(SHARED["metrics"], held)
+    monkeypatch.setattr(SHARED["status"], lambda ctx, deps=None: {"status": True})
+    b = Bridge(ctx_factory())
+    b.new_round()
+    metrics = in_a_thread(b.metrics)
+    assert held.began[0].wait(WAIT)
+    assert in_a_thread(b.status).result(WAIT) == {"status": True}
+    in_a_thread(b.new_round).result(WAIT)  # the event loop calls this: it may never block
+    assert not metrics.done()
+
+
+@pytest.mark.parametrize("name", SHARED)
+def test_before_the_first_round_every_call_reads_for_itself(ctx_factory, monkeypatch, held, name):
+    monkeypatch.setattr(SHARED[name], held)
+    held.open_all()
+    b = Bridge(ctx_factory())
+    assert [getattr(b, name)()["n"] for _ in range(3)] == [1, 2, 3]
+
+
+# ---- the app leaves while something is read ----------------------------------------------
+
+ONLY_READ = {
+    "findings": ("findings.collect_findings", ()),
+    "plan": ("plan.build_install_plan", ()),
+    "status": ("bundle.status_document", ()),
+    "metrics": ("metrics.collect", ()),
+    "news": ("code_news.look", ()),
+    "settings": ("settings.view", ()),
+    "prepare": ("pending.prepare_approval", ("some-id",)),
+    "bundle": ("bundle.build_bundle", ()),
+    "logs": ("bundle.logs_report", ("qdrant", 10)),
+}
+CHANGE = {
+    "set_setting": ("settings.set_value", ("ui.theme", "phosphor")),
+    "approve": ("pending.apply_prepared", (None,)),
+    "reject": ("pending.reject", ("some-id",)),
+}
+
+
+@pytest.mark.parametrize("name", [*ONLY_READ, *CHANGE, "uninstall_list"])
+def test_only_what_reads_is_ended_with_the_app(ctx_factory, monkeypatch, name):
+    """A change that is going keeps its own rules: it is never among what the app ends."""
+    where, args = {**ONLY_READ, **CHANGE, "uninstall_list": ("", ())}[name]
+    where = f"installer.engine.{where}" if where else "installer.uninstall.survey"
+    started = []
+
+    def engine(given, *_args, **_how):
+        getattr(given, "run", given)(["program"])
+        raise RuntimeError("the engine got this far")
+
+    monkeypatch.setattr(where, engine)
+    ctx = ctx_factory(run=lambda _cmd, **how: started.append(how) or RunResult(0, "", ""))
+    door = Bridge(ctx)
+    with pytest.raises(BridgeError):
+        getattr(door, name)(*args)
+    [how] = started
+    changes_something = name in CHANGE
+    assert (how.get("among") is None) == changes_something
+    assert bool(how.get("own_session")) != changes_something
+
+    door.end_reads()
+    with pytest.raises(BridgeError if changes_something else asyncio.CancelledError):
+        getattr(door, name)(*args)
+    assert len(started) == (2 if changes_something else 1)
+
+
+def test_the_clipboard_tool_outlives_the_app(ctx_factory, monkeypatch):
+    """On Linux it stays there to hand the text over, so it isn't one of the readings."""
+    given = []
+    monkeypatch.setattr("installer.engine.bundle.build_bundle", lambda _ctx, deps=None: "text")
+    monkeypatch.setattr(
+        "installer.engine.bundle.copy_to_clipboard", lambda ctx, _text: given.append(ctx) or True
+    )
+    ctx = ctx_factory()
+    Bridge(ctx).bundle()
+    assert given == [ctx]
+
+
+def test_everyone_who_waits_for_a_shared_read_is_let_go(ctx_factory, monkeypatch, held, joined):
+    monkeypatch.setattr(SHARED["status"], held)
+    held.fail[1] = reading.Left()
+    door = Bridge(ctx_factory())
+    door.new_round()
+    callers = [in_a_thread(door.status) for _ in range(3)]
+    assert joined.wait_for(2)
+    held.open_all()
+    for caller in callers:
+        assert isinstance(caller.exception(WAIT), asyncio.CancelledError)

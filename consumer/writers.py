@@ -12,12 +12,16 @@ from collections.abc import Generator, Iterable, Iterator
 from typing import Any
 
 from arango.exceptions import (
+    AQLQueryExecuteError,
     ArangoError,
     ArangoServerError,
     CollectionListError,
     DocumentCountError,
 )
+from arango.http import DefaultHTTPClient
 from qdrant_client import models as qmodels
+from requests import Session
+from requests.exceptions import Timeout
 
 from consumer import qdrant_key
 from embeddington.errors import EmbeddingtonError
@@ -28,6 +32,11 @@ _ERR_COLLECTION_NOT_FOUND = 1203
 _ERR_DATABASE_NOT_FOUND = 1228
 QDRANT_TIMEOUT = 300  # seconds per Qdrant call: a large release's delete or scroll page is slow
 ARANGO_TIMEOUT = 1800  # seconds per ArangoDB call: a slow computer needs minutes to read a release
+# A reader with a limit of its own: a query reads every edge of a release, so it gets longer than
+# a count. The server ends it a little before the reader gives up, and so never works for nobody.
+AQL_READ_TIMEOUT = 120
+AQL_READ_RUNTIME = 115
+_ERR_QUERY_KILLED = 1500
 AQL_CURSOR_TTL = 3600  # seconds an AQL cursor lives between batches: a release walk is long
 
 # Fields the store owns; a read-modify-write must not send them back.
@@ -139,7 +148,7 @@ def _is_absence(exc: ArangoServerError) -> bool:
     )
 
 
-def arango_client(url: str):
+def arango_client(url: str, *, timeout: int | None = None):
     """Make the client for an ArangoDB server; every connection to one is made here.
 
     A query that isn't streamed answers only when its whole result is ready, and that grows
@@ -148,13 +157,62 @@ def arango_client(url: str):
 
     Args:
         url: Base URL of the ArangoDB server.
+        timeout: Seconds after which a call has failed, for a caller that only reads and has
+            someone waiting. A query gets ``AQL_READ_TIMEOUT`` instead. The library would send
+            a GET without an answer twelve times, each with the whole limit, so such a client
+            asks once. What runs out raises `LateAnswer`.
 
     Returns:
-        An ``ArangoClient`` whose requests may each take ``ARANGO_TIMEOUT`` seconds.
+        An ``ArangoClient`` whose requests may each take ``ARANGO_TIMEOUT`` seconds, or
+        ``timeout`` when that is given.
     """
     from arango import ArangoClient
 
-    return ArangoClient(hosts=url, request_timeout=ARANGO_TIMEOUT)
+    how: dict[str, Any] = {"request_timeout": ARANGO_TIMEOUT}
+    if timeout is not None:
+        how = {"http_client": _AskOnce(request_timeout=timeout), "resolver_max_tries": 1}
+    return ArangoClient(hosts=url, **how)
+
+
+class LateAnswer(Timeout):
+    """ArangoDB didn't answer a reader in time.
+
+    Attributes:
+        seconds: How long it had.
+    """
+
+    def __init__(self, seconds: float) -> None:
+        """Keep the limit.
+
+        Args:
+            seconds: How long it had.
+        """
+        super().__init__(f"ArangoDB didn't answer within {seconds:g} seconds")
+        self.seconds = seconds
+
+
+class _AskOnce(DefaultHTTPClient):
+    """The library's HTTP client without its retries."""
+
+    def create_session(self, host: str) -> Session:
+        """Return a session that sends each request once."""
+        return _ReaderSession()
+
+
+class _ReaderSession(Session):
+    """Gives a query its longer limit, and says of what ran out how long it had.
+
+    A connection that isn't made in time counts too. The library would take it for a refused
+    one, and its error doesn't say which it was.
+    """
+
+    def request(self, method, url, *args, **how):
+        if method.lower() == "post" and url.endswith("/_api/cursor"):
+            how["timeout"] = AQL_READ_TIMEOUT
+        try:
+            return super().request(method, url, *args, **how)
+        except Timeout as exc:
+            raise LateAnswer(how["timeout"]) from exc
 
 
 class QdrantConsumerWriter:
@@ -167,7 +225,7 @@ class QdrantConsumerWriter:
         self._collection = collection
 
     @classmethod
-    def connect(cls, url, collection):
+    def connect(cls, url, collection, *, timeout=QDRANT_TIMEOUT):
         """Construct from a URL (the user's local Qdrant).
 
         The client gets an explicit ``QDRANT_TIMEOUT``: the library's default is a few seconds,
@@ -176,11 +234,12 @@ class QdrantConsumerWriter:
         Args:
             url: Base URL of the Qdrant instance (e.g. "http://localhost:6333").
             collection: Name of the Qdrant collection to write to.
+            timeout: Seconds one call may take.
 
         Returns:
             A QdrantConsumerWriter connected to the given collection.
         """
-        return cls(qdrant_key.library_client(url, timeout=QDRANT_TIMEOUT), collection)
+        return cls(qdrant_key.library_client(url, timeout=timeout), collection)
 
     @property
     def collection(self):
@@ -459,7 +518,11 @@ class ArangoConsumerWriter:
     these for a v3 install.
     """
 
-    def __init__(self, db, *, entities="entities_v2", relationships="relationships_v2"):
+    def __init__(
+        self, db, *, entities="entities_v2", relationships="relationships_v2", max_runtime=None
+    ):
+        # Seconds after which the server ends a query (None: when it is done).
+        self._max_runtime = max_runtime
         # db.collection() is LAZY in python-arango (no server round-trip), so holding these
         # handles says nothing about whether the database or collections actually exist.
         # Keep the db handle too: it is the only way to ask (has_collection).
@@ -499,6 +562,7 @@ class ArangoConsumerWriter:
         *,
         entities="entities_v2",
         relationships="relationships_v2",
+        timeout=None,
     ):
         """Construct from a URL (the user's local Arango).
 
@@ -510,14 +574,16 @@ class ArangoConsumerWriter:
             entities: Name of the entities collection (default: the pre-cutover v2 name).
             relationships: Name of the relationships collection (default: the
                 pre-cutover v2 name).
+            timeout: As `arango_client` takes it.
 
         Returns:
             An ArangoConsumerWriter connected to the given database.
         """
         return cls(
-            arango_client(url).db(db_name, username=username, password=password),
+            arango_client(url, timeout=timeout).db(db_name, username=username, password=password),
             entities=entities,
             relationships=relationships,
+            max_runtime=None if timeout is None else AQL_READ_RUNTIME,
         )
 
     def entity_count(self) -> int:
@@ -767,12 +833,19 @@ class ArangoConsumerWriter:
         (the caller breaks off, raises, or drops the generator). A long ``ttl`` would
         otherwise keep a stopped walk's computed result on the server for up to an hour.
         """
-        cursor = self._db.aql.execute(
-            query,
-            bind_vars={"@col": collection, **bind},
-            stream=False,
-            ttl=AQL_CURSOR_TTL,
-        )
+        limit = {} if self._max_runtime is None else {"max_runtime": self._max_runtime}
+        try:
+            cursor = self._db.aql.execute(
+                query,
+                bind_vars={"@col": collection, **bind},
+                stream=False,
+                ttl=AQL_CURSOR_TTL,
+                **limit,
+            )
+        except AQLQueryExecuteError as exc:
+            if limit and exc.error_code == _ERR_QUERY_KILLED:
+                raise LateAnswer(self._max_runtime) from exc
+            raise
         try:
             # Not ``yield from``: on an early stop that would call ``cursor.close()`` itself,
             # without ``ignore_missing``, before the ``finally`` closes it again.

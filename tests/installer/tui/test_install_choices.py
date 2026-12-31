@@ -432,12 +432,10 @@ def test_change_button_opens_runtime_picker_and_records_the_pick():
             assert app.screen.query_one(f"#change-{qid}", Button)
         await focus_and_press(pilot, app.screen.query_one("#change-runtime"), "enter")
         await wait_until(pilot, lambda: on_top(app, RuntimePicker))
-        assert isinstance(app.screen, RuntimePicker)
         await press_within(pilot, "down", "enter")
         await wait_until(
             pilot, lambda: on_top(app, ChoicesScreen) and "runtime" in app.screen.given
         )
-        assert isinstance(app.screen, ChoicesScreen)
         assert "Install Colima" in texts(app)
         await press_install(pilot, app)
         assert app.results[0]["runtime"] == "install:colima"
@@ -455,7 +453,6 @@ def test_picker_modal_escape_changes_nothing():
         await wait_until(pilot, lambda: on_top(app, RuntimePicker))
         await press_within(pilot, "escape")
         await wait_until(pilot, lambda: on_top(app, ChoicesScreen))
-        assert isinstance(app.screen, ChoicesScreen)
         await press_install(pilot, app)
         assert app.results[0].given == set()
 
@@ -499,15 +496,14 @@ def test_next_and_back_navigation_under_timeout():
     async def scenario(pilot):
         await wait_until(pilot, lambda: on_top(app, WelcomeScreen))
         await settle(pilot)
-        assert isinstance(app.screen, WelcomeScreen)
+        await wait_until(pilot, lambda: on_top(app, WelcomeScreen))
         assert isinstance(app.screen_stack[0], InstallFlow)
         await focus_and_press(pilot, app.screen.query_one("#next"), "enter")
         await wait_until(pilot, lambda: on_top(app, ChoicesScreen))
         await settle(pilot)
-        assert isinstance(app.screen, ChoicesScreen)
+        await wait_until(pilot, lambda: on_top(app, ChoicesScreen))
         await press_within(pilot, "escape")
         await wait_until(pilot, lambda: on_top(app, WelcomeScreen))
-        assert isinstance(app.screen, WelcomeScreen)
         await focus_and_press(pilot, app.screen.query_one("#next"), "enter")
         await wait_until(pilot, lambda: on_top(app, ChoicesScreen))
         await settle(pilot)
@@ -565,7 +561,7 @@ def test_odd_questions_never_break_the_screen():
 
     async def scenario(pilot):
         await settle(pilot)
-        assert isinstance(app.screen, ChoicesScreen)
+        await wait_until(pilot, lambda: on_top(app, ChoicesScreen))
         ids = [r.question_id for r in app.screen.query(".choice-row")]
         assert ids[-5:] == [
             "no_options",
@@ -599,10 +595,8 @@ def test_picker_with_odd_options_opens_without_crashing():
         await settle(pilot)
         await focus_and_press(pilot, app.screen.query_one("#change-runtime"), "enter")
         await wait_until(pilot, lambda: on_top(app, RuntimePicker))
-        assert isinstance(app.screen, RuntimePicker)
         await press_within(pilot, "escape")
         await wait_until(pilot, lambda: on_top(app, ChoicesScreen))
-        assert isinstance(app.screen, ChoicesScreen)
 
     run_app(app, scenario)
 
