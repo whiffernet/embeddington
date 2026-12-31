@@ -2760,28 +2760,33 @@ def _pip_waits_for(rig, *, then="exit 0"):
     (rig.stubs / "pause").symlink_to(shutil.which("true"))
 
 
-def _start(rig, script=_INSTALL_SH):
-    return subprocess.Popen(
-        [_BASH, str(script), "--yes"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-        env=rig.env, cwd=rig.root, start_new_session=True,
-    )  # fmt: skip
+def _start(rig, name, script=_INSTALL_SH):
+    """Start a launcher; what it says is in ``said``, a file, so that no reading can hang."""
+    said = rig.root / f"{name}.txt"
+    with said.open("w") as out:
+        proc = subprocess.Popen(
+            [_BASH, str(script), "--yes"], stdin=subprocess.DEVNULL, stdout=out,
+            stderr=subprocess.STDOUT, env=rig.env, cwd=rig.root, start_new_session=True,
+        )  # fmt: skip
+    proc.said = said
+    return proc
 
 
 def _until(reached, *procs):
-    end = time.monotonic() + 60
+    end = time.monotonic() + 30
     while not reached():
-        assert time.monotonic() < end, "it never got there"
-        assert all(p.poll() is None for p in procs), [p.communicate()[0] for p in procs]
+        assert time.monotonic() < end, [p.said.read_text() for p in procs]
+        assert all(p.poll() is None for p in procs), [p.said.read_text() for p in procs]
         time.sleep(0.02)
 
 
-def _read_until(proc, words):
-    said = ""
-    while words not in said:
-        line = proc.stdout.readline()
-        assert line, said
-        said += line
-    return said
+def _says_it_waits(proc):
+    _until(lambda: _WAITS in proc.said.read_text(), proc)
+
+
+def _ended(proc):
+    proc.wait(60)
+    return proc.said.read_text()
 
 
 _WAITS = "Another installer is setting up embeddington. Waiting for it, for up to 15 minutes ..."
@@ -2790,29 +2795,28 @@ _WAITS = "Another installer is setting up embeddington. Waiting for it, for up t
 @contextlib.contextmanager
 def _two(rig, second=_INSTALL_SH):
     """The first launcher in the middle of its pip, and a second one started beside it."""
-    first = _start(rig)
+    first = _start(rig, "first")
     procs = [first]
     try:
         _until((rig.stubs / "first").exists, first)
-        procs.append(_start(rig, second))
+        procs.append(_start(rig, "second", second))
         yield procs
     finally:
         (rig.stubs / "go").touch()
         for proc in procs:
             proc.kill()
             proc.wait(30)
-            proc.stdout.close()
 
 
 def test_of_two_launchers_one_builds_and_the_other_waits_for_it(tmp_path):
     rig = _second_start_rig(tmp_path, venv=False)
     _pip_waits_for(rig)
     with _two(rig) as (first, second):
-        said = _read_until(second, _WAITS)
+        _says_it_waits(second)
         assert len(_logged(rig, "venv")) == 1
         (rig.stubs / "go").touch()
-        assert "Waiting for it" not in first.communicate(timeout=60)[0]
-        said += second.communicate(timeout=60)[0]
+        assert "Waiting for it" not in _ended(first)
+        said = _ended(second)
     assert (first.returncode, second.returncode) == (0, 0), said
     assert len(_logged(rig, "venv")) == 1 and "Setting up the Python environment" not in said
     assert _logged(rig, "embeddington") == ["--yes", "--yes"]  # both went on to the wizard
@@ -2824,11 +2828,11 @@ def test_the_one_that_waited_builds_when_the_first_did_not_finish(tmp_path, how)
     rig = _second_start_rig(tmp_path, venv=False)
     _pip_waits_for(rig, then="exit 1")
     with _two(rig) as (first, second):
-        said = _read_until(second, _WAITS)
+        _says_it_waits(second)
         if how == "is killed":
             first.kill()  # its pip ends a moment later
         (rig.stubs / "go").touch()
-        said += second.communicate(timeout=60)[0]
+        said = _ended(second)
     assert first.returncode != 0 and second.returncode == 0, said
     assert len(_logged(rig, "venv")) == 2 and _logged(rig, "embeddington") == ["--yes"]
 
@@ -2841,7 +2845,7 @@ def test_the_one_that_waits_gives_up_in_the_end(tmp_path):
     impatient = tmp_path / "impatient.sh"
     impatient.write_text(text.replace("\nBUILD_WAIT_MINUTES=15\n", "\nBUILD_WAIT_MINUTES=0\n"))
     with _two(rig, impatient) as (first, second):
-        said = second.communicate(timeout=60)[0]
+        said = _ended(second)
         assert second.returncode == 1 and "[EMB-94]" in said
         assert first.poll() is None and len(_logged(rig, "venv")) == 1
 
