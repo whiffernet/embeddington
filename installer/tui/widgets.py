@@ -340,7 +340,9 @@ STEP_MARKS: dict[str | None, tuple[str, str]] = {
 class KeyBar(Footer):
     """The key bar, with whole hints only: one that doesn't fit is left out, never cut.
 
-    A key without a hint works as before, and the palette's list of keys still names it.
+    A key without a hint works as before, and the palette's list of keys still names it. A bar
+    that holds anything but single hints (grouped keys, or what a later Textual puts there)
+    stays as Textual makes it.
     """
 
     def __init__(self, *, first_out: tuple[str, ...] = ()) -> None:
@@ -355,9 +357,11 @@ class KeyBar(Footer):
 
     def compose(self) -> ComposeResult:
         """The hints of the keys that work now, as far as they fit."""
-        hints = list(super().compose())
+        hints = []
+        for hint in super().compose():  # one by one: Textual puts each into the group it is in
+            hints.append(hint)
+            yield hint
         self._leave_out(hints)
-        yield from hints
 
     def on_resize(self) -> None:
         """Another width has room for other hints."""
@@ -365,6 +369,10 @@ class KeyBar(Footer):
 
     def _leave_out(self, hints: Iterable[Widget]) -> None:
         """Show every hint of ``hints`` that has room and hide the others."""
+        hints = list(hints)
+        needs = ("key_display", "description", "action")
+        if not all(isinstance(getattr(hint, name, None), str) for hint in hints for name in needs):
+            return
         room, keys = self.size.width, []
         for hint in hints:
             # A space on each side of the key and one after its words. The palette's hint stands

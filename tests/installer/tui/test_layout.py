@@ -5,13 +5,16 @@ bigger one. Widths and heights are read from the drawn screen, on the demo's mad
 """
 
 import pytest
+from textual.app import App
+from textual.binding import Binding
 from textual.widgets import Footer, TabbedContent
-from textual.widgets._footer import FooterKey
+from textual.widgets._footer import FooterKey, FooterLabel, KeyGroup
 
 from installer.tui.app import EmbeddingtonApp
 from installer.tui.control import NAV, ControlCenter
 from installer.tui.control.common import CountsChanged
 from installer.tui.demo import FakeBridge, FakeFlowRunner
+from installer.tui.widgets import KeyBar
 from tests.installer.tui.conftest import (
     on_top,
     press_within,
@@ -117,6 +120,47 @@ def test_a_key_without_a_hint_still_works():
         await wait_until(pilot, lambda: bool(app.screen.query("#theme-list")))
 
     run_app(app, scenario, size=(80, 24))
+
+
+def test_a_key_bar_with_grouped_keys_stays_as_textual_makes_it():
+    """A group's parts aren't single hints to weigh: the bar is left alone, never broken."""
+    move = Binding.Group("Move", compact=True)
+
+    class Grouped(App):
+        BINDINGS = [
+            Binding("j", "down", "Down", group=move),
+            Binding("k", "up", "Up", group=move),
+            Binding("x", "extra", "A hint that has no room in a window this narrow"),
+        ]
+
+        def __init__(self, bar):
+            super().__init__()
+            self.bar = bar
+
+        def compose(self):
+            yield self.bar
+
+        def action_down(self):
+            """Nothing: a key needs an action to be shown."""
+
+        action_up = action_extra = action_down
+
+    def parts(bar):
+        return [(type(w).__name__, type(w.parent) is KeyGroup, w.display) for w in bar.query("*")]
+
+    seen = {}
+    for bar in (Footer(), KeyBar()):
+
+        async def scenario(pilot, bar=bar):
+            await wait_until(pilot, lambda: bool(bar.query(FooterLabel)) and ready(bar))
+            before = parts(bar)
+            await pilot.resize_terminal(30, 10)
+            await pilot.pause()
+            seen[type(bar)] = (before, parts(bar))
+
+        run_app(Grouped(bar), scenario, size=(40, 10))
+    assert seen[KeyBar] == seen[Footer]
+    assert ("FooterKey", True, True) in seen[KeyBar][0]
 
 
 def test_the_nine_tab_labels_fit_in_80_columns():
