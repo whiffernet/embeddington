@@ -1065,10 +1065,11 @@ def _retiring_line(result):
 def _feed_ended(day, today=None):
     """Whether the single-release feed's last day ``day`` (ISO) has come (#18).
 
-    The same test as the doctor's ``feed`` row and the Claude tools' notice: the day itself
-    counts as passed. A date that can't be read hasn't.
+    The receipt and the doctor's ``feed`` row go by it, and the app's notice counts the same
+    way: from the date where the person is, and the day itself counts as passed. A date that
+    can't be read hasn't.
     """
-    today = today or datetime.now(timezone.utc).date()
+    today = today or datetime.now(timezone.utc).astimezone().date()
     try:
         return date.fromisoformat(day) <= today
     except (TypeError, ValueError):

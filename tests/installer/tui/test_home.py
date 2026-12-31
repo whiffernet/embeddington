@@ -1,6 +1,7 @@
 """The control center shell and its Home tab: panels, failing reads, keys, update and bundle."""
 
 import threading
+import time
 from datetime import date, datetime, timezone
 
 import pytest
@@ -974,6 +975,48 @@ def test_retire_notice_agrees_with_the_health_check_on_whether_the_day_has_come(
     today = date.fromisoformat(day)
     notice = home_module.retire_notice("2027-03-10", today=today)
     assert ("retired on" in notice) == cli._feed_ended("2027-03-10", today)
+
+
+@pytest.fixture
+def in_zone(monkeypatch):
+    """Put this process in a time zone, by its POSIX name, and back in its own afterwards."""
+
+    def put(name):
+        monkeypatch.setenv("TZ", name)
+        time.tzset()
+
+    yield put
+    monkeypatch.undo()  # the zone from before first, then read it
+    time.tzset()
+
+
+@pytest.mark.parametrize(
+    "zone, instant, verb",
+    [
+        # 23:30 the evening before the last day, eight hours west: 07:30 of that day in UTC.
+        ("WEST8", datetime(2027, 3, 10, 7, 30, tzinfo=timezone.utc), "retires"),
+        # 00:30 of the last day, nine hours east: 15:30 the day before in UTC.
+        ("EAST-9", datetime(2027, 3, 9, 15, 30, tzinfo=timezone.utc), "retired"),
+    ],
+)
+def test_the_feeds_last_day_comes_with_the_date_where_the_person_is(
+    monkeypatch, in_zone, zone, instant, verb
+):
+    """In the app's notice and in the command's receipt and health check alike."""
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz)
+
+    in_zone(zone)
+    monkeypatch.setattr(home_module, "now", lambda: instant)
+    monkeypatch.setattr(cli, "datetime", Clock)
+    ended = verb == "retired"
+    assert f"feed {verb} on 2027-03-10" in home_module.retire_notice("2027-03-10")
+    assert cli._feed_ended("2027-03-10") == ended
+    line = cli._retiring_line({"mode": "diffs", "retires_on": "2027-03-10"})
+    assert ("stopped updating" in line) == ended
 
 
 def test_malformed_retire_date_shows_no_notice_and_a_past_one_says_retired(monkeypatch):

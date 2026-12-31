@@ -93,9 +93,9 @@ def today() -> date:
     """Today's date; tests replace it with a fixed one.
 
     Returns:
-        The current UTC date.
+        The date where the person is: a feed's last day comes with their own midnight.
     """
-    return now().date()
+    return now().astimezone().date()
 
 
 def retire_notice(value: Any, *, today: date | None = None) -> str | None:

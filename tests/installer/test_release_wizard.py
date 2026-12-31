@@ -8,7 +8,7 @@ is a recording fake (``tests.installer.test_cli``); nothing reaches a store or a
 
 import dataclasses
 import http.client
-from datetime import UTC, datetime, timedelta
+from datetime import date, timedelta
 
 import pytest
 from rich.console import Console
@@ -305,7 +305,7 @@ def test_a_proposal_that_cannot_be_queued_is_said_and_the_update_still_finishes(
 
 
 # The feed's last day, relative to today, so each test keeps its meaning as the days pass.
-TODAY = datetime.now(UTC).date()  # the day the receipt, the doctor and the tools go by
+TODAY = date.today()  # the day the receipt and the doctor go by: the date where the person is
 SOON = (TODAY + timedelta(days=90)).isoformat()
 PAST = (TODAY - timedelta(days=90)).isoformat()
 
