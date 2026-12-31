@@ -305,7 +305,7 @@ A baseline restore **replaces** your local collection rather than merging into i
 already stored is cleared first. Merging would leave the previous generation sitting alongside
 the new one, two copies of every document, and nobody wants that in their rug.
 
-## When a release's data is gone
+## When a release's data is gone or incomplete
 
 Every update of an install that holds releases looks whether your stores still hold something
 of each one. When Qdrant or ArangoDB has nothing of a release, for example because its volume was
@@ -313,10 +313,16 @@ removed, the update tells you. If you started it, at a terminal or with **Update
 app, it downloads that release again, and so does a **Repair**. Your other releases stay as
 they are.
 
-The nightly update downloads nothing for it, and neither does one that a script or Claude Code
-runs. It counts as failed with [EMB-44](troubleshooting.md#emb-44), and leaves adding the release
-again in `embeddington pending`. `embeddington status`, `embeddington check` and the app name the
-release too. A store that doesn't answer isn't taken for an empty one.
+The same goes for a release whose last add stopped part way, such as a download like that one
+when the disk filled up: it is incomplete until it is added again. A release whose last drop
+stopped is incomplete too, but there an update only tells you. Drop it again, or add it again to
+keep it.
+
+The nightly update downloads nothing for them, and neither does one that a script or Claude Code
+runs. It counts as failed with [EMB-44](troubleshooting.md#emb-44), and leaves adding the
+release again in `embeddington pending`. `embeddington status`, `embeddington check`,
+`embeddington releases list` and the app name the release too, with what to do. A store that
+doesn't answer isn't taken for an empty one.
 
 ## What it prints
 
@@ -331,7 +337,7 @@ line per release; a release that failed gets its error card after the receipt:
   Stack, index, and settings already current.
 ```
 
-A release can also read `added`, `its data was gone from the stores, so it was downloaded
+A release can also read `added`, `its data was gone or incomplete, so it was downloaded
 again`, `incomplete, so it needs adding again`, `no longer offered` or `failed`.
 
 The single-release updater, `embeddington-consume update`, prints its own summary. Its
