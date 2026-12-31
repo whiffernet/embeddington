@@ -1364,3 +1364,67 @@ def test_an_answered_install_has_no_warnings_from_the_check_before_claude_deskto
     b.deps["smoke_test_server"] = lambda: ("deps", "no module named mcp")
     result = apply(b, "claude_desktop=extension", *QUIET)
     assert (result["exit_code"], result["warnings"]) == (0, [])
+
+
+# --- answers to questions that aren't asked here ---------------------------------------------
+
+
+def shell(b, *, claude=True, path="/usr/bin"):
+    """The same machine from another shell: its PATH, and whether it finds Claude Code."""
+    env = {**b.ctx.env, "SHELL": "/bin/zsh", "PATH": path}
+    which = b.ctx.which
+    b.ctx = dataclasses.replace(
+        b.ctx, env=env, which=lambda name: which(name) if claude or name != "claude" else None
+    )
+    return b
+
+
+def on_path(b):
+    return f"{b.ctx.home / '.local' / 'bin'}:/usr/bin"
+
+
+@pytest.mark.parametrize("claude", [True, False])
+@pytest.mark.parametrize("found", [True, False])
+def test_an_answer_that_another_shell_does_not_ask_for_is_left_out(box, claude, found):
+    b = box()
+    shell(b, claude=claude, path=on_path(b) if found else "/usr/bin")
+    doc = plan_doc(b)
+    asked = {q["id"] for q in doc["questions"]}
+    assert ("claude_code" in asked, "path_entry" in asked) == (claude, not found)
+    got = plan.parse_answers(doc, ["claude_code=yes", "path_entry=yes", "updates=off"])
+    left = {} if claude else {"claude_code": "yes"}
+    left |= {"path_entry": "yes"} if found else {}
+    assert got.left_out == left
+    assert set(got) == asked and got.given == {"claude_code", "path_entry", "updates"} - set(left)
+    receipt = plan.apply_install(b.ctx, doc, got, deps=b.deps)["receipt"]
+    said = [line for line in receipt if line.startswith("Left out")]
+    assert len(said) == (1 if left else 0)
+    for qid in left:
+        assert qid in said[0]
+    if not claude:
+        assert "Claude Code wasn't found" in said[0]
+
+
+def test_an_answer_for_claude_desktop_is_left_out_where_it_is_not_found(box):
+    b = box()
+    got = plan.parse_answers(plan_doc(b), ["claude_desktop=extension"])
+    assert got.left_out == {"claude_desktop": "extension"} and "claude_desktop" not in got
+
+
+@pytest.mark.parametrize("bad", ["claude_code=maybe", "path_entry=extension", "claude_desktop=yes"])
+def test_a_wrong_value_is_refused_also_where_its_question_is_not_asked(box, bad):
+    b = box()
+    shell(b, claude=False, path=on_path(b))
+    with pytest.raises(SetupError) as exc:
+        plan.parse_answers(plan_doc(b), [bad])
+    assert exc.value.code == "EMB-73" and bad.partition("=")[2] in exc.value.friendly
+
+
+def test_what_may_be_left_out_takes_what_its_question_takes(box, monkeypatch):
+    """The values are kept apart from the questions, as the question isn't there to ask."""
+    b = box(platform="darwin", have=("claude", "brew"))
+    shell(b)
+    (b.ctx.home / "Applications" / "Claude.app").mkdir(parents=True)
+    asked = {q["id"]: [o["value"] for o in q["options"]] for q in plan_doc(b)["questions"]}
+    known = {qid: list(values) for qid, (values, _why) in plan.SOMETIMES_ASKED.items()}
+    assert known == {qid: asked.get(qid) for qid in known}

@@ -511,8 +511,11 @@ def install_background_verb(args, ctx):
         try:
             _, answers = _checked_answers(args, ctx)
             plan.check_folder(ctx, answers, answers.given)
-            # Only what was answered: the run tells its own defaults from answers.
-            given = {k: v for k, v in answers.items() if k in answers.given}
+            # Only what was answered: the run tells its own defaults from answers. What this
+            # shell doesn't ask stays in, as the next one may, and the run says it left it out.
+            given = {k: v for k, v in answers.items() if k in answers.given} | answers.left_out
+            if "install_dir" in given:  # it may be relative to the folder this shell is in
+                given["install_dir"] = str(ctx.repo_root)
             copy = background.place_in(ctx.state_dir()) / "answers.json"
 
             def keep(_place):

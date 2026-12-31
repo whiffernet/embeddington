@@ -843,9 +843,10 @@ wouldn't help: the message says what it needs before it answers, such as opening
 ### EMB-73 — answers don't match the plan
 
 The answers you supplied don't fit the install plan: one answers a question the plan
-doesn't ask, one isn't a choice the plan offers, one is the wrong kind of value, or the
+doesn't have, one isn't a choice the plan offers, one is the wrong kind of value, or the
 install folder named isn't the embeddington folder you ran it from. The message names the
-question. A question you leave out takes the plan's default answer. Look at the plan
+question. An answer about Claude or your PATH where that isn't asked is no error: it is left
+out. A question you leave out takes the plan's default answer. Look at the plan
 again with `embeddington install --plan` and answer only what it asks.
 
 The one-line installer also stops here when the answers file or the install folder starts

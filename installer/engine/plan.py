@@ -561,6 +561,14 @@ _TIME_ANSWER = "updates_time"
 _NIGHTLY_ANSWERS = ("updates", _TIME_ANSWER)  # what the schedule comes from
 _FOLDER_ANSWER = "install_dir"
 _RELEASES_ANSWER = "releases"
+# Questions that are asked only where there is something to ask about, which another shell may
+# see differently: what each takes, and why it isn't asked. ``mode`` isn't one: to repair or
+# update what isn't there must not become an install.
+SOMETIMES_ASKED = {
+    "claude_code": (("yes", "no"), "Claude Code wasn't found"),
+    "claude_desktop": (("extension", "config", "no"), "Claude Desktop wasn't found"),
+    "path_entry": (("yes", "no"), "there is nothing to add to your PATH"),
+}
 _RELEASE_NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
 
@@ -571,17 +579,21 @@ class Answers(dict):
         given: The question ids the caller answered; every other answer came from the
             plan's defaults. A change a person rejected before is proposed again only for
             an answer the caller gave.
+        left_out: ``{question id: answer}`` of the answers that were given to a question the
+            plan doesn't ask here (`SOMETIMES_ASKED`). They aren't among the answers.
     """
 
-    def __init__(self, values, given):
+    def __init__(self, values, given, left_out=None):
         """Create the answers.
 
         Args:
             values: ``{question id: answer}``.
             given: The ids the caller answered.
+            left_out: The answers that aren't used here, by question id.
         """
         super().__init__(values)
         self.given = frozenset(given)
+        self.left_out = dict(left_out or {})
 
 
 def _mismatch(friendly, fix):
@@ -624,6 +636,10 @@ def _answers_from_items(items):
     return found
 
 
+def _not_an_answer(qid, value, choices):
+    return _mismatch(f"{value!r} isn't an answer to {qid}.", f"Answer {qid} with {choices}.")
+
+
 def _checked(question, value):
     """The answer to ``question`` as it will be used; EMB-73 when it isn't one it takes."""
     qid = question["id"]
@@ -641,7 +657,7 @@ def _checked(question, value):
         if names and all(n in allowed and n != "all" for n in names):
             return ",".join(names)
         choices = f"all, one release, or releases joined by commas ({', '.join(allowed[1:])})"
-    raise _mismatch(f"{value!r} isn't an answer to {qid}.", f"Answer {qid} with {choices}.")
+    raise _not_an_answer(qid, value, choices)
 
 
 def _releases_words(value):
@@ -683,16 +699,19 @@ def parse_answers(plan, items=None, path=None):
         24-hour time (stored as ``HH:MM``), ``install_dir`` any folder, and ``releases``
         ``all`` or offered names joined by commas (any well-formed names when the plan
         doesn't ask it, since the install checks them against the index); every other
-        answer must be one of its question's options.
+        answer must be one of its question's options. An answer to a question that this
+        shell doesn't ask (`SOMETIMES_ASKED`) is in ``left_out`` instead: the answers may
+        come from a run that another shell started.
 
     Raises:
-        SetupError: EMB-73 for a question the plan doesn't ask, an answer that isn't one
-            of its options, a malformed item, or a file that isn't a JSON object of text.
+        SetupError: EMB-73 for a question the plan doesn't know, a ``mode`` it doesn't ask
+            for, an answer that isn't one of its question's options, a malformed
+            item, or a file that isn't a JSON object of text.
     """
     questions = {q["id"]: q for q in plan["questions"]}
     raw = _answers_from_file(path) if path is not None else {}
     raw.update(_answers_from_items(items))
-    answers = {}
+    answers, left_out = {}, {}
     for key, value in raw.items():
         if key == _FOLDER_ANSWER:
             # Always accepted: the launcher asks it before the clone exists, and
@@ -710,6 +729,11 @@ def parse_answers(plan, items=None, path=None):
             # it now reads as existing) can still be a fresh install that adds what was
             # answered. The names are checked against the index when it is read.
             answers[key] = _releases_words(value)
+        elif key in SOMETIMES_ASKED:
+            allowed, _why = SOMETIMES_ASKED[key]
+            if value not in allowed:
+                raise _not_an_answer(key, value, f"one of: {', '.join(allowed)}")
+            left_out[key] = value
         else:
             answerable = [*questions, *([] if _FOLDER_ANSWER in questions else [_FOLDER_ANSWER])]
             raise _mismatch(
@@ -719,7 +743,7 @@ def parse_answers(plan, items=None, path=None):
     given = set(answers)
     for qid, question in questions.items():
         answers.setdefault(qid, question["default"])
-    return Answers(answers, given)
+    return Answers(answers, given, left_out)
 
 
 # --- apply --------------------------------------------------------------------------------
@@ -878,6 +902,13 @@ class _Job:
     def schedule_stuck(self, err):
         """Receipt a Mac's schedule that can't be changed from here: said, not a failed run."""
         self.receipt.append(f"{err.code}: {err.friendly} {err.fix}")
+
+
+def _say_left_out(job, left_out):
+    """Receipt, in one line, the answers to questions that aren't asked here."""
+    if left_out:
+        why = "; ".join(f"{qid} ({SOMETIMES_ASKED[qid][1]})" for qid in sorted(left_out))
+        job.receipt.append(f"Left out of your answers, as it isn't asked here: {why}.")
 
 
 def check_folder(ctx, answers, given):
@@ -1534,6 +1565,7 @@ def apply_install(ctx, plan, answers, *, deps=None, on_step=None):
     given = getattr(answers, "given", frozenset(answers))
     check_folder(ctx, answers, given)
     job = _Job(ctx, given)
+    _say_left_out(job, getattr(answers, "left_out", None))
     mode = answers.get("mode")
     argv = {"update": ["--update", "--yes"], "repair": ["--repair", "--yes"]}.get(mode, ["--yes"])
     steps, run, log = _wizard_steps(ctx, argv, deps)

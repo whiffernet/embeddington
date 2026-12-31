@@ -6,6 +6,7 @@ print, stream a child's output, raise a SetupError, or raise something nobody ex
 
 import dataclasses
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -1051,3 +1052,36 @@ def test_an_update_that_stops_before_the_check_has_no_warnings(machine, capfd):
 
 def _refuses(_console):
     raise SetupError("EMB-31", "no", "do")
+
+
+def _other_shell(m, monkeypatch, *, claude, found):
+    """The same machine, asked from a shell with another PATH."""
+    ours = m.ctx.home / ".local" / "bin"
+    env = {**m.ctx.env, "SHELL": "/bin/zsh", "PATH": f"{ours}:/usr/bin" if found else "/usr/bin"}
+
+    def which(name):
+        return "/usr/bin/claude" if claude and name == "claude" else None
+
+    ctx = dataclasses.replace(m.ctx, env=env, which=which)
+    monkeypatch.setattr(EngineContext, "production", classmethod(lambda cls, *a, **k: ctx))
+
+
+def test_the_command_to_go_on_is_accepted_in_another_shell(standin, capfd, monkeypatch, tmp_path):
+    """What the first shell asked, and what the other two don't, is kept for the next one."""
+    monkeypatch.chdir(ROOT)
+    _other_shell(standin, monkeypatch, claude=True, found=False)
+    argv = ["install", "--background", "--json", "--answer", "updates=off"]
+    argv += ["--answer", "claude_code=yes", "--answer", "path_entry=no"]
+    argv += ["--answer", f"install_dir={os.path.relpath(standin.ctx.repo_root)}"]
+    code, _, _ = run_json(argv, standin.deps, capfd)
+    assert code == 0
+    kept = json.loads(copy_of(standin).read_text())
+    assert (kept["claude_code"], kept["path_entry"]) == ("yes", "no")
+    monkeypatch.chdir(tmp_path)
+    for claude, found in ((False, True), (True, True), (False, False), (True, False)):
+        _, doc, _ = run_json(["stop", "--background", "--json"], standin.deps, capfd)
+        _other_shell(standin, monkeypatch, claude=claude, found=found)
+        argv = shlex.split(doc["run"]["go_on_with"])[1:]
+        code, again, _ = run_json([*argv, "--json"], standin.deps, capfd)
+        assert (code, again.get("error")) == (0, None), (claude, found)
+        assert json.loads(copy_of(standin).read_text()) == kept
