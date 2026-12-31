@@ -361,7 +361,8 @@ def test_install_sh_says_only_its_own_sentence_when_the_time_is_over(repos, held
     """bash itself would add a line with the whole command."""
     python = tmp_path / "python"
     python.write_text(
-        f'#!/bin/sh\nexec {sys.executable} -c "$(printf %s "$2" | sed "s/alarm(60)/alarm(1)/")"\n'
+        f"#!/bin/sh\nexec {sys.executable} -I -c "
+        '"$(printf %s "$3" | sed "s/alarm(60)/alarm(1)/")"\n'
     )
     python.chmod(0o755)
     repos.version({"a": "2\n"})
@@ -370,6 +371,23 @@ def test_install_sh_says_only_its_own_sentence_when_the_time_is_over(repos, held
     assert not done and repos.head() == old
     assert "Another update is still writing" in said
     assert "larm" not in said and "import" not in said
+
+
+@pytest.mark.parametrize("by", ["the folder", "PYTHONPATH"])
+def test_install_sh_runs_no_code_that_lies_around(repos, tmp_path, monkeypatch, by):
+    """It locks with Python, which would import a `signal.py` from where the person is."""
+    around, ran = tmp_path / "around", tmp_path / "ran"
+    around.mkdir()
+    for name in ("signal", "fcntl", "os"):
+        (around / f"{name}.py").write_text(f"open({str(ran)!r}, 'w').close()\n")
+    if by == "PYTHONPATH":
+        monkeypatch.setitem(repos.bare, "PYTHONPATH", str(around))
+    else:
+        monkeypatch.chdir(around)
+    repos.version({"a": "2\n"})
+    done, said = by_script(repos)
+    assert done and repos.as_published(), said
+    assert not ran.exists()
 
 
 def test_the_lock_is_held_while_git_applies_and_not_during_the_fetch(repos, ctx_factory):

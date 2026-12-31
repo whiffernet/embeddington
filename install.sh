@@ -114,7 +114,7 @@ newest_code() {
   while IFS= read -r -d '' name; do below+=(":($how)$name/"); done \
     < <(git -C "$1" diff-tree -r -z --no-renames --diff-filter=AD --name-only HEAD "$new")
   {
-    "$PY" -c 'import fcntl, os, signal
+    "$PY" -I -c 'import fcntl, os, signal
 signal.signal(signal.SIGALRM, lambda *_: os._exit(75)); signal.alarm(60)
 fcntl.flock(9, fcntl.LOCK_EX)' \
       || [ $? -ne 75 ] || { say "Another update is still writing in $1."; return 1; }
