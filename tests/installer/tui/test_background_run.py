@@ -259,7 +259,8 @@ def test_home_says_what_became_of_it_without_a_key(quick, ended, said):
         bridge.status_data["run"] |= ended
         bridge.background_data = None
         await wait_until(pilot, lambda: f"The update in the background {said}" in texts(notes_))
-        assert "is running in the background" not in texts(notes_)
+        gone = "is running in the background"  # what was drawn before goes a moment later
+        await wait_until(pilot, lambda: gone not in texts(notes_))
         # It isn't looked for any more.
         await wait_until(pilot, lambda: not home._inflight)
         looks = len(called(bridge, "background_run"))

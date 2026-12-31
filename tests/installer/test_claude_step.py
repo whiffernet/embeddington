@@ -772,7 +772,7 @@ def test_a_failed_legacy_migration_gives_emb51_and_never_touches_the_registratio
     con = console()
     got = claude_step.ensure_claude_wiring(con, run, tmp_path)
     assert got.error.code == "EMB-51" and con.file.getvalue() == ""  # its caller shows it
-    assert got == claude_step.WiringResult("failed", "not-run", "not-offered")
+    assert (got.deps, got.verify, got.registration) == ("failed", "not-run", "not-offered")
     assert _claude_cmds(run) == [], "no claude mcp remove or add"
     assert [c["cmd"][1:4] for c in run.calls] == [
         ["-P", "-c", "import fastmcp"],
