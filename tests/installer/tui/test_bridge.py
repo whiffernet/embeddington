@@ -16,7 +16,7 @@ from installer.runner import RunResult
 from installer.tui import bridge
 from installer.tui.bridge import Bridge, BridgeError, LineSink, quiet_context
 from installer.tui.demo import FakeBridge
-from tests.installer.conftest import FakeRun
+from tests.installer.conftest import FakeRun, Hangs
 from tests.installer.engine.conftest import FIXED_NOW
 from tests.installer.tui.conftest import WAIT, HeldReads
 from tests.installer.uninstall_box import Box
@@ -701,3 +701,12 @@ def test_everyone_who_waits_for_a_shared_read_is_let_go(ctx_factory, monkeypatch
     held.open_all()
     for caller in callers:
         assert isinstance(caller.exception(WAIT), asyncio.CancelledError)
+
+
+def test_a_change_whose_look_ran_out_of_time_says_what_did_not_answer(ctx_factory, monkeypatch):
+    ctx = ctx_factory(run=Hangs(lambda *_a, **_k: RunResult(0, "", ""), "crontab"))
+    monkeypatch.setattr(pending, "prepare_approval", lambda c, _id: c.run(["crontab", "-l"]))
+    with pytest.raises(BridgeError) as late:
+        Bridge(ctx).prepare("an-id")
+    assert late.value.card["code"] == "EMB-62"
+    assert late.value.card["summary"] == "Your crontab couldn't be read within 30 seconds."

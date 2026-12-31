@@ -15,6 +15,7 @@ then ends what was started for it.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import itertools
 
@@ -77,6 +78,39 @@ def ran_out(exc: BaseException) -> SetupError | None:
     return None if found is None else found[1]
 
 
+def _within(ctx, ask):
+    """``ctx`` whose ``run`` goes through ``ask(cmd, run)``, and always has a time limit."""
+
+    def run(cmd, *, timeout=None, **how):
+        how |= {"timeout": COMMAND_SECONDS if timeout is None else timeout, "own_session": True}
+        return ask(cmd, lambda: ctx.run(cmd, **how))
+
+    return dataclasses.replace(ctx, run=run)
+
+
+@contextlib.contextmanager
+def limited(ctx):
+    """For a document that can't do without an answer: it ends in the card of what ran out.
+
+    Args:
+        ctx: The EngineContext.
+
+    Yields:
+        The context to read with. Its programs have `COMMAND_SECONDS`, or the limit they are
+        called with, and no terminal.
+
+    Raises:
+        SetupError: What didn't answer in time.
+    """
+    try:
+        yield _within(ctx, lambda _cmd, ask: ask())
+    except Exception as exc:
+        late = ran_out(exc)
+        if late is None:
+            raise
+        raise late from exc
+
+
 class Reader:
     """Somebody who reads and may leave, such as the app. Only what reads belongs here."""
 
@@ -91,13 +125,15 @@ class Reader:
             ctx: The EngineContext.
 
         Returns:
-            One whose programs have no terminal and end when the reader leaves. After that
+            One whose programs have no terminal and end when the reader leaves, or after
+            `COMMAND_SECONDS` when they are called without a limit. Once the reader has left,
             nothing is asked through it any more: it raises `Left`.
         """
         programs = self._programs
 
-        def run(cmd, **how):
+        def run(cmd, *, timeout=None, **how):
             programs.go_on()
+            how |= {"timeout": COMMAND_SECONDS if timeout is None else timeout}
             return ctx.run(cmd, **{**how, "own_session": True, "among": programs})
 
         def http_get(*args, **how):
@@ -140,12 +176,7 @@ class Reading:
         Args:
             ctx: The EngineContext.
         """
-
-        def run(cmd, *, timeout=None, **how):
-            how |= {"timeout": COMMAND_SECONDS if timeout is None else timeout}
-            return self._ask([cmd[0]], lambda: ctx.run(cmd, **{**how, "own_session": True}))
-
-        self.ctx = dataclasses.replace(ctx, run=run)
+        self.ctx = _within(ctx, lambda cmd, ask: self._ask([cmd[0]], ask))
         self.store_seconds = STORE_SECONDS
         self.unavailable: dict[str, dict] = {}
         self._over: dict[str, Exception] = {}

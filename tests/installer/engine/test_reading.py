@@ -3,14 +3,16 @@
 The real step functions run here. Only the programs and the two stores' servers are played.
 """
 
+import dataclasses
 import json
 from pathlib import Path
 
 import pytest
 
 from installer import cli, command, mcp_env, network_access, runner, state, update_record
-from installer.engine import bundle, metrics, reading
+from installer.engine import bundle, code_news, findings, metrics, plan, reading, settings
 from installer.engine.context import EngineContext
+from installer.errors import SetupError
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun, Hangs, StoreWire
 
@@ -273,3 +275,60 @@ def test_a_reader_that_left_during_a_store_call_makes_no_other(machine, monkeypa
     with pytest.raises(reading.Left):
         read(reader.context(machine()[0]))
     assert {store for store, _limit in wire.asked} == {"Qdrant"}
+
+
+# ---- the settings, the news, the plan and the first look -------------------------------
+
+CRONTAB_LATE = "Your crontab couldn't be read within 30 seconds."
+
+
+def test_settings_say_which_values_are_unknown_when_the_crontab_hangs(machine):
+    healthy = {v.key: v for v in settings.view(machine()[0])}
+    ctx, run = machine("crontab")
+    shown = {v.key: v for v in settings.view(ctx)}
+    late = {key for key, v in shown.items() if v != healthy[key]}
+    assert late == {"updates.enabled", "updates.time"}
+    assert {(shown[k].value, shown[k].source, shown[k].evidence) for k in late} == {
+        ("unknown", "unknown", CRONTAB_LATE)
+    }
+    assert [cmd for cmd, *_ in run.calls].count("crontab -l") == 1  # nobody waits twice
+
+
+@pytest.mark.parametrize(
+    ("read", "hung", "code", "says"),
+    [
+        (code_news.look, "git", "EMB-99", "git didn't answer within 30 seconds."),
+        (lambda ctx: plan.build_install_plan(ctx, launcher=False), "crontab", "EMB-62",
+         CRONTAB_LATE),
+    ],
+    ids=["news", "plan"],
+)  # fmt: skip
+def test_a_document_that_cant_do_without_an_answer_says_what_did_not_come(
+    machine, monkeypatch, read, hung, code, says
+):
+    monkeypatch.setattr(plan, "_existing_install", lambda _findings: True)
+    ctx, run = machine(hung)
+    with pytest.raises(SetupError) as late:
+        read(ctx)
+    assert (late.value.code, late.value.friendly) == (code, says)
+    assert all(own for cmd, limit, own in run.calls if cmd.startswith(hung))
+
+
+def test_a_git_that_hangs_costs_the_first_look_only_its_version(machine, monkeypatch):
+    ctx, _run = machine()
+    monkeypatch.setattr(findings, "find_runtimes", lambda _ctx: [])
+    ctx = dataclasses.replace(
+        ctx,
+        which=lambda name: "/bin/git" if name == "git" else None,
+        run=Hangs(lambda *_a, **_k: RunResult(0, "", ""), "/bin/git"),
+    )
+    [git] = [f for f in findings.collect_findings(ctx) if f.key == "git"]
+    assert (git.state, git.value) == (findings.WARN, "didn't answer in time")
+
+
+def test_whatever_a_reader_reads_has_a_limit(ctx_factory):
+    ran = FakeRun()
+    ctx = reading.Reader().context(ctx_factory(run=ran))
+    ctx.run(["crontab", "-l"])
+    ctx.run(["docker", "system", "df"], timeout=120)
+    assert [call["timeout"] for call in ran.calls] == [reading.COMMAND_SECONDS, 120]

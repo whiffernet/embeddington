@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
-from installer.engine import pending
+from installer.engine import pending, reading
 from installer.engine.context import EngineContext
 from installer.engine.files import write_private
 from installer.engine.levels import Level, Route, actor, route
@@ -80,7 +80,8 @@ class SettingView:
         key: The setting's key.
         label: The user-facing words.
         value: The value on show.
-        source: "default", "detected" or "you".
+        source: "default", "detected" or "you"; "unknown", as the value then is too, when
+            what holds it didn't answer in time.
         evidence: What a detected value was read from, or a note; else None.
         level: The change level.
         changeable: False when read-only.
@@ -712,13 +713,27 @@ def view(ctx, values=None):
             already have them from `load_or_defaults`).
 
     Returns:
-        A SettingView per registered setting, in registry order.
+        A SettingView per registered setting, in registry order. The nightly update's two are
+        "unknown" when the crontab didn't answer in time.
 
     Raises:
         SetupError: EMB-71 when ``values`` is None and the file can't be read.
     """
     stored = load(ctx) if values is None else values
-    return [_view_one(ctx, spec, stored) for spec in SETTINGS.values()]
+    late = None
+    shown = []
+    for spec in SETTINGS.values():
+        if late is None or spec.key not in _SCHEDULE_TRUTH:
+            try:
+                with reading.limited(ctx) as asked:
+                    shown.append(_view_one(asked, spec, stored))
+                continue
+            except SetupError as err:
+                if spec.key not in _SCHEDULE_TRUTH:
+                    raise
+                late = err.friendly
+        shown.append(_make_view(spec, "unknown", "unknown", late))
+    return shown
 
 
 def _not_available(friendly):

@@ -254,7 +254,8 @@ def _guarded(method: Callable[..., Any]) -> Callable[..., Any]:
         except SetupError as err:
             raise BridgeError(cards.card(err)) from err
         except Exception as exc:  # noqa: BLE001 - every failure becomes a card on screen
-            raise BridgeError(cards.card(cards.unexpected_error(exc))) from exc
+            known = reading.ran_out(exc) or cards.unexpected_error(exc)
+            raise BridgeError(cards.card(known)) from exc
 
     return wrapper
 

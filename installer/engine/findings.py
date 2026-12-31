@@ -16,7 +16,7 @@ from installer import desktop, disk_room, docker_ladder, install_record, preflig
 from installer import state as install_state
 from installer.docker_case import runtime_name
 from installer.docker_probe import find_runtimes, rank_runtimes
-from installer.runner import RunResult
+from installer.runner import RunResult, TimeoutExpired
 
 OK, WARN, MISSING = "OK", "WARN", "MISSING"
 NOT_RUNNING, NOT_SUPPORTED = "NOT RUNNING", "NOT SUPPORTED"
@@ -221,7 +221,10 @@ def _git_finding(ctx):
     if not path:
         return Finding("git", "git", MISSING, "not found", False, {})
     evidence = {"path": str(path)}
-    res = ctx.run([str(path), "--version"], timeout=5)
+    try:
+        res = ctx.run([str(path), "--version"], timeout=5)
+    except TimeoutExpired:
+        return Finding("git", "git", WARN, "didn't answer in time", None, evidence)
     if res.rc == 0 and res.out.strip():
         evidence["version"] = res.out.strip()
     return Finding("git", "git", OK, "installed", True, evidence)

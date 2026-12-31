@@ -68,6 +68,7 @@ READING = "Reading…"
 LOOKING = "Looking…"
 ENABLED_KEY = "updates.enabled"
 TIME_KEY = "updates.time"
+UNKNOWN = "unknown"  # a setting's source when what holds it didn't answer in time
 SOURCES = ("status", "history", "settings", "pending")
 # Each panel and the reads it is drawn from.
 PANEL_IDS = {
@@ -398,15 +399,20 @@ class UpdatesTab(EditsReviewMixin, FlowRunMixin, SaveSettingMixin, VerticalScrol
             self.query_one("#sched-card").remove_children()
             self._read_card = False
         views = {v.key: v for v in value if isinstance(v, SettingView)}
-        self.query_one("#sched-note", Static).update("")
         enabled, when = views.get(ENABLED_KEY), views.get(TIME_KEY)
+        unknown = enabled is not None and enabled.source == UNKNOWN
+        self.query_one("#sched-note", Static).update(
+            Text(one_line(enabled.evidence or "", limit=200) if unknown else "")
+        )
         self._show_setting(enabled, "enabled", switch)
         self._show_setting(when, "time", field)
         if enabled is not None:
             self._enabled = enabled.value == "on"
             switch.value = self._enabled
-            self.query_one("#enabled-word", Static).update(Text("on" if self._enabled else "off"))
+            word = UNKNOWN if unknown else "on" if self._enabled else "off"
+            self.query_one("#enabled-word", Static).update(Text(word))
         # Nothing runs at that time while they are off, so there is none to show or to set.
+        # When nobody knows whether they are on, neither can be set.
         off = enabled is not None and not self._enabled
         self.query_one("#time-row").display = not off
         if off:
@@ -426,7 +432,7 @@ class UpdatesTab(EditsReviewMixin, FlowRunMixin, SaveSettingMixin, VerticalScrol
             return
         label.update(Text(one_line(view.label, limit=30)))
         source.update(Text(f"({one_line(view.source, limit=20)})"))
-        control.disabled = not view.changeable
+        control.disabled = not view.changeable or view.source == UNKNOWN
 
     def _show_schedule_card(self, card: dict) -> None:
         self._replace("#sched-card", [CardView(card)])

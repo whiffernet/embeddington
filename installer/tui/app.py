@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import signal
+import threading
 from typing import Any, Literal
 
 from textual import work
@@ -47,6 +48,10 @@ UNINSTALL = "uninstall"
 """What the app returns when the command is to ask about an uninstall now."""
 # A database that is being asked can take a minute, and by then nothing else is on the screen.
 CLOSED = "The app has closed. The questions start once its last readings have ended."
+STILL_READING = (
+    "The app has closed. It still waits for a database's last answer, two minutes at the most."
+)
+WAIT_BEFORE_SAYING = 4.0  # seconds: by then every program is gone, killed if it had to be
 SIZE_NOTICE = "Make the window at least 80×24 — it's {width}×{height} now."
 
 
@@ -136,6 +141,7 @@ class EmbeddingtonApp(App[str]):
         self.flows = flows
         self.start = start
         self.parting = parting
+        self._says_wait: threading.Timer | None = None
         self._theme_picked_here = False
         self._ending: asyncio.Future | None = None
         self._handlers_before: dict[signal.Signals, Any] = {}
@@ -202,6 +208,29 @@ class EmbeddingtonApp(App[str]):
                 return
         self.exit()
 
+    def run(self, **how: Any) -> str | None:
+        """Run the app; when its end takes a while, say in the terminal what it waits for.
+
+        A program that reads ends with the app, but a database that is being asked can't be
+        interrupted, and by then the terminal is empty.
+
+        Args:
+            how: As for `textual.app.App.run`.
+
+        Returns:
+            What the app ended with.
+        """
+        self._says_wait = threading.Timer(WAIT_BEFORE_SAYING, self._say_what_it_waits_for)
+        self._says_wait.daemon = True
+        try:
+            return super().run(**how)
+        finally:
+            self._says_wait.cancel()
+            self._says_wait = None
+
+    def _say_what_it_waits_for(self) -> None:
+        print(STILL_READING, flush=True)
+
     async def run_async(self, **how: Any) -> str | None:
         """Run the app; when it ended with `UNINSTALL`, say in the terminal what comes now.
 
@@ -226,6 +255,8 @@ class EmbeddingtonApp(App[str]):
             self._handlers_before = {}
         if ended == UNINSTALL and not self.return_code:
             print(self.parting, flush=True)
+        elif self._says_wait is not None:
+            self._says_wait.start()
         return ended
 
     def exit(self, *args: Any, **how: Any) -> None:

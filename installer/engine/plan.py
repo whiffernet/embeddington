@@ -36,7 +36,7 @@ from installer import (
 )
 from installer.docker_case import runtime_name
 from installer.docker_probe import find_runtimes, installed, rank_runtimes
-from installer.engine import cards, jsonout, paths, settings
+from installer.engine import cards, jsonout, paths, reading, settings
 from installer.engine.appliers import RuntimeInstall
 from installer.engine.findings import UNFINISHED, collect_findings, findings_to_json
 from installer.engine.levels import Level
@@ -548,7 +548,15 @@ def build_install_plan(ctx, *, launcher, install_dir=None, runtimes=None):
     Returns:
         The plan document: ``schema``, ``kind`` ("install-plan"), ``findings``,
         ``questions`` (recommended option first), ``actions`` and ``notes``.
+
+    Raises:
+        SetupError: Something it can't do without didn't answer in time.
     """
+    with reading.limited(ctx) as ctx:
+        return _install_plan(ctx, launcher, install_dir, runtimes)
+
+
+def _install_plan(ctx, launcher, install_dir, runtimes):
     if runtimes is None:
         runtimes = rank_runtimes(find_runtimes(ctx))
     findings = collect_findings(ctx, runtimes=runtimes)
