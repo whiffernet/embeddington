@@ -250,9 +250,11 @@ async def _started(runner, mode, lines):
     return task
 
 
-def test_a_second_run_is_refused_and_the_first_goes_on_untouched(tmp_path):
+def test_a_second_run_is_refused_and_the_first_goes_on_untouched(tmp_path, monkeypatch):
     runner = _runner(tmp_path)
     lines, others = [], []
+    prepared, make = [], flows.ProgressFile
+    monkeypatch.setattr(flows, "ProgressFile", lambda path: prepared.append(path) or make(path))
 
     async def scenario():
         first = await _started(runner, ["ok", "3"], lines)
@@ -260,7 +262,7 @@ def test_a_second_run_is_refused_and_the_first_goes_on_untouched(tmp_path):
         with pytest.raises(RuntimeError, match="one run at a time"):
             await runner.run(["ok", "0"], on_line=others.append, on_step=others.append)
         assert runner._proc is child  # `stop` still reaches the first child
-        assert len(list((tmp_path / "state" / "progress").iterdir())) == 1
+        assert len(prepared) == 1  # the refused run set nothing up
         return await first
 
     result = _run(scenario())
