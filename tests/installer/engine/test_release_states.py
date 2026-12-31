@@ -23,7 +23,7 @@ from consumer.releases import add as add_mod
 from consumer.releases import state as state_mod
 from consumer.releases import stores
 from consumer.releases.lock import install_lock
-from installer import cli, import_step, status
+from installer import cli, import_step, release_import, status
 from installer.engine import cards, levels
 from installer.errors import SetupError, repair_helps
 from installer.runner import RunResult
@@ -462,6 +462,65 @@ def test_an_unfinished_migrate_or_undo_is_named_with_its_own_command(install, wh
     assert doc["releases"]["unfinished"] == what
     [card] = machine.repair()["errors"]
     assert card["code"] == "EMB-96"
+
+
+@pytest.mark.parametrize("what", ["migrate", "undo"])
+def test_nothing_that_would_be_refused_is_advised_before_a_migrate_is_finished(install, what):
+    """An update, and the add of a release that isn't held yet, are both turned away then."""
+    machine = install("a", "b")
+    current = state_mod.load(machine.stack.state_dir)
+    current.migrate_backup = "migrate-x"
+    if what == "undo":
+        current.migrated_at = current.undo_started = fx.NOW
+    current.held["b"].cursor = None
+    current.held["a"].last_update = {
+        "at": fx.NOW,
+        "outcome": "failed",
+        "error_code": "URLError",
+        "repeats": 3,
+    }
+    state_mod.save(machine.stack.state_dir, current)
+    machine.marker("c").write_text("{}\n")
+    machine.b.deps["read_update_record"] = lambda: {
+        "at": "2026-01-01T00:00:00+00:00",
+        "pull": "ok",
+    }
+    _healthy, rows = machine.check()
+    assert rows["cursor"] == "no cursor yet for b"
+    doc = machine.status()
+    assert doc["updates"]["tier"] == "very-stale"  # it is old, and that isn't what to mend first
+    assert not [line for line in doc["fix"] if "embeddington update" in line]
+    said = machine.listed()
+    assert "partial data" not in said and "releases add" not in said
+
+
+def test_a_change_to_a_whole_install_doesnt_make_it_unhealthy(install):
+    """Nor is the lock looked at, which could turn away a change that starts just then."""
+    machine = install("a", "b")
+    with install_lock(machine.stack.state_dir):
+        assert machine.check()[0]
+        assert machine.status()["releases"]["running"] is False
+
+
+@pytest.mark.parametrize(
+    ("how", "says"),
+    [
+        ("gone", "The data of a is gone from your stores. Downloading it again"),
+        ("add", "a is incomplete: its last add didn't finish. Downloading it again"),
+    ],
+)
+def test_a_repair_says_why_it_downloads_a_release_again(install, how, says):
+    machine = install("a", "b")
+    machine.put("a", how)
+    machine.repair()
+    assert says in " ".join(machine.b.ctx.console.file.getvalue().split())
+
+
+@pytest.mark.parametrize("how", ["update", "refill", "finish", "install", "add"])
+@pytest.mark.parametrize("helps", [True, False, None])
+def test_a_card_that_gets_its_releases_name_keeps_its_word_on_a_repair(how, helps):
+    err = SetupError("EMB-44", "It failed.", "Do this.", repair=helps)
+    assert release_import._named_card("a", err, how=how).repair is helps
 
 
 def test_a_release_that_is_being_added_now_isnt_told_as_one_that_stopped(install):
