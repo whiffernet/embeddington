@@ -284,7 +284,7 @@ def test_updates_shows_no_time_while_nightly_updates_are_off():
         await wait_until(pilot, lambda: not row.display)
         shown = texts(tab.query_one("#panel-schedule"))
         assert TIME_MESSAGE not in shown  # nor what was wrong with the time typed before
-        assert not field.has_focus
+        await wait_until(pilot, lambda: not field.has_focus)  # a moment after it is hidden
         assert tab.query_one("#enabled", Switch).display
         await wait_until(pilot, lambda: not tab._inflight)
         bridge.setting_values["updates.enabled"] = "on"
