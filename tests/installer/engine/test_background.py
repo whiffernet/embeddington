@@ -10,6 +10,7 @@ import dataclasses
 import errno
 import fcntl
 import gc
+import io
 import json
 import os
 import pty
@@ -24,9 +25,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from rich.console import Console
 
-from installer import background, path_shim
-from installer.engine import history, pending, verbs
+from installer import background, path_shim, ui
+from installer.engine import bundle, history, pending, verbs
 from installer.errors import SetupError
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -936,3 +938,48 @@ def test_an_approval_goes_on_where_a_run_cannot_be_told(runs, fake):
     (runs.state / "background" / "run.lock").symlink_to("run.lock")
     _, apply = _approved(runs.ctx(interactive=True))
     assert apply().status == "applied"
+
+
+# --- how wide its output is -----------------------------------------------------------------
+
+
+@pytest.fixture
+def printed(runs, secrets):
+    """The lines of a run that printed headings, a long value and an error card."""
+    value = "a-long-folder-name/" * 12
+    (runs.box / "say").write_text(f"kept in {value} with password=CANARY{'TWO' * 60} at the end")
+    runs.start("look", env={"COLUMNS": "40"})  # the terminal it was started from
+    runs.up()
+    lines = background.tail_lines(background.place_in(runs.state) / "output.log")
+    return SimpleNamespace(lines=lines, value=value)
+
+
+def test_a_runs_long_values_are_whole_and_masked(printed, runs):
+    [line] = [line for line in printed.lines if printed.value in line]
+    assert line.endswith("at the end") and "CANARY" + "TWO" * 60 in line
+    shown = bundle._mask_markdown(bundle._background_run(runs.state, []), [])
+    assert printed.value in shown and "CANARY" not in shown and "TWO" not in shown
+
+
+def test_a_runs_headings_and_card_borders_stay_short(printed):
+    """A line across the whole width would fill what is read of the output with dashes."""
+    assert [len(line) for line in printed.lines if "Local stack" in line or "Receipt" in line] == [
+        80,
+        80,
+    ]
+    top = next(n for n, line in enumerate(printed.lines) if line.startswith("╭"))
+    card = printed.lines[top:]
+    assert card[-1].startswith("╰") and all(line[0] == line[-1] == "│" for line in card[1:-1])
+    assert {len(line) for line in card} == {len("It is off. " * 20) + 4}
+
+
+def test_the_last_line_of_a_run_that_ends_in_a_card_is_words(printed, runs):
+    assert runs.read()["last_line"].endswith("#emb-21")
+
+
+def test_a_terminals_card_still_fills_it():
+    for width in (80, 300):
+        out = Console(file=io.StringIO(), width=width)
+        ui.show_error(out, SetupError("EMB-21", "Off.", "Start it."))
+        ui.rule(out, "Local stack")
+        assert {len(line) for line in out.file.getvalue().splitlines()} == {width}

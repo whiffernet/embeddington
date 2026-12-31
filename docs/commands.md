@@ -271,7 +271,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
     account name of one or two letters on its own;
   - JSON spread over several lines outside a `json` code block, where a secret-named key
     opens a `{` and the value sits on a later line;
-  - a secret split across two lines;
+  - a secret split across two lines, such as one of more than 1000 characters in the output of a
+    background run;
   - a base64-encoded secret;
   - a secret under a name that doesn't look secret, printed with nothing around it;
   - a password with a space in it, a token with a raw `/` in it, or a user name with

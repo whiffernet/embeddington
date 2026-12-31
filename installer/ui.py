@@ -6,6 +6,7 @@ reading the /dev/tty that install.sh wired to stdin), so every prompt is unit-te
 
 from rich.console import Console
 from rich.panel import Panel
+from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
 
@@ -54,7 +55,15 @@ def show_banner(console):
 
 def rule(console, title):
     """Section divider."""
-    console.rule(f"[bold]{title}[/bold]")
+    draw_rule(console, f"[bold]{title}[/bold]")
+
+
+def draw_rule(console, title):
+    """A heading in a line across the terminal; a short line in a background run's output."""
+    if getattr(console, "width", 0) >= display.UNBROKEN:
+        console.print(Rule(title), width=display.RULE)
+    else:
+        console.rule(title)
 
 
 def show_error(console, err):
@@ -70,7 +79,10 @@ def show_error(console, err):
     body = Text.assemble(
         f"{err.friendly}\n\n", ("Fix:", "bold"), f" {err.fix}\n\n", (errors.anchor(err.code), "dim")
     )
-    console.print(Panel(body, title=f"[{colour}]{mark} {err.code}[/{colour}]", border_style=colour))
+    title = f"[{colour}]{mark} {err.code}[/{colour}]"
+    # As wide as its text in a background run's output, instead of as wide as the output.
+    fill = console.width < display.UNBROKEN
+    console.print(Panel(body, title=title, border_style=colour, expand=fill))
     command = display.copyable(err.fix_command)
     if command:
         console.print("The command, to copy:", style="dim")

@@ -235,7 +235,7 @@ class _Kept:
 
     def rule(self, title):
         """Print a heading."""
-        self._console.rule(title)
+        ui.draw_rule(self._console, title)
 
 
 def _waiting_section(console, deps):

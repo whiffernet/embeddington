@@ -5,6 +5,7 @@ Every mode that is a run first writes ``pid-PID`` there, so the test can end it.
 
     wait              wait for the file ``go``, then print a result document
     steps NAME:STATE  report these step events, then ``wait``
+    look              print what a run prints: a heading, a long line, an error card
     say               copy the file ``say`` to stderr, then ``wait``
     half              print half a result document
     leave             start a process that outlives this one, then print a result
@@ -30,9 +31,10 @@ import sys
 import time
 from pathlib import Path
 
-from installer import background
+from installer import background, cli, ui
 from installer.engine import progress
 from installer.engine.context import EngineContext
+from installer.errors import SetupError
 
 FOLDER = Path(os.environ["STANDIN_DIR"])
 
@@ -159,6 +161,12 @@ def main(mode, *args):
         on_step = progress.from_env(os.environ, now=EngineContext.production(FOLDER).now)
         for event in args:
             on_step(*event.split(":"))
+    if mode == "look":
+        ctx = EngineContext.production(FOLDER, json_mode=True)
+        ui.rule(ctx.console, "Local stack")
+        cli._Kept(ctx.console).rule("Receipt")
+        ctx.console.print((FOLDER / "say").read_text(), markup=False)
+        ui.show_error(ctx.console, SetupError("EMB-21", "It is off. " * 20, "Start it."))
     if mode == "say":
         sys.stderr.write((FOLDER / "say").read_text())
         sys.stderr.flush()

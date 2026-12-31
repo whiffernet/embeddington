@@ -347,7 +347,8 @@ def _spawn(ctx, place: Path, lock: int, flow: str, command: list[str]) -> None:
     described = {"flow": flow, "started_at": ctx.now().isoformat(timespec="seconds")}
     os.write(lock, json.dumps(described).encode())
     steps = place / "progress.jsonl"
-    env = {**ctx.env, progress.ENV_VAR: str(steps)}
+    # Rich goes by COLUMNS, and would print 80 wide without a terminal.
+    env = {**ctx.env, progress.ENV_VAR: str(steps), "COLUMNS": str(display.UNBROKEN)}
     if levels.actor(ctx.env, interactive=ctx.interactive) == "you":
         env[levels.ACTOR_VAR] = levels.ACTOR_APP  # the run has no terminal to tell it by
     os.close(fresh(steps))
@@ -526,12 +527,16 @@ def tail_lines(path: Path) -> list[str]:
 
 
 def _last_line(path: Path) -> str | None:
-    """The last line that isn't blank, without terminal escapes. Not yet safe to show."""
+    """The last line with words, without terminal escapes. Not yet safe to show.
+
+    An error card ends in its border, and its words are between two bars.
+    """
     try:
         lines = tail_lines(path)
     except OSError:
         return None
-    return next((line for line in reversed(lines) if line.strip()), None)
+    words = (line.strip(" │") if line.startswith("│") else line for line in reversed(lines))
+    return next((line for line in words if line.strip(" ╰─╯")), None)
 
 
 def _masked(line: str | None, result: dict | None) -> tuple[str | None, dict | None]:
