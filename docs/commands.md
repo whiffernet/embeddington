@@ -265,13 +265,14 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   your shell profile, which you delete by hand), the containers, the embed_models volume
   and the state directory. Deleting your data needs a typed word; unattended, only
   `--yes --really-delete-data` together deletes the data volumes and the clone (a clone
-  with local changes, or with edits in git's stash, is kept). It keeps data embeddington
-  didn't put there, or that a running database wouldn't let it look at. When your container
-  runtime doesn't list its volumes within 30 seconds, `--yes` keeps all of them. Whenever
-  `--yes --really-delete-data` has to keep the data, it also keeps the containers, the
-  embed_models volume, the state directory, the command with its PATH lines and the clone,
-  so you can still uninstall; it says why, and what to run. If it couldn't remove the data
-  volumes, the state directory, the command and the clone stay.
+  with local changes, or with edits in git's stash, is kept). It deletes the data volumes only
+  when your container runtime listed them and it could look into each database that has one,
+  and found nothing there that isn't embeddington's. So embeddington has to be running
+  (`embeddington start`). Otherwise the containers, the embed_models volume, the state
+  directory, the command with its PATH lines and the clone stay with the data, so you can still
+  uninstall; it says why, and what to do. If the data volumes can't be removed, the state
+  directory, the command and the clone stay. Without data volumes, everything else goes. When
+  your container runtime doesn't list its volumes within 30 seconds, `--yes` keeps all of them.
 
 ## The change levels
 
@@ -333,7 +334,7 @@ The installer and menu. All flags are optional.
 | `--moved`              | Point Claude, the daily job and the command at this folder, after [moving it](updates.md#moving-the-install-folder) |
 | `--uninstall`          | Interactively remove embeddington, asking about each owned item separately |
 | `--yes`                | Unattended: defaults everywhere, no prompts                                |
-| `--really-delete-data` | With `--yes`: allow unattended deletion of data volumes/clone              |
+| `--really-delete-data` | With `--yes`: allow unattended deletion of the data volumes, once it looked into them, and the clone |
 | `--force-baseline`     | Forwarded to the updater: re-restore the full baseline                     |
 
 ## The `embeddington` launcher
