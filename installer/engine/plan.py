@@ -35,7 +35,7 @@ from installer import (
 from installer.docker_probe import find_runtimes, installed, rank_runtimes, runtime_name
 from installer.engine import cards, jsonout, paths, settings
 from installer.engine.appliers import RuntimeInstall
-from installer.engine.findings import UNFINISHED, collect_findings, findings_to_json
+from installer.engine.findings import MISSING, UNFINISHED, collect_findings, findings_to_json
 from installer.engine.levels import Level
 from installer.errors import SetupError
 
@@ -252,6 +252,13 @@ def _use_option(best, start):
             "it's installed and running, but your user may not use it yet: the install says "
             "how to fix that"
         )
+    elif best.gone:
+        # Not the default, but a runtime can be somewhere that nobody thought of.
+        label = f"Use {runtime_name(best.name)} all the same"
+        reason = f"{docker_ladder.words(best.case)[0]} Choose this if you have one somewhere else"
+        if best.case.instead:
+            label = f"Use {runtime_name(best.case.instead)} (start and select it first)"
+            reason = " ".join(docker_ladder.words(best.case)).removesuffix(".")
     else:
         label += " (start it first)"
         reason = "it's installed, but it isn't running: start it before you go on"
@@ -265,7 +272,9 @@ def _runtime_question(ctx, runtimes):
     options = []
     if best is not None:
         # A docker command alone, such as Homebrew's, is nothing that a person can start.
-        options.append(_use_option(best, start=best.name != "unknown"))
+        # Nor is what is left of one that was removed.
+        gone = best.gone and not best.case.instead
+        options.append(_use_option(best, start=best.name != "unknown" and not gone))
     here = any(o.recommended for o in options)
 
     def new(runtime):
@@ -682,7 +691,8 @@ def _as_it_is_now(plan, qid, value):
     kind, _, name = value.partition(":")
     if qid != "runtime" or kind != "install":
         return value
-    return "use" if any(f["key"] == f"runtime:{name}" for f in plan["findings"]) else value
+    here = any(f["key"] == f"runtime:{name}" and f["state"] != MISSING for f in plan["findings"])
+    return "use" if here else value
 
 
 def parse_answers(plan, items=None, path=None):

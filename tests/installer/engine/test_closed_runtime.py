@@ -45,18 +45,29 @@ class There(Computer):
         return super().__call__(cmd, **kwargs)
 
 
+CLOSED_ORBSTACK = CLOSED.replace(".docker", ".orbstack")
+
+
 COMPUTERS = {
-    "mac-orbstack": ("darwin", IN_THE_APP, CLOSED, "orbstack"),
+    "mac-orbstack": ("darwin", IN_THE_APP, CLOSED_ORBSTACK, "orbstack"),
     "mac-docker-desktop": ("darwin", "/usr/local/bin/docker", CLOSED, "desktop-linux"),
     "linux-stopped": ("linux", ENGINE, STOPPED, "default"),
     "linux-refuses": ("linux", ENGINE, REFUSED, "default"),
 }
 
 
+APPS = {
+    "mac-orbstack": "/Applications/OrbStack.app",
+    "mac-docker-desktop": "/Applications/Docker.app",
+    "linux-stopped": "/usr/bin/dockerd",
+}  # nothing for the refused one: docker's word is enough
+
+
 @pytest.fixture(params=COMPUTERS, ids=str)
 def start(request, box, monkeypatch, capsys):  # noqa: F811
     """Start the install the way a script does; the computer, and what a start came to."""
     platform, docker, said, listed = COMPUTERS[request.param]
+    there = [APPS[request.param]] if request.param in APPS else []
     computer = There(platform, docker, said, listed)
     b = box(platform=platform, have=("claude", "brew", "sudo"))
     for module in (plan, docker_probe):
@@ -64,7 +75,7 @@ def start(request, box, monkeypatch, capsys):  # noqa: F811
     which = {"docker": docker} if platform == "linux" else {"brew": "/opt/homebrew/bin/brew"}
 
     def exists(path, _before=b.ctx.exists):
-        return str(path) == docker or _before(path)
+        return str(path) in (docker, *there) or _before(path)
 
     b.ctx = dataclasses.replace(b.ctx, run=computer, exists=exists, which=which.get)
     b.deps["ensure_docker"] = lambda console, yes, input_fn: docker_ladder.ensure_docker(

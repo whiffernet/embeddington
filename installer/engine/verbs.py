@@ -7,7 +7,7 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from installer import background, path_shim, ui
+from installer import background, docker_ladder, docker_probe, path_shim, ui
 from installer.engine import (
     bundle,
     cards,
@@ -655,10 +655,20 @@ def logs_verb(args, ctx):
     text, readable = bundle.logs_report(ctx, service=args.service, lines=args.lines)
     if not readable:
         tail = "\n".join(text.splitlines()[-20:])
+        # Only now that it failed: whether docker answers at all, and if not, why.
+        info = docker_probe.docker_info(ctx.run)
+        wrong = "Couldn't read any container logs."
+        fix = "Check that the container runtime is running and the stack is up: embeddington start"
+        if info.rc != 0:
+            case = docker_probe.case_for(ctx, info.err or "", rc=info.rc)
+            refused = case.kind == docker_probe.REFUSED
+            then = "try again" if refused else "run: embeddington start"
+            why, fix = docker_ladder.advice(case, then)
+            wrong = f"{wrong} {why}"
         err = SetupError(
             "EMB-21",
-            "Couldn't read any container logs.",
-            "Check that Docker is running and the stack is up: embeddington start",
+            wrong,
+            fix,
             evidence=Evidence("docker compose logs", None, tail),
         )
         return _fail(ctx, args, err, "logs")

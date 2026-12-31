@@ -18,6 +18,7 @@ import shutil
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from installer import docker_ladder, docker_probe
 from installer.engine import cards, reading, release_cards, release_changes
 from installer.engine.bundle import SERVICES
 from installer.errors import SetupError
@@ -121,13 +122,21 @@ def _json_lines(text: str) -> list:
     return rows
 
 
-def _docker_down(what: str) -> SetupError:
-    return SetupError(
-        "EMB-21",
-        f"The container runtime didn't answer ({what}).",
-        "Start your container runtime, then run `embeddington start`.",
-        fix_command="embeddington start",
-    )
+def _docker_down(ctx, what: str, result) -> SetupError:
+    """The EMB-21 for a docker command that failed, saying what docker's own words allow."""
+    case = docker_probe.case_for(ctx, result.err or "", rc=result.rc)
+    if case.kind == docker_probe.UNKNOWN and not case.instead:
+        return SetupError(
+            "EMB-21",
+            f"The container runtime didn't answer ({what}).",
+            "Start your container runtime, then run `embeddington start`.",
+            fix_command="embeddington start",
+        )
+    if case.kind == docker_probe.REFUSED:  # there is nothing to start
+        wrong, fix = docker_ladder.advice(case, "try again")
+        return SetupError("EMB-21", wrong, fix)
+    wrong, fix = docker_ladder.advice(case, "run `embeddington start`")
+    return SetupError("EMB-21", wrong, fix, fix_command="embeddington start")
 
 
 def _own_limits(ctx, names: list[str]) -> dict[str, int]:
@@ -167,7 +176,7 @@ def read_services(ctx) -> list[ServiceUsage]:
     """
     result = ctx.run(["docker", "stats", "--no-stream", "--format", "{{json .}}"])
     if result.rc != 0:
-        raise _docker_down("docker stats")
+        raise _docker_down(ctx, "docker stats", result)
     project = re.escape(compose_project(ctx))
     rows = {}
     for row in _json_lines(result.out):
@@ -213,7 +222,7 @@ def read_volumes(ctx) -> list[VolumeUsage]:
         timeout=reading.VOLUMES_SECONDS,
     )
     if result.rc != 0:
-        raise _docker_down("docker system df")
+        raise _docker_down(ctx, "docker system df", result)
     wanted = f"{_COMPOSE_LABEL}={compose_project(ctx)}"
     volumes = []
     for doc in _json_lines(result.out):

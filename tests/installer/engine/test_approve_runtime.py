@@ -29,6 +29,10 @@ ANSWERS = RunResult(0, "29.1.0\n", "")
 ORBSTACK, DOCKER = {"runtime": "orbstack"}, {"runtime": "docker-engine"}
 
 
+# What tells that a runtime is there: its app, or the engine itself.
+FILES = ("/Applications/OrbStack.app", "/usr/bin/dockerd")
+
+
 class Computer(FakeRun):
     """A computer without a runtime, until its package manager has run.
 
@@ -54,6 +58,9 @@ class Computer(FakeRun):
             return RunResult(0, self.listed, "")
         return self.info if "info" in cmd else RunResult(0, "2.29.0\n", "")
 
+    def files(self):
+        return FILES[:1] if self.platform == "darwin" else FILES[1:]
+
     def installs(self):
         return [c["cmd"] for c in self.calls if "install" in c["cmd"]]
 
@@ -77,7 +84,7 @@ class Computer(FakeRun):
             ctx,
             sleep=sleep,
             which=which,
-            exists=lambda path: self.installed and str(path) == self.docker,
+            exists=lambda path: self.installed and str(path) in (self.docker, *self.files()),
         )
 
 
@@ -244,7 +251,10 @@ class TwoRuntimes(Computer):
     def context(self, ctx_factory):
         ctx = super().context(ctx_factory)
         return dataclasses.replace(
-            ctx, exists=lambda path: str(path) == self.desktop or ctx.exists(path)
+            ctx,
+            exists=lambda path: (
+                str(path) in (self.desktop, "/Applications/Docker.app") or ctx.exists(path)
+            ),
         )
 
 

@@ -39,7 +39,7 @@ def _ctx(ctx_factory, *, platform="darwin", brew=True, run=None):
     return dataclasses.replace(
         ctx,
         which=lambda n: BREW if (n == "brew" and brew) else None,
-        exists=lambda p: str(p) == "/usr/bin/docker",
+        exists=lambda p: str(p) in ("/usr/bin/docker", "/Applications/OrbStack.app"),
     )
 
 

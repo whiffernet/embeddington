@@ -23,6 +23,8 @@ from installer import (
     background,
     claude_step,
     desktop,
+    docker_ladder,
+    docker_probe,
     mcp_clients,
     mcp_env,
     network_access,
@@ -97,6 +99,18 @@ def relative_time(stamp, now=None):
     if seconds < 172800:
         return "yesterday"
     return f"{int(seconds // 86400)} days ago"
+
+
+def _docker_fix(st):
+    """The next step while docker can't be used: `docker_ladder.words`, where they say more."""
+    case = st.docker_case
+    if not st.docker_present and (case is None or not case.windows):
+        return "Install Docker (OrbStack, Docker Desktop or Colima), then run: embeddington start"
+    if case is None or (case.kind == docker_probe.UNKNOWN and not case.instead):
+        return "Start Docker, then run: embeddington start"
+    if case.kind == docker_probe.REFUSED:  # there is nothing to start
+        return " ".join(docker_ladder.words(case))
+    return " ".join(docker_ladder.advice(case, "run: embeddington start")).removesuffix(".")
 
 
 def _claude(deps, repo_root, env, home, platform):
@@ -390,12 +404,8 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
     claude = _claude(deps, repo_root, env, home, platform)
 
     fix = []
-    if not st.docker_present:
-        fix.append(
-            "Install Docker (OrbStack, Docker Desktop or Colima), then run: embeddington start"
-        )
-    elif docker == "not answering":
-        fix.append("Start Docker, then run: embeddington start")
+    if docker in ("not installed", "not answering"):
+        fix.append(_docker_fix(st))
     elif "down" in (qdrant, arango, embed):
         fix.append("Bring the stack up with: embeddington start")
     if stores_populated is False:

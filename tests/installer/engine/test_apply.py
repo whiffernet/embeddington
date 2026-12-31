@@ -250,6 +250,7 @@ def ladder_colima_text():
             wait_seconds=0,
             exists=lambda _p: False,
             env={},
+            home="/home/t",
         )
     text = out.file.getvalue()
     return text[text.index("Colima needs") :].rstrip().splitlines(), exc.value.fix

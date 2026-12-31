@@ -200,6 +200,76 @@ def group_fix(*, joined=False):
     )
 
 
+_OPEN = {
+    "orbstack": "Open OrbStack.",
+    "docker-desktop": "Open Docker Desktop.",
+    "rancher-desktop": "Open Rancher Desktop.",
+    "colima": "Start it with `colima start`.",
+    "docker-engine": f"Start it with {START_ENGINE}.",
+}
+_DESKTOP_ON_WINDOWS = (
+    "Start Docker Desktop on Windows, and check that its settings have WSL integration turned on "
+    "for this distribution."
+)
+_INSTALL_ONE = {
+    True: "Install OrbStack, Docker Desktop or Colima.",
+    False: "Install Docker Engine (https://docs.docker.com/engine/install/).",
+}
+
+
+def words(case):
+    """Say why the container runtime can't be used, and what to do about it.
+
+    Args:
+        case: A `docker_probe.Case`.
+
+    Returns:
+        ``(what is wrong, what to do)``, in whole sentences. What comes after that, such as
+        running the same command again, is the caller's to say. Where the case isn't certain,
+        both hold for a runtime that is stopped and for one that is busy or somewhere else.
+    """
+    name = docker_probe.runtime_name(case.name)
+    if case.kind == docker_probe.REFUSED:
+        return REFUSES, group_fix()
+    if case.windows:
+        return "Docker Desktop on Windows doesn't answer here.", _DESKTOP_ON_WINDOWS
+    if case.instead:
+        other = docker_probe.runtime_name(case.instead)
+        select = f"`docker context use {docker_probe.CONTEXTS[case.instead]}`"
+        return (
+            f"docker is set to use {name}, which wasn't found on this computer.",
+            f"{other} is here: start it, and select it with {select}.",
+        )
+    if case.kind == docker_probe.STOPPED and case.name in _OPEN:
+        return f"{name} is installed, but it doesn't answer.", _OPEN[case.name]
+    if case.kind == docker_probe.NOT_INSTALLED:
+        return "No container runtime was found.", "Install one, or start the one you have."
+    if case.kind == docker_probe.CLIENT_ONLY:
+        engine = case.name == "docker-engine"
+        what = f"docker is set to use {name}, which wasn't found on this computer."
+        if engine or case.name == "unknown":
+            what = "The docker command is here, but no container runtime was found behind it."
+        return what, f"{_INSTALL_ONE[not engine]} If you have one somewhere else, start it."
+    return (
+        "The container runtime didn't answer.",
+        "Start your container runtime, or restart it if it is running.",
+    )
+
+
+def advice(case, then):
+    """`words`, with what to do afterwards.
+
+    Args:
+        case: A `docker_probe.Case`.
+        then: What to do once it answers, such as "run `embeddington start`".
+
+    Returns:
+        ``(what is wrong, what to do)``.
+    """
+    what, todo = words(case)
+    return what, f"{todo} Then {then}."
+
+
 def _refused(detail="", *, joined=False):
     """The EMB-21 for a Docker that runs and doesn't let this user in (Linux and WSL2).
 
@@ -218,7 +288,15 @@ def _refused(detail="", *, joined=False):
 
 
 def _wait_for_daemon(
-    console, run, sleep, wait_seconds, diag=None, clock=time.monotonic, *, has_group=False
+    console,
+    run,
+    sleep,
+    wait_seconds,
+    diag=None,
+    clock=time.monotonic,
+    *,
+    has_group=False,
+    case=None,
 ):
     """Poll `docker info` until success or timeout (EMB-21).
 
@@ -229,6 +307,7 @@ def _wait_for_daemon(
         clock: monotonic seconds, for the time the wait says it has taken.
         has_group: True on Linux and WSL2, where the docker group decides who may use
             Docker. When docker's last answer is that this user may not, the error says so.
+        case: The `docker_probe.Case`, when it is known; see `_tells_more`.
     """
     waited, start = 0, clock()
     said = diag.stderr_tail if diag else ""
@@ -249,6 +328,9 @@ def _wait_for_daemon(
     detail = "\n".join(docker_probe.summary_lines(diag)) if diag else ""
     hint = docker_probe.context_hint(diag) if diag else ""
     headline = f"The Docker daemon didn't answer within {wait_seconds} seconds."
+    if _tells_more(case):
+        what, todo = advice(case, "re-run the installer")
+        raise SetupError("EMB-21", "\n\n".join(filter(None, [headline, what, detail])), todo)
     raise SetupError(
         "EMB-21",
         f"{headline}\n\n{detail}" if detail else headline,
@@ -258,6 +340,15 @@ def _wait_for_daemon(
             + (f" {hint}" if hint else "")
         ),
     )
+
+
+def _tells_more(case):
+    """Whether `words` is better than the list of all the ways to start a runtime.
+
+    That list is wrong for Docker Desktop on Windows, which nothing here can start, and for a
+    docker that asks another runtime than the one that is here. For the rest it holds.
+    """
+    return case is not None and (case.windows or case.instead is not None)
 
 
 def _wait_with_group_check(console, run, *, assume_yes, input_fn, sleep, wait_seconds, diag=None):
@@ -327,7 +418,16 @@ def _consented(console, run, cmd, *, assume_yes, input_fn, sudo_note=False):
 
 
 def _manual_start_wait(
-    console, run, assume_yes, input_fn, sleep, wait_seconds, diag=None, *, has_group=False
+    console,
+    run,
+    assume_yes,
+    input_fn,
+    sleep,
+    wait_seconds,
+    diag=None,
+    *,
+    has_group=False,
+    case=None,
 ):
     """Advise how to start an installed-but-down daemon, then poll for it.
 
@@ -342,6 +442,9 @@ def _manual_start_wait(
             f"[yellow]{REFUSES}[/yellow] In case it was only just started, I'll ask it again "
             f"for up to {wait_seconds} seconds." + ("" if assume_yes else " Press Enter to go on.")
         )
+    elif _tells_more(case):
+        what, todo = words(case)
+        console.print(f"[yellow]{what}[/yellow] {todo} I'll wait. Press Enter when that's done.")
     else:
         console.print(
             "[yellow]Docker is installed but the daemon isn't answering.[/yellow] "
@@ -349,11 +452,22 @@ def _manual_start_wait(
             "`sudo systemctl start docker`) — I'll wait. Press Enter when you've kicked it."
         )
     _report_diagnosis(console, diag)
-    if diag and docker_probe.context_hint(diag):
+    if diag and docker_probe.context_hint(diag) and not _tells_more(case):
         console.print(f"  [yellow]{docker_probe.context_hint(diag)}[/yellow]")
     if not assume_yes:
         input_fn()
-    _wait_for_daemon(console, run, sleep, wait_seconds, diag, has_group=has_group)
+    try:
+        _wait_for_daemon(console, run, sleep, wait_seconds, diag, has_group=has_group, case=case)
+    except SetupError as err:
+        if assume_yes or not err.friendly.startswith(REFUSES):
+            raise
+        join = [*_JOIN_GROUP, getpass.getuser()]
+        if (
+            _consented(console, run, join, assume_yes=False, input_fn=input_fn, sudo_note=True)
+            != "ok"
+        ):
+            raise
+        raise _refused(joined=True) from None
 
 
 # Compose builds with Buildx, and falls back to docker's old builder without it.
@@ -378,7 +492,9 @@ MORE_MEMORY = (
 )
 
 
-def _macos_ladder(console, run, *, assume_yes, which, input_fn, sleep, wait_seconds, exists, env):
+def _macos_ladder(
+    console, run, *, assume_yes, which, input_fn, sleep, wait_seconds, exists, env, home
+):
     if which("brew") is None:
         raise SetupError(
             "EMB-22",
@@ -635,9 +751,16 @@ def ensure_docker(
         # One diagnosis per run, taken here and threaded down. rc 127 short-circuits
         # inside diagnose(), so an absent binary costs no extra subprocess calls.
         diag = docker_probe.diagnose(run, info, env=env)
-        if which("docker") is not None or adopted is not None:
-            # Installed but the daemon is down.
-            if platform in ("linux", "wsl2"):
+        case = docker_probe.case_of(
+            info.err or "", rc=info.rc, platform=platform, which=which, exists=exists, home=home,
+            env=env, binary=which("docker") or adopted, context=diag.active_context,
+        )  # fmt: skip
+        there = which("docker") is not None or adopted is not None
+        if (there and case.kind != docker_probe.CLIENT_ONLY) or case.windows:
+            # Installed but the daemon is down, or it refuses this user.
+            engine = case.name in ("docker-engine", "unknown") and not case.instead
+            startable = engine and case.kind != docker_probe.REFUSED
+            if platform in ("linux", "wsl2") and startable:
                 outcome = _consented(
                     console,
                     run,
@@ -668,7 +791,17 @@ def ensure_docker(
                         has_group=True,
                     )
             else:
-                _manual_start_wait(console, run, assume_yes, input_fn, sleep, wait_seconds, diag)
+                _manual_start_wait(
+                    console,
+                    run,
+                    assume_yes,
+                    input_fn,
+                    sleep,
+                    wait_seconds,
+                    diag,
+                    has_group=platform in ("linux", "wsl2"),
+                    case=case,
+                )
         elif assume_yes:
             queued = _queue_runtime_install(propose, platform, which, os_release_text)
             if queued is not None:
@@ -697,6 +830,7 @@ def ensure_docker(
                 wait_seconds=wait_seconds,
                 exists=exists,
                 env=env,
+                home=home,
             )
         else:
             _linux_ladder(
