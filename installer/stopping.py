@@ -4,6 +4,9 @@ Ctrl-C already raises KeyboardInterrupt. `kill`, the app's Stop (both SIGTERM) a
 that is closed (SIGHUP) end Python on the spot, so nothing could write down that the run was
 stopped, or clean up behind it. `run` makes those two raise as well. KeyboardInterrupt isn't
 an Exception, so a step that catches every error doesn't catch it.
+
+Python then still waits for its threads, one that asks a database for example. A second Ctrl-C
+ends that wait at once, and without a traceback.
 """
 
 from __future__ import annotations
@@ -69,6 +72,9 @@ def run(work: Callable[[], int]) -> int:
         with _raising():
             return work()
     except KeyboardInterrupt as exc:
+        if threading.current_thread() is threading.main_thread():
+            if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+                signal.signal(signal.SIGINT, signal.SIG_DFL)
         with contextlib.suppress(OSError):  # the terminal may be gone
             print("Stopped. Run it again when you're ready.", file=sys.stderr, flush=True)
         return 128 + getattr(exc, "signum", signal.SIGINT)

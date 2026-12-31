@@ -6,6 +6,9 @@ the engine's names (dataclasses, step lists, the text cleaners) from the re-expo
 card a person reads: a `SetupError` keeps its code, anything else becomes EMB-99 naming
 only the exception's type. Screens catch `BridgeError` and nothing else.
 
+What only reads runs on `Bridge._reads`, whose programs end when the app does (`end_reads`). What
+changes something runs on `Bridge.ctx`: it has its own rules for stopping, or isn't stopped.
+
 Writes that could otherwise reach the terminal run on `quiet_context`: no streamed child
 output, no console, and any prompt raises, because the app has already shown the person
 what will happen and taken their yes.
@@ -13,6 +16,7 @@ what will happen and taken their yes.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import dataclasses
 import functools
@@ -40,6 +44,7 @@ from installer.engine import (
     paths,
     pending,
     plan,
+    reading,
     release_cards,
     release_verbs,
     settings,
@@ -235,6 +240,9 @@ def _guarded(method: Callable[..., Any]) -> Callable[..., Any]:
             return method(self, *args, **kwargs)
         except BridgeError:
             raise
+        except reading.Left:
+            # The app is closing. Textual lets a cancelled worker go without a word.
+            raise asyncio.CancelledError from None
         except SetupError as err:
             raise BridgeError(cards.card(err)) from err
         except Exception as exc:  # noqa: BLE001 - every failure becomes a card on screen
@@ -302,9 +310,9 @@ def _once_a_round(method: Callable[..., Any]) -> Callable[..., Any]:
 class Bridge:
     """The engine reads and writes the app uses.
 
-    Every method but `new_round` is synchronous and may be slow (it can ask the container
-    runtime or the stores), so screens call it from a thread worker. Every method raises only
-    `BridgeError`.
+    Every method but `new_round` and `end_reads` is synchronous and may be slow (it can ask the
+    container runtime or the stores), so screens call it from a thread worker. Every method raises
+    only `BridgeError`, and a read `asyncio.CancelledError` once the app is closing.
 
     Several tabs show what `status` and `metrics` say, and ask for it at the same moment. All
     calls of one of the two in one round (`new_round`) share one read. Nothing else is shared.
@@ -322,8 +330,14 @@ class Bridge:
                 production one (built by the engine when status is read).
         """
         self.ctx = ctx
+        self._reader = reading.Reader()
         self._deps = deps
         self._round: _Round | None = None
+
+    @property
+    def _reads(self) -> EngineContext:
+        """`ctx` for what only reads: `end_reads` ends its programs."""
+        return self._reader.context(self.ctx)
 
     def new_round(self) -> None:
         """Start a round of refreshing: what is asked from now on is read anew.
@@ -336,6 +350,16 @@ class Bridge:
         """
         self._round = _Round()
 
+    def end_reads(self, *, now: bool = False) -> None:
+        """The app is closing: end the programs that only read for it, and start no other.
+
+        Never blocks (see `installer.engine.reading.Reader.leave`).
+
+        Args:
+            now: Kill them at once.
+        """
+        self._reader.leave(now=now)
+
     @_guarded
     def findings(self) -> list[Finding]:
         """What the installer found on this machine.
@@ -343,7 +367,7 @@ class Bridge:
         Returns:
             The findings, in the engine's order.
         """
-        return findings.collect_findings(self.ctx)
+        return findings.collect_findings(self._reads)
 
     @_guarded
     def plan(self) -> dict:
@@ -352,7 +376,7 @@ class Bridge:
         Returns:
             The ``install-plan`` document (questions with the recommended option first).
         """
-        return plan.build_install_plan(self.ctx, launcher=False)
+        return plan.build_install_plan(self._reads, launcher=False)
 
     @_guarded
     def check_dir(self, path: str) -> list[PathCheck]:
@@ -379,7 +403,7 @@ class Bridge:
         Returns:
             The status document.
         """
-        return bundle.status_document(self.ctx, deps=self._deps)
+        return bundle.status_document(self._reads, deps=self._deps)
 
     @_guarded
     @_once_a_round
@@ -391,7 +415,7 @@ class Bridge:
         Returns:
             The ``metrics`` document.
         """
-        return metrics.collect(self.ctx)
+        return metrics.collect(self._reads)
 
     @_guarded
     def history(self, limit: int = 30) -> list[dict]:
@@ -412,7 +436,7 @@ class Bridge:
         Returns:
             The `installer.engine.code_news.News`, as a dict.
         """
-        return dataclasses.asdict(code_news.look(self.ctx))
+        return dataclasses.asdict(code_news.look(self._reads))
 
     @_guarded
     def settings(self) -> list[SettingView]:
@@ -421,7 +445,7 @@ class Bridge:
         Returns:
             The settings, in registry order.
         """
-        return settings.view(self.ctx)
+        return settings.view(self._reads)
 
     @_guarded
     def set_setting(self, key: str, raw: str) -> SetOutcome:
@@ -462,7 +486,7 @@ class Bridge:
         Returns:
             The `PreparedApproval` to show and later pass to `approve`.
         """
-        return pending.prepare_approval(self.ctx, id)
+        return pending.prepare_approval(self._reads, id)
 
     @_guarded
     def approve(
@@ -518,7 +542,7 @@ class Bridge:
             ``(path, text, copied)``: where the file went, its text, and whether a
             clipboard tool took it.
         """
-        text = bundle.build_bundle(self.ctx, deps=self._deps)
+        text = bundle.build_bundle(self._reads, deps=self._deps)
         path = bundle.write_bundle(self.ctx, text)
         return path, text, bool(bundle.copy_to_clipboard(self.ctx, text))
 
@@ -533,7 +557,7 @@ class Bridge:
         Returns:
             ``(text, any_readable)``.
         """
-        return bundle.logs_report(self.ctx, service=service, lines=lines)
+        return bundle.logs_report(self._reads, service=service, lines=lines)
 
     @_guarded
     def offered_releases(self) -> list[Offered]:
@@ -545,7 +569,7 @@ class Bridge:
         A failure gets the release feed's card: offline is EMB-41, with its network fix.
         """
         try:
-            return release_choice.read_offered(self.ctx.http_get)
+            return release_choice.read_offered(self._reads.http_get)
         except SetupError:
             raise
         except Exception as exc:  # noqa: BLE001 - the release cards' table picks the card
@@ -596,11 +620,11 @@ class Bridge:
             command's own list, and a sentence for each thing that couldn't be read.
         """
         found = uninstall.survey(
-            self.ctx.run,
-            self.ctx.repo_root,
-            env=self.ctx.env,
-            home=self.ctx.home,
-            platform=self.ctx.platform,
+            self._reads.run,
+            self._reads.repo_root,
+            env=self._reads.env,
+            home=self._reads.home,
+            platform=self._reads.platform,
         )
         items = [
             {"label": i.label, "detail": i.detail, "kind": i.kind, "word": i.word}

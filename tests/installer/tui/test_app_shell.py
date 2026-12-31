@@ -1,9 +1,11 @@
 """The app shell: five themes, the saved theme, the theme picker, the size notice, quitting."""
 
 import dataclasses
+import signal
 import threading
 
 import pytest
+from textual.app import App
 from textual.command import CommandList, CommandPalette
 from textual.widgets import Button, Static
 
@@ -631,3 +633,66 @@ def test_a_decided_review_is_one_round_for_the_whole_app(kind):
         assert sorted(reads) == ["metrics"] * 5 + ["status"] * 4
 
     run_app(app, scenario)
+
+
+# ---- the readings end with the app -------------------------------------------------------
+
+
+class Notes(FakeBridge):
+    """The demo's bridge; it notes when its readings are to end."""
+
+    def __init__(self, seen) -> None:
+        super().__init__()
+        self.seen = seen
+
+    def end_reads(self, *, now=False):
+        self.seen.append("readings end")
+
+
+@pytest.mark.parametrize("how", ["q", "the uninstall"])
+def test_every_end_of_the_app_ends_its_readings(how):
+    seen = []
+    app = EmbeddingtonApp(Notes(seen), FakeFlowRunner())
+
+    async def scenario(pilot):
+        await all_read(pilot)
+        assert seen == []
+        if how == "q":
+            await press_within(pilot, "q")
+        else:
+            app.close_for_uninstall()
+
+    run_app(app, scenario)
+    assert "readings end" in seen
+
+
+def test_an_app_that_crashes_ends_its_readings(monkeypatch):
+    """That end goes past `exit`."""
+    seen = []
+
+    async def crash(self, **_how):
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(App, "run_async", crash)
+    with pytest.raises(RuntimeError):
+        EmbeddingtonApp(Notes(seen), FakeFlowRunner()).run()
+    assert seen == ["readings end"]
+
+
+def test_a_closed_terminal_ends_the_readings_before_the_run():
+    """A run gets some seconds to stop, and the readings needn't wait for it."""
+    seen = []
+
+    class Flows(FakeFlowRunner):
+        async def stop(self):
+            seen.append("the run stops")
+
+    app = EmbeddingtonApp(Notes(seen), Flows())
+
+    async def scenario(pilot):
+        await all_read(pilot)
+        app._end(signal.SIGHUP)
+        await app._ending
+
+    run_app(app, scenario)
+    assert seen[:2] == ["readings end", "the run stops"] and app.return_code == 129

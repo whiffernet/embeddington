@@ -315,7 +315,11 @@ def _run_app(repo_root, *, start, console, deps, input_fn):
         except BridgeError:
             start = "install"
     app = EmbeddingtonApp(bridge, FlowRunner(), start=start)
-    if app.run() != UNINSTALL or app.return_code:
+    try:
+        ended = app.run()
+    finally:
+        bridge.end_reads(now=True)  # nothing is left of them, unless Ctrl-C cut the wait short
+    if ended != UNINSTALL or app.return_code:
         return app.return_code or 0
     return main(["uninstall"], console=console, deps=deps, input_fn=_from_now_on(input_fn))
 

@@ -1,5 +1,6 @@
 """The bridge: engine reads and writes for the app, with every failure turned into a card."""
 
+import asyncio
 import copy
 import dataclasses
 import threading
@@ -8,7 +9,7 @@ from concurrent.futures import Future
 import pytest
 
 from installer import uninstall
-from installer.engine import changes, history, pending, settings
+from installer.engine import changes, history, pending, reading, settings
 from installer.engine.levels import Level, Route
 from installer.errors import SetupError
 from installer.runner import RunResult
@@ -605,3 +606,74 @@ def test_before_the_first_round_every_call_reads_for_itself(ctx_factory, monkeyp
     held.open_all()
     b = Bridge(ctx_factory())
     assert [getattr(b, name)()["n"] for _ in range(3)] == [1, 2, 3]
+
+
+# ---- the app leaves while something is read ----------------------------------------------
+
+ONLY_READ = {
+    "findings": ("findings.collect_findings", ()),
+    "plan": ("plan.build_install_plan", ()),
+    "status": ("bundle.status_document", ()),
+    "metrics": ("metrics.collect", ()),
+    "news": ("code_news.look", ()),
+    "settings": ("settings.view", ()),
+    "prepare": ("pending.prepare_approval", ("some-id",)),
+    "bundle": ("bundle.build_bundle", ()),
+    "logs": ("bundle.logs_report", ("qdrant", 10)),
+}
+CHANGE = {
+    "set_setting": ("settings.set_value", ("ui.theme", "phosphor")),
+    "approve": ("pending.apply_prepared", (None,)),
+    "reject": ("pending.reject", ("some-id",)),
+}
+
+
+@pytest.mark.parametrize("name", [*ONLY_READ, *CHANGE, "uninstall_list"])
+def test_only_what_reads_is_ended_with_the_app(ctx_factory, monkeypatch, name):
+    """A change that is going keeps its own rules: it is never among what the app ends."""
+    where, args = {**ONLY_READ, **CHANGE, "uninstall_list": ("", ())}[name]
+    where = f"installer.engine.{where}" if where else "installer.uninstall.survey"
+    started = []
+
+    def engine(given, *_args, **_how):
+        getattr(given, "run", given)(["program"])
+        raise RuntimeError("the engine got this far")
+
+    monkeypatch.setattr(where, engine)
+    ctx = ctx_factory(run=lambda _cmd, **how: started.append(how) or RunResult(0, "", ""))
+    door = Bridge(ctx)
+    with pytest.raises(BridgeError):
+        getattr(door, name)(*args)
+    [how] = started
+    changes_something = name in CHANGE
+    assert (how.get("among") is None) == changes_something
+    assert bool(how.get("own_session")) != changes_something
+
+    door.end_reads()
+    with pytest.raises(BridgeError if changes_something else asyncio.CancelledError):
+        getattr(door, name)(*args)
+    assert len(started) == (2 if changes_something else 1)
+
+
+def test_the_clipboard_tool_outlives_the_app(ctx_factory, monkeypatch):
+    """On Linux it stays there to hand the text over, so it isn't one of the readings."""
+    given = []
+    monkeypatch.setattr("installer.engine.bundle.build_bundle", lambda _ctx, deps=None: "text")
+    monkeypatch.setattr(
+        "installer.engine.bundle.copy_to_clipboard", lambda ctx, _text: given.append(ctx) or True
+    )
+    ctx = ctx_factory()
+    Bridge(ctx).bundle()
+    assert given == [ctx]
+
+
+def test_everyone_who_waits_for_a_shared_read_is_let_go(ctx_factory, monkeypatch, held, joined):
+    monkeypatch.setattr(SHARED["status"], held)
+    held.fail[1] = reading.Left()
+    door = Bridge(ctx_factory())
+    door.new_round()
+    callers = [in_a_thread(door.status) for _ in range(3)]
+    assert joined.wait_for(2)
+    held.open_all()
+    for caller in callers:
+        assert isinstance(caller.exception(WAIT), asyncio.CancelledError)

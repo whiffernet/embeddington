@@ -8,6 +8,9 @@ worth waiting for: they never come through this module.
 A reading that runs out of time is an error like any other, and `ran_out` makes its card. The
 metrics document has a place for each section's. For the status document, whose steps go on when
 one answer is missing, the `Reading` keeps them.
+
+Who reads may leave before the answer is there, as the app does when it is closed. A `Reader`
+then ends what was started for it.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ COMMAND_SECONDS = 30
 # `docker system df -v` measures every volume. On a busy computer it took 50 seconds.
 VOLUMES_SECONDS = 120
 STORE_SECONDS = 60  # for one call: a store that is importing answers a count slowly
+Left = runner.Left
 _BUSY = "It may only be busy: try again in a few minutes. If it keeps happening, "
 # What each store's client library raises, by name: importing them here would load both.
 _STORES = {
@@ -73,6 +77,47 @@ def ran_out(exc: BaseException) -> SetupError | None:
     return None if found is None else found[1]
 
 
+class Reader:
+    """Somebody who reads and may leave, such as the app. Only what reads belongs here."""
+
+    def __init__(self) -> None:
+        """Nobody has left yet, and nothing is read."""
+        self._programs = runner.Readings()
+
+    def context(self, ctx):
+        """``ctx`` for what this reader reads.
+
+        Args:
+            ctx: The EngineContext.
+
+        Returns:
+            One whose programs have no terminal and end when the reader leaves. After that
+            nothing is asked through it any more: it raises `Left`.
+        """
+        programs = self._programs
+
+        def run(cmd, **how):
+            programs.go_on()
+            return ctx.run(cmd, **{**how, "own_session": True, "among": programs})
+
+        def http_get(*args, **how):
+            programs.go_on()
+            return ctx.http_get(*args, **how)
+
+        return dataclasses.replace(ctx, run=run, http_get=http_get, go_on=programs.go_on)
+
+    def leave(self, *, now: bool = False) -> None:
+        """End the programs that read for this reader, and let no other start. Never blocks.
+
+        A program that doesn't listen is killed two seconds later. A store that is being asked
+        can't be ended: that one answer takes until it is there, or its time limit is over.
+
+        Args:
+            now: Kill them at once.
+        """
+        self._programs.end(now=now)
+
+
 class Reading:
     """One document's reading under time limits. Nobody waits twice for what doesn't answer.
 
@@ -115,7 +160,12 @@ class Reading:
             The callable to use in its place. It asks nothing once the other store or the
             container runtime ran out of time: then the answer couldn't be shown.
         """
-        return lambda: self._ask(["a store", "docker"], ask)
+
+        def asked():
+            self.ctx.go_on()
+            return ask()
+
+        return lambda: self._ask(["a store", "docker"], asked)
 
     def _ask(self, whom, ask):
         """``ask()``, unless one of `whom` ran out before; the first of them is who is asked."""

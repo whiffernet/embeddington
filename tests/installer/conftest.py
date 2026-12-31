@@ -142,6 +142,7 @@ class FakeRun:
         stdin_devnull=False,
         own_session=False,
         errors=None,
+        among=None,
     ):
         self.calls.append(
             {

@@ -156,6 +156,9 @@ class FakeBridge:
     def new_round(self) -> None:
         """Nothing to do: every call is answered from the canned data."""
 
+    def end_reads(self, *, now: bool = False) -> None:
+        """Nothing to do: the demo starts no program."""
+
     def add_proposal(
         self, pid: str, kind: str, title: str, *, params: dict | None = None
     ) -> Proposal:

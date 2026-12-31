@@ -168,7 +168,7 @@ def test_only_an_end_that_leads_to_the_questions_says_so(monkeypatch, capsys, en
 
     monkeypatch.setattr(App, "run_async", ended)
     assert make_app().run() == end
-    line = "The app has closed. It finishes what it was still reading, then the questions start.\n"
+    line = "The app has closed. The questions start once its last readings have ended.\n"
     assert capsys.readouterr().out == (line if says else "")
 
 

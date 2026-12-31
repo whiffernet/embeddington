@@ -51,6 +51,9 @@ class _FakeBridge:
     def installed(self):
         return self._installed
 
+    def end_reads(self, *, now=False):
+        pass
+
 
 def _patch_front_end(monkeypatch, choice, *, installed=False, plain_seen=None):
     """Patch the chooser, the app, the bridge, the runner and the production context.

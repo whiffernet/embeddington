@@ -129,6 +129,131 @@ def test_what_the_program_started_ends_with_it(monkeypatch, tmp_path, helper, le
     assert (tmp_path / "pid.asked").exists()  # the program itself could clean up first
 
 
+@pytest.fixture
+def signals(monkeypatch):
+    """Every signal to a group, and whether the program's end had been taken note of by then."""
+    sent, leaders, real = [], {}, os.killpg
+    begin = runner._Leader.__init__
+
+    def init(self, *args, **how):
+        begin(self, *args, **how)
+        leaders[self.pid] = self
+
+    def killpg(group, signum):
+        if signum:
+            sent.append((signal.Signals(signum).name, leaders[group].returncode))
+        real(group, signum)
+
+    monkeypatch.setattr(runner._Leader, "__init__", init)
+    monkeypatch.setattr(os, "killpg", killpg)
+    return sent
+
+
+def reading_in_a_thread(program, readings):
+    """Start ``program`` as one of ``readings``; returns the thread and what it ended with."""
+    ended = []
+
+    def read():
+        try:
+            ended.append(runner.run(program, own_session=True, among=readings, timeout=60))
+        except BaseException as exc:  # noqa: BLE001 - the test looks at it
+            ended.append(exc)
+
+    thread = threading.Thread(target=read, daemon=True)
+    thread.start()
+    return thread, ended
+
+
+@pytest.mark.parametrize("now", [False, True])
+def test_readings_end_with_all_they_started_and_no_other_starts(tmp_path, helper, signals, now):
+    program, pid = helper
+    readings, others = runner.Readings(), runner.Readings()
+    thread, ended = reading_in_a_thread(program, readings)
+    pid()  # the helper runs, and it doesn't listen
+    readings.end(now=now)
+    readings.end(now=now)
+    thread.join(15)
+    assert not thread.is_alive() and [type(end) for end in ended] == [runner.Left]
+    assert gone(pid())
+    assert (tmp_path / "pid.asked").exists() is not now
+    # No number is used once the program's end was taken note of: it may be a stranger's by then.
+    assert {noted for _name, noted in signals} == {None}
+    assert [name for name, _noted in signals][0] == ("SIGKILL" if now else "SIGTERM")
+    sent = len(signals)
+    with pytest.raises(runner.Left):
+        runner.run(["touch", str(tmp_path / "late")], own_session=True, among=readings)
+    assert not (tmp_path / "late").exists()
+    for how in ({"among": others}, {}):
+        assert runner.run(["echo", "on"], own_session=True, **how).out == "on\n"
+    assert len(signals) == sent
+
+
+def test_readings_that_end_while_one_is_starting_end_that_one_too(monkeypatch, helper):
+    program, pid = helper
+    readings, begin = runner.Readings(), runner._Leader.__init__
+
+    def init(self, *args, **how):
+        begin(self, *args, **how)
+        pid()
+        readings.end()  # it runs, and isn't among them yet
+
+    monkeypatch.setattr(runner._Leader, "__init__", init)
+    with pytest.raises(runner.Left):
+        runner.run(program, own_session=True, among=readings, timeout=60)
+    assert gone(pid())
+
+
+def test_a_program_that_is_over_is_never_signalled(signals):
+    readings = runner.Readings()
+    assert runner.run(["true"], own_session=True, among=readings).rc == 0
+    readings.end()
+    with runner._Leader(["true"], start_new_session=True) as proc:
+        proc.wait()
+        assert proc.has_ended() and not proc.ask_to_end()
+        proc.kill_group()
+    assert signals == []
+
+
+@pytest.mark.parametrize("left_by", ["timeout", "ctrl-c"])
+def test_the_last_signal_goes_out_before_the_programs_end_is_taken_note_of(
+    monkeypatch, helper, signals, left_by
+):
+    program, pid = helper
+    reading = subprocess.Popen._communicate
+
+    def interrupted(self, *args):
+        pid()
+        if left_by == "ctrl-c":
+            raise KeyboardInterrupt
+        return reading(self, *args)
+
+    monkeypatch.setattr(subprocess.Popen, "_communicate", interrupted)
+    with pytest.raises((runner.TimeoutExpired, KeyboardInterrupt)):
+        runner.run(program, own_session=True, timeout=0.1)
+    assert signals == [("SIGTERM", None), ("SIGKILL", None)] and gone(pid())
+
+
+def test_an_older_mac_can_tell_that_a_group_is_over(monkeypatch):
+    """Python has no `os.waitid` there, and a group in which nothing runs refuses signals."""
+    monkeypatch.delattr(os, "waitid")
+    with runner._Leader(["sleep", "60"], start_new_session=True) as proc:
+        real = os.killpg
+
+        def killpg(group, signum):
+            if signum == 0 and stopped:
+                raise PermissionError
+            real(group, signum)
+
+        stopped = []
+        monkeypatch.setattr(os, "killpg", killpg)
+        assert not proc.has_ended()
+        assert proc.ask_to_end()
+        stopped.append(True)
+        assert proc.has_ended()
+        proc.kill_group()
+        assert proc.wait(10) == -signal.SIGTERM
+
+
 def test_a_program_that_is_gone_already_is_no_error(monkeypatch):
     def communicate(self, *_args, **_kwargs):
         self.wait()

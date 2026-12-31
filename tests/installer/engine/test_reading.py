@@ -9,10 +9,10 @@ from pathlib import Path
 import pytest
 
 from installer import cli, command, mcp_env, network_access, runner, state, update_record
-from installer.engine import bundle
+from installer.engine import bundle, metrics, reading
 from installer.engine.context import EngineContext
 from installer.runner import RunResult
-from tests.installer.conftest import Hangs, StoreWire
+from tests.installer.conftest import FakeRun, Hangs, StoreWire
 
 
 @pytest.fixture
@@ -238,3 +238,37 @@ def test_status_in_a_terminal_says_what_did_not_answer_and_what_to_do(commands):
     assert "Your crontab couldn't be read within 30 seconds. It may only be busy" in printed
     assert "run `crontab -l` in a terminal" in printed
     assert "couldn't be read within" not in commands(["status"])[0]
+
+
+def test_a_reader_that_has_left_asks_nothing(ctx_factory):
+    ran = FakeRun()
+    reader = reading.Reader()
+    ctx = reader.context(ctx_factory(run=ran))
+    ctx.go_on()
+    ctx.run(["crontab", "-l"])
+    assert [call["own_session"] for call in ran.calls] == [True]
+    reader.leave()
+    for ask in (lambda: ctx.run(["true"]), lambda: ctx.http_get("http://x"), ctx.go_on):
+        with pytest.raises(reading.Left):
+            ask()
+    assert len(ran.calls) == 1
+
+
+@pytest.mark.parametrize("read", [bundle.status_document, metrics.collect])
+def test_a_reader_that_left_during_a_store_call_makes_no_other(machine, monkeypatch, read):
+    """A call to a store can't be ended, so the one that is going has to be the last."""
+    wire = StoreWire(monkeypatch)
+    read(machine()[0])
+    whole = [store for store, _limit in wire.asked]
+    assert set(whole) == {"Qdrant", "ArangoDB"}
+    reader = reading.Reader()
+
+    class Asked(list):
+        def append(self, request):
+            super().append(request)
+            reader.leave()
+
+    wire.asked = Asked()
+    with pytest.raises(reading.Left):
+        read(reader.context(machine()[0]))
+    assert {store for store, _limit in wire.asked} == {"Qdrant"} != set(whole)

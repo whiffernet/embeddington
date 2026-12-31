@@ -246,20 +246,24 @@ def read_graph(ctx) -> list[GraphCounts]:
     """
     from consumer.releases import stores
 
+    def ask(question, *args, **how):
+        ctx.go_on()
+        return question(*args, **how)
+
     state = release_changes.load_state(ctx)
     _endpoints, qdrant, arango = release_changes.connect_stores(ctx, timeout=reading.STORE_SECONDS)
     if state is not None and state.held:
         rows = []
         for name in sorted(state.held):
-            found = stores.count_release(qdrant, arango, name)
+            found = ask(stores.count_release, qdrant, arango, name)
             rows.append(
                 GraphCounts(
                     name,
                     found.points,
                     found.entities,
                     found.edges,
-                    arango.counts_by_type(TOP, release=name),
-                    arango.counts_by_predicate(TOP, release=name),
+                    ask(arango.counts_by_type, TOP, release=name),
+                    ask(arango.counts_by_predicate, TOP, release=name),
                 )
             )
         return rows
@@ -272,11 +276,11 @@ def read_graph(ctx) -> list[GraphCounts]:
     return [
         GraphCounts(
             None,
-            qdrant.point_count(),
-            arango.entity_count(),
-            arango.edge_count(),
-            arango.counts_by_type(TOP),
-            arango.counts_by_predicate(TOP),
+            ask(qdrant.point_count),
+            ask(arango.entity_count),
+            ask(arango.edge_count),
+            ask(arango.counts_by_type, TOP),
+            ask(arango.counts_by_predicate, TOP),
         )
     ]
 

@@ -12,6 +12,9 @@ stays mounted and keeps working, and comes back as it was when the window grows.
 The app ends with `UNINSTALL` when the person chose to uninstall: `installer.command` then runs
 ``embeddington uninstall`` in the same terminal. The app itself removes nothing.
 
+However the app ends, `Bridge.end_reads` ends the programs it had started only to read. They have
+sessions of their own, so nothing else would tell them.
+
 No freezes: engine reads run in ``@work(thread=True)`` workers and post back with
 ``call_from_thread``; nothing here changes screens from a timer.
 """
@@ -42,8 +45,8 @@ MIN_WIDTH, MIN_HEIGHT = 80, 24
 CONTROL_MODE = "control"
 UNINSTALL = "uninstall"
 """What the app returns when the command is to ask about an uninstall now."""
-# Some readings take a minute, and by then nothing else is on the screen.
-CLOSED = "The app has closed. It finishes what it was still reading, then the questions start."
+# A database that is being asked can take a minute, and by then nothing else is on the screen.
+CLOSED = "The app has closed. The questions start once its last readings have ended."
 SIZE_NOTICE = "Make the window at least 80×24 — it's {width}×{height} now."
 
 
@@ -171,6 +174,7 @@ class EmbeddingtonApp(App[str]):
 
     def _end(self, sig: int) -> None:
         """Stop the run, if there is one, then leave without asking: nobody can answer."""
+        self.bridge.end_reads()  # not only at the exit: a run that is going may take a while
         if self._ending is None:
             self._ending = asyncio.ensure_future(self._stop_and_leave(sig))
 
@@ -217,6 +221,7 @@ class EmbeddingtonApp(App[str]):
         try:
             ended = await super().run_async(**how)
         finally:
+            self.bridge.end_reads()
             self._put_handlers_back()
             self._handlers_before = {}
         if ended == UNINSTALL and not self.return_code:
@@ -224,7 +229,7 @@ class EmbeddingtonApp(App[str]):
         return ended
 
     def exit(self, *args: Any, **how: Any) -> None:
-        """End the app, with the handlers from before it back in place at once.
+        """End the app: its readings at once, and the handlers from before it back in place.
 
         Textual gives the terminal back a moment before `run_async` ends, and a window can be
         closed in that moment too.
@@ -233,6 +238,7 @@ class EmbeddingtonApp(App[str]):
             args: As for `textual.app.App.exit`.
             how: The same.
         """
+        self.bridge.end_reads()
         self._put_handlers_back()
         super().exit(*args, **how)
 

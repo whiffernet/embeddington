@@ -102,8 +102,8 @@ On a machine with no install, the app walks you through it in four screens.
 - **Paths**: the install folder and its checks, the state folder (read-only, with how it was
   found) and the data volumes. **Uninstall…** lists what embeddington has on this computer and
   removes nothing. If you go on, the app closes and your terminal asks before it removes
-  anything, as `embeddington uninstall` does. If the app was still reading something, it finishes
-  that first, which can take a minute.
+  anything, as `embeddington uninstall` does. If the app was still asking a database for its
+  numbers, the questions start once it has answered, which can take a minute.
 - **Releases**: the releases this install holds and the ones you could add, with sizes.
   **Add…**, **Drop…**, **Set default**, **Pin** and **Migrate** run the matching
   `embeddington releases` command; a change that needs your yes opens the review.
