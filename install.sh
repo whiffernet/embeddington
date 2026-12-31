@@ -850,6 +850,15 @@ while True:
 ' "$1" 2>/dev/null
 }
 
+# stopped_waiting CODE — fail when the Python that waits was killed. It isn't known then
+# whether another launcher is building, and going on could build beside it.
+stopped_waiting() {
+  if [ "$1" -gt 128 ]; then
+    fail EMB-94 "The check for another installer was stopped, so I'm not going on beside one." \
+      "Wait until no other installer is running, then re-run this one."
+  fi
+}
+
 # take_build_lock DIR — returns once nobody else is building. Sets BUILD_LOCK, and BUILT when
 # the launcher it waited for has set up DIR. A state folder that takes no lock stops nothing.
 take_build_lock() {
@@ -860,10 +869,12 @@ take_build_lock() {
   { : >> "$file"; } 2>/dev/null || return 0
   exec 8>> "$file"
   lock_build 0 || got=$?
+  stopped_waiting "$got"
   if [ "$got" = 75 ]; then
     say "Another installer is setting up embeddington. Waiting for it, for up to $BUILD_WAIT_MINUTES minutes ..."
     got=0
     lock_build "$BUILD_WAIT_MINUTES" || got=$?
+    stopped_waiting "$got"
     if [ "$got" = 75 ]; then
       fail EMB-94 "Another installer is still setting up embeddington, after $BUILD_WAIT_MINUTES minutes." \
         "Wait until it is done, or stop it (Ctrl-C in its terminal). Then re-run the installer."

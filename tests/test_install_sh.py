@@ -17,6 +17,7 @@ import random
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -2686,7 +2687,7 @@ pwd > "$HOME/.local/share/embeddington/install_path"
 """
 
 
-_BUILD_LOCK = ("lock_build", "take_build_lock", "end_build_lock")
+_BUILD_LOCK = ("lock_build", "stopped_waiting", "take_build_lock", "end_build_lock")
 
 
 def _run_installer(rig, typed):
@@ -2835,6 +2836,29 @@ def test_the_one_that_waited_builds_when_the_first_did_not_finish(tmp_path, how)
         said = _ended(second)
     assert first.returncode != 0 and second.returncode == 0, said
     assert len(_logged(rig, "venv")) == 2 and _logged(rig, "embeddington") == ["--yes"]
+
+
+def _helper_of(proc):
+    """The Python that waits for the lock on behalf of a launcher this test started, or None."""
+    children = Path(f"/proc/{proc.pid}/task/{proc.pid}/children").read_text().split()
+    for pid in children:
+        with contextlib.suppress(OSError):
+            if b"fcntl.flock(8" in Path(f"/proc/{pid}/cmdline").read_bytes():
+                return int(pid)
+    return None
+
+
+@pytest.mark.skipif(not Path("/proc/self/task").exists(), reason="needs /proc")
+def test_one_whose_wait_is_killed_stops_and_builds_nothing(tmp_path):
+    rig = _second_start_rig(tmp_path, venv=False)
+    _pip_waits_for(rig)
+    with _two(rig) as (first, second):
+        _says_it_waits(second)
+        _until(lambda: _helper_of(second), second)
+        os.kill(_helper_of(second), signal.SIGTERM)
+        said = _ended(second)
+        assert second.returncode == 1 and "[EMB-94]" in said
+        assert first.poll() is None and len(_logged(rig, "venv")) == 1
 
 
 def test_the_one_that_waits_gives_up_in_the_end(tmp_path):
