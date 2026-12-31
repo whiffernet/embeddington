@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import signal
 import stat
 import sys
 import time
@@ -790,6 +791,32 @@ def test_choices_after_stop_keep_the_person_s_answers(tmp_path):
         assert "updates" in choices.given
         await press_within(pilot, "escape")  # and Escape still goes back to what I found
         await wait_until(pilot, lambda: mounted(app.screen, "#next"))
+
+    run_app(app, scenario)
+
+
+def test_an_install_the_runner_refuses_shows_a_card_and_leaves_the_first_child_alone(tmp_path):
+    """The screens start one run at a time, so only a mistake in the app gets this far."""
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path / "home")}
+    runner = FlowRunner([sys.executable, str(FAKE)], env, tmp_path / "state")
+    app = EmbeddingtonApp(FakeBridge(), runner, start="install")
+
+    async def scenario(pilot):
+        lines = []
+        first = asyncio.create_task(
+            runner.run(["sleep"], on_line=lines.append, on_step=lambda _e: None)
+        )
+        try:
+            await wait_until(pilot, lambda: len(lines) == 2, 10)
+            await walk_to_run(pilot, app)
+            await wait_until(pilot, lambda: mounted(app.screen, "#run-card CardView"))
+            card = app.screen.query_one("#run-card CardView", CardView).card
+            assert card["code"] == "EMB-99" and "RuntimeError" in card["summary"]
+            assert list((tmp_path / "state").glob("answers-*.json")) == []
+            assert runner.running and not first.done()
+        finally:
+            await runner.stop()
+        assert (await first).exit_code == -signal.SIGTERM
 
     run_app(app, scenario)
 

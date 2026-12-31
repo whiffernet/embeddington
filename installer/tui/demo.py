@@ -41,7 +41,7 @@ from installer.tui.bridge import (
     SettingView,
     make_card,
 )
-from installer.tui.flows import FlowResult
+from installer.tui.flows import BUSY, FlowResult
 
 __all__ = [
     "INSTALL_STEPS",
@@ -1102,7 +1102,12 @@ class FakeFlowRunner:
         Returns:
             The script's `FlowResult`; ``FlowResult(-15, None)`` when stopped, and
             ``FlowResult(0, None)`` for a script with no ``result`` event.
+
+        Raises:
+            RuntimeError: Another run is playing; it goes on (as `FlowRunner.run`).
         """
+        if self.running:
+            raise RuntimeError(BUSY)
         self.runs.append(list(args))
         if self.scripts:
             events = self.scripts.pop(0)

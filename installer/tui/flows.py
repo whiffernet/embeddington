@@ -22,6 +22,7 @@ import json
 import os
 import signal
 import sys
+import threading
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -46,6 +47,8 @@ END_SIGNALS = SIGNALS
 STOP_GRACE = 5.0
 # Seconds to keep reading the child's pipes after it exits (a grandchild may hold them).
 DRAIN_SECONDS = 2.0
+# What a run that is refused says: it is for whoever reads a log, the screens show a card.
+BUSY = "another run is still going: one run at a time"
 # The longest stderr line passed on; a longer one is left out, with a note.
 _LINE_LIMIT = 1 << 20
 
@@ -65,6 +68,9 @@ class FlowResult:
 
 class FlowRunner:
     """Runs one child flow at a time and can stop it.
+
+    The screens start one run at a time themselves; the runner refuses a second one all the
+    same, because it would take the first one's place and nothing could stop that any more.
 
     Attributes:
         command: The argv the flow's own arguments are appended to.
@@ -93,6 +99,9 @@ class FlowRunner:
             Path(state_dir) if state_dir is not None else resolve_state_dir(self.env, Path.home())
         )
         self._proc: asyncio.subprocess.Process | None = None
+        # Held by the run that is going, from before its child starts. Only ever tried, never
+        # waited for.
+        self._claim = threading.Lock()
 
     @property
     def running(self) -> bool:
@@ -119,9 +128,24 @@ class FlowRunner:
             for at most `DRAIN_SECONDS` more).
 
         Raises:
+            RuntimeError: Another run is going, or its child hasn't gone yet. Nothing was
+                started, and that run goes on as it was.
             Exception: The first exception ``on_line`` raised, once the child is done; the
                 remaining lines were still read and handed to it.
         """
+        if not self._claim.acquire(blocking=False):
+            raise RuntimeError(BUSY)
+        try:
+            if self.running:  # a run that was given up on, whose child is still ending
+                raise RuntimeError(BUSY)
+            return await self._run_child(args, on_line, on_step)
+        finally:
+            self._claim.release()
+
+    async def _run_child(
+        self, args: list[str], on_line: Callable[[str], None], on_step: Callable[[dict], None]
+    ) -> FlowResult:
+        """What `run` does once it knows that no other run is going."""
         folder = self.state_dir / "progress"
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         progress = ProgressFile(folder / f"{uuid.uuid4().hex}.jsonl")

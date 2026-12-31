@@ -1,8 +1,13 @@
 """The control center shell and its Home tab: panels, failing reads, keys, update and bundle."""
 
+import asyncio
+import os
+import signal
+import sys
 import threading
 import time
 from datetime import date, datetime, timezone
+from pathlib import Path
 
 import pytest
 from textual.widgets import Button, Static, TabbedContent
@@ -15,9 +20,11 @@ from installer.tui.control import home as home_module
 from installer.tui.control.common import StopRunConfirm
 from installer.tui.control.home import HomeTab, relative_time
 from installer.tui.demo import DEMO_NOW, FakeBridge, FakeFlowRunner, block, line, result, step
+from installer.tui.flows import FlowRunner
 from installer.tui.widgets import HistorySquares
 from tests.installer.tui.conftest import (
     late_card,
+    mounted,
     on_top,
     press_within,
     reads_in_flight,
@@ -37,6 +44,9 @@ NAV_IDS = [
     "errors",
     "pending",
 ]
+
+
+FAKE = Path(__file__).with_name("fake_flow.py")
 
 
 @pytest.fixture(autouse=True)
@@ -651,6 +661,33 @@ def test_u_runs_update_child_and_refreshes():
         await wait_until(pilot, lambda: sum(1 for n, _ in bridge.calls if n == "status") > statuses)
         panel = texts(home.query_one("#run-panel"))
         assert "╳ receipt" in panel and "Everything is up to date." in panel
+
+    run_app(app, scenario)
+
+
+def test_a_run_the_runner_refuses_shows_a_card_and_leaves_the_first_child_alone(tmp_path):
+    """The tabs start one run at a time, so only a mistake in the app gets this far."""
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path / "home")}
+    runner = FlowRunner([sys.executable, str(FAKE)], env, tmp_path / "state")
+    app, _bridge, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        lines = []
+        first = asyncio.create_task(
+            runner.run(["sleep"], on_line=lines.append, on_step=lambda _e: None)
+        )
+        try:
+            await wait_until(pilot, lambda: len(lines) == 2, 10)
+            await press_within(pilot, "u")
+            await wait_until(pilot, lambda: mounted(home, "#run-result CardView"))
+            panel = texts(home.query_one("#run-panel"))
+            assert "EMB-99" in panel and "RuntimeError" in panel
+            assert not home.flow_running  # the tab is free again
+            assert runner.running and not first.done()
+        finally:
+            await runner.stop()
+        assert (await first).exit_code == -signal.SIGTERM
 
     run_app(app, scenario)
 

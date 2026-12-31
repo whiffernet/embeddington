@@ -109,6 +109,21 @@ def test_flow_runner_blocks_until_released_or_stopped():
     assert got == FlowResult(-15, None) and runner.stops == 1
 
 
+def test_the_double_refuses_a_second_run_as_the_real_runner_does():
+    async def go():
+        runner = FakeFlowRunner([[block(), result(3, {})], [result(0)]])
+        first = asyncio.create_task(runner.run(["update"], on_line=print, on_step=print))
+        while not runner.blocked:
+            await asyncio.sleep(0.01)
+        with pytest.raises(RuntimeError, match="one run at a time"):
+            await runner.run(["check"], on_line=print, on_step=print)
+        assert runner.running and runner.runs == [["update"]] and len(runner.scripts) == 1
+        runner.release()
+        return await first
+
+    assert _run(go()) == FlowResult(3, {})
+
+
 def test_flow_runner_default_install_script_walks_every_step():
     runner = FakeFlowRunner()
     steps = []
