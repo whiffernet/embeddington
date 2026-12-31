@@ -8,7 +8,7 @@ from concurrent.futures import Future
 
 import pytest
 
-from installer import uninstall
+from installer import launchd, uninstall
 from installer.engine import changes, history, pending, reading, settings
 from installer.engine.levels import Level, Route
 from installer.errors import SetupError
@@ -16,7 +16,7 @@ from installer.runner import RunResult
 from installer.tui import bridge
 from installer.tui.bridge import Bridge, BridgeError, LineSink, quiet_context
 from installer.tui.demo import FakeBridge
-from tests.installer.conftest import FakeRun, Hangs
+from tests.installer.conftest import FakeRun, Hangs, write_agent
 from tests.installer.engine.conftest import FIXED_NOW
 from tests.installer.tui.conftest import WAIT, HeldReads
 from tests.installer.uninstall_box import Box
@@ -728,3 +728,27 @@ def test_saving_a_time_ends_when_the_crontab_never_answers(ctx_factory):
         (True, reading.COMMAND_SECONDS),
         (False, None),
     }
+
+
+@pytest.mark.parametrize(("key", "value"), [("updates.enabled", "off"), ("updates.enabled", "on")])
+def test_a_schedule_that_was_not_read_is_not_taken_for_none(ctx_factory, key, value):
+    hangs = Hangs(lambda *_a, **_k: RunResult(0, "", ""), "crontab -l")
+    ctx = ctx_factory(run=hangs)
+    with pytest.raises(BridgeError) as late:
+        Bridge(ctx).set_setting(key, value)
+    assert late.value.card["code"] == "EMB-62" and "didn't answer" in late.value.card["summary"]
+    assert settings.load(ctx) == {} and pending.list_proposals(ctx) == []
+
+
+def test_a_mac_that_does_not_say_who_is_logged_in_keeps_the_old_time(ctx_factory):
+    hangs = Hangs(lambda *_a, **_k: RunResult(0, "", ""), "launchctl print")
+    ctx = ctx_factory(platform="darwin", run=hangs)
+    write_agent(ctx.home)
+    before = launchd.agent_path(ctx.home).read_bytes()
+    with pytest.raises(BridgeError) as late:
+        Bridge(ctx).set_setting("updates.time", "03:00")
+    assert late.value.card["code"] == "EMB-62" and late.value.card["summary"] == (
+        "`launchctl print` didn't answer within 30 seconds, so the launchd agent wasn't changed."
+    )
+    assert launchd.agent_path(ctx.home).read_bytes() == before and settings.load(ctx) == {}
+    assert not [cmd for cmd, _limit, _own in hangs.calls if "bootout" in cmd]

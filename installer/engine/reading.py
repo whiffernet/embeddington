@@ -20,9 +20,9 @@ import dataclasses
 import itertools
 from pathlib import PurePath
 
-from installer import runner
+from installer import launchd, runner
 from installer.engine import cards
-from installer.errors import SetupError
+from installer.errors import Evidence, SetupError
 
 COMMAND_SECONDS = 30
 # `docker system df -v` measures every volume. On a busy computer it took 50 seconds.
@@ -38,7 +38,6 @@ _STORES = {
 }
 # What a change asks before it writes anything.
 _LOOKS = (["crontab", "-l"], ["launchctl", "print"])
-_NO_ANSWER = 124  # what `timeout` exits with
 # program -> (the status document's section it is asked for, the card's code, what happened,
 # what to do when it keeps happening). Any other program has a card without a section.
 _PROGRAMS = {
@@ -124,11 +123,31 @@ def limited(ctx):
         looking = False
 
 
+class LookTimedOut(runner.TimeoutExpired, SetupError):
+    """A look before or between writes that got no answer.
+
+    Both kinds of error, so that nobody takes it for an answer: code that detects lets a
+    timeout through, and code that has written something takes it back on a SetupError.
+    """
+
+    def __init__(self, cmd):
+        """``cmd`` is what was run."""
+        runner.TimeoutExpired.__init__(self, cmd, COMMAND_SECONDS)
+        asked = " ".join(cmd[:2])
+        left = launchd.UNCHANGED if cmd[0] == "launchctl" else "so your crontab was left alone."
+        SetupError.__init__(
+            self,
+            "EMB-62",
+            f"`{asked}` didn't answer within {COMMAND_SECONDS} seconds, {left}",
+            f"{_ONLY_BUSY}. If it keeps happening, run `{asked}` in a terminal to see why.",
+            evidence=Evidence(asked, None, ""),
+        )
+
+
 def limited_looks(ctx):
     """``ctx`` for a change made at once: what it reads has a limit, what it writes has none.
 
-    A look that runs out of time is one that failed: a change must handle that anyway, also
-    between two writes.
+    A look that runs out of time raises `LookTimedOut`.
 
     Args:
         ctx: The EngineContext.
@@ -143,7 +162,7 @@ def limited_looks(ctx):
         try:
             return ctx.run(cmd, **{**how, "timeout": COMMAND_SECONDS, "own_session": True})
         except runner.TimeoutExpired:
-            return runner.RunResult(_NO_ANSWER, "", f"no answer in {COMMAND_SECONDS} seconds")
+            raise LookTimedOut(cmd) from None
 
     return dataclasses.replace(ctx, run=run)
 
