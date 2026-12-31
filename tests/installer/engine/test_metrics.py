@@ -206,7 +206,8 @@ def test_setup_error_becomes_its_own_card(ctx_factory, monkeypatch):
 
     monkeypatch.setattr(release_changes, "connect_stores", boom)
     doc = metrics.collect(ctx_factory(run=_stack_run()), disk_usage=_disk)
-    assert doc["unavailable"]["graph"]["code"] == "EMB-33"
+    card = doc["unavailable"]["graph"]
+    assert (card["code"], card["summary"], card["fix"]) == ("EMB-33", "no password", "set one")
 
 
 def test_single_release_graph_counts(ctx_factory, stores):

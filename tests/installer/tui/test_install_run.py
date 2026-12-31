@@ -453,7 +453,9 @@ def test_error_document_card_is_shown(tmp_path):
 
     async def scenario(pilot):
         await wait_until(pilot, lambda: mounted(app.screen, CardView))
-        assert app.screen.query_one(CardView).card["code"] == "EMB-21"
+        view = app.screen.query_one(CardView)
+        assert view.card == FAILED_CARD  # the child's own card, not one made up here
+        assert FAILED_CARD["summary"] in texts(view) and FAILED_CARD["fix"] in texts(view)
 
     run_app(app, scenario)
 

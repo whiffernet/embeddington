@@ -250,7 +250,8 @@ def test_review_modal_prepare_failure_shows_the_card():
 
     async def scenario(pilot):
         await settle(pilot)
-        assert app.screen.query_one(CardView).card["code"] == "EMB-81"
+        assert app.screen.query_one(CardView).card == gone
+        assert gone["summary"] in texts(app) and gone["fix"] in texts(app)
         assert app.screen.query_one("#approve", Button).disabled
         await press_within(pilot, "escape")
         await settle(pilot)

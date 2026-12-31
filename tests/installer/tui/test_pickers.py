@@ -2,6 +2,7 @@
 
 import os
 import stat
+import threading
 from pathlib import Path
 
 import pytest
@@ -907,14 +908,26 @@ def test_folder_picker_is_never_given_unchecked_dir_to_use_without_a_word():
 
 
 def test_double_press_on_releases_change_opens_one_picker():
+    """The second press comes while the first one's list is still being read."""
     bridge = FakeBridge()
+    read, begun, go_on = bridge.offered_releases, [], threading.Event()
+
+    def slow():
+        begun.append(1)
+        assert go_on.wait(5)
+        return read()
+
+    bridge.offered_releases = slow
     app, _ = choices_host(bridge)
 
     async def scenario(pilot):
         await settle(pilot)
         screen = app.screen
         screen.open_release_picker(screen.questions[2])
+        await wait_until(pilot, lambda: begun)
         screen.open_release_picker(screen.questions[2])
+        await pilot.pause()
+        go_on.set()
         await wait_until(pilot, lambda: on_top(app, ReleasePicker))
         await settle(pilot)
         assert on_top(app, ReleasePicker)
@@ -923,4 +936,7 @@ def test_double_press_on_releases_change_opens_one_picker():
         assert on_top(app, ChoicesScreen)  # no second picker underneath
         assert [c for c in bridge.calls if c[0] == "offered_releases"] == [("offered_releases", ())]
 
-    run_app(app, scenario)
+    try:
+        run_app(app, scenario)
+    finally:
+        go_on.set()
