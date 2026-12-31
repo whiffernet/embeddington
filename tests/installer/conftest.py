@@ -1,6 +1,7 @@
 """Shared fakes for installer tests. No real subprocess/network/docker anywhere."""
 
 import builtins
+import gc
 import io
 import os
 import plistlib
@@ -55,6 +56,9 @@ def nothing_real(tmp_path, monkeypatch):
     removed or replaced, this process isn't replaced, the real steps can't be built, and the
     clone is one in tmp_path. The stores' ports are closed by the guard for all tests.
     """
+    # A temporary folder that an earlier test let go of is deleted whenever Python gets to it: now,
+    # so that it doesn't count as something this test did.
+    gc.collect()
     reached = []
     inside = tmp_path.resolve()
 

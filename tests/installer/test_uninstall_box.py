@@ -4,6 +4,7 @@ Everything tried here would do no harm without the guard either: no such program
 or a file these tests made themselves.
 """
 
+import gc
 import os
 import shutil
 import subprocess
@@ -104,3 +105,23 @@ def test_the_made_up_machine_fails_on_a_command_it_wasnt_told_about(tmp_path):
     with pytest.raises(AssertionError, match="docker compose down"):
         box.run(["docker", "compose", "down"])
     assert box.run.strangers == ["docker compose down"]
+
+
+@pytest.fixture
+def left_by_another_test(tmp_path_factory):
+    """A temporary folder nobody holds any more, that Python hasn't cleaned up yet."""
+    gc.disable()
+    holder = {"folder": tempfile.TemporaryDirectory(dir=tmp_path_factory.mktemp("another_test"))}
+    holder["itself"] = holder  # a circle, as an app and its screens are: only `gc` frees it
+    place = Path(holder["folder"].name)
+    del holder
+    yield place
+    gc.enable()
+
+
+@pytest.mark.filterwarnings("ignore::ResourceWarning")
+def test_what_an_earlier_test_left_is_not_this_tests_doing(left_by_another_test, request):
+    reached = request.getfixturevalue("nothing_real")
+    gc.collect()
+    assert reached == []
+    assert not left_by_another_test.exists()
