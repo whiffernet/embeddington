@@ -1689,8 +1689,16 @@ def test_the_menu_says_when_to_pick_repair_and_what_it_does():
     assert cli.main([], console=con, deps=make_deps(rec), input_fn=lambda: "q") == 0
     assert (
         "Repair — search broken or a container won't start? "
-        "Re-checks every part and fixes what's broken."
+        "Re-checks every part, fixes what is broken and brings your data up to date, "
+        "as in an update."
     ) in con.export_text()
+
+
+def test_the_help_says_that_a_repair_brings_the_data_up_to_date():
+    helped = " ".join(cli._build_parser().format_help().split())
+    assert (
+        "re-check every part, fix what is broken and bring your data up to date, as in an update"
+    ) in helped
 
 
 def test_menu_quit_writes_nothing():

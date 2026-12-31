@@ -2430,8 +2430,8 @@ def _menu(console, deps, st, args, input_fn, on_step=None):
             ("u", "Update — get the latest (data, config, small fixes). Start here."),
             (
                 "r",
-                "Repair — search broken or a container won't start? Re-checks every part and "
-                "fixes what's broken.",
+                "Repair — search broken or a container won't start? Re-checks every part, "
+                "fixes what is broken and brings your data up to date, as in an update.",
             ),
             ("x", "Uninstall — remove embeddington (interactive, per-item)"),
             ("q", "Quit"),
@@ -2469,7 +2469,8 @@ def _build_parser():
     parser.add_argument(
         "--repair",
         action="store_true",
-        help="run the repair flow directly (no menu): re-check every part, fix what's broken",
+        help="run the repair flow directly (no menu): re-check every part, fix what is broken "
+        "and bring your data up to date, as in an update",
     )
     parser.add_argument("--start", action="store_true", help="bring the local stack up")
     parser.add_argument(
