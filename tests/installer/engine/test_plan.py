@@ -567,7 +567,7 @@ def test_the_releases_answer_reaches_the_import(ctx_factory):
 
     job = plan._Job(ctx, answers.given)
     inner = plan._for_this_run(
-        ctx, answers, {"run_import": run_import, "claude_wiring": None}, None, job
+        ctx, doc, answers, {"run_import": run_import, "claude_wiring": None}, None, job
     )
     inner["run_import"]("console", "root", "pw", repo="r", force_baseline=False)
     assert seen["releases"] == "australia" and seen["repo"] == "r"

@@ -30,7 +30,7 @@ from installer import (
 )
 from installer.claude_step import USER_SCOPE_NAME
 from installer.docker_probe import Runtime
-from installer.engine import appliers, cards, jsonout, pending, plan, settings
+from installer.engine import appliers, cards, history, jsonout, pending, plan, settings
 from installer.engine.context import EngineContext
 from installer.errors import SetupError
 from installer.runner import RunResult
@@ -359,7 +359,7 @@ def test_production_steps_keep_the_docker_ladder_from_proposing(ctx_factory, mon
     ctx = ctx_factory(run=FakeRun())
     steps, run, log = plan._wizard_steps(ctx, ["--yes"], None)
     try:
-        inner = plan._for_this_run(ctx, {"runtime": "use"}, steps, run, plan._Job(ctx, set()))
+        inner = plan._for_this_run(ctx, {}, {"runtime": "use"}, steps, run, plan._Job(ctx, set()))
         inner["ensure_docker"](ctx.console, True, plan._no_answer)
     finally:
         plan._close(log)
@@ -421,6 +421,102 @@ def test_updates_on_and_path_yes_are_queued_not_applied(box):
     # Nothing was applied: the crontab was only read and no profile was written.
     assert crontab_only_read(b.run)
     assert not any((b.ctx.home / name).exists() for name in PROFILES)
+
+
+def outcome(b, *items):
+    """What a run says in each place: its updates step, history, exit code and Pending."""
+    ends = {}
+
+    def on_step(step, state, detail=None):
+        ends[step] = (state, detail)
+
+    doc = plan_doc(b)
+    answers = plan.parse_answers(doc, list(items))
+    result = plan.apply_install(b.ctx, doc, answers, deps=b.deps, on_step=on_step)
+    waiting = [p.id for p in pending.list_proposals(b.ctx)]
+    assert [entry["id"] for entry in result["pending"]] == waiting
+    said = history.read(cli._state_dir())[0]["waiting"]
+    return ends["updates"], said, result["exit_code"], waiting_kinds(result)
+
+
+WAITS = (("waiting", "schedule-install"), True, 3, ["schedule-install"])
+WAITS_FOR_NOTHING = (("done", None), False, 0, [])
+
+
+def box_for(box, mode, **kw):
+    """The box and the answers of a first install (``mode`` None), an update or a repair."""
+    b = box(state=ALL_GOOD if mode else FRESH, **kw)
+    if mode:
+        make_existing(b)
+    return b, [f"mode={mode}"] * bool(mode) + ["path_entry=no"]
+
+
+MODES = pytest.mark.parametrize("mode", [None, "update", "repair"])
+
+
+@MODES
+@pytest.mark.parametrize("asked", [("updates=on",), ("updates=on", "updates_time=07:30")])
+def test_a_run_says_it_waits_while_its_schedule_does(box, mode, asked):
+    b, answers = box_for(box, mode)
+    assert outcome(b, *answers, *asked) == WAITS
+    assert outcome(b, *answers, *asked) == WAITS  # the same one, from the run before
+    [only] = pending.list_proposals(b.ctx, include_resolved=True)  # and never a second
+    assert only.params == {"time": "07:30" if len(asked) == 2 else "06:00"}
+
+
+def test_the_plans_own_on_waits_too(box):
+    b, answers = box_for(box, None)
+    assert plan.parse_answers(plan_doc(b), answers)["updates"] == "on"
+    assert outcome(b, *answers) == WAITS
+
+
+@MODES
+def test_updates_off_waits_for_nothing(box, mode):
+    b, answers = box_for(box, mode)
+    assert outcome(b, *answers, "updates=off") == WAITS_FOR_NOTHING
+
+
+@MODES
+def test_a_refused_schedule_waits_only_when_asked_for_by_name(box, mode):
+    b, answers = box_for(box, mode)
+    outcome(b, *answers, "updates=on")
+    [first] = pending.list_proposals(b.ctx)
+    pending.reject(b.ctx, first.id)
+    doc = plan_doc(b)  # an "on" that nobody gave: a plan's default, whatever this one's is
+    parsed = plan.parse_answers(doc, answers)
+    unsaid = plan.Answers({**parsed, "updates": "on"}, parsed.given)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(plan, "parse_answers", lambda *_a: unsaid)
+        assert outcome(b) == WAITS_FOR_NOTHING
+    assert outcome(b, *answers, "updates=on") == WAITS
+
+
+@MODES
+def test_a_schedule_already_in_place_waits_for_nothing(box, mode):
+    # The steps are stubbed, so the run asks for the schedule though the crontab has it.
+    b, answers = box_for(box, mode, crontab=NIGHTLY)
+    assert outcome(b, *answers, "updates=on", "updates_time=06:00") == WAITS_FOR_NOTHING
+
+
+@MODES
+def test_a_macs_schedule_that_cant_be_changed_waits_for_nothing(box, mode):
+    b, answers = box_for(box, mode, platform="darwin", run=MacRun("", fail_read=True))
+    assert outcome(b, *answers, "updates=on") == WAITS_FOR_NOTHING
+
+
+@MODES
+@pytest.mark.parametrize("stops_at", ["proof_of_life", "record_install_path"])
+def test_a_run_that_stops_before_or_after_the_schedule_leaves_nothing(box, mode, stops_at):
+    b, answers = box_for(box, mode)
+
+    def stop(*_args):
+        raise SetupError("EMB-44", "The stores didn't answer.", "Start them.")
+
+    b.deps[stops_at] = stop
+    result = apply(b, *answers, "updates=on", "updates_time=07:30")
+    assert result["exit_code"] == 1 and result["pending"] == []
+    assert pending.list_proposals(b.ctx, include_resolved=True) == []
+    assert settings.load(b.ctx) == {}
 
 
 def test_a_time_answered_by_name_is_the_saved_time_from_then_on(box):

@@ -557,6 +557,7 @@ def render_plan(ctx, doc):
 # The answers that aren't one of their question's options: a time, the clone's folder,
 # and several releases joined by commas.
 _TIME_ANSWER = "updates_time"
+_NIGHTLY_ANSWERS = ("updates", _TIME_ANSWER)  # what the schedule comes from
 _FOLDER_ANSWER = "install_dir"
 _RELEASES_ANSWER = "releases"
 _RELEASE_NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -750,7 +751,7 @@ def _no_answer(*_args):
 
 
 def _no_proposal(_kind, _params, _why):
-    """The wizard's ``propose`` for this run: every preview-first change comes from an answer."""
+    """A ``propose`` that queues nothing: every preview-first change comes from an answer."""
     return None
 
 
@@ -801,7 +802,7 @@ class _Job:
         """
         from installer.engine import pending
 
-        explicit = any(key in self.given for key in answered)
+        explicit = self._explicit(answered)
         if explicit:
             declined.said_yes(self.ctx.state_dir(), kind, params)
         elif declined.stands(self.ctx.state_dir(), kind, params):
@@ -839,6 +840,31 @@ class _Job:
         else:
             self.in_place(kind)
         return proposal
+
+    def would_wait(self, kind, params, *, answered):
+        """Whether `propose` would leave this change waiting now; asking does nothing.
+
+        Args:
+            kind: The change kind.
+            params: Its params.
+            answered: The question ids the change comes from.
+
+        Returns:
+            True when it would. False also when proposing it would raise.
+        """
+        from installer.engine import pending
+
+        explicit = self._explicit(answered)
+        if not explicit and declined.stands(self.ctx.state_dir(), kind, params):
+            return False
+        try:
+            return pending.would_wait(self.ctx, kind, params, skip_if_rejected=not explicit)
+        except SetupError:
+            return False  # `propose` says it, after the run
+
+    def _explicit(self, answered):
+        """Whether the caller gave one of these answers, rather than the plan's defaults."""
+        return any(key in self.given for key in answered)
 
     def in_place(self, kind):
         """Receipt a change that has nothing left to do."""
@@ -946,12 +972,14 @@ def _close(log):
         log.close()
 
 
-def _for_this_run(ctx, answers, steps, run, job):
+def _for_this_run(ctx, plan, answers, steps, run, job):
     """The wizard's steps for this run: it proposes nothing itself, and Claude follows answers.
 
     Every preview-first change comes from the answers, so the wizard's own unattended
     proposals (the schedule and the PATH entry, which the flows make through
     ``deps["propose"]``) are silenced here, and its Claude Desktop offer is never made.
+    Asked for the schedule, it only says whether `_after_the_run` will leave one waiting, so
+    that the updates step and the history say so too: a run that stops proposes nothing.
     The Docker ladder's proposal is bound when the steps are built, so it is silenced
     there: `_wizard_steps` builds the production steps with `_no_proposal`, and injected
     steps bring their own ladder. Claude Code is connected or skipped as answered;
@@ -977,9 +1005,17 @@ def _for_this_run(ctx, answers, steps, run, job):
         job.new_qdrant_key = job.new_qdrant_key or bool(new_key)
         return new_key
 
+    def schedule_waits(kind, _params, _why):
+        if kind != "schedule-install" or answers.get("updates") != "on":
+            return None
+        if schedule.on_cron_on_a_mac(run, platform=ctx.platform, home=ctx.home):
+            return None  # it stays there: `_on_macs_cron`
+        params = {"time": _update_time(plan, answers)}
+        return kind if job.would_wait(kind, params, answered=_NIGHTLY_ANSWERS) else None
+
     inner["run_import"] = import_and_keep
     inner["compose_up"] = start_containers
-    inner["propose"] = _no_proposal
+    inner["propose"] = schedule_waits
     inner["waiting"] = lambda: []
     inner["has_terminal"] = lambda: False
     inner["offer_desktop"] = lambda _console, _input_fn: desktop.DesktopResult("skipped", False)
@@ -1371,7 +1407,7 @@ def _after_the_run(ctx, plan, answers, steps, run, job):
                 "schedule-install",
                 {"time": time},
                 "Keep embeddington up to date every night.",
-                answered=("updates", _TIME_ANSWER),
+                answered=_NIGHTLY_ANSWERS,
             )
     elif updates == "off" and "updates" in job.given:
         # Only when said by name: a defaulted "off" leaves the schedule as it is, and is no "no".
@@ -1475,7 +1511,7 @@ def apply_install(ctx, plan, answers, *, deps=None, on_step=None):
     steps, run, log = _wizard_steps(ctx, argv, deps)
     try:
         if not _runtime_holds(job, answers.get("runtime", "use")):
-            inner = _for_this_run(ctx, answers, steps, run, job)
+            inner = _for_this_run(ctx, plan, answers, steps, run, job)
             if _run_wizard(ctx, job, argv, inner, mode, log, on_step):
                 _after_the_run(ctx, plan, answers, inner, run, job)
             if job.new_qdrant_key:  # also when a later step stopped the run: Qdrant asks for it
