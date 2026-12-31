@@ -240,6 +240,11 @@ STATUS = {
         "repeated_failures": [],
         "kept": [],
         "pending_adds": [],
+        "emptied": [],
+        "incomplete": [],
+        "unfinished": None,
+        "running": False,
+        "advice": [],
     },
 }
 

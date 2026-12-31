@@ -60,6 +60,9 @@ _AQL_COUNT_ENTITIES_TAGGED = (
     "FOR d IN @@col FILTER IS_ARRAY(d.releases) AND @release IN d.releases "
     "COLLECT WITH COUNT INTO n RETURN n"
 )
+_AQL_HAS_ENTITY_TAGGED = (
+    "FOR d IN @@col FILTER IS_ARRAY(d.releases) AND @release IN d.releases LIMIT 1 RETURN 1"
+)
 _AQL_COUNTS_BY_TYPE = (
     "FOR e IN @@col COLLECT t = e.type WITH COUNT INTO n SORT n DESC, t ASC LIMIT @limit "
     "RETURN [t, n]"
@@ -392,6 +395,29 @@ class QdrantConsumerWriter:
         return self._client.count(
             self._collection, count_filter=self._release_filter(release), exact=True
         ).count
+
+    def has_points_in_release(self, release: str) -> bool:
+        """Return whether any point carries ``payload.release == release``.
+
+        It looks for one point and reads neither its payload nor its vector.
+
+        Args:
+            release: The release name to look for.
+
+        Returns:
+            Whether there is one; False when the collection does not exist. Whatever else goes
+            wrong is raised.
+        """
+        if not self._client.collection_exists(self._collection):
+            return False
+        found, _next = self._client.scroll(
+            self._collection,
+            scroll_filter=self._release_filter(release),
+            limit=1,
+            with_payload=False,
+            with_vectors=False,
+        )
+        return bool(found)
 
     def delete_points_in_release(self, release: str) -> None:
         """Delete every point of one release, by the ``release`` payload field alone.
@@ -1027,8 +1053,15 @@ class ArangoConsumerWriter:
         """
         return self._count(_AQL_COUNT_ENTITIES_TAGGED, self._entities_name, release)
 
+    def has_entities_tagged(self, release: str) -> bool:
+        """Return whether any entity lists ``release`` in ``releases``; it looks for one.
+
+        An absent database or collection holds none (False). Any other server error propagates.
+        """
+        return self._count(_AQL_HAS_ENTITY_TAGGED, self._entities_name, release) > 0
+
     def _count(self, query: str, collection: str, release: str) -> int:
-        """Run a release count, reading a genuine absence (only that) as 0."""
+        """Run a statement that returns one number, reading an absence (only that) as 0."""
         rows = self._aql(query, collection, release=release)
         try:
             return next(rows, 0)  # the statement runs here, so an absence is raised here

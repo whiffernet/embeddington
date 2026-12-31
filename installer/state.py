@@ -10,12 +10,16 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from consumer import state_paths
 from installer import claude_step, docker_ladder, docker_probe, mcp_env, stack
 from installer import docker_case as cases
 from installer.errors import SetupError
 from installer.runner import RunResult, in_time
+
+if TYPE_CHECKING:
+    from installer.engine.release_health import Health
 
 
 @dataclass(frozen=True)
@@ -48,6 +52,13 @@ class InstallState:
     release_install: bool = False
     releases_held: tuple[str, ...] = ()
     releases_without_cursor: tuple[str, ...] = ()
+    # The held releases whose data is gone from the stores: a store can lose one release and
+    # still hold another, so stores_populated doesn't say it. None when a store can't tell.
+    releases_emptied: tuple[str, ...] | None = ()
+    # What the release state and its folder say about the held releases: which are incomplete,
+    # which are no longer offered, whether a migrate or an undo didn't finish, or a change is
+    # running (`installer.engine.release_health.Health`). None when there is no state to read.
+    release_health: "Health | None" = None
     release_state_damaged: bool = False  # the release state is there but can't be read
     # When the single-release feed stops updating ("YYYY-MM-DD"): the day its last manifest
     # named, else the built-in one. None on a per-release install or with nothing installed.
@@ -76,6 +87,22 @@ class InstallState:
     docker_late: bool = False
     # Why docker can't be used, after a failed `docker info`.
     docker_case: cases.Case | None = None
+
+    def release_troubles(self):
+        """What is wrong with each held release that isn't whole, sorted by name.
+
+        Returns:
+            A tuple of `installer.engine.release_health.Trouble`.
+        """
+        from installer.engine.release_health import Health
+
+        health = self.release_health or Health(held=self.releases_held)
+        return health.troubles(self.releases_emptied or ())
+
+    @property
+    def release_change(self):
+        """``"migrate"`` or ``"undo"`` when that didn't finish, ``"running"``, or None."""
+        return self.release_health.change if self.release_health is not None else None
 
 
 def _has_key(env_file, key):
@@ -201,6 +228,7 @@ def _release_fields(env, home):
     from consumer.releases import state as release_state
     from consumer.releases.errors import ReleaseStateError
     from installer import import_step
+    from installer.engine import release_health
 
     state_dir = state_paths.resolve_state_dir(env, home)
     if not release_state.state_path(state_dir).exists():
@@ -214,7 +242,16 @@ def _release_fields(env, home):
         "release_install": True,
         "releases_held": held,
         "releases_without_cursor": tuple(n for n in held if not loaded.held[n].cursor),
+        "release_health": release_health.read(state_dir, loaded),
     }
+
+
+def _emptied(ask):
+    """What ``ask`` says is gone from the stores, or None when that isn't known."""
+    try:
+        return None if ask is None else tuple(ask())
+    except Exception:  # like a count that fails: detection never crashes a doctor run
+        return None
 
 
 _ROOT_DIR = "Docker Root Dir"
@@ -286,6 +323,7 @@ def detect_state(
     point_count,
     entity_count,
     *,
+    emptied=None,
     env=None,
     home=None,
     find_spec=None,
@@ -299,6 +337,9 @@ def detect_state(
         run: runner.run-compatible callable.
         point_count: callable() -> int (QdrantConsumerWriter.point_count or a fake).
         entity_count: callable() -> int (ArangoConsumerWriter.entity_count or a fake).
+        emptied: callable() -> the held releases whose data is gone from the stores
+            (`import_step.emptied_releases`). Asked only on a per-release install, once both
+            stores have counted. None: nobody can tell.
         env / home: forwarded to consumer.state_paths for cursor resolution.
         find_spec: accepted for call-compatibility; no longer used (see the note on
             mcp_deps below).
@@ -373,6 +414,10 @@ def detect_state(
     differs = arango_unauthorized and exported_password_differs(repo_root, env)
 
     releases = _release_fields(env, home)
+    if releases.get("releases_held"):
+        # During a change nobody can say what is missing: it may be on its way.
+        known = stores_read and releases["release_health"].change is None
+        releases["releases_emptied"] = _emptied(emptied) if known else None
     legacy_cursor = state_paths.default_cursor_path(env, home).exists()
     cursor_present = legacy_cursor or releases.get("release_install", False)
 

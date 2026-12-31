@@ -87,7 +87,13 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   disk. Under `--json` that is a `releases` object: `install` (`releases`, or
   `single-release` when only backups are left), `held`, `default`, `newest`,
   `repeated_failures` (a release that failed the same way two updates in a row, with its
-  code), `kept` and `pending_adds`. `run` is the last install or update that was started with
+  code), `kept`, `pending_adds`, `emptied` (the held releases whose data is gone from your
+  stores, except those in `incomplete`, or `null` when that couldn't be checked), `incomplete`
+  (the ones whose last add or drop didn't finish; see [EMB-44](troubleshooting.md#emb-44) for
+  both), `unfinished` (`migrate` or `undo` when that didn't finish, else `null`; both lists are
+  then left empty or `null`, because it has to be finished first), `running` (whether a change to
+  them is at work now) and `advice`: what to do about all that, one line each, which `fix` has
+  too. `run` is the last install or update that was started with
   `--background`, or `null` when there never was one: its `flow` (`install` or `update`), its
   `state` (`running`, `finished`, or `stopped` when it ended without a result), the `step` it is
   on (`number` of `of`), `last_line` (the last thing it said, secrets masked), `started_at`,
@@ -95,11 +101,14 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   without the `status`. When it was stopped, `go_on_with` is the command that goes on with it.
 - `embeddington check` (`--json`): the health check. Changes nothing; exit 0 when healthy.
   On an install that holds releases, the `cursor` row reads "every held release has a
-  cursor" or names the ones that don't. Three rows are advisory and never change the exit
-  code. `network` says whether other computers can connect to your databases, and turns red
-  only when they can though [your setting](configuration.md#who-can-connect) says no. `feed`, on a single-release install, says "the single-release feed stops updating on"
-  its last day ("stopped" once it has come), and the command that moves the install
-  ([the day](updates.md#moving-off-the-single-release-feed)).
+  cursor" or names the ones that don't, and the `stores` row turns red when the data of a held
+  release is gone or incomplete, when that couldn't be checked, while a change to the releases
+  is running, and when a migrate or its undo didn't finish. Three rows are advisory and never
+  change the exit code. `network` says whether other computers can connect to your databases,
+  and turns red only when they can though [your setting](configuration.md#who-can-connect) says
+  no. `feed`, on a single-release install, says "the single-release feed stops updating on" its
+  last day ("stopped" once it has come), and the command that moves the install ([the
+  day](updates.md#moving-off-the-single-release-feed)).
   `store disk` compares the free space where the container runtime keeps the stores' data
   with the largest release on offer; it shows `?` when that space can't be measured from
   here (the runtime isn't answering, or it runs in a virtual machine, as on macOS) or the
@@ -128,7 +137,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   `receipt` says so. A question without an answer takes its default. After a run with
   `--background`, a line of the `receipt` names those questions and their defaults.
   On a finished install, `--answer mode=repair` repairs it without asking anything. Your data
-  stays and is brought up to date, as in an update. It is what **Repair** in
+  stays and is brought up to date, as in an update. A held release whose data is gone from your
+  stores, or incomplete because its last add stopped, is downloaded again. It is what **Repair** in
   [the app](app.md#the-tabs) runs.
   Without a `runtime` answer it uses the container runtime you have. If that one is closed, it
   asks for it to be started, waits two minutes and stops with
@@ -176,7 +186,9 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   nothing. It works offline: when the release index can't be read it lists the releases
   on offer as the last update saved them, without their sizes, and says so; a store that
   doesn't answer leaves the counts unknown. Under `--json`: `offered_from` (`index` or
-  `last-update`), `offered_note`, each held release's `counts_unknown`, `counts_note` and
+  `last-update`), `offered_note`, each held release's `counts_unknown`, `emptied` (`true`
+  when a store holds nothing of it, `null` when that isn't known, `false` for an incomplete one)
+  and `incomplete`, with what to do in `emptied_note` or `incomplete_note`, `counts_note` and
   `pending_adds`. The rest change your releases:
   - `embeddington releases add NAME` and `embeddington releases drop NAME` (`--dry-run`)
     show what they will download, remove, keep and need on disk, then ask. `--dry-run`
@@ -224,7 +236,9 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   While an install or update runs in the background it applies nothing: it stops with
   [EMB-94](troubleshooting.md#emb-94), and the change still waits.
 - `embeddington reject ID` (`--json`): drop a waiting change without applying it.
-- `embeddington errors` (`--json`): the most recent error cards, newest first.
+- `embeddington errors` (`--json`): the most recent error cards, newest first. Under `--json`,
+  a card's `repair` says whether a Repair helps, where its `code` alone doesn't tell; else it is
+  `null`, and a card that an older version wrote doesn't have it.
 - `embeddington history` (`--limit N`, `--json`): your recent installs and updates, newest
   first: when, which flow, whether it worked (with the error code if not, and under `warnings` the
   codes of what a run that worked warned of), how long it took,

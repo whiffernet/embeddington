@@ -272,7 +272,7 @@ json_error() {
   JSON_SENT=1
   printf '{"schema": 1, "kind": "%s", "error": {"code": "%s", "summary": %s, "fix": %s, ' \
     "$JSON_KIND" "$1" "$_summary" "$JSON_STRING" >&3
-  printf '"fix_command": null, "evidence": null, "anchor": "%semb-%s"}}\n' \
+  printf '"fix_command": null, "repair": null, "evidence": null, "anchor": "%semb-%s"}}\n' \
     "$ANCHOR" "${1#EMB-}" >&3
 }
 

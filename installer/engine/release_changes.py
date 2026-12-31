@@ -50,7 +50,7 @@ FEED_REPO = "whiffernet/embeddington"
 FEED_KG_SCHEMA = "v3"  # every per-release feed is a v3 feed
 FOLLOW_CURRENT, PINNED = "follow-current", "pinned"
 CANCEL_ADD = "release-cancel-add"
-_GOOD_OUTCOMES = frozenset({"added", "updated", "up-to-date"})
+_GOOD_OUTCOMES = frozenset({"added", "refilled", "updated", "up-to-date"})
 
 
 # --- the wiring ---
@@ -319,9 +319,10 @@ def check_held(ctx, name: str):
 
 def _disk(ops, wiring: Wiring, entry: ReleaseEntry, current) -> tuple[int, int]:
     """(needed, free) for adding ``entry`` to ``current``; NotEnoughDisk when it doesn't fit."""
-    from consumer.releases.add import disk_needed
+    from consumer.releases.add import disk_needed, holds_no_data
 
-    needed = disk_needed(entry, first=not _held(current))
+    first = holds_no_data(_held(current), wiring.qdrant, wiring.arango)
+    needed = disk_needed(entry, first=first)
     free = ops.free_space(Path(wiring.work_dir))
     if free < needed:
         raise rel.NotEnoughDisk(needed, free)

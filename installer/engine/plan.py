@@ -1263,10 +1263,10 @@ def brought_up_to_date(result, *, forced=False):
     """The sentence that names the newer data an import brought to an install that had data.
 
     It names only what is whole: a release's updates, a release that was added because the
-    install follows the current one, and on the single-release feed the updates and a new
-    baseline. A release that failed isn't named, also when it broke off after its first
-    update: its own lines say what happened. Nor is one the first install chose and couldn't
-    add until now: it wasn't there to bring up to date.
+    install follows the current one, one whose data was gone and was downloaded again, and on
+    the single-release feed the updates and a new baseline. A release that failed isn't named,
+    also when it broke off after its first update: its own lines say what happened. Nor is one
+    the first install chose and couldn't add until now: it wasn't there to bring up to date.
 
     Args:
         result: What ``import_step.run_import`` returned, or None when it didn't end.
@@ -1286,6 +1286,8 @@ def brought_up_to_date(result, *, forced=False):
                 named.append(f"{row['release']} ({_updates(row['applied'])})")
             elif row["outcome"] == "added" and row["release"] not in first_adds:
                 named.append(f"{row['release']} (added)")
+            elif row["outcome"] == "refilled":
+                named.append(f"{row['release']} (downloaded again)")
         return f"Your data was brought up to date: {', '.join(named)}." if named else None
     baseline = result.get("mode") == "baseline"
     updates = [_updates(result["applied"])] if result.get("applied") else []
@@ -1346,20 +1348,25 @@ def _unused_releases_answer(job):
 
 
 def _failed_releases(result):
-    """The rows of the releases that failed in a release run's import result."""
+    """The rows of the releases that failed, or are left incomplete, in a run's import result."""
     outcomes = ((result or {}).get("releases") or {}).get("outcomes", [])
-    return [row for row in outcomes if row.get("outcome") == "failed"]
+    return [row for row in outcomes if row.get("outcome") == "failed" or row.get("card")]
 
 
 def _say_failed_releases(job, mode, rows):
-    """Receipt a run that finished with failed releases: each one, with its card (exit 1)."""
+    """Receipt a run that finished with releases that failed or are incomplete (exit 1).
+
+    Each one is named, with its card.
+    """
     what = {"update": "update", "repair": "repair"}.get(mode, "install")
     names = ", ".join(row["release"] for row in rows)
+    failed = all(row.get("outcome") == "failed" for row in rows)
     if len(rows) == 1:
-        job.receipt.append(f"The {what} finished, but a release failed: {names}.")
+        said = f"a release {'failed' if failed else 'is still incomplete'}"
     else:
         count = release_choice.count_word(len(rows))
-        job.receipt.append(f"The {what} finished, but {count} releases failed: {names}.")
+        said = f"{count} releases {'failed' if failed else 'failed or are still incomplete'}"
+    job.receipt.append(f"The {what} finished, but {said}: {names}.")
     for row in rows:
         err = row.get("card")
         if err is None:

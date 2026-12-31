@@ -368,6 +368,9 @@ def test_errors_offers_a_repair_only_beside_a_card_it_can_fix():
         card_of("EMB-21", "install"),
         card_of("EMB-41", "release-add"),
         card_of("EMB-31", "update"),
+        {**card_of("EMB-44", "update"), "repair": True},
+        {**card_of("EMB-44", "update"), "repair": False},
+        {k: v for k, v in card_of("EMB-44", "update").items() if k != "repair"},  # an old one
     ]
     app, _, _ = make_app(cards=rows)
     offered = []
@@ -391,7 +394,7 @@ def test_errors_offers_a_repair_only_beside_a_card_it_can_fix():
                 )
 
     run_app(app, scenario)
-    assert offered == [True, True, False, False, True]
+    assert offered == [True, True, False, False, True, True, False, False]
 
 
 def test_an_odd_row_of_the_journal_is_shown_without_a_repair():

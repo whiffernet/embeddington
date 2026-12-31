@@ -188,7 +188,9 @@ class ErrorsTab(BundleCopyMixin, FlowRunMixin, Vertical):
         box.remove_children()
         box.mount(*widgets)
         source = card or {}  # from a file: a code or a flow in it needn't be text
-        fixable = repair_helps(str(source.get("code")), str(source.get("flow")))
+        fixable = repair_helps(
+            str(source.get("code")), str(source.get("flow")), source.get("repair")
+        )
         self.query_one("#repair").display = fixable
 
     def _draw_list(self) -> None:

@@ -271,6 +271,7 @@ class _FakeAql:
             w._AQL_COUNT_EDGES_WITH_RELEASE: lambda: [sum(1 for d in docs if _prov_has(d, rel))],
             w._AQL_ENTITIES_TAGGED: lambda: [d for d in docs if _tagged(d, rel)],
             w._AQL_COUNT_ENTITIES_TAGGED: lambda: [sum(1 for d in docs if _tagged(d, rel))],
+            w._AQL_HAS_ENTITY_TAGGED: lambda: [1 for d in docs if _tagged(d, rel)][:1],
             w._AQL_COUNTS_BY_TYPE: lambda: _group(docs, "type", None, bind),
             w._AQL_COUNTS_BY_TYPE_IN_RELEASE: lambda: _group(
                 [d for d in docs if _tagged(d, rel)], "type", None, bind

@@ -26,6 +26,7 @@ def test_card_carries_code_summary_fix_and_evidence():
         "summary": "The stack didn't start.",
         "fix": "Run embeddington start.",
         "fix_command": "embeddington start",
+        "repair": None,
         "evidence": {
             "command": "docker compose up -d --build",
             "exit_code": 1,

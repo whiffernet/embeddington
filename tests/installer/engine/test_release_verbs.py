@@ -146,6 +146,26 @@ def test_list_json_is_one_releases_document(rig):
     assert doc["default"] == "current" and doc["searches"] == "a" and doc["newest"] == "a"
 
 
+def test_list_says_when_the_data_of_a_held_release_is_gone(rig):
+    """#266: "0 points" alone reads like a small release."""
+    rig.held("a", "b")
+    assert "is gone" not in rig.run("releases", "list").said
+    points = rig.stack.qclient.points
+    for key in [k for k, p in points.items() if p["payload"]["release"] == "b"]:
+        del points[key]
+    said = " ".join(rig.run("releases", "list").said.split())
+    assert "The data of b is gone from your stores. Run: embeddington update" in said
+    doc = rig.run("releases", "list", "--json").doc
+    assert {h["name"]: h["emptied"] for h in doc["held"]} == {"a": False, "b": True}
+    marker = state_mod.restoring_path(rig.stack.state_dir, "b")
+    marker.write_text("{}\n")  # an add of it stopped: that has its own words
+    assert "is gone" not in rig.run("releases", "list").said
+    rig.stack.live.server_error = (503, "starting", 503)
+    marker.unlink()
+    doc = rig.run("releases", "list", "--json").doc
+    assert {h["name"]: h["emptied"] for h in doc["held"]} == {"a": None, "b": None}
+
+
 def test_list_flags_an_incomplete_release(rig):
     """R33: last_update.incomplete is shown as a badge."""
     rig.held("a", "b")
@@ -240,7 +260,7 @@ def _drop_left_incomplete(rig, *, message):
         state_mod.save(rig.stack.state_dir, current)
 
 
-def test_the_incomplete_badge_says_what_the_engine_said(rig):
+def test_the_incomplete_badge_names_the_command_and_not_only_what_the_engine_said(rig):
     """R75: a drop marker on a release no longer offered is finished by dropping it again."""
     said = (
         "the last drop of b did not finish and this release is no longer offered; its data is "
@@ -248,9 +268,13 @@ def test_the_incomplete_badge_says_what_the_engine_said(rig):
     )
     _drop_left_incomplete(rig, message=said)
     res = rig.run("releases", "list")
-    assert said in res.said and "add it again" not in res.said
+    note = (
+        "its last drop didn't finish and it is no longer offered: drop it again "
+        "(embeddington releases drop b)"
+    )
+    assert note in res.said and "add it again" not in res.said
     doc = rig.run("releases", "list", "--json").doc
-    assert {h["name"]: h["incomplete_note"] for h in doc["held"]}["b"] == said
+    assert {h["name"]: h["incomplete_note"] for h in doc["held"]}["b"] == note
 
 
 def test_the_incomplete_badge_without_a_message_follows_the_marker(rig):

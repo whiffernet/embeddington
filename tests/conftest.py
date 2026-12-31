@@ -96,6 +96,9 @@ class FakeQdrant:
     def count_points_in_release(self, release):
         return sum(1 for v in self.points.values() if v["payload"].get("release") == release)
 
+    def has_points_in_release(self, release):
+        return self.count_points_in_release(release) > 0
+
     def delete_points_in_release(self, release):
         for pid in [p for p, v in self.points.items() if v["payload"].get("release") == release]:
             del self.points[pid]
@@ -242,6 +245,9 @@ class FakeArango:
 
     def count_entities_tagged(self, release):
         return sum(1 for e in self._all_entities() if self._entity_in_release(e, release))
+
+    def has_entities_tagged(self, release):
+        return self.count_entities_tagged(release) > 0
 
     def get_edges(self, keys):
         return {k: e for k in keys if (e := self.get_edge(k)) is not None}

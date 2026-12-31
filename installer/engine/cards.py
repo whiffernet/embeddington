@@ -20,7 +20,8 @@ def card(err: SetupError) -> dict:
         err: The error.
 
     Returns:
-        A dict with code, summary, fix, fix_command, evidence and anchor.
+        A dict with code, summary, fix, fix_command, repair (whether a repair helps, or None when
+        the code tells), evidence and anchor.
     """
     ev = err.evidence
     return {
@@ -28,6 +29,7 @@ def card(err: SetupError) -> dict:
         "summary": err.friendly,
         "fix": err.fix,
         "fix_command": err.fix_command,
+        "repair": err.repair,
         "evidence": (
             None
             if ev is None

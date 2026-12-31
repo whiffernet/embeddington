@@ -50,6 +50,7 @@ from installer import (
     update_record,
 )
 from installer.cron import cron_line
+from installer.engine import release_health
 
 
 def _state_dir():
@@ -639,21 +640,24 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
             relationships=names["relationships"],
             **limit,
         )
-        if reading is not None:
-            return reading.count(qdrant.point_count), reading.count(arango.entity_count)
-        return qdrant.point_count, arango.entity_count
+
+        def emptied():
+            return import_step.emptied_releases(_state_dir(), qdrant, arango)
+
+        asked = (qdrant.point_count, arango.entity_count, emptied)
+        return asked if reading is None else tuple(map(reading.count, asked))
 
     def detect(_console):
         try:
-            points, entities = counters()
+            points, entities, emptied = counters()
         except Exception:
             # Callables that raise, not zeros: detect_state must be able to tell "the
             # stores are empty" from "the stores could not be read".
             def unreadable():
                 raise OSError("stores not readable")
 
-            points, entities = unreadable, unreadable
-        return state.detect_state(repo_root, run, points, entities)
+            points = entities = emptied = unreadable
+        return state.detect_state(repo_root, run, points, entities, emptied=emptied)
 
     def memory_cap():
         return stack.adaptive_memory_cap(stack.container_memory_bytes(run))
@@ -663,9 +667,9 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
         port_owner.require_ours(run, runner.http_get, repo_root)
         return import_step.run_import(*args_, **kwargs)
 
-    def proof(_console):
+    def proof(_console, *, reported=()):
         try:
-            points, entities = counters()
+            points, entities, emptied = counters()
         except errors.SetupError:
             raise
         except Exception as exc:
@@ -673,8 +677,13 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
                 "EMB-44",
                 f"Post-import verification could not reach the stores: {exc}",
                 "Give the containers a few seconds and re-run embeddington-setup --check.",
+                repair=True,
             )
-        return import_step.proof_of_life(points, entities)
+
+        def troubles():
+            return import_step.release_troubles(_state_dir(), emptied)
+
+        return import_step.proof_of_life(points, entities, troubles, reported=reported)
 
     def run_uninstall_dep(console, assume_yes, really, input_fn):
         from installer import uninstall  # lazy: installer/uninstall.py lands in a later task
@@ -1111,6 +1120,7 @@ def _choose_releases(console, index, *, assume_yes, input_fn):
 _OUTCOME_WORDS = {
     "up-to-date": "already current",
     "added": "added",
+    "refilled": "its data was gone or incomplete, so it was downloaded again",
     "needs-readd": "incomplete, so it needs adding again",
     "not-offered": "no longer offered",
 }
@@ -1321,6 +1331,62 @@ def _update_receipt(
     return "\n".join(lines)
 
 
+def _may_refill(args):
+    """Whether this run may download a release again whose data is gone from the stores.
+
+    A repair may, whoever starts it: bringing things back is what it is for. Any other run may
+    only when a person started it, at a terminal or in the app. The nightly update is neither,
+    and nor is a run inside Claude Code, where the re-add waits for a person's yes.
+
+    Args:
+        args: parsed CLI args.
+
+    Returns:
+        Whether it may.
+    """
+    from installer.engine import levels
+
+    if getattr(args, "repair", False):
+        return True
+    return levels.actor(os.environ, interactive=levels.is_interactive()) == "you"
+
+
+def _prove(console, deps, result):
+    """The proof of life after an import, which leaves out what the import already reported.
+
+    Args:
+        console: rich Console.
+        deps: the step-function bundle.
+        result: ``run_import``'s result.
+
+    Returns:
+        (points, entities, the releases whose data the import said is gone or incomplete).
+    """
+    rows = (result.get("releases") or {}).get("outcomes", [])
+    gone = tuple(row["release"] for row in rows if row.get("emptied") or row.get("incomplete"))
+    told = {"reported": gone} if gone else {}
+    return *deps["proof_of_life"](console, **told), gone
+
+
+def _only_not_ready(result):
+    """Whether releases failed, and each only because a store couldn't answer yet.
+
+    With any other failure among them there is no second try: it would do that one again too,
+    and that can be a download of gigabytes onto a full disk.
+    """
+    rows = (result.get("releases") or {}).get("outcomes", [])
+    failed = [row for row in rows if row["outcome"] == "failed"]
+    return bool(failed) and all(row.get("not_ready") for row in failed)
+
+
+def _settle(console, sleep):
+    """Say that the stores aren't ready yet, and give them a moment."""
+    console.print(
+        "[yellow]Stores still settling (database recovery?) — retrying in a moment...[/yellow]"
+    )
+    sleep(5)
+
+
 def _import_with_readiness_retry(console, deps, args, password, *, sleep=None, on_stop=None):
     """Run the import + proof-of-life; retry ONCE if the stores are momentarily not ready.
 
@@ -1328,7 +1394,9 @@ def _import_with_readiness_retry(console, deps, args, password, *, sleep=None, o
     leaves arangod replaying its WAL for a few seconds; the first read fails as EMB-44
     (proof-of-life) and the first diff-apply write fails as EMB-45 (run_import maps any
     unexpected store error to EMB-45 — see import_step Step 8). Both are transient here, so
-    wait briefly and retry once before surfacing the error. A genuinely broken store
+    wait briefly and retry once before surfacing the error. On an install that holds releases
+    each one fails on its own, so rows that say a store wasn't ready count like that error
+    (see `_only_not_ready`); nothing was downloaded for them yet. A genuinely broken store
     re-raises the same code on the second try. Auth-free; reuses the verified EMB-44/EMB-45
     signals (no availability probe — see the Task 3 WAL-readiness note for why that was
     rejected).
@@ -1350,21 +1418,28 @@ def _import_with_readiness_retry(console, deps, args, password, *, sleep=None, o
         errors.SetupError: any non-readiness error, or a second consecutive failure.
     """
     sleep = time.sleep if sleep is None else sleep
+    again = {}
     for attempt in range(2):
         result = None
         try:
             result = deps["run_import"](
-                console, _repo_root(), password, repo=args.repo, force_baseline=args.force_baseline
+                console,
+                _repo_root(),
+                password,
+                repo=args.repo,
+                force_baseline=args.force_baseline,
+                refill=_may_refill(args),
+                **again,
             )
-            points, entities = deps["proof_of_life"](console)
+            again = {"second_try": True}  # each release's outcome is on record now
+            if attempt == 0 and _only_not_ready(result):
+                _settle(console, sleep)
+                continue
+            points, entities, _gone = _prove(console, deps, result)
             return result, points, entities
         except errors.SetupError as exc:
             if exc.code in ("EMB-44", "EMB-45") and attempt == 0:
-                console.print(
-                    "[yellow]Stores still settling (database recovery?) — retrying "
-                    "in a moment...[/yellow]"
-                )
-                sleep(5)
+                _settle(console, sleep)
                 continue
             if result is not None and on_stop is not None:
                 on_stop(result)
@@ -1409,8 +1484,8 @@ def _recorded(flow, deps, on_step, run):
     if "proof_of_life" in deps:
         real = deps["proof_of_life"]
 
-        def proof(console):
-            seen["counts"] = real(console)
+        def proof(console, **how):
+            seen["counts"] = real(console, **how)
             return seen["counts"]
 
         deps = {**deps, "proof_of_life": proof}
@@ -1732,9 +1807,9 @@ def _show_release_cards(console, cards):
 
 
 def _a_release_failed(result):
-    """Whether any release in a release run's result failed (R76)."""
+    """Whether any release in a release run's result failed (R76), or was left incomplete."""
     outcomes = (result.get("releases") or {}).get("outcomes", [])
-    return any(row["outcome"] == "failed" for row in outcomes)
+    return any(row["outcome"] == "failed" or row.get("card") is not None for row in outcomes)
 
 
 def _offer_desktop_on_update(console, deps, args, input_fn, smoke):
@@ -1886,7 +1961,8 @@ def _cursor_row(st):
         return ("cursor", False, "no release is held (run: embeddington releases list)")
     if st.releases_without_cursor:
         names = ", ".join(st.releases_without_cursor)
-        return ("cursor", False, f"no cursor yet for {names} (run: embeddington update)")
+        run = "" if st.release_change else " (run: embeddington update)"
+        return ("cursor", False, f"no cursor yet for {names}{run}")
     return ("cursor", True, "every held release has a cursor")
 
 
@@ -1900,6 +1976,15 @@ def _stores_row(st):
     """
     if st.qdrant_unauthorized:
         return ("stores", False, state.REFUSED_KEY)
+    if st.release_change == "running":
+        return ("stores", False, f"not checked: {release_health.RUNNING}")
+    if st.release_change:
+        return ("stores", False, release_health.UNFINISHED[st.release_change])
+    troubles = st.release_troubles()
+    if troubles:
+        return ("stores", False, " ".join(f"{line}." for line in release_health.lines(troubles)))
+    if st.stores_populated and st.releases_emptied is None:
+        return ("stores", False, "populated, but whether each release is there couldn't be checked")
     if not st.arango_unauthorized:
         return ("stores", st.stores_populated, "populated" if st.stores_populated else "empty")
     return ("stores", False, state.refused_store_login_text(st.exported_password_differs))
@@ -2274,6 +2359,9 @@ def _doctor_rows(deps):
         and st.containers_running
         and st.embed_running
         and st.stores_populated
+        and st.releases_emptied == ()
+        and not st.release_troubles()
+        and st.release_change is None
         and cursor_row[1]
     )
     return results, rows, all(r.ok for r in results) and install_ok
@@ -2522,6 +2610,7 @@ def _install_body(console, deps, st, args, input_fn, cards, steps, *, repairing=
         choose_releases=lambda index: _choose_releases(
             console, index, assume_yes=args.yes, input_fn=input_fn
         ),
+        refill=_may_refill(args),
     )
     cards.extend(
         _after_releases(
@@ -2529,10 +2618,12 @@ def _install_body(console, deps, st, args, input_fn, cards, steps, *, repairing=
         )
     )
     steps.begin("prove")
-    points, entities = deps["proof_of_life"](console)
-    console.print(
-        f"[green]✓[/green] {points:,} vectors · {entities:,} entities — she's a real graph, man."
-    )
+    points, entities, gone = _prove(console, deps, result)
+    if not gone:
+        console.print(
+            f"[green]✓[/green] {points:,} vectors · {entities:,} entities — she's a real graph, "
+            "man."
+        )
 
     steps.begin("record")
     deps["record_update"](result.get("mode"))

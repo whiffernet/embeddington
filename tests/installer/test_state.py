@@ -492,3 +492,57 @@ def test_an_env_file_this_user_may_not_read_is_reported(tmp_path):
     env.write_text("ARANGO_ROOT_PASSWORD=x\n")
     env.chmod(0)
     assert detect(tmp_path).env_unreadable
+
+
+# --- releases that are gone from the stores (#266) ---------------------------------------
+
+
+def _detect_releases(tmp_path, emptied, *, points=lambda: 1, entities=lambda: 1):
+    from consumer.releases import state as state_mod
+
+    held = {n: state_mod.HeldRelease(n, "pinned", "c0ffee") for n in ("brazil", "zurich")}
+    state_mod.save(tmp_path / "state", state_mod.ReleaseState(held=held))
+    return state.detect_state(
+        tmp_path,
+        FakeRun(list(_HEALTHY_DOCKER)),
+        points,
+        entities,
+        emptied=emptied,
+        env={"EMBEDDINGTON_HOME": str(tmp_path / "state")},
+        home=tmp_path,
+    )
+
+
+def test_a_release_that_is_gone_is_named_though_the_stores_hold_another(tmp_path):
+    st = _detect_releases(tmp_path, lambda: ("brazil",))
+    assert st.releases_emptied == ("brazil",)
+    assert st.stores_populated and st.stores_read  # the totals mean what they meant
+    assert _detect_releases(tmp_path, lambda: ()).releases_emptied == ()
+
+
+def test_a_store_that_cant_tell_leaves_it_unknown_and_never_empty(tmp_path):
+    assert _detect_releases(tmp_path, _raises(ConnectionError("x"))).releases_emptied is None
+
+
+def test_nobody_asks_after_the_releases_of_stores_that_dont_count(tmp_path):
+    def never():
+        raise AssertionError("the store already said that it can't answer")
+
+    st = _detect_releases(tmp_path, never, points=_raises(ConnectionError("starting")))
+    assert st.releases_emptied is None and not st.stores_read
+
+
+def test_a_single_release_install_is_not_asked_after_releases(tmp_path):
+    def never():
+        raise AssertionError("it holds none")
+
+    st = state.detect_state(
+        tmp_path,
+        FakeRun(list(_HEALTHY_DOCKER)),
+        lambda: 1,
+        lambda: 1,
+        emptied=never,
+        env={"EMBEDDINGTON_HOME": str(tmp_path / "state")},
+        home=tmp_path,
+    )
+    assert st.releases_emptied == ()

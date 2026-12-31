@@ -8,8 +8,9 @@ A drop runs in a fixed order while it holds the install lock:
 2. ``write_journal`` writes the before-image of every document the drop can change to
    ``<state>/releases/backups/drop-<R>-<stamp>.jsonl.zst``, under a name no journal in the
    folder has (a second drop in the same second gets ``-2``). Then the release's restoring
-   marker, ``<state>/releases/<R>.restoring``, is written as ``{"op": "drop", ...}`` (a marker
-   already there, from an add that did not finish, is left as it is).
+   marker, ``<state>/releases/<R>.restoring``, is written as ``{"op": "drop", ...}``. It
+   replaces, in one step, the marker of an add that did not finish: the last thing asked for
+   is to have the release gone, so no update may download it again by itself.
 3. ``stores.remove_release_data`` removes the release.
 4. The drop is checked four ways: the removal's counts equal the preview's, field by field;
    every other held release's counts equal the preview's; the release itself is gone from both
@@ -27,8 +28,9 @@ A drop runs in a fixed order while it holds the install lock:
    then checked the same way (every other release's counts and the release's own, and every
    journaled document as the journal has it). The journal is renamed
    ``...-rolled-back.jsonl.zst``, which no later drop deletes, and the error says whether the
-   rollback is complete, naming the journal file. The marker this drop wrote is deleted only
-   when the rollback checks out complete.
+   rollback is complete, naming the journal file. The drop's marker is deleted only when the
+   rollback checks out complete and the release was whole before: one that an add or an
+   earlier drop had left incomplete still is, and keeps the drop's marker.
 
 A drop killed outright (SIGKILL, the OOM killer, a power cut) runs no rollback. Its marker then
 stays: the next update reports the release ``needs-readd`` and incomplete and applies nothing
@@ -489,13 +491,6 @@ def _delete_part_journals(folder: Path) -> None:
             part.unlink(missing_ok=True)
 
 
-def _write_drop_marker(marker: Path, release: str, started: str) -> None:
-    """Write a drop's restoring marker, ``{"op": "drop", "release", "started_at"}``."""
-    marker.parent.mkdir(parents=True, exist_ok=True)
-    doc = {"op": "drop", "release": release, "started_at": started}
-    marker.write_text(json.dumps(doc) + "\n", encoding="utf-8")
-
-
 def _delete_journals(folder: Path, release: str) -> None:
     """Delete every journal of ``release`` in ``folder`` except the rolled-back ones.
 
@@ -692,12 +687,13 @@ def drop_release(
         created = now()
         journal = _journal_path(folder, name, created)
         write_journal(name, qdrant=qdrant, arango=arango, path=journal, now=lambda: created)
-        # From here a kill leaves the marker: the release reads incomplete until a drop or an
-        # add of it finishes. A marker an unfinished add left stays as it is.
+        # From here a kill leaves the drop's marker: the release reads incomplete until a drop or
+        # an add of it finishes. It replaces an unfinished add's, which an update that a person
+        # starts would go on with: that would download what this person wants gone.
         marker = state_mod.restoring_path(state_dir, name)
         marked_before = marker.exists()
-        if not marked_before:
-            _write_drop_marker(marker, name, created)
+        if state_mod.restoring_op(state_dir, name) != "drop":
+            state_mod.write_restoring(state_dir, name, "drop", created)
 
         try:
             removed = stores.remove_release_data(name, qdrant=qdrant, arango=arango)

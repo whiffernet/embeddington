@@ -30,7 +30,7 @@ import shutil
 import socket
 import ssl
 import urllib.error
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -49,19 +49,13 @@ from embeddington.errors import (
     SchemaVersionError,
 )
 from installer.engine import cards, display
+from installer.engine.release_health import GET_IT_BACK, MIGRATE_UNDO, SAME_MIGRATE, Trouble
 from installer.errors import SetupError
 
 BUNDLE_FIX = (
     "Run `embeddington bundle`, then open an issue at "
     "https://github.com/whiffernet/embeddington/issues and attach the file it writes."
 )
-# What a migrate card says when it can't know the --releases the migrate began with; the
-# cards built where the choice is known (`for_migrate`) put the exact command in its place.
-SAME_MIGRATE = (
-    "the same embeddington releases migrate command that began it (with the same --releases, "
-    "if you gave one)"
-)
-MIGRATE_UNDO = "embeddington releases migrate --undo"
 
 
 def _card(code, friendly, fix, command=None, *, rerun=False):
@@ -313,6 +307,90 @@ def _stores(code, exc, _work_dir):
     )
 
 
+def not_whole(troubles: Sequence[Trouble], code: str = "EMB-44") -> SetupError:
+    """The one card of held releases whose data is gone or incomplete.
+
+    Args:
+        troubles: What is wrong with each, at least one.
+        code: The card's code.
+
+    Returns:
+        The card. It says whether a repair helps: one downloads again what the feed still
+        offers, and leaves a drop that stopped to the person who wanted the release gone.
+    """
+    said, fixes, commands = [], [], []
+    mended = [t for t in troubles if t.repair_helps]
+    gone = [t.release for t in mended if t.kind == "emptied"]
+    if gone:
+        said.append(
+            f"The data of {', '.join(gone)} is gone from your stores: Qdrant, ArangoDB or both "
+            "hold nothing of it."
+        )
+    said += [f"{t.release} is incomplete: {t.what}." for t in mended if t.kind != "emptied"]
+    if mended:
+        fixes.append(
+            "Choose Repair, in the app or in the menu of `embeddington-setup`, or run "
+            f"`{GET_IT_BACK}` in a terminal: it downloads what is missing again. The nightly "
+            "update doesn't, because of the size."
+        )
+        commands.append(GET_IT_BACK)
+    for t in troubles:
+        if t.repair_helps:
+            continue
+        said.append(_lost(t))
+        fixes.append(f"For {t.release}: {t.way_out}." if len(troubles) > 1 else _alone(t))
+        commands += _COMMANDS.findall(t.way_out) if "NAME" not in t.way_out else [None, None]
+    return SetupError(
+        code,
+        " ".join(said),
+        " ".join(fixes),
+        fix_command=commands[0] if len(commands) == 1 else None,
+        repair=bool(mended),
+    )
+
+
+_COMMANDS = re.compile(r"\((embeddington [^)]+)\)")
+
+
+def _lost(t: Trouble) -> str:
+    """What is wrong with a release that a repair doesn't bring back."""
+    if t.offered:
+        return f"{t.release} is incomplete: {t.what}."
+    start = (
+        f"The data of {t.release} is gone from your stores"
+        if t.kind == "emptied"
+        else f"{t.release} is incomplete (its last {t.kind} didn't finish)"
+    )
+    return f"{start}, and it can't be downloaded again: the release feed no longer offers it."
+
+
+def _alone(t: Trouble) -> str:
+    """The fix of a card about one release that a repair doesn't bring back."""
+    if not t.offered and t.only:
+        return (
+            "It is the only release this install holds, so add another release first: "
+            "`embeddington releases list` shows what you can add, and `embeddington releases add "
+            f"NAME` adds it. Then drop this one: embeddington releases drop {t.release}"
+        )
+    return f"{t.way_out[0].upper()}{t.way_out[1:]}."
+
+
+def _emptied(code, exc, _work_dir):
+    return not_whole([Trouble(exc.release, "emptied", exc.offered, exc.only)], code)
+
+
+def _not_ready(code, exc, _work_dir):
+    return SetupError(
+        code,
+        "Your stores couldn't be queried, so nothing was downloaded or changed for it "
+        f"({display.one_line(str(exc), limit=300)}).",
+        "Give the containers a few seconds to settle, then run the same command again; if it "
+        "persists, check `docker compose logs` in consumer/.",
+        rerun=True,
+        repair=True,
+    )
+
+
 def _missing_from_feed(exc: BaseException) -> bool:
     """The fetcher's 404: a FileNotFoundError naming the URL it asked for."""
     return bool(exc.args) and str(exc.args[0]).startswith(("https://", "http://"))
@@ -359,6 +437,8 @@ _RULES: tuple[_Rule, ...] = (
     _Rule("EMB-96", _migrate_unfinished, (rel.MigrateUnfinished,)),
     _Rule("EMB-96", _migrate_incomplete, (rel.MigrateIncomplete,)),
     _Rule("EMB-96", _unfinished_add, (rel.UnfinishedAdd,)),
+    _Rule("EMB-44", _emptied, (rel.ReleaseEmptied,)),
+    _Rule("EMB-44", _not_ready, (rel.StoreNotReady,)),
     _Rule("EMB-46", _not_offered, (rel.ReleaseNotOffered,)),
     _Rule("EMB-46", _not_held, (rel.ReleaseNotHeld,)),
     _Rule("EMB-47", _last_release, (rel.LastReleaseRefused,)),
@@ -417,6 +497,8 @@ def _filled_up(exc: BaseException, rule: _Rule | None, work_dir: Path | None) ->
     says it in other ways: a 500 from the store, or an input/output error (#224). Those count
     only with the disk almost full.
     """
+    if isinstance(exc, rel.StoreNotReady):  # a full disk is one reason for it
+        exc = exc.cause
     code = exc.errno if isinstance(exc, OSError) else None
     store_failed = (
         code == errno.EIO
@@ -475,6 +557,7 @@ def release_error(exc: BaseException, *, work_dir: Path | None = None) -> SetupE
             err.fix,
             fix_command=err.fix_command,
             rerun=err.rerun,
+            repair=err.repair,
         )
     return err
 
@@ -582,6 +665,7 @@ def for_migrate(err: SetupError, releases: str | None) -> SetupError:
         err.fix.replace(SAME_MIGRATE, command),
         fix_command=command,
         evidence=err.evidence,
+        repair=err.repair,
     )
 
 

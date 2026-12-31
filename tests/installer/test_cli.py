@@ -2692,3 +2692,104 @@ def test_a_new_folder_still_shows_why_the_claude_server_was_not_moved():
     _not_moved(deps)
     assert cli._moved_flow(con, deps) == 1
     assert "✗ EMB-51" in con.export_text()
+
+
+# --- a release whose data is gone from the stores (#266) --------------------------------
+
+
+def test_the_doctor_names_the_releases_that_are_gone():
+    held = replace(ALL_GOOD, release_install=True, releases_held=("brazil", "zurich"))
+    rows, healthy = _doctor_rows_of(held)
+    assert rows["stores"] == (True, "populated") and healthy
+    rows, healthy = _doctor_rows_of(replace(held, releases_emptied=("zurich",)))
+    ok, detail = rows["stores"]
+    assert not ok and "zurich" in detail and "embeddington update" in detail and not healthy
+    rows, healthy = _doctor_rows_of(replace(held, releases_emptied=None))
+    assert not rows["stores"][0] and "couldn't be checked" in rows["stores"][1] and not healthy
+    assert "gone" not in rows["stores"][1]
+
+
+def _at_a_terminal(monkeypatch, there):
+    from installer.engine import levels
+
+    monkeypatch.setattr(levels, "is_interactive", lambda *_a: there)
+
+
+@pytest.mark.parametrize(
+    ("argv", "env", "terminal", "fills"),
+    [
+        (["--yes"], {}, False, False),  # the nightly update
+        (["--yes"], {"CLAUDECODE": "1"}, False, False),
+        (["--update", "--yes"], {}, False, False),  # a script's `embeddington update`
+        (["--update", "--yes"], {"CLAUDECODE": "1"}, True, False),
+        (["--update"], {}, True, True),
+        (["--update", "--yes"], {"EMBEDDINGTON_ACTOR": "app"}, False, True),  # Update now
+        (["--yes"], {}, True, True),
+        (["--repair", "--yes"], {}, False, True),
+        (["--repair", "--yes"], {"CLAUDECODE": "1"}, False, True),
+    ],
+)
+@pytest.mark.parametrize("populated", [True, False])
+def test_only_a_run_a_person_asked_for_fills_a_release_again(
+    monkeypatch, argv, env, terminal, fills, populated
+):
+    """With nothing left in the stores the nightly update goes the install's way (`main`)."""
+    for name in ("CLAUDECODE", "EMBEDDINGTON_ACTOR"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    _at_a_terminal(monkeypatch, terminal)
+    rec, asked = Recorder(state=replace(ALL_GOOD, stores_populated=populated)), []
+    deps = make_deps(rec)
+    real = deps["run_import"]
+
+    def run_import(*args, **how):
+        asked.append(how.get("refill"))
+        return real(*args, **how)
+
+    deps["run_import"] = run_import
+    cli.main(argv, console=console(), deps=deps, input_fn=lambda: "")
+    assert asked == [fills]
+
+
+def _gone_import(*names):
+    card = errors.SetupError("EMB-44", "The data of brazil is gone.", "Repair it.")
+    rows = [
+        {"release": name, "outcome": "failed", "applied": 0, "mode": "pinned", "repeats": 1}
+        | {"emptied": True, "card": card}
+        for name in names
+    ]
+    why = [{"kind": "release-readd", "release": n, "why": "it is gone"} for n in names]
+    doc = {"outcomes": rows, "proposals": why, "warnings": [], "pruned": []}
+    return {"mode": "releases", "applied": 0, "cursor": None, "baseline": None, "releases": doc}
+
+
+@pytest.mark.parametrize("populated", [True, False])
+def test_a_nightly_update_reports_a_release_that_is_gone_once_and_proposes_it(
+    monkeypatch, populated
+):
+    monkeypatch.setattr(cli.time, "sleep", lambda _s: pytest.fail("the stores aren't settling"))
+    rec = Recorder(state=replace(ALL_GOOD, stores_populated=populated))
+    deps = make_deps(rec)
+    deps["run_import"] = rec.step("import", _gone_import("brazil"))
+    told = []
+
+    def proof(_console, *, reported=()):
+        told.append(reported)
+        return (0, 0)
+
+    deps["proof_of_life"] = proof
+    out = console()
+    assert cli.main(["--yes"], console=out, deps=deps, input_fn=lambda: "") == 1
+    assert told == [("brazil",)] and rec.order.count("import") == 1
+    assert ("release-readd", {"release": "brazil"}, "it is gone") in rec.proposed
+    text = out.file.getvalue()
+    assert "brazil: failed" in text and text.count("EMB-44") == 1
+    assert "real graph" not in text
+
+
+def test_the_receipt_says_that_a_release_was_filled_again():
+    row = {"release": "brazil", "outcome": "refilled", "applied": 0, "mode": "pinned"}
+    assert cli._release_line(row) == (
+        "brazil: its data was gone or incomplete, so it was downloaded again (pinned)"
+    )

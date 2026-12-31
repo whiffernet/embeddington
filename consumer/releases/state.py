@@ -137,6 +137,8 @@ def restoring_op(state_dir: Path, name: str) -> str | None:
     A drop writes ``{"op": "drop", ...}`` before it removes anything. An add writes no ``op``,
     so a marker without ``"op": "drop"`` (an unreadable one too) is an add's: either way the
     release's data is incomplete until it is added again (or, after a drop, dropped again).
+    Whichever began last says it: each writes its own marker over the other's
+    (`write_restoring`).
 
     Args:
         state_dir: The install's state directory.
@@ -156,6 +158,27 @@ def restoring_op(state_dir: Path, name: str) -> str | None:
     except (OSError, ValueError):
         return "add"
     return "drop" if isinstance(doc, dict) and doc.get("op") == "drop" else "add"
+
+
+def write_restoring(state_dir: Path, name: str, op: str, started_at: str) -> None:
+    """Mark ``name``'s data as incomplete, or change what an earlier marker says left it so.
+
+    The marker is replaced in one step: whatever stops this, the old marker or the new one is
+    there, whole. An unreadable one would read as an add's, and an update that may download
+    would then bring back a release that somebody was dropping.
+
+    Args:
+        state_dir: The install's state directory.
+        name: The release.
+        op: ``"add"`` or ``"drop"``: what is about to change its data.
+        started_at: When that began, as an ISO string.
+
+    Raises:
+        ManifestError: If ``name`` is not a valid release name.
+    """
+    doc = {"op": "drop"} if op == "drop" else {}
+    doc |= {"release": name, "started_at": started_at}
+    _atomic_write(restoring_path(state_dir, name), json.dumps(doc) + "\n")
 
 
 def partial_releases_not_held(state_dir: Path, state: ReleaseState | None) -> list[str]:

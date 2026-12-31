@@ -216,6 +216,8 @@ def run_import(
     release_wiring_fn=None,
     index_fn=None,
     now=None,
+    refill=False,
+    second_try=False,
 ):
     """Bring the stores current, by the path this install needs (see the module docstring).
 
@@ -246,6 +248,11 @@ def run_import(
             after every legacy run, up to date or not. Default: the production stores' when
             the production wiring is used, and none when ``wiring_fn`` replaces it.
         now: returns the current time as an ISO string (default: the clock, UTC).
+        refill: on an install that holds releases, download one again whose data is gone from
+            the stores. Only for a run a person asked for; otherwise that release fails with
+            EMB-44, and its re-add is proposed.
+        second_try: on an install that holds releases, this run already imported once and
+            recorded each release's outcome, so the same failure isn't counted as one more run.
 
     Returns:
         On the legacy path, the updater.update result dict with keys: mode, applied, cursor,
@@ -253,7 +260,9 @@ def run_import(
         single-release feed stops updating, or None; see `legacy_retires_on`). On a release
         path, the same keys (``mode`` is ``"releases"``, ``cursor`` None) plus ``releases``:
         ``outcomes`` (one dict per release: ``release``, ``outcome``, ``applied``,
-        ``incomplete``, ``mode``, ``repeats`` and ``card``, the SetupError of a failed one,
+        ``incomplete``, ``emptied`` (its data is gone, and this run didn't bring it back),
+        ``not_ready`` (a store couldn't answer, before anything was done for the release),
+        ``mode``, ``repeats`` and ``card``, the SetupError of a failed one,
         which names the release; on a fresh install its fix is the release's add command),
         ``proposals`` (``kind``, ``release``, ``why``, for the caller to queue), ``warnings``
         (sentences), ``pruned`` (one line per migrate backup removed) and, on a fresh
@@ -291,7 +300,7 @@ def run_import(
         from installer import release_import
 
         result = release_import._update_releases(
-            console, repo_root, state_dir, release_wiring_fn, now
+            console, repo_root, state_dir, release_wiring_fn, now, refill, second_try
         )
         result["releases"]["pruned"] = _prune(state_dir, now)
         return result
@@ -492,18 +501,89 @@ def _legacy_update(
         )
 
 
-def proof_of_life(point_count, entity_count):
+def emptied_releases(state_dir, qdrant, arango):
+    """The held releases whose data is gone from the stores (`consumer.releases.stores.emptied`).
+
+    A release whose add or drop didn't finish isn't among them: it has a card of its own.
+
+    Args:
+        state_dir: The install's state directory.
+        qdrant: The Qdrant writer.
+        arango: The Arango writer.
+
+    Returns:
+        Their names, sorted; none when the install holds no release, and none when its state
+        can't be read or a migrate or an undo of it didn't finish: those have cards of their own
+        too, and go first.
+
+    Raises:
+        Exception: What a store raises that can't tell.
+    """
+    from consumer.releases import stores
+
+    try:
+        current = release_state.load(state_dir)
+    except release_state.ReleaseStateError:
+        return ()
+    if release_state.migrate_unfinished(current) or release_state.undo_unfinished(current):
+        return ()
+    return tuple(
+        name
+        for name in sorted(current.held if current is not None else ())
+        if not release_state.restoring_path(state_dir, name).exists()
+        and stores.emptied(qdrant, arango, name)
+    )
+
+
+def release_troubles(state_dir, emptied):
+    """What is wrong with each held release, for the proof of life.
+
+    Args:
+        state_dir: The install's state directory.
+        emptied: A callable that returns the held releases whose data is gone.
+
+    Returns:
+        The `release_health.Trouble` of each held release that isn't whole; None for a
+        single-release install, which holds none.
+
+    Raises:
+        Exception: What a store raises that can't tell.
+    """
+    from installer.engine import release_health
+
+    if not release_state.state_path(state_dir).exists():
+        return None
+    try:
+        current = release_state.load(state_dir)
+    except release_state.ReleaseStateError:
+        return ()
+    gone = emptied()
+    return release_health.read(state_dir, current).troubles(gone)
+
+
+def proof_of_life(point_count, entity_count, troubles=None, *, reported=()):
     """One real query against each store; EMB-44 if either is empty or unqueryable.
+
+    With several releases held, one of them can be gone while no store is empty, so an install
+    that holds releases is asked after each of them too. One whose add or drop stopped is
+    incomplete, whatever its stores count.
 
     Args:
         point_count: A callable that returns the number of vectors in Qdrant.
         entity_count: A callable that returns the number of entities in Arango.
+        troubles: A callable that returns what is wrong with the held releases
+            (`release_troubles`), or None for an install that holds the single-release corpus.
+        reported: The releases that the run already has a card for. They don't fail the
+            proof again, nor does a store that is empty because of them.
 
     Returns:
-        A tuple (point_count, entity_count) if both calls succeed and are nonzero.
+        A tuple (point_count, entity_count) if every call succeeds and nothing is missing that
+        isn't reported.
 
     Raises:
-        SetupError: EMB-44 if either counter is zero or if either raises an exception.
+        SetupError: EMB-44 if either counter is zero, if a release is gone or incomplete, or if a
+            store raises an exception. Only a single-release install is told to restore its
+            baseline by force: an install that holds releases refuses that.
 
     Note:
         The counters are called wrapped: the real ``entity_count()`` raises on any
@@ -513,6 +593,7 @@ def proof_of_life(point_count, entity_count):
     """
     try:
         points, entities = point_count(), entity_count()
+        found = troubles() if troubles is not None else None
     except Exception as exc:
         raise SetupError(
             "EMB-44",
@@ -520,13 +601,30 @@ def proof_of_life(point_count, entity_count):
             "Give the containers a few seconds to settle and re-run "
             "`embeddington-setup --check`; if it persists, check "
             "`docker compose logs` in consumer/.",
+            repair=True,
         )
-    if points <= 0 or entities <= 0:
+    news = [t for t in found or () if t.release not in reported]
+    if news:
+        from installer.engine import release_cards
+
+        raise release_cards.not_whole(news)
+    if (points <= 0 or entities <= 0) and not reported:
+        empty = (
+            f"Post-import verification found {points} vectors and {entities} entities — "
+            "at least one store looks empty."
+        )
+        if found is None:
+            raise SetupError(
+                "EMB-44",
+                empty,
+                "Re-run the installer (imports are idempotent). If it repeats, run "
+                "`embeddington-consume update --force-baseline` for a clean restore.",
+            )
         raise SetupError(
             "EMB-44",
-            f"Post-import verification found {points} vectors and {entities} entities — "
-            "at least one store looks empty.",
-            "Re-run the installer (imports are idempotent). If it repeats, run "
-            "`embeddington-consume update --force-baseline` for a clean restore.",
+            empty,
+            "See which releases this install holds, and which ones you can add: "
+            "embeddington releases list",
+            fix_command="embeddington releases list",
         )
     return points, entities

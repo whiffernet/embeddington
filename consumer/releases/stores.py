@@ -1,4 +1,4 @@
-"""Store-level primitives for one release: count it, and remove it from both stores.
+"""Store-level primitives for one release: look for it, count it, and remove it.
 
 Everything here takes already-built writers (or ``StoreEndpoints`` for the one function
 that talks HTTP), so the engine never reads a default store address on its own. The merge
@@ -84,6 +84,36 @@ def count_release(qdrant, arango, release: str) -> ReleaseCounts:
         entities=arango.count_entities_tagged(release),
         edges=arango.count_edges_with_release(release),
     )
+
+
+def emptied(qdrant, arango, release: str) -> bool:
+    """Whether a release this install holds is gone from a store.
+
+    It is when Qdrant has no point of it or ArangoDB no entity of it, also because the
+    collection or the database is gone altogether. One record is looked for in each store,
+    nothing is counted. Both are always asked: when one of them can't tell, nobody knows what
+    the release is missing, so that is an error, whatever the other one said.
+
+    Args:
+        qdrant: A Qdrant writer with ``has_points_in_release``.
+        arango: An Arango writer with ``has_entities_tagged``.
+        release: The release name.
+
+    Returns:
+        Whether either store holds nothing of it.
+
+    Raises:
+        Exception: What a store raises when it can't tell: it is still starting, it is down, it
+            refuses the login, it ran out of time.
+    """
+    points = qdrant.has_points_in_release(release)
+    entities = arango.has_entities_tagged(release)
+    return not (points and entities)
+
+
+def holds_any(qdrant, arango, release: str) -> bool:
+    """Whether either store holds a point or an entity of ``release``; see `emptied`."""
+    return qdrant.has_points_in_release(release) or arango.has_entities_tagged(release)
 
 
 def ensure_payload_indexes(endpoints: StoreEndpoints) -> dict[str, str]:
