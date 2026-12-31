@@ -1293,3 +1293,44 @@ def test_a_macs_off_with_an_unreadable_crontab_waits_for_a_person(box):
     apply(b, "updates=off", "path_entry=no")
     assert [p.kind for p in pending.list_proposals(b.ctx)] == ["schedule-remove"]
     assert settings.load(b.ctx).get("updates.enabled") != "off"
+
+
+NO_NEW_CODE = "git pull failed (local changes?) — updating what I can."
+THE_REST = "The rest was updated: the containers, the data and the settings."
+
+
+def test_an_answered_update_without_the_new_code_says_what_was_updated(box, monkeypatch, capsys):
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: _release_update()
+    b.deps["git_pull"] = lambda _console: RunResult(1, "", "Not possible to fast-forward")
+
+    code, doc = _answer_update(b, monkeypatch, capsys)
+
+    assert doc["receipt"][0] == NO_NEW_CODE  # as in an update's own receipt
+    assert doc["receipt"][1].startswith(THE_REST) and " update" in doc["receipt"][1]
+    assert "Updated embeddington." not in doc["receipt"]
+    assert (code, doc["errors"]) == (3, [])  # its proposals wait, as after any update
+
+
+def test_an_answered_update_without_code_or_a_release_claims_neither(box, monkeypatch, capsys):
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: _release_update(failed=("australia",))
+    b.deps["git_pull"] = lambda _console: RunResult(1, "", "Not possible to fast-forward")
+
+    _code, doc = _answer_update(b, monkeypatch, capsys)
+
+    assert doc["receipt"][0] == NO_NEW_CODE
+    assert "The update finished, but a release failed: australia." in doc["receipt"]
+    assert not any(line.startswith(("The rest was", "Updated")) for line in doc["receipt"])
+
+
+def test_an_answered_update_names_the_packages_it_could_not_refresh(box, monkeypatch, capsys):
+    b = _mac_install(box)
+    b.deps["run_import"] = lambda *_a, **_k: _release_update()
+    b.deps["git_changed_files"] = lambda _pre: ["pyproject.toml"]
+    b.deps["resync_venv"] = lambda _console: RunResult(1, "", "no")
+
+    _code, doc = _answer_update(b, monkeypatch, capsys)
+
+    assert doc["receipt"][0] == "Updated embeddington."
+    assert doc["receipt"][1].startswith("Dependency re-sync failed")

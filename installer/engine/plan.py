@@ -17,6 +17,7 @@ this module and everything it imports at module level stay light: the wizard and
 are imported inside `apply_install`.
 """
 
+import itertools
 import json
 import re
 from dataclasses import asdict, dataclass, field, replace
@@ -729,6 +730,9 @@ _DONE = {
     "update": "Updated embeddington.",
     "repair": "Repaired embeddington: every part was re-checked.",
 }
+# How `cli`'s update begins the line that says that the code stayed as it was.
+_NO_NEW_CODE = "git pull failed"
+_THE_REST = "The rest was updated: the containers, the data and the settings."
 _INSTALLED = "Installed embeddington and started it."
 
 
@@ -1049,7 +1053,7 @@ def _run_wizard(ctx, job, argv, steps, mode, log, on_step=None):
     """
     from installer import cli, runlog
 
-    raised = []
+    raised, printed = [], []
     code = cli.main(
         argv,
         console=ctx.console,
@@ -1057,6 +1061,7 @@ def _run_wizard(ctx, job, argv, steps, mode, log, on_step=None):
         input_fn=_no_answer,
         on_error=raised.append,
         on_step=on_step,
+        on_receipt=printed.extend,
     )
     earlier = len(job.errors)
     if any(err.code == "EMB-36" for err in raised) and _certificate_holds(job):
@@ -1071,8 +1076,15 @@ def _run_wizard(ctx, job, argv, steps, mode, log, on_step=None):
     job.errors.extend(no_certificate)
     if raised:
         _say_gathered_releases(job, raised)
+    # What an update says before its first result: the code or packages that it couldn't bring.
+    missed = list(itertools.takewhile(lambda line: not line.startswith("Data:"), printed))
+    old_code = any(line.startswith(_NO_NEW_CODE) for line in missed)
     if code == 0 and not raised:
-        job.receipt.append(_DONE.get(mode, _INSTALLED))
+        if old_code:
+            again = path_shim.person_command("update", env=ctx.env)
+            job.receipt += [*missed, f"{_THE_REST} To try for the new code again, run: {again}"]
+        else:
+            job.receipt += [_DONE.get(mode, _INSTALLED), *missed]
         _say_newer_data(job, mode)
         _say_release_notes(job)
         return True
@@ -1080,6 +1092,7 @@ def _run_wizard(ctx, job, argv, steps, mode, log, on_step=None):
     if failed_releases:
         # R79: the run finished and only releases failed (the wizard exits 1 for that,
         # R76). Name each with its card; the steps after the run still go ahead.
+        job.receipt += missed
         _say_failed_releases(job, mode, failed_releases)
         _say_newer_data(job, mode)
         _say_release_notes(job)

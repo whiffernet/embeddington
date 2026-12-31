@@ -52,7 +52,8 @@ stopped before that; a release that failed has its card in `errors`. When an upd
 the new code, the list starts with "git pull failed": the code stayed as it was, and the rest of
 the update went on. When something in the clone stopped it, such as your own edits
 ([EMB-38](troubleshooting.md#emb-38)), that line says what. The list starts in the same way with
-the packages it couldn't refresh.
+the packages it couldn't refresh. An `install-result` with `mode` `update` starts with that line too:
+it says what was updated in place of "Updated embeddington."
 
 When a verb fails under `--json`, you still get one document: the same `kind` with an
 `error` card in place of the result, and exit code 1. An unexpected problem becomes
