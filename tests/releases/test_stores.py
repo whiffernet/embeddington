@@ -8,6 +8,8 @@ import copy
 
 import httpx
 import pytest
+from arango.exceptions import ArangoServerError
+from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from consumer import lexical_index, restore_ops, writers
 from consumer.releases import stores
@@ -107,6 +109,114 @@ def test_counts_per_release(both):
     assert stores.count_release(qdrant, arango, "a") == stores.ReleaseCounts(1, 4, 2)
     assert stores.count_release(qdrant, arango, "b") == stores.ReleaseCounts(1, 3, 2)
     assert stores.count_release(qdrant, arango, "nope") == stores.ReleaseCounts(0, 0, 0)
+
+
+# --- whether a release is gone from the stores ---
+
+
+def test_a_release_held_whole_is_not_emptied(both):
+    qdrant, arango = both
+    assert not stores.emptied(qdrant, arango, "a")
+    assert not stores.emptied(qdrant, arango, "b")
+
+
+def test_a_release_gone_from_either_store_is_emptied_and_the_other_one_is_not(both):
+    qdrant, arango = both
+    qdrant.delete_points_in_release("a")
+    assert stores.emptied(qdrant, arango, "a") and not stores.emptied(qdrant, arango, "b")
+    stores.remove_release_data("b", qdrant=qdrant, arango=arango)
+    qdrant.upsert_points([("again", [1.0], {"release": "b"})])
+    assert stores.emptied(qdrant, arango, "b")  # its points are there, its graph isn't
+
+
+def _held_by_both():
+    qdrant, arango = _real_pair()
+    qdrant.upsert_points([("p", [1.0], {"release": "a"})])
+    arango.put_entity("E1", _entity_doc("E1", ["a"]))
+    assert not stores.emptied(qdrant, arango, "a")
+    return qdrant, arango
+
+
+def _no_collection(qdrant, _arango):
+    qdrant._client.exists = False
+
+
+def _no_database(_qdrant, arango):
+    arango._db.db_exists = False
+
+
+def _no_entities_collection(_qdrant, arango):
+    del arango._db.collections["entities_v3"]
+
+
+@pytest.mark.parametrize("lose", [_no_collection, _no_database, _no_entities_collection])
+def test_a_store_without_its_collection_or_database_holds_nothing(lose):
+    qdrant, arango = _held_by_both()
+    lose(qdrant, arango)
+    assert stores.emptied(qdrant, arango, "a")
+
+
+@pytest.mark.parametrize("status", [401, 403, 500, 503])
+@pytest.mark.parametrize("points", ["there", "gone"])
+def test_an_arango_that_says_no_is_never_an_emptied_release(status, points):
+    """Also with nothing in Qdrant: a store that can't answer makes the whole answer unknown."""
+    qdrant, arango = _held_by_both()
+    if points == "gone":
+        qdrant._client.points.clear()
+    arango._db.server_error = (11, "no", status)
+    with pytest.raises(ArangoServerError):
+        stores.emptied(qdrant, arango, "a")
+
+
+@pytest.mark.parametrize("asked", ["collection_exists", "scroll"])
+@pytest.mark.parametrize(
+    "error",
+    [
+        UnexpectedResponse(503, "", b"starting", httpx.Headers()),
+        UnexpectedResponse(401, "", b"no key", httpx.Headers()),
+        ResponseHandlingException(ConnectionRefusedError("refused")),
+        ResponseHandlingException(httpx.ReadTimeout("late")),
+    ],
+    ids=["starting", "refuses-the-key", "refused", "late"],
+)
+def test_a_qdrant_that_does_not_answer_is_never_an_emptied_release(monkeypatch, asked, error):
+    qdrant, arango = _held_by_both()
+
+    def fail(*_a, **_k):
+        raise error
+
+    monkeypatch.setattr(qdrant._client, asked, fail)
+    with pytest.raises(type(error)):
+        stores.emptied(qdrant, arango, "a")
+
+
+def test_the_question_reads_one_record_of_each_store_and_closes_its_cursor(monkeypatch):
+    qdrant, arango = _held_by_both()
+    qdrant.upsert_points([(f"q{i}", [1.0], {"release": "a"}) for i in range(5)])
+    pages, scroll = [], qdrant._client.scroll
+
+    def counted(*args, **how):
+        found = scroll(*args, **how)
+        pages.append((len(found[0]), how.get("with_payload"), how.get("with_vectors")))
+        return found
+
+    monkeypatch.setattr(qdrant._client, "scroll", counted)
+    monkeypatch.setattr(qdrant._client, "count", lambda *_a, **_k: pytest.fail("a full count"))
+    aql = arango._db.aql
+    before = aql.opened
+    assert not stores.emptied(qdrant, arango, "a")
+    assert pages == [(1, False, False)]
+    assert (aql.opened - before, aql.closed) == (1, aql.opened)
+    assert "LIMIT 1 " in writers._AQL_HAS_ENTITY_TAGGED
+
+
+def test_whether_the_stores_hold_anything_of_a_release(pair):
+    qdrant, arango = pair
+    assert not stores.holds_any(qdrant, arango, "a")
+    qdrant.upsert_points([("p", [1.0], {"release": "a"})])
+    assert stores.holds_any(qdrant, arango, "a") and not stores.holds_any(qdrant, arango, "b")
+    arango.put_entity("E9", _entity_doc("E9", ["b"]))
+    assert stores.holds_any(qdrant, arango, "b")
 
 
 def test_delete_points_in_release_leaves_the_other_release(both):
