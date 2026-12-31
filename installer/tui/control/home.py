@@ -55,6 +55,7 @@ from installer.tui.control.common import card_line as _card_line
 from installer.tui.control.common import count as _count
 from installer.tui.control.common import flow_card as _flow_card
 from installer.tui.control.common import line as _line
+from installer.tui.install.run import background_text
 from installer.tui.widgets import (
     BarChart,
     CardView,
@@ -499,7 +500,12 @@ class HomeTab(BundleCopyMixin, EditsReviewMixin, FlowRunMixin, SaveSettingMixin,
         if status is None or isinstance(status, BridgeError):
             return []
         about_code, review = code_line(status), self.edits_waiting() is not None
+        run = status.get("run")
+        going = isinstance(run, dict) and run.get("state") == "running"
         out: list[Widget] = [
+            *([Static(background_text(run), classes="line", markup=False)] if going else []),
+        ]
+        out += [
             CodeLine(text, review=True)
             if review and text == about_code
             else Static(clean(text), classes="line", markup=False)

@@ -919,7 +919,8 @@ command that writes them again (`embeddington releases default <your default>`);
 
 Only one change to your releases runs at a time: an update, an add, a drop or a migrate
 holds the install while it runs. Nothing was changed. Wait for the other one to finish,
-then run the same command again.
+then run the same command again. In the app it can also mean that an install or update is
+running in the background: `embeddington stop --background` stops that one.
 
 <a id="emb-95"></a>
 ### EMB-95 — the migrate or its undo can't run

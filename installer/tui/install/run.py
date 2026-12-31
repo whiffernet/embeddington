@@ -89,6 +89,7 @@ __all__ = [
     "RunScreen",
     "StopConfirm",
     "answers_text",
+    "background_text",
     "download_size",
     "elapsed_text",
     "failure_card",
@@ -132,12 +133,30 @@ LOG_LINES = 2000
 RECEIPT_LIMIT = 500
 _FINISHED = ("done", "skipped", "waiting")
 _PINS = ("  ▲  ", " ▲ ▲ ", "▲ ▲ ▲")
+STOP_BACKGROUND = "embeddington stop --background"
+WAIT_FOR_IT = "Wait until it has ended, then press Try again."
 # The engine's EMB-99 fix (`installer.engine.cards.unexpected_error`), for a run that
 # ended without a card of its own.
 UNEXPECTED_FIX = (
     "Run `embeddington bundle`, then open an issue at "
     "https://github.com/whiffernet/embeddington/issues and attach the file it writes."
 )
+
+
+def background_text(run: dict) -> str:
+    """Say that a run is going in the background, where it is and how to stop it.
+
+    Args:
+        run: Its ``flow``, and the ``step``, ``number`` and ``of`` when they are known.
+
+    Returns:
+        Two sentences for the person.
+    """
+    called = {"install": "An install", "update": "An update"}.get(str(run.get("flow")), "A run")
+    at = ""
+    if isinstance(run.get("number"), int):
+        at = f", step {run['number']} of {run.get('of')} ({one_line(run.get('step'), limit=20)})"
+    return f"{called} is running in the background{at}. To stop it: {STOP_BACKGROUND}"
 
 
 def download_size(offered: Iterable, releases: str | None) -> int | None:
@@ -516,12 +535,16 @@ class RunScreen(Screen[str]):
         outcome = None
         card = None
         try:
-            await asyncio.to_thread(write_private, path, answers_text(self.answers))
-            outcome = await self.flows.run(
-                ["install", "--answers", str(path), "--json"],
-                on_line=self._on_line,
-                on_step=self._on_step,
-            )
+            going = await asyncio.to_thread(self._background_run)
+            if going is not None:
+                card = make_card("EMB-94", background_text(going), WAIT_FOR_IT)
+            else:
+                await asyncio.to_thread(write_private, path, answers_text(self.answers))
+                outcome = await self.flows.run(
+                    ["install", "--answers", str(path), "--json"],
+                    on_line=self._on_line,
+                    on_step=self._on_step,
+                )
         except Exception as exc:  # noqa: BLE001 - shown as a card, never a traceback
             card = make_card(
                 "EMB-99",
@@ -540,6 +563,13 @@ class RunScreen(Screen[str]):
             with contextlib.suppress(Exception):
                 await stop
         self._finished(outcome, card)
+
+    def _background_run(self) -> dict | None:
+        """The run going in the background, or None: also when that can't be told."""
+        try:
+            return self.bridge.background_run()
+        except BridgeError:
+            return None
 
     def _on_line(self, text: str) -> None:
         if not still_here(self):

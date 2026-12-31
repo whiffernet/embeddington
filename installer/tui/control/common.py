@@ -35,7 +35,7 @@ from installer.tui.bridge import (
     one_line,
 )
 from installer.tui.install.done import RECEIPT_LIMIT, waiting_items
-from installer.tui.install.run import UNEXPECTED_FIX, receipt_lines
+from installer.tui.install.run import UNEXPECTED_FIX, background_text, receipt_lines
 from installer.tui.review import ReviewModal
 from installer.tui.widgets import STEP_MARKS, CardView, format_size
 
@@ -459,6 +459,8 @@ FLOW_TITLES = {
     "desktop": ("Claude Desktop", "Preparing the change…"),
     "release": ("Releases", "Working…"),
 }
+# The verbs that may run beside an install or update in the background: they change no part of it.
+ONLY_LOOKS = ("check", "desktop")
 # verb -> the steps its run reports, for the verbs whose steps the run panel shows
 FLOW_STEPS = {"update": UPDATE_STEPS, "repair": INSTALL_STEPS}
 
@@ -471,12 +473,14 @@ class FlowRunMixin:
     in ``__init__`` and may define `flow_started`, `flow_ended` and (for ``check``)
     ``_check_widgets(code, doc)`` (or, for ``desktop``, ``_desktop_widgets(code, doc)``, for
     ``release``, ``_release_widgets(code, doc)`` with the argv `start_flow` was given).
-    A run starts one at a time across all tabs; a start that is refused says so. Stopping
+    A run starts one at a time across all tabs, and none beside one in the background; a start
+    that is refused says so. Stopping
     runs ``flows.stop()`` as an event-loop task the run worker awaits, so leaving the tab
     can never cancel the stop half-way.
     """
 
     flows: Any
+    bridge: Any
 
     def init_run(self) -> None:
         """Set the run state; call from ``__init__``."""
@@ -510,6 +514,22 @@ class FlowRunMixin:
             self.app.notify(BUSY_TEXT, markup=False)
         return bool(busy)
 
+    def refused_beside_background(self) -> bool:
+        """Say so when an install or update goes on in the background.
+
+        Looked at now: one may have started since the tab was read.
+
+        Returns:
+            Whether one does. False when that can't be told.
+        """
+        try:
+            going = self.bridge.background_run()
+        except BridgeError:
+            return False
+        if going is not None:
+            self.app.notify(background_text(going), markup=False, timeout=15)
+        return going is not None
+
     def start_flow(self, verb: str, argv: list[str] | None = None) -> None:
         """Run a child flow (``update``, ``check``, ...), unless one already runs anywhere.
 
@@ -519,6 +539,8 @@ class FlowRunMixin:
                 ``release`` verb always brings its own).
         """
         if self._verb is not None or not self.is_attached or self.refused_as_busy():
+            return
+        if verb not in ONLY_LOOKS and self.refused_beside_background():
             return
         self._verb = verb
         self._argv = argv
@@ -638,7 +660,11 @@ class FlowRunMixin:
         """Ask `REPAIR_QUESTION` and start a repair on yes; say so when a run is going."""
         if self._verb is not None:
             self.app.notify(BUSY_TEXT, markup=False)
-        elif self._question is None and not self.refused_as_busy():
+        elif (
+            self._question is None
+            and not self.refused_as_busy()
+            and not self.refused_beside_background()
+        ):
             self._question = RepairConfirm()
             self.app.push_screen(self._question, self._repair_answered)
 
@@ -775,6 +801,8 @@ class EditsReviewMixin:
         """Open the change's review, unless an update may be pulling right now."""
         waiting = self.edits_waiting()
         if waiting is None or self._reviewing or self.flow_running or self.refused_as_busy():
+            return
+        if self.refused_beside_background():
             return
         self._reviewing = True
         modal = ReviewModal(self.bridge, waiting)
