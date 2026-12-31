@@ -6,6 +6,9 @@ update's own step and through install.sh, which has to pull before this program 
 
 import fcntl
 import os
+import re
+import shlex
+import shutil
 import sys
 import threading
 import time
@@ -32,6 +35,18 @@ LOST = {
     "a staged edit in it": (*FOLDER, {"d/one": MINE}, True),
     "one further down": (*FOLDER, {"d/e/f/mine": MINE}, True),
     "a staged file that git would ignore": (*FOLDER, {"d/a.ign": MINE}, True),
+    "a staged file below one that the new version deletes": (
+        {"d": "1\n"},
+        {"d": None},
+        {"d/mine": MINE},
+        True,
+    ),
+    "a staged file below one that it moves": (
+        {"d": "1\n"},
+        {"d": None, "e": "1\n"},
+        {"d/mine": MINE},
+        True,
+    ),
     "a folder that becomes a link": ({"d/one": "1\n"}, {"d": Path("same")}, {"d/mine": MINE}, True),
     "an ignored file in it": (*FOLDER, {"d/a.ign": MINE}, False),
     "an ignored file of the same name": ({}, {"a.ign": "2\n"}, {"a.ign": MINE}, False),
@@ -93,6 +108,8 @@ def mine(repos, files, *, stage=False):
     (repos.clone / ".git" / "info" / "exclude").write_text(IGNORED)
     for name, text in files.items():
         path = repos.clone / name
+        if path.parent.is_file():  # a folder of theirs in the place of a published file
+            path.parent.unlink()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
     if stage:
@@ -326,7 +343,7 @@ def test_install_sh_waits_for_its_turn_too(repos, held):
     assert told[0][0] and repos.as_published()
 
 
-@pytest.mark.parametrize("ends, brings", [("kill -ALRM $$", False), ("exit 1", True)])
+@pytest.mark.parametrize("ends, brings", [("exit 75", False), ("exit 1", True)])
 def test_install_sh_gives_up_on_the_lock_only_when_the_time_is_over(repos, tmp_path, ends, brings):
     """A file system that can't lock, or a Python that can't, stops nobody."""
     python = tmp_path / "python"
@@ -336,6 +353,21 @@ def test_install_sh_gives_up_on_the_lock_only_when_the_time_is_over(repos, tmp_p
     done, said = by_script(repos, python=python)
     assert done == brings == repos.as_published()
     assert ("Another update is still writing" in said) != brings
+
+
+def test_install_sh_says_only_its_own_sentence_when_the_time_is_over(repos, held, tmp_path):
+    """bash itself would add a line with the whole command."""
+    python = tmp_path / "python"
+    python.write_text(
+        f'#!/bin/sh\nexec {sys.executable} -c "$(printf %s "$2" | sed "s/alarm(60)/alarm(1)/")"\n'
+    )
+    python.chmod(0o755)
+    repos.version({"a": "2\n"})
+    old = repos.head()
+    done, said = by_script(repos, python=python)
+    assert not done and repos.head() == old
+    assert "Another update is still writing" in said
+    assert "larm" not in said and "import" not in said
 
 
 def test_the_lock_is_held_while_git_applies_and_not_during_the_fetch(repos, ctx_factory):
@@ -529,6 +561,182 @@ def test_no_command_that_can_undo_a_persons_work(repos, ctx_factory, name):
     pull.newest(ctx_factory(run=watched(calls), env=repos.bare))
     words = {word for cmd, _how in calls for word in cmd}
     assert not {"reset", "clean", "checkout", "stash", "rm", "restore"} & words
+
+
+# --- by hand ---------------------------------------------------------------------------------
+
+
+def by_hand(where, repos):
+    """The commands that a person is told to run, as one can paste them."""
+    guide = (Path(pull.__file__).parents[2] / "docs" / "troubleshooting.md").read_text()
+    if where == "doesn't start":
+        lines = re.search(r"```bash\n(git stash push -u\n.*?)```", guide, re.S)[1]
+        return " && ".join(lines.split("\n")[:-1])
+    if where == "EMB-14":
+        return re.search(r"`(git stash push -u && [^`]*)`", guide)[1]
+    call = f"way_out {shlex.quote(str(repos.clone))}"
+    return _bash(["way_out"], call, prelude="ANCHOR=").partition(", then")[0]
+
+
+@pytest.mark.parametrize("full", [False, True])
+@pytest.mark.parametrize("where", ["doesn't start", "EMB-14", "way_out"])
+def test_the_commands_that_a_person_is_told_to_run(repos, where, full):
+    if full:
+        full_clone(repos)
+
+    def paste():
+        return run(["bash", "-c", by_hand(where, repos)], cwd=repos.clone, env=repos.bare)
+
+    repos.version({"a": "2\n"})
+    assert paste().rc == 0 and repos.as_published(), "with nothing to stash"
+    repos.version({"a": "3\n", "a.ign": "3\n"})
+    mine(repos, {"a.ign": MINE})
+    repos.edit("b")
+    old, stopped = repos.head(), paste()
+    assert stopped.rc != 0 and "a.ign" in stopped.err
+    assert repos.text("a.ign") == MINE and repos.head() == old
+    (repos.clone / "a.ign").rename(repos.home / "aside")
+    assert paste().rc == 0 and repos.as_published()
+    assert repos.git(repos.clone, "show", "stash@{0}:b").startswith("mine")
+
+
+def test_nobody_is_told_to_run_a_plain_git_pull():
+    root = Path(pull.__file__).parents[2]
+    docs = [root / "README.md", *(root / "docs").rglob("*.md"), root / "install.sh"]
+    docs += [*(root / ".claude" / "commands").glob("*.md"), *(root / "installer").rglob("*.py")]
+    said = [
+        f"{path.name}: {line.strip()}"
+        for path in docs
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if re.match(r"\s*(\$ )?git (-C \S+ )?pull", line)
+        or re.search(r"&& git (-C \S+ )?pull|[Rr]un `git (-C \S+ )?pull", line)
+    ]
+    assert said == []
+
+
+# --- while something else fetches ------------------------------------------------------------
+
+
+@pytest.fixture
+def meddled(repos, tmp_path):
+    """git, with a step of another git right after each fetch or before each pull.
+
+    ``meddled(after=…, before_pull=…)`` takes shell lines, with the file as ``$F``, git as
+    ``$GIT`` and the number of fetches so far as ``$N``. It gives the list of commands so far.
+    """
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    log = tmp_path / "commands"
+
+    def meddle(after=":", before_pull=":"):
+        shim = folder / "git"
+        shim.write_text(
+            f"#!/bin/sh\nGIT='{shutil.which('git')}'; F='{repos.clone}/.git/FETCH_HEAD'\n"
+            f'for word in "$@"; do case $word in fetch|pull|merge)\n'
+            f"  echo $word >> '{log}'; what=$word; break;; esac; done\n"
+            f"N=$(grep -c fetch '{log}' 2>/dev/null)\n"
+            f'if [ "$what" = fetch ]; then "$GIT" "$@" || exit; {after}; exit 0; fi\n'
+            f'if [ "$what" = pull ]; then {before_pull}; fi\n'
+            'exec "$GIT" "$@"\n'
+        )
+        shim.chmod(0o755)
+        repos.bare["PATH"] = f"{folder}{os.pathsep}{repos.env['PATH']}"
+        return lambda: log.read_text().split()
+
+    return meddle
+
+
+def brought(way, repos, ctx_factory):
+    """What one of the two ways did: ``(whether it worked, what it said)``."""
+    if way == "install.sh":
+        return by_script(repos)
+    done = pull.newest(ctx_factory(run=run, env=repos.bare))
+    return done.rc == 0, done.err
+
+
+TWICE = 'cat "$F" "$F" > "$F.2"; cat "$F.2" > "$F"'
+SEVERAL = (
+    'sed "s/^[0-9a-f]*/$("$GIT" -C "${F%/.git/*}" rev-parse HEAD)/" "$F" > "$F.2"; '
+    'cat "$F.2" >> "$F"'
+)
+WAYS = pytest.mark.parametrize("way", ["update", "install.sh"])
+
+
+@WAYS
+def test_two_fetches_at_once_note_the_same_commit_twice(repos, ctx_factory, meddled, way):
+    repos.version({"d/one": "1\n"})
+    repos.pull()
+    repos.version({"d": "2\n", "a.ign": "2\n"})
+    mine(repos, {"d/mine": MINE}, stage=True)
+    mine(repos, {"a.ign": MINE})
+    commands, old = meddled(after=TWICE), repos.head()
+    done, _said = brought(way, repos, ctx_factory)
+    assert not done and repos.head() == old and "pull" not in commands()
+    assert repos.text("d/mine") == MINE and repos.text("a.ign") == MINE
+
+
+@WAYS
+def test_the_same_commit_twice_stops_nothing(repos, ctx_factory, meddled, way):
+    repos.version({"a": "2\n"})
+    commands = meddled(after=TWICE)
+    assert brought(way, repos, ctx_factory)[0] and repos.as_published()
+    assert commands() == ["fetch", "merge"]
+
+
+@WAYS
+@pytest.mark.parametrize("what", ["nothing", "several"])
+@pytest.mark.parametrize("once", [True, False])
+def test_a_fetch_that_leaves_nothing_or_several_is_done_again(
+    repos, ctx_factory, meddled, way, what, once
+):
+    repos.version({"a": "2\n"})
+    old = repos.head()
+    after = {"nothing": ': > "$F"', "several": SEVERAL}[what]
+    commands = meddled(after=f'if [ "$N" -le {1 if once else 99} ]; then {after}; fi')
+    done, said = brought(way, repos, ctx_factory)
+    assert done == once
+    if once:
+        assert repos.as_published() and commands() == ["fetch", "fetch", "merge"]
+    else:
+        assert repos.head() == old and commands() == ["fetch"] * 3
+        words = {"nothing": "at the same moment", "several": "several versions"}[what]
+        assert (words if way == "update" else "no version or several") in said
+
+
+@WAYS
+@pytest.mark.parametrize("stand", ["own branch", "detached"])
+def test_where_git_only_says_why_it_can_write_nothing(repos, ctx_factory, meddled, stand, way):
+    """Another git can mark a branch for merging between our fetch and that of `git pull`."""
+    full_clone(repos)
+    repos.version({"d/one": "1\n"})
+    repos.git(repos.clone, "pull", "-q")
+    repos.git(
+        repos.clone, "switch", "-q", *(["-c", "own"] if stand == "own branch" else ["--detach"])
+    )
+    said_by_git = run(["git", "-C", str(repos.clone), "pull", "--ff-only"], env=repos.bare)
+    done, said = brought(way, repos, ctx_factory)
+    assert not done and said_by_git.err.strip() in said
+    repos.version({"d": "2\n", "a.ign": "2\n"})
+    mine(repos, {"d/mine": MINE}, stage=True)
+    mine(repos, {"a.ign": MINE})
+    before = repos.head(), repos.status()
+    marks = (
+        '"$GIT" -C "${F%/.git/*}" config remote.origin.fetch '
+        "+refs/heads/main:refs/remotes/origin/main"
+    )
+    commands = meddled(before_pull=marks)
+    assert not brought(way, repos, ctx_factory)[0] and commands() == ["fetch", "pull"]
+    assert "\t\t" in (repos.clone / ".git" / "FETCH_HEAD").read_text(), "nothing was marked"
+    assert (repos.head(), repos.status()) == before
+    assert repos.text("d/mine") == MINE and repos.text("a.ign") == MINE
+
+
+@WAYS
+def test_a_clone_without_a_commit(repos, ctx_factory, way):
+    """git would put the published files over what is there."""
+    repos.git(repos.clone, "symbolic-ref", "HEAD", "refs/heads/nothing")
+    mine(repos, {"a": MINE}, stage=True)
+    assert not brought(way, repos, ctx_factory)[0] and repos.text("a") == MINE
 
 
 def test_a_fetch_that_another_one_emptied_is_done_again(repos, ctx_factory):

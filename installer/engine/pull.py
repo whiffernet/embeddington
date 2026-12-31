@@ -4,10 +4,13 @@
 
 - Edits and untracked files: git, always.
 - Ignored files where the new version has one of its own: git too, with ``--no-overwrite-ignore``.
-  A file that is saved after the look is safe as well, because git looks again itself.
-- Staged files in a folder that becomes a file: nothing makes git refuse these, so `_staged` looks.
-  It is the last command before git applies. A file that is staged between the two is still lost
-  from the folder; ``git fsck --lost-found`` finds it.
+  Git looks again itself, so this holds for one that is saved after our look, too. The exception
+  is when each one in the way was as published at the look: then git may overwrite them, also one
+  that is edited in the milliseconds until it does.
+- Staged files in a folder that becomes a file, or that took the place of a file that the new
+  version deletes: nothing makes git refuse these, so `_staged` looks. It is the last command
+  before git applies. A file that is staged between the two is still lost from the folder;
+  ``git fsck --lost-found`` finds it.
 
 install.sh pulls before this program is there, so its ``newest_code`` does the same in a few lines.
 ``tests/installer/engine/test_pull.py`` runs one table of cases through both.
@@ -41,15 +44,20 @@ def newest(ctx):
         fetched = _git(ctx, "fetch")
         if fetched.rc != 0:
             return fetched
-        # Empty while another update fetches: git clears the file before it asks.
-        if (found := _fetched(ctx)) is not None:
+        # Two fetches at once share one file. It is empty when the other has just begun, and has
+        # several commits when a version came out in between.
+        found = _fetched(ctx)
+        if found is not None and len(found) < 2:
             break
     else:
-        return Refused(1, "", "another update is fetching at the same moment.")
+        if found is None:
+            return Refused(1, "", "something else fetches here at the same moment.")
+        return Refused(1, "", "git fetched several versions, and it isn't clear which is meant.")
+    if not found:
+        return _why_not(ctx)
     old = clone.commit(ctx, "HEAD")
-    if len(found) != 1 or old is None:
-        # No branch to merge, or several. git stops there, and says why.
-        return _git(ctx, "pull", "--ff-only", "--no-rebase")
+    if old is None:
+        return Refused(1, "", "this folder has no version yet, or git can't read it.")
     try:
         with halfway.my_turn(ctx):
             return _apply(ctx, old, found[0])
@@ -94,13 +102,27 @@ def ignored(ctx, newer, added):
     return halfway.same_as(ctx, newer, names)
 
 
+def _why_not(ctx):
+    """Let git say why it has nothing to merge here, without letting it merge.
+
+    It fetches again for that, and by then another git may have marked something. So it gets an
+    index that it can't lock: it does that first, and without it writes no file and moves no HEAD.
+    """
+    nowhere = halfway.git_path(ctx, "embeddington-nowhere/index")
+    if nowhere is None:
+        return Refused(1, "", "git can't read this folder.")
+    env = {**ctx.env, "GIT_INDEX_FILE": str(nowhere.absolute())}
+    return _git(ctx, "pull", "--ff-only", "--no-rebase", env=env)
+
+
 def _apply(ctx, old, new):
     # Overwriting is right only when each of them is what it is overwritten with.
     added = clone.added(ctx, old, new)
     same = ignored(ctx, new, added)
     how = () if same and all(same.values()) else ("--no-overwrite-ignore",)
+    gone = clone.changes(ctx, old, new, "--diff-filter=D")
     try:
-        lost = _staged(ctx, added) if added else []
+        lost = _staged(ctx, added | gone) if added or gone else []
     except LookupError:
         return Refused(1, "", "git couldn't tell what is staged here.")
     if lost:
@@ -112,8 +134,8 @@ def _apply(ctx, old, new):
     return _git(ctx, "merge", "--ff-only", *how, new)
 
 
-def _staged(ctx, added):
-    """The staged files below what becomes a file, for which git would delete them.
+def _staged(ctx, names):
+    """The staged files below one of ``names``, which the new version adds or deletes.
 
     Raises:
         LookupError: When git can't tell.
@@ -121,12 +143,15 @@ def _staged(ctx, added):
     how = ("--cached", "-z", "--name-only", "--no-renames", "--diff-filter=d", "HEAD")
     case = clone.git(ctx, "config", "--type=bool", "--get", "core.ignoreCase").out.strip()
     alike = str.casefold if case == "true" else str
-    files = {alike(name) for name in added}
+    files = {alike(name) for name in names}
     staged = clone.git(ctx, "diff-index", *how, exact=True)
     if staged.rc != 0:
         raise LookupError
-    names = staged.out.split("\0")
-    return [n for n in names if not files.isdisjoint(alike(one) for one in clone.parents(n))]
+    return [
+        n
+        for n in staged.out.split("\0")
+        if not files.isdisjoint(alike(one) for one in clone.parents(n))
+    ]
 
 
 def _taken(ctx, name):
@@ -139,17 +164,20 @@ def _taken(ctx, name):
 
 
 def _fetched(ctx):
-    """The commits that git's last fetch marked for merging, or None when its file is empty."""
+    """The commits that git's last fetch marked for merging, or None when its file is empty.
+
+    Each one once: when two fetches overlap, both write their line.
+    """
     path = halfway.git_path(ctx, "FETCH_HEAD")
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines() if path else []
     except OSError:
         lines = []
     fields = [line.split("\t") for line in lines]
-    return [one[0] for one in fields if one[1:2] == [""]] if fields else None
+    return list(dict.fromkeys(one[0] for one in fields if one[1:2] == [""])) if fields else None
 
 
-def _git(ctx, *args):
+def _git(ctx, *args, env=None):
     """As a person would run it: in their language, and at a terminal ssh can ask something."""
     cmd = ["git", "-C", str(ctx.repo_root), *args]
-    return ctx.run(cmd, env=ctx.env, errors="replace")
+    return ctx.run(cmd, env=env or ctx.env, errors="replace")

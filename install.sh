@@ -68,7 +68,7 @@ fail() { # fail EMB-nn "friendly" "fix"
 # way_out DIR: the fix for a clone that git can't update. -u: a pull that stopped halfway
 # leaves new files, too, and git refuses while they are there. DIR is quoted, so that the
 # command can be pasted: the replacement in quotes and the assignment without, as in
-# json_string.
+# json_string. No git pull: it deletes ignored files without a word.
 way_out() {
   local dir="$1" quote="'" escaped="'\\''"
   case "$dir" in
@@ -77,8 +77,9 @@ way_out() {
       dir="'$dir'"
       ;;
   esac
-  printf '%s %s %s %s' \
-    "cd $dir && git stash push -u && git pull --ff-only, then re-run the installer." \
+  printf '%s %s %s %s %s' \
+    "cd $dir && git stash push -u && git fetch &&" \
+    "git merge --ff-only --no-overwrite-ignore FETCH_HEAD, then re-run the installer." \
     "Your own edits and added files are then in git's stash;" \
     "how to get them back:" \
     "${ANCHOR}embeddington-doesnt-start-since-an-update-stopped-halfway"
@@ -88,19 +89,29 @@ way_out() {
 # As installer/engine/pull.py, which says why; tests/installer/engine/test_pull.py runs both
 # through one table. The lock is the one an update holds while it writes.
 newest_code() {
-  local git_dir new name how=literal below=() lost
-  git -C "$1" fetch || return 1
+  local git_dir heads new name how=literal below=() lost
   git_dir=$(git -C "$1" rev-parse --absolute-git-dir) || return 1
-  new=$(awk -F '\t' '$2 == "" { print $1 }' "$git_dir/FETCH_HEAD" 2>/dev/null) || new=""
+  for name in 1 2 3; do # again when another fetch emptied the file, or added to it
+    git -C "$1" fetch || return 1
+    heads=$(cat "$git_dir/FETCH_HEAD" 2>/dev/null) || heads=""
+    new=$(LC_ALL=C sed -n $'s/\t\t.*//p' <<< "$heads" | sort -u) || return 1
+    [ -n "$heads" ] || new="none, or several"
+    case "$new" in *[!0-9a-f]*) ;; *) break ;; esac
+  done
   case "$new" in
-    "" | *[!0-9a-f]*) git -C "$1" pull --ff-only --no-rebase; return ;; # git says why it can't
+    *[!0-9a-f]*) say "git found no version or several: does something else fetch in $1?"; return 1 ;;
+    "") # git says why it can't, with an index that it can't write to, so that it changes nothing
+      GIT_INDEX_FILE="$git_dir/embeddington-nowhere/index" git -C "$1" pull --ff-only --no-rebase
+      return ;;
   esac
   [ "$(git -C "$1" config --type=bool core.ignoreCase)" = true ] && how=icase,literal
   while IFS= read -r -d '' name; do below+=(":($how)$name/"); done \
-    < <(git -C "$1" diff-tree -r -z --no-renames --diff-filter=A --name-only HEAD "$new")
+    < <(git -C "$1" diff-tree -r -z --no-renames --diff-filter=AD --name-only HEAD "$new")
   {
-    "$PY" -c 'import fcntl, signal; signal.alarm(60); fcntl.flock(9, fcntl.LOCK_EX)' \
-      || [ $? -ne 142 ] || { say "Another update is still writing in $1."; return 1; }
+    "$PY" -c 'import fcntl, os, signal
+signal.signal(signal.SIGALRM, lambda *_: os._exit(75)); signal.alarm(60)
+fcntl.flock(9, fcntl.LOCK_EX)' \
+      || [ $? -ne 75 ] || { say "Another update is still writing in $1."; return 1; }
     # .git is never in the index: without a name git would list all that is staged.
     lost=$(git -C "$1" diff-index --cached --no-renames --diff-filter=d --name-only HEAD \
       -- .git ${below[@]+"${below[@]}"}) || return 1

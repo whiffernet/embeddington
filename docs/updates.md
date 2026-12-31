@@ -86,7 +86,7 @@ a minute, it says that another update is still finishing, and goes on with your 
 If git's words name a file `index.lock`, another git command is running in the install folder, or
 one was killed there. When none is running, delete that file, then update again.
 
-If `embeddington` itself no longer starts, two git commands
+If `embeddington` itself no longer starts, a few git commands
 [get you out](troubleshooting.md#embeddington-doesnt-start-since-an-update-stopped-halfway).
 
 ## Each release on its own feed
