@@ -18,7 +18,7 @@ import shutil
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from installer import docker_ladder, docker_probe
+from installer import docker_case, docker_probe
 from installer.engine import cards, reading, release_cards, release_changes
 from installer.engine.bundle import SERVICES
 from installer.errors import SetupError
@@ -124,7 +124,7 @@ def _json_lines(text: str) -> list:
 
 def _docker_down(ctx, what: str, result) -> SetupError:
     """The EMB-21 for a docker command that failed, saying what docker's own words allow."""
-    case = docker_probe.case_for(ctx, docker_probe.what_it_said(result), rc=result.rc)
+    case = docker_probe.case_for(ctx, result)
     if not case.says_more:
         return SetupError(
             "EMB-21",
@@ -132,10 +132,10 @@ def _docker_down(ctx, what: str, result) -> SetupError:
             "Start your container runtime, then run `embeddington start`.",
             fix_command="embeddington start",
         )
-    if case.kind == docker_probe.REFUSED:  # there is nothing to start
-        wrong, fix = docker_ladder.advice(case, "try again")
+    if case.way == docker_case.JOIN_GROUP:  # there is nothing to start
+        wrong, fix = docker_case.advice(case, "try again")
         return SetupError("EMB-21", wrong, fix)
-    wrong, fix = docker_ladder.advice(case, "run `embeddington start`")
+    wrong, fix = docker_case.advice(case, "run `embeddington start`")
     return SetupError("EMB-21", wrong, fix, fix_command="embeddington start")
 
 

@@ -11,8 +11,8 @@ from dataclasses import dataclass, field
 import pytest
 from rich.console import Console
 
-from installer import docker_ladder, docker_probe, state, status
-from installer.docker_probe import _in_a_subfolder
+from installer import docker_case, docker_ladder, docker_probe, state, status
+from installer.docker_case import _in_a_subfolder
 from installer.engine import appliers, plan
 from installer.errors import SetupError
 from installer.runner import RunResult
@@ -31,6 +31,7 @@ RANCHER = "/mnt/c/Program Files/Rancher Desktop"
 RANCHER_DOCKER = f"{RANCHER}/resources/resources/linux/bin/docker"
 DESKTOP_LINK = "/mnt/wsl/docker-desktop/cli-tools/usr/bin/docker"
 USE, INSTALL_ENGINE, INSTALL_ORB = "use", "install:docker-engine", "install:orbstack"
+INSTALL_COLIMA = "install:colima"
 
 
 @dataclass
@@ -46,6 +47,10 @@ class Computer:
     links: dict = field(default_factory=dict)
     env: dict = field(default_factory=dict)
     on_path: tuple = ()
+
+    @property
+    def answers(self):
+        return next(iter(self.contexts.values())) == UP
 
 
 C = Computer
@@ -133,6 +138,46 @@ COMPUTERS = {
         docker=LOCAL, links={LOCAL: "/Volumes/X/Docker.app/Contents/Resources/bin/docker"},
     ),
     "mac-far-context": C("darwin", USE, "`far`", {"far": FAR, "default": ENGINE}, docker=LOCAL),
+    # Docker is set to something dead, and a runtime is here, maybe running.
+    "linux-far-engine-up": C(
+        "linux", USE, "docker context use default", {"far": FAR, "default": UP}, (DOCKERD,)
+    ),
+    "linux-far-engine-up-old-rootless": C(
+        "linux", USE, "docker context use default",
+        {"far": FAR, "default": UP, "rootless": ROOTLESS}, (DOCKERD,),
+    ),
+    "mac-far-orbstack-up": C(
+        "darwin", USE, "docker context use orbstack", {"far": FAR, "orbstack": UP},
+        ("/Applications/OrbStack.app",), LOCAL,
+    ),
+    "linux-docker-host-engine-here": C(
+        "linux", USE, "unset DOCKER_HOST", {"default": "tcp://10.0.0.2:2375"}, (DOCKERD,),
+        env={"DOCKER_HOST": "tcp://10.0.0.2:2375"},
+    ),
+    # A runtime that doesn't bring the docker command, which is missing.
+    "linux-engine-no-command": C(
+        "linux", INSTALL_ENGINE, "the docker command is missing", files=(DOCKERD,), docker=None
+    ),
+    "linux-service-file-no-command": C(
+        "linux", INSTALL_ENGINE, files=("/lib/systemd/system/docker.service",), docker=None
+    ),
+    "linux-service-file": C(
+        "linux", USE, "service file", files=("/lib/systemd/system/docker.service",)
+    ),
+    "mac-colima-no-command": C(
+        "darwin", INSTALL_COLIMA, "the docker command is missing",
+        files=("/opt/homebrew/bin/colima",), docker=None,
+    ),
+    # Podman, and Windows drives and programs in other places.
+    "linux-podman": C("linux", USE, "Podman", on_path=("podman",)),
+    "wsl-rancher-on-c": C(
+        "wsl2", USE, "Rancher Desktop on Windows",
+        docker="/c/Program Files/Rancher Desktop/resources/resources/linux/bin/docker",
+    ),
+    "wsl-desktop-for-one-user": C(
+        "wsl2", USE, "Docker Desktop on Windows",
+        docker="/mnt/c/Users/t/AppData/Local/Programs/DockerDesktop/resources/bin/docker",
+    ),
 }  # fmt: skip
 
 
@@ -182,7 +227,7 @@ def at(ctx_factory, monkeypatch):
         path = {"docker": on.docker, **{n: f"/usr/bin/{n}" for n in on.on_path}}
         if on.platform == "darwin":
             path["brew"] = "/opt/homebrew/bin/brew"
-        monkeypatch.setattr(docker_probe, "_leads_to", lambda p: on.links.get(str(p), str(p)))
+        monkeypatch.setattr(docker_case, "_leads_to", lambda p: on.links.get(str(p), str(p)))
         ctx = ctx_factory(run=Docker(on), platform=on.platform, env=dict(on.env))
         return dataclasses.replace(
             ctx, home=docker_probe.Path("/home/t"), which=path.get,
@@ -219,13 +264,15 @@ def test_the_plan_and_the_wizard_agree(at, name):
     _doc, question = planned(at(name))
     assert question["default"] == want.default
     queued, said = wizard(at(name))
-    assert [f"install:{q}" for q in queued] == ([] if want.default == USE else [want.default])
+    # Colima's steps are shown, and nothing is queued for it.
+    queues = [] if want.default in (USE, INSTALL_COLIMA) else [want.default]
+    assert [f"install:{q}" for q in queued] == queues
     first = question["options"][0]
     option = next((o for o in question["options"] if o["value"] == "use"), first)
     if want.reads:
         words = f"{option['label']} {option['reason']}".lower()
         assert want.reads.lower() in f"{words} {said.lower()}"
-    if want.default == USE and UP not in want.contexts.values():
+    if want.default == USE and not want.answers:
         assert first["value"] == "use" and "EMB-20" not in said
 
 
@@ -235,20 +282,20 @@ def test_a_sign_is_said_with_the_install_as_the_other_way(at, name):
     _doc, question = planned(at(name))
     values = [o["value"] for o in question["options"]]
     _queued, said = wizard(at(name))
-    engine = any(f in COMPUTERS[name].files for f in (DOCKERD, "/var/run/docker.sock"))
+    signs = (DOCKERD, "/var/run/docker.sock", "/lib/systemd/system/docker.service")
+    engine = any(f in COMPUTERS[name].files for f in signs)
     if COMPUTERS[name].platform != "darwin":
-        assert (INSTALL_ENGINE in values) is not engine
-        assert ("sudo systemctl" in said or "sudo service" in said) is (
+        assert (INSTALL_ENGINE in values) is (DOCKERD not in COMPUTERS[name].files)
+        assert ("sudo systemctl start docker" in said or "sudo service" in said) is (
             engine and name != "linux-refused"
         )
-    sign = docker_probe.find_runtimes(at(name))[0].case.sign
-    if sign:
+    if docker_probe.find_runtimes(at(name))[0].case.way == docker_case.LOOK:
         assert "nstall" in said, said
 
 
 @pytest.mark.parametrize("name", COMPUTERS)
 def test_status_never_says_to_install_where_the_plan_does_not(at, name):
-    if UP in COMPUTERS[name].contexts.values():
+    if COMPUTERS[name].answers:
         return
     ctx = at(name)
 
@@ -257,19 +304,18 @@ def test_status_never_says_to_install_where_the_plan_does_not(at, name):
 
     found = state.detect_state(
         ctx.repo_root, ctx.run, nothing, nothing, env={}, home=ctx.home,
-        docker_case=lambda said, rc: docker_probe.case_for(ctx, said, rc=rc),
+        docker_case=lambda info: docker_probe.case_for(ctx, info),
     )  # fmt: skip
     said = status._docker_fix(found)
-    assert said.lower().startswith("install") is (name == "linux-nothing")
-    kind = found.docker_case.kind
-    first = kind in (docker_probe.CLIENT_ONLY, docker_probe.NOT_INSTALLED)
-    assert first is (COMPUTERS[name].default != USE)
+    bare = name in ("linux-nothing", "linux-service-file-no-command")
+    assert said.lower().startswith("install") is bare
+    assert found.docker_case.install_first is (COMPUTERS[name].default != USE)
 
 
 # --- a runtime that answers -----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", [n for n, c in COMPUTERS.items() if UP in c.contexts.values()])
+@pytest.mark.parametrize("name", [n for n, c in COMPUTERS.items() if c.answers])
 def test_beside_a_runtime_that_answers_no_engine_is_offered(at, name):
     doc, question = planned(at(name))
     assert [o["value"] for o in question["options"]] == ["use", "other"]
@@ -311,9 +357,9 @@ def test_a_refusal_of_20_10_is_read_from_either_stream(at, stream):
 
     found = state.detect_state(
         ctx.repo_root, ctx.run, nothing, nothing, env={}, home=ctx.home,
-        docker_case=lambda said, rc: docker_probe.case_for(ctx, said, rc=rc),
+        docker_case=lambda info: docker_probe.case_for(ctx, info),
     )  # fmt: skip
-    assert found.docker_case.kind == docker_probe.REFUSED
+    assert found.docker_case.way == docker_case.JOIN_GROUP
 
 
 @pytest.mark.parametrize("said_by", [says_logs, says_metrics])
@@ -335,21 +381,6 @@ def test_a_reason_on_stdout_needs_no_second_question(at):
     ctx = dataclasses.replace(at("linux-stopped"), run=Said(COMPUTERS["linux-stopped"]))
     assert docker_probe.find_runtimes(ctx)[0].refuses_user
     assert len([c for c in ctx.run.calls if "info" in c["cmd"]]) == 1
-
-
-def silent(name, *, current=False, gone=False):
-    kind = docker_probe.CLIENT_ONLY if gone else docker_probe.UNKNOWN
-    return docker_probe.Runtime(
-        name, DOCKER, name, current, False, None, None, None, True, "",
-        case=docker_probe.Case(kind, name, False if gone else None),
-    )  # fmt: skip
-
-
-def test_what_is_gone_comes_after_what_cannot_be_told_and_the_current_one_first():
-    gone, unknown = silent("docker-engine", gone=True, current=True), silent("unknown")
-    assert docker_probe.rank_runtimes([gone, unknown]) == [unknown, gone]
-    other, current = silent("colima"), silent("orbstack", current=True)
-    assert docker_probe.rank_runtimes([other, current]) == [current, other]
 
 
 # --- where OrbStack can be ------------------------------------------------------------------
@@ -387,7 +418,7 @@ def test_orbctl_on_the_path_is_proof():
 
 def test_an_app_in_a_subfolder_counts(monkeypatch):
     seen = []
-    monkeypatch.setattr(docker_probe, "_in_a_subfolder", lambda *a: seen.append(a) or True)
+    monkeypatch.setattr(docker_case, "_in_a_subfolder", lambda *a: seen.append(a) or True)
     assert missing() is None
     assert (docker_probe.Path("/Applications"), "OrbStack.app") in seen
 

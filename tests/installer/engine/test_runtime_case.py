@@ -1,6 +1,6 @@
 """What the plan, the wizard, `status`, `logs` and `metrics` say when no container runtime answers.
 
-The case itself is `docker_probe.case_of` (`tests/installer/test_docker_case.py`). These start
+The case itself is `docker_case.case_of` (`tests/installer/test_docker_case.py`). These start
 from a made-up computer: its files, and what docker says there.
 """
 
@@ -11,7 +11,7 @@ import io
 import pytest
 from rich.console import Console
 
-from installer import docker_ladder, docker_probe, state, status
+from installer import docker_case, docker_ladder, docker_probe, state, status
 from installer.engine import appliers, metrics, pending, plan, verbs
 from installer.errors import SetupError
 from installer.runner import RunResult
@@ -128,7 +128,7 @@ def runtime_question(ctx):
         ("other-is-here", "use", ["install:colima"]),
         ("refused", "use", []),
         ("refused-20.10", "use", []),
-        ("unsure", "use", []),
+        ("unsure", "use", ["install:docker-engine"]),
         ("wsl-desktop", "use", ["install:docker-engine"]),
         ("wsl-desktop-gone-from-path", "use", ["install:docker-engine"]),
     ],
@@ -230,8 +230,8 @@ def test_the_wizard_still_offers_to_start_an_engine_that_may_only_be_stopped(at,
 
 
 def detected(ctx):
-    def case(said, rc):
-        return docker_probe.case_for(ctx, said, rc=rc)
+    def case(info):
+        return docker_probe.case_for(ctx, info)
 
     def nothing():
         raise OSError("down")
@@ -267,12 +267,8 @@ SAYS = {"status": says_status, "logs": says_logs, "metrics": says_metrics}
 def test_each_says_what_the_one_place_says(at, name, who):
     ctx = at(name)
     said = SAYS[who](ctx)
-    kind = detected(ctx).docker_case.kind
-    if kind == docker_probe.UNKNOWN and name == "unsure":
-        assert "tart" in said and "nstall" not in said
-    else:
-        what, todo = docker_ladder.words(detected(ctx).docker_case)
-        assert what in said and todo.removesuffix(".") in said
+    what, todo = docker_case.words(detected(ctx).docker_case)
+    assert what in said and todo.removesuffix(".") in said
     if name in REFUSED:
         assert "embeddington start" not in said and "systemctl" not in said
         assert "Start" not in said.replace("Started", "")
@@ -291,7 +287,7 @@ def test_a_runtime_that_answers_is_asked_nothing_more(at, monkeypatch):
     def never(*_args, **_kwargs):
         raise AssertionError("nothing is wrong here")
 
-    monkeypatch.setattr(docker_probe, "case_of", never)
+    monkeypatch.setattr(docker_case, "case_of", never)
     ctx = at("healthy")
     [found] = docker_probe.find_runtimes(ctx)
     assert (found.name, found.detail, found.case) == ("docker-engine", "answering", None)

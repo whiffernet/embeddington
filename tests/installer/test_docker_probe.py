@@ -6,7 +6,7 @@ read-only `docker context` calls. No real docker anywhere.
 
 import json
 
-from installer import docker_probe
+from installer import docker_case, docker_probe
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
 
@@ -33,7 +33,7 @@ def only(*present):
 
 
 def test_finds_orbstack_in_its_home_dir():
-    found = docker_probe.find_docker_binary(
+    found = docker_case.find_docker_binary(
         exists=only("/Users/u/.orbstack/bin/docker"), home="/Users/u", env={}
     )
     assert str(found) == "/Users/u/.orbstack/bin/docker"
@@ -41,17 +41,17 @@ def test_finds_orbstack_in_its_home_dir():
 
 def test_finds_docker_desktop_and_homebrew_locations():
     for path in ("/usr/local/bin/docker", "/opt/homebrew/bin/docker"):
-        found = docker_probe.find_docker_binary(exists=only(path), home="/Users/u", env={})
+        found = docker_case.find_docker_binary(exists=only(path), home="/Users/u", env={})
         assert str(found) == path
 
 
 def test_nothing_on_disk_is_none_not_a_guess():
     """[CRITIC] The whole point: we report where docker IS, never where it might be."""
-    assert docker_probe.find_docker_binary(exists=lambda p: False, home="/Users/u", env={}) is None
+    assert docker_case.find_docker_binary(exists=lambda p: False, home="/Users/u", env={}) is None
 
 
 def test_env_override_wins_over_every_sensed_location():
-    found = docker_probe.find_docker_binary(
+    found = docker_case.find_docker_binary(
         exists=only("/opt/weird/docker", "/usr/local/bin/docker"),
         home="/Users/u",
         env={"EMBEDDINGTON_DOCKER_BIN": "/opt/weird/docker"},
@@ -61,7 +61,7 @@ def test_env_override_wins_over_every_sensed_location():
 
 def test_env_override_pointing_at_nothing_is_ignored():
     """A stale override must fall through to sensing, not dead-end the run."""
-    found = docker_probe.find_docker_binary(
+    found = docker_case.find_docker_binary(
         exists=only("/usr/local/bin/docker"),
         home="/Users/u",
         env={"EMBEDDINGTON_DOCKER_BIN": "/gone/docker"},

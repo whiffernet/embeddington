@@ -13,6 +13,7 @@ from pathlib import Path
 
 from consumer import state_paths
 from installer import claude_step, docker_ladder, docker_probe, mcp_env, stack
+from installer import docker_case as cases
 from installer.errors import SetupError
 from installer.runner import RunResult, in_time
 
@@ -74,7 +75,7 @@ class InstallState:
     # docker_reachable is False then. Never True in a flow, which waits.
     docker_late: bool = False
     # Why docker can't be used, after a failed `docker info`.
-    docker_case: docker_probe.Case | None = None
+    docker_case: cases.Case | None = None
 
 
 def _has_key(env_file, key):
@@ -264,16 +265,16 @@ def running_services(run, repo_root):
 
 
 def _case_here(env, home, run):
-    """`docker_probe.case_of` for this computer, for `detect_state`."""
+    """`docker_case.case_of` for this computer, for `detect_state`."""
 
-    def case(said, rc):
+    def case(info):
         def which(name):
             return shutil.which(name, path=env.get("PATH"))
 
-        return docker_probe.case_of(
-            said, rc=rc, platform=docker_ladder.detect_platform(), which=which,
-            exists=Path.exists, home=home, env=env, binary=which("docker"),
-            contexts=lambda: docker_probe.context_names(run),
+        return cases.case_of(
+            cases.what_it_said(info), rc=info.rc, platform=docker_ladder.detect_platform(),
+            which=which, exists=Path.exists, home=home, env=env, binary=which("docker"),
+            contexts=lambda: docker_probe.contexts_of(run),
         )  # fmt: skip
 
     return case
@@ -303,8 +304,8 @@ def detect_state(
             mcp_deps below).
         disk_usage: ``shutil.disk_usage``-compatible callable, for the free space where
             the container runtime keeps its data (injected in tests).
-        docker_case: ``(said, rc) -> docker_probe.Case``, asked only after a failed
-            ``docker info`` (default: `docker_probe.case_of` for this computer).
+        docker_case: ``info -> docker_case.Case``, asked only after a failed
+            ``docker info`` (default: `docker_case.case_of` for this computer).
 
     Returns:
         InstallState. Any store error reads as "not populated" — detection must never
@@ -337,7 +338,7 @@ def detect_state(
     docker_reachable = info.rc == 0
     case = None
     if not docker_reachable:
-        case = (docker_case or _case_here(env, home, run))(docker_probe.what_it_said(info), info.rc)
+        case = (docker_case or _case_here(env, home, run))(info)
 
     asked = running_services(run, repo_root) if docker_reachable else None
     services_known = asked is not None

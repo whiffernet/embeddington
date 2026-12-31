@@ -27,15 +27,18 @@ from installer import (
     cron,
     declined,
     disk_room,
+    docker_case,
     docker_ladder,
+    docker_probe,
     path_shim,
     release_choice,
     schedule,
 )
-from installer.docker_probe import find_runtimes, installed, rank_runtimes, runtime_name
+from installer.docker_case import runtime_name
+from installer.docker_probe import find_runtimes, installed, rank_runtimes
 from installer.engine import cards, jsonout, paths, settings
 from installer.engine.appliers import RuntimeInstall
-from installer.engine.findings import MISSING, OK, UNFINISHED, collect_findings, findings_to_json
+from installer.engine.findings import UNFINISHED, collect_findings, findings_to_json
 from installer.engine.levels import Level
 from installer.errors import SetupError
 
@@ -234,59 +237,68 @@ def _installable(ctx, runtime):
     return True
 
 
-def _use_option(best, start):
-    """The option to use the runtime that is here; ``start`` when it can be started, if closed."""
-    evidence = {"runtime": best.name}
+def _use_option(best, case):
+    """The option to use the runtime that is here, or the one it can't be told about."""
+    answers = best.answering
+    evidence = {"runtime": best.name if answers or case is None else case.name}
     if best.answer_ms is not None:
         evidence["answered_in"] = f"{best.answer_ms} ms"
     if best.server_version:
         evidence["server"] = best.server_version
     if best.context:
         evidence["context"] = best.context
-    label = f"Use {runtime_name(best.name)}"
-    if best.answering:
+    name = runtime_name(best.name)
+    if answers and (case is None or best.current):
         reason = f"it's running and answered in {best.answer_ms} ms"
-    elif best.refuses_user:
-        label += " (it runs, but refuses your user)"
-        reason = (
-            "it's installed and running, but your user may not use it yet: the install says "
-            "how to fix that"
-        )
-    elif best.case is not None and best.case.install_first:
+        return Option("use", f"Use {name}", True, reason, evidence)
+    if answers:
+        reason = f"it's running, but docker is set to use something else. {_said(case)}"
+        return Option("use", f"Use {name} (select it first)", True, reason, evidence)
+    start = best.name != "unknown" if case is None else not case.install_first
+    if case is not None and case.name != "unknown":
+        name = runtime_name(case.name)
+    elif case is not None and start:
+        name = "the one you have"
+    if case is None or case.way == docker_case.JOIN_GROUP:
+        if best.refuses_user:
+            reason = (
+                "it's installed and running, but your user may not use it yet: the install says "
+                "how to fix that"
+            )
+            return Option(
+                "use", f"Use {name} (it runs, but refuses your user)", start, reason, evidence
+            )
+    if case is not None and case.install_first:
         # Not the default, but a runtime can be somewhere that nobody thought of.
-        label = f"Use {runtime_name(best.name)} all the same"
-        reason = f"{docker_ladder.words(best.case)[0]} Choose this if you have one somewhere else"
-    elif best.case is not None and best.case.instead:
-        label = f"Use {runtime_name(best.case.instead)} (start and select it first)"
-        reason = " ".join(docker_ladder.words(best.case)).removesuffix(".")
-    elif best.case is not None and (best.case.sign or best.case.windows):
-        label = "Use the one you have (start it first)"
-        if best.case.name != "unknown":
-            label = f"Use {runtime_name(best.case.name)} (start it first)"
-        reason = " ".join(docker_ladder.words(best.case)).removesuffix(".")
-    else:
-        label += " (start it first)"
-        reason = "it's installed, but it isn't running: start it before you go on"
-    return Option("use", label, best.answering or start, reason, evidence)
+        reason = f"{docker_case.words(case)[0]} Choose this if you have one somewhere else"
+        return Option("use", f"Use {name} all the same", False, reason, evidence)
+    how = "start and select it first"
+    if case is None or case.way != docker_case.SELECT:
+        how = "start it first"
+    reason = "it's installed, but it isn't running: start it before you go on"
+    if case is not None:
+        plain = case.way == docker_case.START and case.name != "unknown"
+        if not plain or case.windows or case.others:
+            reason = _said(case)
+    return Option("use", f"Use {name} ({how})", start, reason, evidence)
+
+
+def _said(case):
+    return " ".join(docker_case.words(case)).removesuffix(".")
 
 
 def _runtime_question(ctx, runtimes):
     """Which runtime to use: the one that is here, also when it is closed, before a new one."""
     ranked = rank_runtimes(runtimes)
     best = ranked[0] if ranked and ranked[0].supported else None
-    options = []
-    if best is not None:
-        # A docker command alone, such as Homebrew's, is nothing that a person can start, and
-        # neither is what is left of a runtime that was removed. The wizard goes by the same.
-        start = best.name != "unknown" if best.case is None else not best.case.install_first
-        options.append(_use_option(best, start=start))
+    case = docker_probe.case_in(runtimes)
+    options = [_use_option(best, case)] if best is not None else []
     here = any(o.recommended for o in options)
+    first = case.install if case is not None else None
 
     def new(runtime):
-        if runtime == "docker-engine" and best is not None and best.answering:
-            # In WSL2 the one that answers is on the engine's own socket, and so is `default`.
-            if ctx.platform == "wsl2" or any(rt.name == runtime for rt in runtimes):
-                return False
+        if runtime == "docker-engine" and ctx.platform == "wsl2" and best and best.answering:
+            return False  # it answers on the engine's own socket
         return _installable(ctx, runtime) and not installed(runtimes, runtime)
 
     if new("orbstack"):
@@ -294,14 +306,20 @@ def _runtime_question(ctx, runtimes):
             Option(
                 "install:orbstack",
                 "Install OrbStack",
-                not here,
+                not here and first != "colima",
                 "a Mac container runtime this installer can set up for you with Homebrew",
                 {"platform": ctx.platform},
             )
         )
     if ctx.platform == "darwin" and ctx.which("brew") and not installed(runtimes, "colima"):
         options.append(
-            Option("install:colima", "Install Colima", False, _COLIMA_REASON, {"via": "brew"})
+            Option(
+                "install:colima",
+                "Install Colima",
+                not here and first == "colima",
+                _COLIMA_REASON,
+                {"via": "brew"},
+            )
         )
     if new("docker-engine"):
         options.append(
@@ -692,24 +710,19 @@ def _releases_words(value):
 
 
 def _as_it_is_now(plan, qid, value):
-    """An answer to install the runtime that is here by now means using it.
+    """An answer to install a runtime that needs no install any more means using what is here.
 
     The same answers start the install again after a person approved that runtime, and the
     plan doesn't offer to install it any more.
     """
-    kind, _, name = value.partition(":")
-    if qid != "runtime" or kind != "install":
-        return value
     offered = {o["value"] for q in plan["questions"] if q["id"] == qid for o in q["options"]}
-    if value in offered:
+    if qid != "runtime" or value in offered or not value.startswith("install:"):
         return value
-    runtimes = [f for f in plan["findings"] if f["key"].startswith("runtime:")]
-    here = any(f["key"] == f"runtime:{name}" and f["state"] != MISSING for f in runtimes)
-    if name == "docker-engine" and not here:
-        # Beside one that answers there is none to install. On a Mac it never was an answer.
-        platform = next(f["evidence"]["platform"] for f in plan["findings"] if f["key"] == "os")
-        here = platform != "darwin" and any(f["state"] == OK for f in runtimes)
-    return "use" if here else value
+    platform = next(f["evidence"]["platform"] for f in plan["findings"] if f["key"] == "os")
+    for_this_one = ("install:orbstack", "install:colima")
+    if platform != "darwin":
+        for_this_one = ("install:docker-engine",)
+    return "use" if value in for_this_one else value
 
 
 def parse_answers(plan, items=None, path=None):

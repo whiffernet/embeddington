@@ -23,8 +23,7 @@ from installer import (
     background,
     claude_step,
     desktop,
-    docker_ladder,
-    docker_probe,
+    docker_case,
     mcp_clients,
     mcp_env,
     network_access,
@@ -102,15 +101,15 @@ def relative_time(stamp, now=None):
 
 
 def _docker_fix(st):
-    """The next step while docker can't be used: `docker_ladder.words`, where they say more."""
+    """The next step while docker can't be used: `docker_case.words`, where they say more."""
     case = st.docker_case
-    if not st.docker_present and (case is None or case.install_first):
+    if not st.docker_present and (case is None or case.way == docker_case.INSTALL):
         return "Install Docker (OrbStack, Docker Desktop or Colima), then run: embeddington start"
     if case is None or not case.says_more:
         return "Start Docker, then run: embeddington start"
-    if case.kind == docker_probe.REFUSED:  # there is nothing to start
-        return " ".join(docker_ladder.words(case))
-    return " ".join(docker_ladder.advice(case, "run: embeddington start")).removesuffix(".")
+    if case.way == docker_case.JOIN_GROUP:  # there is nothing to start
+        return " ".join(docker_case.words(case))
+    return " ".join(docker_case.advice(case, "run: embeddington start")).removesuffix(".")
 
 
 def _claude(deps, repo_root, env, home, platform):

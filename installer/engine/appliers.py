@@ -5,7 +5,7 @@ Importing this module registers each one in `installer.engine.changes.REGISTRY`.
 
 from pathlib import Path
 
-from installer import cron, docker_ladder, docker_probe, path_shim, schedule
+from installer import cron, docker_case, docker_ladder, docker_probe, path_shim, schedule
 from installer.engine import display, paths
 from installer.engine.changes import Preview, register
 from installer.engine.levels import Level
@@ -1296,7 +1296,10 @@ def _usable_runtime(found):
 def _what_is_missing(runtime, found):
     """What an installed runtime needs before it answers, as ``(what is wrong, what to do)``."""
     if runtime == "docker-engine" and any(rt.refuses_user for rt in found):
-        return docker_ladder.REFUSES, f"{docker_ladder.group_fix()} Then start the install again."
+        return docker_case.REFUSES, f"{docker_case.group_fix()} Then start the install again."
+    case = docker_probe.case_in(found)
+    if case is not None and case.way == docker_case.SELECT and not case.setting.default:
+        return docker_case.advice(case, "start the install again")
     return "It doesn't answer yet.", f"{_HOW_TO_START[runtime]}, then start the install again."
 
 
@@ -1387,14 +1390,14 @@ class RuntimeInstall:
         """
         found = docker_probe.find_runtimes(ctx)
         usable = _usable_runtime(found)
-        name = docker_probe.runtime_name(self._runtime(params))
+        name = docker_case.runtime_name(self._runtime(params))
         if usable is None and docker_probe.installed(found, params["runtime"]):
             # Installing it once more can't help, and would only come back to this.
             wrong, fix = _what_is_missing(params["runtime"], found)
             raise SetupError("EMB-72", f"{name} is installed already. {wrong}", fix)
         runtime, argv, undo = self._command(ctx, params)
         if usable is not None:
-            running = docker_probe.runtime_name(usable.name)
+            running = docker_case.runtime_name(usable.name)
             before = [f"A container runtime already answers: {running}."]
         else:
             before = ["No supported container runtime answers on this machine."]
@@ -1482,12 +1485,12 @@ class RuntimeInstall:
             )
             if missing is not None:
                 raise missing
-        name = docker_probe.runtime_name(runtime)
+        name = docker_case.runtime_name(runtime)
         found = self._wait(ctx, runtime)
         usable = _usable_runtime(found)
         if usable is None:
             return f"Installed {name}. {' '.join(_what_is_missing(runtime, found))}"
-        who = "it" if usable.name == runtime else docker_probe.runtime_name(usable.name)
+        who = "it" if usable.name == runtime else docker_case.runtime_name(usable.name)
         return f"Installed {name}, and {who} answers. Now start the install again."
 
     def _wait(self, ctx, runtime):

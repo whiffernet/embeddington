@@ -31,7 +31,17 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from installer import docker_probe, path_shim, ui
+from installer import docker_case, docker_probe, path_shim, ui
+from installer.docker_case import (
+    JOIN,
+    REFUSES,
+    START_ENGINE,
+    advice,
+    group_fix,
+    refuses_this_user,
+    what_it_said,
+    words,
+)
 from installer.errors import SetupError
 from installer.waiting import Waiting
 
@@ -172,116 +182,6 @@ def _start_cmd(which):
     return ["sudo", "service", "docker", "start"]
 
 
-# Puts a user in the group that may use Docker on Linux; the user's name comes last.
-_JOIN_GROUP = ("sudo", "usermod", "-aG", "docker")
-# What is wrong when Docker runs and doesn't let this user in. EMB-21 says it here, and an
-# approved install of Docker Engine ends in the same words (`installer.engine.appliers`).
-REFUSES = "Docker is running, but it refuses your user: only the docker group may use it."
-# How to start Docker Engine by hand, with systemd and without (WSL2 often has none).
-START_ENGINE = "`sudo systemctl start docker` (or `sudo service docker start`)"
-
-
-def group_fix(*, joined=False):
-    """How a user gets into the docker group, for a Docker that `REFUSES` them.
-
-    Args:
-        joined: True when `_JOIN_GROUP` has just been run, so it isn't asked for.
-
-    Returns:
-        The sentences. They end with why it can seem not to have worked: a group counts for
-        what is started after the next login.
-    """
-    join = f"Add your user to the group: `{' '.join(_JOIN_GROUP)} $USER`. "
-    return (
-        ("" if joined else join)
-        + "The group counts only after you log out and back in (or run `newgrp docker`, for that "
-        "one terminal). A program that is open already, such as an AI assistant, has to be "
-        "started again too."
-    )
-
-
-_OPEN = {
-    "orbstack": "Open OrbStack.",
-    "docker-desktop": "Open Docker Desktop.",
-    "rancher-desktop": "Open Rancher Desktop.",
-    "colima": "Start it with `colima start`.",
-    "docker-engine": f"Start it with {START_ENGINE}.",
-}
-_START_IT = "Start the one that belongs to it, on whichever computer that is."
-_INSTALL_ONE = {
-    True: "Install OrbStack, Docker Desktop or Colima.",
-    False: "Install Docker Engine (https://docs.docker.com/engine/install/).",
-}
-
-
-def words(case):
-    """Say why the container runtime can't be used, and what to do about it.
-
-    Args:
-        case: A `docker_probe.Case`.
-
-    Returns:
-        ``(what is wrong, what to do)``, in whole sentences. What comes after that, such as
-        running the same command again, is the caller's to say. Where the case isn't certain,
-        both hold for a runtime that is stopped and for one that is busy or somewhere else.
-    """
-    name = docker_probe.runtime_name(case.name)
-    if case.kind == docker_probe.REFUSED:
-        return REFUSES, group_fix()
-    if case.windows:
-        which, open_it = name, f"Open {name} on Windows"
-        if case.name == "unknown":
-            which = "Docker Desktop or Rancher Desktop"
-            open_it = "Open the one you use"
-        return (
-            f"{which} on Windows doesn't answer here.",
-            f"{open_it}, and check that its settings have WSL integration turned on for this "
-            "distribution. If you don't use it any more, you can install Docker Engine here "
-            "instead (https://docs.docker.com/engine/install/).",
-        )
-    if case.sign:
-        start = case.start or _OPEN.get(case.name, _START_IT)
-        return (
-            f"No container runtime answered, but something here points to one: {case.sign}.",
-            f"{start} If you don't have it any more, i{_INSTALL_ONE[case.mac][1:]}",
-        )
-    if case.instead:
-        other = docker_probe.runtime_name(case.instead)
-        select = f"`docker context use {docker_probe.CONTEXTS[case.instead]}`"
-        return (
-            f"docker is set to use {name}, which wasn't found on this computer.",
-            f"{other} is here: start it, and select it with {select}.",
-        )
-    if case.kind == docker_probe.STOPPED and case.name in _OPEN:
-        return f"{name} is installed, but it doesn't answer.", _OPEN[case.name]
-    if case.kind == docker_probe.NOT_INSTALLED:
-        return "No container runtime was found.", "Install one, or start the one you have."
-    if case.kind == docker_probe.CLIENT_ONLY:
-        engine = case.name == "docker-engine"
-        what = f"docker is set to use {name}, which wasn't found on this computer."
-        if engine or case.name == "unknown":
-            what = "The docker command is here, but no container runtime was found behind it."
-        return what, f"{_INSTALL_ONE[not engine]} If you have one somewhere else, start it."
-    return (
-        "The container runtime didn't answer.",
-        "Start your container runtime, or restart it if it is running.",
-    )
-
-
-def advice(case, then):
-    """`words`, with what to do afterwards.
-
-    Args:
-        case: A `docker_probe.Case`.
-        then: What to do once it answers, such as "run `embeddington start`".
-
-    Returns:
-        ``(what is wrong, what to do)``.
-    """
-    what, todo = words(case)
-    return what, f"{todo} Then {then}."
-
-
 def orbstack_missing(*, which, exists, home, env):
     """The EMB-22 for an OrbStack that Homebrew says is installed and that isn't there.
 
@@ -297,9 +197,7 @@ def orbstack_missing(*, which, exists, home, env):
     Returns:
         The SetupError, or None when the app is there.
     """
-    if docker_probe.is_here(
-        "orbstack", platform="macos", which=which, exists=exists, home=home, env=env
-    ):
+    if docker_case.orbstack_is_here(which=which, exists=exists, home=home, env=env):
         return None
     again = "brew reinstall --cask --force orbstack"
     return SetupError(
@@ -337,7 +235,7 @@ def _wait_for_daemon(
     clock=time.monotonic,
     *,
     has_group=False,
-    case=None,
+    look=None,
 ):
     """Poll `docker info` until success or timeout (EMB-21).
 
@@ -348,9 +246,9 @@ def _wait_for_daemon(
         clock: monotonic seconds, for the time the wait says it has taken.
         has_group: True on Linux and WSL2, where the docker group decides who may use
             Docker. When docker's last answer is that this user may not, the error says so.
-        case: The `docker_probe.Case`, when it is known; see `_tells_more`.
+        look: ``info -> Case``, for why the last one failed; see `_tells_more`.
     """
-    waited, start = 0, clock()
+    waited, start, info = 0, clock(), None
     said = diag.stderr_tail if diag else ""
     first = "Waiting for your container runtime to start. The Dude abides."
     with Waiting(console, first, "your container runtime") as waiting:
@@ -358,17 +256,18 @@ def _wait_for_daemon(
             info = run(["docker", "info"])
             if info.rc == 0:
                 return
-            said = docker_probe.what_it_said(info)
+            said = what_it_said(info)
             waiting.tick(clock() - start)
             sleep(POLL_SECONDS)
             waited += POLL_SECONDS
-    if has_group and docker_probe.refuses_this_user(said):
+    if has_group and refuses_this_user(said):
         seen = diag or docker_probe.DockerDiagnosis(reachable=False)
         now = replace(seen, stderr_tail=docker_probe.stderr_tail(said), timed_out=False)
         raise _refused("\n".join(docker_probe.summary_lines(now)))
     detail = "\n".join(docker_probe.summary_lines(diag)) if diag else ""
     hint = docker_probe.context_hint(diag) if diag else ""
     headline = f"The Docker daemon didn't answer within {wait_seconds} seconds."
+    case = look(info) if look and info else None
     if _tells_more(case):
         what, todo = advice(case, "re-run the installer")
         raise SetupError("EMB-21", "\n\n".join(filter(None, [headline, what, detail])), todo)
@@ -386,14 +285,20 @@ def _wait_for_daemon(
 def _tells_more(case):
     """Whether `words` is better than the list of all the ways to start a runtime.
 
-    That list is wrong for a runtime on Windows, which nothing here can start, for a docker that
-    asks another runtime than the one that is here, and where only a sign of one is known. For
-    the rest it holds.
+    For one that is only stopped, and for an answer that doesn't tell, that list holds; it
+    doesn't have all of them, and it starts with "Docker is installed".
     """
-    return case is not None and bool(case.windows or case.instead or case.sign)
+    if case is None:
+        return False
+    if case.way == docker_case.START:
+        listed = case.name not in ("rancher-desktop", "rootless") and case.setting is not None
+        return not listed or case.windows or bool(case.others)
+    return case.way != docker_case.UNSURE or bool(case.others)
 
 
-def _wait_with_group_check(console, run, *, assume_yes, input_fn, sleep, wait_seconds, diag=None):
+def _wait_with_group_check(
+    console, run, *, assume_yes, input_fn, sleep, wait_seconds, diag=None, look=None
+):
     """_wait_for_daemon, but a socket-permission denial gets the docker-group fix.
 
     [CRITIC] On a fresh Linux install the invoking user is NOT in the docker group, so
@@ -406,7 +311,7 @@ def _wait_with_group_check(console, run, *, assume_yes, input_fn, sleep, wait_se
     same fix when docker itself said that it refuses this user.
     """
     try:
-        _wait_for_daemon(console, run, sleep, wait_seconds, diag, has_group=True)
+        _wait_for_daemon(console, run, sleep, wait_seconds, diag, has_group=True, look=look)
     except SetupError:
         console.print(
             "[yellow]The daemon may be up but unreachable as your user — a read-only "
@@ -426,7 +331,7 @@ def _wait_with_group_check(console, run, *, assume_yes, input_fn, sleep, wait_se
         outcome = _consented(
             console,
             run,
-            [*_JOIN_GROUP, getpass.getuser()],
+            [*JOIN, getpass.getuser()],
             assume_yes=assume_yes,
             input_fn=input_fn,
             sudo_note=True,
@@ -470,6 +375,7 @@ def _manual_start_wait(
     *,
     has_group=False,
     case=None,
+    look=None,
 ):
     """Advise how to start an installed-but-down daemon, then poll for it.
 
@@ -479,13 +385,17 @@ def _manual_start_wait(
     One that runs and refuses this user isn't to be started: the wait is for one that was
     started a moment ago, and the EMB-21 after it says how to join the group.
     """
-    if has_group and diag and docker_probe.refuses_this_user(diag.stderr_tail):
+    if has_group and diag and refuses_this_user(diag.stderr_tail):
         console.print(
             f"[yellow]{REFUSES}[/yellow] In case it was only just started, I'll ask it again "
             f"for up to {wait_seconds} seconds." + ("" if assume_yes else " Press Enter to go on.")
         )
     elif _tells_more(case):
         what, todo = words(case)
+        if case.way == docker_case.SELECT and case.setting.variable:
+            # No wait can see that a variable of this very process was unset.
+            what, todo = advice(case, "re-run the installer")
+            raise SetupError("EMB-21", what, todo)
         console.print(f"[yellow]{what}[/yellow] {todo} I'll wait. Press Enter when that's done.")
     else:
         console.print(
@@ -499,11 +409,11 @@ def _manual_start_wait(
     if not assume_yes:
         input_fn()
     try:
-        _wait_for_daemon(console, run, sleep, wait_seconds, diag, has_group=has_group, case=case)
+        _wait_for_daemon(console, run, sleep, wait_seconds, diag, has_group=has_group, look=look)
     except SetupError as err:
         if assume_yes or not err.friendly.startswith(REFUSES):
             raise
-        join = [*_JOIN_GROUP, getpass.getuser()]
+        join = [*JOIN, getpass.getuser()]
         if (
             _consented(console, run, join, assume_yes=False, input_fn=input_fn, sudo_note=True)
             != "ok"
@@ -535,7 +445,7 @@ MORE_MEMORY = (
 
 
 def _macos_ladder(
-    console, run, *, assume_yes, which, input_fn, sleep, wait_seconds, exists, env, home
+    console, run, *, assume_yes, which, input_fn, sleep, wait_seconds, exists, env, home, look=None
 ):
     if which("brew") is None:
         raise SetupError(
@@ -562,7 +472,7 @@ def _macos_ladder(
     if choice == "p":
         _adopt_from_user(console, run, exists, env, input_fn)
         if not _docker_ok(run):
-            _manual_start_wait(console, run, assume_yes, input_fn, sleep, wait_seconds)
+            _manual_start_wait(console, run, assume_yes, input_fn, sleep, wait_seconds, look=look)
         return
     if choice == "o":
         outcome = _consented(
@@ -582,7 +492,7 @@ def _macos_ladder(
             )
             if not assume_yes:
                 input_fn()
-            _wait_for_daemon(console, run, sleep, wait_seconds)
+            _wait_for_daemon(console, run, sleep, wait_seconds, look=look)
             return
         if outcome == "failed":
             raise SetupError(
@@ -629,7 +539,17 @@ def _linux_install_cmd(os_release_text):
 
 
 def _linux_ladder(
-    console, run, *, platform, assume_yes, which, os_release_text, input_fn, sleep, wait_seconds
+    console,
+    run,
+    *,
+    platform,
+    assume_yes,
+    which,
+    os_release_text,
+    input_fn,
+    sleep,
+    wait_seconds,
+    look,
 ):
     if platform == "wsl2":
         console.print(
@@ -689,6 +609,7 @@ def _linux_ladder(
         input_fn=input_fn,
         sleep=sleep,
         wait_seconds=wait_seconds,
+        look=look,
     )
 
 
@@ -736,6 +657,12 @@ def _queue_runtime_install(propose, platform, which, os_release_text):
         return propose("runtime-install", {"runtime": runtime}, "No container runtime found.")
     except SetupError:
         return None
+
+
+def _listed(diag):
+    """The contexts that `docker_probe.diagnose` saw, for `docker_case.case_of`."""
+    active = [(diag.active_context, True)] if diag.active_context else []
+    return [*active, *((name, False) for name in diag.other_contexts)]
 
 
 def ensure_docker(
@@ -796,18 +723,20 @@ def ensure_docker(
         # One diagnosis per run, taken here and threaded down. rc 127 short-circuits
         # inside diagnose(), so an absent binary costs no extra subprocess calls.
         diag = docker_probe.diagnose(run, info, env=env)
-        here = which("docker") is not None or adopted is not None
-        case = docker_probe.case_of(
-            docker_probe.what_it_said(info), rc=info.rc if here else 127, platform=platform,
-            which=which, exists=exists, home=home, env=env, binary=which("docker") or adopted,
-            context=diag.active_context,
-            contexts=lambda: [n for n in (diag.active_context, *diag.other_contexts) if n],
-        )  # fmt: skip
+
+        def look(info, contexts=None):
+            here = which("docker") is not None or adopted is not None
+            return docker_case.case_of(
+                what_it_said(info), rc=info.rc if here else 127, platform=platform,
+                which=which, exists=exists, home=home, env=env,
+                binary=which("docker") or adopted,
+                contexts=contexts or (lambda: docker_probe.contexts_of(run)),
+            )  # fmt: skip
+
+        case = look(info, lambda: _listed(diag))
         if not case.install_first:
             # Installed but the daemon is down, or it refuses this user.
-            engine = case.name in ("docker-engine", "unknown") and not _tells_more(case)
-            startable = engine and case.kind != docker_probe.REFUSED
-            if platform in ("linux", "wsl2") and startable:
+            if case.may_start_the_engine:
                 outcome = _consented(
                     console,
                     run,
@@ -825,6 +754,7 @@ def ensure_docker(
                         sleep=sleep,
                         wait_seconds=wait_seconds,
                         diag=diag,
+                        look=look,
                     )
                 else:
                     _manual_start_wait(
@@ -836,6 +766,8 @@ def ensure_docker(
                         wait_seconds,
                         diag,
                         has_group=True,
+                        case=case,
+                        look=look,
                     )
             else:
                 _manual_start_wait(
@@ -848,21 +780,29 @@ def ensure_docker(
                     diag,
                     has_group=platform in ("linux", "wsl2"),
                     case=case,
+                    look=look,
                 )
+        elif case.install == "colima":
+            # A manual install, attended or not.
+            console.print(COLIMA_STEPS)
+            raise SetupError("EMB-22", words(case)[0], COLIMA_FIX)
         elif assume_yes:
+            nothing = "No container runtime found"
+            if case.way == docker_case.GET_COMMAND:
+                nothing = words(case)[0].removesuffix(".")
             queued = _queue_runtime_install(propose, platform, which, os_release_text)
             if queued is not None:
                 approve = path_shim.approve_command(queued)
                 raise SetupError(
                     "EMB-20",
-                    "No container runtime found, and unattended mode can't consent to "
+                    f"{nothing}, and unattended mode can't consent to "
                     "installing one. I've queued the install for you to approve.",
                     f"Run `{approve}` in your own terminal, then re-run.",
                     fix_command=approve,
                 )
             raise SetupError(
                 "EMB-20",
-                "No container runtime found, and unattended mode can't consent to installing one.",
+                f"{nothing}, and unattended mode can't consent to installing one.",
                 "Run interactively (without EMBEDDINGTON_YES), or install "
                 "Docker/OrbStack/Colima first.",
             )
@@ -878,8 +818,11 @@ def ensure_docker(
                 exists=exists,
                 env=env,
                 home=home,
+                look=look,
             )
         else:
+            if case.way == docker_case.GET_COMMAND:
+                console.print(f"[yellow]{words(case)[0]}[/yellow]")
             _linux_ladder(
                 console,
                 run,
@@ -890,5 +833,6 @@ def ensure_docker(
                 input_fn=input_fn,
                 sleep=sleep,
                 wait_seconds=wait_seconds,
+                look=look,
             )
     _verify_compose(run)

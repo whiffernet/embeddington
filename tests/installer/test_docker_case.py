@@ -7,14 +7,18 @@ from pathlib import Path
 
 import pytest
 
-from installer import docker_ladder, docker_probe
-from installer.docker_probe import (
-    CLIENT_ONLY,
-    NOT_INSTALLED,
-    REFUSED,
-    STOPPED,
-    UNKNOWN,
+from installer.docker_case import (
+    ADD_TO_PATH,
+    GET_COMMAND,
+    INSTALL,
+    JOIN_GROUP,
+    LOOK,
+    RC_TIMEOUT,
+    SELECT,
+    START,
+    UNSURE,
     case_of,
+    words,
 )
 
 HOME = Path("/home/t")
@@ -49,7 +53,9 @@ NOT_IN_WSL = (
 WSL = "/mnt/wsl/docker-desktop"
 
 
-def case(said, platform, *files, which=(), **how):
+def case(said, platform, *files, which=(), context=None, **how):
+    if context:
+        how["contexts"] = lambda: [(context, True)]
     return case_of(
         said,
         platform=platform,
@@ -60,72 +66,89 @@ def case(said, platform, *files, which=(), **how):
     )
 
 
-@pytest.mark.parametrize("words", [down, down_29], ids=["before-29", "29"])
+@pytest.mark.parametrize("reason", [down, down_29], ids=["before-29", "29"])
 @pytest.mark.parametrize(
-    ("platform", "address", "files", "kind", "name"),
+    ("platform", "address", "files", "way", "name"),
     [
-        ("linux", ENGINE, ["/usr/bin/dockerd"], STOPPED, "docker-engine"),
-        ("linux", ENGINE, ["/lib/systemd/system/docker.service"], STOPPED, "docker-engine"),
-        ("linux", ENGINE, ["/snap/docker/current/bin/dockerd"], STOPPED, "docker-engine"),
-        ("linux", ENGINE, [], CLIENT_ONLY, "docker-engine"),
+        ("linux", ENGINE, ["/usr/bin/dockerd"], START, "docker-engine"),
+        ("linux", ENGINE, ["/snap/docker/current/bin/dockerd"], START, "docker-engine"),
+        # Its service file can be left behind: no proof that the engine is there.
+        ("linux", ENGINE, ["/lib/systemd/system/docker.service"], LOOK, "docker-engine"),
+        ("linux", ENGINE, [], INSTALL, "docker-engine"),
         # Its socket is there: an engine in an unusual place, or one that was just removed.
-        ("linux", ENGINE, ["/var/run/docker.sock"], UNKNOWN, "docker-engine"),
-        ("linux", "unix:///run/user/1000/docker.sock", [], UNKNOWN, "unknown"),
-        ("linux", "tcp://10.0.0.2:2375", [], UNKNOWN, "unknown"),
-        ("linux", "ssh://somewhere", ["/usr/bin/dockerd"], UNKNOWN, "unknown"),
-        ("wsl2", ENGINE, [WSL], STOPPED, "docker-desktop"),
-        ("wsl2", ENGINE, ["/usr/bin/dockerd"], STOPPED, "docker-engine"),
-        ("wsl2", ENGINE, ["/usr/bin/dockerd", WSL], STOPPED, "docker-engine"),
-        ("wsl2", ENGINE, [], CLIENT_ONLY, "docker-engine"),
-        ("macos", ORBSTACK, ["/Applications/OrbStack.app"], STOPPED, "orbstack"),
-        ("darwin", ORBSTACK, ["/home/t/Applications/OrbStack.app"], STOPPED, "orbstack"),
-        ("macos", ORBSTACK, [], CLIENT_ONLY, "orbstack"),
-        ("macos", DESKTOP_MAC, [], CLIENT_ONLY, "docker-desktop"),
-        ("macos", DESKTOP_MAC, ["/Applications/Docker.app"], STOPPED, "docker-desktop"),
-        ("macos", ENGINE, [], CLIENT_ONLY, "unknown"),  # Homebrew's docker alone
-        ("macos", ENGINE, ["/Applications/Docker.app"], STOPPED, "docker-desktop"),
-        ("macos", "unix:///Users/t/.colima/default/docker.sock", [], CLIENT_ONLY, "colima"),
+        ("linux", ENGINE, ["/var/run/docker.sock"], LOOK, "docker-engine"),
+        ("linux", "unix:///run/user/1000/docker.sock", [], LOOK, "rootless"),
+        ("linux", "tcp://10.0.0.2:2375", [], LOOK, "unknown"),
+        ("linux", "ssh://somewhere", ["/usr/bin/dockerd"], SELECT, "docker-engine"),
+        ("wsl2", ENGINE, [WSL], START, "docker-desktop"),
+        ("wsl2", ENGINE, ["/usr/bin/dockerd"], START, "docker-engine"),
+        ("wsl2", ENGINE, ["/usr/bin/dockerd", WSL], START, "docker-engine"),
+        ("wsl2", ENGINE, [], INSTALL, "docker-engine"),
+        ("macos", ORBSTACK, ["/Applications/OrbStack.app"], START, "orbstack"),
+        ("darwin", ORBSTACK, ["/home/t/Applications/OrbStack.app"], START, "orbstack"),
+        ("macos", ORBSTACK, [], INSTALL, "orbstack"),
+        ("macos", DESKTOP_MAC, [], INSTALL, "docker-desktop"),
+        ("macos", DESKTOP_MAC, ["/Applications/Docker.app"], START, "docker-desktop"),
+        ("macos", ENGINE, [], INSTALL, "unknown"),  # Homebrew's docker alone
+        ("macos", ENGINE, ["/Applications/Docker.app"], SELECT, "docker-desktop"),
+        ("macos", "unix:///Users/t/.colima/default/docker.sock", [], INSTALL, "colima"),
     ],
 )
 def test_what_is_there_tells_a_stopped_runtime_from_one_that_is_gone(
-    words, platform, address, files, kind, name
+    reason, platform, address, files, way, name
 ):
-    got = case(words(address), platform, *files)
-    assert (got.kind, got.name, got.instead) == (kind, name, None)
+    got = case(reason(address), platform, *files)
+    assert (got.way, got.name) == (way, name)
 
 
 def test_a_runtime_on_the_path_is_there():
-    assert case(down(ENGINE), "linux", which=["dockerd"]).kind == STOPPED
+    assert case(down(ENGINE), "linux", which=["dockerd"]).way == START
     colima = "unix:///Users/t/.colima/default/docker.sock"
-    assert case(down(colima), "macos", which=["colima"]).kind == STOPPED
+    assert case(down(colima), "macos", which=["colima"]).way == START
 
 
 @pytest.mark.parametrize("platform", ["linux", "wsl2"])
 @pytest.mark.parametrize("said", [REFUSAL, REFUSAL_20], ids=["29", "20.10"])
 def test_a_refusal_is_one_whatever_is_there(platform, said):
-    assert case(said, platform).kind == REFUSED
+    assert case(said, platform).way == JOIN_GROUP
 
 
 def test_a_mac_has_no_docker_group():
-    assert case(REFUSAL, "macos").kind == UNKNOWN
+    assert case(REFUSAL, "macos").way == UNSURE
 
 
 @pytest.mark.parametrize("said", ["", "something new went wrong", "Error: no space left"])
 @pytest.mark.parametrize("platform", ["linux", "wsl2", "macos"])
 def test_words_nobody_knows_are_no_reason_to_install_anything(said, platform):
-    assert case(said, platform).kind == UNKNOWN
+    assert case(said, platform).way == UNSURE
 
 
 def test_no_docker_at_all_and_no_answer_in_time():
-    assert case("command not found: docker", "linux", rc=127).kind == NOT_INSTALLED
-    late = case("", "linux", rc=docker_probe.RC_TIMEOUT)
-    assert (late.kind, late.here) == (UNKNOWN, True)  # something took the call
+    assert case("command not found: docker", "linux", rc=127).way == INSTALL
+    assert case("", "linux", rc=RC_TIMEOUT, context="default").way == UNSURE
 
 
 def test_a_docker_that_is_only_off_the_path_is_not_missing():
     got = case("", "macos", "/Applications/OrbStack.app", rc=127)
-    assert (got.kind, got.name) == (UNKNOWN, "orbstack")
-    assert case("", "macos", "/opt/homebrew/bin/docker", rc=127).kind == UNKNOWN
+    assert (got.way, got.name) == (START, "orbstack")  # opening it brings the command
+    got = case("", "macos", "/opt/homebrew/bin/docker", rc=127)
+    assert got.way == ADD_TO_PATH and "/opt/homebrew/bin" in words(got)[1]
+
+
+@pytest.mark.parametrize(
+    ("platform", "file", "install"),
+    [
+        ("linux", "/usr/bin/dockerd", "docker-engine"),
+        ("wsl2", "/usr/bin/dockerd", "docker-engine"),
+        ("macos", "/opt/homebrew/bin/colima", "colima"),
+    ],
+)
+def test_a_runtime_without_the_docker_command_is_told_how_to_get_it(platform, file, install):
+    """Starting it wouldn't help: nothing here could talk to it."""
+    got = case("", platform, file, rc=127)
+    assert (got.way, got.install, got.install_first) == (GET_COMMAND, install, True)
+    what, todo = words(got)
+    assert what.startswith("The docker command is missing.") and "nstall" in todo
 
 
 @pytest.mark.parametrize(
@@ -138,7 +161,7 @@ def test_a_docker_that_is_only_off_the_path_is_not_missing():
 )
 def test_docker_desktop_that_is_closed_on_windows_is_told_by_its_name(said, rc, files):
     got = case(said, "wsl2", *files, rc=rc)
-    assert (got.kind, got.name) == (STOPPED, "docker-desktop")
+    assert (got.way, got.name) == (START, "docker-desktop")
 
 
 @pytest.mark.parametrize(
@@ -147,34 +170,34 @@ def test_docker_desktop_that_is_closed_on_windows_is_told_by_its_name(said, rc, 
 @pytest.mark.parametrize("platform", ["linux", "wsl2"])
 def test_a_docker_host_that_leads_elsewhere_is_no_missing_engine(platform, address):
     """DOCKER_HOST beats the context, whose name docker still gives: a rootless engine, say."""
-    assert case(down(address), platform, context="default").kind == UNKNOWN
+    assert case(down(address), platform, context="default").way == LOOK
 
 
 def test_a_context_on_another_computer_is_no_missing_runtime():
-    assert case(down("tcp://10.0.0.2:2375"), "macos", context="colima").kind == UNKNOWN
+    assert case(down("tcp://10.0.0.2:2375"), "macos", context="colima").way == LOOK
 
 
 def test_docker_desktops_own_docker_in_wsl_is_known_by_where_it_leads(tmp_path):
     link = tmp_path / "docker"
     link.symlink_to(f"{WSL}/cli-tools/usr/bin/docker")  # leads nowhere, as while it is closed
     got = case(down(ENGINE), "wsl2", "/usr/bin/dockerd", binary=str(link))
-    assert (got.kind, got.name) == (STOPPED, "docker-desktop")
+    assert (got.way, got.name) == (START, "docker-desktop")
 
 
 def test_another_runtime_that_is_there_is_named_and_none_is_to_be_installed():
     """Docker Desktop was removed, and docker still asks it."""
     got = case(down(DESKTOP_MAC), "macos", "/Applications/OrbStack.app")
-    assert (got.kind, got.name, got.instead) == (UNKNOWN, "docker-desktop", "orbstack")
-    what, todo = docker_ladder.words(got)
+    assert (got.way, got.name, got.setting.name) == (SELECT, "orbstack", "docker-desktop")
+    what, todo = words(got)
     assert "Docker Desktop" in what and "wasn't found" in what
     assert "OrbStack" in todo and "docker context use orbstack" in todo and "nstall" not in todo
 
 
 def test_a_context_counts_where_docker_names_no_address():
     said = "Cannot connect to the Docker daemon"
-    assert case(said, "linux").kind == UNKNOWN
+    assert case(said, "linux").way == UNSURE
     got = case(said, "macos", context="orbstack")
-    assert (got.kind, got.name) == (CLIENT_ONLY, "orbstack")
+    assert (got.way, got.name) == (INSTALL, "orbstack")
 
 
 # --- what is said ---------------------------------------------------------------------------
@@ -186,17 +209,66 @@ WORDS = {
     "wsl-desktop": (down(ENGINE), "wsl2", [WSL], "Docker Desktop on Windows"),
     "orbstack": (down(ORBSTACK), "macos", ["/Applications/OrbStack.app"], "Open OrbStack"),
     "orbstack-gone": (down(ORBSTACK), "macos", [], "Install"),
-    "unsure": (down(ENGINE), "linux", ["/var/run/docker.sock"], "Start your container runtime"),
+    "socket": (down(ENGINE), "linux", ["/var/run/docker.sock"], "If you don't use that"),
+    "unsure": ("something new", "linux", [], "Start your container runtime"),
 }
 
 
 @pytest.mark.parametrize("which", WORDS)
 def test_each_case_says_what_to_do(which):
     said, platform, files, todo = WORDS[which]
-    what, do = docker_ladder.words(case(said, platform, *files))
+    what, do = words(case(said, platform, *files))
     assert todo in do and what.endswith(".") and do.endswith(".")
     starts = "systemctl" in do
-    assert starts == (which == "engine-stopped")
+    assert starts == (which in ("engine-stopped", "socket"))
     if which in ("engine-gone", "orbstack-gone"):
         # The files may be somewhere else: right for that person too.
         assert "start it" in do
+
+
+# --- the setting hides it -------------------------------------------------------------------
+
+FAR = "tcp://10.0.0.2:2375"
+
+
+@pytest.mark.parametrize(
+    ("platform", "file", "use"),
+    [
+        ("linux", "/usr/bin/dockerd", "docker context use default"),
+        ("wsl2", WSL, "docker context use default"),
+        ("macos", "/Applications/OrbStack.app", "docker context use orbstack"),
+    ],
+)
+@pytest.mark.parametrize("variable", [None, "DOCKER_HOST", "DOCKER_CONTEXT"])
+def test_a_runtime_that_is_here_is_named_with_the_way_to_select_it(platform, file, use, variable):
+    env = {"DOCKER_HOST": FAR} if variable == "DOCKER_HOST" else {}
+    env = {"DOCKER_CONTEXT": "far"} if variable == "DOCKER_CONTEXT" else env
+    context = "default" if variable == "DOCKER_HOST" else "far"
+    got = case(down(FAR), platform, file, context=context, env=env)
+    todo = words(got)[1]
+    assert got.way == SELECT and use in todo and "nstall" not in todo
+    # A variable beats `docker context use`, so that alone would change nothing.
+    assert (f"unset {variable}" in todo) if variable else ("unset" not in todo)
+
+
+# --- in WSL2, wherever the Windows drives and programs are ----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("command", "name"),
+    [
+        ("/c/Program Files/Rancher Desktop/resources/linux/bin/docker", "rancher-desktop"),
+        ("/mnt/c/Users/t/AppData/Local/Programs/DockerDesktop/bin/docker", "docker-desktop"),
+        ("/c/Program Files/Docker/Docker/resources/bin/docker", "docker-desktop"),
+        ("/mnt/d/Docker Desktop/bin/docker", "docker-desktop"),
+    ],
+)
+def test_a_runtime_on_windows_is_known_by_its_command_on_any_drive(command, name):
+    got = case(down(ENGINE), "wsl2", binary=command, context="default")
+    assert (got.way, got.name) == (START, name)
+
+
+def test_podman_is_a_sign_and_is_named():
+    got = case(down(ENGINE), "linux", which=["podman"], context="default")
+    what, todo = words(got)
+    assert got.way == LOOK and "Podman" in what and "install Docker Engine" in todo

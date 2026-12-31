@@ -165,6 +165,7 @@ def test_volumes_one_per_line_format(ctx_factory):
 
 def test_docker_down_marks_services_unavailable_not_raise(ctx_factory, stores):
     run = RoutedRun({"stats": RunResult(1, "", "cannot connect"), "df": RunResult(1, "", "no")})
+    run.table["context"] = RunResult(1, "", "")
     doc = metrics.collect(ctx_factory(run=run), disk_usage=_disk)
     assert doc["services"] is None and doc["volumes"] is None and doc["mem_total_bytes"] is None
     assert doc["unavailable"]["services"]["code"] == "EMB-21"

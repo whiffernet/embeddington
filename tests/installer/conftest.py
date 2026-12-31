@@ -32,7 +32,7 @@ def _state_dir_in_tmp(tmp_path, monkeypatch):
 @pytest.fixture(autouse=True)
 def _no_real_apps(monkeypatch):
     """The folders in /Applications aren't looked through on the computer that runs the tests."""
-    monkeypatch.setattr("installer.docker_probe._in_a_subfolder", lambda _folder, _app: False)
+    monkeypatch.setattr("installer.docker_case._in_a_subfolder", lambda _folder, _app: False)
 
 
 @pytest.fixture(autouse=True)

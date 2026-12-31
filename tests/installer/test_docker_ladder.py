@@ -421,17 +421,8 @@ def test_a_docker_that_refuses_after_it_was_started_is_told_by_its_last_words():
             ),
         ),
         ("linux", RunResult(1, "", "t@10.0.0.2: Permission denied (publickey).")),
-        (
-            "linux",
-            RunResult(
-                1,
-                "",
-                "permission denied while trying to connect to the docker API at "
-                "unix:///run/user/1000/docker.sock",
-            ),
-        ),
     ],
-    ids=["a-mac", "down", "down-in-wsl", "its-config-file", "ssh", "somebody-elses-rootless"],
+    ids=["a-mac", "down", "down-in-wsl", "its-config-file", "ssh"],
 )
 def test_every_other_daemon_that_does_not_answer_keeps_its_words(platform, said):
     err = waited(said, platform=platform)
@@ -440,6 +431,17 @@ def test_every_other_daemon_that_does_not_answer_keeps_its_words(platform, said)
         f"The Docker daemon didn't answer within 10 seconds.\n\ndocker said: {said.err}"
     )
     assert err.fix == STARTS_IT
+
+
+def test_a_denied_rootless_socket_is_not_for_the_group_and_the_engine_is_named():
+    said = (
+        "permission denied while trying to connect to the docker API at "
+        "unix:///run/user/1000/docker.sock"
+    )
+    err = waited(RunResult(1, "", said), platform="linux")
+    assert err.code == "EMB-21" and said in err.friendly and "usermod" not in err.fix
+    assert "If Docker Engine is the one that runs" in err.fix
+    assert "`docker context use default`" in err.fix
 
 
 def test_a_no_to_the_check_with_sudo_still_ends_in_the_group():
