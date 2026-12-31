@@ -57,9 +57,14 @@ _LOOK = {"timeout": LOOK_SECONDS, "own_session": True}  # what runs out ends wit
 SIZE_UNREAD = "size couldn't be read"
 VOLUMES_UNREAD = (
     f"Your container runtime didn't answer within {LOOK_SECONDS} seconds, so the names of the "
-    "volumes couldn't be read. The questions below are about the usual ones: "
-    "consumer_qdrant_storage, consumer_arango_data and consumer_embed_models."
+    "volumes couldn't be read."
 )
+# What follows from it: for a person who is asked, and for an unattended run.
+USUAL_NAMES = (
+    "The questions below are about the usual ones: consumer_qdrant_storage, "
+    "consumer_arango_data and consumer_embed_models."
+)
+ALL_KEPT = "All of them are kept, the search model's too."
 _WORDS = {"data": "irreversible", "safe": "recoverable", "info": "info"}
 
 
@@ -503,7 +508,8 @@ def run_uninstall(
         volumes, volumes_unread = resolve_volume_names(run), False
     except TimeoutExpired:
         volumes, volumes_unread = _own_volumes([]), True
-        console.print(f"[yellow]{VOLUMES_UNREAD}[/yellow]")
+        so = ALL_KEPT if assume_yes else USUAL_NAMES
+        console.print(f"[yellow]{VOLUMES_UNREAD} {so}[/yellow]")
     # [CRITIC] Look inside the stores BEFORE anything stops them. Inspection talks to
     # Qdrant and Arango over their published ports, so running it after the `docker
     # compose down` step below meant it could never succeed on a run that accepted that

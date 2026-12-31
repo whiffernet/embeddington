@@ -1097,6 +1097,19 @@ def test_unattended_removes_no_volume_by_a_name_that_is_only_a_guess(tmp_path):
     assert "Data volumes KEPT: restart your container runtime, then uninstall again" in out
 
 
+@pytest.mark.parametrize("really", [False, True])
+def test_unattended_says_that_it_keeps_the_volumes_it_couldnt_list(tmp_path, really):
+    """It asks nothing, so it must not speak of questions, nor keep the model's without a word."""
+    run, asked = _no_names()
+    said = " ".join(drive(tmp_path, [], assume_yes=True, really=really, run=run)[2].split())
+    assert (
+        "Your container runtime didn't answer within 30 seconds, so the names of the volumes "
+        "couldn't be read. All of them are kept, the search model's too."
+    ) in said
+    assert "questions" not in said and "consumer_embed_models" not in said
+    assert not any("volume rm" in cmd for cmd in joined(asked))
+
+
 def test_volumes_are_listed_without_a_warning_when_the_runtime_is_only_off(tmp_path):
     run = MapRun({"docker volume ls": RunResult(1, "", "no daemon")})
     out = drive(tmp_path, ["n"] * 5, run=run)[2]
