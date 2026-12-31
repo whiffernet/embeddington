@@ -6,8 +6,6 @@ the release result document `run_import` returns. Routing, the single-release (l
 pruning and the env-file helpers stay in ``import_step``.
 """
 
-import functools
-
 from consumer.releases import state as release_state
 from installer import declined, import_step, pending_adds
 from installer.errors import SetupError
@@ -119,13 +117,11 @@ def _release_result(doc):
     }
 
 
-def _engine_ops(console, wiring):
-    """The adds' ops (narrated, so a long add says what it is doing) and the index ops."""
+def _engine_ops(wiring):
+    """The ops of the adds and of the index steps; each add narrates them on its own."""
     from consumer.releases.add import AddOps
-    from installer.engine import display, release_changes
 
-    ops = wiring.add_ops or AddOps.real(wiring.endpoints)
-    return release_changes.narrated_add_ops(lambda text: display.say(console, text), ops), ops
+    return wiring.add_ops or AddOps.real(wiring.endpoints)
 
 
 def _update_releases(console, repo_root, state_dir, release_wiring_fn, now):
@@ -142,12 +138,18 @@ def _update_releases(console, repo_root, state_dir, release_wiring_fn, now):
     """
     from consumer.releases.add import add_release
     from consumer.releases.update import ReleaseOutcome, update_releases
-    from installer.engine import release_cards
+    from installer.engine import release_cards, release_changes
 
     with release_cards.as_cards():
         wiring = release_wiring_fn()  # reads the release index: a failure is its feed card
     recorded = pending_adds.read(state_dir)
-    narrated, ops = _engine_ops(console, wiring)
+    ops = _engine_ops(wiring)
+
+    def add(*args, **kwargs):
+        with release_changes.add_phases(console) as phases:  # the update named no estimate
+            narrated = release_changes.narrated_add_ops(phases, ops)
+            return add_release(*args, ops=narrated, **kwargs)
+
     with release_cards.as_cards(wiring.work_dir):
         with console.status("[cyan]Updating each release this install holds...[/cyan]"):
             run = update_releases(
@@ -159,7 +161,7 @@ def _update_releases(console, repo_root, state_dir, release_wiring_fn, now):
                 state_dir=state_dir,
                 work_dir=wiring.work_dir,
                 now=now,
-                add=functools.partial(add_release, ops=narrated),
+                add=add,
                 ops=ops,
             )
     outcomes, proposals, warnings = list(run.outcomes), list(run.proposals), list(run.warnings)
@@ -360,7 +362,7 @@ def _add_chosen(console, repo_root, state_dir, wiring, now, chosen, partial):
     index = wiring.index
     unchosen = [n for n in partial if n not in chosen]
     order = partial + [n for n in chosen if n not in partial]
-    narrated, _ops = _engine_ops(console, wiring)
+    ops = _engine_ops(wiring)
     outcomes, warnings, modes = [], [], {}
     _record_still_to_add(state_dir, order, warnings)
     for name in order:
@@ -371,20 +373,22 @@ def _add_chosen(console, repo_root, state_dir, wiring, now, chosen, partial):
             f"Adding {entry.label} ({name}): "
             f"{release_changes.download_words(entry.baseline_size_bytes)}.",
         )
+        estimate = release_changes.add_seconds(entry.baseline_size_bytes)
         try:
-            result = add_release(
-                entry,
-                client=wiring.client_for(entry),
-                endpoints=wiring.endpoints,
-                qdrant=wiring.qdrant,
-                arango=wiring.arango,
-                state_dir=state_dir,
-                work_dir=wiring.work_dir,
-                mode=mode,
-                now=now,
-                index=index,
-                ops=narrated,
-            )
+            with release_changes.add_phases(console, estimate) as phases:
+                result = add_release(
+                    entry,
+                    client=wiring.client_for(entry),
+                    endpoints=wiring.endpoints,
+                    qdrant=wiring.qdrant,
+                    arango=wiring.arango,
+                    state_dir=state_dir,
+                    work_dir=wiring.work_dir,
+                    mode=mode,
+                    now=now,
+                    index=index,
+                    ops=release_changes.narrated_add_ops(phases, ops),
+                )
         except (rel.InstallBusy, rel.MigrateUnfinished) as exc:  # the whole install waits
             raise _AddsWait(release_cards.release_error(exc), outcomes, warnings) from exc
         except Exception as exc:  # noqa: BLE001 - one release failing stops only that one

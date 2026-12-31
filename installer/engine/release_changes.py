@@ -31,7 +31,7 @@ from typing import Any
 from consumer.releases import errors as rel
 from consumer.releases import state as state_mod
 from consumer.releases.index import ReleaseEntry, ReleaseIndex, human_size
-from installer import declined
+from installer import declined, waiting
 from installer.engine import display
 from installer.engine.changes import Preview, register
 from installer.engine.levels import Level
@@ -214,6 +214,11 @@ def duration(seconds: float) -> str:
     return f"about {seconds / 3600:.1f} hours"
 
 
+def add_seconds(n: int) -> float:
+    """The seconds a whole add of ``n`` bytes is estimated to take, as `download_words` says."""
+    return n / BYTES_PER_SECOND
+
+
 def download_words(n: int, *, adds: str = "in all") -> str:
     """``"609 MB to download, about 5 minutes in all (longer if slow)"``.
 
@@ -228,7 +233,7 @@ def download_words(n: int, *, adds: str = "in all") -> str:
     Returns:
         The words.
     """
-    return f"{human_size(n)} to download, {duration(n / BYTES_PER_SECOND)} {adds} (longer if slow)"
+    return f"{human_size(n)} to download, {duration(add_seconds(n))} {adds} (longer if slow)"
 
 
 def entry_words(entry: ReleaseEntry) -> str:
@@ -263,6 +268,19 @@ def _iso(ctx) -> Callable[[], str]:
 
 def _say(ctx, text: str) -> None:
     display.say(ctx.console, text)
+
+
+def add_phases(console, estimate: float | None = None) -> waiting.Phases:
+    """The phases of one add, said on ``console``; use it with ``with``.
+
+    Args:
+        console: The Rich console.
+        estimate: The seconds the person was told the add takes (`add_seconds`), if any.
+
+    Returns:
+        The `waiting.Phases` for `narrated_add_ops`.
+    """
+    return waiting.Phases(lambda text: display.say(console, text), estimate=estimate)
 
 
 def _held(state) -> dict:
@@ -343,10 +361,10 @@ def _mode_words(mode: str) -> str:
 
 
 def _before(say, fn, text):
-    """``fn``, saying ``text`` (or ``text(*args)``) first."""
+    """``fn``, saying ``text`` first."""
 
     def inner(*args, **kwargs):
-        say(text(*args, **kwargs) if callable(text) else text)
+        say(text)
         return fn(*args, **kwargs)
 
     return inner
@@ -365,33 +383,101 @@ def _once(say, fn, text):
     return inner
 
 
-def narrated_add_ops(say, ops):
-    """``ops`` (an AddOps), saying each phase of the add as it starts."""
+def _phase(phases, fn, words, then=None):
+    """``fn``, starting a phase first, which goes on after ``fn`` returned.
+
+    Args:
+        phases: The add's `waiting.Phases`.
+        fn: The op that opens the phase.
+        words: The phase's line and what still runs, or a function of the op's arguments that
+            returns both.
+        then: What runs once ``fn`` is over, when that is no longer the phase's own work.
+    """
+
+    def inner(*args, **kwargs):
+        phases.start(*(words(*args, **kwargs) if callable(words) else words))
+        try:
+            result = fn(*args, **kwargs)
+        except Exception:
+            phases.now(then)  # a failed index step is only a warning: the add goes on
+            raise
+        except BaseException:
+            phases.now(None)
+            raise
+        if then is not None:
+            phases.now(then)
+        return result
+
+    return inner
+
+
+def _quiet(phases, fn):
+    """``fn``, with no phase running: a failed add drops its staging database this way too."""
+
+    def inner(*args, **kwargs):
+        phases.now(None)
+        return fn(*args, **kwargs)
+
+    return inner
+
+
+def narrated_add_ops(phases, ops):
+    """``ops`` (an AddOps), saying each phase of the add as it starts and while it runs.
+
+    A phase lasts until the next one starts, so the checks and the merges the add does between
+    two ops belong to the phase they are in.
+
+    Args:
+        phases: The add's `waiting.Phases`, entered.
+        ops: The AddOps.
+
+    Returns:
+        The AddOps that speaks.
+    """
     return dataclasses.replace(
         ops,
-        download=_before(
-            say, ops.download, lambda _c, _t, asset, *_a, **_k: f"Downloading {asset}..."
+        download=_phase(
+            phases,
+            ops.download,
+            lambda _c, _t, asset, *_a, **_k: (f"Downloading {asset}...", f"downloading {asset}"),
         ),
-        decompress=_before(say, ops.decompress, "Unpacking the graph..."),
-        restore_arango_dump=_before(
-            say,
+        decompress=_phase(
+            phases, ops.decompress, ("Unpacking the graph...", "unpacking the graph")
+        ),
+        drop_database=_quiet(phases, ops.drop_database),
+        restore_arango_dump=_phase(
+            phases,
             ops.restore_arango_dump,
             lambda _db, _dump, import_data=True: (
-                "Restoring the graph into a staging database and checking it..."
+                (
+                    "Restoring the graph into a staging database and checking it...",
+                    "restoring the graph",
+                )
                 if import_data
-                else "Creating the graph's structure..."
+                else ("Creating the graph's structure...", "creating the graph's structure")
             ),
         ),
-        ensure_named_graph=_before(
-            say,
+        ensure_named_graph=_phase(
+            phases,
             ops.ensure_named_graph,
-            "Merging it into your stores and checking every other release...",
+            (
+                "Merging it into your stores and checking every other release...",
+                "merging it into your stores",
+            ),
         ),
-        ensure_payload_indexes=_before(
-            say, ops.ensure_payload_indexes, "Recorded. Making sure the search indexes exist..."
+        ensure_payload_indexes=_phase(
+            phases,
+            ops.ensure_payload_indexes,
+            (
+                "Recorded. Making sure the search indexes exist...",
+                "making sure the search indexes exist",
+            ),
         ),
-        ensure_lexical_index=_before(
-            say, ops.ensure_lexical_index, "Filling the keyword search lane..."
+        ensure_lexical_index=_phase(
+            phases,
+            ops.ensure_lexical_index,
+            ("Filling the keyword search lane...", "filling the keyword search lane"),
+            then="finishing the add",  # its newer updates, which say nothing themselves
         ),
     )
 
@@ -527,19 +613,20 @@ class ReleaseAdd:
         mode = FOLLOW_CURRENT if name == wiring.index.current else PINNED
         _say(ctx, f"Adding {name}: {download_words(entry.baseline_size_bytes)}.")
         try:
-            result = add_mod.add_release(
-                entry,
-                client=wiring.client_for(entry),
-                endpoints=wiring.endpoints,
-                qdrant=wiring.qdrant,
-                arango=wiring.arango,
-                state_dir=ctx.state_dir(),
-                work_dir=wiring.work_dir,
-                mode=mode,
-                now=_iso(ctx),
-                index=wiring.index,
-                ops=narrated_add_ops(lambda t: _say(ctx, t), _add_ops(wiring)),
-            )
+            with add_phases(ctx.console, add_seconds(entry.baseline_size_bytes)) as phases:
+                result = add_mod.add_release(
+                    entry,
+                    client=wiring.client_for(entry),
+                    endpoints=wiring.endpoints,
+                    qdrant=wiring.qdrant,
+                    arango=wiring.arango,
+                    state_dir=ctx.state_dir(),
+                    work_dir=wiring.work_dir,
+                    mode=mode,
+                    now=_iso(ctx),
+                    index=wiring.index,
+                    ops=narrated_add_ops(phases, _add_ops(wiring)),
+                )
         except Exception as exc:
             raise failure_card(
                 ctx,
@@ -637,19 +724,20 @@ class ReleaseReadd:
             mode = _readd_mode(wiring.index, _held(state_mod.load(ctx.state_dir())), name)
         _say(ctx, f"Adding {name} again: {download_words(entry.baseline_size_bytes)}.")
         try:
-            result = drop_mod.readd_release(
-                entry,
-                client=wiring.client_for(entry),
-                endpoints=wiring.endpoints,
-                qdrant=wiring.qdrant,
-                arango=wiring.arango,
-                state_dir=ctx.state_dir(),
-                work_dir=wiring.work_dir,
-                mode=mode,
-                now=_iso(ctx),
-                index=wiring.index,
-                ops=narrated_add_ops(lambda t: _say(ctx, t), _add_ops(wiring)),
-            )
+            with add_phases(ctx.console, add_seconds(entry.baseline_size_bytes)) as phases:
+                result = drop_mod.readd_release(
+                    entry,
+                    client=wiring.client_for(entry),
+                    endpoints=wiring.endpoints,
+                    qdrant=wiring.qdrant,
+                    arango=wiring.arango,
+                    state_dir=ctx.state_dir(),
+                    work_dir=wiring.work_dir,
+                    mode=mode,
+                    now=_iso(ctx),
+                    index=wiring.index,
+                    ops=narrated_add_ops(phases, _add_ops(wiring)),
+                )
         except Exception as exc:
             raise failure_card(
                 ctx,
@@ -920,7 +1008,10 @@ class ReleaseMigrate:
         def say(text):
             _say(ctx, text)
 
-        def client_for(entry):
+        phases = add_phases(ctx.console)
+
+        def client_for(entry):  # the migrate asks for it as each release's add begins
+            phases.begin(estimate=add_seconds(entry.baseline_size_bytes))
             say(f"Adding {entry.name} ({choices.index(entry.name) + 1} of {len(choices)})...")
             return wiring.client_for(entry)
 
@@ -932,29 +1023,30 @@ class ReleaseMigrate:
             ),
             dump_arango=_before(say, ops.dump_arango, "Backing up the graph..."),
             drop_kg=_once(say, ops.drop_kg, "Removing the single-release data..."),
-            add=narrated_add_ops(say, ops.add or _add_ops(wiring)),
+            add=narrated_add_ops(phases, ops.add or _add_ops(wiring)),
         )
         say(
             "Moving this install to per-release feeds. Nothing is removed until the backup "
             "checks out."
         )
         try:
-            results = migrate_mod.migrate(
-                choices,
-                index=wiring.index,
-                client_for=client_for,
-                endpoints=wiring.endpoints,
-                qdrant=wiring.qdrant,
-                arango=wiring.arango,
-                state_dir=ctx.state_dir(),
-                work_dir=wiring.work_dir,
-                legacy_cursor=legacy_cursor(ctx),
-                now=_iso(ctx),
-                ops=ops,
-                # As a fresh install does after each add (R91): a migrate that stops after
-                # one already left stores of tagged, v3 data (Minor 4).
-                on_added=lambda _added: _persist_schema(ctx, wiring.endpoints.kg_schema),
-            )
+            with phases:
+                results = migrate_mod.migrate(
+                    choices,
+                    index=wiring.index,
+                    client_for=client_for,
+                    endpoints=wiring.endpoints,
+                    qdrant=wiring.qdrant,
+                    arango=wiring.arango,
+                    state_dir=ctx.state_dir(),
+                    work_dir=wiring.work_dir,
+                    legacy_cursor=legacy_cursor(ctx),
+                    now=_iso(ctx),
+                    ops=ops,
+                    # As a fresh install does after each add (R91): a migrate that stops after
+                    # one already left stores of tagged, v3 data (Minor 4).
+                    on_added=lambda _added: _persist_schema(ctx, wiring.endpoints.kg_schema),
+                )
         except Exception as exc:
             card = failure_card(
                 ctx, wiring, exc, what="the migrate", in_place=lambda: self.is_done(ctx, params)

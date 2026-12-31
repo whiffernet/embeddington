@@ -71,8 +71,9 @@ On a machine with no install, the app walks you through it in four screens.
 3. **The scoreboard.** One frame for each install step, with its state in words and the time
    it has taken, a sentence saying what the running step does, and a log of what the installer
    prints. The first install downloads a search model of about 2 GB; while it does, the log
-   says so every 30 seconds, with the time so far. When a step needs you, the install
-   pauses and says so: press **Review**, approve the change, then **Continue install**.
+   says so every 30 seconds, with the time so far. It does the same while a release is added,
+   which can take much longer than the estimate on a slow computer. When a step needs you, the
+   install pauses and says so: press **Review**, approve the change, then **Continue install**.
 4. **The receipt.** What the install did, and any change left waiting for you, each with a
    **Review** button. **Open the control center** goes on to Home.
 

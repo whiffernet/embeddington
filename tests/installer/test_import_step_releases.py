@@ -23,9 +23,10 @@ from consumer.releases import errors as rel_errors
 from consumer.releases import state as state_mod
 from consumer.releases.drop import backups_dir
 from consumer.releases.index import parse_index
-from installer import import_step, release_import
+from installer import import_step, release_import, waiting
 from installer.errors import SetupError
 from tests.installer.engine.test_release_changes import sized_stack, wiring
+from tests.installer.passing_time import PassingTime
 from tests.releases import fixtures as fx
 
 UPDATED = {"mode": "diffs", "applied": 2, "cursor": "c0ffee", "baseline": None}
@@ -361,6 +362,58 @@ def test_a_fresh_install_adds_every_offered_release_the_current_one_following(tm
     assert result["releases"]["chosen"] == ["a", "b"]
     assert "EMBEDDINGTON_KG_SCHEMA=v3" in (repo / "consumer" / ".env").read_text()
     assert "EMBEDDINGTON_LEGACY_RELEASES=\n" in (repo / "mcp" / ".env").read_text()
+
+
+def _slow_restores(stack, time, seconds):
+    """Every restore of ``stack``'s adds takes ``seconds`` of ``time``."""
+    restore = stack.recorder.restore_arango_dump
+
+    def slowly(*args, **kwargs):
+        time.passes(seconds)
+        restore(*args, **kwargs)
+
+    stack.recorder.restore_arango_dump = slowly
+
+
+def test_each_slow_add_of_a_fresh_install_speaks_from_zero_with_its_own_estimate(
+    tmp_path, monkeypatch
+):
+    """#253: two adds in one run, each past twice its estimate (about 5 minutes)."""
+    stack, legacy = _fresh(tmp_path)
+    time, con = PassingTime().patch(monkeypatch), console()
+    _slow_restores(stack, time, 700)
+
+    _run(
+        tmp_path,
+        stack.state_dir,
+        console=con,
+        wiring_fn=legacy,
+        release_wiring_fn=lambda: wiring(stack),
+    )
+
+    lines = con.file.getvalue().splitlines()
+    [second] = [i for i, line in enumerate(lines) if line.startswith("Adding ") and "(b)" in line]
+    for one in (lines[:second], lines[second:]):
+        said = [line for line in one if line.startswith("Still ")]
+        assert said[0] == "Still restoring the graph: 30s so far."
+        assert one.count(waiting.SLOWER) == 1
+    assert len(time.pauses) == 2 and not any(t.is_alive() for t in time.threads)
+
+
+def test_a_slow_add_of_an_update_speaks_and_compares_with_no_estimate(tmp_path, monkeypatch):
+    """The update adds the release its install follows without having named an estimate."""
+    stack = sized_stack(tmp_path, "b")
+    current = state_mod.load(stack.state_dir)
+    assert current.held["b"].mode == "follow-current"  # so the current one, a, is added
+    time, con = PassingTime().patch(monkeypatch), console()
+    _slow_restores(stack, time, 700)
+
+    result = _run(tmp_path, stack.state_dir, console=con, release_wiring_fn=lambda: wiring(stack))
+
+    assert ("a", "added") in [(r["release"], r["outcome"]) for r in result["releases"]["outcomes"]]
+    said = con.file.getvalue()
+    assert "Still restoring the graph: 11m 30s so far." in said and waiting.SLOWER not in said
+    assert not any(t.is_alive() for t in time.threads)
 
 
 def test_a_fresh_install_answered_with_one_release_holds_exactly_that_one(tmp_path):
