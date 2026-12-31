@@ -124,7 +124,11 @@ TURN_STEPS = "Do what it says here, then press Continue install."
 TURN_APPROVED = "Approved. Now press Continue install."
 # The change's own words first: there can be something to do before the install can go on.
 TURN_APPROVED_SAID = "Approved. {said} Press Continue install when you're ready."
-TURN_REJECTED = "You rejected a change this install needs, so it stops here. Esc goes back."
+TURN_REJECTED = "You rejected a change this install needs, so it stops here."
+TURN_FAILED = "You approved a change this install needs, but it failed: {said}"
+TURN_WITHDRAWN = "A change this install needs no longer waits, so it stops here."
+TURN_BACK = "Esc goes back."
+TURN_AGAIN = "Esc goes back; Install there asks for it again."
 LOG_REVIEW = "Press Review, above this log, to go on."
 LOG_STEPS = "What to do is above this log, with the Continue install button."
 TICK_SECONDS = 0.25
@@ -141,6 +145,28 @@ UNEXPECTED_FIX = (
     "Run `embeddington bundle`, then open an issue at "
     "https://github.com/whiffernet/embeddington/issues and attach the file it writes."
 )
+
+
+def _how_it_ended(items: list[dict]) -> str:
+    """Why a paused install can't go on, once none of its changes waits any more.
+
+    Args:
+        items: `WaitingItems.items`, at least one of them not applied.
+
+    Returns:
+        A sentence for each way they ended, then the way back.
+    """
+    ended = {item["status"] for item in items}
+    lines = [TURN_REJECTED] if "rejected" in ended else []
+    lines += [
+        TURN_FAILED.format(said=item["said"] or "it gave no reason.")
+        for item in items
+        if item["status"] == "failed"
+    ]
+    if not lines:
+        lines.append(TURN_WITHDRAWN)
+    # Only a no stands: what failed or was withdrawn is asked for again.
+    return " ".join([*lines, TURN_BACK if "rejected" in ended else TURN_AGAIN])
 
 
 def background_text(run: dict) -> str:
@@ -698,7 +724,7 @@ class RunScreen(Screen[str]):
             if event.waiting_items.all_applied:
                 says.update(TURN_APPROVED_SAID.format(said=said) if said else TURN_APPROVED)
             elif "pending" not in statuses:
-                says.update(TURN_REJECTED)
+                says.update(_how_it_ended(event.waiting_items.items))
         cont = self.query_one("#continue", Button)
         cont.display = event.waiting_items.all_applied and not self._running
         if cont.display:

@@ -226,7 +226,7 @@ def waiting_closing(deliver) -> Late:
 
 
 def test_waiting_items_late_statuses_after_close_change_nothing():
-    seen = waiting_closing(lambda w: w._apply_statuses({"runtime-install-ab12cd": "applied"}))
+    seen = waiting_closing(lambda w: w._apply_statuses({"runtime-install-ab12cd": "applied"}, {}))
     assert seen.errors == []
 
 
