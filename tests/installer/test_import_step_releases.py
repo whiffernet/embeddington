@@ -1191,3 +1191,110 @@ def test_a_fresh_install_that_finds_the_install_busy_still_stops_with_its_card(t
             release_wiring_fn=lambda: dataclasses.replace(w, client_for=blocked),
         )
     assert exc.value.code == "EMB-94"
+
+
+# --- a release whose data is gone from the stores (#266) ---
+
+
+def _emptied_stack(tmp_path, *gone):
+    stack = sized_stack(tmp_path, "a", "b")
+    points = stack.qclient.points
+    for key in [k for k, p in points.items() if p["payload"]["release"] in gone]:
+        del points[key]
+    return stack
+
+
+def _rows(result):
+    return [(r["release"], r["outcome"], r["emptied"]) for r in result["releases"]["outcomes"]]
+
+
+def test_an_import_fills_an_emptied_release_only_when_it_may(tmp_path):
+    stack = _emptied_stack(tmp_path, "a")
+    empty = stack.docs()
+
+    said = console()
+    result = _run(tmp_path, stack.state_dir, release_wiring_fn=lambda: wiring(stack), console=said)
+    assert _rows(result) == [("a", "failed", True), ("b", "up-to-date", False)]
+    assert [(p["kind"], p["release"]) for p in result["releases"]["proposals"]] == [
+        ("release-readd", "a")
+    ]
+    card = result["releases"]["outcomes"][0]["card"]
+    assert card.code == "EMB-44" and card.friendly.startswith("The data of a is gone")
+    assert card.fix_command == "embeddington update" and "in a terminal" in card.fix
+    assert stack.docs() == empty and "Downloading" not in said.file.getvalue()
+
+    said, repo = console(), tmp_path / "repo"
+    result = _run(
+        tmp_path,
+        stack.state_dir,
+        release_wiring_fn=lambda: wiring(stack),
+        console=said,
+        repo_root=repo,
+        refill=True,
+    )
+    assert _rows(result) == [("a", "refilled", False), ("b", "up-to-date", False)]
+    text = " ".join(said.file.getvalue().split())
+    assert "The data of a is gone from your stores. Downloading it again: " in text
+    assert "GB" in text or "MB" in text
+
+
+@pytest.mark.parametrize("why", ["disk", "download"])
+def test_the_card_of_a_fill_that_failed_names_the_release_and_what_was_wrong(tmp_path, why):
+    stack = _emptied_stack(tmp_path, "a")
+    if why == "disk":
+        stack.recorder.free = 1
+    else:
+        del stack.feeds["a"]
+
+    result = _run(tmp_path, stack.state_dir, release_wiring_fn=lambda: wiring(stack), refill=True)
+
+    assert _rows(result)[0] == ("a", "failed", True)
+    card = result["releases"]["outcomes"][0]["card"]
+    assert card.code == {"disk": "EMB-91", "download": "EMB-41"}[why]
+    assert card.friendly.startswith("The data of a is gone from your stores, and getting it back")
+
+
+@pytest.mark.parametrize("held", [("a",), ("a", "b")])
+def test_an_emptied_release_the_feed_dropped_names_the_way_out(tmp_path, held):
+    stack = sized_stack(tmp_path, *held)
+    stack.qclient.points.clear()
+    offered = [r for r in stack.index.releases if r.name != "a"]
+    stack.index = dataclasses.replace(stack.index, releases=tuple(offered), current="b")
+    current = state_mod.load(stack.state_dir)
+    current.held["a"].mode = "pinned"
+    state_mod.save(stack.state_dir, current)
+
+    result = _run(tmp_path, stack.state_dir, release_wiring_fn=lambda: wiring(stack), refill=True)
+
+    (row,) = [r for r in result["releases"]["outcomes"] if r["release"] == "a"]
+    card = row["card"]
+    assert card.code == "EMB-44" and "no longer offer" in card.friendly
+    assert "embeddington releases drop a" in card.fix
+    if len(held) == 1:
+        assert "add another release first" in card.fix and "releases add" in card.fix
+        assert card.fix_command is None
+    else:
+        assert "add another" not in card.fix
+        assert card.fix_command == "embeddington releases drop a"
+
+
+def test_the_held_releases_that_are_gone_are_found_and_unfinished_ones_left_out(tmp_path):
+    stack = _emptied_stack(tmp_path, "a", "b")
+    marker = state_mod.restoring_path(stack.state_dir, "b")
+    marker.write_text("{}")
+    gone = import_step.emptied_releases(stack.state_dir, stack.qdrant, stack.arango)
+    assert gone == ("a",)
+    stack.live.server_error = (503, "starting", 503)
+    with pytest.raises(Exception, match="starting"):
+        import_step.emptied_releases(stack.state_dir, stack.qdrant, stack.arango)
+
+
+def test_no_release_is_looked_for_on_an_install_without_any(tmp_path):
+    assert import_step.emptied_releases(tmp_path / "state", None, None) == ()
+
+
+def test_a_damaged_release_state_is_not_a_release_that_is_gone(tmp_path):
+    path = state_mod.state_path(tmp_path / "state")
+    path.parent.mkdir(parents=True)
+    path.write_text("{")
+    assert import_step.emptied_releases(tmp_path / "state", None, None) == ()

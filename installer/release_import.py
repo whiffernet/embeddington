@@ -31,14 +31,20 @@ def _named_card(name, err, *, how):
     """A failed release's card, naming the release (R81): it is journaled and shown alone.
 
     ``how`` is what failed. ``"update"``: the update of it (some of its diffs may have gone in
-    first). ``"install"``: its add, in a fresh install that added nothing, so the cause's own
-    fix (running the install again) stands. ``"add"``: its add, in a run that went on without
-    it, so the release's add command is what to run (R88): it is the command to run again when
-    the cause says to (``rerun``), and the step after the cause's own fix otherwise. The cause's
-    own fix command (a report first, ``embeddington bundle``) is kept when it has one.
+    first). ``"refill"``: bringing its data back, which is gone from the stores; the next run
+    that a person starts tries again, so the cause's own fix stands. ``"install"``: its add, in
+    a fresh install that added nothing, so the cause's own fix (running the install again)
+    stands. ``"add"``: its add, in a run that went on without it, so the release's add command
+    is what to run (R88): it is the command to run again when the cause says to (``rerun``),
+    and the step after the cause's own fix otherwise. The cause's own fix command (a report
+    first, ``embeddington bundle``) is kept when it has one.
     """
     if how != "add":
-        words = f"The update of {name} failed" if how == "update" else f"{name} wasn't added"
+        words = {
+            "update": f"The update of {name} failed",
+            "refill": f"The data of {name} is gone from your stores, and getting it back failed",
+            "install": f"{name} wasn't added",
+        }[how]
         return SetupError(
             err.code,
             f"{words}: {err.friendly}",
@@ -62,9 +68,11 @@ def _named_card(name, err, *, how):
 def _release_doc(state_dir, outcomes, proposals, warnings, *, work_dir, modes=None, adds=()):
     """The ``releases`` part of a release path's result (see `import_step.run_import`).
 
-    A failed release in ``adds`` was being added, so its card says so (see `_named_card`);
-    any other failed release was being updated.
+    A failed release in ``adds`` was being added, so its card says so (see `_named_card`), and
+    one that was ``emptied`` was being filled again, unless its card says just that it is gone.
+    Any other failed release was being updated.
     """
+    from consumer.releases.errors import ReleaseEmptied
     from installer.engine import release_cards
 
     try:
@@ -77,14 +85,16 @@ def _release_doc(state_dir, outcomes, proposals, warnings, *, work_dir, modes=No
         last = (held[o.release].last_update or {}) if o.release in held else {}
         repeats = last.get("repeats") if o.outcome == "failed" else None
         card = release_cards.release_error(o.error, work_dir=work_dir) if o.error else None
-        if card is not None:
-            card = _named_card(o.release, card, how="add" if o.release in adds else "update")
+        if card is not None and not isinstance(o.error, ReleaseEmptied):  # it names it itself
+            how = "add" if o.release in adds else "refill" if o.emptied else "update"
+            card = _named_card(o.release, card, how=how)
         rows.append(
             {
                 "release": o.release,
                 "outcome": o.outcome,
                 "applied": o.applied,
                 "incomplete": o.incomplete,
+                "emptied": o.emptied,
                 "mode": (modes or {}).get(o.release)
                 or (held[o.release].mode if o.release in held else None),
                 "repeats": repeats if isinstance(repeats, int) and repeats > 1 else 1,
@@ -124,7 +134,7 @@ def _engine_ops(wiring):
     return wiring.add_ops or AddOps.real(wiring.endpoints)
 
 
-def _update_releases(console, repo_root, state_dir, release_wiring_fn, now):
+def _update_releases(console, repo_root, state_dir, release_wiring_fn, now, refill):
     """Path 1 (see `_update_held`), with one `waiting.Phases` for every add of the run.
 
     A pipe that closes during one add then stops the run before the next.
@@ -132,11 +142,14 @@ def _update_releases(console, repo_root, state_dir, release_wiring_fn, now):
     from installer.engine import release_changes
 
     with release_changes.add_phases(console) as phases:
-        return _update_held(console, repo_root, state_dir, release_wiring_fn, now, phases)
+        return _update_held(console, repo_root, state_dir, release_wiring_fn, now, phases, refill)
 
 
-def _update_held(console, repo_root, state_dir, release_wiring_fn, now, phases):
+def _update_held(console, repo_root, state_dir, release_wiring_fn, now, phases, refill):
     """Path 1: update every held release; nothing here asks anything.
+
+    With ``refill``, one whose data is gone from the stores is downloaded again, and a line says
+    so and how much that is.
 
     Then the releases an interrupted fresh install still had to add (R84) are added as the
     fresh install would have, without a proposal: a release that fails stays on the record
@@ -149,18 +162,27 @@ def _update_held(console, repo_root, state_dir, release_wiring_fn, now, phases):
     """
     from consumer.releases.add import add_release
     from consumer.releases.update import ReleaseOutcome, update_releases
-    from installer.engine import release_cards, release_changes
+    from installer.engine import display, release_cards, release_changes
 
     with release_cards.as_cards():
         wiring = release_wiring_fn()  # reads the release index: a failure is its feed card
     recorded = pending_adds.read(state_dir)
     ops = _engine_ops(wiring)
 
-    def add(*args, **kwargs):
-        phases.begin()  # the update named no estimate
+    def add(entry, **kwargs):
+        size = entry.baseline_size_bytes
+        if kwargs.get("readd"):
+            phases.begin(estimate=release_changes.add_seconds(size))
+            display.say(
+                console,
+                f"The data of {entry.name} is gone from your stores. Downloading it again: "
+                f"{release_changes.download_words(size)}.",
+            )
+        else:
+            phases.begin()  # the update named no estimate
         try:
             narrated = release_changes.narrated_add_ops(phases, ops)
-            return add_release(*args, ops=narrated, **kwargs)
+            return add_release(entry, ops=narrated, **kwargs)
         finally:
             phases.now(None)  # the update goes on, with other work
 
@@ -177,6 +199,7 @@ def _update_held(console, repo_root, state_dir, release_wiring_fn, now, phases):
                 now=now,
                 add=add,
                 ops=ops,
+                refill=refill,
             )
     outcomes, proposals, warnings = list(run.outcomes), list(run.proposals), list(run.warnings)
     adds, unproposed = [], []

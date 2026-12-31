@@ -48,6 +48,9 @@ class InstallState:
     release_install: bool = False
     releases_held: tuple[str, ...] = ()
     releases_without_cursor: tuple[str, ...] = ()
+    # The held releases whose data is gone from the stores: a store can lose one release and
+    # still hold another, so stores_populated doesn't say it. None when a store can't tell.
+    releases_emptied: tuple[str, ...] | None = ()
     release_state_damaged: bool = False  # the release state is there but can't be read
     # When the single-release feed stops updating ("YYYY-MM-DD"): the day its last manifest
     # named, else the built-in one. None on a per-release install or with nothing installed.
@@ -217,6 +220,14 @@ def _release_fields(env, home):
     }
 
 
+def _emptied(ask):
+    """What ``ask`` says is gone from the stores, or None when that isn't known."""
+    try:
+        return None if ask is None else tuple(ask())
+    except Exception:  # like a count that fails: detection never crashes a doctor run
+        return None
+
+
 _ROOT_DIR = "Docker Root Dir"
 
 
@@ -286,6 +297,7 @@ def detect_state(
     point_count,
     entity_count,
     *,
+    emptied=None,
     env=None,
     home=None,
     find_spec=None,
@@ -299,6 +311,9 @@ def detect_state(
         run: runner.run-compatible callable.
         point_count: callable() -> int (QdrantConsumerWriter.point_count or a fake).
         entity_count: callable() -> int (ArangoConsumerWriter.entity_count or a fake).
+        emptied: callable() -> the held releases whose data is gone from the stores
+            (`import_step.emptied_releases`). Asked only on a per-release install, once both
+            stores have counted. None: nobody can tell.
         env / home: forwarded to consumer.state_paths for cursor resolution.
         find_spec: accepted for call-compatibility; no longer used (see the note on
             mcp_deps below).
@@ -373,6 +388,8 @@ def detect_state(
     differs = arango_unauthorized and exported_password_differs(repo_root, env)
 
     releases = _release_fields(env, home)
+    if releases.get("releases_held"):
+        releases["releases_emptied"] = _emptied(emptied) if stores_read else None
     legacy_cursor = state_paths.default_cursor_path(env, home).exists()
     cursor_present = legacy_cursor or releases.get("release_install", False)
 

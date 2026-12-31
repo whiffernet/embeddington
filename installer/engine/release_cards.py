@@ -313,6 +313,50 @@ def _stores(code, exc, _work_dir):
     )
 
 
+GET_IT_BACK = "embeddington update"
+
+
+def emptied(names, code="EMB-44") -> SetupError:
+    """The card of held releases whose data is gone from the stores.
+
+    Args:
+        names: The releases.
+        code: The card's code.
+
+    Returns:
+        The card. A run that a person starts downloads them again, so that is its fix.
+    """
+    named = ", ".join(names)
+    return _card(
+        code,
+        f"The data of {named} is gone from your stores: Qdrant, ArangoDB or both hold nothing "
+        "of it.",
+        "Choose Repair, in the app or in the menu of `embeddington-setup`, or run "
+        f"`{GET_IT_BACK}` in a terminal: it downloads what is missing again. The nightly update "
+        "doesn't, because of the size.",
+        GET_IT_BACK,
+    )
+
+
+def _emptied(code, exc, _work_dir):
+    if exc.offered:
+        return emptied([exc.release], code)
+    drop = f"embeddington releases drop {exc.release}"
+    gone = (
+        f"The data of {exc.release} is gone from your stores, and it can't be downloaded again: "
+        "the release feed no longer offers it."
+    )
+    if exc.only:
+        return _card(
+            code,
+            gone,
+            "It is the only release this install holds, so add another release first: "
+            "`embeddington releases list` shows what you can add, and `embeddington releases add "
+            f"NAME` adds it. Then drop this one: {drop}",
+        )
+    return _card(code, gone, f"Drop it: {drop}", drop)
+
+
 def _missing_from_feed(exc: BaseException) -> bool:
     """The fetcher's 404: a FileNotFoundError naming the URL it asked for."""
     return bool(exc.args) and str(exc.args[0]).startswith(("https://", "http://"))
@@ -359,6 +403,7 @@ _RULES: tuple[_Rule, ...] = (
     _Rule("EMB-96", _migrate_unfinished, (rel.MigrateUnfinished,)),
     _Rule("EMB-96", _migrate_incomplete, (rel.MigrateIncomplete,)),
     _Rule("EMB-96", _unfinished_add, (rel.UnfinishedAdd,)),
+    _Rule("EMB-44", _emptied, (rel.ReleaseEmptied,)),
     _Rule("EMB-46", _not_offered, (rel.ReleaseNotOffered,)),
     _Rule("EMB-46", _not_held, (rel.ReleaseNotHeld,)),
     _Rule("EMB-47", _last_release, (rel.LastReleaseRefused,)),
