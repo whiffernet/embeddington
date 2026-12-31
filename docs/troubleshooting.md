@@ -610,20 +610,27 @@ embeddington is on this computer twice, and the message names the other folder. 
 one set of containers and one set of data. Started from here, the containers would get this
 folder's password and key, and the other copy would be locked out. So nothing was started.
 
-**The other one works?** Use it: the `embeddington` command works from any folder. Delete the folder
-you just tried by hand. Don't run its uninstall, which removes the containers you use.
+Before you delete either folder, keep its `consumer/.env`. ArangoDB only takes the password that your
+data was first stored with, and that file can be the only place that has it.
 
-**You want it in this folder?** Delete this one, then
-[move the other one here](updates.md#moving-the-install-folder).
+**The other one works?** Use it, and delete the folder you just tried by hand. Don't run its
+uninstall, which removes the containers you use. To have embeddington in this folder instead, delete
+it, then [move the other one here](updates.md#moving-the-install-folder).
 
-**Neither works?** Only one of the two has the password that your data was stored with, in its
-`consumer/.env`. Keep both files. The right folder is usually the older one. To start from there,
-run `docker compose down` in the other folder's `consumer/`: it removes the containers and keeps the
-data (never add `-v`, which deletes it). Then run `.venv/bin/embeddington-setup --start` in the
-right folder.
+**The other one doesn't work?** Then this folder may be the right one: usually it's the older one, also
+if you moved it since. Run `docker compose down` in the other folder's `consumer/`. That removes the
+containers and keeps the data (never add `-v`, which deletes it). Then run the installer for the
+right folder:
 
-A folder that is gone never causes this. If its password went with it, see
-[Every Arango call gets HTTP 401](#arango-401).
+```bash
+curl -fsSL https://raw.githubusercontent.com/whiffernet/embeddington/main/install.sh | EMBEDDINGTON_INSTALL_DIR=~/embeddington bash
+```
+
+`embeddington check` shows whether you picked the right one: if not, its `stores` row says that
+ArangoDB refused the password. Then do the same with the other folder.
+
+A folder that is gone never causes this, and one on a drive that isn't connected counts as gone. If
+its password went with it, see [Every Arango call gets HTTP 401](#arango-401).
 
 <a id="emb-41"></a>
 ### EMB-41 — download failed (network)

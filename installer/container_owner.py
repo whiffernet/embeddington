@@ -55,9 +55,9 @@ def require_own(run, consumer_dir):
         "EMB-39",
         f"The containers on this computer belong to another copy of embeddington, in "
         f"{other.parent}. Starting them from here would lock that copy out, so I left them alone.",
-        f"Use that copy: `embeddington status` shows whether it works. To have it in this folder "
-        f"({here.parent}) instead, move that one here. Before you delete a copy, keep its "
-        "consumer/.env: it can be the only place that has the password of your data.",
+        f"If that copy works, use it, and delete this folder ({here.parent}) if you don't need it. "
+        "Before you delete a copy, keep its consumer/.env: it can be the only place that has the "
+        "password of your data. If that copy doesn't work, the page below says how to go on.",
     )
 
 
