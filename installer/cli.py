@@ -2394,8 +2394,12 @@ def _install_body(console, deps, st, args, input_fn, cards, steps, *, repairing=
         data = f"  Version:   {result['cursor']}"
         # Only a repair says it: an install that goes on after a stop is still the first one,
         # and a first baseline is the data itself, not newer data.
-        first = result.get("mode") == "baseline" and not st.cursor_present
-        newer = brought_up_to_date(result) if repairing and not first else None
+        # A baseline that was asked for is said by any run.
+        baseline = result.get("mode") == "baseline"
+        forced = baseline and args.force_baseline
+        first = baseline and not st.cursor_present
+        says = forced or (repairing and not first)
+        newer = brought_up_to_date(result, forced=forced) if says else None
         if newer:
             data += f"\n  Data:      {newer}"
     retiring = _retiring_line(result)

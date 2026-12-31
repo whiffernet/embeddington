@@ -1860,7 +1860,7 @@ def _repaired(argv, result, state=ALL_GOOD):
     deps = {**make_deps(Recorder(state=state)), "run_import": lambda *_a, **_k: result}
     assert cli.main(argv, console=con, deps=deps, input_fn=lambda: "r") == 0
     lines = con.export_text().splitlines()
-    return [line.strip() for line in lines if "Your data was brought" in line]
+    return [line.strip() for line in lines if "Your data was" in line]
 
 
 @pytest.mark.parametrize("argv", [["--repair", "--yes"], []], ids=["repair", "menu"])
@@ -1883,6 +1883,27 @@ def test_a_first_install_does_not_say_its_data_was_brought_up_to_date():
     first = {"mode": "baseline", "applied": 1, "cursor": "abc"}
     assert _repaired(["--yes"], first, state=FRESH) == []
     assert _repaired(["--repair", "--yes"], first, state=FRESH) == []
+
+
+CURSOR_LOST = replace(ALL_GOOD, cursor_present=False)  # and the stores are full
+
+
+@pytest.mark.parametrize(
+    "argv, state",
+    [
+        (["--repair", "--yes", "--force-baseline"], ALL_GOOD),
+        (["--force-baseline"], ALL_GOOD),  # the menu's Repair
+        (["--repair", "--yes", "--force-baseline"], CURSOR_LOST),
+        (["--yes", "--force-baseline"], CURSOR_LOST),  # what the refusal without the flag advises
+    ],
+    ids=["repair", "menu", "repair-cursor-lost", "install-cursor-lost"],
+)
+@pytest.mark.parametrize("applied, updates", [(0, ""), (1, " (1 update)"), (2, " (2 updates)")])
+def test_a_forced_baseline_is_a_restore_and_no_newer_data(argv, state, applied, updates):
+    """It can be the same baseline again."""
+    result = {"mode": "baseline", "applied": applied, "cursor": "abc"}
+    line = f"Data:      Your data was restored from the baseline{updates}."
+    assert _repaired(argv, result, state=state) == [line]
 
 
 @pytest.mark.parametrize("mode", ["diffs", "baseline"])
