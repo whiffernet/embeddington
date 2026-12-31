@@ -238,6 +238,22 @@ def test_releases_install_gives_one_row_per_held_release(ctx_factory, stores):
     assert rows[0].types == [("tool", 2)]
 
 
+def test_who_left_during_one_count_of_a_release_waits_for_no_other(ctx_factory, monkeypatch):
+    """Three counts and two queries for each release could take minutes."""
+    asked, reader = [], reading.Reader()
+
+    class Store:
+        def __getattr__(self, name):
+            return lambda *_args, **_how: asked.append(name) or reader.leave()
+
+    held = SimpleNamespace(held={"alpha": None, "beta": None})
+    monkeypatch.setattr(release_changes, "load_state", lambda _ctx: held)
+    monkeypatch.setattr(release_changes, "connect_stores", lambda *_a, **_k: (0, Store(), Store()))
+    with pytest.raises(reading.Left):
+        metrics.collect(reader.context(ctx_factory(run=_stack_run())), disk_usage=_disk)
+    assert asked == ["count_points_in_release"]
+
+
 def test_metrics_json_is_one_document(ctx_factory, stores):
     doc = metrics.collect(ctx_factory(run=_stack_run()), disk_usage=_disk)
     again = json.loads(json.dumps(doc))

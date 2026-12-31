@@ -5,9 +5,9 @@ section that can't be read is ``None`` in the document, and its error card sits 
 ``unavailable``. Everything is read-only. Containers and volumes come from the container
 runtime through ``ctx.run`` (``docker stats``, ``docker inspect`` for each container's own
 memory limit, ``docker info`` and ``docker system df -v``); the graph counts
-come from the same stores the release verbs use (``release_changes.connect_stores`` and
-``consumer.releases.stores.count_release``); free disk is ``shutil.disk_usage``. Every command
-and every store call has a time limit (`installer.engine.reading`).
+come from the same stores the release verbs use (``release_changes.connect_stores``);
+free disk is ``shutil.disk_usage``. Every command and every store call has a time limit
+(`installer.engine.reading`), and before each store call `EngineContext.go_on` may end it all.
 """
 
 from __future__ import annotations
@@ -244,7 +244,6 @@ def read_graph(ctx) -> list[GraphCounts]:
         SetupError: EMB-33 without a usable password, EMB-92 for a damaged release state.
         Exception: Whatever the stores raise when they don't answer.
     """
-    from consumer.releases import stores
 
     def ask(question, *args, **how):
         ctx.go_on()
@@ -255,13 +254,12 @@ def read_graph(ctx) -> list[GraphCounts]:
     if state is not None and state.held:
         rows = []
         for name in sorted(state.held):
-            found = ask(stores.count_release, qdrant, arango, name)
             rows.append(
                 GraphCounts(
                     name,
-                    found.points,
-                    found.entities,
-                    found.edges,
+                    ask(qdrant.count_points_in_release, name),
+                    ask(arango.count_entities_tagged, name),
+                    ask(arango.count_edges_with_release, name),
                     ask(arango.counts_by_type, TOP, release=name),
                     ask(arango.counts_by_predicate, TOP, release=name),
                 )
