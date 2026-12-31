@@ -15,11 +15,13 @@ Every mode that is a run first writes ``pid-PID`` there, so the test can end it.
     deaf              count each SIGTERM in ``asked`` and go on, then ``wait``
     ending            on SIGTERM print a result and end, as a run at its very end does
     family            start a process that writes ``child-asked`` when it gets SIGTERM, ``wait``
+    approve           approve a change of its own, note how that went in ``approved``, ``wait``
     heir              what ``family`` starts
     ignore-go         wait 60 s at most; what ``leave`` leaves behind
     write-on          what ``noisy`` leaves behind: write, and count the rounds in ``rounds``
 """
 
+import dataclasses
 import json
 import os
 import signal
@@ -76,6 +78,23 @@ def write_on():
         time.sleep(0.05)
 
 
+def approve():
+    """Approve a change that does nothing, as a run that has a person to ask would."""
+    from installer.engine import changes, pending
+    from tests.installer.engine.conftest import FakeChange
+
+    changes.REGISTRY[FakeChange.kind] = FakeChange()
+    ctx = EngineContext.production(FOLDER)
+    ctx = dataclasses.replace(ctx, interactive=True)
+    try:
+        proposal = pending.propose(ctx, FakeChange.kind, {}, why="w")
+        said = pending.apply_prepared(ctx, pending.prepare_approval(ctx, proposal.id)).status
+    except Exception as exc:  # noqa: BLE001 - the test shows it
+        said = repr(exc)
+    (FOLDER / "approved.tmp").write_text(said)
+    (FOLDER / "approved.tmp").rename(FOLDER / "approved")
+
+
 def main(mode, *args):
     """Be the process ``mode`` names."""
     if mode == "ignore-go":
@@ -109,6 +128,8 @@ def main(mode, *args):
         left = subprocess.Popen([sys.executable, __file__, "heir"])
         (FOLDER / f"pid-{left.pid}").touch()
         until("heir-up")
+    if mode == "approve":
+        approve()
     if mode == "deaf":
 
         def count(*_args):

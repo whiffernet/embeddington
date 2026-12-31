@@ -220,6 +220,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   It needs a terminal; without one it exits 3 and prints what to run. An id nobody
   proposed is [EMB-81](troubleshooting.md#emb-81). Where `embeddington` isn't on your `PATH`
   yet, the messages that ask you to run this give its full path.
+  While an install or update runs in the background it applies nothing: it stops with
+  [EMB-94](troubleshooting.md#emb-94), and the change still waits.
 - `embeddington reject ID` (`--json`): drop a waiting change without applying it.
 - `embeddington errors` (`--json`): the most recent error cards, newest first.
 - `embeddington history` (`--limit N`, `--json`): your recent installs and updates, newest

@@ -4,7 +4,9 @@ Real processes, real locks and signals, a stand-in command (`background_standin.
 installer flow runs. Secrets here are CANARY words, never key-shaped literals.
 """
 
+import argparse
 import contextlib
+import dataclasses
 import errno
 import fcntl
 import gc
@@ -23,8 +25,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from installer import background
-from installer.engine import history
+from installer import background, path_shim
+from installer.engine import history, pending, verbs
 from installer.errors import SetupError
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -880,3 +882,57 @@ def test_a_real_update_that_is_stopped_closes_its_step_and_is_in_the_history(run
     assert gone["last_line"] == "Stopped. Run it again when you're ready."
     [entry] = history.read(runs.state)
     assert (entry["flow"], entry["stopped"]) == ("update", True)
+
+
+# --- a change that a person approves beside it ---------------------------------------------
+
+
+def _approved(ctx):
+    """Approve ``fake-thing`` in ``ctx``, as the app does."""
+    proposal = pending.propose(ctx, "fake-thing", {"a": "1"}, why="w")
+    prepared = pending.prepare_approval(ctx, proposal.id)
+    return proposal, lambda: pending.apply_prepared(ctx, prepared)
+
+
+@pytest.mark.parametrize("flow", ["install", "update"])
+def test_nothing_is_approved_beside_a_run(runs, fake, flow):
+    ctx = runs.ctx(interactive=True)
+    proposal, apply = _approved(ctx)
+    runs.start("wait", flow=flow)
+    runs.up()
+    with pytest.raises(SetupError) as err:
+        apply()
+    assert err.value.code == "EMB-94"
+    assert f"An {flow} is running in the background. Nothing was changed." in err.value.friendly
+    assert path_shim.own_command("stop", "--background") in err.value.fix
+    assert path_shim.own_command("status") in err.value.fix
+    assert fake.applied == [] and pending.get(ctx, proposal.id) == proposal  # it still waits
+    runs.go()
+    runs.over()
+    assert apply().status == "applied"
+
+
+def test_the_approve_command_says_so_and_leaves_it_waiting(runs, fake):
+    ctx = dataclasses.replace(runs.ctx(interactive=True), input_fn=lambda *_: "y")
+    proposal, _ = _approved(ctx)
+    runs.start("wait")
+    runs.up()
+    code = verbs.approve_verb(argparse.Namespace(id=proposal.id, json=False), ctx)
+    assert code == 1 and "EMB-94" in ctx.console.file.getvalue()
+    assert fake.applied == [] and pending.get(ctx, proposal.id).status == "pending"
+
+
+def test_a_run_is_not_in_its_own_way(runs):
+    """In a real process that `start` started, which holds the lock while it approves."""
+    runs.start("approve")
+    until(lambda: (runs.box / "approved").exists(), "the run's own approval")
+    assert runs.read()["state"] == "running"
+    assert (runs.box / "approved").read_text() == "applied"
+
+
+def test_an_approval_goes_on_where_a_run_cannot_be_told(runs, fake):
+    """As in the app: a person is there, and a change of releases still has its own lock."""
+    (runs.state / "background").mkdir(parents=True)
+    (runs.state / "background" / "run.lock").symlink_to("run.lock")
+    _, apply = _approved(runs.ctx(interactive=True))
+    assert apply().status == "applied"
