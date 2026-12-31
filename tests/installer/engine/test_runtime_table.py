@@ -19,10 +19,13 @@ from installer import docker_case, docker_ladder, docker_probe, state, status
 from installer.engine import appliers, plan
 from installer.errors import SetupError
 from tests.installer.engine.made_up import (
+    CLOSED,
     HERE,
     HOME,
     LEFT,
+    RUNS,
     Docker,
+    World,
     brings,
     every,
 )
@@ -229,6 +232,35 @@ def test_5_the_plan_and_the_wizard_say_the_words_of_the_table():
     all_of(broken)
 
 
+def use_reason(world):
+    """What the plan says about using what is there."""
+    return next(o["reason"] for o in question(world)[0] if o["value"] == "use")
+
+
+def test_the_plan_says_only_how_to_select_a_runtime_that_runs():
+    world = World("linux", (("docker-engine", RUNS),), chosen="far")
+    assert use_reason(world) == (
+        "it's running, but docker is set to use something else: "
+        "select it with `docker context use default`"
+    )
+
+
+def test_the_plan_says_what_would_have_to_be_somewhere_else():
+    without = World("linux", (("docker-engine", CLOSED),), "missing")
+    assert use_reason(without).endswith("Choose this if you have the command somewhere else")
+    assert use_reason(World("linux", ())).endswith("Choose this if you have one somewhere else")
+
+
+@pytest.mark.parametrize(
+    ("runtime", "refuses"),
+    [(("docker-engine", "refuses"), True), (("podman", "linked refuses"), False)],
+)
+def test_only_docker_engine_refuses_a_user_who_is_not_in_its_group(runtime, refuses):
+    """An install of Docker Engine counts as done then, which a refusing Podman must not mean."""
+    found = docker_probe.find_runtimes(computer(World("linux", (runtime,))))
+    assert any(rt.refuses_user for rt in found) is refuses
+
+
 def test_5_status_says_it_too():
     broken = []
     for world in off():
@@ -321,12 +353,14 @@ def test_answers_of_a_stopped_install_still_go_somewhere():
         offered = [o["value"] for o in options]
         for name in mine:
             means = plan._as_it_is_now(doc, "runtime", f"install:{name}")
-            if means == "use":
+            if means == "use" and "use" in offered:
                 # Without Homebrew nothing installs it; the wizard then says what is missing.
                 if world.brew and world.at(name) not in HERE and question(world)[1] != "use":
                     broken.append((str(world), name, "became use"))
                 continue
             if means not in offered:
+                if means != f"install:{name}":
+                    broken.append((str(world), name, f"became {means}, which isn't offered"))
                 # Refused with the choices: nothing can install it, and nothing is here to use.
                 if world.brew or "use" in offered:
                     broken.append((str(world), means, offered))

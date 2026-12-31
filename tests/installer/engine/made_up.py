@@ -75,7 +75,7 @@ PODMAN = ("podman-user", "podman-system", "podman-machine")
 
 
 # With three runtimes on one computer, the kinds that two show already are left out.
-_WITH_TWO_OTHERS = {"rootless": ("home", "home runs", LEFT), "podman": (CLOSED,)}
+_WITH_TWO_OTHERS = {"rootless": ("home", LEFT), "podman": (CLOSED,)}
 
 
 def can_be(runtimes):
@@ -340,6 +340,8 @@ class World:
                         wrong.append(f"{shown} isn't here")
         if "Docker is running" in text and "refuses" not in (self.at("docker-engine") or ""):
             wrong.append("no Docker runs and refuses")
+        if "the socket of Docker Engine" in text and not self.at("docker-engine"):
+            wrong.append("that socket isn't Docker Engine's")
         for command in re.findall(r"`([^`]+)`", text):
             if not self.can_run(command, text):
                 wrong.append(f"`{command}` can't be run")
