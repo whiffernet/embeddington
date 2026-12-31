@@ -53,6 +53,18 @@ def place_in(state_dir: Path) -> Path:
     return Path(state_dir) / "background"
 
 
+def answers_kept(state_dir: Path) -> Path:
+    """Return where an install in the background keeps the answers it was started with.
+
+    Args:
+        state_dir: The install's state directory.
+
+    Returns:
+        ``<state_dir>/background/answers.json``.
+    """
+    return place_in(state_dir) / "answers.json"
+
+
 def folder(state_dir: Path) -> Path:
     """Return the background run's folder, made private.
 
@@ -427,7 +439,7 @@ def _go_on_with(place: Path, flow: str | None) -> str:
     """The command that starts a stopped run again: with its own answers, for an install."""
     if flow == "update":
         return path_shim.own_command("update", "--background")
-    answers = place / "answers.json"
+    answers = answers_kept(place.parent)
     if answers.is_file():
         return path_shim.own_command("install", "--answers", str(answers), "--background")
     return path_shim.own_command("install")

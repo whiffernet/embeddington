@@ -911,6 +911,15 @@ def _say_left_out(job, left_out):
         job.receipt.append(f"Left out of your answers, as it isn't asked here: {why}.")
 
 
+def _say_defaults(job, answers):
+    """Receipt, in one line, the questions that took their default for want of an answer."""
+    unused = {_TIME_ANSWER} if answers.get("updates") == "off" else set()
+    open_ones = sorted(set(answers) - set(job.given) - unused)
+    if open_ones:
+        named = ", ".join(f"{qid} ({answers[qid]})" for qid in open_ones)
+        job.receipt.append(f"Your answers had none for these, so the default was used: {named}.")
+
+
 def check_folder(ctx, answers, given):
     """Check that a given ``install_dir`` is this clone; this never moves or clones.
 
@@ -1517,7 +1526,7 @@ def _status(ctx, steps, run, job):
         return None
 
 
-def apply_install(ctx, plan, answers, *, deps=None, on_step=None):
+def apply_install(ctx, plan, answers, *, deps=None, on_step=None, kept=False):
     """Carry out a set of answers: just-do-it work runs, the rest waits for a person.
 
     The wizard runs unattended (``embeddington-setup --yes``): ``--update`` for
@@ -1557,6 +1566,8 @@ def apply_install(ctx, plan, answers, *, deps=None, on_step=None):
             Tests inject stubs here.
         on_step: Optional callable(step, state, detail) told as each wizard step starts
             and ends (see `installer.engine.progress`); passed to ``cli.main``.
+        kept: The answers were kept from when the run was started, maybe by another shell,
+            which may have asked other questions: the receipt names those that had no answer.
 
     Returns:
         The ``install-result`` document: ``schema``, ``kind``, ``ok``, ``exit_code`` (0
@@ -1572,6 +1583,8 @@ def apply_install(ctx, plan, answers, *, deps=None, on_step=None):
     check_folder(ctx, answers, given)
     job = _Job(ctx, given)
     _say_left_out(job, getattr(answers, "left_out", None))
+    if kept:
+        _say_defaults(job, answers)
     mode = answers.get("mode")
     argv = {"update": ["--update", "--yes"], "repair": ["--repair", "--yes"]}.get(mode, ["--yes"])
     steps, run, log = _wizard_steps(ctx, argv, deps)

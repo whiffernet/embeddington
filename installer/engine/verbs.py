@@ -471,7 +471,12 @@ def install_answers_verb(args, ctx, *, deps=None):
         try:
             doc, answers = _checked_answers(args, ctx)
             result = plan.apply_install(
-                ctx, doc, answers, deps=deps, on_step=progress.from_env(ctx.env, now=ctx.now)
+                ctx,
+                doc,
+                answers,
+                deps=deps,
+                on_step=progress.from_env(ctx.env, now=ctx.now),
+                kept=args.answers == str(background.answers_kept(ctx.state_dir())),
             )
         except SetupError as err:
             failure = err
@@ -516,7 +521,7 @@ def install_background_verb(args, ctx):
             given = {k: v for k, v in answers.items() if k in answers.given} | answers.left_out
             if "install_dir" in given:  # it may be relative to the folder this shell is in
                 given["install_dir"] = str(ctx.repo_root)
-            copy = background.place_in(ctx.state_dir()) / "answers.json"
+            copy = background.answers_kept(ctx.state_dir())
 
             def keep(_place):
                 with os.fdopen(background.fresh(copy), "w", encoding="utf-8") as f:

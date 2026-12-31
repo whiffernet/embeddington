@@ -19,6 +19,7 @@ from rich.console import Console
 
 from consumer import state_paths
 from installer import (
+    background,
     cli,
     command,
     cron,
@@ -1403,6 +1404,58 @@ def test_an_answer_that_another_shell_does_not_ask_for_is_left_out(box, claude, 
         assert qid in said[0]
     if not claude:
         assert "Claude Code wasn't found" in said[0]
+
+
+def kept_answers(b, **answers):
+    """The answers a run in the background keeps for the run that goes on after it."""
+    copy = background.folder(b.ctx.state_dir()) / "answers.json"
+    copy.write_text(json.dumps(answers))
+    return str(copy)
+
+
+def defaults_named(receipt):
+    return [line for line in receipt if "the default was used" in line]
+
+
+def test_the_receipt_names_the_defaults_that_the_kept_answers_leave_open(box, monkeypatch, capsys):
+    """The first shell didn't find Claude Code, so nobody was asked; this one connects it."""
+    b = box()
+    kept = kept_answers(b, runtime="use", updates="off", path_entry="no")
+    asked = {q["id"]: q["default"] for q in plan_doc(b)["questions"]}
+    assert asked["claude_code"] == "yes"
+    answers_main(b, monkeypatch, ["install", "--answers", kept, "--json"])
+    said = defaults_named(json.loads(capsys.readouterr().out)["receipt"])
+    open_ones = set(asked) - {"runtime", "updates", "path_entry"}
+    assert len(said) == 1 and "claude_code (yes)" in said[0]
+    for qid in open_ones - {"updates_time"}:
+        assert f"{qid} ({asked[qid]})" in said[0]
+    assert "updates_time" not in said[0]  # there is no nightly update to have a time
+    for qid in ("runtime", "updates (", "path_entry"):
+        assert qid not in said[0]
+
+
+def test_a_nightly_time_nobody_gave_is_named(box, monkeypatch, capsys):
+    b = box()
+    answers_main(b, monkeypatch, ["install", "--answers", kept_answers(b, updates="on"), "--json"])
+    said = defaults_named(json.loads(capsys.readouterr().out)["receipt"])
+    assert "updates_time (" in said[0]
+
+
+def test_kept_answers_that_answer_everything_name_no_default(box, monkeypatch, capsys):
+    b = box()
+    everything = {q["id"]: q["default"] for q in plan_doc(b)["questions"]}
+    argv = ["install", "--answers", kept_answers(b, **everything), "--json"]
+    answers_main(b, monkeypatch, argv)
+    assert defaults_named(json.loads(capsys.readouterr().out)["receipt"]) == []
+
+
+def test_answers_a_person_just_gave_name_no_default(box, monkeypatch, capsys, tmp_path):
+    """Only what comes from an earlier run can surprise; the plan was just read otherwise."""
+    b = box()
+    own = tmp_path / "answers.json"
+    own.write_text('{"updates": "off"}')
+    answers_main(b, monkeypatch, ["install", "--answers", str(own), "--json"])
+    assert defaults_named(json.loads(capsys.readouterr().out)["receipt"]) == []
 
 
 def test_an_answer_for_claude_desktop_is_left_out_where_it_is_not_found(box):

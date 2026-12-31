@@ -125,7 +125,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   `--answers`. Answers that don't match the plan are [EMB-73](troubleshooting.md#emb-73).
   `claude_code`, `claude_desktop` and `path_entry` are only asked where they apply, which can
   differ between two shells. An answer to one that isn't asked is left out, and a line of the
-  `receipt` says so.
+  `receipt` says so. A question without an answer takes its default. After a run with
+  `--background`, a line of the `receipt` names those questions and their defaults.
   On a finished install, `--answer mode=repair` repairs it without asking anything. Your data
   stays and is brought up to date, as in an update. It is what **Repair** in
   [the app](app.md#the-tabs) runs.
