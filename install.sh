@@ -800,6 +800,7 @@ install_folder() {
 # ask_run_is_going FOLDER — prints the run-started document when the install in FOLDER says
 # a background run is going. The install's own Python and code answer, so the lock and the
 # state folder are read in one place (installer/background.py, consumer/state_paths.py).
+# For a run in a terminal or in the app it prints one whose "beside" names that run.
 ask_run_is_going() {
   PYTHONPATH="$1:$1/src" "$1/.venv/bin/python" -P - <<'EMB_GOING'
 import os
@@ -809,7 +810,11 @@ from consumer import state_paths
 from installer import background
 from installer.engine import jsonout
 
-started = background.going(state_paths.resolve_state_dir(os.environ, Path.home()))
+state = state_paths.resolve_state_dir(os.environ, Path.home())
+started = background.going(state)
+if not started and hasattr(background, "going_in_front"):  # an older version has none
+    beside = background.going_in_front(state)
+    started = {"schema": 1, "kind": "run-beside", "beside": beside} if beside else None
 if started:
     jsonout.emit(started)
 EMB_GOING
@@ -994,6 +999,13 @@ take_build_lock "$DIR"
 # Answered here, at once: nothing in the running install is touched or needed again. An
 # exit code of 0, with or without --background: what was asked for is being done.
 if run_is_going "$DIR"; then
+  # Nobody can follow or stop that one from here, so this isn't "being done" for a caller.
+  BESIDE="$(printf '%s' "$RUN_STARTED" | "$PY" -I -c \
+    'import json, sys; print(json.load(sys.stdin).get("beside") or "")' 2>/dev/null)" || BESIDE=""
+  if [ -n "$BESIDE" ]; then
+    fail EMB-94 "$BESIDE I'm leaving $DIR as it is." \
+      "Wait until it has ended, or stop it with Ctrl-C in its terminal, then re-run."
+  fi
   say "An install or update is already running, so I'm leaving $DIR as it is."
   own_command="$(printf '%q' "$DIR/.venv/bin/embeddington")"
   say "  To see how it is going: $own_command status"

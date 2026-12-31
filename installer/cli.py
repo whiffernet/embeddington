@@ -1462,6 +1462,17 @@ _run_notes = {}
 
 
 def _recorded(flow, deps, on_step, run):
+    """`_run_recorded`, with the install held for the whole run (`installer.background`).
+
+    A run that is refused because another one is going never began, so the history has none.
+    """
+    from installer import background
+
+    with background.in_front(_state_dir(), os.environ, flow):
+        return _run_recorded(flow, deps, on_step, run)
+
+
+def _run_recorded(flow, deps, on_step, run):
     """Run ``run(deps, on_step)`` and add one entry to the run history, however it ends.
 
     The proof of life and ``on_step`` are wrapped so the entry carries the counts when the

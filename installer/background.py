@@ -10,6 +10,10 @@ life, so "running" is never read from a process id and a killed run can't look a
 
 Looking at that lock takes it for an instant, which a start would take for a run. So starting
 and reading each hold a lock on the folder itself while they do it.
+
+A run in a terminal, or one that the app or the nightly schedule starts, has no such
+description: whoever started it follows it. It holds ``terminal.lock`` for its whole life
+(`in_front`), so that nothing else changes the install beside it.
 """
 
 from __future__ import annotations
@@ -39,6 +43,9 @@ TAIL_BYTES = 65_536
 _LINE_LIMIT = 200
 # Seconds between two looks at whether a run that was asked to stop has ended.
 _LOOK_EVERY = 0.1
+_IN_FRONT = "terminal.lock"
+# The folders whose ``terminal.lock`` this process holds.
+_ours: set[Path] = set()
 
 
 def place_in(state_dir: Path) -> Path:
@@ -118,10 +125,10 @@ def _text(value: object) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _description(place: Path) -> dict:
-    """What ``run.lock`` says about the run, or nothing."""
+def _description(place: Path, lock: str = "run.lock") -> dict:
+    """What the lock file says about the run, or nothing."""
     try:
-        doc = json.loads((place / "run.lock").read_bytes())
+        doc = json.loads((place / lock).read_bytes())
     except (OSError, ValueError, RecursionError):
         return {}
     return doc if isinstance(doc, dict) else {}
@@ -149,7 +156,8 @@ def start(
 
     Raises:
         SetupError: The folder can't be written or the program can't be started. Anything
-            else ``prepare`` raises comes through as it is.
+            else ``prepare`` raises comes through as it is. EMB-94 beside a run that isn't in
+            the background: nobody could follow that one from here.
     """
     state_dir = ctx.state_dir()
     try:
@@ -162,6 +170,7 @@ def start(
                 except BlockingIOError:
                     going = _text(_description(place).get("flow"))
                     return _started(state_dir, going, already_running=True)
+                _refuse_beside_one_in_front(place, "Nothing was started.")
                 if prepare is not None:
                     prepare(place)
                 _spawn(ctx, place, lock, flow, command)
@@ -199,8 +208,92 @@ def going(state_dir: Path) -> dict | None:
     return None
 
 
+def going_in_front(state_dir: Path) -> str | None:
+    """Say that another process runs an install or update that isn't in the background.
+
+    Args:
+        state_dir: The install's state directory. Nothing is created in it.
+
+    Returns:
+        One sentence that names the run, or None when none is going or that can't be told.
+    """
+    place = place_in(state_dir)
+    try:
+        with contextlib.suppress(OSError), _gate(place, fcntl.LOCK_SH):
+            _refuse_beside_one_in_front(place, "")
+    except SetupError as err:
+        return err.friendly.strip()
+    return None
+
+
+@contextlib.contextmanager
+def in_front(state_dir: Path, env: Mapping[str, str], flow: str) -> Iterator[None]:
+    """Hold the install for a run that isn't in the background, for as long as it lasts.
+
+    A run inside a run, and the background run itself, hold it already. Where nothing can be
+    locked, the run goes on without: what it can't write it says itself.
+
+    Args:
+        state_dir: The install's state directory; its ``background`` folder is made if missing.
+        env: The run's environment, as in `refuse_beside`.
+        flow: ``install`` or ``update``.
+
+    Yields:
+        Nothing.
+
+    Raises:
+        SetupError: EMB-94 beside another run, before anything is done.
+    """
+    lock, key = None, place_in(state_dir).resolve()
+    if key not in _ours and not _is_the_run(key, state_dir, env):
+        with contextlib.suppress(OSError):
+            place = folder(state_dir)
+            with _gate(place, fcntl.LOCK_EX):
+                _refuse_beside_any(place, "Nothing was changed.")
+                lock = os.open(place / _IN_FRONT, os.O_RDWR | os.O_CREAT, 0o600)
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    os.ftruncate(lock, 0)
+                    os.write(lock, json.dumps({"flow": flow}).encode())
+                    _ours.add(key)
+                except OSError:
+                    os.close(lock)
+                    lock = None
+    try:
+        yield
+    finally:
+        if lock is not None:
+            _ours.discard(key)
+            os.close(lock)
+
+
+def _is_the_run(place: Path, state_dir: Path, env: Mapping[str, str]) -> bool:
+    """Whether this process is the background run: that carries its progress file."""
+    steps = env.get(progress.ENV_VAR)
+    return steps in {str(at / "progress.jsonl") for at in (place, place_in(state_dir))}
+
+
+def _refuse_beside_one_in_front(place: Path, untouched: str) -> None:
+    """Raise EMB-94 while another process holds ``terminal.lock``. Call it inside `_gate`."""
+    if place.resolve() in _ours:
+        return
+    try:
+        if not _held(place, _IN_FRONT):
+            return
+    except FileNotFoundError:
+        return
+    flow = _text(_description(place, _IN_FRONT).get("flow"))
+    called = {"install": "An install", "update": "An update"}.get(flow, "A run")
+    raise SetupError(
+        "EMB-94",
+        f"{called} is already running on this computer. {untouched}",
+        "Wait until it has ended, then run this again. If it runs in another terminal, you can "
+        "stop it there with Ctrl-C.",
+    )
+
+
 def refuse_beside(state_dir: Path, env: Mapping[str, str], *, untouched: str) -> None:
-    """Refuse a change while an install or update goes on in the background.
+    """Refuse a change while another process installs or updates, in the background or not.
 
     Args:
         state_dir: The install's state directory. Nothing is created in it.
@@ -213,15 +306,22 @@ def refuse_beside(state_dir: Path, env: Mapping[str, str], *, untouched: str) ->
         OSError: When it can't be told whether one is going.
     """
     place = place_in(state_dir)
-    if env.get(progress.ENV_VAR) == str(place / "progress.jsonl"):
+    if _is_the_run(place, state_dir, env):
         return
-    try:
+    with contextlib.suppress(FileNotFoundError, NotADirectoryError):  # there never was a run
         with _gate(place, fcntl.LOCK_SH):
-            if not _held(place):
-                return
-            flow = _text(_description(place).get("flow"))
-    except (FileNotFoundError, NotADirectoryError):
-        return  # there never was a run
+            _refuse_beside_any(place, untouched)
+
+
+def _refuse_beside_any(place: Path, untouched: str) -> None:
+    """Raise EMB-94 beside a run of either kind. Call it inside `_gate`."""
+    _refuse_beside_one_in_front(place, untouched)
+    try:
+        if not _held(place):
+            return
+    except FileNotFoundError:
+        return
+    flow = _text(_description(place).get("flow"))
     called = {"install": "An install", "update": "An update"}.get(flow, "A run")
     raise SetupError(
         "EMB-94",
@@ -446,14 +546,14 @@ def _go_on_with(place: Path, flow: str | None) -> str:
     return path_shim.own_command("install")
 
 
-def _held(place: Path) -> bool:
+def _held(place: Path, lock: str = "run.lock") -> bool:
     """Whether a run holds the lock.
 
     Raises:
-        OSError: When that can't be told: ``run.lock`` is there and can't be opened, or it
+        OSError: When that can't be told: the lock file is there and can't be opened, or it
             isn't there.
     """
-    fd = os.open(place / "run.lock", os.O_RDONLY)
+    fd = os.open(place / lock, os.O_RDONLY)
     try:
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
     except BlockingIOError:
