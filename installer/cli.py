@@ -380,6 +380,13 @@ def _own_edits(ctx, *, pulled=False):
     )
 
 
+def _git_pull(ctx):
+    """Bring the newest published version, as `pull.newest` does."""
+    from installer.engine import pull
+
+    return pull.newest(ctx)
+
+
 def _left_behind(ctx):
     """The files of a pull that stopped halfway, as `halfway.left_behind` names them."""
     from installer.engine import halfway
@@ -699,10 +706,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
             ),
             running=lambda: state.running_services(run, repo_root),
         ),
-        # With `pull.rebase` on, git would refuse to pull when any file in the clone is edited.
-        "git_pull": lambda _c: run(
-            ["git", "-C", str(repo_root), "pull", "--ff-only", "--no-rebase"]
-        ),
+        "git_pull": lambda _c: _git_pull(_engine_context(repo_root, args, run)),
         "own_edits": lambda **how: _own_edits(_engine_context(repo_root, args, run), **how),
         "left_behind": lambda: _left_behind(_engine_context(repo_root, args, run)),
         "finish_halfway": lambda: _finish_halfway(_engine_context(repo_root, args, run)),
@@ -1501,6 +1505,8 @@ def _update_steps(console, deps, args, input_fn, cards, on_step=None, on_receipt
 
 def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     """The update steps proper: each frame to ``steps``, the receipt to ``on_receipt``."""
+    from installer.engine.pull import Refused
+
     steps.begin("code")
     _load_the_program()
     pre, earlier = deps["git_head"](), deps["left_behind"]()
@@ -1516,7 +1522,11 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
         pulled = _settled_halfway(pre, earlier, stopped, kept, console, deps)
         _take_back_offer(deps)
     elif not said and not _said_what_stopped(kept, console, deps, steps):
-        kept.print("[yellow]git pull failed (local changes?) — updating what I can.[/yellow]")
+        if isinstance(pull, Refused):
+            line = f"git pull failed: {pull.err} Your data is still updated."
+            kept.print(line, style="yellow", markup=False, emoji=False, soft_wrap=True)
+        else:
+            kept.print("[yellow]git pull failed (local changes?) — updating what I can.[/yellow]")
     # [] when the pull failed or moved nothing. What an earlier update left counts as well: it may
     # have moved the commit already, and then stopped.
     changed = [*deps["git_changed_files"](pre), *(earlier if pulled else ())]

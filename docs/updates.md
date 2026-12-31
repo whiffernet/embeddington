@@ -41,7 +41,7 @@ and installs nothing; `embeddington update` does that.
 
 ## When you edited files in the install folder
 
-An update brings new code with `git pull`, and git doesn't overwrite your edits. Edits in files
+An update brings new code with git, and doesn't overwrite your edits. Edits in files
 the new version leaves alone stop nothing and stay in effect. If you edited a file that it changes
 too, no new code arrives, while your data is still updated. The update then says so
 ([EMB-38](troubleshooting.md#emb-38)) and leaves a change waiting for you: approve it with the
@@ -56,6 +56,11 @@ code and takes the change out of Pending.
 have stashed something since, `git stash list` shows which is which. If the update changed the same
 lines, git marks both in the file. Edit it, then run `git add` on it: until you do, no update can
 bring new code.
+
+Sometimes the new version has a file where you have one of your own: one that you added, that you
+staged with `git add`, or that git ignores. Then no new code arrives either, because a plain
+`git pull` can delete the last two without a word. The update names your file; move it out of the
+way, then update again.
 
 Other things in the folder can keep new code out too, such as commits of your own.
 `embeddington update` and `embeddington news` then say what it is and what to do.
@@ -75,10 +80,13 @@ If you deleted or only shortened one of these files yourself, it comes back.
 When it can't tell whether one of these files is yours, it writes nothing over it and names it.
 `embeddington status` and the app name it too, until you have run an update yourself.
 
+Two updates at the same moment take turns while they write the code. If one has to wait longer than
+a minute, it says that another update is still finishing, and goes on with your data.
+
 If git's words name a file `index.lock`, another git command is running in the install folder, or
 one was killed there. When none is running, delete that file, then update again.
 
-If `embeddington` itself no longer starts, two git commands
+If `embeddington` itself no longer starts, a few git commands
 [get you out](troubleshooting.md#embeddington-doesnt-start-since-an-update-stopped-halfway).
 
 ## Each release on its own feed

@@ -68,7 +68,7 @@ fail() { # fail EMB-nn "friendly" "fix"
 # way_out DIR: the fix for a clone that git can't update. -u: a pull that stopped halfway
 # leaves new files, too, and git refuses while they are there. DIR is quoted, so that the
 # command can be pasted: the replacement in quotes and the assignment without, as in
-# json_string.
+# json_string. No git pull: it deletes ignored files without a word.
 way_out() {
   local dir="$1" quote="'" escaped="'\\''"
   case "$dir" in
@@ -77,11 +77,53 @@ way_out() {
       dir="'$dir'"
       ;;
   esac
-  printf '%s %s %s %s' \
-    "cd $dir && git stash push -u && git pull --ff-only, then re-run the installer." \
+  printf '%s %s %s %s %s' \
+    "cd $dir && git stash push -u && git fetch &&" \
+    "git merge --ff-only --no-overwrite-ignore FETCH_HEAD, then re-run the installer." \
     "Your own edits and added files are then in git's stash;" \
     "how to get them back:" \
     "${ANCHOR}embeddington-doesnt-start-since-an-update-stopped-halfway"
+}
+
+# newest_code DIR: git pull --ff-only, unless it would delete a file of theirs without a word.
+# As installer/engine/pull.py, which says why; tests/installer/engine/test_pull.py runs both
+# through one table. The lock is the one an update holds while it writes.
+newest_code() {
+  local git_dir heads new name how=literal below=() lost
+  git_dir=$(git -C "$1" rev-parse --absolute-git-dir) || return 1
+  for name in 1 2 3; do # again when another fetch emptied the file, or added to it
+    git -C "$1" fetch || return 1
+    heads=$(cat "$git_dir/FETCH_HEAD" 2>/dev/null) || heads=""
+    new=$(LC_ALL=C sed -n $'s/\t\t.*//p' <<< "$heads" | sort -u) || return 1
+    [ -n "$heads" ] || new="none, or several"
+    case "$new" in *[!0-9a-f]*) ;; *) break ;; esac
+  done
+  case "$new" in
+    *[!0-9a-f]*)
+      say "git found no version or several. Try again: something else may be fetching in $1."
+      say "If it stays, this shows more than one for a branch:"
+      say "  git config --get-regexp '^branch.*merge$'"
+      return 1 ;;
+    "") # git says why it can't. With an index that it can't write to, and no cleaning up, it
+      # changes nothing.
+      GIT_INDEX_FILE="$git_dir/embeddington-nowhere/index" git -C "$1" -c gc.auto=0 \
+        -c maintenance.auto=false pull --ff-only --no-rebase
+      return ;;
+  esac
+  [ "$(git -C "$1" config --type=bool core.ignoreCase)" = true ] && how=icase,literal
+  while IFS= read -r -d '' name; do below+=(":($how)$name/"); done \
+    < <(git -C "$1" diff-tree -r -z --no-renames --diff-filter=AD --name-only HEAD "$new")
+  {
+    "$PY" -I -c 'import fcntl, os, signal
+signal.signal(signal.SIGALRM, lambda *_: os._exit(75)); signal.alarm(60)
+fcntl.flock(9, fcntl.LOCK_EX)' \
+      || [ $? -ne 75 ] || { say "Another update is still writing in $1."; return 1; }
+    # .git is never in the index: without a name git would list all that is staged.
+    lost=$(git -C "$1" diff-index --cached --no-renames --diff-filter=d --name-only HEAD \
+      -- .git ${below[@]+"${below[@]}"}) || return 1
+    [ -z "$lost" ] || { say "The new version would delete what you staged:" "$lost"; return 1; }
+    git -C "$1" merge --ff-only --no-overwrite-ignore "$new" 9<&-
+  } 9< "$git_dir"
 }
 
 # --- Flags ----------------------------------------------------------------------
@@ -892,8 +934,7 @@ if [ -d "$DIR/.git" ]; then
   else
     say "Existing install found at $DIR — refreshing (the wizard will offer update/repair/uninstall)."
   fi
-  # With pull.rebase on, git would refuse to pull when any file in the clone is edited.
-  if git -C "$DIR" pull --ff-only --no-rebase; then
+  if newest_code "$DIR"; then
     PULL_OUTCOME="ok"
   else
     # Continuing is right — a clone that cannot fast-forward still installs and still
@@ -908,7 +949,7 @@ if [ -d "$DIR/.git" ]; then
     say ""
     say "  !  Could not pull new code — this run uses the code already in $DIR,"
     say "     which is NOT the latest. Whatever is in the way (a local edit, an update"
-    say "     that stopped halfway, a detached HEAD, a diverged branch) shows up in:"
+    say "     that stopped halfway, a detached HEAD, a diverged branch) is named above or in:"
     say ""
     say "         git -C $DIR status"
     say ""

@@ -47,10 +47,15 @@ def published(ctx):
     return pulled
 
 
-def changes(ctx, older, newer):
+def changes(ctx, older, newer, *only):
     """The names of the files that differ between two commits, the added and deleted ones too."""
-    how = ("-r", "-z", "--name-only", "--no-renames")
+    how = ("-r", "-z", "--name-only", "--no-renames", *only)
     return set(git(ctx, "diff-tree", *how, older, newer, exact=True).out.split("\0")) - {""}
+
+
+def added(ctx, older, newer):
+    """The names of the files in ``newer`` that aren't files in ``older``."""
+    return changes(ctx, older, newer, "--diff-filter=A")
 
 
 def meets(names):

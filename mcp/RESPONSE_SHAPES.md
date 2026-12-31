@@ -3,7 +3,7 @@
 **Single source of truth for what every embeddington tool returns.** If you
 consume embeddington (as a registered MCP, by importing the modules, or by
 hand-rolling clients against the same data), diff your assumptions against this
-file. It is versioned with the code, so `git pull` keeps it current.
+file. It is versioned with the code, so an update keeps it current.
 
 - **Current as of:** `v0.14.53` (embeddington repo line — see `CHANGELOG.md` at
   the repo root, which is now the git-tag-synced authority going forward).

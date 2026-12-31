@@ -1109,7 +1109,7 @@ def ours():
 
 def git(cmd, **how):
     assert cmd[0] == "git", cmd
-    if "pull" in cmd and not before:
+    if "fetch" in cmd and not before:
         before.append(ours())
     return run(cmd, **{**how, "env": dict(os.environ)})
 
@@ -1241,9 +1241,10 @@ def test_the_way_out_that_the_docs_describe(ctx, repos, full, tried):
     repos.edit("b")
     repos.write(repos.clone, {"mine": "mine\n"})
     repos.version({"b": "2\n"}, fetch=True)
-    for command in (["stash", "push", "-u"], ["pull", "--ff-only"]):
-        done = run(["git", "-C", str(repos.clone), *command], env=repos.bare)
-        assert done.rc == 0, done.err
+    guide = Path(halfway.__file__).parents[2] / "docs" / "troubleshooting.md"
+    commands = re.search(r"```bash\n(git stash push -u\n.*?)```", guide.read_text(), re.S)[1]
+    done = run(["bash", "-ec", commands], cwd=repos.clone, env=repos.bare)
+    assert done.rc == 0, done.err
     assert repos.as_published() and halfway.left_behind(ctx) == []
     # The stash has the person's own, and what the update left there.
     for source, name in (("stash@{0}", "b"), ("stash@{0}^3", "mine")):

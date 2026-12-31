@@ -934,7 +934,8 @@ def test_an_outdated_clone_is_told_a_way_out_that_takes_new_files_along():
     assert "git stash &&" not in text
     assert text.count("$(way_out ") == text.count("is probably outdated") == 4
     said = _bash(["way_out"], "way_out /my/clone", prelude='ANCHOR="troubleshooting.md#"')
-    assert "cd /my/clone && git stash push -u && git pull --ff-only, then re-run" in said
+    by_hand = "git fetch && git merge --ff-only --no-overwrite-ignore FETCH_HEAD"
+    assert f"cd /my/clone && git stash push -u && {by_hand}, then re-run" in said
     assert "Your own edits and added files are then in git's stash" in said
     link = "troubleshooting.md#embeddington-doesnt-start-since-an-update-stopped-halfway"
     assert link in said
@@ -971,7 +972,7 @@ def test_the_loud_warning_fires_only_on_the_failure_path():
 # writes the real HOME. None of them runs install.sh as a whole file.
 
 _BASH = shutil.which("bash")
-_TOOLS = ("cat", "chmod", "cp", "env", "grep", "head", "mkdir", "rm", "sed", "sh", "tr")
+_TOOLS = ("cat", "chmod", "cp", "env", "grep", "head", "mkdir", "rm", "sed", "sh", "sort", "tr")
 _PLAN_JSON = '{"schema": 1, "kind": "install-plan"}\n'
 # The documented one-liner: the README's, usage()'s and the no-terminal guidance's.
 _ONE_LINER = (
@@ -1024,6 +1025,7 @@ _LAUNCHER = (
     "install_folder",
     "hand_off",
     "way_out",
+    "newest_code",
     "json_string",
     "json_error",
     "on_exit",
@@ -1040,7 +1042,14 @@ case "$1" in
     mkdir -p "$dest/.git" "$dest/installer"
     echo "git chatter on stdout"
     ;;
-  -C) echo "git chatter on stdout" ;;
+  -C)
+    case "$3 $4" in
+      "rev-parse --absolute-git-dir") echo "$2/.git" ;;
+      fetch*) printf '0123abcd\t\tbranch main\n' > "$2/.git/FETCH_HEAD" ;;
+      diff-*) ;;
+      *) echo "git chatter on stdout" ;;
+    esac
+    ;;
   *) exit 1 ;;
 esac
 """
@@ -1881,7 +1890,7 @@ def _a_run_going(state):
 
 
 def _pulled(rig):
-    return any(" pull " in f" {line} " for line in _logged(rig, "git"))
+    return any(" merge --ff-only " in line for line in _logged(rig, "git"))
 
 
 def _answered_at_once(rig, proc, state):
@@ -1974,8 +1983,7 @@ def test_with_no_run_going_the_background_start_pulls_as_always(tmp_path, finish
     assert _document(proc) == {"already_running": False}
     assert _logged(rig, "pythonpath") == ["[]"]  # the question's alone
     assert _pulled(rig)
-    # With `pull.rebase` on, git would refuse a pull with any edit in the clone.
-    assert any(" pull --ff-only --no-rebase" in line for line in _logged(rig, "git"))
+    assert not any(" pull " in line for line in _logged(rig, "git"))
     assert _logged(rig, "venv") and _logged(rig, "pip")
     assert "already running" not in proc.stderr
 

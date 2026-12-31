@@ -151,14 +151,19 @@ connects, see [EMB-55](#emb-55).
 The next update [finishes it by itself](updates.md#when-an-update-stopped-halfway), unless the
 file that was cut off is one that `embeddington` needs to start. Then every command ends in a
 Python error, such as `SyntaxError`, and git has to do it. First settle what stopped the update,
-such as a full disk. Then run these two in the install folder:
+such as a full disk. Then run these in the install folder:
 
 ```bash
 git stash push -u
-git pull --ff-only
+git fetch
+git merge --ff-only --no-overwrite-ignore FETCH_HEAD
 ```
 
-Then run the installer again. It brings the rest up to date.
+If the last one names a file of yours that is in the way, move that out of the way and run it
+again. (`git pull` would delete a file that git ignores, without a word.) If it says
+`Already up to date.` although you had switched to another branch or version, run
+`git switch main` and then the last two again. Then run the installer again. It brings the rest
+up to date.
 
 The first command puts everything that differs from the installed version into git's stash: what
 the update left there, and also your own edits and the files you added. (What git ignores, such as
@@ -310,8 +315,8 @@ Three distinct causes share this code, and `install.sh` tells you which: the
 above the error, and the whole thing is in the run log — fix what it complains about,
 then re-run); or
 the clone is stale and `embeddington-setup` never landed (`cd` into the install dir,
-`git stash push -u && git pull --ff-only`, then re-run). Your own edits and the files you added
-are then in git's stash:
+`git stash push -u && git fetch && git merge --ff-only --no-overwrite-ignore FETCH_HEAD`, then
+re-run). Your own edits and the files you added are then in git's stash:
 [how to get them back](#embeddington-doesnt-start-since-an-update-stopped-halfway).
 
 <a id="emb-15"></a>
@@ -545,6 +550,9 @@ The update leaves a change waiting for you that sets just these edits aside. Run
 `embeddington approve` command from the message: it lists the files before you say yes. Then run
 `embeddington update`. Your other edits stay in effect, and files that git doesn't track are
 never touched.
+
+If the new version needs the place of a file that you added, staged or have git ignore, the update
+names that file and leaves nothing waiting. Move it out of the way yourself, then update again.
 
 The edits go into git's stash. `git stash pop`, run in the install folder, puts them back. It
 takes the newest entry: if you have stashed something since, `git stash list` shows which is which.

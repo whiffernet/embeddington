@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from installer import path_shim
-from installer.engine import cards, code_news, verbs
+from installer.engine import cards, code_news, pull, verbs
 from installer.engine.code_news import News, look
 from installer.errors import SetupError
 from installer.runner import RunResult, run
@@ -282,10 +282,7 @@ def test_an_update_at_the_same_moment(ctx, repos, tmp_path, first):
 
     jobs = {
         "news": lambda: look(ctx),
-        "update": lambda: run(
-            ["git", "-C", str(repos.clone), "pull", "--ff-only", "--no-rebase"],
-            env=repos.env,
-        ),
+        "update": lambda: pull.newest(ctx),
     }
     second = "update" if first == "news" else "news"
     with ThreadPoolExecutor() as pool:
