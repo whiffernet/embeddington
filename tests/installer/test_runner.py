@@ -203,6 +203,11 @@ def test_readings_that_end_while_one_is_starting_end_that_one_too(monkeypatch, h
     assert gone(pid())
 
 
+def test_what_ignores_the_request_to_end_is_killed_within_two_seconds():
+    """The app promises to be gone within three; the tests with a real terminal allow far more."""
+    assert 0 < runner._GRACE <= 2
+
+
 def test_a_helper_that_holds_no_pipe_ends_too(helper):
     """Nothing keeps the reading waiting once the program is gone, but its helper lives on."""
     (*start, outer, name, inner), pid = helper
