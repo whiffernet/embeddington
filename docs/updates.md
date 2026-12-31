@@ -32,6 +32,34 @@ From then on, `embeddington update` does the same job from any directory.
 After a code update your data works immediately; to load new Claude search-tool code,
 reopen Claude Desktop (Claude Code picks it up on its next run).
 
+## See what's new first
+
+`embeddington news` says whether a newer version is out and what it brings: the headlines of the
+changelog lines you don't have yet, and where to read the rest. In
+[the app](app.md#the-tabs) it is **What's new**, on the Updates tab. It looks only when you ask,
+and installs nothing; `embeddington update` does that.
+
+## When you edited files in the install folder
+
+An update brings new code with `git pull`, and git doesn't overwrite your edits. Edits in files
+the new version leaves alone stop nothing and stay in effect. If you edited a file that it changes
+too, no new code arrives, while your data is still updated. The update then says so
+([EMB-38](troubleshooting.md#emb-38)) and leaves a change waiting for you: approve it with the
+`embeddington approve` command it shows, or with **Review** in the app, then update again.
+
+The change sets aside just the edits in those files, with `git stash`, and lists the files before
+you say yes. If you say no, updates don't ask again while the same edits are in the way;
+`embeddington propose edits-aside` does. If you undo the edits yourself, the next update brings the
+code and takes the change out of Pending.
+
+`git stash pop`, run in the install folder, puts the edits back. It takes the newest entry: if you
+have stashed something since, `git stash list` shows which is which. If the update changed the same
+lines, git marks both in the file. Edit it, then run `git add` on it: until you do, no update can
+bring new code.
+
+Other things in the folder can keep new code out too, such as commits of your own.
+`embeddington update` and `embeddington news` then say what it is and what to do.
+
 ## Each release on its own feed
 
 Every release you hold updates from its own feed, on its own, and one that fails stops

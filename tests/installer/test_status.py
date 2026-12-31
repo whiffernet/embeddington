@@ -13,7 +13,7 @@ from rich.console import Console
 
 from installer import background, claude_step, mcp_clients, mcp_env, status
 from installer.claude_step import Registration
-from installer.engine import history
+from installer.engine import edits_change, history
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
 from tests.installer.test_cli import ALL_GOOD, Recorder, make_deps
@@ -81,6 +81,66 @@ def test_healthy_stack_has_nothing_to_fix(tmp_path):
         "network_open": False,
     }
     assert got["fix"] == [] and got["notices"] == []
+
+
+def _stuck(tmp_path, count, waiting=None, why=None):
+    record = {"at": "2020-01-01T00:00:00Z", "pull": "failed"}
+    own_edits = {"own_edits": lambda: (count, waiting, why)}
+    return collect(tmp_path, rec=Recorder(state=UP, update_record=record), overrides=own_edits)
+
+
+@pytest.mark.parametrize(
+    ("waiting", "todo"),
+    [
+        ("edits-aside-0a1b2c", ("approve edits-aside-0a1b2c, then: ", "embeddington update")),
+        (None, ("run: ", "embeddington propose edits-aside")),
+    ],
+)
+def test_edits_that_keep_new_code_out(tmp_path, waiting, todo):
+    got = _stuck(tmp_path, 3, waiting)
+    assert got["updates"]["code_stuck"] == "edits"
+    (line,) = [line for line in got["fix"] if "new code" in line]
+    assert line.startswith("Your own edits in 3 files keep new code out. To set them aside, run: ")
+    assert todo[0] in line and line.endswith(todo[1])
+    assert status.code_line(got) == line
+
+
+def test_the_line_about_edits_is_found_however_it_is_worded(monkeypatch):
+    monkeypatch.setattr(edits_change, "OWN_EDITS", "Edits of yours in ")
+    line = edits_change.keep_out(3)
+    assert line.startswith("Edits of yours in 3 files")
+    assert status.code_line({"fix": ["Something else", line]}) == line
+
+
+@pytest.mark.parametrize(
+    ("why", "todo"),
+    [
+        ("This clone isn't on a branch.", "To see why, run: embeddington news"),
+        (None, "To try again, run: embeddington update"),
+    ],
+    ids=["something else", "offline, or since the edits were set aside"],
+)
+def test_new_code_that_did_not_come_for_another_reason(tmp_path, why, todo):
+    got = _stuck(tmp_path, 0, why=why)
+    assert got["updates"]["code_stuck"] == "other"
+    line = f"The last update couldn't bring new code. {todo}"
+    assert line in got["fix"]
+    assert status.code_line(got) == line
+
+
+@pytest.mark.parametrize("pull", ["ok", None])
+def test_code_that_is_not_stuck_is_not_in_the_document(tmp_path, pull):
+    record = {"at": "2020-01-01T00:00:00Z", **({"pull": pull} if pull else {})}
+    asked = {"own_edits": lambda: pytest.fail("asked git about the clone")}
+    got = collect(tmp_path, rec=Recorder(state=UP, update_record=record), overrides=asked)
+    assert "code_stuck" not in got["updates"]
+    assert not any("new code" in line for line in got["fix"])
+    assert status.code_line(got) is None
+
+
+@pytest.mark.parametrize("doc", [None, {}, {"fix": None}, {"fix": [3, "Something else"]}])
+def test_a_document_without_a_line_about_the_code(doc):
+    assert status.code_line(doc) is None
 
 
 def test_unreachable_docker_reports_unknown_not_down(tmp_path):

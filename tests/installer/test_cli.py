@@ -73,6 +73,8 @@ def make_deps(rec):
         "detect_state": rec.step("state", rec.state),
         "run_preflight": rec.step("preflight", []),
         "git_pull": rec.step("git_pull", RunResult(0, "", "")),
+        "own_edits": lambda **_how: (0, None, None),
+        "withdraw": lambda _kind, _reason: None,
         "ensure_docker": rec.step("docker"),
         "ensure_env": rec.step("env"),
         "read_password": rec.step("password", "pw"),
@@ -974,6 +976,162 @@ def test_a_stuck_clone_is_called_out_by_name():
     text = con.export_text()
     assert "could not pull new code" in text
     assert "data is current but the code is not" in text
+
+
+def _stuck_on_edits(count, *, waiting=None, why=None, queued=None, argv=("--update", "--yes")):
+    """A run whose last pull failed, as this one's does, with edits in ``count`` files."""
+    from datetime import datetime, timezone
+
+    from installer.runner import RunResult
+
+    at = datetime.now(timezone.utc).isoformat()
+    rec = Recorder(state=ALL_GOOD, update_record={"at": at, "pull": "failed"})
+    deps = make_deps(rec)
+    deps["git_pull"] = lambda _c: RunResult(1, "", "Your local changes would be overwritten")
+    deps["own_edits"] = lambda **_how: (count, waiting, why)
+    deps["propose"] = lambda kind, params, why: rec.proposed.append((kind, params)) or queued
+    con, steps, receipt = Console(record=True, width=200), [], []
+    code = cli.main(
+        list(argv),
+        console=con,
+        deps=deps,
+        input_fn=lambda: "q",
+        on_step=lambda *a: steps.append(a),
+        on_receipt=receipt.extend,
+    )
+    return SimpleNamespace(
+        code=code, text=con.export_text(), steps=steps, receipt=receipt, proposed=rec.proposed
+    )
+
+
+EDITS_LINE = "Your own edits in 2 files keep new code out. Your data is still updated."
+
+
+def test_edits_in_the_way_are_named_and_offered_to_be_set_aside():
+    ran = _stuck_on_edits(2, queued="edits-aside-0a1b2c")
+    assert ran.code == 0
+    assert ("edits-aside", {}) in ran.proposed
+    assert "EMB-38" in ran.text and EDITS_LINE in ran.text
+    assert "embeddington approve edits-aside-0a1b2c" in ran.text
+    assert "local changes?" not in ran.text and "could not pull" not in ran.text
+    assert ("code", "waiting", "edits-aside") in ran.steps
+    # The guides tell a program to look for this start.
+    assert ran.receipt[0] == f"git pull failed: {EDITS_LINE}"
+    assert any(line.startswith("Data:") for line in ran.receipt)
+
+
+def test_edits_a_person_wants_to_keep_are_one_line():
+    ran = _stuck_on_edits(2, queued=None)
+    assert EDITS_LINE in ran.text and ran.text.count("Your own edits") == 1
+    assert "EMB-38" not in ran.text and "approve" not in ran.text
+    assert ("code", "done", None) in ran.steps
+    assert ran.receipt[0] == f"git pull failed: {EDITS_LINE}"
+
+
+def test_a_pull_that_failed_for_another_reason_keeps_its_line():
+    ran = _stuck_on_edits(0)
+    line = "git pull failed (local changes?) — updating what I can."
+    assert line in ran.text and ran.receipt[0] == line
+    assert "EMB-38" not in ran.text and "Your own edits" not in ran.text
+    assert "edits-aside" not in [kind for kind, _params in ran.proposed]
+
+
+def test_what_else_keeps_new_code_out_is_said_once():
+    """The name of a file is in it, so it is no markup."""
+    why = "git still counts [red]a[/red] as unsettled. Edit it."
+    ran = _stuck_on_edits(0, why=why)
+    line = f"git pull failed: {why} Your data is still updated."
+    assert ran.text.count(line) == 1 and ran.receipt[0] == line
+    assert "local changes?" not in ran.text and "EMB-38" not in ran.text
+
+
+@pytest.mark.parametrize(("count", "why"), [(2, None), (0, "git still counts a as unsettled.")])
+def test_the_nightly_job_says_once_what_keeps_new_code_out(count, why):
+    """It runs the wizard with ``--yes`` alone, which takes Update."""
+    ran = _stuck_on_edits(count, why=why, argv=["--yes"])
+    assert ran.text.count(why or "Your own edits in 2 files keep new code out.") == 1
+
+
+def test_a_start_says_what_keeps_new_code_out():
+    ran = _stuck_on_edits(2, argv=["--start", "--yes"])
+    assert ran.text.count("Your own edits in 2 files keep new code out.") == 1
+
+
+def test_edits_that_change_before_they_are_offered_do_not_stop_the_update():
+    from installer.runner import RunResult
+
+    def refuse(kind, params, why):
+        if kind == "edits-aside":
+            raise errors.SetupError("EMB-72", "This clone isn't on a branch.", "Switch.")
+
+    rec = Recorder(state=ALL_GOOD)
+    deps = make_deps(rec)
+    deps["git_pull"] = lambda _c: RunResult(1, "", "no")
+    deps["own_edits"], deps["propose"] = lambda **_how: (1, None, None), refuse
+    con = Console(record=True, width=200)
+    assert cli.main(["--update", "--yes"], console=con, deps=deps, input_fn=lambda: "") == 0
+    assert "git pull failed (local changes?)" in con.export_text()
+    assert "import" in rec.order
+
+
+def test_an_update_does_not_start_with_what_stopped_the_last_one():
+    """The edits may have been set aside since then; if not, this pull's own line says so."""
+    rec = Recorder(state=ALL_GOOD, update_record={"at": "2026-12-01T00:00:00Z", "pull": "failed"})
+    con = Console(record=True, width=200)
+    argv = ["--update", "--yes"]
+    assert cli.main(argv, console=con, deps=make_deps(rec), input_fn=lambda: "") == 0
+    assert "could not pull" not in con.export_text()
+
+
+def test_nobody_asks_about_edits_after_a_pull_that_worked():
+    rec = Recorder(state=ALL_GOOD)
+    deps = make_deps(rec)
+    deps["own_edits"] = lambda **_how: pytest.fail("asked git about the clone")
+    assert cli.main(["--update", "--yes"], console=console(), deps=deps, input_fn=lambda: "") == 0
+
+
+@pytest.mark.parametrize(
+    ("waiting", "command"),
+    [
+        ("edits-aside-0a1b2c", "embeddington approve edits-aside-0a1b2c"),
+        (None, "embeddington propose edits-aside"),
+    ],
+)
+def test_the_wizard_says_that_edits_keep_new_code_out(waiting, command):
+    ran = _stuck_on_edits(1, waiting=waiting, argv=())
+    assert "Your own edits in 1 file keep new code out." in ran.text
+    assert command in ran.text.replace("\n", " ")
+    assert "could not pull new code" not in ran.text
+
+
+def test_the_wizard_says_what_else_keeps_new_code_out():
+    ran = _stuck_on_edits(0, why="git still counts [red]a[/red] as unsettled.", argv=())
+    assert "git still counts [red]a[/red] as unsettled." in ran.text
+    assert "could not pull new code" not in ran.text
+
+
+@pytest.mark.parametrize(
+    ("argv", "count", "why"),
+    [
+        ((), 2, None),
+        ((), 0, "git still counts a as unsettled: `git -C /x/:art: add a`."),
+        ((), 0, None),
+        (("--update", "--yes"), 0, "git still counts a as unsettled: `git -C /x/:art: add a`."),
+        (("--update", "--yes"), 2, None),
+    ],
+    ids=["edits", "reason", "try again", "reason after a pull", "edits after a pull"],
+)
+def test_a_command_with_an_emoji_code_in_its_path_is_shown_as_it_is(monkeypatch, argv, count, why):
+    monkeypatch.setattr(path_shim, "_own_script", lambda: Path("/x/:art:/embeddington"))
+    monkeypatch.setenv("PATH", "")
+    ran = _stuck_on_edits(count, why=why, queued="edits-aside-0a1b2c", argv=argv)
+    assert "/x/:art:" in ran.text and "\N{ARTIST PALETTE}" not in ran.text
+
+
+def test_the_wizard_when_nothing_is_in_the_way_any_more():
+    ran = _stuck_on_edits(0, argv=())
+    assert "To try again, run: " in ran.text and "embeddington update" in ran.text
+    assert "local changes" not in ran.text
 
 
 def test_a_healthy_record_says_nothing_about_pulls():

@@ -4,11 +4,12 @@ The code is the stable, greppable contract between a failing install and the
 troubleshooting guide: every registered code has an `### EMB-nn` heading in
 docs/troubleshooting.md (pinned by tests/test_readme_pins.py, which also pins the
 anchor below to that file). install.sh hard-codes EMB-11..EMB-16 (the codes
-reachable before Python exists; EMB-15 is raised by the Python preflight), EMB-73
-for an --answers file or an install folder it can't use, and EMB-99 when a --plan
---json or --answers run stops without a card; everything else is raised from this
-module's SetupError. In those two JSON modes install.sh also prints each card as a
-document with the engine's card fields and anchor (pinned by tests/test_install_sh.py).
+reachable before Python exists; EMB-15 is raised by the Python preflight, and EMB-11
+and EMB-13 by `embeddington news` too), EMB-73 for an --answers file or an install
+folder it can't use, and EMB-99 when a --plan --json or --answers run stops without a
+card; everything else is raised from this module's SetupError. In those two JSON modes
+install.sh also prints each card as a document with the engine's card fields and anchor
+(pinned by tests/test_install_sh.py).
 EMB-10 stays registered, but install.sh now answers a missing terminal with guidance
 and exit 2 rather than an error.
 """
@@ -40,6 +41,7 @@ CODES = {
     "EMB-35": "couldn't stop the stack",
     "EMB-36": "the network re-signs HTTPS and the embed container doesn't trust it",
     "EMB-37": "no certificate found for this network",
+    "EMB-38": "your own edits keep new code out",
     "EMB-41": "download failed (network)",
     "EMB-42": "asset checksum mismatch",
     "EMB-43": "populated store with no cursor — refusing to re-restore (guard)",

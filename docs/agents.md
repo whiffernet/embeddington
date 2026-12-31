@@ -89,9 +89,9 @@ did go wrong, unless it's what they chose: tell them, with what it says to do. T
 
 ## 7. Hand over what waits
 
-`embeddington pending --json` lists it. Each change has a `why`, a command `approve_with` and a `preview` with
-a `title`, `steps`, `before` and `after`. It can be a container runtime, a certificate, daily updates, a line
-in the shell profile or Claude Desktop's config. Say what each does and asks of the person. Hand over
+`embeddington pending --json` lists it. Each has a `why`, a command `approve_with` and a `preview` with a
+`title`, `steps`, `before` and `after`. It can be a container runtime, a certificate, daily updates, a line in
+the shell profile, Claude Desktop's config or their own edits. Say what each does and asks of them. Hand over
 `approve_with` as given, or with the path in `check_with` if their terminal doesn't find `embeddington`:
 
 > This needs your OK. Run this in your own terminal: `APPROVE_WITH`. It shows what will change and asks you.
@@ -112,12 +112,12 @@ type `/mcp`, and `embeddington-local` is in the list.
 
 ## 9. Upgrade
 
-Run `embeddington update --background --json` and follow it from step 5. It takes minutes, and longer after a
-long gap; how much it downloads isn't known beforehand. Afterwards, tell the person which `version` they had
-and have now, and to open a new Claude session. If the `receipt` begins with `git pull failed`, say so: the
-code stayed as it was, often because of changes in `install_path`, and only the rest was updated. If the
-command ends with exit code `2`, this version is too old for `--background`. Take steps 2 to 8 instead, and
-answer `mode` with `update` without asking. That keeps the data; the run calls itself an install.
+Run `embeddington update --background --json` and follow it from step 5. It takes minutes, longer after a long
+gap; how much it downloads isn't known. Then tell the person which `version` they had and have now, and to open
+a new Claude session. If the `receipt` begins with `git pull failed`, say so: the code stayed as it was, and
+only the rest was updated. If their own edits stopped it, a change that sets them aside may wait (step 7): once
+they approved it, upgrade again. With exit code `2`, this version is too old for `--background`. Take steps 2
+to 8 and answer `mode` with `update` without asking. That keeps the data; the run calls itself an install.
 
 ## 10. When something fails
 

@@ -6,6 +6,7 @@ stays import-free of the others.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import shlex
@@ -116,6 +117,17 @@ class _ProposalQueue:
             self._waiting.append(entry)
         return proposal.id
 
+    def withdraw(self, kind, reason):
+        """Take back what waits of a kind that isn't needed any more (`pending.withdraw`).
+
+        Args:
+            kind: The change kind.
+            reason: Why it isn't needed.
+        """
+        from installer.engine import pending
+
+        pending.withdraw(self._context(), kind, reason)
+
     def waiting(self):
         """Return ``[(title, id)]`` for each change this run left waiting for a person."""
         return list(self._waiting)
@@ -202,7 +214,7 @@ class _Kept:
 
     The receipt is printed through this, so that the lines a program gets are the ones a
     person reads: without markup, one entry per line, without the indent. Headings (`rule`)
-    are printed and not kept.
+    are printed and not kept. `keep` takes a line that a person reads in another form.
     """
 
     def __init__(self, console):
@@ -214,6 +226,10 @@ class _Kept:
         self._console.print(text, **style)
         plain = text if style.get("markup") is False else Text.from_markup(text).plain
         self.lines += [line.strip() for line in plain.splitlines() if line.strip()]
+
+    def keep(self, line):
+        """Keep a line without printing it."""
+        self.lines.append(line)
 
     def rule(self, title):
         """Print a heading."""
@@ -334,6 +350,88 @@ def _queue_move(console, deps, outcome):
     return outcome, proposed is not None
 
 
+def _own_edits(ctx, *, pulled=False):
+    """What keeps new code out: a person's own edits, or something else.
+
+    Args:
+        ctx: The EngineContext.
+        pulled: As `edits_change.looked` takes it.
+
+    Returns:
+        ``(count, id, why)``: in how many files edits can be set aside, the id of the change
+        that waits to do so or None, and what else is in the way and how to solve it or None.
+        Without git nothing is known, and what asks this goes on.
+    """
+    from installer.engine import edits_change, pending
+
+    try:
+        files, why_not = edits_change.looked(ctx, pulled=pulled)
+    except errors.SetupError:
+        return 0, None, None
+    waiting = (p.id for p in pending.list_proposals(ctx) if p.kind == edits_change.KIND)
+    return (
+        len(files),
+        next(waiting, None) if files else None,
+        " ".join(why_not) if why_not else None,
+    )
+
+
+def _said_what_stopped(kept, console, deps, steps):
+    """After a failed pull: say what in the clone stopped it, and offer to move a person's edits.
+
+    The offer waits in Pending. Someone who said no to it reads the sentence alone.
+
+    Args:
+        kept: The `_Kept` console, whose first line tells a program that the code is still old.
+        console: rich Console.
+        deps: the step-function bundle (needs "own_edits" and "propose").
+        steps: The run's `_Steps`; the open one ends as waiting when the offer waits.
+
+    Returns:
+        False when nothing in the clone is known to have stopped it; nothing was printed then.
+    """
+    from installer.engine import edits_change
+
+    count, _waiting, why = deps["own_edits"](pulled=True)
+    if why:
+        line = f"git pull failed: {why} Your data is still updated."
+        kept.keep(line)
+        console.print(line, style="yellow", markup=False, emoji=False, soft_wrap=True)
+        return True
+    if not count:
+        return False
+    kind = edits_change.KIND
+    try:
+        queued = deps["propose"](kind, {}, "These edits keep new code out.")
+    except errors.SetupError:  # the clone changed between the two looks
+        return False
+    except OSError:  # Pending can't be written; the data is still to come
+        queued = None
+    said = f"{edits_change.keep_out(count)} Your data is still updated."
+    kept.keep(f"git pull failed: {said}")
+    if queued is None:
+        console.print(f"[yellow]{said}[/yellow]")
+        return True
+    steps.proposed(kind, queued)
+    approve, update = path_shim.approve_command(queued), path_shim.person_command("update")
+    fix = f"Run `{approve}` to set them aside, then `{update}`."
+    # Shown and not journaled: the run goes on, and a journaled card would make it a failed one.
+    ui.show_error(console, errors.SetupError("EMB-38", said, fix, fix_command=approve))
+    return True
+
+
+def _take_back_offer(deps):
+    """After a pull that worked, withdraw a waiting offer to set edits aside.
+
+    Args:
+        deps: the step-function bundle (needs "withdraw").
+    """
+    from installer.engine import edits_change
+
+    with contextlib.suppress(OSError):  # Pending can't be written; the data is still to come
+        deps["withdraw"](edits_change.KIND, "nothing keeps new code out now")
+
+
 def _move_due(run, repo_root):
     """Whether to offer this machine the move to launchd: a Mac on cron where it would work.
 
@@ -447,6 +545,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
     return {
         "propose": propose,
         "waiting": queue.waiting,
+        "withdraw": queue.withdraw,
         "detect_state": detect,
         "run_preflight": lambda _c: preflight.run_preflight(
             run,
@@ -458,7 +557,11 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None):
             ),
             running=lambda: state.running_services(run, repo_root),
         ),
-        "git_pull": lambda _c: run(["git", "-C", str(repo_root), "pull", "--ff-only"]),
+        # With `pull.rebase` on, git would refuse to pull when any file in the clone is edited.
+        "git_pull": lambda _c: run(
+            ["git", "-C", str(repo_root), "pull", "--ff-only", "--no-rebase"]
+        ),
+        "own_edits": lambda **how: _own_edits(_engine_context(repo_root, args, run), **how),
         "ensure_docker": lambda console, assume_yes, input_fn: docker_ladder.ensure_docker(
             console,
             run,
@@ -1254,7 +1357,9 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     # What a program gets as the receipt. What went wrong on the way is kept too, here and
     # below: without it, the receipt of a stuck clone reads as a quiet update.
     kept = _Kept(console)
-    if pull.rc != 0:
+    if pull.rc == 0:
+        _take_back_offer(deps)
+    elif not _said_what_stopped(kept, console, deps, steps):
         kept.print("[yellow]git pull failed (local changes?) — updating what I can.[/yellow]")
     changed = deps["git_changed_files"](pre)  # [] when the pull failed or moved nothing
 
@@ -1693,8 +1798,11 @@ def _staleness_row(record, label=None):
     return (name, ok, f"{detail} · {label}" if label else detail)
 
 
-def _notice_if_stale(console, deps):
+def _notice_if_stale(console, deps, *, updating=False):
     """Say plainly, at the start of a run, when updates have not been happening.
+
+    ``updating`` is True for a run that goes straight on to pull: it says itself whether that
+    worked, so what stopped the last pull isn't repeated.
 
     Every way the nightly trigger fails is silent — no cron daemon, a macOS folder
     background jobs cannot read, a laptop asleep at 06:00, a WSL2 distro shut down. The
@@ -1702,11 +1810,24 @@ def _notice_if_stale(console, deps):
     launchd?) rather than guessed at.
     """
     record = deps["read_update_record"]()
-    if update_record.code_is_stuck(record):
+    stuck = update_record.code_is_stuck(record) and not updating
+    count, waiting, why = deps["own_edits"]() if stuck else (0, None, None)
+    if count:
+        from installer.engine import edits_change
+
+        line = f"{edits_change.keep_out(count)} {edits_change.advice(waiting)}"
+        console.print(line, style="yellow", markup=False, emoji=False, soft_wrap=True)
+    elif why:
+        console.print(why, style="yellow", markup=False, emoji=False, soft_wrap=True)
+    elif stuck:
+        update = path_shim.person_command("update")
         console.print(
-            "[yellow]The last update could not pull new code (local changes in the clone, "
-            "or a diverged branch) — your data is current but the code is not. "
-            "`git -C <clone> status` shows what is in the way.[/yellow]"
+            "The last update could not pull new code — your data is current but the code is not. "
+            f"To try again, run: {update}",
+            style="yellow",
+            markup=False,
+            emoji=False,
+            soft_wrap=True,
         )
     tier, days = update_record.staleness(record)
     if tier in ("unknown", "fresh"):
@@ -2448,7 +2569,9 @@ def main(
         # Deliberately here and not in the receipt: by receipt time this run has just
         # updated, so the record is always fresh and the line would never fire. The moment
         # it is worth saying is when someone returns after a long gap.
-        _notice_if_stale(console, deps)
+        # `--yes` alone is the nightly job: the menu takes Update for it.
+        other = args.start or args.desktop or args.repair or args.uninstall
+        _notice_if_stale(console, deps, updating=args.update or (args.yes and not other))
         st = deps["detect_state"](console)
         if args.uninstall:
             return deps["run_uninstall"](console, args.yes, args.really_delete_data, input_fn)

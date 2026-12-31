@@ -175,6 +175,15 @@ async def tab_ready(pilot, key, drawn):
     await settled(pilot)
 
 
+async def news_ready(pilot):
+    """The Updates tab, after What's new was pressed."""
+    await tab_ready(pilot, "3", "#updates DataTable")
+    tab = pilot.app.screen.query_one("#updates")
+    await focus_and_press(pilot, tab.query_one("#whats-new", Button), "enter")
+    await wait_until(pilot, lambda: mounted(tab, "#news-body .line"))
+    await settled(pilot)
+
+
 async def review_ready(pilot):
     await home_ready(pilot)
     await press_within(pilot, "p")
@@ -196,6 +205,7 @@ PAGES = {
     "done": ("install", done_ready),
     "home": ("control", home_ready),
     "data": ("control", lambda pilot: tab_ready(pilot, "2", "#data .release")),
+    "updates": ("control", news_ready),
     "pending-review": ("control", review_ready),
     "releases": ("control", lambda pilot: tab_ready(pilot, "7", "#tab-releases DataTable")),
 }

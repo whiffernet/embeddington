@@ -3,7 +3,7 @@
 ``embeddington-setup`` stays the installer and menu. This is the everyday front door, and
 it is deliberately thin: ``check``, ``update``, ``start`` and ``uninstall`` map onto flags of
 `installer.cli.main`, ``status`` onto `installer.status`, and the engine verbs
-(``stop``, ``errors``, ``propose``, ``pending``, ``approve``, ``reject``, ``settings``,
+(``stop``, ``errors``, ``news``, ``propose``, ``pending``, ``approve``, ``reject``, ``settings``,
 ``bundle``, ``logs``) onto `installer.engine.verbs`, and ``releases`` onto
 `installer.engine.release_verbs`. ``install`` opens the wizard like bare ``embeddington``
 (``--yes`` runs it unattended, ``--plan`` prints the read-only plan, and ``--answers FILE`` or
@@ -116,6 +116,8 @@ def _build_parser():
     p = sub.add_parser("history", help="show recent installs and updates, newest first")
     p.add_argument("--limit", type=int, default=30, help="most runs to show (default 30)")
     p.add_argument("--json", action="store_true", help="print one JSON document")
+    p = sub.add_parser("news", help="see which newer version is out and what it brings")
+    p.add_argument("--json", action="store_true", help="print one JSON document")
     p = sub.add_parser("metrics", help="show graph, container and volume numbers")
     p.add_argument("--json", action="store_true", help="print one JSON document")
     p = sub.add_parser("propose", help="put a change in Pending for a person to approve")
@@ -223,6 +225,7 @@ ENGINE_VERBS = {
     "stop": "stop_verb",
     "errors": "errors_verb",
     "history": "history_verb",
+    "news": "news_verb",
     "metrics": "metrics_verb",
     "propose": "propose_verb",
     "pending": "pending_verb",

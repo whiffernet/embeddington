@@ -32,12 +32,15 @@ from textual.widgets import Button, Static
 from installer.tui.bridge import (
     BridgeError,
     clean,
+    code_line,
     one_line,
 )
 from installer.tui.control.common import (
     TIER_CLASSES,
     BundleCopyMixin,
+    CodeLine,
     CountsChanged,
+    EditsReviewMixin,
     FlowRunMixin,
     SaveSettingMixin,
     desktop_note,
@@ -80,7 +83,7 @@ PANELS = {
     "runs": ("history",),
     "growth": ("history",),
     "counts": ("cards", "pending"),
-    "fix": ("status",),
+    "fix": ("status", "pending"),
 }
 READING = "Reading…"
 
@@ -116,7 +119,7 @@ def retire_notice(value: Any, *, today: date | None = None) -> str | None:
     return text.format(date=when.isoformat())
 
 
-class HomeTab(BundleCopyMixin, FlowRunMixin, SaveSettingMixin, VerticalScroll):
+class HomeTab(BundleCopyMixin, EditsReviewMixin, FlowRunMixin, SaveSettingMixin, VerticalScroll):
     """Home: notices, the three actions, and the panels.
 
     Attributes:
@@ -490,8 +493,11 @@ class HomeTab(BundleCopyMixin, FlowRunMixin, SaveSettingMixin, VerticalScroll):
         status = self._status()
         if status is None or isinstance(status, BridgeError):
             return []
+        about_code, review = code_line(status), self.edits_waiting() is not None
         out: list[Widget] = [
-            Static(clean(text), classes="line", markup=False)
+            CodeLine(text, review=True)
+            if review and text == about_code
+            else Static(clean(text), classes="line", markup=False)
             for text in (status.get("fix") if isinstance(status.get("fix"), list) else [])
         ]
         releases = status.get("releases")
@@ -558,7 +564,7 @@ class HomeTab(BundleCopyMixin, FlowRunMixin, SaveSettingMixin, VerticalScroll):
     # ---- buttons ------------------------------------------------------------------
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        """The three actions, and the retiring-feed notice's way to Releases."""
+        """The three actions, and the buttons of the notices."""
         event.stop()
         button = event.button.id
         if button == "update":
@@ -567,6 +573,8 @@ class HomeTab(BundleCopyMixin, FlowRunMixin, SaveSettingMixin, VerticalScroll):
             self.start_flow("check")
         elif button == "bundle":
             self.copy_for_claude()
+        elif button == "edits-review":
+            self.review_edits()
         elif button == "retire-open":
             self.screen.action_show_tab("releases")
         elif button == "ports-open":

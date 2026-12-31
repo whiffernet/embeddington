@@ -24,6 +24,7 @@ from installer.engine import (
     appliers,  # noqa: F401 - importing it registers the built-ins
     cards,
     display,
+    edits_change,  # noqa: F401 - importing it registers its kind
     release_changes,  # noqa: F401 - importing it registers the release kinds
 )
 from installer.engine.changes import KIND_PATTERN, REGISTRY, Preview, fingerprint
@@ -197,9 +198,10 @@ def propose(ctx, kind, params, *, why, skip_if_rejected=False):
     """Record a change that needs a person's OK. Changes nothing on the machine.
 
     One entry per kind and params: proposing the same change again (the nightly run does)
-    returns the entry already waiting. A kind that says ``one_waiting`` has one entry in
-    all: the others are withdrawn, naming the one that replaced them. A change that is
-    already in place is reported as applied ("already done") without writing anything.
+    returns the entry already waiting, with the preview of the machine as it is now. A kind
+    that says ``one_waiting`` has one entry in all: the others are withdrawn, naming the one
+    that replaced them. A change that is already in place is reported as applied ("already
+    done") without writing anything.
 
     Args:
         ctx: The EngineContext.
@@ -207,9 +209,9 @@ def propose(ctx, kind, params, *, why, skip_if_rejected=False):
         params: The change's parameters.
         why: The proposer's reason (may be empty).
         skip_if_rejected: When True and a person already rejected this same change (same
-            kind and fingerprint), return that rejected entry unchanged: nothing is
-            written. Unattended runs pass it so a "no" stands; a person asking again
-            leaves it False.
+            kind and fingerprint), return that rejected entry unchanged, and withdraw one
+            that waits and has become the same. Unattended runs pass it so a "no" stands; a
+            person asking again leaves it False.
 
     Returns:
         The Proposal: the new or existing pending one, an unsaved "already done" one, or
@@ -238,31 +240,38 @@ def propose(ctx, kind, params, *, why, skip_if_rejected=False):
             resolved_at=now,
             result=ALREADY_DONE,
         )
-    for waiting in list_proposals(ctx):
-        if waiting.kind == kind and waiting.params == params:
-            _withdraw_older(ctx, waiting)
-            return waiting
-    preview = change.preview(ctx, params)
-    if skip_if_rejected:
-        for old in list_proposals(ctx, include_resolved=True):
-            if (
-                old.status == "rejected"
-                and old.kind == kind
-                and old.params == params
-                and old.fingerprint == fingerprint(preview)
-            ):
+    try:
+        preview, unfit = change.preview(ctx, params), None
+    except SetupError as err:
+        preview, unfit = None, err
+    # Read after the preview, which can take a while: a person may have decided meanwhile.
+    same = [
+        old
+        for old in list_proposals(ctx, include_resolved=True)
+        if old.kind == kind and old.params == params
+    ]
+    proposal = next((old for old in same if old.status == "pending"), None)
+    if unfit is not None and proposal is None:
+        raise unfit
+    if unfit is None and (proposal is None or proposal.fingerprint != fingerprint(preview)):
+        for old in same if skip_if_rejected else ():
+            if old.status == "rejected" and old.fingerprint == fingerprint(preview):
+                if proposal is not None:
+                    _resolve(ctx, proposal, "withdrawn", f"withdrawn: {old.id} was rejected")
                 return old
-    proposal = Proposal(
-        id=_new_id(ctx, kind),
-        kind=kind,
-        params=params,
-        proposed_by=who,
-        proposed_at=now,
-        why=why,
-        preview=preview.to_dict(),
-        fingerprint=fingerprint(preview),
-    )
-    _save(ctx, proposal)
+        if proposal is None:
+            proposal = Proposal(
+                id=_new_id(ctx, kind),
+                kind=kind,
+                params=params,
+                proposed_by=who,
+                proposed_at=now,
+                why=why,
+                preview={},
+                fingerprint="",
+            )
+        proposal.preview, proposal.fingerprint = preview.to_dict(), fingerprint(preview)
+        _save(ctx, proposal)
     _withdraw_older(ctx, proposal)
     return proposal
 
@@ -274,6 +283,21 @@ def _withdraw_older(ctx, kept):
     for other in list_proposals(ctx):
         if other.kind == kept.kind and other.id != kept.id:
             _resolve(ctx, other, "withdrawn", f"withdrawn: replaced by {kept.id}")
+
+
+def withdraw(ctx, kind, reason):
+    """Take back what waits of a kind that isn't needed any more.
+
+    This is no person's no: an unattended run may propose the same change again.
+
+    Args:
+        ctx: The EngineContext.
+        kind: The kind to take back, whatever its params.
+        reason: Why it isn't needed, in a few words.
+    """
+    for waiting in list_proposals(ctx):
+        if waiting.kind == kind:
+            _resolve(ctx, waiting, "withdrawn", f"withdrawn: {reason}")
 
 
 def list_proposals(ctx, *, include_resolved=False):

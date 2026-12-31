@@ -12,6 +12,7 @@ a later "n" also keeps them.
 
 import io
 import json
+import os
 import shlex
 import tempfile
 from pathlib import Path
@@ -19,7 +20,7 @@ from pathlib import Path
 import pytest
 from rich.console import Console
 
-from installer import launchd, uninstall
+from installer import launchd, runner, uninstall
 from installer.cron import cron_line
 from installer.errors import SetupError
 from installer.runner import RunResult
@@ -48,7 +49,7 @@ class MapRun:
         self.calls = []
         self.mapping = dict(self.NO_REGISTRATION, **dict(mapping or {}))
 
-    def __call__(self, cmd, *, cwd=None, env=None, timeout=None, stream=False, stdin_devnull=False):
+    def __call__(self, cmd, *, cwd=None, stream=False, **_how):
         self.calls.append({"cmd": list(cmd), "cwd": cwd, "stream": stream})
         for prefix, res in self.mapping.items():
             if " ".join(cmd).startswith(prefix):
@@ -57,7 +58,7 @@ class MapRun:
 
 
 def make_repo(tmp_path):
-    (tmp_path / "consumer").mkdir()
+    (tmp_path / "consumer").mkdir(exist_ok=True)
     (tmp_path / "consumer" / ".env").write_text("ARANGO_ROOT_PASSWORD=pw\n")
     (tmp_path / "state").mkdir(exist_ok=True)  # a test may have seeded it
     (tmp_path / "state" / ".cursor").write_text("abc\n")
@@ -330,6 +331,107 @@ def test_dirty_files_returns_first_twenty_and_the_total(tmp_path):
     names, total = uninstall.dirty_files(run, tmp_path)
     assert len(names) == 20 and total == 25
     assert "file_0.txt" in names
+
+
+class GitRun(MapRun):
+    """`MapRun` that hands every git command to the real git."""
+
+    def __call__(self, cmd, **how):
+        if cmd[0] != "git":
+            return super().__call__(cmd, **how)
+        self.calls.append({"cmd": list(cmd), "cwd": how.get("cwd"), "stream": False})
+        return runner.run(cmd, **how)
+
+
+@pytest.fixture
+def clean_clone(tmp_path, monkeypatch):
+    """A clone with nothing to commit, and a way to run git in it."""
+    for key, value in {
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        **{f"GIT_{who}_NAME": "t" for who in ("AUTHOR", "COMMITTER")},
+        **{f"GIT_{who}_EMAIL": "t@example.org" for who in ("AUTHOR", "COMMITTER")},
+    }.items():
+        monkeypatch.setenv(key, value)
+
+    def git(*args):
+        done = runner.run(["git", *args], cwd=tmp_path)
+        assert done.rc == 0, done.err
+        return done.out
+
+    make_repo(tmp_path)
+    git("init", "-q", "-b", "main")
+    git("add", "-A")
+    git("commit", "-q", "-m", "all of it")
+    return git
+
+
+def set_aside(git, tmp_path, message="my own work"):
+    """Put an edit of a tracked file into the clone's stash."""
+    (tmp_path / "consumer" / ".env").write_text(f"EDITED={message}\n")
+    git("stash", "push", "-q", "-m", message)
+    assert git("status", "--porcelain") == ""
+
+
+def test_an_unattended_uninstall_deletes_a_clone_that_holds_nothing(tmp_path, clean_clone):
+    _, rec, out = drive(tmp_path, [], assume_yes=True, really=True, run=GitRun())
+    assert rec["execv"] and "Clone KEPT" not in out
+
+
+def test_an_unattended_uninstall_keeps_a_clone_with_edits_in_the_stash(tmp_path, clean_clone):
+    set_aside(clean_clone, tmp_path)
+    _, rec, out = drive(tmp_path, [], assume_yes=True, really=True, run=GitRun())
+    assert rec["execv"] == [] and "Clone KEPT" in out
+    assert "set aside in git's stash: stash@{0}: On main: my own work" in out
+
+
+def test_the_question_about_the_clone_names_the_edits_in_the_stash(tmp_path, clean_clone):
+    set_aside(clean_clone, tmp_path)
+    _, rec, out = drive(tmp_path, ["n", "n", "n", "n", "delete"], run=GitRun())
+    entry = "set aside in git's stash: stash@{0}: On main: my own work"
+    question = "(including .venv and what is listed above)? This is irreversible."
+    assert out.index(entry) < out.index(question)
+    assert rec["execv"]  # it was named, and the person said yes
+
+
+@pytest.mark.parametrize("answers", [[], ["n", "n", "n", "n", "n"]], ids=["unattended", "asked"])
+def test_a_stash_that_cannot_be_read_counts_as_one_that_holds_something(tmp_path, answers):
+    run = MapRun({"git stash": RunResult(128, "", "fatal: bad object refs/stash")})
+    _, rec, out = drive(tmp_path, answers, assume_yes=not answers, really=not answers, run=run)
+    assert rec["execv"] == []
+    assert "whatever is in git's stash, which couldn't be read" in out
+    assert ("Clone KEPT" in out) is (not answers)
+
+
+@pytest.mark.parametrize("answers", [[], ["n", "n", "n", "n", "n"]], ids=["unattended", "asked"])
+def test_a_clone_that_git_cannot_look_through_counts_as_an_edited_one(tmp_path, answers):
+    run = MapRun({"git status": RunResult(128, "", "fatal: index file corrupt")})
+    _, rec, out = drive(tmp_path, answers, assume_yes=not answers, really=not answers, run=run)
+    assert rec["execv"] == []
+    assert "any files you edited or added, which git couldn't list" in out
+    assert ("Clone KEPT" in out) is (not answers)
+
+
+def test_a_stash_entry_is_untrusted_text(tmp_path):
+    line = "stash@{0}: On main: [red]x[/red] :art: \x1b[2J" + "y" * 500
+    run = MapRun({"git stash": RunResult(0, line + "\n", "")})
+    _, _, out = drive(tmp_path, [], assume_yes=True, really=True, run=run)
+    (shown,) = [row for row in out.splitlines() if "stash@{0}" in row]
+    assert "On main: [red]x[/red] :art: [2Jyyy" in shown
+    assert shown.endswith("y…") and len(shown) < 200
+
+
+def test_the_stash_is_named_beside_more_files_than_are_listed(tmp_path):
+    files = "".join(f"?? file_{i}.txt\n" for i in range(25))
+    run = MapRun(
+        {
+            "git status": RunResult(0, files, ""),
+            "git stash": RunResult(0, "stash@{0}: WIP on main: 1 a\n", ""),
+        }
+    )
+    names, total = uninstall.dirty_files(run, tmp_path)
+    assert len(names) == 20 and total == 26
+    assert names[0] == "set aside in git's stash: stash@{0}: WIP on main: 1 a"
 
 
 def test_receipt_includes_the_clone_fate(tmp_path):

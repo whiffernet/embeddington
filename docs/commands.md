@@ -41,6 +41,7 @@ original shape with no `kind`:
 | `embeddington reject`          | `reject`                                |
 | `embeddington errors`          | `errors`                                |
 | `embeddington history`         | `history`                               |
+| `embeddington news`            | `news`                                  |
 | `embeddington metrics`         | `metrics`                               |
 | `embeddington logs`            | `logs`                                  |
 | `embeddington bundle`          | `bundle`                                |
@@ -49,7 +50,9 @@ original shape with no `kind`:
 lines. For an update they are the lines it prints at its end, and the list is empty when it
 stopped before that; a release that failed has its card in `errors`. When an update couldn't get
 the new code, the list starts with "git pull failed": the code stayed as it was, and the rest of
-the update went on. It starts in the same way with the packages it couldn't refresh.
+the update went on. When something in the clone stopped it, such as your own edits
+([EMB-38](troubleshooting.md#emb-38)), that line says what. The list starts in the same way with
+the packages it couldn't refresh.
 
 When a verb fails under `--json`, you still get one document: the same `kind` with an
 `error` card in place of the result, and exit code 1. An unexpected problem becomes
@@ -66,6 +69,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   to do about a problem; `notices` is news that needs no fixing, each with an `id` and `text`.
   While `claude.desktop` starts with `connected`, `claude.desktop_server` says which
   embeddington Claude Desktop reached: `this install`, or `unknown` when the record can't tell.
+  While the last update couldn't bring new code, `updates.code_stuck` is `edits` when only your own
+  edits stop it, and `other` for any other reason.
   On an install that holds releases it adds a `Releases:` line (the releases held, which one
   searches use, and the newest on offer), a `Still to add:` line while an interrupted install
   has releases left to add, and a `Kept:` line for each migrate backup or drop journal on
@@ -184,8 +189,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
     happen.
 - `embeddington pending` (`--all`, `--json`): the changes waiting for your OK; `--all`
   adds approved and rejected ones, and those withdrawn because another change took their
-  place. Under `--json` each waiting change has an `approve_with`: the exact command for your
-  terminal, `null` once the change is decided.
+  place or nothing needs them any more. Under `--json` each waiting change has an
+  `approve_with`: the exact command for your terminal, `null` once the change is decided.
 - `embeddington propose KIND [key=value ...]` (`--why TEXT`, `--json`): put a change in
   Pending. This is how Claude asks; it never applies the change.
 - `embeddington approve ID`: show the change as it stands now and apply it if you say yes.
@@ -203,6 +208,17 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   paused, not broken), and `stopped`: true when somebody stopped it (Ctrl-C, the app's
   Stop, or a terminal that was closed). `--json` prints
   `{"schema": 1, "kind": "history", "runs": [...]}`.
+- `embeddington news` (`--json`): which newer version is out and what it brings, before you
+  update: your version, the newest one, the headlines of up to ten changelog lines you don't
+  have yet, and how many more there are. It asks the repository your clone came from, and
+  installs nothing. When something in the clone keeps new code out, such as a branch or commits of
+  your own, it says what. When only your own edits do, it says in how many files they are, and
+  which command offers to set them aside.
+  A repository it can't reach is [EMB-13](troubleshooting.md#emb-13). `--json` prints
+  `{"schema": 1, "kind": "news", "installed": "v...", "newest": "v...", "waiting": true,
+  "notes": [...], "more": N, "reason": null, "edits": N}`, where `newest` is `null` when there was
+  nothing to compare with, `reason` says why an update can't bring new code (also a version that
+  is `waiting`), and `edits` is the number of files with edits that stop it and can be set aside.
 - `embeddington metrics` (`--json`): what the graph and the containers hold right now:
   vectors, entities and edges per release (with the most common entity types and
   relationship predicates), each service's state, memory and CPU, each volume's size, and
@@ -242,8 +258,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   command (not the PATH lines in your shell profile, which you delete by hand), the
   containers, the embed_models volume and the state directory. Deleting your data needs a
   typed word; unattended, only `--yes --really-delete-data` together deletes the data volumes
-  and the clone (a clone with local changes is kept, and so is data embeddington didn't put
-  there, or that a running database wouldn't let it look at).
+  and the clone (a clone with local changes, or with edits in git's stash, is kept, and so is
+  data embeddington didn't put there, or that a running database wouldn't let it look at).
 
 ## The change levels
 

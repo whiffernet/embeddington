@@ -747,3 +747,242 @@ def test_a_run_ending_after_its_panel_is_gone_lands_quietly():
         assert app.is_running and not _failed_workers(app) and not tab.flow_running
 
     run_app(app, scenario)
+
+
+# ---- what's new ------------------------------------------------------------------------
+
+
+def news(tab):
+    """The news panel's text, or None while it is hidden."""
+    panel = tab.query_one("#panel-news")
+    return texts(panel) if panel.display else None
+
+
+async def press_news(pilot, tab):
+    before = len(calls(tab.bridge, "news"))
+    tab.query_one("#whats-new", Button).press()
+    await wait_until(
+        pilot, lambda: len(calls(tab.bridge, "news")) > before and "news" not in tab._inflight
+    )
+    await wait_until(pilot, lambda: ready(tab))
+
+
+async def finish(pilot, app, runner, tab, reading=frozenset()):
+    """Let the run end, and wait until every tab has read again and only ``reading`` is open.
+
+    The app asks the tabs to read a moment after the run is over, and drops the news then.
+    """
+    before = len(calls(tab.bridge, "history"))
+    runner.release()
+    await wait_until(pilot, lambda: len(calls(tab.bridge, "history")) > before)
+    await wait_until(pilot, lambda: not tab.flow_running and tab._inflight <= reading)
+    if not reading:
+        await wait_until(pilot, lambda: not reads_in_flight(app))
+
+
+def test_whats_new_asks_only_when_pressed_and_r_drops_its_answer():
+    bridge = _held(FakeBridge, "news")
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_updates(pilot, app)
+        await press_within(pilot, "r")
+        await wait_until(pilot, lambda: len(calls(bridge, "history")) >= 2 and not tab._inflight)
+        assert news(tab) is None and not bridge.started.is_set()
+
+        button = tab.query_one("#whats-new", Button)
+        assert str(button.label) == "What's new"
+        await focus_and_press(pilot, button, "enter")
+        await wait_until(pilot, bridge.started.is_set)
+        await wait_until(pilot, lambda: news(tab) == "Looking…")
+        await press_within(pilot, "enter")  # it is looking already
+        bridge.gate.set()
+        await wait_until(pilot, lambda: news(tab) != "Looking…")
+        await wait_until(pilot, lambda: ready(tab))
+        shown = news(tab)
+        assert shown.splitlines() == [
+            "embeddington v0.4.0 is installed; v0.5.0 is out.",
+            "- NEW: see what a waiting version brings before you update",
+            "- FIX: a slow computer no longer loses an install while the graph is merged",
+            "…and 4 more: https://github.com/whiffernet/embeddington/blob/main/CHANGELOG.md",
+            "To get it: press Update now.",
+        ]
+        before = len(calls(bridge, "history"))
+        await press_within(pilot, "r")
+        await wait_until(
+            pilot, lambda: len(calls(bridge, "history")) > before and not tab._inflight
+        )
+        assert news(tab) is None  # an update may have run since, in the night or elsewhere
+        assert len(calls(bridge, "news")) == 1
+
+    run_app(app, scenario)
+
+
+@pytest.mark.parametrize(
+    ("changes", "shown"),
+    [
+        ({"waiting": False, "notes": [], "more": 0}, "embeddington v0.4.0 is the newest version."),
+        ({"waiting": False, "reason": "It can't."}, "It can't."),
+        (
+            {"notes": ["NEW: [red]a[/red] \x1b[2Jthing"], "more": 0},
+            "embeddington v0.4.0 is installed; v0.5.0 is out.\n"
+            "- NEW: [red]a[/red] [2Jthing\nTo get it: press Update now.",
+        ),
+    ],
+    ids=["newest", "reason", "untrusted"],
+)
+def test_whats_new_says_what_the_command_says(changes, shown):
+    bridge = FakeBridge()
+    bridge.news_data.update(changes)
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_updates(pilot, app)
+        await press_news(pilot, tab)
+        assert news(tab) == shown
+
+    run_app(app, scenario)
+
+
+def test_whats_new_offline_is_one_card_and_the_next_press_asks_again():
+    bridge = FakeBridge().queue("news", "EMB-13")
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_updates(pilot, app)
+        last = texts(tab.query_one("#panel-last"))
+        await press_news(pilot, tab)
+        assert "EMB-13" in news(tab)
+        assert len(tab.query(CardView)) == 1
+        assert texts(tab.query_one("#panel-last")) == last
+        assert tab.query_one("#history-table", DataTable).row_count == 12
+        await press_news(pilot, tab)
+        assert "v0.5.0 is out" in news(tab) and not tab.query(CardView)
+
+    run_app(app, scenario)
+
+
+def test_whats_new_with_an_odd_answer_shows_a_card():
+    bridge = FakeBridge()
+    bridge.news_data = {"installed": "v0.4.0"}
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_updates(pilot, app)
+        await press_news(pilot, tab)
+        assert "EMB-99" in news(tab)
+
+    run_app(app, scenario)
+
+
+def test_whats_new_is_off_while_an_update_runs_and_gone_after_it():
+    runner = FakeFlowRunner([scripted_update()])
+    app, _, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        tab = await open_updates(pilot, app)
+        await press_news(pilot, tab)
+        await press_within(pilot, "u")
+        await wait_until(pilot, lambda: runner.blocked)
+        assert tab.query_one("#whats-new", Button).disabled
+        assert news(tab) is None
+        await finish(pilot, app, runner, tab)
+        assert "The update finished." in texts(tab.query_one("#run-result"))
+        assert news(tab) is None and "news" not in tab.data
+        await press_news(pilot, tab)
+        assert "v0.5.0 is out" in news(tab)
+
+    run_app(app, scenario)
+
+
+@pytest.mark.parametrize("press_again", ["after it landed", "while it is in flight"])
+def test_an_answer_from_before_an_update_is_never_shown(press_again):
+    runner = FakeFlowRunner([scripted_update()])
+    bridge = _held(FakeBridge, "news")
+    read = bridge.news
+    bridge.news = lambda: {**read(), "newest": f"answer {len(calls(bridge, 'news'))}"}
+    app, _, _ = make_app(bridge, runner)
+
+    async def scenario(pilot):
+        tab = await open_updates(pilot, app)
+        shown = []
+        draw = tab._build_news
+        tab._build_news = lambda: shown.append(tab.data["news"]["newest"]) or draw()
+        button = tab.query_one("#whats-new", Button)
+        button.press()
+        await wait_until(pilot, bridge.started.is_set)
+        await press_within(pilot, "u")
+        await wait_until(pilot, lambda: runner.blocked)
+        assert news(tab) is None
+        if press_again == "after it landed":
+            bridge.gate.set()
+            await wait_until(pilot, lambda: "news" not in tab._inflight)
+        await finish(pilot, app, runner, tab, {"news"})
+        assert news(tab) is None and not shown
+
+        button.press()
+        await wait_until(pilot, lambda: news(tab) is not None)
+        if press_again == "while it is in flight":
+            assert news(tab) == "Looking…"
+            bridge.gate.set()
+        await wait_until(pilot, lambda: "answer 2 is out" in news(tab))
+        assert shown == ["answer 2"]
+
+    run_app(app, scenario)
+
+
+@pytest.mark.parametrize(("key", "kept"), [("u", False), ("c", True)], ids=["update", "check"])
+def test_a_run_on_home_drops_the_news_at_its_end_and_an_update_at_its_start(key, kept):
+    runner = FakeFlowRunner([scripted_update() if key == "u" else [block(), result(0, {})]])
+    app, _, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        tab = await open_updates(pilot, app)
+        await press_news(pilot, tab)
+        before = news(tab)
+        await press_within(pilot, "1", key)
+        await wait_until(pilot, lambda: runner.blocked)
+        await pilot.pause()
+        assert news(tab) == (before if kept else None)
+        runner.release()
+        await wait_until(pilot, lambda: not runner.running and not reads_in_flight(app))
+        await wait_until(pilot, lambda: news(tab) is None)
+
+    run_app(app, scenario)
+
+
+def test_whats_new_while_home_updates_says_busy_and_asks_nothing():
+    runner = FakeFlowRunner([scripted_update()])
+    app, bridge, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        tab = await open_updates(pilot, app)
+        await press_within(pilot, "1", "u")
+        await wait_until(pilot, lambda: runner.blocked)
+        await press_within(pilot, "3")
+        tab.query_one("#whats-new", Button).press()
+        await wait_until(
+            pilot, lambda: any("Another update or check" in n.message for n in notes(app))
+        )
+        assert news(tab) is None and not calls(bridge, "news")
+        runner.release()
+        await wait_until(pilot, lambda: not runner.running)
+
+    run_app(app, scenario)
+
+
+def test_late_news_lands_quietly_when_its_panel_is_gone():
+    bridge = _held(FakeBridge, "news")
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_updates(pilot, app)
+        tab.query_one("#whats-new", Button).press()
+        await wait_until(pilot, bridge.started.is_set)
+        await tab.query_one("#panel-news").remove()
+        bridge.gate.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert app.is_running and not _failed_workers(app)
+
+    run_app(app, scenario)

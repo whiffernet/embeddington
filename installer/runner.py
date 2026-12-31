@@ -5,14 +5,23 @@ are the only production implementations, and the only places the installer touch
 subprocess or the network directly.
 """
 
+import contextlib
 import http.client
 import json
+import os
+import signal
 import subprocess
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 
 from consumer import qdrant_key
+
+# What `run` raises when its ``timeout`` is over, for callers that keep off subprocess.
+TimeoutExpired = subprocess.TimeoutExpired
+
+# Seconds a program gets to clean up behind itself before its whole group is killed.
+_GRACE = 2
 
 
 @dataclass(frozen=True)
@@ -24,7 +33,17 @@ class RunResult:
     err: str
 
 
-def run(cmd, *, cwd=None, env=None, timeout=None, stream=False, stdin_devnull=False):
+def run(
+    cmd,
+    *,
+    cwd=None,
+    env=None,
+    timeout=None,
+    stream=False,
+    stdin_devnull=False,
+    own_session=False,
+    errors=None,
+):
     """Run a command and return a RunResult.
 
     Args:
@@ -37,6 +56,10 @@ def run(cmd, *, cwd=None, env=None, timeout=None, stream=False, stdin_devnull=Fa
         stdin_devnull: when True, the child gets /dev/null on stdin instead of inheriting
             the wizard's terminal. Required for probing a stdio server: it would otherwise
             block reading a request that is never coming, and hang the installer.
+        own_session: when True, the child has no terminal to ask anything on, and when an
+            exception (the timeout, Ctrl-C) ends the wait, all it started ends with it.
+        errors: what to do with output that can't be decoded, as for ``bytes.decode``
+            (default: raise UnicodeDecodeError).
 
     Returns:
         RunResult(rc, out, err).
@@ -47,6 +70,25 @@ def run(cmd, *, cwd=None, env=None, timeout=None, stream=False, stdin_devnull=Fa
     # docker ladder and friendly EMB codes exist for.
     try:
         stdin = subprocess.DEVNULL if stdin_devnull else None
+        if own_session:
+            pipe = None if stream else subprocess.PIPE
+            with subprocess.Popen(
+                cmd,
+                cwd=cwd,
+                env=env,
+                stdin=stdin,
+                stdout=pipe,
+                stderr=pipe,
+                text=True,
+                errors=errors,
+                start_new_session=True,
+            ) as proc:
+                try:
+                    out, err = proc.communicate(timeout=timeout)
+                except BaseException:
+                    _end_group(proc)
+                    raise
+            return RunResult(proc.returncode, out or "", err or "")
         if stream:
             proc = subprocess.run(cmd, cwd=cwd, env=env, timeout=timeout, stdin=stdin)
             return RunResult(proc.returncode, "", "")
@@ -58,10 +100,27 @@ def run(cmd, *, cwd=None, env=None, timeout=None, stream=False, stdin_devnull=Fa
             stdin=stdin,
             capture_output=True,
             text=True,
+            errors=errors,
         )
         return RunResult(proc.returncode, proc.stdout, proc.stderr)
     except FileNotFoundError:
         return RunResult(127, "", f"command not found: {cmd[0]}")
+
+
+def _end_group(proc):
+    """End the group ``proc`` leads: asked first, so git clears its lock files, then killed."""
+    try:
+        _signal_group(proc, signal.SIGTERM)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=_GRACE)
+    finally:
+        _signal_group(proc, signal.SIGKILL)
+
+
+def _signal_group(proc, signum):
+    # macOS says EPERM, not ESRCH, for a group in which nothing runs any more.
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signum)
 
 
 def http_get(url, timeout=5):

@@ -29,6 +29,7 @@ def test_canned_data_covers_every_tab():
     assert readable and text
     assert b.check_dir("~/embeddington")
     assert b.installed() is True
+    assert b.news()["waiting"] and b.news()["notes"]
 
 
 def test_calls_are_recorded_and_failures_injected():

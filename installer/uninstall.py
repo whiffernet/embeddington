@@ -5,7 +5,7 @@ inspection before any volume deletion (foreign Qdrant collections / Arango datab
 are named and must be interactively acknowledged); the data volumes require typing
 `delete`; --yes never reads input and never deletes data without --really-delete-data
 (and never deletes foreign data, the data of a running store it couldn't look into, or a
-dirty clone at all); every destructive action is
+clone with edits, untracked files or a git stash at all); every destructive action is
 rc-checked into removed/failed; shared runtimes are never removed.
 """
 
@@ -32,6 +32,7 @@ from installer import (
     ui,
 )
 from installer.cron import CRON_MARKERS, strip_cron_lines
+from installer.engine import display
 from installer.errors import SetupError
 
 KNOWN_QDRANT_COLLECTIONS = {"technology"}
@@ -130,11 +131,29 @@ def resolve_volume_names(run):
 
 
 def dirty_files(run, repo_root):
-    """(first 20 modified/untracked names, total count) for the clone."""
+    """What the clone holds that may be nowhere else, for a person to read.
+
+    The entries of git's stash come first, whoever made them: an approved `edits-aside`
+    leaves the clone clean and the edits only there. The modified and untracked files follow.
+
+    Args:
+        run: The command runner.
+        repo_root: The clone.
+
+    Returns:
+        ``(lines, total)``: the first 20 lines, and how many there are.
+    """
+    stash = run(["git", "stash", "list"], cwd=repo_root, errors="replace")
+    if stash.rc == 0:
+        entries = [display.one_line(entry, limit=120) for entry in stash.out.split("\n")]
+        lines = [f"set aside in git's stash: {entry}" for entry in entries if entry]
+    else:
+        lines = ["whatever is in git's stash, which couldn't be read"]
     res = run(["git", "status", "--porcelain"], cwd=repo_root)
-    if res.rc != 0:
-        return [], 0
-    lines = [line[3:] for line in res.out.splitlines() if line.strip()]
+    if res.rc == 0:
+        lines += [line[3:] for line in res.out.splitlines() if line.strip()]
+    else:
+        lines.append("any files you edited or added, which git couldn't list")
     return lines[:20], len(lines)
 
 
@@ -620,23 +639,23 @@ def run_uninstall(
     # 6. the clone decision (deletion itself happens after the receipt).
     names, total = dirty_files(run, repo_root)
     if names:
-        console.print("[yellow]The clone has local changes/untracked files:[/yellow]")
+        console.print("[yellow]The clone holds this, which may be nowhere else:[/yellow]")
         for name in names:
-            console.print(f"    • {name}")
+            display.say(console, f"    • {name}")
         if total > len(names):
             console.print(f"    … and {total - len(names)} more")
     if assume_yes:
         delete_clone = really_delete_data and total == 0
         if really_delete_data and total:
             console.print(
-                "[bold yellow]Clone KEPT: it holds local/untracked files, and "
+                "[bold yellow]Clone KEPT: it holds what may be nowhere else, and "
                 "unattended mode never deletes unknown data.[/bold yellow]"
             )
     else:
         delete_clone = ui.typed_confirm(
             console,
             f"Delete the clone at {repo_root} (including .venv"
-            f"{' and the files above' if names else ''})? This is irreversible.",
+            f"{' and what is listed above' if names else ''})? This is irreversible.",
             input_fn=input_fn,
         )
     (removed if delete_clone else kept).append("clone")

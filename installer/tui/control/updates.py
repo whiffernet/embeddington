@@ -1,4 +1,4 @@
-"""The control center's Updates tab: the last run, the nightly schedule and the run history.
+"""The Updates tab: the last run, what's new, the nightly schedule and the run history.
 
 Three engine reads (status, history, settings), each in a thread worker of its own: a read
 that fails shows its error card in place of what it feeds and never blanks the rest. A
@@ -10,6 +10,11 @@ switch) and ``updates.time`` (a field taking an HH:MM time, checked with the eng
 anything itself. When the engine queues the change in Pending (turning updates on is
 preview-first) the review modal opens at once, on Not now. **Update now** runs the update
 child through the flow runner with its step lane, as Home's ``u`` does, one run at a time.
+
+**What's new** is a fourth read, ``bridge.news()``. It asks GitHub, so only the button makes it:
+not the tab opening, not ``r``, not the end of a run. Its panel is hidden until then. An update
+that starts, on any tab, drops the answer and hides the panel, and so does every refresh: ``r``,
+the end of a run, a decided review. An answer that was still on its way then is never shown.
 
 Every worker result and every callback first checks the tab is still attached, so a late
 answer after the tab is gone changes nothing. All text from the engine is untrusted: it is
@@ -32,13 +37,18 @@ from textual.widgets import Button, DataTable, Input, Static, Switch
 from installer.tui.bridge import (
     BridgeError,
     SettingView,
+    clean,
+    code_line,
     elapsed_text,
     normalize_time,
     one_line,
+    told,
 )
 from installer.tui.control import common
 from installer.tui.control.common import (
     TIER_CLASSES,
+    CodeLine,
+    EditsReviewMixin,
     FlowRunMixin,
     SaveSettingMixin,
     broken_panel,
@@ -53,12 +63,23 @@ from installer.tui.widgets import CardView, history_glyph
 
 HISTORY_READ = 30
 READING = "Reading…"
+LOOKING = "Looking…"
 ENABLED_KEY = "updates.enabled"
 TIME_KEY = "updates.time"
-SOURCES = ("status", "history", "settings")
+SOURCES = ("status", "history", "settings", "pending")
 # Each panel and the reads it is drawn from.
-PANEL_IDS = {"last": "#panel-last", "schedule": "#panel-schedule", "history": "#panel-history"}
-PANELS = {"last": ("status", "history"), "schedule": ("settings",), "history": ("history",)}
+PANEL_IDS = {
+    "last": "#panel-last",
+    "news": "#panel-news",
+    "schedule": "#panel-schedule",
+    "history": "#panel-history",
+}
+PANELS = {
+    "last": ("status", "history", "pending"),
+    "news": ("news",),
+    "schedule": ("settings",),
+    "history": ("history",),
+}
 COLUMNS = ("When", "Flow", "Result", "Code", "Duration", "Actor")
 RESULT_WORDS = {
     "■": ("ok", "ok"),
@@ -111,8 +132,8 @@ def result_text(run: dict) -> tuple[str, str]:
     return f"{glyph} {word}", css
 
 
-class UpdatesTab(FlowRunMixin, SaveSettingMixin, VerticalScroll):
-    """Updates: last run, schedule, history and Update now.
+class UpdatesTab(EditsReviewMixin, FlowRunMixin, SaveSettingMixin, VerticalScroll):
+    """Updates: last run, what's new, schedule, history and Update now.
 
     Attributes:
         bridge: The engine bridge (or the demo's double).
@@ -132,8 +153,9 @@ class UpdatesTab(FlowRunMixin, SaveSettingMixin, VerticalScroll):
     UpdatesTab .w-info { color: $primary; }
     UpdatesTab .note { color: $text-muted; }
     UpdatesTab #update-buttons { height: auto; margin-bottom: 1; }
-    UpdatesTab #run-panel { display: none; }
-    UpdatesTab #run-panel.shown { display: block; }
+    UpdatesTab #update-buttons Button { margin-right: 2; }
+    UpdatesTab #run-panel, UpdatesTab #panel-news { display: none; }
+    UpdatesTab #run-panel.shown, UpdatesTab #panel-news.shown { display: block; }
     UpdatesTab .sched-row { height: 3; }
     UpdatesTab .sched-label { width: 20; padding-top: 1; }
     UpdatesTab .sched-word { width: 6; padding-top: 1; }
@@ -156,6 +178,7 @@ class UpdatesTab(FlowRunMixin, SaveSettingMixin, VerticalScroll):
         self.data: dict[str, Any] = {}
         self._inflight: set[str] = set()
         self._again: set[str] = set()
+        self._looking = False  # What's new was pressed, and its answer isn't here yet
         self._enabled = False  # what the engine says; a switch change equal to it is ours
         self._time = ""
         self._read_card = False
@@ -164,16 +187,18 @@ class UpdatesTab(FlowRunMixin, SaveSettingMixin, VerticalScroll):
     # ---- layout -------------------------------------------------------------------
 
     def compose(self) -> ComposeResult:
-        """The last run, the buttons, the run panel, the schedule and the history."""
+        """The last run, the buttons, the run panel, the news, the schedule and the history."""
         yield self._panel("last", "Last run", Static(READING, classes="note", markup=False))
         with Horizontal(id="update-buttons"):
             yield Button("Update now", id="update", variant="primary")
+            yield Button("What's new", id="whats-new")
         run = Vertical(id="run-panel", classes="panel")
         run.border_title = "Update"
         with run:
             yield Static("", id="run-title", markup=False)
             yield Static("", id="run-steps", markup=False)
             yield Vertical(id="run-result")
+        yield self._panel("news", "What's new")
         schedule = Vertical(id="panel-schedule", classes="panel")
         schedule.border_title = "Schedule"
         with schedule:
@@ -242,10 +267,14 @@ class UpdatesTab(FlowRunMixin, SaveSettingMixin, VerticalScroll):
         if not self.is_attached:
             return
         self._inflight.discard(source)
-        self.data[source] = value
-        for name, sources in PANELS.items():
-            if source in sources:
-                self._draw(name)
+        # News nobody waits for, or that was asked for again, is from before an update.
+        if source != "news" or (self._looking and source not in self._again):
+            self.data[source] = value
+            for name, sources in PANELS.items():
+                if source in sources:
+                    self._draw(name)
+            if source == "news":
+                self._looking = False
         if source in self._again:
             self._again.discard(source)
             self._request(source)
@@ -260,14 +289,16 @@ class UpdatesTab(FlowRunMixin, SaveSettingMixin, VerticalScroll):
         try:
             if name == "last":
                 self._replace("#last-body", self._build_last())
+            elif name == "news":
+                self._replace("#news-body", self._build_news())
             elif name == "schedule":
                 self._draw_schedule()
             else:
                 self._draw_history()
         except Exception as exc:  # noqa: BLE001 - odd data shows a card, never a traceback
             card = broken_panel(exc)
-            if name == "last":
-                self._replace("#last-body", [card])
+            if name in ("last", "news"):
+                self._replace(f"#{name}-body", [card])
             elif name == "schedule":
                 self._show_schedule_card(card.card)
             else:
@@ -309,7 +340,36 @@ class UpdatesTab(FlowRunMixin, SaveSettingMixin, VerticalScroll):
             days = count(updates.get("days"))
             shown = tier if days is None else f"{tier} · {days} day{'' if days == 1 else 's'}"
             out.append(line("staleness", shown, TIER_CLASSES.get(tier, "info")))
+            about_code = code_line(status)
+            if about_code:
+                out.append(CodeLine(about_code, review=self.edits_waiting() is not None))
         return out
+
+    # ---- what's new ---------------------------------------------------------------
+
+    def look_for_news(self) -> None:
+        """Ask what is out, unless that is going on already or a run is."""
+        if self._looking or self.flow_running or self.refused_as_busy():
+            return
+        self._looking = True
+        self._replace("#news-body", [Static(LOOKING, classes="note", markup=False)])
+        panel = self.query_one("#panel-news")
+        panel.add_class("shown")
+        self.call_after_refresh(panel.scroll_visible, animate=False)
+        self._request("news")
+
+    def drop_news(self) -> None:
+        """Forget the news and hide its panel: it is from before something changed."""
+        self._looking = False
+        self.data.pop("news", None)
+        self.query("#panel-news").remove_class("shown")
+
+    def _build_news(self) -> list[Widget]:
+        news = self.data["news"]
+        if isinstance(news, BridgeError):
+            return [CardView(news.card)]
+        lines = told(news, get_it="press Update now.")
+        return [Static(Text(clean(text)), classes="line", markup=False) for text in lines]
 
     # ---- the schedule -------------------------------------------------------------
 
@@ -423,19 +483,23 @@ class UpdatesTab(FlowRunMixin, SaveSettingMixin, VerticalScroll):
     flow_name = "updates"
 
     def flow_started(self) -> None:
-        """Update now stays off while a run goes."""
-        for button in self.query("#update"):
+        """Update now and What's new stay off while a run goes."""
+        for button in self.query("#update, #whats-new"):
             button.disabled = True
 
     def flow_ended(self) -> None:
-        """Update now is back."""
-        for button in self.query("#update"):
+        """Update now and What's new are back."""
+        for button in self.query("#update, #whats-new"):
             button.disabled = False
 
     # ---- buttons ------------------------------------------------------------------
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        """Update now."""
+        """Update now, What's new, or the review of the edits that stop an update."""
         event.stop()
         if event.button.id == "update":
             self.start_flow("update")
+        elif event.button.id == "whats-new":
+            self.look_for_news()
+        elif event.button.id == "edits-review":
+            self.review_edits()

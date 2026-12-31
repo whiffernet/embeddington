@@ -11,6 +11,7 @@ from installer import background, path_shim, ui
 from installer.engine import (
     bundle,
     cards,
+    code_news,
     display,
     history,
     jsonout,
@@ -156,6 +157,29 @@ def history_verb(args, ctx):
             "" if r.get("entities") is None else _cell(r["entities"]),
         )
     ctx.console.print(table)
+    return jsonout.EXIT_OK
+
+
+def news_verb(args, ctx):
+    """Say which newer version is out and what it brings.
+
+    Args:
+        args: Parsed arguments: ``json``.
+        ctx: The EngineContext.
+
+    Returns:
+        Exit code 0, or 1 when that couldn't be looked up.
+    """
+    try:
+        doc = asdict(code_news.look(ctx))
+    except SetupError as err:
+        return _fail(ctx, args, err, "news")
+    if args.json:
+        jsonout.emit({"schema": 1, "kind": "news", **doc})
+        return jsonout.EXIT_OK
+    update = path_shim.person_command("update", env=ctx.env)
+    for line in code_news.told(doc, get_it=update, env=ctx.env):
+        _say(ctx, line)
     return jsonout.EXIT_OK
 
 

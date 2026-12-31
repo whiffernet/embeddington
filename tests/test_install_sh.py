@@ -1946,6 +1946,8 @@ def test_with_no_run_going_the_background_start_pulls_as_always(tmp_path, finish
     assert _document(proc) == {"already_running": False}
     assert _logged(rig, "pythonpath") == ["[]"]  # the question's alone
     assert _pulled(rig)
+    # With `pull.rebase` on, git would refuse a pull with any edit in the clone.
+    assert any(" pull --ff-only --no-rebase" in line for line in _logged(rig, "git"))
     assert _logged(rig, "venv") and _logged(rig, "pip")
     assert "already running" not in proc.stderr
 

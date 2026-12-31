@@ -267,6 +267,11 @@ or check your network to astral.sh, then re-run.
 `git ls-remote` against the clone URL failed — no network, or a proxy is in the way.
 Check your connection, then re-run.
 
+`embeddington news` and the app's **What's new** give this code too, when git couldn't ask the
+repository your clone came from, or got no answer in 30 seconds. On a network that re-signs
+HTTPS, git may not trust the certificate. What git said is in the card's details: in the app, or
+with `embeddington errors --json` after the command.
+
 <a id="emb-14"></a>
 ### EMB-14 — venv/pip bootstrap failed
 
@@ -497,6 +502,26 @@ Ask your IT team for the network's **root certificate as a PEM file** (text that
 `embeddington propose company-certificate file=/path/to/it.pem` and approve it. If the
 message says `huggingface.co` couldn't be reached, that is a connection problem: fix that
 first.
+
+<a id="emb-38"></a>
+### EMB-38 — your own edits keep new code out
+
+You edited files in the install folder that the new version changes too. git won't overwrite
+your edits, so no update can bring new code until they are out of the way. Your data is still
+updated.
+
+The update leaves a change waiting for you that sets just these edits aside. Run the
+`embeddington approve` command from the message: it lists the files before you say yes. Then run
+`embeddington update`. Your other edits stay in effect, and files that git doesn't track are
+never touched.
+
+The edits go into git's stash. `git stash pop`, run in the install folder, puts them back. It
+takes the newest entry: if you have stashed something since, `git stash list` shows which is which.
+If the update changed the same lines, git marks both versions in the file and keeps the entry. Edit
+the file, then run `git add` on it: until you do, no update can bring new code.
+
+If you say no (`embeddington reject`), updates don't ask again while the same edits are in the
+way. To set them aside later, run `embeddington propose edits-aside`.
 
 <a id="emb-41"></a>
 ### EMB-41 — download failed (network)

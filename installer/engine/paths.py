@@ -28,11 +28,13 @@ class PathCheck:
         name: Stable name of the check, such as ``disk`` or ``writable``.
         level: ``ok``, ``warn`` or ``refuse``.
         message: One plain sentence for a person.
+        suggestion: A folder that would do instead, when the message names one.
     """
 
     name: str
     level: str
     message: str
+    suggestion: str | None = None
 
 
 def is_embeddington_clone(path, *, exists=Path.exists):
@@ -153,10 +155,12 @@ def _emptiness(target, exists, is_dir, listdir):
         return PathCheck("empty", "ok", "The folder is empty.")
     if is_embeddington_clone(target, exists=exists):
         return PathCheck("empty", "ok", "This is already an embeddington folder.")
+    inside = target / "embeddington"
     return PathCheck(
         "empty",
         "refuse",
-        f"{target} already has other files in it. Use {target / 'embeddington'} instead.",
+        f"{target} already has other files in it. Use {inside} instead.",
+        str(inside),
     )
 
 

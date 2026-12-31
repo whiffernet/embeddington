@@ -63,7 +63,8 @@ On a machine with no install, the app walks you through it in four screens.
    container runtime, which releases, Claude, daily updates and its time. The suggested answer
    is already picked; a container runtime you have comes before a new one, so if yours is
    closed, start it before you go on. **Change…** opens a list, or a folder picker, and
-   **Install** starts.
+   **Install** starts. In the folder picker, a folder that already holds other files gets a
+   **Use** button for the folder suggested inside it.
 3. **The scoreboard.** One frame for each install step, with its state in words and the time
    it has taken, a sentence saying what the running step does, and a log of what the installer
    prints. The first install downloads a search model of about 2 GB; while it does, the log
@@ -81,7 +82,10 @@ On a machine with no install, the app walks you through it in four screens.
   most common types), the volumes and the free disk.
 - **Updates**: the last run, how fresh the data is, the run history and the daily schedule.
   You can switch daily updates on or off and set their time here; turning them on is a change
-  you approve first. **Update now** is here too.
+  you approve first. **Update now** is here too. **What's new** says which newer version is out
+  and what it brings, before you update; it asks GitHub only when you press it. When your own
+  edits keep new code out, it says so here and on Home, and **Review** shows the change that sets
+  them aside.
 - **Claude**: how Claude Code and Claude Desktop reach the server, where to look for it in
   Claude Code, a question to try first, and how to add it when it isn't registered. **Test
   the tools** runs the health check and shows its Claude rows, including the server's own
@@ -115,7 +119,7 @@ Whatever a screen shows, a command prints it, and most take `--json`
 | Install screens | `embeddington install` (`--plan` to look first, `--answers FILE` to answer ahead)                   |
 | Home            | `embeddington status`, `metrics` and `history`; `u`, `c` and `b` are `update`, `check` and `bundle` |
 | Data            | `embeddington metrics` (`--json`)                                                                   |
-| Updates         | `embeddington history` (`--json`), `settings` and `settings set`, `update`                          |
+| Updates         | `embeddington news` and `history` (`--json`), `settings` and `settings set`, `update`               |
 | Claude          | `embeddington check` (`--json`) and `embeddington-setup --desktop`                                  |
 | Containers      | `embeddington metrics`, `logs` and `settings`                                                       |
 | Paths           | `embeddington status` and `settings`                                                                |
