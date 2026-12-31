@@ -12,11 +12,11 @@ import pytest
 from rich.console import Console
 
 from installer import docker_ladder, docker_probe, state, status
-from installer.engine import appliers, metrics, plan, verbs
+from installer.engine import appliers, metrics, pending, plan, verbs
 from installer.errors import SetupError
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
-from tests.installer.engine.test_approve_runtime import ANSWERS
+from tests.installer.engine.test_approve_runtime import ANSWERS, Computer
 from tests.installer.test_docker_case import (
     DESKTOP_MAC,
     ENGINE,
@@ -321,3 +321,39 @@ def test_a_runtime_that_answers_is_asked_nothing_more(at, monkeypatch):
     ctx = at("healthy")
     metrics.read_services(ctx)
     assert ctx.run.said() == ["docker stats --no-stream --format {{json .}}"]
+
+
+# --- OrbStack in the Trash ------------------------------------------------------------------
+
+
+class Trashed(Computer):
+    """A Mac whose OrbStack app is in the Trash: Homebrew warns, and ends as if all were well."""
+
+    def files(self):
+        return ()
+
+
+def test_an_orbstack_in_the_trash_is_not_installed(ctx_factory):
+    mac = Trashed("darwin", RunResult(127, "", ""))
+    ctx = mac.context(ctx_factory)
+    proposal = pending.propose(ctx, "runtime-install", {"runtime": "orbstack"}, why="")
+    with pytest.raises(SetupError) as caught:
+        pending.approve(ctx, proposal.id)
+    assert caught.value.code == "EMB-22" and "Trash" in caught.value.fix
+    assert pending.get(ctx, proposal.id).status == "failed" and mac.waits == 0
+
+
+def test_the_wizard_sees_it_too(at, ctx_factory):
+    mac = Trashed("darwin", RunResult(127, "", ""))
+    said, err, _ = wizard(mac.context(ctx_factory), "o", "y")
+    assert err.code == "EMB-22" and "Trash" in err.fix and "keep polling" not in said
+
+
+def test_an_orbstack_in_another_apps_folder_counts():
+    env = {"HOMEBREW_CASK_OPTS": "--appdir=/Volumes/apps"}
+    for place, env_ in (("/home/t/Applications", {}), ("/Volumes/apps", env)):
+        there = f"{place}/OrbStack.app"
+        missing = docker_ladder.orbstack_missing(
+            exists=lambda path, there=there: str(path) == there, home="/home/t", env=env_
+        )
+        assert missing is None

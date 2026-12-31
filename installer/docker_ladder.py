@@ -270,6 +270,34 @@ def advice(case, then):
     return what, f"{todo} Then {then}."
 
 
+def orbstack_missing(*, exists, home, env):
+    """The EMB-22 for an OrbStack that Homebrew says is installed and that isn't there.
+
+    Homebrew goes by its own records: after somebody dragged the app to the Trash, `brew install`
+    only warns that it is installed, and ends as if all were well.
+
+    Args:
+        exists: callable(Path) -> bool.
+        home: The home directory.
+        env: The environment.
+
+    Returns:
+        The SetupError, or None when the app is there.
+    """
+    if docker_probe.is_here(
+        "orbstack", platform="macos", which=lambda _name: None, exists=exists, home=home, env=env
+    ):
+        return None
+    again = "brew reinstall --cask --force orbstack"
+    return SetupError(
+        "EMB-22",
+        "Homebrew says that OrbStack is installed, but the app isn't in your Applications folder.",
+        f"If it is in the Trash, put it back. Or have Homebrew install it again: `{again}`. Then "
+        "open OrbStack, and re-run the installer.",
+        fix_command=again,
+    )
+
+
 def _refused(detail="", *, joined=False):
     """The EMB-21 for a Docker that runs and doesn't let this user in (Linux and WSL2).
 
@@ -531,6 +559,9 @@ def _macos_ladder(
             input_fn=input_fn,
         )
         if outcome == "ok":
+            missing = orbstack_missing(exists=exists, home=home, env=env)
+            if missing is not None:
+                raise missing
             console.print(
                 "Open OrbStack once so it can finish its setup — I'll keep polling. "
                 "Press Enter to start the clock."

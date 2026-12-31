@@ -1438,7 +1438,7 @@ class RuntimeInstall:
         return _usable_runtime(docker_probe.find_runtimes(ctx)) is not None
 
     def took(self, ctx, params):
-        """True: `apply` raises unless the package manager did what it was asked.
+        """True: `apply` raises unless the package manager did it, and OrbStack's app is there.
 
         A new runtime seldom answers at once (OrbStack has to be opened, Docker Engine wants
         this user in its group), so `is_done` would call a good install a failure.
@@ -1463,8 +1463,8 @@ class RuntimeInstall:
             One line saying what was installed, and what to do before it answers.
 
         Raises:
-            SetupError: EMB-22 when the OrbStack install fails, EMB-23 when the Docker
-                Engine install fails; EMB-72 for params or a machine it doesn't fit.
+            SetupError: EMB-22 when the OrbStack install fails or leaves no app, EMB-23 when the
+                Docker Engine install fails; EMB-72 for params or a machine it doesn't fit.
         """
         runtime, argv, _undo = self._command(ctx, params)
         result = ctx.run(argv, stream=True)
@@ -1476,6 +1476,10 @@ class RuntimeInstall:
                 "Fix that error or install a runtime yourself, then propose the change again.",
                 fix_command=f"embeddington propose runtime-install runtime={runtime}",
             )
+        if runtime == "orbstack":
+            missing = docker_ladder.orbstack_missing(exists=ctx.exists, home=ctx.home, env=ctx.env)
+            if missing is not None:
+                raise missing
         name = docker_probe.runtime_name(runtime)
         found = self._wait(ctx, runtime)
         usable = _usable_runtime(found)
