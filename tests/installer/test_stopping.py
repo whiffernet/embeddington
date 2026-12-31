@@ -8,14 +8,6 @@ import pytest
 from installer import stopping
 
 
-@pytest.fixture(autouse=True)
-def ctrl_c():
-    """What this process does on Ctrl-C is as it was after each test."""
-    before = signal.getsignal(signal.SIGINT)
-    yield
-    signal.signal(signal.SIGINT, before)
-
-
 def _handlers():
     return [signal.getsignal(s) for s in stopping.SIGNALS]
 

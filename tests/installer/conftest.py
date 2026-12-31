@@ -7,6 +7,7 @@ import json
 import os
 import plistlib
 import shutil
+import signal
 import subprocess
 from pathlib import Path
 
@@ -26,6 +27,15 @@ def _state_dir_in_tmp(tmp_path, monkeypatch):
     resolution sets or deletes the variables itself.
     """
     monkeypatch.setenv("EMBEDDINGTON_HOME", str(tmp_path))
+
+
+@pytest.fixture(autouse=True)
+def ctrl_c():
+    """What this process does on Ctrl-C is as it was after each test: a stopped command changes it."""
+    before = signal.getsignal(signal.SIGINT)
+    yield
+    if signal.getsignal(signal.SIGINT) is not before:
+        signal.signal(signal.SIGINT, before)
 
 
 @pytest.fixture(autouse=True)
