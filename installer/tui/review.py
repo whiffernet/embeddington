@@ -187,7 +187,7 @@ class ReviewModal(ModalScreen["str | None"]):
         self.query_one("#review-card").remove_children()
         self.query_one("#new-preview", Button).display = False
 
-    def _show_preview(self, prepared: PreparedApproval, beside: str | None) -> None:
+    def _show_preview(self, prepared: PreparedApproval, beside: str | None = None) -> None:
         """Fill the modal from a fresh preview and let the person decide.
 
         ``beside`` says why it can't be approved now, when a run goes on in the background.
