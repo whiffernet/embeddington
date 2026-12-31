@@ -126,6 +126,7 @@ def test_ctrl_c_while_the_app_waits_ends_it_at_once_and_so_may_a_second(hanging)
     a_docker(hanging, DEAF)
     with Terminal(hanging, "hang-slowly") as terminal:
         pids = reading(terminal)
+        terminal.until(lambda: (hanging / "waiting").exists())
         terminal.until(lambda: CLOSED in terminal.after_the_app())
         terminal.type("\x03")
         terminal.until(lambda: "Stopped." in terminal.after_the_app(), SOON)

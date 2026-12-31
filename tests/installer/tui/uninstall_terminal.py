@@ -80,7 +80,8 @@ if sys.argv[2] == "file":
 if sys.argv[2] == "cut":
     os.truncate(FOLDER + ".outside", 0)
 
-import json  # noqa: E402 - the guard comes first
+import asyncio  # noqa: E402 - the guard comes first
+import json  # noqa: E402
 import signal  # noqa: E402
 import termios  # noqa: E402
 import threading  # noqa: E402
@@ -211,8 +212,19 @@ if MODE == "listing":
 metrics.read_graph = no_stores
 real_ctx = EngineContext.production(box.repo)
 real_bridge = bridge_module.Bridge(real_ctx)
+wait_for_threads = asyncio.BaseEventLoop.shutdown_default_executor
+
+
+async def say_that_it_waits(loop, *args):
+    """Leave ``FOLDER/waiting`` once the app's end waits for its reading threads."""
+    with open(os.path.join(FOLDER, "waiting"), "w", encoding="utf-8"):
+        pass
+    await wait_for_threads(loop, *args)
+
+
 if MODE == "hang-slowly":
     runner._GRACE = 60
+    asyncio.BaseEventLoop.shutdown_default_executor = say_that_it_waits
 runner.run = refuse
 cli._production_deps = refuse
 cli._repo_root = lambda: box.repo
