@@ -930,10 +930,14 @@ def how_to_select(case, context):
     return _select(case, context)
 
 
-def _install_one(case):
-    """An install, with what else docker needs to use it, as a clause."""
-    if case.installed and case.setting:  # it needs no install
-        return _low(_or(_go_to(case, name) for name in case.installed))
+def _install_one(case, instead_of=()):
+    """An install, with what else docker needs to use it, as a clause.
+
+    `instead_of` names the runtimes that the person doesn't want to use any more.
+    """
+    others = [name for name in case.installed if name not in instead_of]
+    if others and case.setting:  # it needs no install
+        return _low(_or(_go_to(case, name) for name in others))
     if case.platform in _MAC:
         what = "install OrbStack, Docker Desktop or Colima"
         # Each of them selects its own context when it starts.
@@ -966,7 +970,7 @@ def _say_start(case):
         what = f"{called} is installed, but it doesn't answer."
         return what, todo + _or_select(case)
     if "docker-engine" not in case.installed:
-        todo += f" If you don't use it any more, {_install_one(case)}."
+        todo += f" If you don't use it any more, {_install_one(case, instead_of=names)}."
     return f"{called} on Windows doesn't answer here.", todo + _or_select(case)
 
 

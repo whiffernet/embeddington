@@ -310,6 +310,20 @@ def test_7_what_a_text_calls_here_is_here_and_its_commands_can_be_run():
     all_of(broken)
 
 
+def test_7_who_gives_a_runtime_up_is_not_sent_back_to_it():
+    broken, seen = [], 0
+    for world in off():
+        case = look(world)
+        _what, todo = docker_case.words(case)
+        _first, given_up, instead = todo.partition("If you don't use it any more, ")
+        seen += bool(given_up)
+        instead = instead.partition(" If ")[0]  # what follows is for who does use it
+        if given_up and any(docker_case.runtime_name(name) in instead for name in case.names):
+            broken.append((str(world), todo))
+    assert seen
+    all_of(broken)
+
+
 # --- 6. A healthy computer --------------------------------------------------------------------
 
 
