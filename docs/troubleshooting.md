@@ -546,6 +546,9 @@ The update leaves a change waiting for you that sets just these edits aside. Run
 `embeddington update`. Your other edits stay in effect, and files that git doesn't track are
 never touched.
 
+If the new version needs the place of a file that you added, staged or have git ignore, the update
+names that file and leaves nothing waiting. Move it out of the way yourself, then update again.
+
 The edits go into git's stash. `git stash pop`, run in the install folder, puts them back. It
 takes the newest entry: if you have stashed something since, `git stash list` shows which is which.
 If the update changed the same lines, git marks both versions in the file and keeps the entry. Edit
