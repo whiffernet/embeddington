@@ -2,7 +2,8 @@
 
 This is what the nightly update runs, unattended, so it never surprises the user: nothing is
 dropped, and nothing is downloaded in bulk except the current release an install that follows
-it has opted into. The whole run holds the install lock.
+it has opted into. A run a person asked for (``refill``) also downloads a release again whose
+data is gone from the stores. The whole run holds the install lock.
 
 Each held release is handled on its own, in index order and then the ones the index no longer
 lists, and a failure stops only that release:
@@ -14,6 +15,12 @@ lists, and a failure stops only that release:
   recorded, or a drop of it was killed part way): ``needs-readd``, marked incomplete, and a
   ``release-readd`` proposal; nothing is fetched or applied, so no diff is walked onto
   half-merged or half-removed data;
+- a store holds nothing of it (``stores.emptied``), whatever its cursor says: with ``refill`` it
+  is added again in its mode (``refilled``). Without, it is ``failed`` with a `ReleaseEmptied`
+  and a ``release-readd`` proposal, and nothing of it is fetched. One the index no longer lists
+  can't be filled: ``failed`` in either run, in place of ``not-offered``. A store that can't
+  tell makes no release emptied: the release is handled as if it were whole, except that no
+  diff is applied to it, because a few records on top of nothing would hide that it is empty;
 - its feed's plan is ``up_to_date``: ``up-to-date``; ``diffs``: they are applied with
   ``apply_chain``, which saves the release's cursor after each (``updated``);
 - the plan is ``baseline`` (a refreshed baseline, or a cursor the retained chain no longer
@@ -49,6 +56,7 @@ release is ``added``, so the older ones are still proposed for drop (R68).
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,16 +65,18 @@ from typing import Any
 from consumer.fetcher import discard
 from consumer.releases import add as add_mod
 from consumer.releases import state as state_mod
+from consumer.releases import stores
 from consumer.releases.add import AddOps, AddResult, add_release
 from consumer.releases.chain import apply_chain
-from consumer.releases.errors import ReleaseStateError, error_text
+from consumer.releases.errors import ReleaseEmptied, ReleaseStateError, error_text
 from consumer.releases.index import ReleaseEntry, ReleaseIndex, fetch_feed_manifest, human_size
 from consumer.releases.lock import install_lock
 from consumer.releases.stores import StoreEndpoints
 from embeddington.apply.cursor import UpdatePlan, plan_release_update
 
 FOLLOW_CURRENT = "follow-current"
-_COMPLETE = frozenset({"added", "updated", "up-to-date"})  # a current release that is whole
+# A current release that is whole.
+_COMPLETE = frozenset({"added", "refilled", "updated", "up-to-date"})
 _ALSO_DROP = " It is no longer the current release, so dropping it is the other choice."
 
 
@@ -76,8 +86,9 @@ class ReleaseOutcome:
 
     Attributes:
         release: The release.
-        outcome: ``"up-to-date"``, ``"updated"``, ``"added"``, ``"failed"``,
-            ``"needs-readd"`` or ``"not-offered"``.
+        outcome: ``"up-to-date"``, ``"updated"``, ``"added"``, ``"refilled"`` (its data was
+            gone from the stores and was downloaded again), ``"failed"``, ``"needs-readd"`` or
+            ``"not-offered"``.
         applied: How many diffs were applied to it in this run (before a failure, for
             ``"failed"``).
         error: What failed, for ``"failed"``; None otherwise. Usually an ``EmbeddingtonError``;
@@ -87,6 +98,8 @@ class ReleaseOutcome:
             before its baseline was recorded, or a drop of it stopped part way, so its data is
             incomplete (``state.restoring_op`` says which). Set with ``"needs-readd"``, and with
             ``"not-offered"``, where no re-add can be proposed.
+        emptied: Its data is gone from the stores, and this run didn't bring all of it back. Set
+            only with ``"failed"``: ``error`` is a `ReleaseEmptied`, or why filling it failed.
     """
 
     release: str
@@ -94,6 +107,7 @@ class ReleaseOutcome:
     applied: int = 0
     error: Exception | None = None
     incomplete: bool = False
+    emptied: bool = False
 
 
 @dataclass(frozen=True)
@@ -181,6 +195,7 @@ def update_releases(
     now: Callable[[], str],
     add: Callable[..., AddResult] = add_release,
     ops: AddOps | None = None,
+    refill: bool = False,
 ) -> UpdateRun:
     """Update every held release, follow the current one where asked, and propose the rest.
 
@@ -198,6 +213,8 @@ def update_releases(
         add: Adds a release (``add_release``'s signature); replaced in tests.
         ops: The index ops (``ensure_payload_indexes``, ``ensure_lexical_index``); None wires
             the real ones to ``endpoints``. The nested add gets its own from ``add``.
+        refill: Download a held release again whose data is gone from the stores. Only for a
+            run a person asked for: it can be gigabytes.
 
     Returns:
         An ``UpdateRun``: the pair ``(outcomes, proposals)``, with the run's ``warnings``.
@@ -236,11 +253,23 @@ def update_releases(
             now=now,
             add=add,
             ops=ops if ops is not None else AddOps.real(endpoints),
+            refill=refill,
         )
 
 
 def _update_locked(
-    *, index_loader, client_for, endpoints, qdrant, arango, state_dir, work_dir, now, add, ops
+    *,
+    index_loader,
+    client_for,
+    endpoints,
+    qdrant,
+    arango,
+    state_dir,
+    work_dir,
+    now,
+    add,
+    ops,
+    refill,
 ) -> UpdateRun:
     """``update_releases``' run, with the install lock held."""
     start = state_mod.load(state_dir)
@@ -259,11 +288,31 @@ def _update_locked(
     outcomes: list[ReleaseOutcome] = []
     readds: dict[str, Proposal] = {}
     handled = _held_order(start, index)
+    notes: list[str] = []  # the warnings of the releases filled again
+
+    def fill(entry: ReleaseEntry, mode: str) -> AddResult:
+        result = add(
+            entry,
+            client=client_for(entry),
+            endpoints=endpoints,
+            qdrant=qdrant,
+            arango=arango,
+            state_dir=state_dir,
+            work_dir=work_dir,
+            mode=mode,
+            now=now,
+            index=index,
+            readd=True,  # what ``drop.readd_release`` passes
+        )
+        notes.extend(w for w in result.warnings if w not in notes)
+        return result
+
     for name in handled:
         outcome, proposal = _update_one(
             name,
             index.get(name),
             start.held[name].cursor,
+            fill=functools.partial(fill, mode=start.held[name].mode) if refill else None,
             client_for=client_for,
             qdrant=qdrant,
             arango=arango,
@@ -274,6 +323,11 @@ def _update_locked(
         outcomes.append(outcome)
         if proposal is not None:
             readds[name] = proposal
+    if warnings and any(o.outcome == "refilled" for o in outcomes):
+        # The step above had no collection to index when all of it was gone. Now there is one.
+        warnings.clear()
+        add_mod.run_index_step(ops.ensure_payload_indexes, add_mod.PAYLOAD_INDEX_WARNING, warnings)
+    warnings.extend(w for w in notes if w not in warnings)
 
     tried = None
     current = index.get(index.current)  # parse_index guarantees it is listed
@@ -301,6 +355,9 @@ def _update_locked(
     final = state_mod.load(state_dir)
     if final is None:  # the state was there at the start and only this run writes it
         raise ReleaseStateError("the release state disappeared during the update")
+    for outcome in outcomes:
+        if isinstance(outcome.error, ReleaseEmptied):  # as it is now, with the new current one
+            outcome.error.only = len(final.held) == 1
     drops: dict[str, Proposal] = {}
     if _current_is_complete(index.current, outcomes, final, state_dir):
         named_default = None if final.default_release == "current" else final.default_release
@@ -386,6 +443,7 @@ def _update_one(
     entry: ReleaseEntry | None,
     cursor: str | None,
     *,
+    fill: Callable[[ReleaseEntry], AddResult] | None,
     client_for,
     qdrant,
     arango,
@@ -395,9 +453,27 @@ def _update_one(
     """Handle one held release. Never raises: a failure is the release's ``failed`` outcome.
 
     Not-offered is checked before the marker: with no index entry there is no label, no feed and
-    no re-add to propose, only data to keep and report.
+    no re-add to propose, only data to keep and report. The marker is checked before the stores:
+    an add or a drop that stopped can leave nothing of the release, and has its own way on.
     """
     unfinished = state_mod.restoring_path(state_dir, name).exists()
+    gone, unknown = (False, None) if unfinished else _is_emptied(qdrant, arango, name)
+    if gone:
+        if entry is None or fill is None:
+            missing = ReleaseEmptied(name, offered=entry is not None)
+            return ReleaseOutcome(name, "failed", 0, missing, emptied=True), (
+                _readd(entry, f"The data of {entry.label} is gone from the stores")
+                if entry is not None
+                else None
+            )
+        try:
+            return ReleaseOutcome(name, "refilled", fill(entry).diffs_applied), None
+        except Exception as err:  # each release fails on its own
+            # The add can fail after the data is back, in one of the updates that follow it.
+            still = state_mod.restoring_path(state_dir, name).exists() or _is_emptied(
+                qdrant, arango, name
+            ) != (False, None)
+            return ReleaseOutcome(name, "failed", 0, err, emptied=still), None
     if entry is None:
         return ReleaseOutcome(name, "not-offered", incomplete=unfinished), None
     if unfinished:
@@ -417,6 +493,8 @@ def _update_one(
             )
         if plan.mode == "up_to_date":
             return ReleaseOutcome(name, "up-to-date"), None
+        if unknown is not None:
+            raise unknown
         applied = apply_chain(
             name,
             plan.diffs,
@@ -431,6 +509,14 @@ def _update_one(
         return ReleaseOutcome(name, "failed", _applied_before(state_dir, name, plan), err), None
     finally:
         discard(scratch)
+
+
+def _is_emptied(qdrant, arango, name: str) -> tuple[bool, Exception | None]:
+    """Whether a release is gone from the stores, and what went wrong when they can't tell."""
+    try:
+        return stores.emptied(qdrant, arango, name), None
+    except Exception as err:  # still starting, down, or it refuses the login: not known
+        return False, err
 
 
 def _readd(entry: ReleaseEntry, reason: str) -> Proposal:

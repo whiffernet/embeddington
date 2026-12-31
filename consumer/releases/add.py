@@ -418,7 +418,8 @@ def _add_release_locked(
         )
     held_before = release in current.held
     # A migrating install held data until the wipe, and a refusal now would leave it empty.
-    needed = disk_needed(entry, first=not current.held and not _during_migrate)
+    first = not _during_migrate and holds_no_data(current.held, qdrant, arango)
+    needed = disk_needed(entry, first=first)
     free = ops.free_space(Path(work_dir))
     if free < needed:  # before any download, and before the marker (R51)
         raise NotEnoughDisk(needed, free)
@@ -633,12 +634,33 @@ def _on_mac() -> bool:
 MAC_FIRST_ADD_FACTOR = 5
 
 
+def holds_no_data(held, qdrant, arango) -> bool:
+    """Whether the stores hold nothing of any release in ``held``, so the next add is a first.
+
+    That is so with nothing held yet, and when all of it is gone: the container runtime's
+    volumes were deleted, say, and its virtual disk has to grow again.
+
+    Args:
+        held: The names of the held releases.
+        qdrant: The live Qdrant writer.
+        arango: The live Arango writer.
+
+    Returns:
+        Whether nothing is there; False when a store can't tell.
+    """
+    try:
+        return not any(stores.holds_any(qdrant, arango, name) for name in held)
+    except Exception:  # the add's own steps say what is wrong with the store
+        return False
+
+
 def disk_needed(entry: ReleaseEntry, *, first: bool) -> int:
     """Bytes of free disk to ask for before adding ``entry``.
 
     Args:
         entry: The release's entry in the index.
-        first: Whether this is an install's first data (never so in a migrate). What a later
+        first: Whether this is an install's first data (never so in a migrate), also when what
+            it held is all gone (see `holds_no_data`). What a later
             add takes on a Mac hasn't been measured (it can reuse room the virtual disk
             already takes), so it is asked for no more than elsewhere.
 

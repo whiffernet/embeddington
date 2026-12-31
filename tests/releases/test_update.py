@@ -18,7 +18,7 @@ from consumer.releases import chain as chain_mod
 from consumer.releases import drop as drop_mod
 from consumer.releases import errors, state, stores
 from consumer.releases import update as update_mod
-from consumer.releases.index import feed_client, parse_index
+from consumer.releases.index import feed_client, human_size, parse_index
 from embeddington.errors import ManifestError
 from embeddington.format import records
 from tests.releases import fixtures as fx
@@ -64,10 +64,11 @@ def _c_feed(tmp_path, diffs=()):
     return fx.build_feed("c", tmp_path / "sums-c", entities=ents, edges=eds, diffs=diffs)
 
 
-def _update(stack, index, *, fetcher=None, loader=None, add_ops=None):
+def _update(stack, index, *, fetcher=None, loader=None, add_ops=None, ops=None, **how):
     """Run update_releases against ``stack`` with ``index`` as the published index.
 
-    ``add_ops`` are the ops of the add the update starts; the recorder's when None.
+    ``add_ops`` are the ops of the add the update starts, ``ops`` the run's own; the recorder's
+    when None. ``how`` goes to update_releases as it is (``refill``).
     """
     stack.last_fetcher = fetcher or stack.fetcher()
     return update_mod.update_releases(
@@ -80,7 +81,8 @@ def _update(stack, index, *, fetcher=None, loader=None, add_ops=None):
         work_dir=stack.work_dir,
         now=lambda: LATER,
         add=functools.partial(add_mod.add_release, ops=add_ops or stack.recorder.ops()),
-        ops=stack.recorder.ops(),
+        ops=ops or stack.recorder.ops(),
+        **how,
     )
 
 
@@ -1014,3 +1016,298 @@ def test_a_new_currents_index_failure_is_a_warning_and_the_old_current_is_still_
     assert held["c"].last_update == {"at": LATER, "outcome": "added", "applied": 0}
     assert stores.count_release(stack.qdrant, stack.arango, "c") == stores.ReleaseCounts(2, 3, 2)
     assert (stack.state_dir / "newest_release").read_text() == "c\n"
+
+
+# --- a release whose data is gone from the stores (#266) ---
+
+
+def _lose_points(stack, *releases):
+    for release in releases:
+        for key in _release_points(stack, release):
+            del stack.qclient.points[key]
+
+
+def _lose_the_collection(stack):
+    stack.qclient.points.clear()
+    stack.qclient.exists = False
+
+
+def _lose_the_graph(stack):
+    for docs in stack.live.collections.values():
+        docs.clear()
+
+
+def _lose_the_database(stack):
+    stack.live.collections.clear()
+    stack.live.db_exists = False
+
+
+def _baselines(stack):
+    """The releases whose baseline the last update downloaded, in order."""
+    names = [u.rsplit("/", 1)[1] for u in stack.last_fetcher.requested]
+    return list(dict.fromkeys(n.split(".")[0][5:] for n in names if n.startswith("feed-")))
+
+
+def test_an_emptied_release_is_filled_again_and_the_other_one_left_alone(tmp_path):
+    """The issue's trap: two are held and one is gone, so neither store's total is zero."""
+    stack = _stack(tmp_path, a="follow-current", b="pinned")
+    whole, b_before = stack.tagging(), _picture_of(stack, "b")
+    _lose_points(stack, "a")
+    assert stack.qdrant.point_count() and stack.arango.entity_count()
+
+    outcomes, proposals = _update(stack, _index("a", "a", "b"), refill=True)
+
+    assert _summary(outcomes) == [("a", "refilled", 0, None), ("b", "up-to-date", 0, None)]
+    assert proposals == []
+    assert stack.tagging() == whole and _picture_of(stack, "b") == b_before
+    assert _baselines(stack) == ["a"]
+    held = _held(stack)
+    assert held["a"].mode == "follow-current" and held["a"].cursor == "a-base"
+    assert held["a"].last_update == {"at": LATER, "outcome": "refilled", "applied": 0}
+    assert not state.restoring_path(stack.state_dir, "a").exists()
+
+
+@pytest.mark.parametrize(
+    "lose", [_lose_the_collection, _lose_the_graph, _lose_the_database], ids=lambda f: f.__name__
+)
+def test_a_store_that_lost_everything_is_filled_with_every_release_once(tmp_path, lose):
+    stack = _stack(tmp_path, a="follow-current", b="pinned")
+    whole = stack.tagging()
+    lose(stack)
+
+    run = _update(stack, _index("a", "a", "b"), refill=True)
+
+    assert _summary(run.outcomes) == [("a", "refilled", 0, None), ("b", "refilled", 0, None)]
+    assert stack.tagging() == whole and run.proposals == [] and run.warnings == []
+
+    again = _update(stack, _index("a", "a", "b"), refill=True)
+    assert _summary(again.outcomes) == [("a", "up-to-date", 0, None), ("b", "up-to-date", 0, None)]
+    assert _baselines(stack) == []
+
+
+def test_filling_a_lost_collection_leaves_no_warning_of_the_index_it_had_not_got(tmp_path):
+    """The run's own index step comes first and fails with no collection; the add's doesn't."""
+    stack = _stack(tmp_path, a="pinned")
+    _lose_the_collection(stack)
+    real = stack.recorder.ensure_payload_indexes
+
+    def ensure():
+        if not stack.qclient.exists:
+            raise lexical_index.LexicalIndexError("collection not found")
+        return real()
+
+    ops = dataclasses.replace(stack.recorder.ops(), ensure_payload_indexes=ensure)
+    run = _update(stack, _index("a", "a"), refill=True, add_ops=ops, ops=ops)
+
+    assert _summary(run.outcomes) == [("a", "refilled", 0, None)] and run.warnings == []
+
+
+def test_an_emptied_release_that_is_behind_is_filled_not_diffed(tmp_path):
+    """A diff on nothing would leave a few records, and the release would no longer look empty."""
+    stack = _stack(tmp_path, a="pinned", b="pinned")
+    _with_diffs(stack, tmp_path, "b", _b_diff())
+    _lose_points(stack, "b")
+
+    outcomes, _ = _update(stack, _index("a", "a", "b"), refill=True)
+
+    assert _summary(outcomes)[1] == ("b", "refilled", 1, None)
+    assert set(_release_points(stack, "b")) == {"b-p1", "b-p2", "b-p3"}
+    assert _baselines(stack) == ["b"]
+    assert _held(stack)["b"].cursor == "b-d1"
+
+
+def test_an_unattended_update_says_what_is_gone_and_downloads_nothing_of_it(tmp_path):
+    stack = _stack(tmp_path, a="follow-current", b="pinned")
+    _with_diffs(stack, tmp_path, "a", _deletes_in_a())
+    _lose_points(stack, "a")
+    before = stack.docs()
+
+    for _night in range(2):
+        outcomes, proposals = _update(stack, _index("a", "a", "b"))
+
+        assert _summary(outcomes) == [
+            ("a", "failed", 0, "ReleaseEmptied"),
+            ("b", "up-to-date", 0, None),
+        ]
+        assert outcomes[0].emptied and not outcomes[1].emptied
+        assert _kinds(proposals) == [("release-readd", "a")]
+        assert "gone from the stores" in proposals[0].why
+        assert human_size(SIZES["a"]) in proposals[0].why
+        assert stack.docs() == before and _requested(stack, "a") == []
+    held = _held(stack)["a"]
+    assert held.cursor == "a-base"
+    assert (held.last_update["outcome"], held.last_update["repeats"]) == ("failed", 2)
+    assert held.last_update["error_code"] == "ReleaseEmptied"
+
+
+def _starting(stack, monkeypatch, which):
+    """Make one store answer nothing, as while it starts."""
+    if which == "arango":
+        stack.live.server_error = (503, "service unavailable", 503)
+        return
+
+    def refuse(*_a, **_k):
+        raise ConnectionRefusedError("connection refused")
+
+    monkeypatch.setattr(stack.qclient, "collection_exists", refuse)
+
+
+@pytest.mark.parametrize("which", ["qdrant", "arango"])
+def test_a_store_that_is_still_starting_is_never_taken_for_empty(tmp_path, monkeypatch, which):
+    """Also when the other store answers and holds nothing: nobody knows what is missing."""
+    stack = _stack(tmp_path, a="pinned", b="pinned")
+    if which == "arango":
+        _lose_points(stack, "a")
+    else:
+        _lose_the_graph(stack)
+    before = stack.snapshot()[:-1]
+    _starting(stack, monkeypatch, which)
+
+    outcomes, proposals = _update(stack, _index("a", "a", "b"), refill=True)
+
+    assert _summary(outcomes) == [("a", "up-to-date", 0, None), ("b", "up-to-date", 0, None)]
+    assert proposals == [] and _baselines(stack) == []
+    assert stack.snapshot()[:-1] == before
+    assert not state.restoring_path(stack.state_dir, "a").exists()
+
+
+def test_no_diff_is_applied_to_a_release_nobody_could_ask_about(tmp_path, monkeypatch):
+    stack = _stack(tmp_path, a="pinned")
+    _with_diffs(stack, tmp_path, "a", _deletes_in_a())
+    _starting(stack, monkeypatch, "qdrant")
+
+    outcomes, proposals = _update(stack, _index("a", "a"), refill=True)
+
+    assert _summary(outcomes) == [("a", "failed", 0, "ConnectionRefusedError")]
+    assert not outcomes[0].emptied and proposals == []
+    assert not [u for u in _requested(stack, "a") if u.endswith(".zst")]
+
+
+@pytest.mark.parametrize("why", ["disk", "download"])
+def test_a_fill_that_fails_leaves_things_as_they_were_and_the_next_run_tries_again(tmp_path, why):
+    stack = _stack(tmp_path, a="pinned", b="pinned")
+    whole = stack.tagging()
+    _lose_points(stack, "a")
+    before = stack.docs()
+    assets = dict(stack.feeds["a"].assets)
+    if why == "disk":
+        stack.recorder.free = 1
+    else:
+        stack.feeds["a"].assets.clear()
+
+    outcomes, proposals = _update(stack, _index("a", "a", "b"), refill=True)
+
+    error = {"disk": "NotEnoughDisk", "download": "FileNotFoundError"}[why]
+    assert _summary(outcomes) == [("a", "failed", 0, error), ("b", "up-to-date", 0, None)]
+    assert outcomes[0].emptied and proposals == [] and stack.docs() == before
+    assert not state.restoring_path(stack.state_dir, "a").exists()
+    assert _held(stack)["a"].last_update["error_code"] == error
+
+    stack.recorder.free = 10**15
+    stack.feeds["a"].assets.update(assets)
+    outcomes, _ = _update(stack, _index("a", "a", "b"), refill=True)
+    assert _summary(outcomes)[0] == ("a", "refilled", 0, None) and stack.tagging() == whole
+
+
+def test_a_fill_whose_last_update_fails_brought_the_data_back(tmp_path):
+    """The baseline is in: only the diff is missing, and the next run goes on from there."""
+    stack = _stack(tmp_path, a="pinned")
+    _with_diffs(stack, tmp_path, "a", _deletes_in_a())
+    asset = stack.feeds["a"].assets.pop("a-d1.jsonl.zst")
+    _lose_points(stack, "a")
+
+    outcomes, _ = _update(stack, _index("a", "a"), refill=True)
+
+    assert _summary(outcomes) == [("a", "failed", 0, "FileNotFoundError")]
+    assert not outcomes[0].emptied
+    stack.feeds["a"].assets["a-d1.jsonl.zst"] = asset
+    outcomes, _ = _update(stack, _index("a", "a"), refill=True)
+    assert _summary(outcomes) == [("a", "updated", 1, None)] and _baselines(stack) == []
+
+
+def test_a_fill_that_stops_while_it_writes_leaves_the_marker_that_has_its_own_card(tmp_path):
+    stack = _stack(tmp_path, a="pinned")
+    _lose_points(stack, "a")
+
+    def stop(method):
+        if method == "upsert_points":
+            raise ConnectionResetError("the store went away")
+
+    good, stack.qdrant = stack.qdrant, fx.GuardedWriter(stack.qdrant, stop)
+    outcomes, _ = _update(stack, _index("a", "a"), refill=True)
+    assert _summary(outcomes) == [("a", "failed", 0, "ConnectionResetError")]
+    assert outcomes[0].emptied and state.restoring_path(stack.state_dir, "a").exists()
+
+    stack.qdrant = good
+    outcomes, proposals = _update(stack, _index("a", "a"), refill=True)
+    assert _summary(outcomes) == [("a", "needs-readd", 0, None)]
+    assert _kinds(proposals) == [("release-readd", "a")]
+
+
+@pytest.mark.parametrize("refill", [True, False])
+@pytest.mark.parametrize("only", [True, False])
+def test_an_emptied_release_nobody_offers_any_more_cant_be_filled(tmp_path, refill, only):
+    stack = _stack(tmp_path, b="pinned") if only else _stack(tmp_path, a="pinned", b="pinned")
+    _lose_points(stack, "b")
+
+    outcomes, proposals = _update(stack, _index("a", "a"), refill=refill)
+
+    gone = outcomes[-1]
+    assert _summary([gone]) == [("b", "failed", 0, "ReleaseEmptied")]
+    assert (gone.error.offered, gone.error.only, gone.emptied) == (False, only, True)
+    assert _kinds(proposals) == ([("release-add", "a")] if only else [])
+    assert sorted(_held(stack)) == (["b"] if only else ["a", "b"])
+
+
+def test_an_emptied_retired_release_is_not_the_only_one_once_the_new_current_is_added(tmp_path):
+    stack = _stack(tmp_path, b="follow-current")
+    _lose_points(stack, "b")
+
+    outcomes, _ = _update(stack, _index("a", "a"))
+
+    assert _summary(outcomes) == [("b", "failed", 0, "ReleaseEmptied"), ("a", "added", 0, None)]
+    assert not outcomes[0].error.only
+
+
+@pytest.mark.parametrize("op", ["add", "drop"])
+def test_a_release_with_a_marker_keeps_its_own_card_also_with_nothing_in_the_stores(tmp_path, op):
+    stack = _stack(tmp_path, a="pinned", b="pinned")
+    _lose_points(stack, "a")
+    _mark(stack, "a")
+    if op == "drop":
+        path = state.restoring_path(stack.state_dir, "a")
+        path.write_text(json.dumps({**json.loads(path.read_text()), "op": "drop"}))
+
+    outcomes, proposals = _update(stack, _index("a", "a", "b"), refill=True)
+
+    assert _summary(outcomes)[0] == ("a", "needs-readd", 0, None) and outcomes[0].incomplete
+    assert _kinds(proposals) == [("release-readd", "a")] and _baselines(stack) == []
+
+
+def test_a_filled_current_release_is_whole_so_the_older_one_is_proposed_for_drop(tmp_path):
+    stack = _stack(tmp_path, a="follow-current", b="follow-current")
+    _lose_points(stack, "a")
+
+    _, proposals = _update(stack, _index("a", "a", "b"), refill=True)
+
+    assert _kinds(proposals) == [("release-drop", "b")]
+
+
+def test_filling_an_install_whose_data_is_all_gone_asks_for_a_first_adds_room_on_a_mac(
+    tmp_path, monkeypatch
+):
+    """The virtual disk has to grow again; with one release still there it has the room."""
+    monkeypatch.setattr(add_mod, "_on_mac", lambda: True)
+    stack = _stack(tmp_path, a="pinned", b="pinned")
+    a, b = stack.index.get("a"), stack.index.get("b")
+    stack.recorder.free = add_mod.disk_needed(b, first=False)
+    _lose_points(stack, "b")
+    outcomes, _ = _update(stack, stack.index, refill=True)
+    assert _summary(outcomes)[-1] == ("b", "refilled", 0, None)
+
+    _lose_the_collection(stack)
+    _lose_the_database(stack)
+    stack.recorder.free = add_mod.disk_needed(a, first=True) - 1
+    outcomes, _ = _update(stack, stack.index, refill=True)
+    assert _summary(outcomes)[0] == ("a", "failed", 0, "NotEnoughDisk")
+    assert outcomes[0].error.needed == add_mod.disk_needed(a, first=True)

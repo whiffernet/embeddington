@@ -136,6 +136,25 @@ class UnfinishedAdd(EmbeddingtonError):
         )
 
 
+class ReleaseEmptied(EmbeddingtonError):
+    """A release this install holds is gone from the stores, and this run doesn't fill it.
+
+    Attributes:
+        release: The release.
+        offered: Whether the release index still offers it, so that it can be downloaded again.
+        only: Whether it is the only release the install holds, which can't be dropped.
+    """
+
+    def __init__(self, release: str, *, offered: bool, only: bool = False):
+        self.release = release
+        self.offered = offered
+        self.only = only
+        text = f"the data of release {release!r} is gone from the stores"
+        if not offered:
+            text += ", and the release index no longer offers it"
+        super().__init__(text)
+
+
 class ReleaseNotHeld(EmbeddingtonError):
     """This install does not hold the release."""
 
