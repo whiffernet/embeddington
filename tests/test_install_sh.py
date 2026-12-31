@@ -928,6 +928,18 @@ def test_a_failed_pull_states_the_consequence_not_just_the_symptom():
     assert "git -C" in text and "status" in text
 
 
+def test_an_outdated_clone_is_told_a_way_out_that_takes_new_files_along():
+    """Without -u the new files that a stopped pull left stay, and git refuses again."""
+    text = _INSTALL_SH.read_text()
+    assert "git stash &&" not in text
+    assert text.count("$(way_out ") == text.count("is probably outdated") == 4
+    said = _bash(["way_out"], "way_out /my/clone", prelude='ANCHOR="troubleshooting.md#"')
+    assert "cd /my/clone && git stash push -u && git pull --ff-only, then re-run" in said
+    assert "Your own edits and added files are then in git's stash" in said
+    link = "troubleshooting.md#embeddington-doesnt-start-since-an-update-stopped-halfway"
+    assert link in said
+
+
 def test_the_loud_warning_fires_only_on_the_failure_path():
     """Alarm fatigue would make it worthless exactly when it matters."""
     text = _INSTALL_SH.read_text()
@@ -996,6 +1008,7 @@ _LAUNCHER = (
     "answers_dir",
     "install_folder",
     "hand_off",
+    "way_out",
     "json_string",
     "json_error",
     "on_exit",

@@ -310,7 +310,9 @@ Three distinct causes share this code, and `install.sh` tells you which: the
 above the error, and the whole thing is in the run log — fix what it complains about,
 then re-run); or
 the clone is stale and `embeddington-setup` never landed (`cd` into the install dir,
-`git stash && git pull --ff-only`, then re-run).
+`git stash push -u && git pull --ff-only`, then re-run). Your own edits and the files you added
+are then in git's stash:
+[how to get them back](#embeddington-doesnt-start-since-an-update-stopped-halfway).
 
 <a id="emb-15"></a>
 ### EMB-15 — not enough disk

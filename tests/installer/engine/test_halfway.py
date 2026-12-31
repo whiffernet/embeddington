@@ -12,6 +12,7 @@ import fcntl
 import importlib.util
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -673,7 +674,7 @@ def test_what_is_still_wrong_after_the_second_pull_is_not_called_finished(update
         halfway.finish(full)
     repos.pull()
     assert repos.head() == repos.head(repos.origin) and repos.status() == ["M big"]
-    text = update(settle_halfway=lambda names: halfway.settle(full, names))
+    text = update(settle_halfway=lambda *a: halfway.settle(full, *a))
     assert "The update stopped halfway: unable to write file big. Settle that" in text
     assert "finished" not in text
     news = code_news.look(ctx)
@@ -711,6 +712,101 @@ def test_what_a_person_stages_after_the_stop_is_theirs(ctx, repos, full):
     assert repos.git(repos.clone, "show", ":big") == "mine"
 
 
+@pytest.fixture
+def cut_off_at_the_newest(repos, full):
+    """A finish that failed, and then a plain ``git pull``: only ``big`` is still cut off."""
+    repos.stop()
+    repos.version({"big": big("old"), "a": "3\n"}, fetch=True)
+    with pytest.raises(SetupError):
+        halfway.finish(full)
+    repos.pull()
+    assert repos.status() == ["M big"]
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_an_edit_in_nobodys_way_does_not_stop_the_finish(update, ctx, repos, staged):
+    """The stopped version changed the file, and the newest has it as the installed one."""
+    old = repos.text("b")
+    repos.stop({"b": "2\n"})
+    repos.version({"b": old, "a": "3\n"}, fetch=True)
+    repos.write(repos.clone, {"b": "mine\n"})
+    if staged:
+        repos.git(repos.clone, "add", "b")
+    before = repos.git(repos.clone, "ls-files", "-s", "b")
+    assert FINISHED in update()
+    assert repos.head() == repos.head(repos.origin) and repos.text("b") == "mine\n"
+    assert repos.git(repos.clone, "ls-files", "-s", "b") == before
+    assert repos.status() == ["M  b" if staged else "M b"]
+
+
+@pytest.mark.parametrize("staged", [False, True])
+@pytest.mark.parametrize("name", ["a", "b"])
+def test_an_edit_in_nobodys_way_does_not_stop_the_repair(
+    ctx, repos, cut_off_at_the_newest, name, staged
+):
+    repos.write(repos.clone, {name: "mine\n"})
+    if staged:
+        repos.git(repos.clone, "add", name)
+    told = halfway.settle(ctx)
+    assert (told is not None) == (name == "a")  # only that one was handled
+    assert repos.text("big") == big("old") and repos.text(name) == "mine\n"
+    assert repos.status() == [f"M  {name}" if staged else f"M {name}"]
+
+
+def test_a_file_deleted_on_purpose_after_a_way_out_with_plain_git(
+    update, ctx, repos, cut_off_at_the_newest
+):
+    """The clone moved on since, so what the note says is over."""
+    note = repos.clone / ".git" / "embeddington-halfway"
+    repos.git(repos.clone, "stash", "push", "-u")
+    repos.version({"b": "2\n"})
+    repos.pull()
+    (repos.clone / "big").unlink()
+    assert note.exists() and halfway.left_behind(ctx) == [] and halfway.line(ctx) is None
+    repos.version({"c": "2\n"})
+    assert "halfway" not in update()
+    assert repos.head() == repos.head(repos.origin) and repos.status() == ["D big"]
+    assert not note.exists()
+
+
+def test_a_repair_that_fails_at_an_even_newer_version(
+    update, ctx, repos, full, cut_off_at_the_newest
+):
+    """The note goes along to the commit where the repair has to go on."""
+    repos.version({"b": "2\n"})
+    text = update(settle_halfway=lambda *a: halfway.settle(full, *a))
+    assert "stopped halfway: unable to write file big" in text and "finished" not in text
+    assert repos.head() == repos.head(repos.origin) and repos.status() == ["M big"]
+    assert halfway.left_behind(ctx) == ["big"]
+    repos.version({"c": "2\n"})
+    assert FINISHED in update() and repos.as_published()
+
+
+def test_a_newer_version_that_comes_out_during_the_finish(update, ctx, repos, full):
+    """The second pull then goes past the version that the note was written for."""
+    repos.stop()
+    repos.version({"big": big("old"), "a": "3\n"}, fetch=True)
+
+    def finish():
+        with pytest.raises(SetupError):
+            halfway.finish(full)
+        repos.version({"b": "2\n"})
+        return 1
+
+    assert FINISHED in update(finish_halfway=finish) and repos.as_published()
+
+
+def test_the_advice_puts_back_a_file_whose_deletion_is_staged(ctx, repos, cut_off_at_the_newest):
+    repos.write(repos.clone, {"a": "mine\n"})
+    repos.git(repos.clone, "add", "a")
+    said = halfway.settle(ctx)
+    [command] = re.findall("`(git restore [^`]*)`", said)
+    repos.git(repos.clone, "rm", "-q", "--cached", "a")
+    (repos.clone / "a").unlink()
+    repos.git(repos.clone, *command.split()[1:], "a")
+    assert repos.status() == [] and repos.text("a") == "3\n"
+
+
 def test_what_a_person_deletes_or_shortens_at_the_newest_commit_is_theirs(update, ctx, repos):
     """No finish was stopped, so nothing speaks for a pull."""
     repos.stop()
@@ -727,10 +823,29 @@ def test_a_note_that_cannot_be_read_or_is_of_another_time(ctx, repos):
     (repos.clone / "a").unlink()
     note = repos.clone / ".git" / "embeddington-halfway"
     other = repos.git(repos.clone, "commit-tree", "HEAD^{tree}", "-m", "x")
-    for text in ("", "[]", '{"base": 1, "names": ["a"]}', '{"base": "%s", "names": ["a"]}' % other):
+    head, first = repos.head(), repos.git(repos.clone, "rev-parse", "HEAD~1")
+    damaged = [
+        *("", "[]", "[" * 100_000, "1" * 5000, '{"names": ["a"]}'),
+        *(
+            json.dumps(one | {"names": ["a"]})
+            for one in (
+                {"base": 1, "at": [head]},
+                {"base": other, "at": [head]},
+                {"base": first},
+                {"base": first, "at": head},
+                {"base": first, "at": [[head]]},
+                {"base": first, "at": [first]},
+            )
+        ),
+        json.dumps({"base": first, "at": [head], "names": 1}),
+    ]
+    for text in damaged:
         note.write_text(text)
         assert halfway.left_behind(ctx) == []
         assert halfway.settle(ctx) is None and repos.status() == ["D a"]
+        assert not note.exists()
+    note.write_text(json.dumps({"base": first, "at": [head], "names": ["a"]}))
+    assert halfway.left_behind(ctx) == ["a"]
 
 
 @NOT_ROOT

@@ -76,7 +76,7 @@ def make_deps(rec):
         "own_edits": lambda **_how: (0, None, None),
         "left_behind": lambda: [],
         "finish_halfway": lambda: 0,
-        "settle_halfway": lambda _names: None,
+        "settle_halfway": lambda _names, _since: None,
         "halfway_line": lambda: None,
         "withdraw": lambda _kind, _reason: None,
         "ensure_docker": rec.step("docker"),

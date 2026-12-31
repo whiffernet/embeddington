@@ -86,7 +86,7 @@ def finish(ctx):
         return len(found.left)
 
 
-def settle(ctx, names=()):
+def settle(ctx, names=(), since=None):
     """After a pull that worked: see that the files that were left behind are as in HEAD.
 
     A pull brings only what differs between the two commits, so it doesn't mend a file that is
@@ -95,6 +95,8 @@ def settle(ctx, names=()):
     Args:
         ctx: The EngineContext.
         names: Files to look at besides those that `finish` handled.
+        since: The clone's commit before the pull. The note of a finish counts when it was
+            written for that one, too.
 
     Returns:
         None when they all are. Else, as sentences, which ones have content that can be a
@@ -103,14 +105,15 @@ def settle(ctx, names=()):
     Raises:
         SetupError: EMB-82 when a file couldn't be put right. The next update tries again.
     """
-    marked = _marked(ctx)
-    handled = {*names, *(marked[1] if marked else ())}
-    if not handled:
+    path = _git_path(ctx, _NOTE)
+    if not names and not (path and path.exists()):
         return None
     with _my_turn(ctx):
+        base, marked = _marked(ctx, since) or (clone.commit(ctx, "HEAD"), set())
+        handled = marked | set(names)
         # More than once: a folder comes back only after the file in its place is gone.
         for _again in range(3):
-            found = _looked(ctx, target="HEAD", names=names)
+            found = _looked(ctx, target="HEAD", note=(base, handled))
             if found is None:
                 break
             _bring(ctx, found)
@@ -126,7 +129,8 @@ def settle(ctx, names=()):
     return (
         f"The new code is here, but {code_news.count_files(len(other))} {differ} from it and can "
         f"hold your own changes, so nothing was overwritten: {shown}{more}. If you didn't change "
-        f"a file yourself, `git restore` with its name puts it back.{code_news.see_more(ctx)}"
+        f"a file yourself, `git restore --staged --worktree` with its name puts it "
+        f"back.{code_news.see_more(ctx)}"
     )
 
 
@@ -182,13 +186,14 @@ class _Found:
     here: dict
     index: dict
     known: dict
+    noted: set[str]
 
 
-def _looked(ctx, *, target=None, names=()):
+def _looked(ctx, *, target=None, note=None):
     """`left_behind`'s answer with what it comes from, or None when nothing was left behind.
 
-    ``target`` is the version to bring instead of the newest one, and ``names`` are files to
-    take for those of a stopped finish.
+    ``target`` is the version to bring instead of the newest one, and ``note`` counts instead
+    of what `_marked` reads.
     """
     changed = _changed(ctx)
     if not changed or clone.merging(ctx):
@@ -197,8 +202,8 @@ def _looked(ctx, *, target=None, names=()):
     newest = clone.commit(ctx, target) if target else clone.published(ctx)
     if None in (head, newest):
         return None
-    base, marked = _marked(ctx) or (head, set())
-    marked = (marked | set(names)) & changed.keys()
+    base, noted = note or _marked(ctx) or (head, set())
+    marked = noted & changed.keys()
     if head != newest and not clone.leads_to(ctx, head, newest):
         # With commits of their own on top nothing is new, but a stopped finish can go on.
         if not marked or not clone.leads_to(ctx, newest, head):
@@ -224,7 +229,7 @@ def _looked(ctx, *, target=None, names=()):
     if not any(name in marked or meets(name) for name in left):
         return None
     known = {name: one[name] for one in reversed(trees) for name in left if name in one}
-    return _Found(sorted(left), base, head, newest, versions[0], here, index, known)
+    return _Found(sorted(left), base, head, newest, versions[0], here, index, known, noted)
 
 
 def _handled(ctx, name, index, here, trees):
@@ -513,7 +518,7 @@ def _write(ctx, found):
     newest = ("restore", f"--source={found.newest}")
     now = _changed(ctx)
     [index] = _alike(ctx, {name: now.get(name, (None, "?"))[1] for name in found.left})
-    if index != found.index:
+    if any(index[name] != found.index[name] for name in found.left):
         raise _stop(_CHANGED)
     # git's index first: if writing the files then fails, it still says whose they are.
     _do(ctx, found, *newest, "--staged", "--", names=write)
@@ -564,7 +569,8 @@ def _stop(said, evidence=None):
 # --- the note of what is being finished ------------------------------------------------------
 #
 # It is kept from before the first write until the files are seen to be right. Without it a file
-# that is missing or cut off at the newest commit could be a person's doing.
+# that is missing or cut off at the newest commit could be a person's doing. It counts only at the
+# commits that it was written for: if a person got out with git, what they do later is theirs.
 
 
 def _git_path(ctx, name):
@@ -573,13 +579,26 @@ def _git_path(ctx, name):
     return Path(ctx.repo_root) / path if res.rc == 0 and path else None
 
 
-def _marked(ctx):
-    """``(base, names)``: the commit before the update that stopped, and its files; or None."""
+def _note(ctx):
+    """What the note says, or None without one that can be read."""
     path = _git_path(ctx, _NOTE)
     try:
-        note = json.loads(path.read_text(encoding="utf-8")) if path else None
-        base, names = note["base"], {name for name in note["names"] if isinstance(name, str)}
-    except (OSError, ValueError, TypeError, KeyError):
+        return json.loads(path.read_text(encoding="utf-8")) if path else None
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def _marked(ctx, since=None):
+    """``(base, names)``: the commit before the update that stopped, and its files; or None.
+
+    The note counts while the clone is at a commit that it was written for, or was ``since``.
+    """
+    note, head = _note(ctx), clone.commit(ctx, "HEAD")
+    try:
+        base, at, names = note["base"], note["at"], {*map(str, note["names"])}
+        if not isinstance(at, list) or (head not in at and since not in at):
+            return None
+    except (TypeError, KeyError):
         return None
     if not isinstance(base, str) or not re.fullmatch("[0-9a-f]{40,64}", base):
         return None
@@ -590,10 +609,12 @@ def _marked(ctx):
 
 def _mark(ctx, found):
     marked = _marked(ctx)
-    names = marked[1] if marked else set()
-    if marked and names.issuperset(found.left):
+    names = {*found.left, *found.noted, *(marked[1] if marked else ())}
+    # HEAD can be a third one when another update went on.
+    at = {found.head, found.newest, clone.commit(ctx, "HEAD") or found.head}
+    note = {"base": found.base, "at": sorted(at), "names": sorted(names)}
+    if _note(ctx) == note:
         return
-    note = {"base": found.base, "names": sorted(names | set(found.left))}
     path = _git_path(ctx, _NOTE)
     if path is None:
         raise _stop("git didn't say where it keeps its files")

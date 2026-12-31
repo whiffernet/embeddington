@@ -394,11 +394,11 @@ def _finish_halfway(ctx):
     return halfway.finish(ctx)
 
 
-def _settle_halfway(ctx, names):
+def _settle_halfway(ctx, names, since):
     """See that those files are right after the pull, as `halfway.settle` does."""
     from installer.engine import halfway
 
-    return halfway.settle(ctx, names)
+    return halfway.settle(ctx, names, since)
 
 
 def _halfway_line(ctx):
@@ -475,11 +475,12 @@ def _say_it_stopped(said, kept, console):
     console.print(line, style="yellow", markup=False, emoji=False, soft_wrap=True)
 
 
-def _settled_halfway(earlier, stopped, kept, console, deps):
+def _settled_halfway(pre, earlier, stopped, kept, console, deps):
     """After a pull that worked: see that what a stopped one left is right, and say so.
 
     Args:
-        earlier: The files that were left behind before this run's first pull.
+        pre: The clone's commit before this run's first pull.
+        earlier: The files that were left behind before it.
         stopped: Whether this run's first pull failed.
         kept: The `_Kept` console.
         console: rich Console.
@@ -489,7 +490,7 @@ def _settled_halfway(earlier, stopped, kept, console, deps):
         False when a file couldn't be put right: the new code isn't all there.
     """
     try:
-        other = deps["settle_halfway"](earlier)
+        other = deps["settle_halfway"](earlier, pre)
     except errors.SetupError as err:
         _say_it_stopped(err.friendly, kept, console)
         return False
@@ -698,8 +699,8 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
         "own_edits": lambda **how: _own_edits(_engine_context(repo_root, args, run), **how),
         "left_behind": lambda: _left_behind(_engine_context(repo_root, args, run)),
         "finish_halfway": lambda: _finish_halfway(_engine_context(repo_root, args, run)),
-        "settle_halfway": lambda names: _settle_halfway(
-            _engine_context(repo_root, args, run), names
+        "settle_halfway": lambda names, since: _settle_halfway(
+            _engine_context(repo_root, args, run), names, since
         ),
         "halfway_line": lambda: _halfway_line(_engine_context(repo_root, args, run)),
         "ensure_docker": lambda console, assume_yes, input_fn: docker_ladder.ensure_docker(
@@ -1504,7 +1505,7 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
         pull, said = _finished_halfway(pull, kept, console, deps)
     pulled = pull.rc == 0
     if pulled:
-        pulled = _settled_halfway(earlier, stopped, kept, console, deps)
+        pulled = _settled_halfway(pre, earlier, stopped, kept, console, deps)
         _take_back_offer(deps)
     elif not said and not _said_what_stopped(kept, console, deps, steps):
         kept.print("[yellow]git pull failed (local changes?) — updating what I can.[/yellow]")
