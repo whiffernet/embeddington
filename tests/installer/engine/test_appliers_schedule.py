@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from installer import cron, launchd
+from installer import cron, launchd, schedule
 from installer.engine import appliers, changes, pending, settings
 from installer.engine.appliers import ScheduleInstall, ScheduleMove, ScheduleRemove
 from installer.engine.levels import Level, Route
@@ -540,15 +540,10 @@ def test_the_move_takes_no_params(ctx_factory):
 
 
 # Rule 1
-@pytest.mark.parametrize(
-    "change, params",
-    [(ScheduleInstall(), {"time": "06:00"}), (ScheduleMove(), {})],
-    ids=["install", "move"],
-)
-def test_mac_an_unreadable_crontab_changes_nothing(ctx_factory, change, params):
+def test_mac_a_move_with_an_unreadable_crontab_changes_nothing(ctx_factory):
     run = MacRun(cron_job(ctx_factory), fail_read=True)
     ctx = mac(ctx_factory, run)
-    error = failed(change, ctx, params)
+    error = failed(ScheduleMove(), ctx, {})
     assert "so it was left alone" in error.friendly
     assert run.verbs() == [] and agent_of(ctx) is None
 
@@ -718,23 +713,30 @@ def test_mac_set_time_with_only_a_cron_line_makes_no_agent(ctx_factory):
     assert cron.installed_time(run) == "07:45" and agent_of(ctx) is None
 
 
-@pytest.mark.parametrize(
-    "broken, said",
-    [
-        ({"fail_read": True}, "so it was left alone"),
-        ({"bootstrap": [5]}, "wasn't changed"),
-    ],
-    ids=["unreadable", "no load"],
-)
-def test_mac_set_time_that_fails_early_changes_nothing(ctx_factory, broken, said):
+@pytest.mark.parametrize("agent", [True, False], ids=["agent", "no agent"])
+def test_mac_set_time_with_an_unreadable_crontab_needs_an_agent(ctx_factory, agent):
+    run = MacRun("", fail_read=True)
+    ctx = mac(ctx_factory, run)
+    if agent:
+        write_agent(ctx.home)
+        settings.set_value(ctx, "updates.time", "07:45")
+        assert launchd.installed_time(ctx.home) == "07:45"
+        return
+    with pytest.raises(SetupError) as exc:
+        settings.set_value(ctx, "updates.time", "07:45")
+    assert "so it was left alone" in exc.value.friendly
+    assert agent_of(ctx) is None and "updates.time" not in settings.load(ctx)
+
+
+def test_mac_set_time_that_fails_early_changes_nothing(ctx_factory):
     before = cron_job(ctx_factory)
-    run = MacRun(before, **broken)
+    run = MacRun(before, bootstrap=[5])
     ctx = mac(ctx_factory, run)
     write_agent(ctx.home)
     old = agent_of(ctx)
     with pytest.raises(SetupError) as exc:
         settings.set_value(ctx, "updates.time", "07:45")
-    assert said in exc.value.friendly
+    assert "wasn't changed" in exc.value.friendly
     assert run.tab == before and agent_of(ctx) == old
     assert "updates.time" not in settings.load(ctx)
 
@@ -786,9 +788,60 @@ def refused(step):
 )
 def test_mac_an_unreadable_crontab_is_never_done(ctx_factory, change, params):
     ctx = mac(ctx_factory, MacRun("", fail_read=True))
-    if change.kind == "schedule-install":
-        write_agent(ctx.home)
     assert change.is_done(ctx, params) is False
+
+
+def test_mac_an_agent_a_person_vouched_for_is_done_though_the_crontab_stays_unreadable(ctx_factory):
+    """Else every unattended update would ask for the same yes again."""
+    ctx = person(ctx_factory, MacRun("", fail_read=True))
+    proposal = pending.propose(ctx, "schedule-install", {"time": "06:00"}, why="")
+    assert pending.approve(ctx, proposal.id).result == "Nightly updates are on, at 06:00."
+    assert launchd.installed_time(ctx.home) == "06:00"
+    again = pending.propose(ctx, "schedule-install", {"time": "06:00"}, why="")
+    assert (again.status, again.result) == ("applied", pending.ALREADY_DONE)
+
+
+@pytest.mark.parametrize("how", ["no", "unattended"])
+def test_mac_only_a_persons_yes_vouches_for_an_unreadable_crontab(ctx_factory, how):
+    run = MacRun("", fail_read=True)
+    there = how == "no"
+    ctx = mac(ctx_factory, run, interactive=there, input_fn=lambda _p="": "n")
+    proposal = pending.propose(ctx, "schedule-install", {"time": "06:00"}, why="")
+    if there:
+        assert pending.approve(ctx, proposal.id).status == "pending"
+    else:
+        with pytest.raises(pending.NeedsPerson):
+            pending.approve(ctx, proposal.id)
+    assert waiting(ctx) == [("schedule-install", "pending")]
+    assert agent_of(ctx) is None and "bootstrap" not in run.verbs()
+
+
+def test_mac_a_crontab_that_turned_unreadable_since_the_preview_needs_a_new_yes(ctx_factory):
+    run = MacRun("")
+    ctx = person(ctx_factory, run)
+    proposal = pending.propose(ctx, "schedule-install", {"time": "06:00"}, why="")
+    prepared = pending.prepare_approval(ctx, proposal.id)
+    run.fail_read = True
+    with pytest.raises(SetupError) as exc:
+        pending.apply_prepared(ctx, prepared)
+    assert exc.value.code == "EMB-72" and agent_of(ctx) is None
+
+
+@pytest.mark.parametrize("login", [True, False], ids=["desktop", "ssh"])
+@pytest.mark.parametrize("agent", [True, False], ids=["agent", "no agent"])
+def test_mac_the_install_preview_says_what_a_wrong_yes_does(ctx_factory, agent, login):
+    ctx = mac(ctx_factory, MacRun("", fail_read=True, login=login))
+    before = []
+    if agent:
+        write_agent(ctx.home)
+        before.append("macOS updates embeddington every night at 06:00.")
+    if not login:
+        before.append("Nobody is logged in on this Mac's desktop.")
+    preview = ScheduleInstall().preview(ctx, {"time": "07:30"})
+    assert preview.before == [*before, schedule.UNREAD_RISK]
+    assert "the update runs twice every night" in schedule.UNREAD_RISK
+    assert preview.after[-1] == "Say yes only if you know that no such line is there."
+    assert len(preview.steps) == 2
 
 
 def test_mac_approving_a_move_with_an_unreadable_crontab_leaves_it_waiting(ctx_factory):
@@ -801,14 +854,11 @@ def test_mac_approving_a_move_with_an_unreadable_crontab_leaves_it_waiting(ctx_f
     assert agent_of(ctx) is None and run.verbs() == []
 
 
-@pytest.mark.parametrize(
-    "change, params",
-    [(ScheduleInstall(), {"time": "06:00"}), (ScheduleMove(), {})],
-    ids=["install", "move"],
-)
-def test_mac_a_preview_of_an_unreadable_crontab_raises(ctx_factory, change, params):
+def test_mac_a_preview_of_a_move_with_an_unreadable_crontab_raises(ctx_factory):
     ctx = mac(ctx_factory, MacRun("", fail_read=True))
-    assert "so it was left alone" in refused(lambda: change.preview(ctx, params)).friendly
+    said = refused(lambda: ScheduleMove().preview(ctx, {}))
+    assert "so it was left alone" in said.friendly
+    assert "`embeddington settings set updates.enabled on` still turns" in said.fix
 
 
 @pytest.mark.parametrize("agent", [True, False], ids=["agent", "no agent"])

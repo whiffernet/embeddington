@@ -348,12 +348,13 @@ def test_a_macs_receipt_names_the_setting_and_no_crontab_line(outcome):
     )
 
 
-def test_an_unattended_update_on_a_mac_finishes_when_nothing_can_be_proposed(ctx_factory):
+def test_an_unattended_update_on_a_mac_leaves_an_unreadable_crontab_to_a_person(ctx_factory):
     ctx = ctx_factory(run=MacRun("", fail_read=True), platform="darwin", assume_yes=True)
     text, steps = update(ctx, "--yes", present=False)
-    assert "so it was left alone" in " ".join(text.split())
-    assert pending.list_proposals(ctx) == [] and "Waiting for you" not in text
-    assert ("updates", "waiting", "schedule-install") not in steps
+    assert [p.kind for p in pending.list_proposals(ctx)] == ["schedule-install"]
+    assert "Waiting for you" in text and "EMB-62" not in text
+    assert ("updates", "waiting", "schedule-install") in steps
+    assert not launchd.present(ctx.home) and saved(ctx) is None
 
 
 def test_a_macs_receipt_after_a_failed_offer(ctx_factory):
@@ -368,22 +369,30 @@ def test_a_macs_receipt_after_a_failed_offer(ctx_factory):
     )
 
 
-@pytest.mark.parametrize("answer, outcome, kept", [("y", "failed", None), ("n", "declined", "off")])
-def test_a_mac_with_an_unreadable_crontab_is_asked_and_a_no_is_saved(
-    ctx_factory, answer, outcome, kept
+@pytest.mark.parametrize(
+    "answers, there, outcome, kept",
+    [
+        ("yy", True, "installed", "on"),
+        ("yn", True, "failed", None),
+        ("y", False, "failed", None),
+        ("n", True, "declined", "off"),
+    ],
+    ids=["no line in it", "not sure", "nobody at a terminal", "no"],
+)
+def test_a_mac_with_an_unreadable_crontab_goes_by_what_a_person_says(
+    ctx_factory, answers, there, outcome, kept
 ):
-    """A line may still run: a no is saved and says so, and a yes can't be carried out."""
+    """A line may still run: only a person can say that there is none, and a no says so."""
     run = MacRun(LINE, fail_read=True)
-    ctx = ctx_factory(run=run, platform="darwin", interactive=True)
+    ctx = ctx_factory(run=run, platform="darwin", interactive=there)
     console = Console(file=io.StringIO(), width=200)
-    asked = []
-    got = cli.offer_nightly(
-        console, ctx, assume_yes=False, input_fn=lambda *_: asked.append(True) or answer
-    )
+    left = list(answers)
+    got = cli.offer_nightly(console, ctx, assume_yes=False, input_fn=lambda *_: left.pop(0))
     said = " ".join(console.file.getvalue().split())
-    assert (got, saved(ctx), asked) == (outcome, kept, [True])
-    assert (MAY_RUN in said) is (answer == "n") and ("EMB-62" in said) is (answer == "y")
-    assert run.verbs() == [] and not launchd.present(ctx.home)
+    assert (got, saved(ctx), left) == (outcome, kept, [])
+    assert (MAY_RUN in said) is (outcome == "declined")
+    assert ("EMB-62" in said) is (outcome == "failed")
+    assert launchd.present(ctx.home) is (outcome == "installed")
 
 
 @pytest.mark.parametrize("before", [None, "on", "off"])

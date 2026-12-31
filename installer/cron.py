@@ -218,7 +218,9 @@ def read_crontab(run):
     raise SetupError(
         "EMB-62",
         f"Couldn't read your crontab (`crontab -l` exited {res.rc}: {tail}), so it was left alone.",
-        "Run `crontab -l` yourself to see why it fails, fix that, then try again.",
+        "Run `crontab -l` yourself to see why it fails, fix that, then try again. On a Mac where "
+        "`crontab` isn't allowed, `embeddington settings set updates.enabled on` still turns the "
+        "nightly update on, once you say that no old line is in it.",
         evidence=Evidence("crontab -l", res.rc, said.strip()[-200:]),
     )
 

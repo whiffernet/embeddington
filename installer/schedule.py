@@ -23,6 +23,13 @@ LINE_MAY_RUN = (
     "Your crontab couldn't be read, so an embeddington line in it may still run: look with "
     "`crontab -e`."
 )
+# What only the person can know on a Mac where nothing may read the crontab, and what a wrong
+# answer does. Turning the agent on there needs their yes to it.
+UNREAD_RISK = (
+    "Your crontab couldn't be read. If an old embeddington line is in it, the update runs twice "
+    "every night. If embeddington was never on this Mac before, there is none."
+)
+NO_LINE_QUESTION = "Turn the nightly update on, because there is no such line?"
 _NOR_THE_LINE = "Your crontab couldn't be changed either: look with `crontab -e`."
 
 
@@ -227,7 +234,17 @@ def _line_there(run):
     return bool(text) and cron.has_live_line(text)
 
 
-def install(run, repo_root, *, time, which=None, platform=None, env=None, home=None):
+def install(
+    run,
+    repo_root,
+    *,
+    time,
+    which=None,
+    platform=None,
+    env=None,
+    home=None,
+    no_line=False,
+):
     """Turn the nightly update on, without asking anything.
 
     A Mac gets the agent, and only then loses its crontab line, so that a failure on the
@@ -241,6 +258,8 @@ def install(run, repo_root, *, time, which=None, platform=None, env=None, home=N
         platform: See the module docstring.
         env: Environment mapping the state folder is resolved from (default: os.environ).
         home: The user's home directory (default: Path.home()).
+        no_line: A person saw `UNREAD_RISK` and said yes, so a Mac's crontab that can't be
+            read doesn't stop this. One that can be read is still gone by.
 
     Returns:
         "installed"; elsewhere than on a Mac also "installed-cron-down"; on a Mac where
@@ -260,7 +279,7 @@ def install(run, repo_root, *, time, which=None, platform=None, env=None, home=N
             env=env,
             home=home,
         )
-    line = check_takeover(run)
+    line = False if no_line and crontab_unreadable(run) else check_takeover(run)
     had_agent = launchd.present(home)
     try:
         outcome = launchd.install(run, repo_root, time=time, which=which, env=env, home=home)
@@ -411,7 +430,12 @@ def set_time(run, repo_root, time, *, which=None, platform=None, env=None, home=
     kw = {"which": which, "env": env, "home": home}
     if not _is_mac(platform):
         return _set_line_time(run, repo_root, time, **kw)
-    line = _line_there(run)
+    try:
+        line = _line_there(run)
+    except SetupError:
+        if not launchd.present(home):
+            raise
+        line = False  # as in `refresh`
     try:
         agent = launchd.refresh(run, repo_root, time=time, strict=True, **kw)
     except SetupError as err:
@@ -450,7 +474,9 @@ def refresh(console, run, repo_root, *, which=None, platform=None, env=None, hom
     """Renew what is scheduled, so that it points at this clone and runtime. Never raises.
 
     On a Mac the agent and a crontab line are each renewed when they are there, and a
-    failure is shown. Elsewhere it is the crontab line alone, silently.
+    failure is shown. A crontab that can't be read is none beside an agent: the agent came only
+    once the line was gone, or a person had said that there is none. Elsewhere it is the
+    crontab line alone, silently.
 
     Args:
         console: rich Console.
@@ -479,7 +505,10 @@ def refresh(console, run, repo_root, *, which=None, platform=None, env=None, hom
         if line == "failed":
             line_error = _line_kept()
     except SetupError as err:
-        line_error = err
+        if agent in ("refreshed", "unchanged") and crontab_unreadable(run):
+            line = "absent"
+        else:
+            line_error = err
     if agent_error:
         if line in ("refreshed", "unchanged"):
             agent_error = _also(agent_error, _LINE_THERE)
@@ -505,6 +534,7 @@ def offer(
     default=True,
     env=None,
     home=None,
+    person=False,
 ):
     """Offer to turn the nightly update on; return the outcome. Never raises.
 
@@ -521,11 +551,14 @@ def offer(
         default: What Enter answers (False for someone who turned the updates off).
         env: Environment mapping the state folder is resolved from (default: os.environ).
         home: The user's home directory (default: Path.home()).
+        person: True when a person answers in a terminal. Only they can say that there is no
+            line in a Mac's crontab that can't be read; `UNREAD_RISK` comes with that question.
 
     Returns:
         `cron.install_cron`'s outcomes; on a Mac also "installed-next-login", and `refresh`'s
         for a schedule that was there. On a Mac whose crontab can't be read a yes fails and
-        shows why; a no counts, and says that a line may still run.
+        shows why, unless a person then says that no line is in it; a no counts, and says that
+        a line may still run.
     """
     if not _is_mac(platform):
         return cron.install_cron(
@@ -553,6 +586,10 @@ def offer(
             if unread:
                 console.print(LINE_MAY_RUN)
             return "declined"
+        no_line = False
+        if unread and person:
+            console.print(UNREAD_RISK)
+            no_line = ui.confirm(console, NO_LINE_QUESTION, default=False, input_fn=input_fn)
         return install(
             run,
             repo_root,
@@ -560,6 +597,7 @@ def offer(
             platform=platform,
             env=env,
             home=home,
+            no_line=no_line,
         )
     except SetupError as err:
         ui.show_error(console, err)

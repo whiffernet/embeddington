@@ -206,8 +206,14 @@ def _unsure(ctx):
 
 
 def _mac_install_preview(ctx, title, time, undo):
-    """The preview of turning the agent on at ``time``, and of dropping a crontab line."""
-    schedule.check_takeover(ctx.run)
+    """The preview of turning the agent on at ``time``, and of dropping a crontab line.
+
+    With a crontab that can't be read it says what that means, so that a person's yes is their
+    word that no line is in it.
+    """
+    unread = _unsure(ctx)
+    if not unread:
+        schedule.check_takeover(ctx.run)
     agent, line = _mac_found(ctx)
     command = schedule.agent_command(
         ctx.repo_root, time=time, which=ctx.which, env=ctx.env, home=ctx.home
@@ -218,7 +224,9 @@ def _mac_install_preview(ctx, title, time, undo):
     ]
     if paths.protected_folder(ctx.repo_root, home=ctx.home, platform=ctx.platform):
         after.append(_PRIVATE_FOLDER)
-    before = [said for said in (agent, line) if said] or [_NO_SCHEDULE_ON_A_MAC]
+    before = [said for said in (agent, line) if said]
+    if not before and not unread:
+        before = [_NO_SCHEDULE_ON_A_MAC]
     where = {"platform": ctx.platform, "home": ctx.home}
     if not line and agent and schedule.installed_time(ctx.run, **where) == time:
         return Preview(
@@ -234,13 +242,19 @@ def _mac_install_preview(ctx, title, time, undo):
     if not line and not schedule.desktop_login(ctx.run):
         before.append("Nobody is logged in on this Mac's desktop.")
         steps[1] = "macOS loads it the next time you log in on this Mac's desktop."
+    if unread:
+        before.append(schedule.UNREAD_RISK)
+        after.append("Say yes only if you know that no such line is there.")
     if line:
         steps += [_REMOVE_LINE, _NO_BACKUP]
     return Preview(title=title, before=before, after=after, steps=steps, backup=None, undo=undo)
 
 
-def _turn_on(ctx, time):
-    """Install the schedule at ``time`` and say what a person can expect."""
+def _turn_on(ctx, time, *, no_line=False):
+    """Install the schedule at ``time`` and say what a person can expect.
+
+    ``no_line``: the preview they approved had `schedule.UNREAD_RISK` in it, if it applies.
+    """
     outcome = schedule.install(
         ctx.run,
         ctx.repo_root,
@@ -249,6 +263,7 @@ def _turn_on(ctx, time):
         platform=ctx.platform,
         env=ctx.env,
         home=ctx.home,
+        no_line=no_line,
     )
     message = f"Nightly updates are on, at {time}."
     if outcome == "installed-cron-down":
@@ -332,6 +347,8 @@ class ScheduleInstall:
     def is_done(self, ctx, params):
         """True when the schedule already runs at that time, and a Mac has no crontab line.
 
+        A crontab that can't be read counts as without one: see `schedule.refresh`.
+
         Args:
             ctx: The EngineContext.
             params: ``{"time": "HH:MM"}``.
@@ -341,19 +358,6 @@ class ScheduleInstall:
 
         Raises:
             SetupError: EMB-72 for bad params.
-        """
-        self._time(params)
-        return not _unsure(ctx) and self.took(ctx, params)
-
-    def took(self, ctx, params):
-        """`is_done` for after `apply`: a crontab that can't be read counts as without a line.
-
-        Args:
-            ctx: The EngineContext.
-            params: ``{"time": "HH:MM"}``.
-
-        Returns:
-            Whether the schedule is as asked.
         """
         time = self._time(params)
         where = {"platform": ctx.platform, "home": ctx.home}
@@ -376,7 +380,7 @@ class ScheduleInstall:
         Raises:
             SetupError: EMB-62 when the schedule couldn't be changed; EMB-72 for bad params.
         """
-        return _turn_on(ctx, self._time(params))
+        return _turn_on(ctx, self._time(params), no_line=True)
 
 
 class ScheduleRemove:

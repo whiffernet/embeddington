@@ -292,6 +292,7 @@ def offer_nightly(console, ctx, *, assume_yes, input_fn):
         default=not turned_off,
         env=ctx.env,
         home=ctx.home,
+        person=ctx.interactive,
     )
     if outcome in ("installed", "installed-cron-down", "installed-next-login"):
         settings.remember(ctx, "updates.enabled", "on")
@@ -1877,7 +1878,7 @@ def _moved_flow(console, deps):
     if wiring.deps != "absent" and wiring.registration != "absent":
         done.append(("Claude Code", wiring.registration in ("refreshed", "current")))
     # A Mac always renews: a crontab that can't be read looks like none to `cron_present`,
-    # and its line may still name the old folder.
+    # and without an agent its line may still name the old folder.
     mac = sys.platform == "darwin"
     if mac or deps["cron_present"]():
         outcome = deps["refresh_cron"](console)

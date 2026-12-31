@@ -900,10 +900,10 @@ do it by hand:
   again at your next login.
 - **A Mac where nobody is logged in on the desktop** (over SSH, say): log in on the desktop,
   and run `embeddington settings set updates.enabled on` there.
-- **A Mac whose administrator doesn't allow `crontab`:** embeddington can't turn the nightly
-  update on, because it can't know whether an old line still runs.
-  `embeddington settings set updates.enabled off` stops the reminders, and `embeddington update`
-  by hand does the rest.
+- **A Mac whose administrator doesn't allow `crontab`:** embeddington can't know whether an old
+  line still runs, but you may: on a Mac that never had embeddington before, there is none. Run
+  `embeddington settings set updates.enabled on` and approve it in your terminal. If you are
+  wrong, the update runs twice every night. An unattended install never decides this for you.
 
 <a id="emb-63"></a>
 ### EMB-63 — clone self-delete handoff failed

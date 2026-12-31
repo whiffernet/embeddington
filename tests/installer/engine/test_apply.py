@@ -28,6 +28,7 @@ from installer import (
     launchd,
     path_shim,
     runner,
+    schedule,
 )
 from installer.claude_step import USER_SCOPE_NAME, WiringResult
 from installer.docker_probe import Runtime
@@ -503,9 +504,12 @@ def test_a_schedule_already_in_place_waits_for_nothing(box, mode):
 
 
 @MODES
-def test_a_macs_schedule_that_cant_be_changed_waits_for_nothing(box, mode):
+def test_a_macs_unreadable_crontab_waits_for_a_person(box, mode):
+    """An answers file can't say that no old line is in it."""
     b, answers = box_for(box, mode, platform="darwin", run=MacRun("", fail_read=True))
-    assert outcome(b, *answers, "updates=on") == WAITS_FOR_NOTHING
+    got = outcome(b, *answers, "updates=on")
+    assert got[0] == ("waiting", "schedule-install")
+    assert not launchd.present(b.ctx.home)
 
 
 @MODES
@@ -1201,12 +1205,13 @@ def test_answers_json_writes_progress_when_env_set(box, monkeypatch, capsys, tmp
     assert (first["step"], first["state"]) == ("check", "start")
 
 
-def test_a_macs_install_finishes_when_the_schedule_cant_be_proposed(box):
+def test_a_macs_install_proposes_the_schedule_though_the_crontab_cant_be_read(box):
     b = box(platform="darwin", run=MacRun("", fail_read=True))
     result = apply(b, "updates=on", "path_entry=no")
-    assert result["exit_code"] == 0 and result["errors"] == []
-    assert any("so it was left alone" in line for line in result["receipt"])
-    assert pending.list_proposals(b.ctx) == []
+    assert result["errors"] == []
+    (waits,) = pending.list_proposals(b.ctx)
+    assert waits.kind == "schedule-install"
+    assert schedule.UNREAD_RISK in waits.preview["before"]
 
 
 HALF_SEVEN = NIGHTLY.replace("0 6", "30 7") + "\n"
