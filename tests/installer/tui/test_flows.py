@@ -12,6 +12,7 @@ import pytest
 
 from installer.tui import flows
 from installer.tui.flows import FlowResult, FlowRunner
+from tests.installer.tui.fake_flow import FLOOD_CHUNK, FLOOD_TURNS
 
 FAKE = Path(__file__).with_name("fake_flow.py")
 
@@ -374,3 +375,16 @@ def test_a_child_that_writes_nothing_hands_on_no_line(tmp_path):
     lines = []
     _run(_runner(tmp_path).run(["silent"], on_line=lines.append, on_step=_ignore))
     assert lines == []
+
+
+# ---- a lot of output -----------------------------------------------------------------------
+
+
+def test_five_megabytes_on_both_pipes_at_once_end_and_keep_the_document(tmp_path):
+    """Both pipes are emptied side by side; one after the other would leave the child stuck."""
+    lines = []
+    result = _run(_runner(tmp_path).run(["flood"], on_line=lines.append, on_step=_ignore))
+    assert result.exit_code == 0
+    assert result.doc is not None and len(result.doc["filler"]) == FLOOD_CHUNK * FLOOD_TURNS
+    assert len(lines) == FLOOD_TURNS
+    assert set(lines) == {"y" * (FLOOD_CHUNK - 1)}

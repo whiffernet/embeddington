@@ -123,6 +123,11 @@ def answers_main(b, monkeypatch, argv):
     return command.main(argv, deps=b.deps)
 
 
+def waiting_kinds(doc):
+    """The kinds of the changes a result document leaves waiting (an id is ``<kind>-<hex>``)."""
+    return [entry["id"].rpartition("-")[0] for entry in doc["pending"]]
+
+
 def plan_doc(b):
     return plan.build_install_plan(b.ctx, launcher=False)
 
@@ -1090,8 +1095,8 @@ def test_answers_json_writes_progress_when_env_set(box, monkeypatch, capsys, tmp
     path = tmp_path / "p.jsonl"
     b.ctx = dataclasses.replace(b.ctx, env={**b.ctx.env, "EMBEDDINGTON_PROGRESS_FILE": str(path)})
     code = answers_main(b, monkeypatch, ["install", "--json", "--answer", "updates=off"])
-    capsys.readouterr()
-    assert code in (0, 3)
+    # Not 0: nobody answered `path_entry`, and its default is a change that waits for a person.
+    assert (code, waiting_kinds(json.loads(capsys.readouterr().out))) == (3, ["path-entry"])
     first = json.loads(path.read_text().splitlines()[0])
     assert (first["step"], first["state"]) == ("check", "start")
 
