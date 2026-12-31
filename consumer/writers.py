@@ -127,6 +127,28 @@ def _delete_keys(collection, name: str, keys: list[str]) -> int:
     return deleted
 
 
+def _put_docs(collection, name: str, docs: list[dict]) -> None:
+    """Replace documents by key in one bulk write, and raise if any wasn't written.
+
+    The server may answer a bulk import with a success and a count of documents it left out,
+    which python-arango hands on without raising.
+
+    Args:
+        collection: The python-arango collection handle.
+        name: Its name, for the error message.
+        docs: Full documents, each with ``_key``; ``_id`` and ``_rev`` are dropped.
+
+    Raises:
+        StoreWriteError: At least one document wasn't written. The message names the collection
+            and how many, never document contents, which the server's own details quote.
+        DocumentInsertError: The server refused the whole write.
+    """
+    body = [{k: v for k, v in d.items() if k not in _STORE_MANAGED} for d in docs]
+    errors = collection.import_bulk(body, on_duplicate="replace").get("errors")
+    if errors:
+        raise StoreWriteError(f"write to {name} failed for {errors} of {len(docs)} documents")
+
+
 def _is_absence(exc: ArangoServerError) -> bool:
     """Return whether an Arango server error means "it does not exist" (rather than "it broke").
 
@@ -497,6 +519,31 @@ class QdrantConsumerWriter:
                     must=[
                         qmodels.FieldCondition(
                             key="filename", match=qmodels.MatchValue(value=filename)
+                        ),
+                        qmodels.FieldCondition(
+                            key="release", match=qmodels.MatchValue(value=release)
+                        ),
+                    ]
+                )
+            ),
+        )
+
+    def delete_points_by_filenames_in_release(self, filenames: list[str], release: str) -> None:
+        """Delete the points of several documents within one release only, in one request.
+
+        Args:
+            filenames: The values to match against payload.filename; any of them counts.
+            release: The release value to match against payload.release.
+        """
+        if not filenames:
+            return
+        self._client.delete(
+            self._collection,
+            points_selector=qmodels.FilterSelector(
+                filter=qmodels.Filter(
+                    must=[
+                        qmodels.FieldCondition(
+                            key="filename", match=qmodels.MatchAny(any=list(filenames))
                         ),
                         qmodels.FieldCondition(
                             key="release", match=qmodels.MatchValue(value=release)
@@ -1038,28 +1085,29 @@ class ArangoConsumerWriter:
         rows = self._aql(_AQL_BY_KEYS, self._entities_name, keys=list(keys))
         return {d["_key"]: d for d in rows}
 
-    @staticmethod
-    def _bulk_body(docs: list[dict]) -> list[dict]:
-        """Copy docs without the store-managed ``_id``/``_rev``."""
-        return [{k: v for k, v in d.items() if k not in _STORE_MANAGED} for d in docs]
-
     def put_edges(self, docs: list[dict]) -> None:
         """Replace several edges wholesale, by ``_key``, in one bulk write.
 
         Args:
             docs: Full edge documents, each with ``_key``, ``_from`` and ``_to``.
+
+        Raises:
+            StoreWriteError: At least one edge wasn't written.
         """
         if docs:
-            self._edges.import_bulk(self._bulk_body(docs), on_duplicate="replace")
+            _put_docs(self._edges, self._relationships_name, docs)
 
     def put_entities(self, docs: list[dict]) -> None:
         """Replace several entities wholesale, by ``_key``, in one bulk write.
 
         Args:
             docs: Full entity documents, each with ``_key``.
+
+        Raises:
+            StoreWriteError: At least one entity wasn't written.
         """
         if docs:
-            self._entities.import_bulk(self._bulk_body(docs), on_duplicate="replace")
+            _put_docs(self._entities, self._entities_name, docs)
 
     def delete_edges(self, keys: list[str]) -> int:
         """Delete several edges by ``_key``; keys already gone are skipped.
