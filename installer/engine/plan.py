@@ -1080,8 +1080,9 @@ def _for_this_run(ctx, plan, answers, steps, run, job):
     Every preview-first change comes from the answers, so the wizard's own unattended
     proposals (the schedule and the PATH entry, which the flows make through
     ``deps["propose"]``) are silenced here, and its Claude Desktop offer is never made.
-    Asked for the schedule, it only says whether `_after_the_run` will leave one waiting, so
-    that the updates step and the history say so too: a run that stops proposes nothing.
+    Asked for the schedule, it only says whether `_after_the_run` will leave one waiting, and
+    ``waits_later`` says it for each step, so that the steps and the history say so too: a run
+    that stops proposes nothing.
     The Docker ladder's proposal is bound when the steps are built, so it is silenced
     there: `_wizard_steps` builds the production steps with `_no_proposal`, and injected
     steps bring their own ladder. Claude Code is connected or skipped as answered;
@@ -1108,16 +1109,27 @@ def _for_this_run(ctx, plan, answers, steps, run, job):
         return False  # the receipt of this run says it, not the wizard's words in the log
 
     def schedule_waits(kind, _params, _why):
-        if kind != "schedule-install" or answers.get("updates") != "on":
+        return kind if waits_later("updates") == kind else None
+
+    def waits_later(step):
+        """The kind of the change that this step's answer will leave waiting, or None."""
+        if step == "updates":
+            change = _schedule_change(ctx, plan, answers, run, job)
+        elif step == "command" and answers.get("path_entry") == "yes":
+            change = _PATH_CHANGE
+        elif step == "claude" and answers.get("claude_desktop") == "config":
+            change = _DESKTOP_CHANGE
+        else:
+            change = None
+        if change is None:
             return None
-        if schedule.on_cron_on_a_mac(run, platform=ctx.platform, home=ctx.home):
-            return None  # it stays there: `_on_macs_cron`
-        params = {"time": _update_time(plan, answers)}
-        return kind if job.would_wait(kind, params, answered=_NIGHTLY_ANSWERS) else None
+        kind, params, answered = change
+        return kind if job.would_wait(kind, params, answered=answered) else None
 
     inner["run_import"] = import_and_keep
     inner["compose_up"] = start_containers
     inner["propose"] = schedule_waits
+    inner["waits_later"] = waits_later
     inner["waiting"] = lambda: []
     inner["has_terminal"] = lambda: False
     inner["offer_desktop"] = lambda _console, _input_fn: desktop.DesktopResult("skipped", False)
@@ -1458,12 +1470,8 @@ def _desktop(ctx, answers, steps, run, job):
         )
         return
     if choice == "config":
-        job.propose(
-            "desktop-config",
-            {},
-            "Connect Claude Desktop to embeddington.",
-            answered=("claude_desktop",),
-        )
+        kind, params, answered = _DESKTOP_CHANGE
+        job.propose(kind, params, "Connect Claude Desktop to embeddington.", answered=answered)
         return
     status, _detail = steps["smoke_test_server"]()
     if status != "ok":
@@ -1495,6 +1503,30 @@ def _update_time(plan, answers):
         return chosen
     question = next((q for q in plan["questions"] if q["id"] == _TIME_ANSWER), None)
     return question["default"] if question else DEFAULT_UPDATE_TIME
+
+
+# What an answer asks for: the change's kind, its params and the questions it comes from.
+_PATH_CHANGE = ("path-entry", {}, ("path_entry",))
+_DESKTOP_CHANGE = ("desktop-config", {}, ("claude_desktop",))
+
+
+def _schedule_change(ctx, plan, answers, run, job):
+    """The change to the nightly update that the answers ask a person for, or None.
+
+    As `_PATH_CHANGE`. The schedule is only read.
+    """
+    updates = answers.get("updates")
+    if updates == "on":
+        if schedule.on_cron_on_a_mac(run, platform=ctx.platform, home=ctx.home):
+            return None  # it stays there: `_on_macs_cron`
+        return "schedule-install", {"time": _update_time(plan, answers)}, _NIGHTLY_ANSWERS
+    if updates == "off" and "updates" in job.given:
+        # Only when said by name: a defaulted "off" leaves the schedule as it is, and is no "no".
+        # A Mac's crontab that can't be read may still run the update: don't call it off.
+        unsure = ctx.platform == "darwin" and schedule.crontab_unreadable(run)
+        if unsure or schedule.present(run, platform=ctx.platform, home=ctx.home):
+            return "schedule-remove", {}, ("updates",)
+    return None
 
 
 def _on_macs_cron(ctx, time, named, run, job):
@@ -1530,33 +1562,25 @@ def _after_the_run(ctx, plan, answers, steps, run, job):
     _claude_code_line(answers, job)
     _desktop(ctx, answers, steps, run, job)
     updates = answers.get("updates")
+    change = _schedule_change(ctx, plan, answers, run, job)
     if updates == "on":
         time = _update_time(plan, answers)
         named = _TIME_ANSWER in job.given and answers[_TIME_ANSWER] != "other"
-        if schedule.on_cron_on_a_mac(run, platform=ctx.platform, home=ctx.home):
+        if change is None:
             _on_macs_cron(ctx, time, named, run, job)
         else:
             if named:
                 # Saved at once, as `settings set updates.time` does, so that a later run that
                 # proposes the schedule again asks for this time and not for an older one.
                 settings.remember(ctx, "updates.time", time)
-            job.propose(
-                "schedule-install",
-                {"time": time},
-                "Keep embeddington up to date every night.",
-                answered=_NIGHTLY_ANSWERS,
-            )
+            kind, params, answered = change
+            why = "Keep embeddington up to date every night."
+            job.propose(kind, params, why, answered=answered)
     elif updates == "off" and "updates" in job.given:
-        # Only when said by name: a defaulted "off" leaves the schedule as it is, and is no "no".
-        # A Mac's crontab that can't be read may still run the update: don't call it off.
-        unsure = ctx.platform == "darwin" and schedule.crontab_unreadable(run)
-        if unsure or schedule.present(run, platform=ctx.platform, home=ctx.home):
-            job.propose(
-                "schedule-remove",
-                {},
-                "Stop the nightly update, as the install answers asked.",
-                answered=("updates",),
-            )
+        if change is not None:
+            kind, params, answered = change
+            why = "Stop the nightly update, as the install answers asked."
+            job.propose(kind, params, why, answered=answered)
         else:
             settings.remember(ctx, "updates.enabled", "off")
             job.receipt.append(
@@ -1565,9 +1589,9 @@ def _after_the_run(ctx, plan, answers, steps, run, job):
             )
     path_entry = answers.get("path_entry")
     if path_entry == "yes":
-        job.propose(
-            "path-entry", {}, "Put the embeddington command on your PATH.", answered=("path_entry",)
-        )
+        kind, params, answered = _PATH_CHANGE
+        why = "Put the embeddington command on your PATH."
+        job.propose(kind, params, why, answered=answered)
     elif path_entry == "no" and "path_entry" in job.given:
         declined.said_no(ctx.state_dir(), "path-entry", {})
 

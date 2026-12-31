@@ -121,6 +121,12 @@ class _ProposalQueue:
             self._waiting.append(entry)
         return proposal.id
 
+    def kinds_waiting(self):
+        """The kinds of all changes in Pending that wait for a person, from any run."""
+        from installer.engine import pending
+
+        return {p.kind for p in pending.list_proposals(self._context())}
+
     def withdraw(self, kind, reason):
         """Take back what waits of a kind that isn't needed any more (`pending.withdraw`).
 
@@ -705,6 +711,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
     return {
         "propose": propose,
         "waiting": queue.waiting,
+        "kinds_waiting": queue.kinds_waiting,
         "withdraw": queue.withdraw,
         "detect_state": detect,
         "run_preflight": lambda _c: preflight.run_preflight(
@@ -1458,7 +1465,9 @@ def _recorded(flow, deps, on_step, run):
     """Run ``run(deps, on_step)`` and add one entry to the run history, however it ends.
 
     The proof of life and ``on_step`` are wrapped so the entry carries the counts when the
-    proof ran, and ``waiting`` when any step ended by proposing a change. A SetupError (or
+    proof ran, and ``waiting`` when any step ended by proposing a change. A run that doesn't
+    get to its end may have announced a change and not proposed it, so there it is only what
+    is in Pending. A SetupError (or
     any other error) is recorded with ``ok`` false and re-raised, and so is a run that is
     stopped (`installer.stopping`), as ``stopped``. A run that returns
     non-zero without raising (a failed release) records the first failed release's code,
@@ -1476,12 +1485,12 @@ def _recorded(flow, deps, on_step, run):
     """
     from installer.engine import cards, history, levels
 
-    seen, warned = {}, []
+    seen, warned = {"waiting": set()}, []
     _run_notes.clear()
 
     def watch(step, state, detail=None):
         if state == "waiting":
-            seen["waiting"] = True
+            seen["waiting"].add(detail)
         if on_step is not None:
             on_step(step, state, detail)
 
@@ -1495,8 +1504,11 @@ def _recorded(flow, deps, on_step, run):
         deps = {**deps, "proof_of_life": proof}
     started = datetime.now(timezone.utc)
 
-    def note(ok, code, stopped=False):
+    def note(ok, code, stopped=False, ended=False):
         try:
+            waiting = seen["waiting"]
+            if waiting and not ended and "kinds_waiting" in deps:
+                waiting = waiting & deps["kinds_waiting"]()
             counts = seen.get("counts") or (None, None)
             history.record(
                 _state_dir(),
@@ -1508,7 +1520,7 @@ def _recorded(flow, deps, on_step, run):
                 actor=levels.actor(os.environ, interactive=levels.is_interactive()),
                 points=counts[0],
                 entities=counts[1],
-                waiting=bool(seen.get("waiting")),
+                waiting=bool(waiting),
                 stopped=stopped,
                 warnings=[card["code"] for card in warned],
             )
@@ -1528,7 +1540,8 @@ def _recorded(flow, deps, on_step, run):
     except Exception:
         note(False, "EMB-99")
         raise
-    note(rc == 0, None if rc == 0 else _run_notes.get("release_code") or "EMB-48")
+    code = None if rc == 0 else _run_notes.get("release_code") or "EMB-48"
+    note(rc == 0, code, ended=True)
     return rc
 
 
@@ -1577,7 +1590,7 @@ def _update_steps(console, deps, args, input_fn, cards, on_step=None, on_receipt
     ``on_step`` hears the `progress.UPDATE_STEPS` frames, in order; ``on_receipt`` gets the
     receipt's lines.
     """
-    steps = _Steps(on_step)
+    steps = _Steps(on_step, deps.get("waits_later"))
     try:
         code = _update_body(console, deps, args, input_fn, cards, steps, on_receipt)
     except (Exception, KeyboardInterrupt) as exc:
@@ -2523,9 +2536,13 @@ class _Steps:
     `finish` closes the last. A SetupError, or any other error, that stops the flow closes
     the open step as failed, with the EMB code as detail, before it propagates. So does
     somebody stopping it, without a code.
+
+    A run from answers proposes its changes only once it is through. Its ``waits_later`` says,
+    for the step that ends as done, the kind of the change that will wait then, or None.
     """
 
-    def __init__(self, on_step):
+    def __init__(self, on_step, waits_later=None):
+        self._waits_later = waits_later or (lambda _step: None)
         self._on_step = on_step or (lambda step, state, detail=None: None)
         self._open = None
         self._end = ("done", None)
@@ -2552,6 +2569,8 @@ class _Steps:
         """Close the open step, if any."""
         if self._open is not None:
             state, detail = self._end
+            if state == "done" and (kind := self._waits_later(self._open)):
+                state, detail = "waiting", kind
             self._on_step(self._open, state, detail)
         self._open, self._end = None, ("done", None)
 
@@ -2593,7 +2612,7 @@ def _install_steps(console, deps, st, args, input_fn, cards, on_step=None, *, re
 
     ``on_step`` hears the ten `progress.INSTALL_STEPS` frames, in order.
     """
-    steps = _Steps(on_step)
+    steps = _Steps(on_step, deps.get("waits_later"))
     try:
         code = _install_body(console, deps, st, args, input_fn, cards, steps, repairing=repairing)
     except (Exception, KeyboardInterrupt) as exc:
