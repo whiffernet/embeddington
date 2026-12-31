@@ -271,8 +271,10 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   (`embeddington start`). Otherwise the containers, the embed_models volume, the state
   directory, the command with its PATH lines and the clone stay with the data, so you can still
   uninstall; it says why, and what to do. If the data volumes can't be removed, the state
-  directory, the command and the clone stay. Without data volumes, everything else goes. When
-  your container runtime doesn't list its volumes within 30 seconds, `--yes` keeps all of them.
+  directory, the command and the clone stay. Without data volumes, everything else goes, unless
+  something still answers on a database's port: another container runtime may hold your data
+  then, so everything stays. When your container runtime doesn't list its volumes within 30
+  seconds, `--yes` keeps all of them.
 
 ## The change levels
 

@@ -6,10 +6,11 @@ are named and must be interactively acknowledged); the data volumes require typi
 `delete`; --yes never reads input and never deletes data without --really-delete-data
 (and never deletes a clone with edits, untracked files or a git stash at all). Unattended, the
 data volumes go only when the container runtime listed them and each store that has one was
-looked into in this run, with nothing foreign in it. Otherwise the containers, the state dir,
-the command and the clone stay with them: without those nothing could look into the stores
-again, or uninstall later. Every destructive action is rc-checked into removed/failed; shared
-runtimes are never removed.
+looked into in this run, with nothing foreign in it. A store that answers without a volume in
+that list may be served by another runtime, so its data isn't gone either. While any
+of that is open, the containers, the state dir, the command and the clone stay: without those
+nothing could look into the stores again, or uninstall later. Every destructive action is
+rc-checked into removed/failed; shared runtimes are never removed.
 """
 
 import json
@@ -32,6 +33,7 @@ from installer import (
     path_shim,
     port_owner,
     schedule,
+    state,
     ui,
 )
 from installer.cron import CRON_MARKERS, strip_cron_lines
@@ -70,11 +72,17 @@ USUAL_NAMES = (
 ALL_KEPT = "All of them are kept, the search model's too."
 STAYS = (
     "The containers, the search model's volume, the state folder, the embeddington command and "
-    "the clone stay with it, so that you can still uninstall."
+    "the clone stay too, so that you can still uninstall."
 )
 # Each store's data volume and the search model's, by how compose ends their names.
 _VOLUMES = {"Qdrant": "_qdrant_storage", "ArangoDB": "_arango_data", "cache": "_embed_models"}
-_STORES = ("Qdrant", "ArangoDB")
+# Each store's port, and an address that anything there answers.
+_STORES = {
+    "Qdrant": (6333, f"{import_step.QDRANT_URL}/collections"),
+    "ArangoDB": (8529, f"{import_step.ARANGO_URL}/_api/version"),
+}
+_NOT_OURS = "what answers on their ports may be another server, through a tunnel perhaps"
+_CLOSE_IT = "close what answers on ports 6333 and 8529 in their place"
 _WORDS = {"data": "irreversible", "safe": "recoverable", "info": "info"}
 
 
@@ -141,22 +149,20 @@ def inspect_stores(http_get, list_databases):
         return [f"arango db: {n}" for n in sorted(set(list_databases()) - KNOWN_ARANGO_DBS)]
 
     foreign, unread, read = [], [], []
-    for name, url, look in (
-        ("Qdrant", f"{import_step.QDRANT_URL}/collections", qdrant),
-        ("ArangoDB", f"{import_step.ARANGO_URL}/_api/version", arango),
-    ):
+    for name, look in (("Qdrant", qdrant), ("ArangoDB", arango)):
         try:
             foreign += look()
             read.append(name)
         except Exception:  # noqa: BLE001 - any failure means this store wasn't read
-            if _is_running(http_get, url):
+            if _answers(http_get, name):
                 unread.append(name)
     return Look(foreign, unread, read)
 
 
-def _is_running(http_get, url):
+def _answers(http_get, store):
+    """Whether anything at all is on this store's port."""
     try:
-        http_get(url)
+        http_get(_STORES[store][1])
     except OSError as exc:
         return not port_owner.refused(exc)
     return True
@@ -535,8 +541,12 @@ def run_uninstall(
             fix_first = "check the password in consumer/.env"
     except SetupError:  # what answers may not be ours, so it says nothing about our volumes
         foreign, read = [], []
-        fix_first = "close what answers on ports 6333 and 8529 in their place"
-        unseen = "what answers on their ports may be another server, through a tunnel perhaps"
+        unseen, fix_first = _NOT_OURS, _CLOSE_IT
+    # A login doesn't show whose ArangoDB it is: another one may have the same password.
+    if with_data and "ArangoDB" in read:
+        if "arango" not in (state.running_services(run, repo_root) or ()):
+            read.remove("ArangoDB")
+            unseen, fix_first = _NOT_OURS, _CLOSE_IT
     if late:  # unattended, nothing goes by a name that is only a guess
         fix_first = " and ".join(filter(None, ["restart your container runtime", fix_first]))
     elif with_data and names is None:
@@ -545,8 +555,14 @@ def run_uninstall(
     # is in it". The containers then stay too, or there would be nothing to look into next time.
     unseen_in = [store for store in _STORES if volumes[store] and store not in read]
     doubled = [store for store in _STORES if len(volumes[store]) > 1]  # only one is mounted
-    keep_all = with_data and (names is None or bool(data and (foreign or unseen_in or doubled)))
+    elsewhere = [  # another runtime may serve these, with the volume that isn't in the list
+        store
+        for store in _STORES
+        if names is not None and not volumes[store] and _answers(http_get, store)
+    ]
+    keep_all = with_data and bool(names is None or foreign or unseen_in or doubled or elsewhere)
     start = path_shim.person_command("start", env=env)
+    ask = path_shim.person_command("uninstall", env=env)
     same = path_shim.person_command("uninstall", "--yes", "--really-delete-data", env=env)
     again = (
         f"start embeddington ({start}), wait until it runs, then run {same} again. Or run it "
@@ -688,7 +704,7 @@ def run_uninstall(
     if assume_yes:
         # [CRITIC] Unattended mode NEVER reads a prompt here. Foreign data is never
         # acknowledged on the user's behalf — not even with --really-delete-data.
-        if foreign and (keep_all or not with_data):
+        if foreign:
             console.print(
                 "[bold yellow]Foreign data found — data volumes KEPT "
                 "(unattended mode never acknowledges foreign-data "
@@ -702,10 +718,23 @@ def run_uninstall(
                 display.say(
                     console,
                     f"Data volumes KEPT: more than one volume could be {store}'s "
-                    f"({', '.join(volumes[store])}), and only the one in use can be looked into.",
+                    f"({', '.join(volumes[store])}), and only the one in use can be looked into. "
+                    "One of them may be another project's: `docker volume rm NAME` removes just "
+                    "one, and an uninstall without --yes removes them all.",
                 )
-            if foreign or doubled:  # the same command would keep it again
-                ask = path_shim.person_command("uninstall", env=env)
+            for store in elsewhere:
+                display.say(
+                    console,
+                    f"Something answers on port {_STORES[store][0]}, {store}'s, but your container "
+                    "runtime has no volume for it.",
+                )
+            if elsewhere:
+                way = (
+                    "Check which container runtime is selected (`docker context ls`), then run "
+                    f"{same} again. If what answers isn't embeddington's, run {ask}, without "
+                    "--yes: it asks about each item."
+                )
+            elif foreign or doubled:  # the same command would keep it again
                 way = f"To delete this data too, run {ask}, without --yes: it asks you first."
             else:
                 why = "your container runtime didn't list its volumes"

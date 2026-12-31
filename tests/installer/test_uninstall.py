@@ -49,6 +49,7 @@ class MapRun:
         "docker volume ls": RunResult(
             0, "consumer_qdrant_storage\nconsumer_arango_data\nconsumer_embed_models\n", ""
         ),
+        "docker compose ps": RunResult(0, "qdrant\narango\nembed\n", ""),
     }
 
     def __init__(self, mapping=None):
@@ -1116,7 +1117,7 @@ BOTH = ("consumer_qdrant_storage", "consumer_arango_data")
 VOLUMES = ("consumer_embed_models", *BOTH)
 STAYS = (
     "The containers, the search model's volume, the state folder, the embeddington command and "
-    "the clone stay with it, so that you can still uninstall."
+    "the clone stay too, so that you can still uninstall."
 )
 EVERYTHING = "path-shim, containers, embed_models, data_volumes, state, clone"
 
@@ -1127,6 +1128,9 @@ def _command(*args):
     return path_shim.person_command(*args, env={})
 
 
+NOT_OURS = ("stranger", "twin")
+
+
 class Machine(MapRun):
     """A runtime with real answers about its volumes, and stores that end with the containers.
 
@@ -1134,8 +1138,9 @@ class Machine(MapRun):
         volumes: The volumes that are there.
         listing: Whether listing them "works", "fails" or comes "late".
         stores: Each store's state: "clean", "foreign" (with somebody else's data in it),
-            "refused" (it doesn't let us in), "down", or "stranger" (another server on its port,
-            whose contents look like ours).
+            "refused" (it doesn't let us in), "down", "stranger" (another server on its port,
+            whose contents look like ours), or for ArangoDB "twin" (a stranger that takes our
+            password).
         in_use: The volumes that something else holds on to.
         last: The commands of the last uninstall.
     """
@@ -1161,9 +1166,13 @@ class Machine(MapRun):
                 self.registered = False
             case ["docker", "compose", "exec"]:  # asked only about what answers in ours' place
                 return RunResult(7, "", "")
+            case ["docker", "compose", "ps"]:
+                ours = [n for n, now in self.stores.items() if now not in ("down", *NOT_OURS)]
+                services = {"Qdrant": "qdrant", "ArangoDB": "arango"}
+                return RunResult(0, "\n".join(services[name] for name in ours), "")
             case ["docker", "compose", "down"]:
                 for name, now in self.stores.items():
-                    self.stores[name] = now if now == "stranger" else "down"
+                    self.stores[name] = now if now in NOT_OURS else "down"
             case ["docker", "volume", "ls"]:
                 if self.listing == "late":
                     raise runner.TimeoutExpired(cmd, how["timeout"])
@@ -1270,10 +1279,20 @@ STRANGER = "close what answers on ports 6333 and 8529 in their place"
             "check the password in consumer/.env, ",
         ),
         ({"qdrant": "stranger"}, "I couldn't look inside Qdrant and ArangoDB", f"{STRANGER}, "),
+        ({"arango": "twin"}, "I couldn't look inside ArangoDB", f"{STRANGER}, "),
         ({"listing": "late"}, UNLISTED, "restart your container runtime, "),
         ({"listing": "fails"}, UNLISTED, "start your container runtime, "),
     ],
-    ids=["nothing runs", "no arango", "no qdrant", "password", "stranger", "late", "no runtime"],
+    ids=[
+        "nothing runs",
+        "no arango",
+        "no qdrant",
+        "password",
+        "stranger",
+        "twin",
+        "late",
+        "no runtime",
+    ],
 )
 def test_data_that_wasnt_looked_into_keeps_everything_until_it_was(tmp_path, machine, why, first):
     machine = Machine(tmp_path, **machine)
@@ -1312,7 +1331,11 @@ def test_a_second_set_of_volumes_may_be_another_installs(tmp_path):
     rec, said = machine.uninstall()
     assert machine.kept_it_all(rec) and "other_qdrant_storage" in machine.volumes
     assert "more than one volume could be Qdrant's" in said
-    assert "consumer_qdrant_storage, other_qdrant_storage" in said
+    assert (
+        "(consumer_qdrant_storage, other_qdrant_storage), and only the one in use can be looked "
+        "into. One of them may be another project's: `docker volume rm NAME` removes just one, "
+        "and an uninstall without --yes removes them all."
+    ) in said
     way = f"To delete this data too, run {_command('uninstall')}, without --yes: it asks you first."
     assert way in said and "--really-delete-data again" not in said
 
@@ -1364,6 +1387,46 @@ def test_without_data_volumes_there_is_nothing_to_keep(tmp_path, volumes):
     assert "EMB-61" not in said and "FAILED" not in said and "Kept: nothing" in said
 
 
+@pytest.mark.parametrize(
+    ("volumes", "stores", "answering"),
+    [
+        ((), {}, ["Qdrant", "ArangoDB"]),
+        ((), {"qdrant": "foreign"}, ["Qdrant", "ArangoDB"]),
+        ((), {"qdrant": "stranger", "arango": "down"}, ["Qdrant"]),
+        ((), {"qdrant": "down", "arango": "refused"}, ["ArangoDB"]),
+        (BOTH[:1], {}, ["ArangoDB"]),
+    ],
+    ids=["clean", "foreign", "stranger", "refused", "one volume"],
+)
+def test_a_store_that_answers_without_a_volume_keeps_everything(
+    tmp_path, volumes, stores, answering
+):
+    """Another container runtime is selected than the one that serves our stores."""
+    machine = Machine(tmp_path, volumes=volumes, **stores)
+    for _ in range(2):
+        rec, said = machine.uninstall()
+        assert machine.kept_it_all(rec) and machine.data() == set(volumes)
+    ports = {"Qdrant": 6333, "ArangoDB": 8529}
+    for store, port in ports.items():
+        line = (
+            f"Something answers on port {port}, {store}'s, but your container runtime has no "
+            "volume for it."
+        )
+        assert (line in said) is (store in answering)
+    assert (
+        "Check which container runtime is selected (`docker context ls`), then run "
+        f"{_command('uninstall', '--yes', '--really-delete-data')} again. If what answers isn't "
+        f"embeddington's, run {_command('uninstall')}, without --yes: it asks about each item. "
+        + STAYS
+    ) in said
+    assert "There are no data volumes" not in said and "asks you first" not in said
+    assert ("my_precious_data" in said) is (stores.get("qdrant") == "foreign")
+
+    machine.start()  # with the right runtime selected: all its volumes are listed
+    rec, _ = machine.uninstall()
+    assert machine.removed_it_all(rec)
+
+
 def test_data_volumes_that_cant_be_removed_keep_the_way_to_uninstall(tmp_path):
     from installer import path_shim
 
@@ -1392,21 +1455,20 @@ def test_data_goes_only_when_it_was_looked_into(tmp_path, listing, volumes):
     states = ("clean", "foreign", "refused", "down", "stranger")
     deleted = 0
     for qdrant in states:
-        for arango in states:
+        for arango in (*states, "twin"):
             where = f"{qdrant}-{arango}"
             there = {"consumer_embed_models", *volumes}
             machine = Machine(tmp_path / where, there, listing, qdrant, arango)
             rec, _ = machine.uninstall()
 
-            seen = {BOTH[0]: qdrant, BOTH[1]: arango}
-            may = (
-                listing == "works"
-                and all(seen[name] == "clean" for name in volumes)
-                and not {"foreign", "stranger"} & {qdrant, arango}
+            # A store without a volume in the list may be another runtime's: it has to be quiet.
+            may = listing == "works" and all(
+                now == ("clean" if name in volumes else "down")
+                for name, now in zip(BOTH, (qdrant, arango), strict=True)
             )
-            if may or (listing == "works" and not volumes):
+            if may:
                 assert machine.removed_it_all(rec), where
                 deleted += 1
             else:
                 assert machine.kept_it_all(rec) and machine.volumes == there, where
-    assert deleted == (0 if listing != "works" else {2: 1, 1: 3, 0: 25}[len(volumes)])
+    assert deleted == (listing == "works")

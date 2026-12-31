@@ -740,6 +740,12 @@ the state directory, the `embeddington` command and the clone. The message says 
 right first. Then run `embeddington start`, wait until it runs, and run the same command again.
 Or run `embeddington uninstall` without `--yes`, where you can delete the data unseen.
 
+If it says that something answers on a port but your container runtime **has no volume for it**,
+another runtime may be running your databases, for example the one you used before. Everything
+stays then too. `docker context ls` shows which one is selected. Select the one that has your
+data, and run the same command again. If what answers was never embeddington's, run
+`embeddington uninstall` without `--yes`.
+
 <a id="emb-62"></a>
 ### EMB-62 — the nightly schedule couldn't be changed
 
