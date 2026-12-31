@@ -457,18 +457,24 @@ class _BesideARun:
         """Raise EMB-94 beside a run, or when that can't be told and nobody says to go on."""
         from consumer.releases.lock import install_lock_taken
 
+        # Each on its own: one that can't be read must not hide that the other is held.
+        unread, taken = None, False
         try:
             background.refuse_beside(self._state_dir, self._env, untouched=NOTHING_REMOVED)
+        except OSError as exc:
+            unread = exc
+        try:
             taken = install_lock_taken(self._state_dir)
         except OSError as exc:
-            self._ask_to_go_on(exc)
-            return
+            unread = unread or exc
         if taken:
             raise SetupError(
                 "EMB-94",
                 f"Another embeddington change is running on this computer. {NOTHING_REMOVED}",
                 "Wait for it to finish, then uninstall again.",
             )
+        if unread is not None:
+            self._ask_to_go_on(unread)
 
     def _ask_to_go_on(self, exc):
         """What can't be read must not make an uninstall impossible: a person may go on."""

@@ -166,6 +166,16 @@ def test_a_person_may_go_on_where_that_cannot_be_told(tmp_path, name):
     assert DELETE_DATA in box.run.calls
 
 
+@pytest.mark.parametrize(("yes", "really"), [(False, False), *UNATTENDED])
+def test_a_lock_that_is_held_counts_also_beside_one_that_cannot_be_read(tmp_path, yes, really):
+    box = Box(tmp_path)
+    unreadable(box)
+    with other_change(box), pytest.raises(SetupError) as err:
+        box.uninstall(console(), yes, really, never)
+    assert "Another embeddington change is running" in err.value.friendly
+    assert box.run.calls == [] and untouched(box)
+
+
 @pytest.mark.parametrize("no", ["", "n"])
 def test_where_that_cannot_be_told_the_default_is_to_stop(tmp_path, no):
     box = Box(tmp_path)
