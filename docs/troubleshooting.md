@@ -344,6 +344,9 @@ because it can't consent on your behalf). Install OrbStack, Colima, Docker Deskt
 Docker Engine yourself, then re-run — or run interactively without `EMBEDDINGTON_YES` so the
 wizard can offer.
 
+**"The docker command is missing"** means that Docker Engine is here without the command that talks
+to it. Starting the engine doesn't help then. The install that is offered brings the command.
+
 <a id="emb-21"></a>
 ### EMB-21 — container runtime not reachable
 
@@ -363,13 +366,18 @@ your distribution.
 
 **"No container runtime was found behind it"** means that the `docker` command is here, or a
 context that a removed runtime left behind, and the runtime isn't. The wizard and the install plan
-offer to install one. If you have one in an unusual place, start it and re-run. When a second
-runtime is installed, the message names it and gives the `docker context use` line for it.
+offer to install one. If you have one in an unusual place, start it and re-run.
+
+**"docker is set to use ..."** with another runtime that "is here" means that you need no install.
+Your runtime may even be running; docker asks somewhere else. The message gives the
+`docker context use` line for it. If `DOCKER_HOST` or `DOCKER_CONTEXT` is set, it beats that line:
+unset it first, also in the file where your shell sets it, and re-run in a new terminal.
 
 **"Something here points to one"** means that nothing answered, and that it can't be told whether you
 still have a runtime. The message names the sign: a docker context, `DOCKER_HOST`, a rootless Docker,
-or a folder or command of Docker Desktop or Rancher Desktop. If you have it, start it and re-run. If
-not, install one: the install plan offers that as the other choice.
+Podman, the socket or service file of Docker Engine, or a folder or command of Docker Desktop or
+Rancher Desktop. If you have it, start it and re-run. If not, install one: the install plan offers
+that as the other choice.
 
 `embeddington status`, `logs` and `metrics` say the same about each of these as the installer does.
 When docker's answer doesn't tell which it is, they only say that the runtime didn't answer.
@@ -398,6 +406,9 @@ The wizard can't finish this install path for you — no Homebrew to install Orb
 with, an OrbStack brew install that failed, Colima's three-step manual setup, or
 Docker Desktop (a GUI download it can't script). Follow the printed steps or install
 a runtime yourself, then re-run.
+
+**"The docker command is missing"** on a Mac with Colima: Colima doesn't bring the `docker` command.
+The first of the printed steps installs it.
 
 **"The app isn't in your Applications folder"**: Homebrew still counts OrbStack as installed after
 you dragged it to the Trash, so it installs nothing. Put the app back, or run
