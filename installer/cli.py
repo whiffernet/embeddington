@@ -321,7 +321,7 @@ def _queue_schedule(console, deps, outcome):
             raise
         ui.show_error(console, err)
         return "failed", False
-    return outcome, proposed is not None  # None: the person has turned it down before
+    return outcome, proposed is not None  # None: turned down before, or already in place
 
 
 def _queue_move(console, deps, outcome):
