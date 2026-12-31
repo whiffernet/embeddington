@@ -602,7 +602,9 @@ def _address(said):
 def _asked(context, address, platform):
     """The runtime docker asked, by its context and then by its address; None when it can't say."""
     name = _name_runtime(context, "", platform)
-    if name != "unknown":
+    engine = [f"unix://{path}" for path in _ENGINE_SOCKETS]
+    # DOCKER_HOST beats the context, and the default one is named all the same.
+    if name != "unknown" and not (name == "docker-engine" and address and address not in engine):
         return name
     for part, by_address in (
         ("/.orbstack/", "orbstack"),
@@ -612,7 +614,7 @@ def _asked(context, address, platform):
     ):
         if part in (address or ""):
             return by_address
-    if platform not in _MAC and address in [f"unix://{path}" for path in _ENGINE_SOCKETS]:
+    if platform not in _MAC and address in engine:
         return "docker-engine"
     return None
 

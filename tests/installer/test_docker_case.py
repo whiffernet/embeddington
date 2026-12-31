@@ -141,10 +141,23 @@ def test_docker_desktop_that_is_closed_on_windows_is_told_by_its_name(said, rc, 
     assert (got.kind, got.name) == (STOPPED, "docker-desktop")
 
 
-def test_docker_desktops_own_docker_in_wsl_is_known_by_where_it_leads(monkeypatch):
-    leads = f"{WSL}/cli-tools/usr/bin/docker"
-    monkeypatch.setattr(docker_probe, "_leads_to", lambda path: leads)
-    got = case(down(ENGINE), "wsl2", "/usr/bin/dockerd", binary="/usr/bin/docker")
+@pytest.mark.parametrize(
+    "address", ["unix:///run/user/1000/docker.sock", "tcp://10.0.0.2:2375", "ssh://somewhere"]
+)
+@pytest.mark.parametrize("platform", ["linux", "wsl2"])
+def test_a_docker_host_that_leads_elsewhere_is_no_missing_engine(platform, address):
+    """DOCKER_HOST beats the context, whose name docker still gives: a rootless engine, say."""
+    assert case(down(address), platform, context="default").kind == UNKNOWN
+
+
+def test_a_context_on_another_computer_is_no_missing_runtime():
+    assert case(down("tcp://10.0.0.2:2375"), "macos", context="colima").kind == UNKNOWN
+
+
+def test_docker_desktops_own_docker_in_wsl_is_known_by_where_it_leads(tmp_path):
+    link = tmp_path / "docker"
+    link.symlink_to(f"{WSL}/cli-tools/usr/bin/docker")  # leads nowhere, as while it is closed
+    got = case(down(ENGINE), "wsl2", "/usr/bin/dockerd", binary=str(link))
     assert (got.kind, got.name) == (STOPPED, "docker-desktop")
 
 
