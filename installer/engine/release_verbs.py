@@ -18,6 +18,7 @@ kind with an ``error`` card.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 from pathlib import Path
 
@@ -26,7 +27,7 @@ from consumer.releases import state as state_mod
 from consumer.releases.index import human_size
 from consumer.releases.lock import install_lock
 from installer import path_shim
-from installer.engine import display, jsonout, levels, pending, release_cards
+from installer.engine import display, jsonout, levels, pending, release_cards, release_health
 from installer.engine import release_changes as rc
 from installer.engine.changes import REGISTRY
 from installer.engine.levels import Level, Route
@@ -189,7 +190,8 @@ def _held_rows(state_dir, current, qdrant, arango, offering, unsure=None):
 
     ``offering`` is the set of names on offer, or None when that is unknown (offline, and no
     update has saved the list): an incomplete release is then advised to be added again,
-    never dropped.
+    never dropped. Before an unfinished migrate or undo is finished every other change is
+    refused, so no release has a fix of its own then.
 
     Each release is counted in the stores. Once a store doesn't answer, the counts of that
     release and every later one are unknown (None, with ``counts_unknown``): the stores
@@ -199,6 +201,10 @@ def _held_rows(state_dir, current, qdrant, arango, offering, unsure=None):
     from consumer.releases import stores
 
     rows, failed = [], unsure
+    health = release_health.read(state_dir, current)
+    if offering is not None:
+        gone = frozenset(n for n in health.held if n not in offering)
+        health = dataclasses.replace(health, not_offered=gone)
     for name in sorted(current.held) if current is not None else []:
         h = current.held[name]
         counts = None
@@ -215,13 +221,13 @@ def _held_rows(state_dir, current, qdrant, arango, offering, unsure=None):
             code = release_cards.outcome_code(
                 str(last["error_code"]), str(module) if module else None
             )
-        incomplete = _incomplete(
-            state_dir, name, last, offered=offering is None or name in offering
-        )
+        incomplete = _incomplete(health, name, last)
         emptied = None  # not known
-        if counts is not None:  # an add or a drop that stopped has words of its own
+        if counts is not None and health.change is None:
             nothing = not (counts["points"] and counts["entities"])
+            # an add or a drop that stopped has words of its own
             emptied = nothing and not incomplete["incomplete"]
+        trouble = _trouble(health, name, emptied=bool(emptied))
         rows.append(
             {
                 "name": name,
@@ -231,6 +237,7 @@ def _held_rows(state_dir, current, qdrant, arango, offering, unsure=None):
                 "last_update_code": code,
                 **incomplete,
                 "emptied": emptied,
+                "emptied_note": trouble.line if emptied and trouble else None,
                 "counts": counts or {"points": None, "entities": None, "edges": None},
                 "counts_unknown": counts is None,
             }
@@ -289,31 +296,34 @@ def _read_line(path: Path) -> str | None:
         return None
 
 
-def _incomplete(state_dir: Path, name: str, last: dict, *, offered: bool) -> dict:
+def _trouble(health, name: str, *, emptied: bool = False):
+    """What is wrong with ``name``, or None: as every other place says it."""
+    found = health.troubles((name,) if emptied else ())
+    return next((t for t in found if t.release == name), None)
+
+
+_WAITS = {
+    "running": release_health.RUNNING,
+    "migrate": "a migrate didn't finish",
+    "undo": "an undo didn't finish",
+}
+
+
+def _incomplete(health, name: str, last: dict) -> dict:
     """``incomplete`` and ``incomplete_note`` for one held release.
 
-    The note is the engine's own ``last_update["message"]`` when the release is incomplete and
-    the update said why (R75). Otherwise it follows the restoring marker and the index: a drop
-    finishes either kind of marker, and an add only a release still offered.
+    The note follows the restoring marker and the index: a drop finishes either kind of marker,
+    and an add only a release still offered (R75). With no marker any more, it is what the last
+    update said (``last_update["message"]``).
     """
-    with release_cards.as_cards():
-        op = state_mod.restoring_op(state_dir, name)
-    if not (last.get("incomplete") or op):
-        return {"incomplete": False, "incomplete_note": None}
-    drop, add = f"embeddington releases drop {name}", f"embeddington releases add {name}"
-    if last.get("incomplete") and last.get("message"):
-        note = str(last["message"])
-    elif op == "drop":
-        note = "its last drop didn't finish: " + (
-            f"drop it again ({drop}) or add it again ({add})"
-            if offered
-            else f"drop it again ({drop})"
-        )
-    elif offered:
-        note = f"its last add didn't finish: add it again ({add})"
-    else:
-        note = f"its last add didn't finish and it is no longer offered: drop it ({drop})"
-    return {"incomplete": True, "incomplete_note": note}
+    if name not in dict(health.marked):
+        said = last.get("message") if last.get("incomplete") else None
+        return {"incomplete": bool(last.get("incomplete")), "incomplete_note": said}
+    found = _trouble(health, name)
+    return {
+        "incomplete": True,
+        "incomplete_note": found.note if found else _WAITS[health.change],
+    }
 
 
 def kept_backups(folder: Path) -> list[dict]:
@@ -356,11 +366,10 @@ def _show_list(ctx, doc):
     if doc["migrate_unfinished"]:
         _say(
             ctx,
-            f"A migrate didn't finish: run {release_cards.SAME_MIGRATE} again to finish it, or "
-            f"{release_cards.MIGRATE_UNDO} to go back.",
+            release_health.UNFINISHED["migrate"],
         )
     if doc["undo_unfinished"]:
-        _say(ctx, "An undo didn't finish: run embeddington releases migrate --undo again.")
+        _say(ctx, release_health.UNFINISHED["undo"])
     if doc["held"]:
         _say(ctx, "Held:")
     for h in doc["held"]:
@@ -373,11 +382,7 @@ def _show_list(ctx, doc):
         )
         _say(ctx, f"  {h['name']}  {h['mode']}  {counted}{badge}")
         if h["emptied"]:
-            _say(
-                ctx,
-                f"    its data is gone from your stores; `{release_cards.GET_IT_BACK}` in a "
-                "terminal downloads it again",
-            )
+            _say(ctx, f"    {h['emptied_note']}")
         last = h["last_update"] or {}
         if last:
             line = f"    last updated {last.get('at', '?')}: {last.get('outcome', '?')}"
@@ -400,7 +405,7 @@ def _show_list(ctx, doc):
             else ""
         )
         _say(ctx, f"  {o['name']}  {o['label']}  {o['status']}{frozen}{sizes}{mark}")
-    if doc["partial"]:
+    if doc["partial"] and not (doc["migrate_unfinished"] or doc["undo_unfinished"]):
         names = ", ".join(doc["partial"])
         _say(
             ctx,

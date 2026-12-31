@@ -81,7 +81,6 @@ SINGLE_NOTE = (
     "per-release feeds first: use Migrate."
 )
 NOTHING_TO_ADD = "Every release the index offers is already held."
-DATA_GONE = "The data of {names} is gone from your stores. Repair, on Home, downloads it again."
 FOLLOWS_CURRENT = "Searches follow the current release."
 REVIEW_NOTE = "Review the change in the window that opened."
 CONFIRM_LABEL = "Continue to review"
@@ -468,13 +467,12 @@ class ReleasesTab(FlowRunMixin, VerticalScroll):
         return NO_HELD if self._state_known() else ""
 
     def _held_notes(self, names: list[str], default: str | None) -> list[Static]:
-        """Lines under the table: whose data is gone, what is searched, why counts are missing."""
+        """Lines under the table: what isn't whole, what is searched, why counts are missing."""
         notes = []
         section = self._releases()
-        emptied = section.get("emptied") if isinstance(section, dict) else None
-        if isinstance(emptied, list) and emptied:
-            gone = one_line(", ".join(map(str, emptied)), limit=200)
-            notes.append(Static(Text(DATA_GONE.format(names=gone)), classes="line w-bad"))
+        advice = section.get("advice") if isinstance(section, dict) else None
+        for line in advice if isinstance(advice, list) else []:
+            notes.append(Static(Text(one_line(line, limit=400)), classes="line w-bad"))
         if names and default == "current":
             notes.append(Static(Text(FOLLOWS_CURRENT), classes="note", markup=False))
         metrics = self.data.get("metrics")

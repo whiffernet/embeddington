@@ -50,6 +50,7 @@ from installer import (
     update_record,
 )
 from installer.cron import cron_line
+from installer.engine import release_health
 
 
 def _state_dir():
@@ -676,8 +677,13 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
                 "EMB-44",
                 f"Post-import verification could not reach the stores: {exc}",
                 "Give the containers a few seconds and re-run embeddington-setup --check.",
+                repair=True,
             )
-        return import_step.proof_of_life(points, entities, emptied, reported=reported)
+
+        def troubles():
+            return import_step.release_troubles(_state_dir(), emptied)
+
+        return import_step.proof_of_life(points, entities, troubles, reported=reported)
 
     def run_uninstall_dep(console, assume_yes, really, input_fn):
         from installer import uninstall  # lazy: installer/uninstall.py lands in a later task
@@ -1114,7 +1120,7 @@ def _choose_releases(console, index, *, assume_yes, input_fn):
 _OUTCOME_WORDS = {
     "up-to-date": "already current",
     "added": "added",
-    "refilled": "its data was gone from the stores, so it was downloaded again",
+    "refilled": "its data was gone or incomplete, so it was downloaded again",
     "needs-readd": "incomplete, so it needs adding again",
     "not-offered": "no longer offered",
 }
@@ -1354,10 +1360,10 @@ def _prove(console, deps, result):
         result: ``run_import``'s result.
 
     Returns:
-        (points, entities, the releases whose data the import said is gone).
+        (points, entities, the releases whose data the import said is gone or incomplete).
     """
     rows = (result.get("releases") or {}).get("outcomes", [])
-    gone = tuple(row["release"] for row in rows if row.get("emptied"))
+    gone = tuple(row["release"] for row in rows if row.get("emptied") or row.get("incomplete"))
     told = {"reported": gone} if gone else {}
     return *deps["proof_of_life"](console, **told), gone
 
@@ -1778,9 +1784,9 @@ def _show_release_cards(console, cards):
 
 
 def _a_release_failed(result):
-    """Whether any release in a release run's result failed (R76)."""
+    """Whether any release in a release run's result failed (R76), or was left incomplete."""
     outcomes = (result.get("releases") or {}).get("outcomes", [])
-    return any(row["outcome"] == "failed" for row in outcomes)
+    return any(row["outcome"] == "failed" or row.get("card") is not None for row in outcomes)
 
 
 def _offer_desktop_on_update(console, deps, args, input_fn, smoke):
@@ -1932,7 +1938,8 @@ def _cursor_row(st):
         return ("cursor", False, "no release is held (run: embeddington releases list)")
     if st.releases_without_cursor:
         names = ", ".join(st.releases_without_cursor)
-        return ("cursor", False, f"no cursor yet for {names} (run: embeddington update)")
+        run = "" if st.release_change else " (run: embeddington update)"
+        return ("cursor", False, f"no cursor yet for {names}{run}")
     return ("cursor", True, "every held release has a cursor")
 
 
@@ -1946,9 +1953,13 @@ def _stores_row(st):
     """
     if st.qdrant_unauthorized:
         return ("stores", False, state.REFUSED_KEY)
-    if st.releases_emptied:
-        gone = ", ".join(st.releases_emptied)
-        return ("stores", False, f"the data of {gone} is gone (run: embeddington update)")
+    if st.release_change == "running":
+        return ("stores", False, f"not checked: {release_health.RUNNING}")
+    if st.release_change:
+        return ("stores", False, release_health.UNFINISHED[st.release_change])
+    troubles = st.release_troubles()
+    if troubles:
+        return ("stores", False, " ".join(f"{line}." for line in release_health.lines(troubles)))
     if st.stores_populated and st.releases_emptied is None:
         return ("stores", False, "populated, but whether each release is there couldn't be checked")
     if not st.arango_unauthorized:
@@ -2326,6 +2337,8 @@ def _doctor_rows(deps):
         and st.embed_running
         and st.stores_populated
         and st.releases_emptied == ()
+        and not st.release_troubles()
+        and st.release_change is None
         and cursor_row[1]
     )
     return results, rows, all(r.ok for r in results) and install_ok

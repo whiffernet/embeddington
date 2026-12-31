@@ -82,7 +82,7 @@ def test_the_check_is_not_healthy_with_a_release_gone(machine, capsys):
     assert code == 0 and row["ok"]
     _lose_a(stack)
     code, row = _check(deps, capsys)
-    assert code == 1 and not row["ok"] and "the data of a is gone" in row["detail"]
+    assert code == 1 and not row["ok"] and "The data of a is gone" in row["detail"]
 
 
 def test_the_status_and_so_home_say_what_is_gone(machine):

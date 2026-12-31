@@ -41,16 +41,19 @@ def install_lock_path(state_dir: Path) -> Path:
     return Path(state_dir) / _LOCK_NAME
 
 
-def install_lock_taken(state_dir: Path) -> bool:
+def install_lock_taken(state_dir: Path, *, here: bool = False) -> bool:
     """Say whether another process is changing the install right now.
 
-    Looking takes the lock for an instant, so ask only before something a person started.
+    Looking takes the lock for an instant, so ask only before something a person started, or
+    when there is a sign that a change is running or has stopped.
 
     Args:
         state_dir: The install's state directory. Nothing is created in it.
+        here: Count a change that this process is making too.
 
     Returns:
-        True while another process holds the lock; False when none does, or this one.
+        True while another process holds the lock; False when none does, or this one (unless
+        ``here``).
 
     Raises:
         OSError: When that can't be told: the lock file is there and can't be looked at.
@@ -64,7 +67,7 @@ def install_lock_taken(state_dir: Path) -> bool:
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
     except BlockingIOError:
         with _guard:
-            return path.resolve() not in _held
+            return here or path.resolve() not in _held
     finally:
         os.close(fd)
     return False

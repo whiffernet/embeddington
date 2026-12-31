@@ -77,25 +77,29 @@ CODES = {
 
 # The errors an unattended repair clears once their cause is gone, each one shown by a test in
 # tests/installer/engine/test_repair.py, which also shows why EMB-21 is not here: a repair doesn't
-# start a container runtime. EMB-44 is for an install that holds releases, where a repair downloads
-# what is gone from the stores.
+# start a container runtime. EMB-44 is not here either: only its card can say whether a repair
+# helps (`SetupError.repair`), since a repair downloads a held release again, but not one that is
+# no longer offered, nor the data of a single-release install.
 # EMB-51 and EMB-52 are never kept in the errors list: an update warns of them.
-REPAIRABLE: frozenset[str] = frozenset({"EMB-31", "EMB-32", "EMB-41", "EMB-42", "EMB-44"})
+REPAIRABLE: frozenset[str] = frozenset({"EMB-31", "EMB-32", "EMB-41", "EMB-42"})
 # The runs whose steps a repair does again. A change to the releases, for one, is not in it.
 _REPAIRED_FLOWS = frozenset({"install", "update", "repair", "start"})
 
 
-def repair_helps(code, flow):
+def repair_helps(code, flow, said=None):
     """Say whether a repair can fix what one card of the errors list is about.
 
     Args:
         code: The card's code.
         flow: The run the card came from, as the errors journal names it.
+        said: The card's own ``repair`` field. A card without a word on it, such as one that an
+            older version wrote, goes by its code.
 
     Returns:
         True when a repair does the step that failed again.
     """
-    return code in REPAIRABLE and flow in _REPAIRED_FLOWS
+    helps = said if isinstance(said, bool) else code in REPAIRABLE
+    return helps and flow in _REPAIRED_FLOWS
 
 
 def anchor(code):
@@ -147,11 +151,14 @@ class SetupError(Exception):
         evidence: What the failing command said (must already be free of secrets).
         rerun: The fix starts by running the same command again. A caller that shows the
             card on another command's behalf names that command (R88).
+        repair: Whether a repair helps, where the code alone doesn't tell; None when it does.
     """
 
     warning = False  # True for one that is only told: what ran goes on, and counts as done
 
-    def __init__(self, code, friendly, fix, *, fix_command=None, evidence=None, rerun=False):
+    def __init__(
+        self, code, friendly, fix, *, fix_command=None, evidence=None, rerun=False, repair=None
+    ):
         if code not in CODES:
             raise ValueError(f"unregistered error code: {code}")
         self.code = code
@@ -160,4 +167,5 @@ class SetupError(Exception):
         self.fix_command = fix_command
         self.evidence = evidence
         self.rerun = rerun
+        self.repair = repair
         super().__init__(f"[{code}] {friendly}")

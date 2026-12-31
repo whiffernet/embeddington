@@ -117,7 +117,7 @@ class BridgeError(Exception):
 
     Attributes:
         card: The error card: ``code``, ``summary``, ``fix``, ``fix_command``,
-            ``evidence`` and ``anchor`` (see `installer.engine.cards.card`).
+            ``repair``, ``evidence`` and ``anchor`` (see `installer.engine.cards.card`).
     """
 
     def __init__(self, card: dict):

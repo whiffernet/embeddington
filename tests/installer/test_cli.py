@@ -2791,5 +2791,5 @@ def test_a_nightly_update_reports_a_release_that_is_gone_once_and_proposes_it(
 def test_the_receipt_says_that_a_release_was_filled_again():
     row = {"release": "brazil", "outcome": "refilled", "applied": 0, "mode": "pinned"}
     assert cli._release_line(row) == (
-        "brazil: its data was gone from the stores, so it was downloaded again (pinned)"
+        "brazil: its data was gone or incomplete, so it was downloaded again (pinned)"
     )

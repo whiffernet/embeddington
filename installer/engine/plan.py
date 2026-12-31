@@ -1348,20 +1348,25 @@ def _unused_releases_answer(job):
 
 
 def _failed_releases(result):
-    """The rows of the releases that failed in a release run's import result."""
+    """The rows of the releases that failed, or are left incomplete, in a run's import result."""
     outcomes = ((result or {}).get("releases") or {}).get("outcomes", [])
-    return [row for row in outcomes if row.get("outcome") == "failed"]
+    return [row for row in outcomes if row.get("outcome") == "failed" or row.get("card")]
 
 
 def _say_failed_releases(job, mode, rows):
-    """Receipt a run that finished with failed releases: each one, with its card (exit 1)."""
+    """Receipt a run that finished with releases that failed or are incomplete (exit 1).
+
+    Each one is named, with its card.
+    """
     what = {"update": "update", "repair": "repair"}.get(mode, "install")
     names = ", ".join(row["release"] for row in rows)
+    failed = all(row.get("outcome") == "failed" for row in rows)
     if len(rows) == 1:
-        job.receipt.append(f"The {what} finished, but a release failed: {names}.")
+        said = f"a release {'failed' if failed else 'is still incomplete'}"
     else:
         count = release_choice.count_word(len(rows))
-        job.receipt.append(f"The {what} finished, but {count} releases failed: {names}.")
+        said = f"{count} releases {'failed' if failed else 'failed or are still incomplete'}"
+    job.receipt.append(f"The {what} finished, but {said}: {names}.")
     for row in rows:
         err = row.get("card")
         if err is None:

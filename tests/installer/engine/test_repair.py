@@ -179,8 +179,11 @@ def _release_install(b, tmp_path, *held):
             held_stack.state_dir, held_stack.qdrant, held_stack.arango
         )
 
+    def troubles():
+        return import_step.release_troubles(held_stack.state_dir, gone)
+
     b.deps["proof_of_life"] = lambda _console, **how: import_step.proof_of_life(
-        held_stack.qdrant.point_count, held_stack.arango.entity_count, gone, **how
+        held_stack.qdrant.point_count, held_stack.arango.entity_count, troubles, **how
     )
     return held_stack
 
@@ -197,7 +200,7 @@ def test_emb44_a_repair_fills_stores_that_were_emptied(broken, tmp_path, nightly
     assert nightly(b) == 1
     assert held_stack.qclient.points == {}
     card = journaled(b)
-    assert card["code"] == "EMB-44" and repair_helps(card["code"], card["flow"])
+    assert card["code"] == "EMB-44" and repair_helps(card["code"], card["flow"], card["repair"])
 
     doc = apply(b, *REPAIR)
     assert clean(doc) and held_stack.tagging() == whole
@@ -528,7 +531,8 @@ def test_a_run_outside_the_app_stops_a_repair_as_it_stops_an_update(broken, tmp_
 
 
 def test_the_set_holds_registered_codes_and_nothing_unproven():
-    assert REPAIRABLE == {"EMB-31", "EMB-32", "EMB-41", "EMB-42", "EMB-44"}
+    """EMB-44 isn't in it: its card says itself whether a repair helps."""
+    assert REPAIRABLE == {"EMB-31", "EMB-32", "EMB-41", "EMB-42"}
     assert REPAIRABLE <= set(errors.CODES)
 
 

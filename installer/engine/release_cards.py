@@ -30,7 +30,7 @@ import shutil
 import socket
 import ssl
 import urllib.error
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -49,19 +49,13 @@ from embeddington.errors import (
     SchemaVersionError,
 )
 from installer.engine import cards, display
+from installer.engine.release_health import GET_IT_BACK, MIGRATE_UNDO, SAME_MIGRATE, Trouble
 from installer.errors import SetupError
 
 BUNDLE_FIX = (
     "Run `embeddington bundle`, then open an issue at "
     "https://github.com/whiffernet/embeddington/issues and attach the file it writes."
 )
-# What a migrate card says when it can't know the --releases the migrate began with; the
-# cards built where the choice is known (`for_migrate`) put the exact command in its place.
-SAME_MIGRATE = (
-    "the same embeddington releases migrate command that began it (with the same --releases, "
-    "if you gave one)"
-)
-MIGRATE_UNDO = "embeddington releases migrate --undo"
 
 
 def _card(code, friendly, fix, command=None, *, rerun=False):
@@ -313,48 +307,76 @@ def _stores(code, exc, _work_dir):
     )
 
 
-GET_IT_BACK = "embeddington update"
-
-
-def emptied(names, code="EMB-44") -> SetupError:
-    """The card of held releases whose data is gone from the stores.
+def not_whole(troubles: Sequence[Trouble], code: str = "EMB-44") -> SetupError:
+    """The one card of held releases whose data is gone or incomplete.
 
     Args:
-        names: The releases.
+        troubles: What is wrong with each, at least one.
         code: The card's code.
 
     Returns:
-        The card. A run that a person starts downloads them again, so that is its fix.
+        The card. It says whether a repair helps: one downloads again what the feed still
+        offers, and leaves a drop that stopped to the person who wanted the release gone.
     """
-    named = ", ".join(names)
-    return _card(
+    said, fixes, commands = [], [], []
+    mended = [t for t in troubles if t.repair_helps]
+    gone = [t.release for t in mended if t.kind == "emptied"]
+    if gone:
+        said.append(
+            f"The data of {', '.join(gone)} is gone from your stores: Qdrant, ArangoDB or both "
+            "hold nothing of it."
+        )
+    said += [f"{t.release} is incomplete: {t.what}." for t in mended if t.kind != "emptied"]
+    if mended:
+        fixes.append(
+            "Choose Repair, in the app or in the menu of `embeddington-setup`, or run "
+            f"`{GET_IT_BACK}` in a terminal: it downloads what is missing again. The nightly "
+            "update doesn't, because of the size."
+        )
+        commands.append(GET_IT_BACK)
+    for t in troubles:
+        if t.repair_helps:
+            continue
+        said.append(_lost(t))
+        fixes.append(f"For {t.release}: {t.way_out}." if len(troubles) > 1 else _alone(t))
+        commands += _COMMANDS.findall(t.way_out) if "NAME" not in t.way_out else [None, None]
+    return SetupError(
         code,
-        f"The data of {named} is gone from your stores: Qdrant, ArangoDB or both hold nothing "
-        "of it.",
-        "Choose Repair, in the app or in the menu of `embeddington-setup`, or run "
-        f"`{GET_IT_BACK}` in a terminal: it downloads what is missing again. The nightly update "
-        "doesn't, because of the size.",
-        GET_IT_BACK,
+        " ".join(said),
+        " ".join(fixes),
+        fix_command=commands[0] if len(commands) == 1 else None,
+        repair=bool(mended),
     )
+
+
+_COMMANDS = re.compile(r"\((embeddington [^)]+)\)")
+
+
+def _lost(t: Trouble) -> str:
+    """What is wrong with a release that a repair doesn't bring back."""
+    if t.offered:
+        return f"{t.release} is incomplete: {t.what}."
+    start = (
+        f"The data of {t.release} is gone from your stores"
+        if t.kind == "emptied"
+        else f"{t.release} is incomplete (its last {t.kind} didn't finish)"
+    )
+    return f"{start}, and it can't be downloaded again: the release feed no longer offers it."
+
+
+def _alone(t: Trouble) -> str:
+    """The fix of a card about one release that a repair doesn't bring back."""
+    if not t.offered and t.only:
+        return (
+            "It is the only release this install holds, so add another release first: "
+            "`embeddington releases list` shows what you can add, and `embeddington releases add "
+            f"NAME` adds it. Then drop this one: embeddington releases drop {t.release}"
+        )
+    return f"{t.way_out[0].upper()}{t.way_out[1:]}."
 
 
 def _emptied(code, exc, _work_dir):
-    if exc.offered:
-        return emptied([exc.release], code)
-    drop = f"embeddington releases drop {exc.release}"
-    gone = (
-        f"The data of {exc.release} is gone from your stores, and it can't be downloaded again: "
-        "the release feed no longer offers it."
-    )
-    if exc.only:
-        return _card(
-            code,
-            gone,
-            "It is the only release this install holds, so add another release first: "
-            "`embeddington releases list` shows what you can add, and `embeddington releases add "
-            f"NAME` adds it. Then drop this one: {drop}",
-        )
-    return _card(code, gone, f"Drop it: {drop}", drop)
+    return not_whole([Trouble(exc.release, "emptied", exc.offered, exc.only)], code)
 
 
 def _missing_from_feed(exc: BaseException) -> bool:
@@ -520,6 +542,7 @@ def release_error(exc: BaseException, *, work_dir: Path | None = None) -> SetupE
             err.fix,
             fix_command=err.fix_command,
             rerun=err.rerun,
+            repair=err.repair,
         )
     return err
 
@@ -627,6 +650,7 @@ def for_migrate(err: SetupError, releases: str | None) -> SetupError:
         err.fix.replace(SAME_MIGRATE, command),
         fix_command=command,
         evidence=err.evidence,
+        repair=err.repair,
     )
 
 

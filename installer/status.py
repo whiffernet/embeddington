@@ -29,6 +29,7 @@ from installer import (
     network_access,
     update_record,
 )
+from installer.engine.release_health import RUNNING, UNFINISHED, lines
 from installer.runner import in_time
 
 STATUS_SCHEMA = 1
@@ -407,14 +408,14 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
         fix.append(_docker_fix(st))
     elif "down" in (qdrant, arango, embed):
         fix.append("Bring the stack up with: embeddington start")
-    emptied = st.releases_emptied if stores_populated is not None else None
-    if emptied:
-        fix.append(
-            f"The data of {', '.join(emptied)} is gone from your stores. Run: embeddington update"
-        )
-    elif stores_populated is False:
+    change, troubles = st.release_change, st.release_troubles()
+    advice = lines(troubles)
+    if change in UNFINISHED:  # its own command goes first: any other change is refused
+        advice = [UNFINISHED[change]]
+    fix += advice
+    if stores_populated is False and not advice and change is None:
         fix.append("The graph looks empty. Run: embeddington-setup (choose Repair)")
-    if tier in ("stale", "very-stale"):
+    if change not in UNFINISHED and tier in ("stale", "very-stale"):
         fix.append(f"Updates are {days} days old. Run: embeddington update")
     if code_line:
         fix.append(code_line)
@@ -437,7 +438,7 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
     releases = _releases(env, home)
     if releases is not None and releases["held"] is None:
         fix.append("The release state can't be read (EMB-92). Run: embeddington releases list")
-    if (releases or {}).get("pending_adds"):
+    if (releases or {}).get("pending_adds") and change not in UNFINISHED:
         names = ", ".join(releases["pending_adds"])
         rerun = "embeddington update" if releases["held"] else "embeddington-setup"
         fix.append(
@@ -445,10 +446,16 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
             f"one: embeddington releases drop <name>). Run: {rerun}"
         )
     if releases is not None:
+        emptied = st.releases_emptied if stores_populated is not None else None
         releases["emptied"] = None if emptied is None else list(emptied)
+        releases["incomplete"] = [t.release for t in troubles if t.kind != "emptied"]
+        releases["unfinished"] = change if change in UNFINISHED else None
+        releases["running"] = change == "running"
+        releases["advice"] = advice
+    told = {t.release for t in troubles}
     for failure in (releases or {}).get("repeated_failures", []):
-        if failure["release"] in (emptied or ()):
-            continue  # said above
+        if failure["release"] in told or change is not None:
+            continue  # said above, or not to be mended before the change is finished
         fix.append(
             f"{failure['release']} failed the same way {failure['repeats']} updates in a row. "
             "Run: embeddington update, and follow the card it shows"
@@ -586,8 +593,22 @@ def render_status(console, status, now=None):
     else:
         graph = "populated" if stack["stores_populated"] else "empty"
     releases = status.get("releases") or {}
+    missing = []
     if stack["stores_populated"] and releases.get("emptied"):
-        graph += f", but the data of {escape(', '.join(releases['emptied']))} is gone"
+        missing.append(f"the data of {escape(', '.join(releases['emptied']))} is gone")
+    if releases.get("incomplete"):
+        names = releases["incomplete"]
+        missing.append(
+            f"{escape(', '.join(names))} {'is' if len(names) == 1 else 'are'} incomplete"
+        )
+    if missing:
+        graph += f", but {' and '.join(missing)}"
+    elif releases.get("running"):
+        graph += f" ({RUNNING})"
+    elif releases.get("unfinished"):
+        graph += (
+            f" ({'an undo' if releases['unfinished'] == 'undo' else 'a migrate'} didn't finish)"
+        )
     elif stack["stores_populated"] and releases.get("emptied", ()) is None:
         graph += " (not every release could be checked)"
     console.print(f"  Graph:    {graph}")

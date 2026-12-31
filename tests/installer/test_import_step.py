@@ -358,10 +358,18 @@ def test_proof_of_life_raising_counter_is_emb44_not_a_traceback():
     assert exc.value.code == "EMB-44"
 
 
+def _gone(*names):
+    from installer.engine.release_health import Trouble
+
+    return tuple(Trouble(name, "emptied") for name in names)
+
+
 def test_proof_of_life_names_the_releases_that_are_gone_though_no_store_is_empty():
     """#266: with two held and one gone, both totals are far from zero."""
     with pytest.raises(errors.SetupError) as exc:
-        import_step.proof_of_life(lambda: 152_194, lambda: 41_000, lambda: ("brazil", "zurich"))
+        import_step.proof_of_life(
+            lambda: 152_194, lambda: 41_000, lambda: _gone("brazil", "zurich")
+        )
     card = exc.value
     assert card.code == "EMB-44" and "brazil, zurich" in card.friendly
     assert "Repair" in card.fix and "`embeddington update`" in card.fix
@@ -375,10 +383,10 @@ def test_proof_of_life_with_every_release_there_returns_counts():
 
 def test_proof_of_life_does_not_say_again_what_the_run_already_said():
     """Its card is there already, and stopping here would keep the re-add from being proposed."""
-    gone = ("brazil",)
-    assert import_step.proof_of_life(lambda: 0, lambda: 0, lambda: gone, reported=gone) == (0, 0)
+    gone, told = _gone("brazil"), ("brazil",)
+    assert import_step.proof_of_life(lambda: 0, lambda: 0, lambda: gone, reported=told) == (0, 0)
     with pytest.raises(errors.SetupError) as exc:
-        import_step.proof_of_life(lambda: 1, lambda: 1, lambda: ("a", "b"), reported=("a",))
+        import_step.proof_of_life(lambda: 1, lambda: 1, lambda: _gone("a", "b"), reported=("a",))
     assert "The data of b is" in exc.value.friendly
 
 
@@ -393,5 +401,5 @@ def test_proof_of_life_that_cant_ask_after_a_release_doesnt_call_it_gone():
 
 def test_a_single_release_install_with_an_empty_store_is_told_what_it_was_told():
     with pytest.raises(errors.SetupError) as exc:
-        import_step.proof_of_life(lambda: 0, lambda: 41_000, lambda: ())
+        import_step.proof_of_life(lambda: 0, lambda: 41_000, lambda: None)
     assert exc.value.fix.startswith("Re-run the installer")
