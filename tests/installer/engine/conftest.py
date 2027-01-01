@@ -6,11 +6,14 @@ from datetime import datetime, timezone
 import pytest
 from rich.console import Console
 
+from installer import windows_task
 from installer.engine import changes, personal
 from installer.engine.changes import Preview
 from installer.engine.context import EngineContext
 from installer.engine.levels import Level
 from tests.installer.conftest import FakeHttp, FakeRun
+from tests.installer.test_schedule_wsl2 import Wsl
+from tests.installer.test_windows_task import ENV, NAME, REFUSED, switched_off
 
 FIXED_NOW = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
 
@@ -97,3 +100,25 @@ def fake(monkeypatch):
     change = FakeChange()
     monkeypatch.setitem(changes.REGISTRY, change.kind, change)
     return change
+
+
+@pytest.fixture
+def wsl(ctx_factory):
+    """Build an EngineContext on a WSL2, with its `Wsl` machine: ``wsl(state, tab)``."""
+
+    def make(state="absent", tab="", *, time="07:30", interactive=True, env=ENV, **how):
+        machine = Wsl(tab, **how)
+        ctx = ctx_factory(run=machine, platform="wsl2", interactive=interactive, env=dict(env))
+        if state != "absent":
+            windows_task.install(
+                machine.windows, "/old/emb", time=time, which=ctx.which, env=ctx.env, home=ctx.home
+            )
+        if state == "off":
+            tasks = machine.windows.tasks
+            tasks[NAME] = switched_off(tasks[NAME], "Settings")
+        if state == "unknown":
+            machine.windows.refuse = REFUSED
+        windows_task.forget()
+        return ctx, machine
+
+    return make

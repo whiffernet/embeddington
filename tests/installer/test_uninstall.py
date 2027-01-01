@@ -24,7 +24,7 @@ from installer import launchd, runner, uninstall
 from installer.cron import cron_line
 from installer.errors import SetupError
 from installer.runner import RunResult
-from tests.installer.conftest import FakeHttp, Hangs, write_agent
+from tests.installer.conftest import FakeHttp, Hangs, without_windows, write_agent
 from tests.installer.uninstall_box import Box
 
 KNOWN_QDRANT = (200, '{"result": {"collections": [{"name": "technology"}]}}')
@@ -957,7 +957,7 @@ UNREAD = (
     ],
 )
 def test_a_mac_hears_of_a_crontab_that_couldnt_be_read(tmp_path, platform, listed, said):
-    run = MapRun({"crontab -l": listed})
+    run = without_windows(MapRun({"crontab -l": listed}))
     _, _, out = drive(tmp_path, ["n"] * 5, run=run, platform=platform, crontab=None)
     text = " ".join(out.split())
     assert (UNREAD in text) is said

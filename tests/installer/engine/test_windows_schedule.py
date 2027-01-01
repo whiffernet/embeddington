@@ -24,7 +24,6 @@ from tests.installer.test_windows_task import (
     REFUSED,
     Windows,
     linux_user,  # noqa: F401 (an autouse fixture)
-    switched_off,
 )
 
 NONE = "embeddington has no nightly update on this WSL2."
@@ -37,28 +36,6 @@ DELETE = "Delete the embeddington task in Windows' Task Scheduler."
 REMOVE_LINE = "Remove the embeddington line from your crontab."
 LINE_SAID = "Your crontab has an embeddington line that runs at 07:15."
 LINE = "15 7 * * * cd /x && .venv/bin/embeddington-setup --yes\n"
-
-
-@pytest.fixture
-def wsl(ctx_factory):
-    """Build an EngineContext on a WSL2, with its `Wsl` machine: ``wsl(state, tab)``."""
-
-    def make(state="absent", tab="", *, time="07:30", interactive=True, env=ENV, **how):
-        machine = Wsl(tab, **how)
-        ctx = ctx_factory(run=machine, platform="wsl2", interactive=interactive, env=dict(env))
-        if state != "absent":
-            windows_task.install(
-                machine.windows, "/old/emb", time=time, which=ctx.which, env=ctx.env, home=ctx.home
-            )
-        if state == "off":
-            tasks = machine.windows.tasks
-            tasks[NAME] = switched_off(tasks[NAME], "Settings")
-        if state == "unknown":
-            machine.windows.refuse = REFUSED
-        windows_task.forget()
-        return ctx, machine
-
-    return make
 
 
 def runs(ctx):

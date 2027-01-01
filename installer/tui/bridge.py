@@ -642,10 +642,7 @@ class Bridge:
             {"label": i.label, "detail": i.detail, "kind": i.kind, "word": i.word}
             for i in found.items
         ]
-        return {
-            "items": items,
-            "unseen": [uninstall.CRONTAB_UNREAD] if found.crontab_unread else [],
-        }
+        return {"items": items, "unseen": found.unseen}
 
     @_guarded
     def background_run(self) -> dict | None:

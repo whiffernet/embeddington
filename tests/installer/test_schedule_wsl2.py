@@ -541,8 +541,10 @@ def test_the_production_steps_see_the_task(tmp_path, steps):
     assert steps(unknown(tmp_path))["schedule_unknown"]() == WIN
 
 
-def test_the_move_to_launchd_is_never_offered_on_wsl2(tmp_path, steps):
-    assert steps(there(tmp_path, LINE))["move_due"]() is False
+def test_the_move_is_due_with_a_line_also_beside_a_task(tmp_path, steps):
+    """A move that was cut off leaves both, and then the update runs twice."""
+    assert steps(there(tmp_path, LINE))["move_due"]() is True
+    assert steps(there(tmp_path))["move_due"]() is False
 
 
 def test_moved_says_that_windows_gave_no_answer(tmp_path, steps):

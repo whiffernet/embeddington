@@ -37,6 +37,7 @@ from installer import (
     schedule,
     state,
     ui,
+    windows_task,
 )
 from installer.cron import CRON_MARKERS, strip_cron_lines
 from installer.engine import display
@@ -57,6 +58,9 @@ CRONTAB_UNREAD = (
     "Your crontab couldn't be read, so an embeddington line may still be in it. "
     "Look with `crontab -e`."
 )
+_TASK_UNSEEN = (
+    "{why}, so an embeddington task may be left in " + windows_task.WHERE + ". "
+) + schedule.DELETE_TASK
 # How long measuring one folder, or asking for the volumes' names, may keep the first question
 # waiting.
 LOOK_SECONDS = 30
@@ -116,14 +120,19 @@ class Survey:
     Attributes:
         items: The `ManifestItem`s, in the order they are listed.
         crontab_text: The crontab, "" when there is none or it couldn't be read.
-        crontab_unread: True when a Mac's crontab couldn't be read, so `items` may miss a line.
+        unseen: A sentence for each schedule that couldn't be read, so that `items` may miss it.
         desktop_steps: What to do in Claude Desktop by hand (see `desktop_removal_steps`).
     """
 
     items: list
     crontab_text: str
-    crontab_unread: bool
+    unseen: list
     desktop_steps: list
+
+    @property
+    def crontab_unread(self):
+        """True when the crontab is among `unseen`."""
+        return CRONTAB_UNREAD in self.unseen
 
 
 class Look(NamedTuple):
@@ -281,7 +290,15 @@ def desktop_removal_steps(home, platform, read_clients, repo_root):
 
 
 def build_manifest(
-    repo_root, run, *, env=None, home=None, crontab_text=None, platform=None, read_clients=None
+    repo_root,
+    run,
+    *,
+    env=None,
+    home=None,
+    crontab_text=None,
+    platform=None,
+    read_clients=None,
+    task=None,
 ):
     """Everything embeddington owns on this machine, with best-effort sizes.
 
@@ -289,6 +306,7 @@ def build_manifest(
     docker dirs) — an announced deviation from the spec's "measured sizes"; the state
     dir and clone ARE measured via du. Claude Desktop is listed (never offered for
     removal: uninstall doesn't edit its config) when it still knows about embeddington.
+    ``task`` is the state of our task in Windows, as `schedule.task` gives it; None off WSL2.
     """
     env = os.environ if env is None else env
     home = Path.home() if home is None else Path(home)
@@ -312,6 +330,10 @@ def build_manifest(
         items.append(ManifestItem("cron", "daily-update crontab line", "1 line", "safe"))
     if platform == "darwin" and launchd.present(home):
         items.append(ManifestItem("launchd", "nightly-update launchd agent", "1 file", "safe"))
+    if task in ("there", "off"):
+        detail = "1 task" if task == "there" else "1 task, turned off in Windows"
+        label = f"nightly-update task in {windows_task.WHERE}"
+        items.append(ManifestItem("task", label, detail, "safe"))
     if claude_step.user_scope_present(run):
         items.append(
             ManifestItem(
@@ -397,13 +419,25 @@ def survey(run, repo_root, *, env, home, platform, read_clients=None, crontab_te
         def read_clients():
             return mcp_clients.read_clients(env=env, home=home)
 
-    # Not known isn't empty: the list would leave a line out without a word.
-    crontab_unread = (
-        platform == "darwin" and crontab_text is None and schedule.crontab_unreadable(run)
-    )
+    # Before anything is removed: once Windows has answered, a later failure is an error.
+    task = schedule.task(run, env=env).state if platform == "wsl2" else None
+    # Not known isn't empty: the list would leave a line out without a word. Where there is only
+    # cron, a crontab that can't be read is mostly one that isn't used.
+    unseen = []
     if crontab_text is None:
-        res = run(["crontab", "-l"])
-        crontab_text = res.out if res.rc == 0 else ""
+        try:
+            if (platform == "darwin" or task not in (None, "no-windows")) and (
+                schedule.crontab_unreadable(run)
+            ):
+                unseen.append(CRONTAB_UNREAD)
+            res = run(["crontab", "-l"])
+            crontab_text = res.out if res.rc == 0 else ""
+        except TimeoutExpired:
+            unseen, crontab_text = [CRONTAB_UNREAD], ""
+    if task == "unknown":
+        unseen.append(_TASK_UNSEEN.format(why=f"{windows_task.WHERE} gave no answer"))
+    if task == "no-windows":
+        unseen.append(_TASK_UNSEEN.format(why="No Windows program can be started from here"))
     items = build_manifest(
         repo_root,
         run,
@@ -412,9 +446,10 @@ def survey(run, repo_root, *, env, home, platform, read_clients=None, crontab_te
         crontab_text=crontab_text,
         platform=platform,
         read_clients=read_clients,
+        task=task,
     )
     steps = desktop_removal_steps(home, platform, read_clients, repo_root)
-    return Survey(items, crontab_text, crontab_unread, steps)
+    return Survey(items, crontab_text, unseen, steps)
 
 
 def _rm_volumes(run, names):
@@ -422,11 +457,11 @@ def _rm_volumes(run, names):
     return run(["docker", "volume", "rm", *names]).rc == 0
 
 
-def _went(removed, failed, crontab_unread):
+def _went(removed, failed, unseen):
     """A sentence on what a run removed although the data stays; "" when that is nothing."""
-    schedules = {"cron", "launchd"}
+    schedules = {"cron", "launchd", "task"}
     gone = []
-    if schedules & set(removed) and not schedules & set(failed) and not crontab_unread:
+    if schedules & set(removed) and not schedules & set(failed) and not unseen:
         gone.append("the nightly update")
     if "mcp-registration" in removed:
         gone.append("Claude Code's connection")
@@ -601,8 +636,8 @@ def run_uninstall(
         read_clients=read_clients,
         crontab_text=crontab_text,
     )
-    if found.crontab_unread:
-        console.print(f"[yellow]{CRONTAB_UNREAD}[/yellow]")
+    for sentence in found.unseen:
+        console.print(f"[yellow]{sentence}[/yellow]")
     for item in found.items:
         color = {"data": "red", "safe": "green", "info": "dim"}[item.kind]
         tag = f"[{color}]{item.word}[/{color}]"
@@ -711,6 +746,18 @@ def run_uninstall(
         return True
 
     offer("launchd", "Remove the nightly-update launchd agent?", rm_agent, default=assume_yes)
+
+    # 1a'. the task in Windows, which would go on starting WSL2 every night for nothing
+    def rm_task():
+        try:
+            schedule.remove_task(run, env=env, home=home)
+        except SetupError as err:
+            ui.show_error(console, err)
+            return False
+        return True
+
+    prompt = f"Remove the nightly-update task in {windows_task.WHERE}?"
+    offer("task", prompt, rm_task, default=assume_yes)
 
     # 1b. the user-scope MCP registration — ours, and nothing else's: it is removed by
     # our own name, so a registration the user added by hand is never touched.
@@ -844,7 +891,7 @@ def run_uninstall(
                     f"Data volumes KEPT: {why}, and an unattended uninstall deletes no data "
                     f"unseen. To remove everything, {f'{fix_first}, ' if fix_first else ''}{again}"
                 )
-            went = _went(removed, failed, found.crontab_unread)
+            went = _went(removed, failed, found.unseen)
             display.say(console, f"{way} {STAYS} {went}".rstrip())
         elif with_data and not data:
             console.print("  There are no data volumes.")

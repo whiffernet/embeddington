@@ -8,7 +8,7 @@ queue asks here first; a change the person asks for themselves is never held bac
 The file is ``<state>/declined.json``: ``{"schema": 1, "declined": [{"kind": ..., "params":
 {...}}]}``, with a change kind and its params as the queue would propose them. Whether the
 nightly update runs isn't in it: that "no" is the setting ``updates.enabled``. A no to moving
-a Mac's to macOS's own scheduler is.
+it from cron to the system's own scheduler is.
 
 Nothing here raises. A record that can't be read or written only means being asked again.
 """
@@ -19,8 +19,8 @@ from pathlib import Path
 from installer.engine.files import write_private
 
 FILE_NAME = "declined.json"
-# The changes whose rejection lasts: having this release, or this line, or which scheduler a
-# Mac uses. For any other change it stands only until what the change is about looks
+# The changes whose rejection lasts: having this release, or this line, or which scheduler
+# runs the updates. For any other change it stands only until what the change is about looks
 # different (``pending.propose``):
 # a repair turned down last month is worth asking about when something else is broken.
 LASTING = frozenset({"release-add", "release-drop", "path-entry", "schedule-move"})

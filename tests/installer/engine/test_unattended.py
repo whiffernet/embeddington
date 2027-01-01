@@ -359,6 +359,7 @@ def mac_update(monkeypatch, ctx, argv=("--update", "--yes"), input_fn=lambda: ""
         "cron_time",
         "scheduler",
         "schedule_unknown",
+        "asks_windows",
         "refresh_cron",
         "move_due",
     ):
