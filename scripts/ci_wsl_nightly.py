@@ -3,8 +3,8 @@
 
 A probe, run before the feature is written: it answers what Microsoft's documentation leaves
 open and prints each answer as a ``FACT`` line. It fails only when it can't measure. It makes a
-distribution, scheduled tasks and a Windows user, so it runs on a throwaway GitHub-hosted
-machine and nowhere else. Standard library only.
+distribution, scheduled tasks and a Windows user and turns the clock, so it runs on a throwaway
+GitHub-hosted machine and nowhere else. Standard library only.
 """
 
 import base64
@@ -19,9 +19,16 @@ from xml.sax.saxutils import escape
 DISTRO = "Ubuntu-24.04"
 USER = "tester"
 POWERSHELL = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
-WSL = r"C:\Program Files\WSL\wsl.exe"
-WSLG = r"C:\Program Files\WSL\wslg.exe"
-SYSTEM_WSL = r"C:\Windows\System32\wsl.exe"
+SCHTASKS = "/mnt/c/Windows/System32/schtasks.exe"
+WSL = r"C:\Windows\System32\wsl.exe"
+CONHOST = r"C:\Windows\System32\conhost.exe"
+# The scheduler's own interface: faster than the cmdlets, and its error codes aren't translated.
+COM = "$s=New-Object -ComObject Schedule.Service;$s.Connect();$f=$s.GetFolder('\\');"
+CAUGHT = (
+    "}catch{$e=$_.Exception.GetBaseException();'failed {0:X8} {1}' -f $e.HResult,$e.Message;exit 9}"
+)
+INTERACTIVE, S4U = 3, 2
+PUBLIC = r"C:\Users\Public"
 
 
 def fact(name, value):
@@ -29,10 +36,12 @@ def fact(name, value):
     print(f"FACT {name}: {' | '.join(str(value).split(chr(10)))[:900]}", flush=True)
 
 
-def run(argv, *, timeout=300, stdin=None):
+def run(argv, *, timeout=300):
     """Run a command; return (exit code, output), with a timeout as code 124."""
+    # The runner's PowerShell 7 hands its module folder on, which Windows PowerShell can't use.
+    env = {key: value for key, value in os.environ.items() if key.upper() != "PSMODULEPATH"}
     try:
-        res = subprocess.run(argv, input=stdin, capture_output=True, timeout=timeout)
+        res = subprocess.run(argv, capture_output=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         return 124, "timed out"
     except OSError as err:
@@ -52,17 +61,17 @@ def windows(script, **kw):
     return run(["powershell.exe", "-NoProfile", "-EncodedCommand", encoded(script)], **kw)
 
 
-def inside(*argv, user=USER, **kw):
+def inside(*argv, user=USER):
     """Run a command in the distribution."""
-    return run(["wsl.exe", "-d", DISTRO, "-u", user, "--exec", *argv], **kw)
+    return run(["wsl.exe", "-d", DISTRO, "-u", user, "--exec", *argv])
 
 
-def from_inside(script, **kw):
+def from_inside(script):
     """Run PowerShell the way the installer would have to: from inside the distribution."""
     return inside(POWERSHELL, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded(script))
 
 
-def task_xml(command, arguments, *, logon, when):
+def task_xml(command, arguments, *, when, logon="InteractiveToken"):
     """A daily task like the one the installer would make."""
     return f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -78,27 +87,32 @@ def task_xml(command, arguments, *, logon, when):
 <Arguments>{escape(arguments)}</Arguments></Exec></Actions></Task>"""
 
 
-def register(name, xml, ask=from_inside):
-    """Register a task; return (exit code, output)."""
-    return ask(
-        "$ErrorActionPreference='Stop';"
-        f"Register-ScheduledTask -TaskName '{name}' -Force -Xml @'\n{xml}\n'@ | Out-Null"
+def put(name, xml, logon=INTERACTIVE):
+    """A script that registers a task."""
+    return (
+        f"$ErrorActionPreference='Stop';try{{{COM}"
+        f"$f.RegisterTask('{name}',@'\n{xml}\n'@,6,$null,$null,{logon})|Out-Null;'registered'"
+        f"{CAUGHT}"
     )
 
 
 def state(name):
     """What Task Scheduler says about a task."""
     return windows(
-        f"$i=Get-ScheduledTaskInfo -TaskName '{name}';"
-        f"$t=Get-ScheduledTask -TaskName '{name}';"
-        '"$($t.State) result=$($i.LastTaskResult) last=$($i.LastRunTime) next=$($i.NextRunTime)"'
+        f"try{{{COM}$t=$f.GetTask('{name}');"
+        f'"state=$($t.State) result=$($t.LastTaskResult) last=$($t.LastRunTime)"{CAUGHT}'
     )[1]
+
+
+def write(path, text):
+    """Put a file into the distribution."""
+    data = base64.b64encode(text.encode()).decode()
+    inside("bash", "-c", f"echo {data} | base64 -d > '{path}'")
 
 
 def make_distro():
     """Install the distribution with an ordinary user, as people have it."""
-    code, said = run(["wsl.exe", "--install", DISTRO, "--no-launch"], timeout=1200)
-    fact("install", f"{code} {said[-300:]}")
+    run(["wsl.exe", "--install", DISTRO, "--no-launch"], timeout=1200)
     code, said = inside("sh", "-c", f"useradd -m -s /bin/bash {USER} && id {USER}", user="root")
     fact("user", f"{code} {said}")
     if code:
@@ -107,107 +121,96 @@ def make_distro():
     run(["wsl.exe", "--terminate", DISTRO])
 
 
-def look_around():
-    """Who we are, on both sides."""
-    fact("whoami", windows("whoami; whoami /groups | findstr /i 'S-1-5-32-544 S-1-5-4'")[1])
-    fact("session", windows("(Get-Process -Id $PID).SessionId; query user")[1])
-    fact("versions", run(["wsl.exe", "--version"])[1])
-    fact("launchers", {p: os.path.exists(p) for p in (WSL, WSLG, SYSTEM_WSL)})
-    fact("list", run(["wsl.exe", "--list", "--verbose"])[1])
-    fact("pid 1", inside("ps", "-p", "1", "-o", "comm=")[1])
-    fact("wsl.conf", inside("cat", "/etc/wsl.conf")[1])
-    fact("names", inside("bash", "-lc", "echo $WSL_DISTRO_NAME; uname -r; ls -l /run/WSL")[1])
-    started = time.monotonic()
-    fact("inside asks Windows", from_inside("whoami; [Console]::OutputEncoding.WebName"))
-    fact("seconds for that", round(time.monotonic() - started, 1))
-    fact(
-        "schtasks from inside",
-        inside("/mnt/c/Windows/System32/schtasks.exe", "/query", "/tn", "no-such"),
-    )
-    fact("clean environment", inside("env", "-i", POWERSHELL, "-NoProfile", "-Command", "whoami"))
-    fact("timezones", (inside("date", "+%Z %z %H:%M")[1], windows("Get-Date -f 'zzz HH:mm'")[1]))
-
-
-def scheduled(label, launcher, logon):
-    """With WSL2 shut down, does a task start it at its time and run a command to the end?"""
-    name, mark = f"emb-{label}", f"/home/{USER}/{label}.txt"
-    script = (
-        f"date >> {mark}; id -un >> {mark}; echo $PATH >> {mark}; "
-        f"sleep 90; echo end >> {mark}; exit 7"
-    )
-    inside("sh", "-c", f"printf '%s\\n' '{script}' > /home/{USER}/{label}.sh")
+def watch(label, launcher, arguments, *, wait):
+    """Register a task for soon, stop WSL2, and say how the task went."""
     when = datetime.now() + timedelta(seconds=100)
-    arguments = f"-d {DISTRO} --exec /bin/sh /home/{USER}/{label}.sh"
-    code, said = register(name, task_xml(launcher, arguments, logon=logon, when=when))
-    fact(f"{label} registered from inside", f"{code} {said[-400:]}")
-    if code:
-        code, said = register(name, task_xml(launcher, arguments, logon=logon, when=when), windows)
-        fact(f"{label} registered from Windows", f"{code} {said[-400:]}")
-        if code:
-            return
+    xml = task_xml(launcher, arguments, when=when)
+    fact(f"{label} registered", from_inside(put(f"emb-{label}", xml)))
     run(["wsl.exe", "--shutdown"])
-    time.sleep(5)
-    fact(f"{label} before", run(["wsl.exe", "--list", "--running"])[1])
-    fact(f"{label} ready", state(name))
-    time.sleep(max(0, (when - datetime.now()).total_seconds()) + 75)
-    fact(f"{label} during", state(name))
-    fact(f"{label} running", run(["wsl.exe", "--list", "--running"])[1])
-    time.sleep(60)
-    fact(f"{label} after", state(name))
-    fact(f"{label} wrote", inside("cat", mark))
+    time.sleep(max(0, (when - datetime.now()).total_seconds()) + wait)
+    fact(f"{label} state", state(f"emb-{label}"))
 
 
-def missed():
-    """A daily task whose first time today has passed: does it run at once?"""
-    when = datetime.now() - timedelta(hours=1)
-    xml = task_xml(r"C:\Windows\System32\cmd.exe", "/c exit 5", logon="InteractiveToken", when=when)
-    fact("past time registered", register("emb-past", xml, windows))
-    time.sleep(30)
-    fact("past time", state("emb-past"))
+def odd_path():
+    """A folder name with everything in it; then the same without a console window."""
+    folder = "/home/tester/a b'c %TEMP% $(Arg0) & d\u00e9"
+    inside("mkdir", "-p", folder)
+    quoted = "'" + folder.replace("'", "'\"'\"'") + "'"
+    command = f"cd {quoted} && {{ pwd; echo $WSL_DISTRO_NAME; tty; env; }} > odd.txt 2>&1; exit 5"
+    words = ["-d", DISTRO, "--exec", "/bin/sh", "-c", command]
+    look = 'cd /home/tester; ls; for f in */odd.txt; do grep -v \'^PATH=\' "$f"; rm "$f"; done'
+    watch("odd", WSL, subprocess.list2cmdline(words), wait=20)
+    fact("odd wrote", inside("bash", "-c", look))
+    watch("headless", CONHOST, subprocess.list2cmdline(["--headless", WSL, *words]), wait=20)
+    fact("headless wrote", inside("bash", "-c", look))
 
 
-def readback():
-    """How a registered task reads, and how removing one that is missing fails."""
-    fact("export", from_inside("Export-ScheduledTask -TaskName 'emb-wsl-interactive'"))
-    fact("unregister", from_inside("Unregister-ScheduledTask -TaskName emb-past -Confirm:$false"))
-    fact(
-        "unregister missing",
-        from_inside(
-            "$ErrorActionPreference='Stop';"
-            "Unregister-ScheduledTask -TaskName emb-past -Confirm:$false"
-        ),
+def reading():
+    """How fast and how clearly a task reads from inside, there and not there."""
+    for what, name in (("there", "emb-odd"), ("missing", "no-such")):
+        started = time.monotonic()
+        fact(f"read {what}", from_inside(f"try{{{COM}$f.GetTask('{name}').Xml{CAUGHT}"))
+        fact(f"read {what} seconds", round(time.monotonic() - started, 1))
+        started = time.monotonic()
+        fact(f"schtasks {what}", inside(SCHTASKS, "/query", "/xml", "/tn", name))
+        fact(f"schtasks {what} seconds", round(time.monotonic() - started, 1))
+    gone = f"try{{{COM}$f.DeleteTask('emb-odd',0);'deleted'{CAUGHT}"
+    fact("delete", from_inside(gone))
+    fact("delete again", from_inside(gone))
+
+
+def renews_itself():
+    """A task whose own run registers it anew: does that run go on to its end?"""
+    when = datetime.now() + timedelta(hours=3)
+    script = encoded(put("emb-renew", task_xml(WSL, "--version", when=when)))
+    write(
+        "/home/tester/renew.sh",
+        f"cd; {POWERSHELL} -NoProfile -EncodedCommand {script} > renew.txt 2>&1\n"
+        "sleep 20; echo went on >> renew.txt; exit 3\n",
     )
+    watch("renew", WSL, f"-d {DISTRO} --exec /bin/sh /home/tester/renew.sh", wait=50)
+    fact("renew wrote", inside("cat", "/home/tester/renew.txt"))
 
 
 def ordinary_user():
     """Whether someone who isn't an administrator may make such tasks for themselves."""
-    password = f"Aa1!{secrets.token_hex(12)}"
-    made = windows(
-        f"$p=ConvertTo-SecureString '{password}' -AsPlainText -Force;"
-        "New-LocalUser plain -Password $p | Out-Null;"
-        "Add-LocalGroupMember Users plain -ErrorAction SilentlyContinue; 'made'"
+    password = f"Aa1!{secrets.token_hex(5)}"  # longer than 14 characters, `net user` asks back
+    made = (
+        f"net user plain '{password}' /add | Out-Null; $LASTEXITCODE;"
+        "'administrator: ' + ((net localgroup Administrators) -contains 'plain')"
     )
-    fact("ordinary user", made)
-    for logon in ("InteractiveToken", "S4U"):
+    fact("ordinary user", windows(made, timeout=60))
+    for name, logon in (("InteractiveToken", INTERACTIVE), ("S4U", S4U)):
         when = datetime.now() + timedelta(hours=5)
-        xml = task_xml(SYSTEM_WSL, "--version", logon=logon, when=when)
-        script = encoded(
-            f"try {{ Register-ScheduledTask -TaskName 'plain-{logon}' -ErrorAction Stop "
-            f"-Xml @'\n{xml}\n'@ | Out-Null; exit 0 }} catch "
-            "{ $_.Exception.Message | Out-File C:\\Users\\Public\\said.txt -Encoding utf8; exit 9 }"
-        )
-        # The task is too long for CreateProcessWithLogonW's 1,024 characters, so it is a file.
+        script = put(f"plain-{name}", task_xml(WSL, "--version", when=when, logon=name), logon)
+        with open(rf"{PUBLIC}\t.ps1", "w", encoding="utf-8-sig") as file:
+            file.write(f"whoami; {script}")
         code, said = windows(
-            f"Set-Content C:\\Users\\Public\\t.ps1 -Value ([Text.Encoding]::Unicode.GetString("
-            f"[Convert]::FromBase64String('{script}')));"
             f"$p=ConvertTo-SecureString '{password}' -AsPlainText -Force;"
-            "$c=New-Object PSCredential('plain',$p);"
-            "$r=Start-Process powershell.exe -Credential $c -WorkingDirectory C:\\ -Wait -PassThru "
-            "-ArgumentList '-NoProfile -ExecutionPolicy Bypass -File C:\\Users\\Public\\t.ps1';"
-            '"exit $($r.ExitCode)"; Get-Content C:\\Users\\Public\\said.txt -EA SilentlyContinue;'
-            "Remove-Item C:\\Users\\Public\\said.txt -EA SilentlyContinue"
+            "$c=New-Object System.Management.Automation.PSCredential('plain',$p);"
+            "$r=Start-Process powershell.exe -Credential $c -WorkingDirectory C:\\ -PassThru "
+            f"-RedirectStandardOutput {PUBLIC}\\{name}.txt -ArgumentList "
+            f"'-NoProfile -NonInteractive -ExecutionPolicy Bypass -File {PUBLIC}\\t.ps1';"
+            f"$r.WaitForExit(60000); Get-Content {PUBLIC}\\{name}.txt",
+            timeout=120,
         )
-        fact(f"ordinary user {logon}", f"{code} {said[-500:]}")
+        fact(f"ordinary user {name}", f"{code} {said[-500:]}")
+
+
+def missed():
+    """A start that the clock jumps over, as sleep does: is it made up for?"""
+    when = datetime.now() + timedelta(minutes=4)
+    xml = task_xml(r"C:\Windows\System32\cmd.exe", "/c exit 5", when=when)
+    fact("missed registered", windows(put("emb-missed", xml)))
+    fact("clock", windows("Set-Date (Get-Date).AddMinutes(10)"))
+    said = ""
+    for minute in range(14):
+        time.sleep(60)
+        said = f"after {minute + 1} min {state('emb-missed')}"
+        if "result=5" in said:
+            break
+    fact("missed", said)
+    windows("Set-Date (Get-Date).AddMinutes(-10)")
 
 
 def main():
@@ -215,13 +218,11 @@ def main():
     if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.name != "nt":
         sys.exit("This runs on GitHub's own Windows machines only.")
     make_distro()
-    look_around()
-    scheduled("wsl-interactive", SYSTEM_WSL, "InteractiveToken")
-    scheduled("wslg-interactive", WSLG, "InteractiveToken")
-    scheduled("wsl-s4u", SYSTEM_WSL, "S4U")
-    missed()
-    readback()
     ordinary_user()
+    odd_path()
+    reading()
+    renews_itself()
+    missed()
 
 
 if __name__ == "__main__":
