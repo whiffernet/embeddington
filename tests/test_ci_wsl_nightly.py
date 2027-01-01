@@ -438,20 +438,56 @@ def _now(script):
     return script.datetime.now().isoformat(timespec="seconds")
 
 
-class Jumping(Played):
-    """A played computer whose clock jumps. ``starts``: whether Windows makes up for each jump."""
+RUNS = {"PowerShell: start the time service": "emb-now Running"}
 
-    def __init__(self, monkeypatch, *starts, xml=None):
-        super().__init__([_line(xml=xml)])
-        self.jumped, self.starts = _play_clock(ci, monkeypatch), list(starts)
+
+class Jumping(Played):
+    """A played computer whose clock jumps, with a fate for each jump.
+
+    The fates: 1 (Windows makes up for it), 0 (it doesn't), "late" (it starts after the last
+    look), "ordinary" (at its planned time), "put back" (the clock is, during the wait) and
+    "no jump".
+    """
+
+    def __init__(self, monkeypatch, *fates, xml=None, said=None):
+        super().__init__(said={**RUNS, **(said or {})})
+        self.jumped, self.fates = _play_clock(ci, monkeypatch), list(fates)
+        self.xml, self.last, self.fate, self.planned = xml or _xml(), NEVER, None, None
+        turn, soon = ci._set_clock, ci.soon
+
+        def set_clock(pc, to, **how):
+            turn(pc, to, **how)
+            if self.fate == "no jump":
+                self.jumped[-1] = 0
+
+        def plan(*args):
+            self.planned = soon(*args)
+            return self.planned
+
+        monkeypatch.setattr(ci, "_set_clock", set_clock)
+        monkeypatch.setattr(ci, "soon", plan)
         monkeypatch.setattr(ci, "no_tasks", lambda *_: None)
+
+    def step(self, name, *words, **how):
+        if name == "stub":
+            self.fate, self.last = self.fates.pop(0), NEVER
+        return super().step(name, *words, **how)
+
+    def task(self, quiet=False):
+        return ci.Task("one", 3, 0, self.last, True, self.xml)
 
     def wait(self, what, over, limit):
         if "didn't start" in what:
-            assert limit == 60
-            if not self.starts.pop(0):
+            assert limit == 60 and self.fate != "no jump"
+            if self.fate in (1, "late"):
+                self.last = _now(ci)
+            if self.fate == "ordinary":
+                self.last = self.planned.isoformat(timespec="seconds")
+            if self.fate == "put back":
+                self.jumped[-1] = 0
+            if self.fate not in (1, "ordinary"):
                 raise ci.TooLate("it didn't start")
-        return ci.Task("one", 3, 0, _now(ci), True, "")
+        return self.task()
 
     def times(self, part):
         return sum(part in call for call in self.calls)
@@ -503,16 +539,39 @@ def test_a_task_that_doesnt_ask_for_missed_starts_fails(monkeypatch, now):
     assert pc.jumped == []
 
 
-def test_a_clock_that_was_put_right_before_the_start_fails(monkeypatch, capsys):
-    pc = Jumping(monkeypatch, 1)
-    planned = []
-    monkeypatch.setattr(ci, "soon", lambda now, seconds: planned.append(now) or _later(now))
-    pc.wait = lambda *_: ci.Task(
-        "one", 3, 0, _later(planned[0]).isoformat(timespec="seconds"), True, ""
-    )
-    with pytest.raises(ci.Wrong, match="ordinary time"):
+@pytest.mark.parametrize(
+    ("fate", "why"),
+    [("no jump", "right after it"), ("put back", "during the wait"), ("ordinary", "started at")],
+)
+def test_a_jump_that_windows_undoes_counts_as_not_made(monkeypatch, capsys, fate, why):
+    pc = Jumping(monkeypatch, 1, fate, 1)
+    assert ci.prove(pc, [("missed start", ci.missed)]) == 0
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert last.startswith("NOT PROVEN") and ": 2 of 3 times, 1 jump not made: " in last
+    assert why in last
+    assert pc.times("--inside ran") == (3 if fate == "ordinary" else 2)
+
+
+def test_a_start_after_the_last_look_is_a_start_like_any(monkeypatch, capsys):
+    pc = Jumping(monkeypatch, "late", 1, 1)
+    ci.missed(pc)
+    assert "3 of 3 times" in capsys.readouterr().out and pc.times("--inside ran") == 3
+    pc = Jumping(monkeypatch, "late")
+    pc.fails = "--inside ran"
+    with pytest.raises(ci.Wrong, match="ran"):
         ci.missed(pc)
-    assert "planned" in capsys.readouterr().out and len(pc.jumped) == 2
+
+
+@pytest.mark.parametrize("was", ["Running", "Stopped", "absent", "?"])
+def test_the_time_service_has_to_run_again_if_it_ran(monkeypatch, was):
+    said = {
+        "PowerShell: stop the time service": f"emb-was {was}\nStopped",
+        "PowerShell: start the time service": "Cannot start service w32time\nemb-now Stopped",
+    }
+    pc = Jumping(monkeypatch, 1, 1, 1, said=said)
+    left_alone = was in ("Stopped", "absent")
+    assert ci.prove(pc, [("missed start", ci.missed)]) == (0 if left_alone else 1)
+    assert pc.times("start the time service") == (0 if left_alone else 1)
 
 
 @pytest.mark.parametrize("ending", ["time over", "service won't stop", "clock won't go back"])
@@ -529,7 +588,7 @@ def test_the_clock_and_its_service_are_put_right_in_every_ending(monkeypatch, ca
         if ending == "clock won't go back" and asked.count("set the clock") == 2:
             asked.append("")
             raise ci.Wrong("Set-Date failed")
-        return ""
+        return "emb-now Running"
 
     def wait(*_):
         if ending == "time over":
@@ -552,17 +611,9 @@ def test_the_clock_and_its_service_are_put_right_in_every_ending(monkeypatch, ca
     monkeypatch.setattr(pc, "stop_wsl", lambda: None)
     monkeypatch.setattr(pc, "wait", wait)
     wanted = {"time over": "is over, before `x`", "service won't stop": "first fault"}
-    with pytest.raises(ci.Wrong, match=wanted.get(ending, "wasn't put back: Set-Date failed")):
+    with pytest.raises(ci.Wrong, match=wanted.get(ending, "aren't right again: Set-Date failed")):
         ci.missed(pc)
     assert [what for what in asked if what][-2:] == ["set the clock", "start the time service"]
-
-
-def test_a_clock_that_doesnt_jump_is_wrong(monkeypatch):
-    monkeypatch.setattr(ci, "_set_clock", lambda *_, **_how: None)
-    pc = Played([_line()])
-    pc.wait = lambda *_: pytest.fail("it waited for the task")
-    with pytest.raises(ci.Wrong, match="didn't jump"):
-        ci.missed(pc)
 
 
 @pytest.mark.parametrize("arrives", [True, False])
@@ -648,7 +699,7 @@ def on_windows(monkeypatch):
 
 def _for_linux(script, monkeypatch):
     """Everything the whole test hands to the distribution, as (what, text) pairs."""
-    handed = []
+    handed, years = [], iter(range(2030, 2100))  # each look at the task finds a new start
     _play_clock(script, monkeypatch)
     monkeypatch.setattr(script, "expect", lambda *_: None)
     monkeypatch.setattr(script, "_free", lambda: None)
@@ -660,7 +711,7 @@ def _for_linux(script, monkeypatch):
                 handed.append(("command", " ".join(argv)))
                 handed.extend(("word", word) for word in words if words[0] != "sh")
             # Enough for every step that reads something.
-            return f"systemd\nmodules: {SEVEN}\nc0ffee"
+            return f"systemd\nmodules: {SEVEN}\nemb-now Running\nc0ffee"
 
         def distributions(self):
             return []
@@ -673,7 +724,8 @@ def _for_linux(script, monkeypatch):
             return []
 
         def task(self, quiet=False):
-            return script.Task("one", 3, 0, NEVER, True, _xml(script.OLD_TIME))
+            last = f"{next(years)}-01-01T00:00:00"
+            return script.Task("one", 3, 0, last, True, _xml(script.OLD_TIME))
 
         def turn(self, on):
             pass

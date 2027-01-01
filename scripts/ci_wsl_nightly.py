@@ -13,7 +13,8 @@ The cheap proofs come first. A small stand-in takes the place of the real update
 4. where Linux can't start Windows programs, the nightly update falls back to cron;
 5. with WSL2 stopped, the task starts it and runs the command, without a console window;
 6. the same from a folder whose name has every awkward sign in it;
-7. a start that the clock jumped over is made up for.
+7. the task asks Windows to make up for a missed start. How often Windows does, when the clock
+   jumps over one, is only counted.
 
 What couldn't be proven, though nothing is wrong, is a line ``NOT PROVEN <what>``. It comes again
 at the end and doesn't make the run fail.
@@ -121,11 +122,12 @@ if($n){"emb-distro $n"}}}
 'emb-end'"""
 # Windows' time service could put the clock right while a test has it turned.
 STOP_TIME = """$s=Get-Service w32time -ErrorAction SilentlyContinue
-if($s.Status -eq 'Running'){Stop-Service w32time -Force};(Get-Service w32time).Status"""
+$was='absent';if($s){$was=$s.Status};"emb-was $was"
+if($was -eq 'Running'){Stop-Service w32time -Force;(Get-Service w32time).Status}"""
 READING = """$s=New-Object -ComObject Schedule.Service;$s.Connect();$f=$s.GetFolder('\\')
 foreach($t in $f.GetTasks(1)){if($t.Name -like 'embeddington*'){
 'clock {0:s}, next start {1:s}, missed {2}' -f (Get-Date),$t.NextRunTime,$t.NumberOfMissedRuns}}"""
-START_TIME = "Start-Service w32time;(Get-Service w32time).Status"
+START_TIME = 'Start-Service w32time;"emb-now $((Get-Service w32time).Status)"'
 # Writes a line to the journal each time somebody starts `docker`. It only watches the file, so
 # the update runs as it does on any computer.
 WATCH = "ci-docker-asked"
@@ -503,9 +505,10 @@ class Computer:
         self.kept.append(f"NOT PROVEN {what}")
         print(self.kept[-1], flush=True)
 
-    def count(self, what, times, of):
+    def count(self, what, times, of, more=""):
         """Say how often something held, now and at the end. It is proven only if it always did."""
-        self.kept.append(f"{'OK' if times == of else 'NOT PROVEN'} {what}: {times} of {of} times")
+        start = "OK" if times == of else "NOT PROVEN"
+        self.kept.append(f"{start} {what}: {times} of {of} times{more}")
         print(self.kept[-1], flush=True)
 
     def distributions(self):
@@ -740,60 +743,75 @@ def missed(pc):
     # On 2027-01-01 Windows started the task at once in 3 of 6 jumps of the clock, and not at all in
     # the others, though it had noticed each jump of the last run. So the count measures Windows,
     # not us, and never fails the run. Sleep itself isn't tested: setting a clock isn't the same.
-    made = 0
+    made, undone = 0, []
     for number in range(1, JUMPS + 1):
         note(f"jump {number} of {JUMPS}")
-        made += _jump(pc)
+        started, why = _jump(pc)
+        made += started
+        if why:
+            undone.append(why)
         # Its last run may be in the future now. The next one is made anew.
         pc.step("remove-task")
         no_tasks(pc, "no task is left from this jump")
-    pc.count("a start that the clock jumped over is made up for", made, JUMPS)
+    more = f", {len(undone)} jump{'s' * (len(undone) > 1)} not made: {'; '.join(undone)}"
+    what = "a start that the clock jumped over is made up for"
+    pc.count(what, made, JUMPS, more if undone else "")
 
 
 def _jump(pc):
-    """Let the clock jump over a start. Returns whether Windows made up for it."""
+    """Let the clock jump over a start.
+
+    Returns:
+        Whether Windows made up for it, and why the jump doesn't count when Windows undid it.
+    """
     when = soon(datetime.now(), 150)
     pc.step("stub", PLAIN, f"{when:%H:%M}")
     before = pc.task()
     asks = ET.fromstring(before.xml).findtext(".//{*}StartWhenAvailable")
     expect(asks, "true", "the task asks Windows to make up for a missed start")
     pc.stop_wsl()
-    real, began, task = datetime.now(), time.monotonic(), None
+    real, began, running, why = datetime.now(), time.monotonic(), True, ""
     try:
         said = pc.powershell(STOP_TIME, "stop the time service", good=None)
         note(f"Windows' time service: {said}")
+        running = not re.search(r"emb-was (Stopped|absent)", said)
         if datetime.now() >= when:
             raise Wrong("getting ready took too long: the task's time has come already")
         note(pc.powershell(READING, "the task before the jump", good=None))
         _set_clock(pc, datetime.now() + timedelta(minutes=JUMP_MINUTES))
-        jumped = datetime.now()
+        jumped, since = datetime.now(), time.monotonic()
         if jumped <= when + LATE:
-            raise Wrong(f"the clock didn't jump over the task's time {when}: it says {jumped}")
-        note(pc.powershell(READING, "the task after the jump", good=None))
-        try:
-            task = pc.wait("the task didn't start", lambda now: now.last != before.last, 60)
-        except TooLate as err:
-            note(str(err))
+            why = f"the clock said {jumped:%H:%M:%S} right after it"
         else:
-            pc.wait("the task didn't end", lambda now: not now.going, 180)
+            note(pc.powershell(READING, "the task after the jump", good=None))
+            try:
+                pc.wait("the task didn't start", lambda now: now.last != before.last, 60)
+            except TooLate as err:
+                note(str(err))
+                now = datetime.now()
+                if now < jumped + timedelta(seconds=time.monotonic() - since) - LATE:
+                    why = f"the clock was put back to {now:%H:%M:%S} during the wait"
     finally:
-        problems = _clock_back(pc, real, began)
+        problems = _clock_back(pc, real, began, running)
     if problems:
-        raise Wrong(f"the clock wasn't put back: {'; '.join(problems)}")
-    if task is None:
-        return False
-    judge_missed(when, jumped, task.last)
+        raise Wrong(f"the clock and its service aren't right again: {'; '.join(problems)}")
+    last = pc.task().last  # also when none was seen: it may have started after the last look
+    if last == before.last:
+        return False, why
+    pc.wait("the task didn't end", lambda now: not now.going, 180)
     pc.step("ran", PLAIN)
-    return True
+    why = judge_missed(when, jumped, last)
+    return not why, why
 
 
-def _clock_back(pc, real, began):
-    """Put the clock right and start Windows' time service, also when the time is over.
+def _clock_back(pc, real, began, running):
+    """Put the clock right and start Windows' time service again, also when the time is over.
 
     Args:
         pc: The `Computer`.
         real: What the clock said before it was turned.
         began: What `time.monotonic` said then.
+        running: Whether the time service ran before, so that it has to run again.
 
     Returns:
         What went wrong, as texts. It doesn't raise, or it would hide an earlier fault.
@@ -806,10 +824,12 @@ def _clock_back(pc, real, began):
     def service():
         said = pc.powershell(START_TIME, "start the time service", good=None, limit=40)
         note(f"Windows' time service: {said}")
+        if "emb-now Running" not in said:
+            raise Wrong(f"Windows' time service doesn't run again: {said}")
 
     problems, deadline = [], pc.deadline
     pc.deadline = max(deadline, time.monotonic() + BACK_SECONDS)
-    for act in (clock, service):
+    for act in (clock, service) if running else (clock,):
         try:
             act()
         except Wrong as err:
@@ -827,13 +847,13 @@ def judge_missed(planned, jumped, last):
         jumped: What the clock said after the jump.
         last: When the task started, as Windows tells it.
 
-    Raises:
-        Wrong: It started at about its planned time, so the clock was put right before it.
+    Returns:
+        "", or why the jump doesn't count: the clock was put right before the start.
     """
     started = datetime.fromisoformat(last)
     note(f"planned {planned:%H:%M:%S}, jumped to {jumped:%H:%M:%S}, started {started:%H:%M:%S}")
-    if started <= planned + LATE:
-        raise Wrong("the task started at its ordinary time, so nothing was made up for")
+    early = started <= planned + LATE
+    return f"the task started at {started:%H:%M:%S}, so the clock was put back" if early else ""
 
 
 def _set_clock(pc, to, **how):
