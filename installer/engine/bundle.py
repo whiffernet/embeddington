@@ -34,6 +34,9 @@ from dataclasses import asdict
 from datetime import timezone
 from pathlib import Path
 
+import installer.handover  # noqa: F401 - first: it ends an older version's update
+
+# isort: split
 from installer import background, mcp_clients, mcp_env, runlog, update_record
 from installer.engine import cards, display, files, history, pending, personal, reading, settings
 from installer.engine.findings import collect_findings, findings_to_json

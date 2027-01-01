@@ -24,8 +24,9 @@ one-line installer and choose **Update**. The installer pulls the new code, rein
 then runs the new wizard, so one run does everything: an install that already uses the MCP
 server gets its own `.mcp-venv` (and an existing `embeddington-local` registration is
 repointed at it), and the `embeddington` command is put in place. A plain
-`embeddington-setup` → Update, or the nightly job, also works, but that run is still the
-previous version's code: Claude keeps working, because the in-clone `.mcp.json` falls back to
+`embeddington-setup` → Update, or the nightly job, also works. It starts with the previous
+version's code, and mostly the new version takes over on the way: "The update now starts again
+with it". Where it doesn't, Claude keeps working, because the in-clone `.mcp.json` falls back to
 the old `.venv`, and the _next_ update finishes the move and adds the `embeddington` command.
 From then on, `embeddington update` does the same job from any directory.
 
@@ -183,7 +184,7 @@ Login Items, perhaps as `sh`: that is the nightly update. Switched off there, it
 and `embeddington status` can't see that.
 
 **A Mac set up by an older version is still on cron.** The first update brings the new code,
-and the one after it (or a **Repair**) puts the move to launchd in Pending: approve it with the
+and that one or the next (or a **Repair**) puts the move to launchd in Pending: approve it with the
 command it prints, or in the app. A no is kept, and cron goes on. A Mac you use only over SSH
 stays on cron and isn't asked. Nor is one whose clone is in a folder macOS keeps private
 (Documents, Desktop, Downloads, iCloud Drive), because macOS may not let the update read it
@@ -213,7 +214,7 @@ When Windows doesn't answer, `embeddington status` shows the schedule as `unknow
 mean off. [EMB-62](troubleshooting.md#emb-62) has what to do.
 
 **A WSL2 set up by an older version is still on cron.** The first update brings the new code, and
-the one after it puts the move to Windows in Pending: approve it with the command it prints, or in
+that one or the next puts the move to Windows in Pending: approve it with the command it prints, or in
 the app. It keeps your time and removes the crontab line. A no is kept, and cron goes on.
 
 **Where Linux can't start Windows programs**, cron runs the update instead. WSL2 has a setting for

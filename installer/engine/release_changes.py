@@ -28,6 +28,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import installer.handover  # noqa: F401 - first: it ends an older version's update
+
+# isort: split
 from consumer.releases import errors as rel
 from consumer.releases import state as state_mod
 from consumer.releases.index import ReleaseEntry, ReleaseIndex, human_size

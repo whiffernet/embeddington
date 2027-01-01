@@ -16,10 +16,12 @@ and stops at the first thing that isn't right:
 5. ``embeddington update`` onto a newer commit, which may not ask again, and the check again,
    in the background and followed the same way; then once more, in the foreground, onto one
    that changes the search model, whose container alone is replaced;
-6. on a Mac, whether a run that cron starts can see the desktop login, then the move of the
+6. the same from an older version, v0.14.63, whose update has to start again with the new one:
+   ``embeddington update`` and the nightly job's command, which do so at different moments;
+7. on a Mac, whether a run that cron starts can see the desktop login, then the move of the
    nightly update from a crontab line to launchd, approved as a person does it, and then one
    run that launchd starts;
-7. ``embeddington uninstall`` with the data: nothing may be left.
+8. ``embeddington uninstall`` with the data: nothing may be left.
 
 While a run is followed, the job's log gets a line with the time whenever its step or its last
 line changes. When a step fails, it gets the debug bundle (``embeddington bundle``): the run
@@ -63,6 +65,10 @@ CLAUDE_ROW = "mcp reach"
 # On a Mac the stores' data is inside a virtual machine, so its free space can't be measured.
 MAY_BE_UNKNOWN = "store disk"
 CLAUDE_NAME = "embeddington-local"
+# The last version whose update goes on with its old code beside the new files, and what the
+# new version says when it takes over (installer/handover.py).
+OLDER = "v0.14.63"
+STARTS_AGAIN = "The new version is in. The update now starts again with it."
 # The first start builds the search model's image and downloads the model and the release.
 # GitHub's Intel Mac took twelve times as long as its Linux machine to restore the graph.
 PATIENCE = 5 if sys.platform == "darwin" else 1
@@ -539,6 +545,50 @@ def _update_onto(m, message, changed=None, background=False):
     check(m)
 
 
+def update_from_older(m):
+    """Have an older version's own updates bring the newest one: by hand, and the nightly job's.
+
+    The first hands over when it gets to the data, and the second directly after its pull.
+
+    Its pull only goes forward, so the newest commit has to come after it. CI's checkout has no
+    history, and a pull request's commit is on no branch. So ``main`` moves to a commit with
+    the same files that has both as its parents.
+    """
+    tag = f"refs/tags/{OLDER}"
+    published = m.git(m.checkout, "remote", "get-url", "origin")
+    m.git(m.origin, "fetch", "-q", "--depth", "1", published, f"{tag}:{tag}")
+    both = ("-p", "refs/heads/main", "-p", tag)
+    newest = m.git(m.origin, "commit-tree", "refs/heads/main^{tree}", *both, "-m", "the newest")
+    m.git(m.origin, "update-ref", "refs/heads/main", newest)
+    m.git(m.clone, "fetch", "-q", "--update-shallow", "origin", f"{tag}:{tag}")
+    _older_run(m, newest, f"{OLDER}'s update", m.command, "update", "--yes")
+    # As cron starts it: the line of `nightly`, without its log.
+    line = (
+        f"cd {shlex.quote(str(m.clone))} && set -a && . consumer/.env && set +a "
+        "&& .venv/bin/embeddington-setup --yes"
+    )
+    _older_run(m, newest, f"{OLDER}'s nightly update", "/bin/sh", "-c", line)
+
+
+def _older_run(m, newest, name, *cmd):
+    """Put the clone back on `OLDER`, run its update, and look that the new version took over.
+
+    The clone stays on ``main``, which follows the repo it was installed from, and its data and
+    settings stay where they are. ``name`` is what to call the run, and ``newest`` the commit it
+    has to bring.
+    """
+    m.git(m.clone, "reset", "-q", "--hard", f"refs/tags/{OLDER}")
+    before = _text(_state_dir(m) / RECORD_NAME)
+    said = m.run(*cmd, timeout=INSTALL_TIMEOUT)
+    print(said, flush=True)
+    if m.git(m.clone, "rev-parse", "HEAD") != newest:
+        raise Wrong(f"{name} didn't pull the newer commit")
+    if said.count(STARTS_AGAIN) != 1:
+        raise Wrong(f"{name} didn't start again with the new version, once")
+    _judge_run(m, before, name)
+    check(m)
+
+
 def nightly(m):
     """On a Mac, move the nightly update from cron to launchd and have launchd run it.
 
@@ -670,29 +720,27 @@ def _alive(pid):
     return True
 
 
-def _judge_run(m, updated):
+def _judge_run(m, updated, run="the run launchd started"):
     """The run that is over must be an update that worked, got new code and read the crontab.
 
-    ``updated`` is the text of the update record from before the run.
+    ``updated`` is the text of the update record from before the run, and ``run`` what to call it.
     """
     state = _state_dir(m)
     entries = (_text(state / HISTORY_NAME) or "").strip().splitlines()
     last = _object(entries[-1] if entries else "", HISTORY_NAME)
     # A run that sees no containers takes the machine for a new one and records an install.
     if last.get("flow") != "update":
-        raise Wrong(
-            f'the run launchd started was recorded as "{last.get("flow")}", not as an update'
-        )
+        raise Wrong(f'{run} was recorded as "{last.get("flow")}", not as an update')
     if last.get("ok") is not True:
-        raise Wrong(f"the run launchd started failed: {last.get('code')}")
+        raise Wrong(f"{run} failed: {last.get('code')}")
     record = _text(state / RECORD_NAME)
     if record in (updated, None):
-        raise Wrong("the run launchd started ended and recorded no update")
+        raise Wrong(f"{run} ended and recorded no update")
     # git, like the container runtime, is what the agent's PATH has to supply.
     if _object(record, RECORD_NAME).get("pull") != "ok":
-        raise Wrong("the run launchd started couldn't pull the new code")
+        raise Wrong(f"{run} couldn't pull the new code")
     if "EMB-62" in (_text(_log(m)) or ""):
-        raise Wrong("the run launchd started couldn't read the crontab (EMB-62)")
+        raise Wrong(f"{run} couldn't read the crontab (EMB-62)")
 
 
 def _object(text, name):
@@ -781,6 +829,7 @@ STEPS = [
     ("search", search),
     ("second copy", second_copy),
     ("update", update),
+    ("update from an older version", update_from_older),
     ("nightly", nightly),
     ("uninstall", uninstall),
 ]

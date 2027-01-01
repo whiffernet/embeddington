@@ -181,7 +181,7 @@ elif me == "docker":
             print("consumer-qdrant-2")
 elif me == "claude":
     sys.exit(0 if (world / "registered").exists() else 1)
-elif me == "embeddington-setup" or "EMBEDDINGTON_INSTALL_DIR" in os.environ:
+elif (me == "embeddington-setup" and args != ["--yes"]) or "EMBEDDINGTON_INSTALL_DIR" in os.environ:
     if me == "installer":
         folder = pathlib.Path(os.environ["EMBEDDINGTON_INSTALL_DIR"])
         (folder / "consumer").mkdir(parents=True)
@@ -214,7 +214,8 @@ elif me == "installer":
     if ("path_entry" in answers) != (fault == "not-on-path"):
         say({{"kind": "install-result", "error": {{"code": "EMB-73", "summary": "answers"}}}}, 1)
     subprocess.run(["git", "clone", "-q", os.environ["EMBEDDINGTON_CLONE_URL"], clone], check=True)
-    for place in (clone / ".venv/bin/embeddington", clone / "mcp/run-server"):
+    for place in (clone / ".venv/bin/embeddington", clone / ".venv/bin/embeddington-setup",
+                  clone / "mcp/run-server"):
         place.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(__file__, place); place.chmod(0o755)
     venv.write_text("made\n")
@@ -235,7 +236,7 @@ elif me == "installer":
         card = {{"code": "EMB-99", "summary": "it broke"}}
         result = {{"kind": "install-result", "error": card}}
     start("install", result)
-elif me == "embeddington":
+elif me in ("embeddington", "embeddington-setup"):
     updated = (world / "updated").exists()
     if args[0] == "propose":
         say({{"kind": "propose", "proposal": {{"id": "schedule-move-0a1b2c"}}}}, 3)
@@ -280,6 +281,8 @@ elif me == "embeddington":
         rows.append({{"name": "mcp reach", "ok": reach, "detail": "this clone only"}})
         if fault == "row-red" or (fault == "red-after-update" and updated):
             rows[3].update(ok=False, detail="empty")
+        if (world / "lost").exists():
+            rows[3].update(ok=False, detail="lost")
         if fault == "row-missing":
             del rows[3]
         if fault == "row-unknown":
@@ -289,6 +292,25 @@ elif me == "embeddington":
         rows.append(disk | ({{"unknown": True}} if fault == "disk-unknown" else {{}}))
         preflight = [{{"name": "disk", "ok": fault != "preflight-red", "detail": ""}}]
         say({{"healthy": True, "preflight": preflight, "rows": rows}})
+    if args in (["update", "--yes"], ["--yes"]):  # the older version's, by hand and by night
+        if args == ["--yes"]:
+            if os.environ.get("BIND_ADDRESS") != "visible-value" or os.getcwd() != str(clone):
+                sys.exit("not as cron starts it")
+            fault = fault.removeprefix("nightly-")
+        if fault != "old-pulls-nothing":
+            subprocess.run(["git", "-C", clone, "pull", "-q", "--ff-only"], check=True)
+        if fault != "old-goes-on":
+            print("The new version is in. The update now starts again with it.")
+        record.parent.mkdir(parents=True, exist_ok=True)
+        if fault != "old-unrecorded":
+            record.write_text(json.dumps({{"at": time.time_ns(), "pull": "ok"}}))
+        ok = fault != "old-recorded-failed"
+        entry = {{"flow": "update", "ok": ok, "code": None if ok else "EMB-31"}}
+        with open(record.parent / "history.jsonl", "a") as history:
+            history.write(json.dumps(entry) + "\n")
+        if fault == "old-loses-data":
+            (world / "lost").touch()
+        sys.exit(1 if fault == "old-fails" else 0)
     if args[0] == "update":
         if fault != "update-pulls-nothing":
             subprocess.run(["git", "-C", clone, "pull", "-q", "--ff-only"], check=True)
@@ -365,6 +387,8 @@ def world(tmp_path, monkeypatch):
     for message in ("one", "two"):
         _git(source, "add", "-A")
         _git(source, "commit", "-q", "--allow-empty", "-m", message)
+        if message == "one":
+            _git(source, "tag", ci.OLDER)
     _git(tmp_path, "clone", "-q", "--depth", "1", f"file://{source}", checkout)
     _git(checkout, "checkout", "-q", "--detach")
     _git(checkout, "branch", "-q", "-D", "feature")
@@ -432,11 +456,17 @@ def test_a_good_install_passes_every_step(world, capfd):
     }
     mine = [args[0] for args in _calls(world, "embeddington")]
     looks = ["status"] * 5
-    again = ["update", "check", "uninstall"]
+    again = ["update", "check", "update", "check", "check", "uninstall"]
     # The second check comes after the attempt with a second copy.
     assert mine == [*looks, "check", "check", "update", *looks, "check", *again]
     updates = [args for args in _calls(world, "embeddington") if args[0] == "update"]
-    assert updates == [["update", "--background", "--json"], ["update", "--yes", "--json"]]
+    assert updates == [
+        ["update", "--background", "--json"],
+        ["update", "--yes", "--json"],
+        ["update", "--yes"],
+    ]
+    # The second copy's start, and then the older version's nightly run.
+    assert _calls(world, "embeddington-setup") == [["--start", "--yes"], ["--yes"]]
     starts = [args for args in _calls(world, "installer") if "--answers" in args]
     assert len(starts) == 2 and starts[0] == starts[1] and starts[0][-1] == "--background"
     assert _calls(world, "embeddington")[-1] == ["uninstall", "--yes", "--really-delete-data"]
@@ -660,6 +690,17 @@ FAULTS = {
     "embed-restarts": "nothing in it had changed",
     "embed-never-new": "consumer/embed had changed",
     "red-after-update": "stores: empty",
+    "old-fails": "`{command} update --yes` ended with exit code 1",
+    "old-goes-on": "didn't start again with the new version",
+    "old-pulls-nothing": "didn't pull the newer commit",
+    "old-unrecorded": "ended and recorded no update",
+    "old-recorded-failed": "v0.14.63's update failed: EMB-31",
+    "old-loses-data": "stores: lost",
+    "nightly-old-fails": ".venv/bin/embeddington-setup --yes` ended with exit code 1",
+    "nightly-old-goes-on": "nightly update didn't start again with the new version",
+    "nightly-old-pulls-nothing": "nightly update didn't pull the newer commit",
+    "nightly-old-unrecorded": "nightly update ended and recorded no update",
+    "nightly-old-recorded-failed": "v0.14.63's nightly update failed: EMB-31",
     "data-stays": "consumer_qdrant_storage",
     "clone-stays": "embeddington",
     "command-stays": ".local/bin/embeddington",
@@ -675,7 +716,21 @@ def test_each_fault_turns_the_run_red_and_is_named(world, capfd, monkeypatch, fa
         monkeypatch.setattr(ci, "INSTALL_TIMEOUT", 1)
     assert _run(world, fault) == 1
     failed = [ln for ln in capfd.readouterr().out.splitlines() if ln.startswith("FAIL ")]
+    said = said.replace("{command}", str(world.home / ".local/bin/embeddington"))
     assert len(failed) == 1 and said in failed[0]
+
+
+def test_the_older_version_is_the_one_that_runs_its_update(world, capfd):
+    """The clone is put back onto it, on the branch that its pull needs."""
+    assert _run(world, "old-pulls-nothing") == 1
+    clone = world.home / "embeddington"
+    older = _git(world.checkout.parent / "source", "rev-parse", ci.OLDER)
+    assert _git(clone, "rev-parse", "HEAD") == older
+    assert _git(clone, "rev-parse", "--abbrev-ref", "HEAD@{upstream}") == "origin/main"
+
+
+def test_the_sentence_it_looks_for_is_the_installers_own():
+    assert f'"{ci.STARTS_AGAIN}"' in (ROOT / "installer" / "handover.py").read_text()
 
 
 def test_a_qdrant_that_answers_without_the_key_turns_it_red(world, capfd):

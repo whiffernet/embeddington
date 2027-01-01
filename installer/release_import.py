@@ -6,6 +6,9 @@ the release result document `run_import` returns. Routing, the single-release (l
 pruning and the env-file helpers stay in ``import_step``.
 """
 
+import installer.handover  # noqa: F401 - first: it ends an older version's update
+
+# isort: split
 from consumer.releases import state as release_state
 from installer import declined, import_step, pending_adds
 from installer.errors import SetupError

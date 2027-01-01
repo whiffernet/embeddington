@@ -22,6 +22,9 @@ import dataclasses
 import json
 from pathlib import Path
 
+import installer.handover  # noqa: F401 - first: it ends an older version's update
+
+# isort: split
 from consumer.releases import errors as rel
 from consumer.releases import state as state_mod
 from consumer.releases.index import human_size
