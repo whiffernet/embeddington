@@ -39,6 +39,8 @@ MODULES = base64.b64encode(
     "[Console]::Out.WriteLine($env:PSModulePath)".encode("utf-16-le")
 ).decode()
 NEVER = "1999-11-30T00:00:00"
+LIST = "PowerShell: list the distributions"
+SEVEN = r"C:\Program Files\PowerShell\7\Modules"
 
 
 def _b64(text):
@@ -133,14 +135,23 @@ def test_no_inside_step_runs_here(name, monkeypatch, tmp_path):
     assert ci.main(["--inside", name], ON_A_RUNNER) == 1
 
 
-def test_an_existing_task_or_distribution_stops_it():
-    pc = Played(tasks=[_line()])
-    with pytest.raises(ci.Wrong, match="task on this computer already"):
+@pytest.mark.parametrize("there", ["a task", "a distribution", "a .wslconfig", "no answer"])
+def test_a_computer_that_somebody_uses_isnt_changed(tmp_path, monkeypatch, there):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    config = tmp_path / ".wslconfig"
+    pc = Played(tasks=[_line()] if there == "a task" else [])
+    if there == "a distribution":
+        pc.said[LIST] = "emb-distro My Linux\nemb-end"
+    elif there == "no answer":
+        pc.said[LIST] = "Access is denied"
+    elif there == "a .wslconfig":
+        config.write_text("mine")
+    with pytest.raises(ci.Wrong, match="already|can't be read"):
         ci.make_distro(pc)
-    pc = Played(said={"wsl.exe --list --quiet": f"docker-desktop\n{ci.DISTRO}\n"})
-    with pytest.raises(ci.Wrong, match="distribution .* already"):
-        ci.make_distro(pc)
-    assert not any("--install" in call for call in pc.calls)
+    assert set(pc.calls) <= {LIST, "PowerShell: list embeddington's tasks"}
+    assert config.exists() == (there == "a .wslconfig")
+    if config.exists():
+        assert config.read_text() == "mine"
 
 
 # --- reading
@@ -254,6 +265,28 @@ def test_a_command_that_hangs_ends_with_what_it_had_printed(monkeypatch):
         ci.Computer({}).run(["x"], limit=9)
 
 
+def test_a_test_without_time_left_blames_no_command(monkeypatch, capsys):
+    _played_run(monkeypatch, raises=subprocess.TimeoutExpired("x", 1))
+    pc = ci.Computer({}, sleep=lambda _seconds: pytest.fail("it waited"))
+    pc.deadline = ci.time.monotonic() + 20
+    with pytest.raises(ci.TimeOver, match="108 minutes is over, during `x`"):
+        pc.run(["x"], limit=3600)
+    with pytest.raises(ci.Wrong, match="more than 9 seconds"):
+        pc.run(["x"], limit=9)
+    with pytest.raises(ci.TimeOver, match="pause of 30 seconds"):
+        pc.pause(30)
+    monkeypatch.setattr(ci, "evidence", lambda _pc: None)
+
+    def late(_pc):
+        pc.deadline = 0
+        pc.run(["x"])
+
+    assert ci.prove(pc, [("one", lambda _pc: None), ("two", late), ("three", late)]) == 1
+    said = capsys.readouterr().out
+    assert "no fault was found, but the time is over" in said
+    assert "== done: one\n== not done: two, three\n" in said
+
+
 def test_no_command_gets_more_time_than_the_job_has_left(monkeypatch):
     seen = _played_run(monkeypatch)
     pc = ci.Computer({})
@@ -276,7 +309,7 @@ class Played(ci.Computer):
         super().__init__({}, sleep=lambda _seconds: None)
         tasks = list(tasks)
         self.lists = tasks if tasks and isinstance(tasks[0], list) else [tasks]
-        self.said, self.fails, self.calls = said or {}, fails, []
+        self.said, self.fails, self.calls = {LIST: "emb-end", **(said or {})}, fails, []
 
     def run(self, argv, *, shown=None, **_how):
         shown = shown or " ".join(argv)
@@ -346,22 +379,36 @@ def test_a_task_that_never_starts_is_named(monkeypatch):
         pc.see_it_end(pc.task(), 180, 60)
 
 
-@pytest.mark.parametrize("starts", [True, False])
-def test_the_clock_is_always_turned_back(monkeypatch, starts):
+def _play_clock(script, monkeypatch):
+    """Play Windows' clock. Returns the seconds it was off after each time it was set."""
     real, jumped = datetime, []
 
     class Clock(datetime):
         @classmethod
         def now(cls):
-            return real.now() + timedelta(minutes=sum(jumped))
+            return real.now() + timedelta(seconds=jumped[-1] if jumped else 0)
 
-    monkeypatch.setattr(ci, "datetime", Clock)
-    monkeypatch.setattr(ci, "_turn_clock", lambda _pc, minutes: jumped.append(minutes))
+    def set_clock(_pc, to):
+        jumped.append((to - real.now()).total_seconds())
+
+    monkeypatch.setattr(script, "datetime", Clock)
+    monkeypatch.setattr(script, "_set_clock", set_clock)
+    return jumped
+
+
+def _now(script):
+    return script.datetime.now().isoformat(timespec="seconds")
+
+
+@pytest.mark.parametrize("starts", [True, False])
+def test_the_clock_is_always_turned_back(monkeypatch, starts):
+    jumped = _play_clock(ci, monkeypatch)
     pc = Played([[_line()], []])
 
     def see(*_):
         if not starts:
             raise ci.Wrong("it didn't start")
+        return ci.Task("one", 3, 0, _now(ci), True, "")
 
     pc.see_it_end = see
     if starts:
@@ -369,7 +416,62 @@ def test_the_clock_is_always_turned_back(monkeypatch, starts):
     else:
         with pytest.raises(ci.Wrong):
             ci.missed(pc)
-    assert jumped == [10, -10]
+    assert [round(seconds / 60) for seconds in jumped] == [10, 0]
+    assert pc.at("stop the time service") < pc.at("start the time service")
+
+
+def test_a_clock_that_was_put_right_before_the_start_proves_nothing(monkeypatch, capsys):
+    jumped = _play_clock(ci, monkeypatch)
+    pc = Played([[_line()], []])
+    planned = []
+    monkeypatch.setattr(ci, "soon", lambda now, seconds: planned.append(now) or _later(now))
+
+    def see(*_):
+        return ci.Task("one", 3, 0, _later(planned[0]).isoformat(timespec="seconds"), True, "")
+
+    pc.see_it_end = see
+    with pytest.raises(ci.Wrong, match="ordinary time"):
+        ci.missed(pc)
+    assert "planned" in capsys.readouterr().out and len(jumped) == 2
+
+
+def test_a_clock_that_doesnt_jump_is_wrong(monkeypatch):
+    monkeypatch.setattr(ci, "_set_clock", lambda *_: None)
+    pc = Played([_line()])
+    pc.see_it_end = lambda *_: pytest.fail("it waited for the task")
+    with pytest.raises(ci.Wrong, match="didn't jump"):
+        ci.missed(pc)
+
+
+@pytest.mark.parametrize("arrives", [True, False])
+def test_powershell_7s_folders_that_dont_arrive_are_no_proof(arrives, capsys):
+    pc = Played()
+    given = iter([r"C:\x", rf"{SEVEN};C:\x" if arrives else r"C:\x"])
+    step = pc.step
+
+    def played(name, *words, **how):
+        said = step(name, *words, **how)
+        return f"a warning\nmodules: {next(given)}" if name == "modules" else said
+
+    pc.step = played
+    assert ci.prove(pc, [("our task", ci.our_task)]) == 0
+    said = capsys.readouterr().out
+    assert any("--inside task seven" in call for call in pc.calls) is arrives
+    lines = [line for line in said.splitlines() if line.startswith("NOT PROVEN")]
+    assert len(lines) == (0 if arrives else 2)  # where it happens, and at the end
+    assert all("PowerShell 7's module folders" in line and r"C:\x" in line for line in lines)
+
+
+def test_the_journal_says_when_docker_came_up():
+    asked = "1798800000.100000 host inotifywait[90]: started"
+    up = "1798800004.600000 host systemd[1]: Started docker.service - Docker Engine."
+    said = ci.docker_times(f"-- Boot 1 --\n{asked}\n{asked.replace('00.1', '09.1')}\n{up}")
+    assert "up +4.5 s after" in said
+    assert "it was up: never" in ci.docker_times(asked)
+
+
+def _later(now):
+    return now + timedelta(seconds=150)
 
 
 def test_a_task_that_an_update_turned_on_again_is_wrong():
@@ -389,6 +491,9 @@ class WindowsPath(PureWindowsPath):
 
     def resolve(self):
         return self
+
+    def exists(self):
+        return False
 
     def write_text(self, *_args, **_how):
         return 0
@@ -414,15 +519,8 @@ def on_windows(monkeypatch):
 
 def _for_linux(script, monkeypatch):
     """Everything the whole test hands to the distribution, as (what, text) pairs."""
-    real, jumped, handed = datetime, [], []
-
-    class Clock(datetime):
-        @classmethod
-        def now(cls):
-            return real.now() + timedelta(minutes=sum(jumped))
-
-    monkeypatch.setattr(script, "datetime", Clock)
-    monkeypatch.setattr(script, "_turn_clock", lambda _pc, minutes: jumped.append(minutes))
+    handed = []
+    _play_clock(script, monkeypatch)
     monkeypatch.setattr(script, "expect", lambda *_: None)
     monkeypatch.setattr(script, "_free", lambda: None)
 
@@ -432,7 +530,11 @@ def _for_linux(script, monkeypatch):
                 words = argv[argv.index("--exec") + 1 :]
                 handed.append(("command", " ".join(argv)))
                 handed.extend(("word", word) for word in words if words[0] != "sh")
-            return "systemd\nc0ffee"  # enough for every step that reads something
+            # Enough for every step that reads something.
+            return f"systemd\nmodules: {SEVEN}\nc0ffee"
+
+        def distributions(self):
+            return []
 
         def shell(self, user, text, what, **how):
             handed.append((what, text))
@@ -454,7 +556,7 @@ def _for_linux(script, monkeypatch):
             pass
 
         def see_it_end(self, before, starts, limit):
-            pass
+            return script.Task("one", 3, 0, _now(script), True, "")
 
     pc = Recorded({}, sleep=lambda _seconds: None)
     for _, step in [*script.CHEAP, *script.REAL]:
@@ -496,16 +598,18 @@ def test_the_stand_in_runs_by_the_products_own_command(tmp_path, monkeypatch, ki
     command = windows_task.command(folder, which=lambda _name: None, env={}, home=tmp_path)
     env = {"HOME": str(tmp_path), "PATH": os.defpath}
     subprocess.run(["/bin/sh", "-c", command], env=env, check=True, timeout=30)
-    ci.check_stub(tmp_path, kind)
+    with pytest.raises(ci.Wrong, match="wasn't stopped"):
+        ci.check_stub(tmp_path, kind, ci.BOOT_ID.read_text().strip())
+    ci.check_stub(tmp_path, kind, "the start before")
     with pytest.raises(ci.Wrong, match="didn't run"):  # it cleared what it read
-        ci.check_stub(tmp_path, kind)
+        ci.check_stub(tmp_path, kind, "the start before")
 
 
 def test_a_stand_in_that_ran_elsewhere_is_wrong(tmp_path):
-    (tmp_path / ci.RAN).write_text("/tmp\n--yes\nfrom-the-env-file\n")
+    (tmp_path / ci.RAN).write_text("/tmp\n--yes\nfrom-the-env-file\na-boot\n")
     (tmp_path / ci.LOG).write_text(ci.STUB_SAYS)
     with pytest.raises(ci.Wrong, match="ran with"):
-        ci.check_stub(tmp_path, ci.PLAIN)
+        ci.check_stub(tmp_path, ci.PLAIN, "the start before")
 
 
 # --- the cheap proofs inside the distribution, with Windows and the crontab played
@@ -552,6 +656,36 @@ def test_a_windows_that_writes_the_task_otherwise_turns_it_red(distribution, mon
     monkeypatch.setattr(windows_task, "_same", lambda *_: False)
     assert ci.inside("task", ["own"]) == 1
     assert "expected 'unchanged', got 'refreshed'" in capsys.readouterr().out
+
+
+def test_a_look_without_an_answer_says_what_powershell_said(distribution, capsys):
+    distribution.windows.answer = RunResult(1, "", "the module could not be loaded")
+    assert ci.inside("task", ["own"]) == 1
+    said = capsys.readouterr().out
+    assert "PowerShell directly: exit code 126" in said
+    assert "our question:" in said and "the module could not be loaded" in said
+
+
+def test_the_module_folders_are_printed_for_windows(distribution, capsys):
+    assert ci.inside("modules", []) == 0
+    assert ci.seen_modules(capsys.readouterr().out) == r"C:\some\Modules"
+
+
+@pytest.mark.parametrize("well", [True, False])
+def test_an_install_that_isnt_well_at_once_is_a_finding(installed, monkeypatch, capsys, well):
+    full, m = ci._machine()
+    answers = iter([well, False, True])
+
+    def check(_m):
+        if not next(answers):
+            raise full.Wrong("the graph is red")
+
+    monkeypatch.setattr(full, "check", check)
+    monkeypatch.setattr(ci.time, "sleep", lambda _seconds: None)
+    ci._check_after_install(full, m)
+    said = capsys.readouterr().out
+    assert ("FINDING" in said) is not well and ("well right after it" in said) is well
+    assert ("well after a wait" in said) is not well
 
 
 def test_the_proof_of_a_turned_off_task(distribution, capsys):
