@@ -197,9 +197,8 @@ from the next section by hand; `crontab` works without a desktop login.
 Windows' own Task Scheduler runs the update, because WSL2 stops when nothing uses it. The task
 starts WSL2 for the update, whether or not you have a terminal open:
 
-- It runs only while you are logged in to Windows. A locked screen is fine.
-- **The computer is asleep or off, or you are logged out, at that time:** the update is made up
-  for once you are back.
+- It runs only while you are logged in to Windows.
+- Windows is told to run a missed update as soon as it can, once you are logged in again.
 - The time is Windows' time, also when WSL2 has another time zone.
 
 The commands above set it up and change it. To look at it, open **Task Scheduler** in Windows and
@@ -281,10 +280,10 @@ Each platform has a wrinkle worth knowing:
   Privacy & Security) and try again. Where an administrator doesn't allow it, see
   [EMB-62](troubleshooting.md#emb-62).
 - **WSL2:** there is nothing to start. Windows' Task Scheduler runs the update while you are
-  logged in to Windows, and makes up for a missed one ([more](#on-wsl2)). If WSL2 can't start
-  Windows programs, cron runs it: then WSL2 has to be running at that time, with
-  `systemd=true` under `[boot]` in `/etc/wsl.conf` to start cron. Without that, run
-  `embeddington update` by hand when you want fresh data.
+  logged in to Windows, and is told to run a missed one as soon as it can
+  ([more](#on-wsl2)). If WSL2 can't start Windows programs, cron runs it: then WSL2 has to be
+  running at that time, with `systemd=true` under `[boot]` in `/etc/wsl.conf` to start cron.
+  Without that, run `embeddington update` by hand when you want fresh data.
 
 ## Moving the install folder
 

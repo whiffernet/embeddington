@@ -901,10 +901,12 @@ now, and the fix under it what to do. To do it by hand:
 - **Windows' Task Scheduler** (WSL2): it may only be busy, so try the same command again in a few
   minutes. If that doesn't help, restart Windows. To delete the task yourself, open **Task
   Scheduler** in Windows, choose **Task Scheduler Library**, and delete the task whose name starts
-  with "embeddington update".
+  with "embeddington update" and ends in the name of this WSL distribution and your Linux user.
+  Another distribution has a task of its own.
 - **A Windows that always refuses**, on a computer your company manages, say: your administrator
   may not allow it. Run `embeddington update` by hand, or write
-  [the crontab line](updates.md#by-hand) yourself.
+  [the crontab line](updates.md#by-hand) yourself. A new time
+  for the updates changes that line, and a task made earlier may still run at its old time.
 - **A Mac where nobody is logged in on the desktop** (over SSH, say): log in on the desktop,
   and run `embeddington settings set updates.enabled on` there.
 - **A Mac whose administrator doesn't allow `crontab`:** embeddington can't know whether an old
