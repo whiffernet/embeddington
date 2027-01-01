@@ -49,7 +49,8 @@ DISTRO = "Ubuntu-24.04"
 USER = "tester"
 HOME = f"/home/{USER}"
 SOURCE = f"{HOME}/src"  # the commit under test, inside the distribution
-MARK = Path("/etc/embeddington-ci-throwaway")
+# Text, not a Path: the Windows side writes it into a script, and a Path has backslashes there.
+MARK = "/etc/embeddington-ci-throwaway"
 MARK_TEXT = "made by scripts/ci_wsl_nightly.py on a throwaway machine"
 # The job ends after 120 minutes. This leaves time to print what went wrong.
 ALL_SECONDS = 108 * 60
@@ -66,6 +67,9 @@ FOLDERS = {
     PLAIN: "plain stand-in",
     "odd": "a b'c\"d & %TEMP% $(Arg0) \u00e9\\",
 }
+# Whose module folders PowerShell is given. The keys go through wsl.exe, which reads its command
+# line in its own way, so they have no space and no quote.
+MODULES = {"own": "Windows PowerShell's own folders", "seven": "PowerShell 7's module folders"}
 # The time of the old crontab line, which the move has to keep.
 OLD_TIME = "03:30"
 
@@ -95,9 +99,12 @@ $w -f $n,[int]$t.State,$t.LastTaskResult,$t.LastRunTime,$t.Enabled,$x}}
 ENABLE = """$ErrorActionPreference='Stop'
 $s=New-Object -ComObject Schedule.Service;$s.Connect();$f=$s.GetFolder('\\')
 foreach($t in $f.GetTasks(1)){if($t.Name -like 'embeddington update*'){$t.Enabled=$%s}}"""
-EVENTS = """Get-WinEvent -LogName Microsoft-Windows-TaskScheduler/Operational -MaxEvents 400 |
+# An empty list is an error to Get-WinEvent, but not to us.
+EVENTS = """try{Get-WinEvent -LogName Microsoft-Windows-TaskScheduler/Operational `
+-MaxEvents 400 -ErrorAction Stop |
 Where-Object {$_.Message -like '*embeddington*'} | Select-Object -First 30 |
-ForEach-Object {'{0:T} {1} {2}' -f $_.TimeCreated,$_.Id,($_.Message -replace '\\s+',' ')}"""
+ForEach-Object {'{0:T} {1} {2}' -f $_.TimeCreated,$_.Id,($_.Message -replace '\\s+',' ')}
+}catch{if($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*'){"can't be read: $_"}}"""
 
 
 class Wrong(Exception):
@@ -145,7 +152,7 @@ def refusal(env, system):
     )
 
 
-def refusal_inside(mark=MARK, version=Path("/proc/version"), owner=0):
+def refusal_inside(mark=Path(MARK), version=Path("/proc/version"), owner=0):
     """Why the part inside the distribution must not run here, or None where it may.
 
     Args:
@@ -255,8 +262,23 @@ def mounted(path):
 
 
 def decoded(raw):
-    """What a Windows program printed, as text: wsl.exe's own messages can be UTF-16."""
-    return raw.replace(b"\0", b"").decode("utf-8", "replace").replace("\r", "").strip()
+    """What a Windows program printed, as text.
+
+    wsl.exe's own messages can be UTF-16, and PowerShell can write its errors as XML.
+    """
+    text = raw.replace(b"\0", b"").decode("utf-8", "replace").replace("\r", "")
+    text = re.sub(r"#< CLIXML\s*", "", text)
+    return re.sub(r"<Objs .*?</Objs>", _plain, text, flags=re.DOTALL).strip()
+
+
+def _plain(found):
+    """The errors and warnings in PowerShell's XML, without its progress."""
+    try:
+        said = "".join(one.text or "" for one in ET.fromstring(found[0]).findall("{*}S"))
+    except ET.ParseError:
+        return found[0]
+    said = re.sub(r"_x([0-9A-Fa-f]{4})_", lambda sign: chr(int(sign[1], 16)), said)
+    return said.replace("\r", "")
 
 
 # --- The Windows side ---------------------------------------------------------------------------
@@ -266,7 +288,7 @@ class Computer:
     """The Windows computer: every command goes through `run`."""
 
     def __init__(self, env, sleep=time.sleep):
-        env = dict(env)
+        env = {**env, "WSL_UTF8": "1"}  # or wsl.exe's own messages are UTF-16 in the log
         self.ps7 = env  # with the module folders that PowerShell 7 hands on
         modules = next((key for key in env if key.upper() == "PSMODULEPATH"), "PSModulePath")
         if "powershell\\7" not in env.get(modules, "").lower():
@@ -484,9 +506,9 @@ git -C {SOURCE} rev-parse HEAD
 
 def our_task(pc):
     """Make, read, renew and delete the task, with and without PowerShell 7's folders."""
-    pc.step("task", "Windows PowerShell's own folders")
+    pc.step("task", "own")
     no_tasks(pc, "Windows has no task left after that")
-    pc.step("task", "PowerShell 7's module folders", ps7=True)
+    pc.step("task", "seven", ps7=True)
     no_tasks(pc, "Windows has no task left after that either")
 
 
@@ -756,8 +778,9 @@ def check_stub(home, kind):
     log.unlink()
 
 
-def in_task(label):
+def in_task(modules):
     """Every change to our task, one after the other, through the product's own code."""
+    label = MODULES[modules]
     windows_task, _, run = _product()
     folder = make_stub(Path.home(), PLAIN)
     asked = "[Console]::Out.WriteLine($env:PSModulePath)"
@@ -1220,6 +1243,8 @@ def main(argv=None, env=None, system=None):
     """
     argv = sys.argv[1:] if argv is None else argv
     env = os.environ if env is None else env
+    # Windows' own code page has no sign for much of what is printed, and that would be an error.
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     within = argv[:1] == ["--inside"]
     why = refusal_inside() if within else refusal(env, system or os.name)
     if why:

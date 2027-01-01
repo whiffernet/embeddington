@@ -7,12 +7,13 @@ its steps on a computer that is played, and its stand-in for the update with a r
 
 import base64
 import importlib.util
+import io
 import json
 import os
 import subprocess
 import sys
 from datetime import datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -174,6 +175,30 @@ def test_a_distribution_is_found_only_by_its_whole_name():
     assert ci.has_distro(ci.decoded(f"{ci.DISTRO}\r\n".encode("utf-16-le")))
 
 
+def test_powershells_errors_are_read_without_the_xml_around_them():
+    raw = (
+        b'before\r\n#< CLIXML\r\n<Objs Version="1.1.0.1" '
+        b'xmlns="http://schemas.microsoft.com/powershell/2004/04">'
+        b'<Obj S="progress" RefId="0"><MS><S N="a">Preparing modules</S></MS></Obj>'
+        b'<S S="Error">No task &amp; no luck._x000D__x000A_</S><S S="Error">At line:1</S></Objs>'
+    )
+    assert ci.decoded(raw) == "before\nNo task & no luck.\nAt line:1"
+    assert ci.decoded(b"#< CLIXML\r\n<Objs broken></Objs>") == "<Objs broken></Objs>"
+
+
+def test_a_task_is_read_as_windows_writes_it():
+    xml = '<?xml version="1.0" encoding="UTF-16"?>\r\n' + _xml()
+    assert ci.read_tasks(f"{_line(xml=xml)}\r\nemb-end\r\n")[0].action[0] == ci.CONHOST
+
+
+def test_every_sign_can_be_printed_with_windows_own_code_page(monkeypatch):
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(ci, "prove", lambda *_: ci.note("\u2714 \ufffd \u00e9") or 0)
+    assert ci.main([], ON_A_RUNNER, "nt") == 0
+    assert "\u2714 \ufffd \u00e9" in out.buffer.getvalue().decode("utf-8")
+
+
 @pytest.mark.parametrize(
     "now, seconds, at",
     [("10:00:00", 60, "10:01"), ("10:00:01", 60, "10:02"), ("23:59:10", 90, "00:01")],
@@ -193,7 +218,7 @@ def test_a_windows_folder_is_found_from_linux():
 
 def test_powershell_7s_folders_are_left_out_unless_asked_for():
     pc = ci.Computer({"PSMODULEPATH": r"c:\program files\powershell\7\Modules;C:\x", "A": "b"})
-    assert pc.env == {"A": "b"} and "powershell\\7" in pc.ps7["PSMODULEPATH"]
+    assert pc.env == {"A": "b", "WSL_UTF8": "1"} and "powershell\\7" in pc.ps7["PSMODULEPATH"]
     pc = ci.Computer({"PSModulePath": r"C:\x"})
     assert pc.ps7["PSModulePath"] == r"C:\Program Files\PowerShell\7\Modules;C:\x"
 
@@ -359,6 +384,102 @@ def test_interop_is_turned_off_and_on_again_with_a_stop_each_time():
     assert stops[0] < pc.at("--inside no-interop") < stops[1] < pc.at("--inside interop-back")
 
 
+class WindowsPath(PureWindowsPath):
+    """What `Path` is on Windows, without its disk."""
+
+    def resolve(self):
+        return self
+
+    def write_text(self, *_args, **_how):
+        return 0
+
+    @classmethod
+    def home(cls):
+        return cls(r"C:\Users\runneradmin")
+
+
+@pytest.fixture
+def on_windows(monkeypatch):
+    """The script as Windows loads it: its `Path` writes backslashes."""
+    monkeypatch.setattr("pathlib.Path", WindowsPath)
+    spec = importlib.util.spec_from_loader("ci_on_windows", loader=None)
+    script = importlib.util.module_from_spec(spec)
+    script.__file__ = r"D:\a\embeddington\embeddington\scripts\ci_wsl_nightly.py"
+    monkeypatch.setitem(sys.modules, "ci_on_windows", script)
+    exec(compile(SCRIPT.read_text(), script.__file__, "exec"), script.__dict__)
+    monkeypatch.undo()
+    monkeypatch.setitem(sys.modules, "ci_on_windows", script)
+    return script
+
+
+def _for_linux(script, monkeypatch):
+    """Everything the whole test hands to the distribution, as (what, text) pairs."""
+    real, jumped, handed = datetime, [], []
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls):
+            return real.now() + timedelta(minutes=sum(jumped))
+
+    monkeypatch.setattr(script, "datetime", Clock)
+    monkeypatch.setattr(script, "_turn_clock", lambda _pc, minutes: jumped.append(minutes))
+    monkeypatch.setattr(script, "expect", lambda *_: None)
+    monkeypatch.setattr(script, "_free", lambda: None)
+
+    class Recorded(script.Computer):
+        def run(self, argv, *, shown=None, **_how):
+            if "--exec" in argv:
+                words = argv[argv.index("--exec") + 1 :]
+                handed.append(("command", " ".join(argv)))
+                handed.extend(("word", word) for word in words if words[0] != "sh")
+            return "systemd\nc0ffee"  # enough for every step that reads something
+
+        def shell(self, user, text, what, **how):
+            handed.append((what, text))
+            return super().shell(user, text, what, **how)
+
+        def tasks(self, quiet=False):
+            return []
+
+        def task(self, quiet=False):
+            return script.Task("one", 3, 0, NEVER, True, _xml(script.OLD_TIME))
+
+        def turn(self, on):
+            pass
+
+        def awake(self):
+            return False
+
+        def see_it_run(self, when, limit):
+            pass
+
+        def see_it_end(self, before, starts, limit):
+            pass
+
+    pc = Recorded({}, sleep=lambda _seconds: None)
+    for _, step in [*script.CHEAP, *script.REAL]:
+        step(pc)
+    pc.step("evidence")
+    return handed
+
+
+def test_no_linux_path_is_written_the_windows_way(on_windows, monkeypatch):
+    handed = _for_linux(on_windows, monkeypatch)
+    said = "\n".join(text for _, text in handed)
+    for step in on_windows.INSIDE:
+        assert f"--inside {step}" in said
+    assert f"> {ci.MARK}\n" in said and "file:///mnt/d/a/embeddington/embeddington" in said
+    for what, text in handed:
+        # The one backslash that belongs there is printf's.
+        assert "\\" not in text.replace(r"[safe]\n\tdirectory = *\n", ""), (what, text)
+        assert "\r" not in text, (what, text)
+
+
+def test_wsl_exe_gets_no_word_that_it_could_read_otherwise(on_windows, monkeypatch):
+    words = [text for what, text in _for_linux(on_windows, monkeypatch) if what == "word"]
+    assert words and all(ci.re.fullmatch(r"[\w./:-]+", word) for word in words), words
+
+
 def test_every_inside_step_that_is_asked_for_exists():
     text = SCRIPT.read_text()
     asked = set(ci.re.findall(r'pc\.step\(\s*"([a-z-]+)"', text))
@@ -421,15 +542,15 @@ def _turn_off(machine):
 
 
 def test_the_proof_of_our_task_holds_on_a_good_windows(distribution, capsys):
-    assert ci.inside("task", ["played"]) == 0
+    assert ci.inside("task", ["own"]) == 0
     said = capsys.readouterr().out
-    assert "OK renewing it at once changes nothing (played)" in said
+    assert "OK renewing it at once changes nothing (Windows PowerShell's own folders)" in said
     assert distribution.windows.tasks == {}
 
 
 def test_a_windows_that_writes_the_task_otherwise_turns_it_red(distribution, monkeypatch, capsys):
     monkeypatch.setattr(windows_task, "_same", lambda *_: False)
-    assert ci.inside("task", ["played"]) == 1
+    assert ci.inside("task", ["own"]) == 1
     assert "expected 'unchanged', got 'refreshed'" in capsys.readouterr().out
 
 
