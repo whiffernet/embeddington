@@ -157,9 +157,9 @@ again (`embeddington releases add NAME`), which clears it first, and
 **The installer offers to schedule it.** During install (and on **Repair**) the wizard asks
 _"Set up daily auto-updates at 06:00?"_ Say yes, and your computer runs the unattended
 **Update** every day: it pulls the code, brings the containers up and applies the data diffs, so
-a computer that rebooted, or whose container runtime died overnight, heals itself. On Linux and
-WSL2 that is a line in your crontab; on a Mac it is a launchd agent. Asking twice doesn't add a
-second one, and `embeddington-setup --uninstall` removes it.
+a computer that rebooted, or whose container runtime died overnight, heals itself. On Linux
+that is a line in your crontab, on a Mac a launchd agent, and on WSL2 a task in Windows' Task
+Scheduler. Asking twice doesn't add a second one, and `embeddington-setup --uninstall` removes it.
 
 **To turn it off or on, or change the time:** `embeddington settings set updates.enabled off`
 (or `on`), and `embeddington settings set updates.time 07:30`. Off stays off, and so does a no
@@ -192,9 +192,35 @@ there: [move the folder](#moving-the-install-folder) first.
 **A new Mac you use only over SSH:** say no to daily updates there and write the crontab line
 from the next section by hand; `crontab` works without a desktop login.
 
+### On WSL2
+
+Windows' own Task Scheduler runs the update, because WSL2 stops when nothing uses it. The task
+starts WSL2 for the update, whether or not you have a terminal open:
+
+- It runs only while you are logged in to Windows. A locked screen is fine.
+- **The computer is asleep or off, or you are logged out, at that time:** the update is made up
+  for once you are back.
+- The time is Windows' time, also when WSL2 has another time zone.
+
+The commands above set it up and change it. To look at it, open **Task Scheduler** in Windows and
+choose **Task Scheduler Library**: its name starts with "embeddington update". Switched off there,
+it stays off until you turn the updates on again with the command above.
+
+When Windows doesn't answer, `embeddington status` shows the schedule as `unknown`, which doesn't
+mean off. [EMB-62](troubleshooting.md#emb-62) has what to do.
+
+**A WSL2 set up by an older version is still on cron.** The first update brings the new code, and
+the one after it puts the move to Windows in Pending: approve it with the command it prints, or in
+the app. It keeps your time and removes the crontab line. A no is kept, and cron goes on.
+
+**Where Linux can't start Windows programs**, cron runs the update instead. WSL2 has a setting for
+that, in `/etc/wsl.conf`: `enabled=false` under `[interop]`. The update then runs only when WSL2
+and a cron daemon in it happen to be running at that time, and a missed night isn't made up for.
+Take that setting away and restart Windows, and the next updates offer the move.
+
 ### By hand
 
-**On Linux and WSL2 the wizard's receipt prints the crontab line for your own install** when you
+**On Linux the wizard's receipt prints the crontab line for your own install** when you
 say no to the offer, with the right path already filled in from where it found `docker`; copy it
 from there. To write one by hand:
 
@@ -219,8 +245,8 @@ it; in one you write by hand, put `EMBEDDINGTON_HOME=<that dir>` right before
 
 A scheduled update that fails does so silently: the cron daemon isn't running, macOS won't let a
 background job read the folder, the computer was asleep at that time (cron skips it) or off,
-nobody is logged in on a Mac's desktop, the WSL2 distro was shut down. So the install records
-each successful run, and tells you when they stop:
+nobody is logged in on a Mac's desktop or in Windows, or WSL2 wasn't running while cron has its
+update. So the install records each successful run, and tells you when they stop:
 
 ```bash
 embeddington check
@@ -254,10 +280,10 @@ Each platform has a wrinkle worth knowing:
   see `crontab` itself refused: grant your terminal app **Full Disk Access** (System Settings →
   Privacy & Security) and try again. Where an administrator doesn't allow it, see
   [EMB-62](troubleshooting.md#emb-62).
-- **WSL2:** a crontab entry only fires while the distro is running, and WSL2 shuts the
-  distro down when idle and does not launch it at boot. For reliable 06:00 updates you
-  need `systemd=true` in `/etc/wsl.conf` **and** something keeping the distro alive (e.g.
-  a Windows Task Scheduler job that runs `wsl.exe`). Without that, prefer running
+- **WSL2:** there is nothing to start. Windows' Task Scheduler runs the update while you are
+  logged in to Windows, and makes up for a missed one ([more](#on-wsl2)). If WSL2 can't start
+  Windows programs, cron runs it: then WSL2 has to be running at that time, with
+  `systemd=true` under `[boot]` in `/etc/wsl.conf` to start cron. Without that, run
   `embeddington update` by hand when you want fresh data.
 
 ## Moving the install folder

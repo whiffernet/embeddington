@@ -298,7 +298,7 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 - `embeddington uninstall` (`--yes`, `--really-delete-data`): remove embeddington, asking
   about each item. **Uninstall…** on the app's Paths tab starts it too. With `--yes` it
   removes these without asking: the daily-update crontab line (on a Mac, its launchd agent
-  too), the Claude MCP registration, the `embeddington` command (not the PATH lines in
+  too; on WSL2, its task in Windows), the Claude MCP registration, the `embeddington` command (not the PATH lines in
   your shell profile, which you delete by hand), the containers, the embed_models volume
   and the state directory. Deleting your data needs a typed word; unattended, only
   `--yes --really-delete-data` together deletes the data volumes and the clone (a clone
