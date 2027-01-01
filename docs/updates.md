@@ -252,7 +252,8 @@ Each platform has a wrinkle worth knowing:
   into one of those folders, and on every run if you are already in one; if that is you,
   [move the folder](#moving-the-install-folder), and until then update by hand. A Mac may also
   see `crontab` itself refused: grant your terminal app **Full Disk Access** (System Settings →
-  Privacy & Security) and try again.
+  Privacy & Security) and try again. Where an administrator doesn't allow it, see
+  [EMB-62](troubleshooting.md#emb-62).
 - **WSL2:** a crontab entry only fires while the distro is running, and WSL2 shuts the
   distro down when idle and does not launch it at boot. For reliable 06:00 updates you
   need `systemd=true` in `/etc/wsl.conf` **and** something keeping the distro alive (e.g.

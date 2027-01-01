@@ -178,6 +178,27 @@ def test_mac_offer_a_yes_with_an_unreadable_crontab_shows_why_it_failed(tmp_path
     assert not launchd.present(tmp_path)
 
 
+@pytest.mark.parametrize("person", [True, False], ids=["person", "nobody"])
+def test_mac_offer_turns_on_beside_an_unreadable_crontab_on_a_persons_word(tmp_path, person):
+    outcome, text, asked = offer(Machine("", unreadable=True), tmp_path, person=person)
+    assert outcome == ("installed" if person else "failed")
+    assert launchd.present(tmp_path) is person and len(asked) == 1 + person
+    assert ("the update runs twice every night" in " ".join(text.split())) is person
+
+
+def test_mac_offer_enter_is_no_word_about_an_unreadable_crontab(tmp_path):
+    outcome, text, _asked = offer(Machine(LINE, unreadable=True), tmp_path, answer="", person=True)
+    assert outcome == "failed" and "EMB-62" in text and not launchd.present(tmp_path)
+
+
+def test_mac_install_on_a_persons_word_still_takes_a_line_it_can_read(tmp_path):
+    machine = Machine(LINE)
+    schedule.install(
+        machine, "/opt/emb", time="06:00", platform="darwin", env={}, home=tmp_path, no_line=True
+    )
+    assert launchd.present(tmp_path) and "embeddington" not in machine.tab
+
+
 def test_mac_offer_a_no_with_an_unreadable_crontab_says_a_line_may_run(tmp_path):
     outcome, text, _asked = offer(Machine(LINE, unreadable=True), tmp_path, answer="n")
     assert outcome == "declined" and "EMB-62" not in text
@@ -334,6 +355,11 @@ def test_refresh_an_unreadable_crontab_is_not_taken_for_an_empty_one(tmp_path, h
     if has_agent:
         old_agent(tmp_path)
     outcome, said = renew(Machine(LINE, unreadable=True), tmp_path)
+    if has_agent:  # it came once the line was gone, or on a person's word that there is none
+        assert outcome == "refreshed" and "may still run" in said and "EMB-62" not in said
+        # A nightly update that changes nothing doesn't say it again.
+        assert renew(Machine(LINE, unreadable=True), tmp_path) == ("unchanged", "")
+        return
     assert outcome == "failed"
     assert "Couldn't read your crontab" in said and "so it was left alone" in said
     assert "is still there" not in said

@@ -651,6 +651,23 @@ def test_a_queued_change_without_an_id_says_waiting_not_saved():
     run_app(app, scenario)
 
 
+def test_a_saved_change_is_shown_with_its_note():
+    class Noted(FakeBridge):
+        def set_setting(self, key, raw):
+            self.calls.append(("set_setting", (key, raw)))
+            return SetOutcome(key, raw, Route.APPLY, None, "Look with crontab -e.")
+
+    app, _, _ = make_app(Noted(setting_values={"updates.enabled": "off"}))
+
+    async def scenario(pilot):
+        tab = await open_updates(pilot, app)
+        await focus_and_press(pilot, tab.query_one("#enabled", Switch), "enter")
+        said = "Saved. Look with crontab -e."
+        await wait_until(pilot, lambda: any(n.message == said for n in notes(app)))
+
+    run_app(app, scenario)
+
+
 def notes(app):
     return list(app._notifications)
 

@@ -542,7 +542,12 @@ def apply_prepared(ctx, prepared):
         )
     proposal.preview, proposal.fingerprint = preview.to_dict(), fingerprint(preview)
     try:
-        result = change.apply(pinned, proposal.params)
+        # What a yes covers can depend on what the preview said (`ScheduleInstall`).
+        seen = getattr(change, "apply_seen", None)
+        if seen is not None:
+            result = seen(pinned, proposal.params, preview)
+        else:
+            result = change.apply(pinned, proposal.params)
     except SetupError as err:
         _resolve(ctx, proposal, "failed", f"{err.code} {err.friendly}")
         raise

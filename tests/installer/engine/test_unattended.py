@@ -289,16 +289,10 @@ WENT_WRONG = "Auto-updates: something went wrong, see the error above"
 MAC_LINE = "30 7 * * * cd /x && .venv/bin/embeddington-setup --yes\n"
 
 
-@pytest.mark.parametrize(
-    "answers",
-    [
-        # crontab -l, then `launchctl print gui/<uid>`: a line and nobody logged in.
-        {"crontab": RunResult(0, MAC_LINE, ""), "launchctl": RunResult(125, "", "")},
-        {"crontab": RunResult(1, "", "crontab: permission denied")},
-    ],
-    ids=["no desktop login", "unreadable crontab"],
-)
-def test_a_macs_refused_schedule_is_not_called_not_set_up(ctx_factory, monkeypatch, answers):
+def test_a_macs_refused_schedule_is_not_called_not_set_up(ctx_factory, monkeypatch):
+    # crontab -l, then `launchctl print gui/<uid>`: a line and nobody logged in.
+    answers = {"crontab": RunResult(0, MAC_LINE, ""), "launchctl": RunResult(125, "", "")}
+
     def run(cmd, **_kw):
         return answers.get(cmd[0], RunResult(0, "", ""))
 
@@ -543,17 +537,20 @@ def test_moved_proposes_no_move_though_an_update_would(ctx_factory, monkeypatch)
     assert moves(ctx) == []
 
 
-@pytest.mark.parametrize("agent", [True, False], ids=["agent too", "line only"])
-def test_moved_never_passes_over_an_unreadable_crontab(ctx_factory, monkeypatch, agent):
-    run = MacRun(cron_job(ctx_factory), fail_read=True)
-    ctx = mac(ctx_factory, run)
-    if agent:
-        stale_agent(ctx)
+def test_moved_renews_an_agent_beside_an_unreadable_crontab(ctx_factory, monkeypatch):
+    ctx = mac(ctx_factory, MacRun("", fail_read=True))
+    stale_agent(ctx)
+    code, text, _steps = mac_update(monkeypatch, ctx, argv=("--moved",))
+    assert code == 0 and "✓ Nightly updates uses the new folder" in text and "EMB-62" not in text
+    assert str(ctx.repo_root) in agent_of(ctx).decode()
+    assert "an embeddington line in it may still run" in " ".join(text.split())
+
+
+def test_moved_never_passes_over_an_unreadable_crontab_without_an_agent(ctx_factory, monkeypatch):
+    ctx = mac(ctx_factory, MacRun(cron_job(ctx_factory), fail_read=True))
     code, text, _steps = mac_update(monkeypatch, ctx, argv=("--moved",))
     assert code == 1 and MOVED_WRONG in text and "so it was left alone" in text
     assert "couldn't be pointed" not in text and "✓ Nightly updates" not in text
-    if agent:
-        assert str(ctx.repo_root) in agent_of(ctx).decode()
 
 
 def test_moved_says_nothing_about_a_schedule_a_mac_hasnt_got(ctx_factory, monkeypatch):

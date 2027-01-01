@@ -405,6 +405,7 @@ def _settings_set(args, ctx):
                 "value": out.value,
                 "route": str(out.route),
                 "proposal_id": out.proposal_id,
+                "note": out.note,
             }
         )
     elif waiting:
@@ -412,6 +413,8 @@ def _settings_set(args, ctx):
         _say(ctx, f"waiting for you: {path_shim.approve_command(out.proposal_id, ctx.env)}")
     else:
         _say(ctx, f"{out.key} is now {out.value}.")
+        if out.note:
+            _say(ctx, out.note)
     return jsonout.EXIT_WAITING if waiting else jsonout.EXIT_OK
 
 
