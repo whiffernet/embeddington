@@ -740,6 +740,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
         "read_password": lambda _c: stack.read_password(repo_root / "consumer" / ".env"),
         "own_containers": lambda: container_owner.require_own(run, repo_root / "consumer"),
         "compose_up": lambda _c: stack.compose_up(run, repo_root / "consumer", note=note),
+        "key_note_told": lambda: stack.key_note_told(repo_root / "consumer"),
         "trust_certificate": lambda console, assume_yes, input_fn: trust_certificate(
             console,
             _engine_context(repo_root, args, run),
@@ -1581,6 +1582,10 @@ def _update_steps(console, deps, args, input_fn, cards, on_step=None, on_receipt
         code = _update_body(console, deps, args, input_fn, cards, steps, on_receipt)
     except (Exception, KeyboardInterrupt) as exc:
         steps.fail(exc)
+        # The note's place is the receipt, and there is none. A run that somebody stopped gives
+        # a program no document at all, so there the next run says it.
+        if steps.new_key and isinstance(exc, Exception):
+            _tell_of_the_key(console, deps, on_receipt)
         raise
     steps.finish()
     return code
@@ -1668,8 +1673,9 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
 
     steps.begin("stack")
     ui.rule(console, "Local stack")
-    new_key = deps["compose_up"](console)  # up -d --build: cache-cheap no-op when unchanged,
-    # and the only thing that lands embed code changes
+    # up -d --build: cache-cheap no-op when unchanged, and the only thing that lands embed code
+    # changes
+    steps.new_key = bool(deps["compose_up"](console))
     _wait_for_services(console, deps, args, input_fn)
 
     steps.begin("graph")
@@ -1762,13 +1768,16 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     kept.print(command_line)
     _show_release_cards(console, cards)  # not kept: a program gets the cards themselves
     _waiting_section(kept, deps)
-    if new_key:
+    if steps.new_key:
         _say_key_note(kept)
     ports = deps["network_notice"]()
     if ports:
         kept.print(f"  Network:  {ports}", style="yellow", markup=False, soft_wrap=True)
     if on_receipt is not None:
         on_receipt(kept.lines)
+    if steps.new_key:
+        deps["key_note_told"]()
+        steps.new_key = False
     return 1 if _a_release_failed(result) else 0
 
 
@@ -2441,13 +2450,22 @@ def _say_key_note(console):
     console.print(f"  Qdrant:   {stack.KEY_NOTE}", style="yellow", markup=False, soft_wrap=True)
 
 
-def _start_containers(console, deps):
+def _tell_of_the_key(console, deps, on_receipt=None):
+    """Say outside a receipt that Qdrant has a key now, to a program too, and keep that."""
+    kept = _Kept(console)
+    _say_key_note(kept)
+    if on_receipt is not None:
+        on_receipt(kept.lines)
+    deps["key_note_told"]()
+
+
+def _start_containers(console, deps, on_receipt=None):
     """Start the containers, and say so when that gave an older install's Qdrant its key."""
     if deps["compose_up"](console):
-        _say_key_note(console)
+        _tell_of_the_key(console, deps, on_receipt)
 
 
-def _start_flow(console, deps, args, input_fn):
+def _start_flow(console, deps, args, input_fn, on_receipt=None):
     """Bring the stack up: Docker (never installed unattended), compose, readiness.
 
     Args:
@@ -2455,6 +2473,7 @@ def _start_flow(console, deps, args, input_fn):
         deps: the step-function bundle.
         args: parsed CLI args.
         input_fn: prompt reader.
+        on_receipt: given what a program should know of the start (see `main`).
 
     Returns:
         0 when the containers and the embed service are running afterwards, else 1.
@@ -2463,7 +2482,7 @@ def _start_flow(console, deps, args, input_fn):
     """
     ui.rule(console, "Local stack")
     deps["ensure_docker"](console, args.yes, input_fn)
-    _start_containers(console, deps)
+    _start_containers(console, deps, on_receipt)
     _wait_for_services(console, deps, args, input_fn)
     st = deps["detect_state"](console)
     if st.containers_running and st.embed_running:
@@ -2510,6 +2529,7 @@ class _Steps:
         self._on_step = on_step or (lambda step, state, detail=None: None)
         self._open = None
         self._end = ("done", None)
+        self.new_key = False  # an update's containers have a key the person hasn't heard of
 
     def begin(self, name):
         """Close the open step and start ``name``."""
@@ -2837,8 +2857,9 @@ def main(
             `UPDATE_STEPS`. Additive: steps print what they always did.
         on_receipt: optional callable(list of str), called by an ``--update`` once its
             receipt is printed, with what the receipt says as plain lines. When the new code
-            couldn't be pulled, the line that said so comes first. Not called when the run
-            stops before that, nor by the other flows.
+            couldn't be pulled, the line that said so comes first. When the run stops before
+            that, or in a start, it is called only to say that Qdrant has a key now. No other
+            flow calls it.
 
     Returns:
         Process exit code. 0 on success; 1 if a `SetupError` was raised anywhere in
@@ -2897,7 +2918,7 @@ def main(
         if verb and not (st.env_present and st.cursor_present):
             raise _not_installed_error(verb)
         if args.start:
-            return _start_flow(console, deps, args, input_fn)
+            return _start_flow(console, deps, args, input_fn, on_receipt)
         if args.desktop:
             return _desktop_flow(console, deps, args, input_fn)
 

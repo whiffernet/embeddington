@@ -500,10 +500,12 @@ def test_a_repair_that_gives_qdrant_its_key_says_so_in_the_receipt(broken, ends)
     """An install from before the key: other programs that use Qdrant need it from now on."""
     b = broken()
     b.deps["compose_up"] = lambda _console: True
+    told = []
+    b.deps["key_note_told"] = lambda: told.append(True)
     b.rec.fail_at = "wait" if ends else None
     doc = apply(b, *REPAIR)
     assert doc["exit_code"] == ends
-    assert doc["receipt"].count(stack.KEY_NOTE) == 1
+    assert doc["receipt"].count(stack.KEY_NOTE) == 1 and told == [True]
 
 
 def test_a_repair_that_makes_no_key_does_not_mention_one(broken):

@@ -744,6 +744,7 @@ def _install_deps(machine, console, stills):
         "read_password": lambda _con: "demo",
         "own_containers": lambda: None,
         "compose_up": lambda _con: stack.compose_up(machine.run, CLONE / "consumer"),
+        "key_note_told": lambda: None,
         "wait_for_services": lambda con: stack.wait_for_services(
             con, machine.http_get, sleep=machine.sleep, clock=lambda: 0.0
         ),

@@ -48,9 +48,11 @@ original shape with no `kind`:
 
 `install-result` and `update-result` have a `receipt`: what the run did, as a list of plain
 lines. For an update they are the lines it prints at its end, and the list is empty when it
-stopped before that; a release that failed has its card in `errors`. When an update couldn't get
-the new code, the list starts with "git pull failed": the code stayed as it was, and the rest of
-the update went on. When something in the clone stopped it, such as your own edits
+stopped before that; a release that failed has its card in `errors`. One line comes either
+way, and it is all that the `receipt` of a `start-result` can have: that Qdrant has a key now, which
+your own scripts need from then on. When an update couldn't get the new code, the list starts with
+"git pull failed": the code stayed as it was, and the rest of the update went on. When
+something in the clone stopped it, such as your own edits
 ([EMB-38](troubleshooting.md#emb-38)), that line says what. The list starts in the same way with
 the packages it couldn't refresh. An `install-result` with `mode` `update` starts with that line too:
 it says what was updated in place of "Updated embeddington."

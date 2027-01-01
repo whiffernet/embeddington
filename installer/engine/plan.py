@@ -1093,7 +1093,7 @@ def _for_this_run(ctx, plan, answers, steps, run, job):
     def start_containers(console):
         new_key = steps["compose_up"](console)
         job.new_qdrant_key = job.new_qdrant_key or bool(new_key)
-        return new_key
+        return False  # the receipt of this run says it, not the wizard's words in the log
 
     def schedule_waits(kind, _params, _why):
         if kind != "schedule-install" or answers.get("updates") != "on":
@@ -1649,6 +1649,7 @@ def apply_install(ctx, plan, answers, *, deps=None, on_step=None, kept=False):
                 from installer import stack
 
                 job.receipt.append(stack.KEY_NOTE)
+                steps["key_note_told"]()
         status_doc = _status(ctx, steps, run, job)
     finally:
         _close(log)
