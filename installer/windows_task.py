@@ -126,7 +126,7 @@ class _Answer:
     said: str = ""
 
 
-_NO_DISTRO = _Answer("unknown", said="the name of this WSL distribution couldn't be read")
+_NO_NAME = _Answer("unknown", said="the distribution's or the user's name couldn't be read")
 _seen: dict = {}
 # Whose tasks Windows has answered about in this process. Where it did, PowerShell isn't blocked,
 # so a later failure is only a fault.
@@ -197,22 +197,43 @@ def task_xml(repo_root, *, distro, user, time, which=None, env=None, home=None):
     )
 
 
+def _never_starts(err):
+    """Whether an OSError says that the program isn't there or can't be run at all."""
+    return err.errno in (errno.ENOENT, errno.EACCES, errno.EPERM, errno.ENOEXEC)
+
+
 def _whose(run, env, **limit):
-    """The distribution and the Linux user a task is for, or None when one isn't known."""
+    """The distribution and the Linux user a task is for.
+
+    Returns:
+        ``(whose, None)``, or ``(None, answer)`` when one isn't known: "no-windows" where
+        `wslpath` or PowerShell isn't there at all, as in a container, else "unknown".
+    """
     distro = env.get("WSL_DISTRO_NAME")
     if not distro:  # cron doesn't hand it on
         try:
             res = run(["wslpath", "-w", "/"], **limit)
-        except OSError:
-            return None
+        except OSError as err:
+            if _never_starts(err):
+                return None, _Answer("no-windows", said=f"wslpath: {err.strerror}")
+            return None, _without_a_name(run, **limit)
+        if res.rc == 127:
+            return None, _Answer("no-windows", rc=127, said=res.err)
         found = re.match(r"\\\\(?:wsl\.localhost|wsl\$)\\([^\\]+)", res.out.strip(), re.IGNORECASE)
         if res.rc != 0 or not found:
-            return None
+            return None, _without_a_name(run, **limit)
         distro = found.group(1)
     try:
-        return distro, pwd.getpwuid(os.getuid()).pw_name
+        return (distro, pwd.getpwuid(os.getuid()).pw_name), None
     except KeyError:
-        return None
+        return None, _without_a_name(run, **limit)
+
+
+def _without_a_name(run, **limit):
+    """What is known without a task's name: at least whether PowerShell can be started."""
+    nobody = ("no such distribution",)  # a real name has two parts, so this only reads, in vain
+    answer = _ask_once(run, nobody, _GET, **limit)
+    return answer if answer.kind == "no-windows" else _NO_NAME
 
 
 def _name(whose):
@@ -236,8 +257,8 @@ def _ask_once(run, whose, action, **limit):
             [*argv, _base64(script, "utf-16-le")], stdin_devnull=True, errors="replace", **limit
         )
     except OSError as err:  # with interop off, Linux can't start a Windows program at all
-        never = err.errno in (errno.ENOENT, errno.EACCES, errno.EPERM, errno.ENOEXEC)
-        return _Answer("no-windows" if never else "unknown", said=err.strerror or "")
+        kind = "no-windows" if _never_starts(err) else "unknown"
+        return _Answer(kind, said=err.strerror or "")
     began = re.search(r"^emb-on\s*$", res.out, re.MULTILINE)
     if began:
         _answered.add(whose)
@@ -279,8 +300,9 @@ def _read(run, env, sleep, **limit):
     until, *known = seen.get(key, (0,))
     if known and clock.monotonic() < until:
         return known
-    whose = _whose(run, env, **limit)
-    answer = _ask(run, whose, _GET, sleep, **limit) if whose else _NO_DISTRO
+    whose, answer = _whose(run, env, **limit)
+    if whose:
+        answer = _ask(run, whose, _GET, sleep, **limit)
     if answer.kind == "ok":
         try:
             xml = base64.b64decode(answer.data, validate=True).decode("utf-8")
@@ -428,12 +450,12 @@ def _run_again(again):
 
 
 def _place(run, env, fix, again):
-    """`_whose` for a change. Raises EMB-62 when it isn't known."""
+    """`_whose` for a change. Raises EMB-62 when that isn't known."""
     with _in_time(fix, again):
-        whose = _whose(run, env, timeout=CHANGE_SECONDS)
-    if whose is None:
-        raise _error(_NO_DISTRO, fix, again)
-    return whose
+        whose, answer = _whose(run, env, timeout=CHANGE_SECONDS)
+    if answer and answer.kind != "no-windows":
+        raise _error(answer, fix, again)
+    return whose, answer
 
 
 def _change(run, whose, action, sleep, fix, again):
@@ -494,7 +516,9 @@ def install(run, repo_root, *, time, which=None, env=None, home=None, sleep=cloc
     """
     env = os.environ if env is None else env
     fix = _run_again(TURN_ON)
-    whose = _place(run, env, fix, TURN_ON)
+    whose, nowhere = _place(run, env, fix, TURN_ON)
+    if nowhere:
+        raise _error(nowhere, fix, TURN_ON)
     xml = _xml_for(whose, repo_root, time=time, which=which, env=env, home=home)
     _register(run, whose, xml, sleep, fix, TURN_ON)
     return "installed"
@@ -521,7 +545,9 @@ def remove(run, *, env=None, home=None, sleep=clock.sleep):
         "Windows and delete {}."
     )
     env = os.environ if env is None else env
-    whose = _place(run, env, fix.format("the embeddington task yourself"), _TURN_OFF)
+    whose, nowhere = _place(run, env, fix.format("the embeddington task yourself"), _TURN_OFF)
+    if nowhere:
+        return "no-windows"
     fix = fix.format(f'the "embeddington update" task that ends in "{_name(whose)}" yourself')
     answer = _change(run, whose, _DELETE, sleep, fix, _TURN_OFF)
     if answer.kind == "ok":

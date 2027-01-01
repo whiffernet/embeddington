@@ -329,18 +329,16 @@ def test_the_distribution_comes_from_wslpath_without_the_variable(tmp_path, root
     assert list(run.tasks) == ["embeddington update - Anna - Debian - tester"]
 
 
-@pytest.mark.parametrize(
-    "said",
-    [
-        RunResult(127, "", ""),
-        RunResult(1, "", "no"),
-        RunResult(0, "C:\\\n", ""),
-        OSError(11, "busy"),
-    ],
-)
-def test_without_a_distribution_nothing_is_known(tmp_path, said):
+NO_WSLPATH = RunResult(127, "", "command not found: wslpath")
+NO_POWERSHELL = RunResult(127, "", "command not found: powershell.exe")
+BROKEN = RunResult(1, "", "no")
+
+
+@pytest.mark.parametrize("said", [BROKEN, RunResult(0, "C:\\\n", ""), OSError(11, "busy")])
+def test_a_wslpath_that_fails_leaves_the_task_unknown(tmp_path, said):
     run = Windows(wslpath=said)
     assert windows_task.look(run, env={}) == windows_task.Look("unknown", None)
+    assert windows_task.available(run, env={}) is True
     assert refresh(run, tmp_path, env={}) == "failed"
     for change in (
         lambda: install(run, tmp_path, env={}),
@@ -350,7 +348,32 @@ def test_without_a_distribution_nothing_is_known(tmp_path, said):
         with pytest.raises(SetupError) as raised:
             change()
         assert raised.value.code == "EMB-62" and "wasn't changed" in raised.value.friendly
-    assert run.scripts == []
+    # PowerShell was only asked whether it is there.
+    assert run.count("RegisterTask") == run.count("DeleteTask") == 0
+
+
+@pytest.mark.parametrize(
+    "wslpath, powershell",
+    [
+        (NO_WSLPATH, None),
+        (FileNotFoundError(2, "No such file or directory"), None),
+        (PermissionError(13, "Permission denied"), None),
+        (BROKEN, NO_POWERSHELL),
+        (BROKEN, OSError(8, "Exec format error")),
+        (OSError(11, "busy"), NO_POWERSHELL),
+    ],
+    ids=["container", "not found", "not allowed", "no PowerShell", "interop off", "busy"],
+)
+def test_without_a_name_a_missing_program_means_no_windows(tmp_path, wslpath, powershell):
+    """A container on a WSL2 machine has neither; cron has no WSL_DISTRO_NAME."""
+    run = Windows(wslpath=wslpath, answer=powershell)
+    assert windows_task.look(run, env={}) == windows_task.Look("no-windows", None)
+    assert windows_task.available(run, env={}) is False
+    assert windows_task.remove(run, env={}) == "no-windows"
+    assert refresh(run, tmp_path, env={}, strict=True) == "no-windows"
+    with pytest.raises(SetupError) as raised:
+        install(run, tmp_path, env={})
+    assert raised.value.code == "EMB-62"
 
 
 def test_each_distribution_and_each_linux_user_has_a_task(tmp_path, monkeypatch):
