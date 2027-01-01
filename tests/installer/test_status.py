@@ -33,13 +33,13 @@ def claude_on_path(tmp_path):
     return str(bin_dir)
 
 
-def collect(tmp_path, *, rec=None, path="", overrides=None, platform="linux"):
+def collect(tmp_path, *, rec=None, path="", overrides=None, platform="linux", repo_root=None):
     deps = make_deps(rec or Recorder(state=UP))
     deps.update(overrides or {})
     env = {"PATH": path, "EMBEDDINGTON_HOME": str(tmp_path / "state")}
     run = FakeRun([RunResult(0, "v1.2.3\n", "")])
     return status.collect_status(
-        deps, run=run, repo_root=tmp_path, env=env, home=tmp_path, platform=platform
+        deps, run=run, repo_root=repo_root or tmp_path, env=env, home=tmp_path, platform=platform
     )
 
 
@@ -377,7 +377,7 @@ def test_last_connected_leaves_out_what_only_another_install_answered(tmp_path, 
     [
         (["."], "this install", "connected 25 min ago"),
         (None, "unknown", "connected 25 min ago, but I can't tell to which embeddington"),
-        (["/clones/elsewhere"], None, "not wired"),
+        (["/clones/elsewhere"], None, "not wired (optional)"),
     ],
     ids=["this install", "unknown", "another install"],
 )
@@ -1013,3 +1013,32 @@ def test_a_release_that_stays_gone_isnt_also_told_as_one_that_keeps_failing(tmp_
     got = collect(tmp_path, rec=Recorder(state=replace(held, releases_emptied=("brazil",))))
     assert got["releases"]["repeated_failures"][0]["code"] == "EMB-44"
     assert len(got["fix"]) == 1
+
+
+@pytest.mark.parametrize("state", ["not installed", "not wired"])
+def test_claude_desktop_is_a_choice_and_never_a_fault(tmp_path, state):
+    """`embeddington check` calls it optional, so status shows no red mark for it."""
+    got = collect(tmp_path)
+    got["claude"]["desktop"] = state
+    out = Console(file=io.StringIO(), force_terminal=False, width=300)
+    status.render_status(out, got)
+    [line] = [x.strip() for x in out.file.getvalue().splitlines() if "Claude Desktop:" in x]
+    assert line == f"Claude Desktop: – {state} (optional)"
+
+
+@pytest.mark.parametrize("folder, ok", [("link", True), ("other", False)])
+def test_a_linked_folder_is_still_this_clones_python(tmp_path, folder, ok):
+    (tmp_path / "python3").write_text("")
+    for name in ("clone", "other"):
+        python = tmp_path / name / ".mcp-venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(tmp_path / "python3")  # a venv's python is a link to one program
+    (tmp_path / "link").symlink_to(tmp_path / "clone")
+    found = tmp_path / folder / ".mcp-venv" / "bin" / "python"
+    got = collect(
+        tmp_path,
+        repo_root=tmp_path / "clone",
+        path=claude_on_path(tmp_path),
+        overrides={"registration": lambda: Registration(str(found), "server.py", None)},
+    )
+    assert got["claude"]["mcp_python_ok"] is ok

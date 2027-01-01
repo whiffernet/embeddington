@@ -2425,7 +2425,7 @@ def _mcp_wiring_rows(deps, st):
         )
     elif not Path(registered[0]).exists():
         python_row = ("mcp python", False, f"Claude is wired to {registered[0]}, which is gone")
-    elif Path(registered[0]) != expected:
+    elif not mcp_env.is_own_python(registered[0], root):
         python_row = (
             "mcp python",
             False,
@@ -2559,7 +2559,13 @@ def _doctor(console, deps):
     rows stay advisory (the graph is usable without Claude).
     """
     ui.rule(console, "Doctor")
-    results, rows, healthy = _doctor_rows(deps)
+    looking = "Looking at the containers, the databases and Claude's server. It can take a minute."
+    if console.is_terminal and not console.is_dumb_terminal:
+        with console.status(looking):
+            results, rows, healthy = _doctor_rows(deps)
+    else:
+        console.print(looking)
+        results, rows, healthy = _doctor_rows(deps)
     _render_rows(console, results)
     ui.check_rows(console, rows)
     return 0 if healthy else 1

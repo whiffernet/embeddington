@@ -11,6 +11,7 @@ Everything here takes ``home`` / ``env`` explicitly so tests never touch the rea
 """
 
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -68,14 +69,20 @@ def shim_target(repo_root, command=COMMAND):
     return Path(repo_root).resolve() / ".venv" / "bin" / command
 
 
+def _in_quotes(path):
+    """A path as it stands between double quotes in a shell script, where these four count."""
+    return re.sub(r'([\\"$`])', r"\\\1", str(path))
+
+
 def _shim_text(repo_root, command):
-    target = shim_target(repo_root, command)
+    target = _in_quotes(shim_target(repo_root, command))
+    folder = _in_quotes(Path(repo_root).resolve())
     return (
         "#!/bin/sh\n"
         "# embeddington shim — points at the clone below; safe to delete\n"
         f'if [ ! -x "{target}" ]; then\n'
         "  {\n"
-        f"""    printf '%s\\n' "embeddington isn't in {Path(repo_root).resolve()} any more."\n"""
+        f"""    printf '%s\\n' "embeddington isn't in {folder} any more."\n"""
         "    echo 'If you moved or deleted that folder, run the installer again. It asks where"
         " the folder is now:'\n"
         f"    echo '  {INSTALL_COMMAND}'\n"
@@ -397,6 +404,9 @@ def offer_path_entry(console, *, home, env, platform, assume_yes, input_fn, now=
         return "failed"
 
     profile = profile_path(shell, home, platform)
+    if has_profile_block(profile):
+        console.print(f"  {profile} already has the line — open a new terminal.")
+        return "added"
     console.print(
         f"  The [bold]embeddington[/bold] command lives in {shim_dir(home)}, which isn't on "
         f"your PATH. I can add these two lines to {profile} (a backup is saved first):\n"
@@ -405,9 +415,6 @@ def offer_path_entry(console, *, home, env, platform, assume_yes, input_fn, now=
     if not ui.confirm(console, "Add them?", default=True, input_fn=input_fn):
         return "declined"
 
-    if has_profile_block(profile):
-        console.print(f"  {profile} already has the line — open a new terminal.")
-        return "added"
     try:
         add_profile_block(profile, now=now)
     except ProfileEditError as exc:

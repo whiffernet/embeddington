@@ -63,6 +63,23 @@ def test_the_shim_runs_the_clones_command_with_its_arguments(tmp_path):
     assert (ran.returncode, ran.stdout, ran.stderr) == (3, "logs|two words|", "")
 
 
+@pytest.mark.parametrize(
+    "name", ['a "b"', "$HOME", "`id`", "$(id)", "back\\slash", "it's", "a\\$b"]
+)
+def test_the_shim_takes_a_folders_name_as_it_is(tmp_path, name):
+    target = path_shim.shim_target(tmp_path / name)
+    path_shim.write_shim(tmp_path / name, tmp_path)
+    gone = _run_shim(tmp_path, "status")
+    assert gone.returncode == 127
+    first = gone.stderr.splitlines()[0]
+    assert first == f"embeddington isn't in {(tmp_path / name).resolve()} any more."
+    target.parent.mkdir(parents=True)
+    target.write_text('#!/bin/sh\nprintf "%s|" "$@"\n')
+    target.chmod(0o755)
+    ran = _run_shim(tmp_path, "$HOME", 'a "b"')
+    assert (ran.returncode, ran.stdout, ran.stderr) == (0, '$HOME|a "b"|', "")
+
+
 def test_the_shim_says_what_to_do_when_its_folder_is_gone(tmp_path):
     path_shim.write_shim(tmp_path / "old", tmp_path)
     ran = _run_shim(tmp_path, "status")
@@ -190,7 +207,7 @@ def test_missing_profile_is_created_without_a_backup(tmp_path):
 
 def test_existing_block_is_not_duplicated(tmp_path):
     (tmp_path / ".zshrc").write_text(BLOCK)
-    assert offer(tmp_path) == "added"
+    assert offer(tmp_path, answers=()) == "added"  # nothing to ask about
     assert (tmp_path / ".zshrc").read_text() == BLOCK
 
 

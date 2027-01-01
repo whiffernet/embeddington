@@ -5,6 +5,7 @@ import io
 import json
 import os
 import subprocess
+import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -1513,6 +1514,49 @@ def test_doctor_passes_when_wired_to_this_clones_interpreter(tmp_path, monkeypat
     deps = make_deps(Recorder(state=ALL_GOOD))
     deps["registration"] = lambda: [str(py), str(tmp_path / "mcp" / "server.py")]
     assert _rows(deps)[0]["mcp python"][0] is True
+
+
+def _venvs(tmp_path, *names):
+    """Clones with a server Python each. All are links to one program, as venvs make them."""
+    (tmp_path / "python3").write_text("")
+    for name in names:
+        python = tmp_path / name / ".mcp-venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(tmp_path / "python3")
+
+
+@pytest.mark.parametrize("registered, ok", [("link", True), ("other", False)])
+def test_doctor_knows_this_clones_python_behind_a_linked_folder(
+    tmp_path, monkeypatch, registered, ok
+):
+    _venvs(tmp_path, "clone", "other")
+    (tmp_path / "link").symlink_to(tmp_path / "clone")
+    monkeypatch.setattr(cli, "_repo_root", lambda: tmp_path / "clone")
+    deps = make_deps(Recorder(state=ALL_GOOD))
+    python = tmp_path / registered / ".mcp-venv" / "bin" / "python"
+    deps["registration"] = lambda: [str(python), "x"]
+    assert _rows(deps)[0]["mcp python"][0] is ok
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_the_doctor_says_that_it_looks_before_it_looks(terminal):
+    """Asking Claude's server can take a minute, and a silent screen looks frozen."""
+    out = Console(
+        file=io.StringIO(), force_terminal=terminal, width=100, _environ={"TERM": "xterm"}
+    )
+    deps, before = make_deps(Recorder(state=ALL_GOOD)), []
+    smoke = deps["smoke_test_server"]
+
+    def ask():
+        end = time.monotonic() + 5  # a terminal's line is drawn by a thread, a moment later
+        while "a minute" not in out.file.getvalue() and time.monotonic() < end:
+            time.sleep(0.02)
+        before.append(out.file.getvalue())
+        return smoke()
+
+    deps["smoke_test_server"] = ask
+    assert cli._doctor(out, deps) == 0
+    assert "It can take a minute." in before[0]
 
 
 def _desktop_receipt(*result, **more):
