@@ -88,6 +88,7 @@ def make_deps(rec):
         "own_containers": lambda: None,
         "compose_up": rec.step("compose"),
         "key_note_told": lambda: None,
+        "wait_for_stores": rec.step("wait_for_stores"),
         "wait_for_services": rec.step("wait"),
         "run_import": rec.step(
             "import",
@@ -361,17 +362,24 @@ def test_repair_with_dead_embed_still_runs_compose():
 UP_NOT_OURS = InstallState(True, True, True, False, True, True)
 
 
-@pytest.mark.parametrize("argv", [["--yes"], ["--repair", "--yes"]], ids=["install", "repair"])
+_NO_ENV = replace(UP_NOT_OURS, env_present=False)
+_REFUSED = replace(UP_NOT_OURS, arango_unauthorized=True, qdrant_unauthorized=True)
+
+
+# `--yes` with stores that stay silent is an update, which first asks whose containers they are:
+# test_nightly_start.py.
 @pytest.mark.parametrize(
-    "state",
+    ("argv", "state"),
     [
-        replace(UP_NOT_OURS, env_present=False),
-        replace(UP_NOT_OURS, arango_unauthorized=True, qdrant_unauthorized=True),
-        UP_NOT_OURS,
+        (["--yes"], _NO_ENV),
+        (["--yes"], _REFUSED),
+        (["--repair", "--yes"], _NO_ENV),
+        (["--repair", "--yes"], _REFUSED),
+        (["--repair", "--yes"], UP_NOT_OURS),
     ],
-    ids=["no-env", "refused", "no-answer"],
+    ids=["no-env", "refused", "repair-no-env", "repair-refused", "repair-no-answer"],
 )
-def test_running_containers_that_did_not_accept_our_password_are_left_alone(state, argv):
+def test_running_containers_that_did_not_accept_our_password_are_left_alone(argv, state):
     """compose up from here would start them again with this folder's settings."""
     rec = Recorder(state=state)
     assert cli.main(argv, console=console(), deps=make_deps(rec), input_fn=lambda: "") == 0
@@ -2806,7 +2814,8 @@ def test_only_a_run_a_person_asked_for_fills_a_release_again(
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     _at_a_terminal(monkeypatch, terminal)
-    rec, asked = Recorder(state=replace(ALL_GOOD, stores_populated=populated)), []
+    state = replace(ALL_GOOD, stores_populated=populated, stores_read=True)
+    rec, asked = Recorder(state=state), []
     deps = make_deps(rec)
     real = deps["run_import"]
 
@@ -2836,7 +2845,7 @@ def test_a_nightly_update_reports_a_release_that_is_gone_once_and_proposes_it(
     monkeypatch, populated
 ):
     monkeypatch.setattr(cli.time, "sleep", lambda _s: pytest.fail("the stores aren't settling"))
-    rec = Recorder(state=replace(ALL_GOOD, stores_populated=populated))
+    rec = Recorder(state=replace(ALL_GOOD, stores_populated=populated, stores_read=True))
     deps = make_deps(rec)
     deps["run_import"] = rec.step("import", _gone_import("brazil"))
     told = []

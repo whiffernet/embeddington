@@ -809,6 +809,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
             input_fn=input_fn,
             propose=propose,
         ),
+        "wait_for_stores": lambda console: stack.wait_for_stores(console, runner.http_get),
         "wait_for_services": lambda console: stack.wait_for_services(
             console, runner.http_get, run=run, consumer_dir=repo_root / "consumer"
         ),
@@ -2561,6 +2562,49 @@ def _start_containers(console, deps, on_receipt=None):
         _tell_of_the_key(console, deps, on_receipt)
 
 
+def _is_set_up(st):
+    """Whether an install is there whose stores may only be starting: settings and a cursor.
+
+    A store that refuses this folder's password or key has answered: waiting changes nothing, and
+    running containers can be another copy's (`_install_body` leaves those alone).
+    """
+    refused = st.arango_unauthorized or st.qdrant_unauthorized
+    return st.env_present and st.cursor_present and not refused
+
+
+def _wait_for_slow_stores(console, deps, st, tell):
+    """Start what isn't running and wait for the stores, for an unattended run that decides then.
+
+    A computer that just started is still loading them, and an install must not be taken for none:
+    the install's way brings no new code. The search model isn't waited for, as it isn't asked.
+
+    Args:
+        console: rich Console.
+        deps: the step-function bundle (needs "own_containers", "compose_up", "wait_for_stores").
+        st: the detected InstallState.
+        tell: callable(str), for the screen and the log.
+
+    Returns:
+        The InstallState afterwards. Stores that stayed silent, or containers that didn't start,
+        are no error here: new code can be what repairs them, and the update says it again.
+
+    Raises:
+        SetupError: EMB-94 beside another run; EMB-39 for another copy's containers.
+    """
+    from installer import background
+
+    tell("The databases don't answer yet, so I wait for them to start.")
+    with background.in_front(_state_dir(), os.environ, "update"):
+        deps["own_containers"]()
+        try:
+            if not st.containers_running:
+                _start_containers(console, deps)
+            deps["wait_for_stores"](console)
+        except errors.SetupError as err:
+            tell(f"{err.code}: {err.friendly} I go on with the update for its new code.")
+    return deps["detect_state"](console)
+
+
 def _start_flow(console, deps, args, input_fn, on_receipt=None):
     """Bring the stack up: Docker (never installed unattended), compose, readiness.
 
@@ -3049,6 +3093,20 @@ def main(
         installed = st.containers_running and st.stores_populated and st.cursor_present
         if installed:
             return _menu(console, deps, st, args, input_fn, on_step)
+        if args.yes and _is_set_up(st):  # the nightly run, mostly
+
+            def tell(line):
+                console.print(line, markup=False, soft_wrap=True)
+                runlog.note(log, line, redact=redact)
+
+            if not st.docker_present:  # not on the PATH, which doesn't mean that it is gone
+                deps["ensure_docker"](console, args.yes, input_fn)
+                st = deps["detect_state"](console)
+            if not st.stores_read:
+                st = _wait_for_slow_stores(console, deps, st, tell)
+            # Only stores that were read and are empty need what an install does.
+            if _is_set_up(st) and (st.stores_populated or not st.stores_read):
+                return _update_flow(console, deps, args, input_fn, on_step)
         return _install_flow(console, deps, st, args, input_fn, on_step)
     except errors.SetupError as err:
         runlog.note(log, f"{err.code} {err.friendly}", redact=redact)
