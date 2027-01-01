@@ -269,8 +269,11 @@ def test_without_windows_a_preview_is_crons_with_one_warning(ctx_factory, change
     ctx = ctx_factory(run=without_windows(Wsl(tab)), platform="wsl2")
     ours = change.preview(ctx, params)
     linux = change.preview(dataclasses.replace(ctx, platform="linux", run=Wsl(tab)), params)
-    assert ours.before[:-1] == linux.before and "may still run" in ours.before[-1]
-    assert "Task Scheduler" in ours.before[-1]
+    assert ours.before == [
+        *linux.before,
+        "If you turned this on through Windows before, that task may still run: look in Task "
+        'Scheduler in Windows for a name that starts with "embeddington update".',
+    ]
     assert dataclasses.replace(ours, before=linux.before) == linux
     assert change.apply_seen(ctx, params, ours) == change.apply(
         dataclasses.replace(ctx, platform="linux", run=Wsl(tab)), params

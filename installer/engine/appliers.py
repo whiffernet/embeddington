@@ -236,9 +236,8 @@ _NO_TASK_RUNS = {
     "unknown": ("Windows' Task Scheduler gave no answer, so it may have an embeddington task."),
 }
 _OLD_TASK = (
-    "No Windows program can be started from here. If Windows' Task Scheduler has an embeddington "
-    "task from an earlier time, it may still run: look there for a name that starts with "
-    '"embeddington update".'
+    "If you turned this on through Windows before, that task may still run: look in Task Scheduler "
+    'in Windows for a name that starts with "embeddington update".'
 )
 
 
