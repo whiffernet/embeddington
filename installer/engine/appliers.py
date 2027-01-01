@@ -204,6 +204,7 @@ class _Words:
     will: str
     drop: tuple[str, ...]
     gone: str
+    about: str
 
 
 _MAC = _Words(
@@ -215,6 +216,7 @@ _MAC = _Words(
     will="macOS updates embeddington every night at {time}, or when the Mac wakes.",
     drop=("Unload the launchd agent.", f"Delete {schedule.AGENT_PATH}."),
     gone="macOS's scheduler no longer runs the update.",
+    about="launchd",
 )
 _WINDOWS = _Words(
     runs=(
@@ -224,10 +226,12 @@ _WINDOWS = _Words(
     none="embeddington has no nightly update on this WSL2.",
     will=(
         "Windows updates embeddington every night at {time}, on Windows' clock, while you are "
-        "logged in to Windows. A missed update is made up for."
+        "logged in to Windows. Windows is told to run a missed update as soon as it can, once you "
+        "are logged in again."
     ),
     drop=("Delete the embeddington task in Windows' Task Scheduler.",),
     gone="Windows' Task Scheduler no longer runs the update.",
+    about="task-scheduler",
 )
 # What Windows says about a task that doesn't run, by `windows_task.Look`'s states.
 _NO_TASK_RUNS = {
@@ -235,12 +239,6 @@ _NO_TASK_RUNS = {
     "off": "Windows has an embeddington task, but it is turned off there.",
     "unknown": ("Windows' Task Scheduler gave no answer, so it may have an embeddington task."),
 }
-_OLD_TASK = (
-    "If you turned this on through Windows before, that task may still run: look in Task Scheduler "
-    'in Windows for a name that starts with "embeddington update".'
-)
-
-
 _IF_SILENT = (
     "If Windows still gives no answer then, its task stays, and embeddington says how to delete "
     "it yourself."
@@ -252,7 +250,7 @@ class _Found(NamedTuple):
 
     Attributes:
         own: The sentence about the system's own scheduler; None for a Mac without an agent. On
-            WSL2 there always is one, and it comes first in a preview (`_by_windows`).
+            WSL2 there always is one, and it comes first in a preview.
         line: The sentence about our crontab line, or None.
         state: "there", "absent", or for a task in Windows also "off" and "unknown".
         time: When the system's own scheduler runs the update, or None.
@@ -269,21 +267,26 @@ def _where(ctx):
     return {"platform": ctx.platform, "home": ctx.home, "env": ctx.env}
 
 
-def _words(ctx):
-    """The words for this system's own scheduler, or None where there is only cron."""
+def _own(ctx):
+    """``(words, task)`` for this system's own scheduler, or ``(None, None)`` with only cron.
+
+    ``task`` is what Windows said (None on a Mac). A preview goes by this one answer: asked again
+    after a slow crontab, Windows can have gone.
+    """
     if ctx.platform == "darwin":
-        return _MAC
+        return _MAC, None
     if ctx.platform != "wsl2":
-        return None
-    return None if schedule.task(ctx.run, env=ctx.env).state == "no-windows" else _WINDOWS
+        return None, None
+    task = schedule.task(ctx.run, env=ctx.env)
+    return (None, None) if task.state == "no-windows" else (_WINDOWS, task)
 
 
-def _found(ctx, words):
-    """What is scheduled, where there is more than cron."""
+def _found(ctx, words, task):
+    """What is scheduled, where there is more than cron; the arguments are `_own`'s."""
     where = _where(ctx)
     time = line = None
     if words is _WINDOWS:
-        state, time = (look := schedule.task(ctx.run, env=ctx.env)).state, look.time
+        state, time = task.state, task.time
     else:
         state = "there" if schedule.scheduler(ctx.run, **where) == "launchd" else "absent"
         if state == "there":
@@ -298,13 +301,13 @@ def _found(ctx, words):
 
 
 def _by_windows(preview):
-    """Whether a preview is about a task in Windows: only then its first sentence is Windows'."""
-    return preview.before[0].startswith("Windows")
+    """Whether a preview is about a task in Windows."""
+    return preview.about == _WINDOWS.about
 
 
 def _old_task(ctx):
     """The warning for a WSL2 that can't ask Windows, as a list; empty everywhere else."""
-    return [_OLD_TASK] if schedule.windows_not_asked(ctx.run, **_asks(ctx)) else []
+    return [schedule.OLD_TASK] if schedule.windows_not_asked(ctx.run, **_asks(ctx)) else []
 
 
 def _asks(ctx):
@@ -318,7 +321,7 @@ def _unsure(ctx):
 
 def _line_unread(ctx):
     """Whether that is so for the crontab, where there is more than cron."""
-    return schedule.place("cron") in _unsure(ctx)
+    return schedule.crontab_unreadable(ctx.run)
 
 
 def _windows_silent(ctx):
@@ -327,7 +330,7 @@ def _windows_silent(ctx):
 
 
 def _held(ctx, ask):
-    """``ask()`` after a change that was made, where no answer from Windows is no failure."""
+    """``ask()`` after a change that was made, where no answer in time is no failure."""
     try:
         return ask()
     except TimeoutExpired:
@@ -336,17 +339,18 @@ def _held(ctx, ask):
         return True
 
 
-def _own_install_preview(ctx, words, title, time, undo):
+def _own_install_preview(ctx, own, title, time, undo):
     """The preview of turning the system's own schedule on at ``time``, and of dropping a line.
 
     With a Mac's crontab that can't be read it says what that means, so that a person's yes is
     their word that no line is in it. On WSL2 that stops the change: a crontab there can be read.
     """
+    words, task = own
     mac = words is _MAC
     unread = mac and _line_unread(ctx)
     if not unread:
         schedule.check_takeover(ctx.run, platform=ctx.platform)
-    found = _found(ctx, words)
+    found = _found(ctx, words, task)
     how = {"which": ctx.which, "env": ctx.env, "home": ctx.home}
     if mac:
         command = schedule.agent_command(ctx.repo_root, time=time, **how)
@@ -366,6 +370,7 @@ def _own_install_preview(ctx, words, title, time, undo):
             steps=[],
             backup=None,
             undo="Nothing to undo: no change is needed.",
+            about=words.about,
         )
     if mac:
         steps = [f"Write {schedule.AGENT_PATH}.", "Load it, so that it runs from tonight."]
@@ -381,7 +386,15 @@ def _own_install_preview(ctx, words, title, time, undo):
         after.append("Say yes only if you know that no such line is there.")
     if found.line:
         steps += [_REMOVE_LINE, _NO_BACKUP]
-    return Preview(title=title, before=before, after=after, steps=steps, backup=None, undo=undo)
+    return Preview(
+        title=title,
+        before=before,
+        after=after,
+        steps=steps,
+        backup=None,
+        undo=undo,
+        about=words.about,
+    )
 
 
 def _turn_on(ctx, time, *, no_line=False, windows=None):
@@ -455,8 +468,8 @@ class ScheduleInstall:
         time = self._time(params)
         title = f"Update embeddington every night at {time}"
         undo = "Run `embeddington settings set updates.enabled off`, then approve."
-        if words := _words(ctx):
-            return _own_install_preview(ctx, words, title, time, undo)
+        if (own := _own(ctx))[0]:
+            return _own_install_preview(ctx, own, title, time, undo)
         line = cron.cron_line(ctx.repo_root, which=ctx.which, time=time, env=ctx.env, home=ctx.home)
         if not cron.cron_line_present(ctx.run):
             before = "There is no embeddington line in your crontab."
@@ -589,8 +602,9 @@ class ScheduleRemove:
             _no_params(self.kind, params)
         title = "Stop updating embeddington every night"
         undo = "Run `embeddington settings set updates.enabled on`, then approve."
-        if words := _words(ctx):
-            return self._own_preview(ctx, words, title, undo)
+        words, task = _own(ctx)
+        if words:
+            return self._own_preview(ctx, words, task, title, undo)
         if not cron.cron_line_present(ctx.run):
             return Preview(
                 title=title,
@@ -609,8 +623,8 @@ class ScheduleRemove:
             undo=undo,
         )
 
-    def _own_preview(self, ctx, words, title, undo):
-        found = _found(ctx, words)
+    def _own_preview(self, ctx, words, task, title, undo):
+        found = _found(ctx, words, task)
         own, line = found.own, found.line
         there = found.state != "absent"
         steps = list(words.drop) if there else []
@@ -628,6 +642,7 @@ class ScheduleRemove:
                 steps=[*steps, "Save that nightly updates are off."],
                 backup=None,
                 undo=undo,
+                about=words.about,
             )
         if line:
             steps += [_REMOVE_LINE, _NO_BACKUP]
@@ -638,6 +653,7 @@ class ScheduleRemove:
             steps=steps,
             backup=None,
             undo=undo if steps else "Nothing to undo: no change is needed.",
+            about=words.about,
         )
 
     def is_done(self, ctx, params):
@@ -697,7 +713,7 @@ class ScheduleRemove:
             As `apply`.
 
         Raises:
-            SetupError: As `apply`; EMB-62 also when Windows can or can't be asked now, other
+            SetupError: As `apply`; `NotAsShown` when Windows can or can't be asked now, other
                 than when the preview was made.
         """
         return self._turn_off(ctx, params, _by_windows(preview))
@@ -723,10 +739,12 @@ class ScheduleMove:
     level = Level.PREVIEW_FIRST
 
     def _check(self, ctx, params):
+        """`_own` of a system that a line can move to."""
         if params:
             _no_params(self.kind, params)
+        own = _own(ctx)
         if ctx.platform == "wsl2":
-            if schedule.windows_not_asked(ctx.run, **_asks(ctx)):
+            if own[0] is None:
                 raise SetupError(
                     "EMB-62",
                     "No Windows program can be started from here, so the nightly update can't move "
@@ -740,6 +758,7 @@ class ScheduleMove:
                 "update.",
                 "Nothing to do here.",
             )
+        return own
 
     def _time(self, ctx):
         return schedule.line_time(ctx.run) or cron.DEFAULT_TIME
@@ -759,7 +778,7 @@ class ScheduleMove:
                 can't be read, a Mac's has the line while nobody is logged in on the desktop, or
                 no Windows program can be started.
         """
-        self._check(ctx, params)
+        own = self._check(ctx, params)
         mac = ctx.platform == "darwin"
         title = f"Let {'macOS' if mac else 'Windows'} run the nightly update"
         if not schedule.check_takeover(ctx.run, platform=ctx.platform):
@@ -771,16 +790,16 @@ class ScheduleMove:
                 steps=[],
                 backup=None,
                 undo="Nothing to undo: no change is needed.",
+                about=own[0].about,
             )
         undo = (
             "Run `embeddington settings set updates.enabled off`, then approve, to stop the "
             "nightly update."
         )
-        words = _MAC if mac else _WINDOWS
-        return _own_install_preview(ctx, words, title, self._time(ctx), undo)
+        return _own_install_preview(ctx, own, title, self._time(ctx), undo)
 
     def is_done(self, ctx, params):
-        """True when no embeddington line is in the crontab.
+        """True when no embeddington line is in the crontab, whatever Windows says.
 
         Args:
             ctx: The EngineContext.
@@ -794,7 +813,7 @@ class ScheduleMove:
                 program can be started.
         """
         self._check(ctx, params)
-        return not _unsure(ctx) and self.took(ctx, params)
+        return not _line_unread(ctx) and self.took(ctx, params)
 
     def took(self, ctx, params):
         """`is_done` for after `apply`: a crontab that can't be read counts as without a line.
@@ -841,6 +860,8 @@ class ScheduleMove:
         """
         if params:
             _no_params(self.kind, params)
+        if ctx.platform == "wsl2" and not preview.steps:  # nobody was shown a new task
+            return "There is no embeddington line in your crontab, so nothing was moved."
         return _turn_on(ctx, self._time(ctx), windows=_by_windows(preview))
 
 

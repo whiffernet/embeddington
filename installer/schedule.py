@@ -11,14 +11,15 @@ name; None means `sys.platform`. ``home`` is the user's home directory (None: Pa
 ``env`` is the environment the WSL distribution is read from too (None: os.environ).
 
 Nothing here hides that Windows or the crontab gave no answer. The readers count such a one as
-without a schedule, so whoever changes something on that ground asks `unknown` first. A time
-limit that ``run`` has is let through as `runner.TimeoutExpired`, for either.
+without a schedule, so whoever changes something on that ground asks `unknown` first. A Windows
+that didn't answer in time counts as one that refuses, everywhere. Only the crontab's time limit
+is let through, as `runner.TimeoutExpired`.
 """
 
 import sys
 
 from installer import cron, launchd, ui, windows_task
-from installer.errors import Evidence, SetupError
+from installer.errors import Evidence, NotAsShown, SetupError
 from installer.runner import TimeoutExpired
 
 NEXT_LOGIN = "They start the next time you log in on this Mac's desktop."
@@ -27,10 +28,6 @@ AGENT_PATH = f"~/Library/LaunchAgents/{launchd.LABEL}.plist"
 _REMOVE_LINE = "Remove the embeddington line yourself with `crontab -e`."
 _LINE_THERE = "The embeddington line in your crontab is still there."
 _TURN_ON = launchd.TURN_ON
-DELETE_TASK = (
-    "Open Task Scheduler in Windows and delete any task whose name starts with "
-    '"embeddington update".'
-)
 LINE_MAY_RUN = (
     "Your crontab couldn't be read, so an embeddington line in it may still run: look with "
     "`crontab -e`."
@@ -38,6 +35,14 @@ LINE_MAY_RUN = (
 TASK_MAY_RUN = (
     f"{windows_task.WHERE} gave no answer, so an embeddington task in it may still run too, in an "
     "old folder perhaps: look in Task Scheduler in Windows."
+)
+TASK_OLD_TIME = (
+    f"{windows_task.WHERE} gave no answer, so a task made earlier may still run too, at its old "
+    "time: look in Task Scheduler in Windows."
+)
+OLD_TASK = (
+    "If you turned this on through Windows before, that task may still run: look in Task Scheduler "
+    'in Windows for a name that starts with "embeddington update".'
 )
 # What only the person can know on a Mac where nothing may read the crontab, and what a wrong
 # answer does. Turning the agent on there needs their yes to it.
@@ -103,12 +108,12 @@ class _Task:
     can_save = "See that `crontab -e` can save"
 
     @staticmethod
-    def state(run, env, home):
-        return windows_task.look(run, env=env, home=home).state
+    def state(run, env, _home):
+        return task(run, env=env).state
 
     @staticmethod
-    def time(run, env, home):
-        return windows_task.look(run, env=env, home=home).time
+    def time(run, env, _home):
+        return task(run, env=env).time
 
     @staticmethod
     def remove(run, env, home):
@@ -116,7 +121,9 @@ class _Task:
         if outcome != "no-windows":
             return outcome
         # It answered a moment ago, or nobody would have come here.
-        raise _windows_gone(f"so an embeddington task in {windows_task.WHERE} may still run.")
+        raise _windows_gone(
+            run, env, f"so an embeddington task in {windows_task.WHERE} may still run."
+        )
 
     @staticmethod
     def install(run, repo_root, **kw):
@@ -134,12 +141,33 @@ class _Task:
         )
 
 
-def _windows_gone(so):
+def delete_task(run, *, env=None):
+    """How a person deletes our task in Windows, and not another distribution's. Never raises.
+
+    Args:
+        run: runner.run-compatible callable, to ask for the distribution's name.
+        env: See the module docstring.
+
+    Returns:
+        One sentence, with the end of the task's name when that is known.
+    """
+    ending = windows_task.ending(run, env=env)
+    if ending:
+        which = f'the "embeddington update" task that ends in "{ending}".'
+    else:
+        which = (
+            'the task whose name starts with "embeddington update" and ends in the name of this '
+            "distribution and your Linux user."
+        )
+    return f"Open Task Scheduler in Windows and delete {which}"
+
+
+def _windows_gone(run, env, so):
     """EMB-62 for Windows programs that could be started a moment ago; ``so`` says what follows."""
     return SetupError(
         "EMB-62",
         f"Windows programs can't be started from here any more, {so}",
-        DELETE_TASK,
+        delete_task(run, env=env),
         evidence=Evidence("powershell.exe", None, ""),
     )
 
@@ -149,10 +177,13 @@ def _is_wsl2(platform):
 
 
 def _own(run, platform, env):
-    """The system's own scheduler, or None where there is only cron."""
+    """The system's own scheduler, or None where there is only cron.
+
+    A Windows that didn't answer in time is there, like one that refuses.
+    """
     if _is_mac(platform):
         return _Agent
-    if _is_wsl2(platform) and windows_task.available(run, env=env):
+    if _is_wsl2(platform) and task(run, env=env).state != "no-windows":
         return _Task
     return None
 
@@ -160,7 +191,8 @@ def _own(run, platform, env):
 def _as_shown(run, platform, env, windows):
     """`_own` for a change that a person approved, asked anew.
 
-    Raises EMB-62 when ``windows`` (what the preview was about; None: no preview) isn't so now.
+    Raises `NotAsShown` when ``windows`` (what the preview was about; None: no preview) isn't so
+    now.
     """
     if windows is None or not _is_wsl2(platform):
         return _own(run, platform, env)
@@ -168,11 +200,8 @@ def _as_shown(run, platform, env, windows):
     own = _own(run, platform, env)
     if (own is not None) is not windows:
         now = "can be started from here again" if own else "can't be started from here any more"
-        raise SetupError(
-            "EMB-62",
-            f"Windows programs {now}, which isn't what you were shown, so nothing was changed.",
-            "Look at the change again as it stands now, then approve it: embeddington pending",
-            fix_command="embeddington pending",
+        raise NotAsShown(
+            f"Windows programs {now}, which isn't what you were shown, so nothing was changed."
         )
     return own
 
@@ -205,9 +234,15 @@ def remove_task(run, *, env=None, home=None):
         "removed" or "absent".
 
     Raises:
-        SetupError: EMB-62 when the task may still be there.
+        SetupError: EMB-62 when the task may still be there. Its fix is to delete the task in
+            Windows: the uninstall asks for this, so no command of ours is left to try again.
     """
-    return _Task.remove(run, env, home)
+    try:
+        return _Task.remove(run, env, home)
+    except SetupError as err:
+        raise SetupError(
+            err.code, err.friendly, delete_task(run, env=env), evidence=err.evidence
+        ) from err
 
 
 def task_command(repo_root, *, which=None, env=None, home=None):
@@ -315,13 +350,10 @@ def unknown(run, *, platform=None, home=None, env=None):
         "" where there is only cron: on Linux, and on a WSL2 that can't ask Windows
         (`windows_not_asked`).
     """
-    try:
-        own = _own(run, platform, env)
-        silent = own is _Task and own.state(run, env, home) == "unknown"
-    except TimeoutExpired:  # Windows gave no answer in time
-        own, silent = _Task, True
+    own = _own(run, platform, env)
     if own is None:
         return ""
+    silent = own is _Task and own.state(run, env, home) == "unknown"
     unread = [place("cron")] if crontab_unreadable(run) else []
     return " and ".join([*unread, windows_task.WHERE] if silent else unread)
 
@@ -339,9 +371,45 @@ def windows_not_asked(run, *, platform=None, env=None):
         env: See the module docstring.
 
     Returns:
-        False on a Mac and on Linux, where nothing is run.
+        False on a Mac and on Linux, where nothing is run, and for a Windows that is there but
+        refuses or doesn't answer in time.
     """
-    return _is_wsl2(platform) and not windows_task.available(run, env=env)
+    return _is_wsl2(platform) and task(run, env=env).state == "no-windows"
+
+
+def can_move(run, *, env=None):
+    """Whether a WSL2 can be offered the move from its crontab line to Windows.
+
+    That takes a Windows that answers, and whose task nobody turned off there.
+
+    Args:
+        run: runner.run-compatible callable, to read the crontab and ask Windows.
+        env: See the module docstring.
+
+    Returns:
+        False also without an embeddington line in the crontab.
+    """
+    return task(run, env=env).state in ("absent", "there") and cron.cron_line_present(run)
+
+
+def after_new_time(run, *, platform=None, env=None, home=None):
+    """What may still run at its old time after `set_time`, because nobody could look there.
+
+    Args:
+        run: runner.run-compatible callable, to read the crontab and ask Windows.
+        platform: See the module docstring.
+        env: See the module docstring.
+        home: The user's home directory (default: Path.home()).
+
+    Returns:
+        `LINE_MAY_RUN`, `TASK_OLD_TIME`, `OLD_TASK` where Windows can't be asked, or "".
+    """
+    if windows_not_asked(run, platform=platform, env=env):
+        return OLD_TASK
+    unread = unknown(run, platform=platform, home=home, env=env)
+    if place("cron") in unread:
+        return LINE_MAY_RUN
+    return TASK_OLD_TIME if unread else ""
 
 
 def missing(platform, run=None, *, env=None):
@@ -527,7 +595,8 @@ def install(
         on the desktop "installed-next-login".
 
     Raises:
-        SetupError: EMB-62. The message says what is scheduled afterwards.
+        SetupError: EMB-62. The message says what is scheduled afterwards. `NotAsShown` when it
+            can't be as ``windows`` says.
         ValueError: When ``time`` isn't a 24-hour time.
     """
     own = _as_shown(run, platform, env, windows)
@@ -611,9 +680,14 @@ def remove(run, *, platform=None, home=None, env=None, windows=None):
         "removed", or "absent" when there was nothing to remove.
 
     Raises:
-        SetupError: EMB-62. The message says what is left.
+        SetupError: EMB-62. The message says what is left. `NotAsShown` when it can't be as
+            ``windows`` says.
     """
-    own = _as_shown(run, platform, env, windows)
+    return _remove(_as_shown(run, platform, env, windows), run, env, home)
+
+
+def _remove(own, run, env, home):
+    """`remove` with the scheduler that was checked: asked again, Windows can have gone."""
     if own is None:
         return cron.remove_cron_lines(run)
     try:
@@ -659,11 +733,11 @@ def turn_off(run, *, platform=None, home=None, env=None, windows=None):
 
     Raises:
         SetupError: EMB-62, as `remove` does: an agent or task that can't be removed, or a
-            crontab that can be read and not written.
+            crontab that can be read and not written. `NotAsShown` as `remove`.
     """
     own = _as_shown(run, platform, env, windows)
     if own is None or not crontab_unreadable(run):
-        return remove(run, platform=platform, home=home, env=env)
+        return _remove(own, run, env, home)
     try:
         own.remove(run, env, home)
     except SetupError as err:
@@ -686,6 +760,9 @@ def _set_line_time(run, repo_root, time, *, which, env, home):
 
 def set_time(run, repo_root, time, *, which=None, platform=None, env=None, home=None):
     """Give the schedule that is there a new time; with none, do nothing.
+
+    Beside a Windows that gives no answer, a crontab line that is there gets it all the same:
+    `after_new_time` says what may be left.
 
     Args:
         run: runner.run-compatible callable.
@@ -720,11 +797,13 @@ def set_time(run, repo_root, time, *, which=None, platform=None, env=None, home=
     try:
         renewed = own.refresh(run, repo_root, time=time, **kw)
         if renewed == "no-windows":  # it answered a moment ago
-            raise _windows_gone("so the update time wasn't changed.")
+            raise _windows_gone(run, env, "so the update time wasn't changed.")
     except SetupError as err:
-        if line:
+        if not line:
+            raise
+        if own is _Agent or own.state(run, env, home) != "unknown":
             raise _also(err, _LINE_THERE) from err
-        raise
+        renewed = "absent"  # as in `refresh`
     if not line:
         return renewed
     try:
@@ -858,11 +937,7 @@ def offer(
         be read, a yes fails and shows why, unless on a Mac a person then says that no line is in
         it; a no counts, and says that a line may still run.
     """
-    try:
-        own = _own(run, platform, env)
-        state = own.state(run, env, home) if own else "absent"
-    except (SetupError, TimeoutExpired):  # only Windows is asked here
-        own, state = _Task, "unknown"
+    own = _own(run, platform, env)
     if own is None:
         return cron.install_cron(
             console,
@@ -875,6 +950,7 @@ def offer(
             env=env,
             home=home,
         )
+    state = own.state(run, env, home)
     line = unread = False
     try:
         line = _line_there(run)

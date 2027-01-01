@@ -1558,11 +1558,15 @@ def _on_old_cron(ctx, time, named, run, job):
             job.schedule_stuck(err)
             return
         job.receipt.append(f"Nightly updates: on, now at {time}.")
+        # A Mac's crontab was read: its line is why we are here.
+        if ctx.platform == "wsl2" and (left := schedule.after_new_time(run, **where)):
+            job.receipt.append(left)
     if ctx.platform == "wsl2":
-        job.receipt.append(
-            "Nightly updates: your crontab still runs them. Windows can do it better, and the next "
-            "update offers to move them."
-        )
+        said = "Nightly updates: your crontab still runs them."
+        turned_down = declined.stands(ctx.state_dir(), "schedule-move", {})
+        if not turned_down and schedule.can_move(run, env=ctx.env):
+            said += " Windows can do it better, and the next update offers to move them."
+        job.receipt.append(said)
     if named:
         settings.remember(ctx, "updates.time", time)
 

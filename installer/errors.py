@@ -170,3 +170,20 @@ class SetupError(Exception):
         self.rerun = rerun
         self.repair = repair
         super().__init__(f"[{code}] {friendly}")
+
+
+class NotAsShown(SetupError):
+    """A change a person approved that would do something else now, so nothing was changed.
+
+    The change goes on waiting: `pending.apply_prepared` says how to look at it again.
+    """
+
+    def __init__(self, friendly):
+        """Say what is different.
+
+        Args:
+            friendly: One plain-English sentence, which also says that nothing was changed.
+        """
+        super().__init__(
+            "EMB-72", friendly, "Look at the change again as it stands now, then approve it."
+        )

@@ -213,7 +213,7 @@ def test_windows_that_went_away_after_the_preview_changes_nothing(wsl, change, p
     machine.windows.answer = NO_POWERSHELL
     with pytest.raises(SetupError) as raised:
         change.apply_seen(ctx, params, preview)
-    assert raised.value.code == "EMB-62" and "nothing was changed" in raised.value.friendly
+    assert raised.value.code == "EMB-72" and "nothing was changed" in raised.value.friendly
     assert machine.tab == LINE and machine.windows.tasks == tasks and machine.writes() == []
 
 
@@ -225,7 +225,7 @@ def test_windows_that_came_back_after_the_preview_changes_nothing(wsl, change, p
     machine.windows.answer = None
     with pytest.raises(SetupError) as raised:
         change.apply_seen(ctx, params, preview)
-    assert raised.value.code == "EMB-62" and "nothing was changed" in raised.value.friendly
+    assert raised.value.code == "EMB-72" and "nothing was changed" in raised.value.friendly
     assert machine.tab == LINE and machine.writes() == []
     assert machine.windows.count("DeleteTask") == 0 and machine.windows.count("RegisterTask") == 1
 
@@ -425,8 +425,8 @@ def test_the_document_has_a_card_for_windows(wsl):
     ctx, machine = wsl()
     machine.windows.answer = TimeoutExpired([windows_task.POWERSHELL], 30)
     late = reading.Reading(ctx)
-    with pytest.raises(TimeoutExpired):
-        schedule.scheduler(late.ctx.run, platform="wsl2", env=ctx.env, home=ctx.home)
+    where = {"platform": "wsl2", "env": ctx.env, "home": ctx.home}
+    assert schedule.scheduler(late.ctx.run, **where) is None
     card = late.unavailable["updates"]
     assert card["code"] == "EMB-62" and "Windows' Task Scheduler" in card["summary"]
 

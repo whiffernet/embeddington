@@ -35,6 +35,7 @@ WHERE = "Windows' Task Scheduler"
 # What a change asks and does has a limit, since a nightly run has nobody who could end it.
 CHANGE_SECONDS = 120
 LOOK_SECONDS = 30  # a look from anywhere: PowerShell can hang, and somebody waits for the screen
+_LOOK = {"timeout": LOOK_SECONDS, "own_session": True}  # what runs out ends with all it started
 _PAUSE_SECONDS = 2  # before a question that WSL couldn't pass on is asked again
 # `status` asks several times in a row, and each time takes about a second.
 _REMEMBER_SECONDS = 5
@@ -248,6 +249,23 @@ def _name(whose):
     return re.sub(r'[\\/:*?"<>|%]', lambda sign: f"%{ord(sign[0]):02X}", " - ".join(whose))
 
 
+def ending(run, *, env=None):
+    """The end of our task's name: this distribution and Linux user. Never raises.
+
+    Args:
+        run: runner.run-compatible callable.
+        env: Environment mapping the distribution is read from (default: os.environ).
+
+    Returns:
+        What a person looks for in Task Scheduler, or "" when it isn't known.
+    """
+    try:
+        whose, _ = _whose(run, os.environ if env is None else env, **_LOOK)
+    except TimeoutExpired:
+        return ""
+    return _name(whose) if whose else ""
+
+
 def _base64(text, encoding="utf-8"):
     return base64.b64encode(text.encode(encoding)).decode()
 
@@ -390,7 +408,7 @@ def look(run, *, env=None, home=None, sleep=clock.sleep):
     try:
         if clock.monotonic() < seen.get(key, (0,))[0]:
             raise LookTimedOut([POWERSHELL])
-        _, answer = _read(run, env, sleep, timeout=LOOK_SECONDS, own_session=True)
+        _, answer = _read(run, env, sleep, **_LOOK)
     except TimeoutExpired as err:
         seen[key] = (clock.monotonic() + _REMEMBER_SECONDS,)
         raise LookTimedOut([POWERSHELL]) from err

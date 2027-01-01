@@ -58,9 +58,7 @@ CRONTAB_UNREAD = (
     "Your crontab couldn't be read, so an embeddington line may still be in it. "
     "Look with `crontab -e`."
 )
-_TASK_UNSEEN = (
-    "{why}, so an embeddington task may be left in " + windows_task.WHERE + ". "
-) + schedule.DELETE_TASK
+_TASK_UNSEEN = "{why}, so an embeddington task may be left in " + windows_task.WHERE + ". {delete}"
 # How long measuring one folder, or asking for the volumes' names, may keep the first question
 # waiting.
 LOOK_SECONDS = 30
@@ -434,10 +432,12 @@ def survey(run, repo_root, *, env, home, platform, read_clients=None, crontab_te
             crontab_text = res.out if res.rc == 0 else ""
         except TimeoutExpired:
             unseen, crontab_text = [CRONTAB_UNREAD], ""
-    if task == "unknown":
-        unseen.append(_TASK_UNSEEN.format(why=f"{windows_task.WHERE} gave no answer"))
-    if task == "no-windows":
-        unseen.append(_TASK_UNSEEN.format(why="No Windows program can be started from here"))
+    why = {
+        "unknown": f"{windows_task.WHERE} gave no answer",
+        "no-windows": "No Windows program can be started from here",
+    }.get(task)
+    if why:
+        unseen.append(_TASK_UNSEEN.format(why=why, delete=schedule.delete_task(run, env=env)))
     items = build_manifest(
         repo_root,
         run,

@@ -296,8 +296,7 @@ def _apply_updates_time(ctx, value):
     """Rewrite the time of the schedule that is there, at once; with none, do nothing.
 
     Returns:
-        `schedule.LINE_MAY_RUN` when the crontab can't be read, so that a line in it would
-        keep its old time; else "".
+        `schedule.after_new_time`'s words for what may keep its old time, or "".
 
     Raises:
         SetupError: EMB-62 when the crontab, a Mac's agent or the task in Windows couldn't be
@@ -314,8 +313,7 @@ def _apply_updates_time(ctx, value):
         env=ctx.env,
         home=ctx.home,
     )
-    unread = schedule.unknown(ctx.run, platform=ctx.platform, home=ctx.home, env=ctx.env)
-    return schedule.LINE_MAY_RUN if schedule.place("cron") in unread else ""
+    return schedule.after_new_time(ctx.run, platform=ctx.platform, env=ctx.env, home=ctx.home)
 
 
 def _spec(

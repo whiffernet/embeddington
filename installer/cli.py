@@ -266,12 +266,22 @@ def _waiting_section(console, deps):
         display.say(console, f"  {title} — {path_shim.approve_command(pid)}")
 
 
+def _only_silence(ctx):
+    """Whether all that is known of a WSL2's nightly schedule is that Windows won't say."""
+    return (
+        ctx.platform == "wsl2"
+        and schedule.task(ctx.run, env=ctx.env).state == "unknown"
+        and not schedule.present(ctx.run, platform=ctx.platform, env=ctx.env, home=ctx.home)
+    )
+
+
 def offer_nightly(console, ctx, *, assume_yes, input_fn):
     """The wizard's nightly-update step, minding what the person chose before.
 
     Someone who turned the nightly update off isn't asked again by an unattended run, and
-    at a terminal Enter leaves it off (#183). The answer is saved, so a later run knows; a
-    Mac's schedule that is only renewed is no answer.
+    at a terminal Enter leaves it off (#183). While Windows gives no answer they
+    aren't asked there either: the same error would come back with every update. The answer
+    is saved, so a later run knows; a Mac's schedule that is only renewed is no answer.
 
     Args:
         console: rich Console.
@@ -280,13 +290,13 @@ def offer_nightly(console, ctx, *, assume_yes, input_fn):
         input_fn: prompt reader.
 
     Returns:
-        `schedule.offer`'s outcome, or "turned-off" for an unattended run that leaves
-        a turned-off nightly update alone.
+        `schedule.offer`'s outcome, or "turned-off" for a run that leaves a turned-off nightly
+        update alone.
     """
     from installer.engine import settings
 
     turned_off = settings.nightly_turned_off(ctx)
-    if assume_yes and turned_off:
+    if turned_off and (assume_yes or _only_silence(ctx)):
         return "turned-off"
     outcome = schedule.offer(
         console,
@@ -357,7 +367,8 @@ def _queue_move(console, deps, outcome):
     if _nightly_on()["platform"] == "wsl2":
         why = (
             "WSL2 shuts down when nothing uses it, and then your crontab runs nothing. Windows' "
-            "own scheduler starts WSL2 for the update and makes up for a missed one."
+            "own scheduler starts WSL2 for the update, and is told to run a missed one as soon as "
+            "it can."
         )
     try:
         proposed = deps["propose"]("schedule-move", {}, why)
@@ -609,9 +620,7 @@ def _move_due(run, repo_root):
 
     where = _nightly_on()
     if where["platform"] == "wsl2":
-        works = ("absent", "there")
-        task = schedule.task(run, env=where["env"])
-        return task.state in works and schedule.on_old_cron(run, **where)
+        return schedule.can_move(run, env=where["env"])
     return (
         where["platform"] == "darwin"
         and schedule.on_old_cron(run, **where)
@@ -736,9 +745,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
 
     def asks_windows():
         where = {key: _nightly_on()[key] for key in ("platform", "env")}
-        return where["platform"] == "wsl2" and not runner.in_time(
-            lambda: schedule.windows_not_asked(nightly, **where), False
-        )
+        return where["platform"] == "wsl2" and not schedule.windows_not_asked(nightly, **where)
 
     # A `crontab` that hangs must not hold up a run. The document has limits of its own, and wants
     # to know what ran out of them.

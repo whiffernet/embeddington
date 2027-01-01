@@ -37,7 +37,7 @@ from tests.installer.test_windows_task import (
 UPDATE = ("--update", "--yes")
 WHY = (
     "WSL2 shuts down when nothing uses it, and then your crontab runs nothing. Windows' own "
-    "scheduler starts WSL2 for the update and makes up for a missed one."
+    "scheduler starts WSL2 for the update, and is told to run a missed one as soon as it can."
 )
 
 
@@ -296,7 +296,7 @@ def test_uninstall_goes_on_and_says_that_a_task_may_be_left(tmp_path, windows, w
     text, out = gone(tmp_path, Windows(**windows), ["y"], crontab=LINE)
     said = text.index(why)
     assert said < text.index("docker containers") and "embeddington update" in text[said:]
-    assert "delete any task whose name starts with" in text
+    assert 'delete the "embeddington update" task that ends in "' in text
     assert ASK not in text and "cron" in receipt_line(out, "Removed:")
 
 

@@ -146,10 +146,17 @@ def test_a_timeout_of_windows_is_unknown(tmp_path, error):
 
 
 @pytest.mark.parametrize("error", [TimeoutExpired("x", 30), LookTimedOut(["powershell.exe", "-N"])])
-def test_a_reader_lets_a_timeout_through_as_for_the_crontab(tmp_path, error):
+def test_a_reader_lets_only_a_timeout_of_the_crontab_through(tmp_path, error):
     for ask in (schedule.scheduler, schedule.present, schedule.installed_time):
+        assert ask(Wsl("", Windows(answer=error)), **where(tmp_path)) in (None, False)
+
+        def run(cmd, **how):
+            if cmd[0] == "crontab":
+                raise error
+            return Wsl()(cmd, **how)
+
         with pytest.raises(TimeoutExpired):
-            ask(Wsl(LINE, Windows(answer=error)), **where(tmp_path))
+            ask(run, **where(tmp_path))
 
 
 def test_the_words_for_wsl2(tmp_path):
@@ -297,14 +304,28 @@ def test_set_time_changes_what_is_there(tmp_path, make, tab, outcome, time):
     assert machine.windows.count("RegisterTask") == registered + (make is there)
 
 
-def test_set_time_with_windows_not_answering_changes_nothing(tmp_path):
-    machine = unknown(tmp_path, LINE)
+@pytest.mark.parametrize("how", [{"refuse": REFUSED}, {"answer": TimeoutExpired("x", 30)}])
+def test_set_time_with_windows_not_answering_changes_only_a_line(tmp_path, how):
+    machine = Wsl(LINE, Windows(**how))
+    assert set_time(machine, tmp_path) == "refreshed" and "0 9 * * *" in machine.tab
+    said = schedule.after_new_time(machine, **where(tmp_path))
+    assert said == schedule.TASK_OLD_TIME
+    assert WIN in failed(lambda: set_time(Wsl("", Windows(**how)), tmp_path)).friendly
+
+
+def test_set_time_that_windows_refuses_though_it_can_be_read_leaves_the_line(tmp_path):
+    machine = there(tmp_path, LINE)
+
+    class Refuses(Windows):
+        def play(self, script):
+            return self.failed(REFUSED) if "RegisterTask" in script else super().play(script)
+
+    refusing = Refuses()
+    refusing.tasks = machine.windows.tasks
+    machine.windows = refusing
     error = failed(lambda: set_time(machine, tmp_path))
     assert error.friendly.endswith("The embeddington line in your crontab is still there.")
     assert machine.tab == LINE
-    assert REFUSED in failed(lambda: set_time(unknown(tmp_path), tmp_path)).friendly
-    with pytest.raises(TimeoutExpired):
-        set_time(Wsl(LINE, Windows(answer=TimeoutExpired("x", 30))), tmp_path)
 
 
 def test_set_time_with_one_of_both_says_which(tmp_path):
