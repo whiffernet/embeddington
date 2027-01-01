@@ -16,7 +16,8 @@ and stops at the first thing that isn't right:
 5. ``embeddington update`` onto a newer commit, which may not ask again, and the check again,
    in the background and followed the same way; then once more, in the foreground, onto one
    that changes the search model, whose container alone is replaced;
-6. the same from an older version, v0.14.63, whose update has to start again with the new one;
+6. the same from an older version, v0.14.63, whose update has to start again with the new one:
+   ``embeddington update`` and the nightly job's command, which do so at different moments;
 7. on a Mac, whether a run that cron starts can see the desktop login, then the move of the
    nightly update from a crontab line to launchd, approved as a person does it, and then one
    run that launchd starts;
@@ -545,12 +546,13 @@ def _update_onto(m, message, changed=None, background=False):
 
 
 def update_from_older(m):
-    """Put the clone back on an older version and have its own update bring the newest one.
+    """Have an older version's own updates bring the newest one: by hand, and the nightly job's.
+
+    The first hands over when it gets to the data, and the second directly after its pull.
 
     Its pull only goes forward, so the newest commit has to come after it. CI's checkout has no
     history, and a pull request's commit is on no branch. So ``main`` moves to a commit with
-    the same files that has both as its parents. The clone stays on ``main``, which follows the
-    repo it was installed from, and its data and settings stay where they are.
+    the same files that has both as its parents.
     """
     tag = f"refs/tags/{OLDER}"
     published = m.git(m.checkout, "remote", "get-url", "origin")
@@ -559,15 +561,31 @@ def update_from_older(m):
     newest = m.git(m.origin, "commit-tree", "refs/heads/main^{tree}", *both, "-m", "the newest")
     m.git(m.origin, "update-ref", "refs/heads/main", newest)
     m.git(m.clone, "fetch", "-q", "--update-shallow", "origin", f"{tag}:{tag}")
-    m.git(m.clone, "reset", "-q", "--hard", tag)
+    _older_run(m, newest, f"{OLDER}'s update", m.command, "update", "--yes")
+    # As cron starts it: the line of `nightly`, without its log.
+    line = (
+        f"cd {shlex.quote(str(m.clone))} && set -a && . consumer/.env && set +a "
+        "&& .venv/bin/embeddington-setup --yes"
+    )
+    _older_run(m, newest, f"{OLDER}'s nightly update", "/bin/sh", "-c", line)
+
+
+def _older_run(m, newest, name, *cmd):
+    """Put the clone back on `OLDER`, run its update, and look that the new version took over.
+
+    The clone stays on ``main``, which follows the repo it was installed from, and its data and
+    settings stay where they are. ``name`` is what to call the run, and ``newest`` the commit it
+    has to bring.
+    """
+    m.git(m.clone, "reset", "-q", "--hard", f"refs/tags/{OLDER}")
     before = _text(_state_dir(m) / RECORD_NAME)
-    said = m.embeddington("update", "--yes", timeout=INSTALL_TIMEOUT)
+    said = m.run(*cmd, timeout=INSTALL_TIMEOUT)
     print(said, flush=True)
     if m.git(m.clone, "rev-parse", "HEAD") != newest:
-        raise Wrong(f"{OLDER}'s update didn't pull the newer commit")
+        raise Wrong(f"{name} didn't pull the newer commit")
     if said.count(STARTS_AGAIN) != 1:
-        raise Wrong(f"{OLDER}'s update didn't start again with the new version, once")
-    _judge_run(m, before, f"{OLDER}'s update")
+        raise Wrong(f"{name} didn't start again with the new version, once")
+    _judge_run(m, before, name)
     check(m)
 
 
