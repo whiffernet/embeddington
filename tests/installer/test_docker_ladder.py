@@ -5,6 +5,7 @@ that needs "docker stays down" must queue enough DOWN results explicitly.
 """
 
 import io
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -785,3 +786,33 @@ def test_the_wait_for_the_daemon_is_said_in_a_log():
         "Still waiting for your container runtime: 1m 00s so far.",
         "Still waiting for your container runtime: 1m 40s so far.",
     ]
+
+
+def _waits(answer, wait_seconds):
+    """Wait for a runtime that never comes; returns the seconds slept, the limits and the error."""
+    slept, limits = [], []
+
+    def run(_cmd, timeout=None, **_how):
+        limits.append(timeout)
+        return answer(timeout)
+
+    con = Console(file=io.StringIO(), force_terminal=False, width=200)
+    with pytest.raises(errors.SetupError) as caught:
+        docker_ladder._wait_for_daemon(con, run, slept.append, wait_seconds)
+    return sum(slept), limits, caught.value
+
+
+def test_a_docker_that_hangs_while_it_starts_doesnt_hold_the_wait_forever():
+    def hangs(timeout):
+        raise subprocess.TimeoutExpired("docker info", timeout)
+
+    slept, limits, err = _waits(hangs, 120)
+    assert err.code == "EMB-21" and None not in limits
+    # What the hanging calls took counts: two minutes stay about two minutes.
+    assert 120 <= slept + sum(limits) < 120 + docker_ladder.POLL_SECONDS + max(limits)
+
+
+@pytest.mark.parametrize("seconds, said", [(120, "120 seconds"), (600, "10 minutes")])
+def test_the_error_says_how_long_it_waited(seconds, said):
+    slept, _limits, err = _waits(lambda _t: RunResult(1, "", "down"), seconds)
+    assert slept == seconds and f"didn't answer within {said}." in err.friendly

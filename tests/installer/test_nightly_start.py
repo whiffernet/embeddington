@@ -293,3 +293,63 @@ def test_the_production_steps_can_wait_for_the_stores(tmp_path, monkeypatch):
     deps = cli._production_deps(tmp_path, SimpleNamespace(yes=True), lambda *_a, **_k: None)
     deps["wait_for_stores"](console())
     assert waited == [True]
+
+
+# --- how long a run waits for a container runtime that is still starting (issue 300) ------
+
+
+def _docker_wait(tmp_path, monkeypatch, *argv, env=(), terminal=False, missing=None):
+    """The seconds `cli.main` gives the runtime, through its real wiring; nothing is run."""
+    night, seen = Night(tmp_path), {}
+    if missing:
+        (night.cursor if missing == "cursor" else night.repo / "consumer" / ".env").unlink()
+    for name in ("CLAUDECODE", "EMBEDDINGTON_ACTOR", "XDG_DATA_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in {**night.env, **dict(env)}.items():
+        monkeypatch.setenv(name, value)
+
+    def ladder(*_args, **how):
+        seen.update(how)
+        raise errors.SetupError("EMB-21", "It didn't answer.", "Start it.")
+
+    real = cli._production_deps
+
+    def deps(*args, **how):
+        bundle = real(*args, **how)
+        off = replace(ALL_GOOD, docker_reachable=False, containers_running=False)
+        bundle.update(detect_state=lambda _c: off)
+        return bundle
+
+    monkeypatch.setattr(cli, "_repo_root", lambda: night.repo)
+    monkeypatch.setattr(cli, "_production_deps", deps)
+    monkeypatch.setattr(cli, "_notice_if_stale", lambda *_a, **_k: None)
+    monkeypatch.setattr(cli.runner, "run", lambda *_a, **_k: RunResult(1, "", ""))
+    monkeypatch.setattr(cli.docker_ladder, "ensure_docker", ladder)
+    monkeypatch.setattr("installer.engine.levels.is_interactive", lambda *_a: terminal)
+    assert cli.main(list(argv), console=night.out, input_fn=lambda: "") == 1
+    assert "EMB-21" in night.said
+    return seen["wait_seconds"]
+
+
+def test_the_nightly_run_gives_a_starting_runtime_ten_minutes(tmp_path, monkeypatch):
+    assert _docker_wait(tmp_path, monkeypatch, "--yes") == 600
+
+
+@pytest.mark.parametrize(
+    "argv, how",
+    [
+        (["--yes"], {"terminal": True}),
+        (["--yes"], {"env": {"CLAUDECODE": "1"}}),
+        (["--yes"], {"env": {"EMBEDDINGTON_ACTOR": "app"}}),
+        (["--yes"], {"missing": "cursor"}),
+        (["--yes"], {"missing": ".env"}),
+        (["--yes", "--update"], {}),
+        (["--yes", "--start"], {}),
+        (["--yes", "--repair"], {}),
+        ([], {}),
+    ],
+    ids=["terminal", "Claude Code", "app", "no cursor", "no .env", "update", "start", "repair",
+         "no --yes"],
+)  # fmt: skip
+def test_a_run_somebody_waits_for_keeps_two_minutes(tmp_path, monkeypatch, argv, how):
+    assert _docker_wait(tmp_path, monkeypatch, *argv, **how) == 120

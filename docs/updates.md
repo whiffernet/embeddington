@@ -286,7 +286,7 @@ Each platform has a wrinkle worth knowing:
   [EMB-62](troubleshooting.md#emb-62).
 - **WSL2:** Windows' Task Scheduler runs the update while you are logged in to Windows, and is
   told to run a missed one as soon as it can ([more](#on-wsl2)). The container runtime has to
-  start by itself. For Docker Desktop, turn on **Start Docker Desktop when you sign in to your
+  start by itself, and the update gives it ten minutes. For Docker Desktop, turn on **Start Docker Desktop when you sign in to your
   computer** in its settings, under **General**. Docker Engine inside WSL2 needs `systemd=true`
   under `[boot]` in `/etc/wsl.conf`, and once `sudo systemctl enable docker`. If WSL2 can't start Windows programs, cron runs it: then WSL2 has to be
   running at that time, with `systemd=true` under `[boot]` in `/etc/wsl.conf` to start cron.

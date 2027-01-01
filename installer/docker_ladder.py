@@ -46,6 +46,13 @@ from installer.errors import SetupError
 from installer.waiting import Waiting
 
 POLL_SECONDS = 5
+# One `docker info` of a wait. A runtime can hang while it starts, and the next one may answer.
+ASK_SECONDS = 30
+WAIT_SECONDS = 120
+# For the nightly run (issue 300): nobody is there to start the runtime and try again, and one
+# that runs right after a login or a wake finds it still starting. Nobody has measured how long
+# that takes, so this is a guess on the long side: waiting costs the night nothing.
+NIGHTLY_WAIT_SECONDS = 600
 
 
 def detect_platform(*, sys_platform=None, proc_version_text=None):
@@ -226,6 +233,11 @@ def _refused(detail="", *, joined=False):
     )
 
 
+def _how_long(seconds):
+    """``"120 seconds"``, and whole minutes from five on."""
+    return f"{seconds} seconds" if seconds < 300 or seconds % 60 else f"{seconds // 60} minutes"
+
+
 def _wait_for_daemon(
     console,
     run,
@@ -253,20 +265,22 @@ def _wait_for_daemon(
     first = "Waiting for your container runtime to start. The Dude abides."
     with Waiting(console, first, "your container runtime") as waiting:
         while waited < wait_seconds:
-            info = run(["docker", "info"])
+            info = docker_probe.docker_info(run, timeout=ASK_SECONDS)
             if info.rc == 0:
                 return
             said = what_it_said(info)
             waiting.tick(clock() - start)
             sleep(POLL_SECONDS)
             waited += POLL_SECONDS
+            if info.rc == docker_probe.RC_TIMEOUT:
+                waited += ASK_SECONDS
     if has_group and refuses_this_user(said):
         seen = diag or docker_probe.DockerDiagnosis(reachable=False)
         now = replace(seen, stderr_tail=docker_probe.stderr_tail(said), timed_out=False)
         raise _refused("\n".join(docker_probe.summary_lines(now)))
     detail = "\n".join(docker_probe.summary_lines(diag)) if diag else ""
     hint = docker_probe.context_hint(diag) if diag else ""
-    headline = f"The Docker daemon didn't answer within {wait_seconds} seconds."
+    headline = f"The Docker daemon didn't answer within {_how_long(wait_seconds)}."
     case = look(info) if look and info else None
     if _tells_more(case):
         what, todo = advice(case, "re-run the installer")
@@ -388,7 +402,8 @@ def _manual_start_wait(
     if has_group and diag and refuses_this_user(diag.stderr_tail):
         console.print(
             f"[yellow]{REFUSES}[/yellow] In case it was only just started, I'll ask it again "
-            f"for up to {wait_seconds} seconds." + ("" if assume_yes else " Press Enter to go on.")
+            f"for up to {_how_long(wait_seconds)}."
+            + ("" if assume_yes else " Press Enter to go on.")
         )
     elif _tells_more(case):
         what, todo = words(case)
@@ -675,7 +690,7 @@ def ensure_docker(
     os_release_text=None,
     input_fn=input,
     sleep=None,
-    wait_seconds=120,
+    wait_seconds=WAIT_SECONDS,
     exists=None,
     env=None,
     home=None,

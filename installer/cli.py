@@ -653,7 +653,34 @@ def _move_due(run, repo_root):
     )
 
 
-def _production_deps(repo_root, args, run=None, note=None, *, propose=None, reading=None):
+def _is_nightly(repo_root, args):
+    """Whether this is the scheduled update of an install: ``--yes`` alone, and nobody waits.
+
+    The line that cron, launchd and Windows run is `cron.update_command`. A person, the app and
+    Claude Code can run the same one, and a first install does too.
+    """
+    from consumer import state_paths
+    from installer.engine import levels
+
+    other = args.update or args.start or args.desktop or args.repair or args.uninstall
+    if not args.yes or other or args.check or args.moved:
+        return False
+    if levels.actor(os.environ, interactive=levels.is_interactive()) != "an unattended run":
+        return False
+    cursor = state_paths.default_cursor_path(os.environ, Path.home())
+    return (repo_root / "consumer" / ".env").exists() and cursor.exists()
+
+
+def _production_deps(
+    repo_root,
+    args,
+    run=None,
+    note=None,
+    *,
+    propose=None,
+    reading=None,
+    docker_wait=docker_ladder.WAIT_SECONDS,
+):
     """The real step functions, partially applied with production wiring.
 
     Args:
@@ -674,6 +701,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
         reading: the `installer.engine.reading.Reading` these steps look for, whose limits
             the stores get too (default: none, and the stores may take as long as they need).
             `run` is its context's.
+        docker_wait: seconds a container runtime that doesn't answer gets to start.
     """
     from consumer import writers
     from embeddington.apply import schema_names
@@ -813,6 +841,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
             assume_yes=assume_yes,
             input_fn=input_fn,
             propose=propose,
+            wait_seconds=docker_wait,
         ),
         "ensure_env": lambda _c: stack.ensure_env_file(
             repo_root / "consumer", memory_cap=memory_cap
@@ -3082,6 +3111,9 @@ def main(
             args,
             runlog.wrap(runner.run, log, redact=redact),
             lambda text: runlog.note(log, text, redact=redact),
+            docker_wait=docker_ladder.NIGHTLY_WAIT_SECONDS
+            if _is_nightly(repo_root, args)
+            else docker_ladder.WAIT_SECONDS,
         )
 
     if args.check and args.json:
