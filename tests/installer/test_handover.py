@@ -2,6 +2,8 @@
 
 import ast
 import os
+import signal
+import subprocess
 import sys
 import threading
 import types
@@ -59,7 +61,10 @@ def waiting(monkeypatch):
     """What was registered to run when the process ends."""
     found = []
     monkeypatch.setattr(handover.atexit, "register", lambda *call: found.append(call))
-    return found
+    before = {number: signal.getsignal(number) for number in handover.STOPS}
+    yield found
+    for number, handler in before.items():
+        signal.signal(number, handler)
 
 
 def asked(**flags):
@@ -245,6 +250,79 @@ def test_a_closed_output_doesnt_stop_the_start(monkeypatch):
     monkeypatch.setattr(sys, "stderr", Closed())
     with pytest.raises(Replaced):
         handover._start(["/c/py", "update"])
+
+
+# A whole process: an older update that hands over, and a stop that arrives on the way out.
+# The command that starts again is this program, which then only says so.
+ENDING = """
+import os, signal, sys, threading, time, types
+from installer import stopping
+if "EMBEDDINGTON_UPDATED_FROM" in os.environ:
+    print("the new run")
+    sys.exit(0)
+moment, number = sys.argv[1], int(sys.argv[2])
+old = types.ModuleType("installer.cli")
+exec("def main(): pass\\ndef _update_flow(args, work): return work()", vars(old))
+sys.modules["installer.cli"] = old
+
+def late():  # Python waits for this thread once the main one is through
+    while threading.main_thread().is_alive():
+        time.sleep(0.01)
+    time.sleep(0.1)
+    os.kill(os.getpid(), number)
+    time.sleep(0.3)
+
+def work():
+    if moment == "thread":
+        threading.Thread(target=late).start()
+    try:
+        import installer.handover
+    finally:
+        if moment == "unwinding":
+            os.kill(os.getpid(), number)
+            time.sleep(0.1)
+
+sys.exit(stopping.run(lambda: old._update_flow(None, work)))
+"""
+
+
+def end(moment, number):
+    env = {k: v for k, v in os.environ.items() if k != handover.UPDATED_FROM}
+    return subprocess.run(
+        [sys.executable, "-c", ENDING, moment, str(int(number))],
+        cwd=REPO,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+@pytest.mark.parametrize("moment", ["unwinding", "thread"])
+def test_a_stop_during_the_hand_over_is_the_end(moment, number):
+    done = end(moment, number)
+    assert "the new run" not in done.stdout and "starts again" not in done.stdout, done
+    assert done.returncode != 0
+    if moment == "unwinding":
+        assert done.returncode == 128 + number
+        assert done.stderr == "Stopped. Run it again when you're ready.\n"
+
+
+def test_without_a_stop_the_same_process_becomes_the_new_run():
+    done = end("never", 0)
+    assert (done.returncode, done.stderr) == (0, "")
+    assert done.stdout.endswith("starts again with it.\nthe new run\n")
+
+
+def test_a_signal_that_is_ignored_stays_ignored(old, waiting, monkeypatch):
+    """``nohup`` starts a program that way, and a closed terminal may not stop it."""
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)  # `waiting` puts it back
+    with pytest.raises(SystemExit):
+        old._update_flow(asked(), handover._take_over)
+    assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+    monkeypatch.delenv(handover.UPDATED_FROM)
 
 
 @pytest.mark.parametrize("name", FIRST)

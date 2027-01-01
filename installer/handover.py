@@ -14,6 +14,7 @@ Importing it does the work. It uses nothing else of ours, because that may be of
 import atexit
 import contextlib
 import os
+import signal
 import sys
 import threading
 
@@ -22,6 +23,8 @@ import threading
 UPDATED_FROM = "EMBEDDINGTON_UPDATED_FROM"
 # The function in `installer.cli` that v0.14.64 and later load everything with before they pull.
 SINCE_PRELOAD = "_load_the_program"
+# What Ctrl-C, `kill` with the app's Stop, and a terminal that is closed send.
+STOPS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
 def _take_over():
@@ -63,8 +66,28 @@ def _take_over():
     elif chosen:
         command.append("--update")  # the person has answered the menu already
     os.environ[UPDATED_FROM] = since
+    _let_a_stop_win()
     atexit.register(_start, command)
     raise SystemExit(1)
+
+
+def _let_a_stop_win():
+    """From here on, a signal that stops the old run also calls off the start of the new one.
+
+    The old run still has to unwind, and Python to wait for its threads. Whoever stops it then is
+    told that it stopped. A signal without a handler ends the process, or is ignored, as before.
+    """
+    for number in STOPS:
+        before = signal.getsignal(number)
+        if not callable(before):
+            continue
+
+        def stop(signum, frame, before=before):
+            atexit.unregister(_start)
+            signal.signal(signum, before)  # the old code looks whether its own is there
+            before(signum, frame)
+
+        signal.signal(number, stop)
 
 
 def _start(command):
