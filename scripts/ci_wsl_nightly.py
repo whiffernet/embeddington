@@ -1,229 +1,1237 @@
 #!/usr/bin/env python3
-"""Measure how Windows' Task Scheduler starts a WSL2 distribution. For CI only.
+"""Prove on real Windows that the nightly update in WSL2 runs through Task Scheduler. For CI only.
 
-A probe, run before the feature is written: it answers what Microsoft's documentation leaves
-open and prints each answer as a ``FACT`` line. It fails only when it can't measure. It makes a
-distribution, scheduled tasks and a Windows user and turns the clock, so it runs on a throwaway
-GitHub-hosted machine and nowhere else. Standard library only.
+Every other test plays Windows. This one starts on the Windows side of one of GitHub's own
+machines, makes a WSL2 distribution with an ordinary user, and stops at the first thing that
+isn't right. Each thing it proved is one line, ``OK <what>``.
+
+The cheap proofs come first. A small stand-in takes the place of the real update:
+
+1. our task is made, read, renewed and deleted; renewing it at once changes nothing;
+2. the same with the module folders of PowerShell 7 in the environment;
+3. a task that is turned off in Windows reads as off and stays off;
+4. where Linux can't start Windows programs, the nightly update falls back to cron;
+5. with WSL2 stopped, the task starts it and runs the command, without a console window;
+6. the same from a folder whose name has every awkward sign in it;
+7. a start that the clock jumped over is made up for.
+
+``--quick`` stops there. Then comes the real thing: an install in a folder with a space, the
+nightly update approved in a terminal, one night that Windows starts while WSL2 is stopped, an
+unattended update that leaves a turned-off task alone, the move from an old crontab line, and the
+uninstall.
+
+It turns the clock and ends by deleting embeddington's data, so it runs on a throwaway machine
+and nowhere else. There is no switch to override that. The part that runs in the distribution is
+in this file too (``--inside STEP``), and wants a mark that only the Windows side sets. Standard
+library only; the stand-in's proofs also need the product's one import, ``rich``.
 """
 
+from __future__ import annotations
+
 import base64
+import json
 import os
-import secrets
+import re
+import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
+import traceback
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from datetime import datetime, timedelta
-from xml.sax.saxutils import escape
+from pathlib import Path, PureWindowsPath
 
+CHECKOUT = Path(__file__).resolve().parents[1]
 DISTRO = "Ubuntu-24.04"
 USER = "tester"
-POWERSHELL = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
-SCHTASKS = "/mnt/c/Windows/System32/schtasks.exe"
-WSL = r"C:\Windows\System32\wsl.exe"
+HOME = f"/home/{USER}"
+SOURCE = f"{HOME}/src"  # the commit under test, inside the distribution
+MARK = Path("/etc/embeddington-ci-throwaway")
+MARK_TEXT = "made by scripts/ci_wsl_nightly.py on a throwaway machine"
+# The job ends after 120 minutes. This leaves time to print what went wrong.
+ALL_SECONDS = 108 * 60
+EVIDENCE_SECONDS = 8 * 60
+QUEUED, RUNNING = 2, 4  # Task Scheduler's own numbers for a task's state
 CONHOST = r"C:\Windows\System32\conhost.exe"
-# The scheduler's own interface: faster than the cmdlets, and its error codes aren't translated.
-COM = "$s=New-Object -ComObject Schedule.Service;$s.Connect();$f=$s.GetFolder('\\');"
-CAUGHT = (
-    "}catch{$e=$_.Exception.GetBaseException();'failed {0:X8} {1}' -f $e.HResult,$e.Message;exit 9}"
-)
-INTERACTIVE, S4U = 3, 2
-PUBLIC = r"C:\Users\Public"
+HEADLESS = r"--headless C:\Windows\System32\wsl.exe -d "
+JUMP_MINUTES = 10
+LOG = "embeddington-update.log"
+RAN = "stub-ran.txt"
+STUB_SAYS = "the stand-in says hello"
+PLAIN = "plain"
+FOLDERS = {
+    PLAIN: "plain stand-in",
+    "odd": "a b'c\"d & %TEMP% $(Arg0) \u00e9\\",
+}
+# The time of the old crontab line, which the move has to keep.
+OLD_TIME = "03:30"
+
+WSL_CONF = f"[boot]\nsystemd=true\n\n[user]\ndefault={USER}\n"
+NO_INTEROP = "\n[interop]\nenabled=false\n"
+
+# Ubuntu looks for updates by itself right after its first start, and holds apt's locks then.
+APT = """export DEBIAN_FRONTEND=noninteractive
+get() {
+  for n in 1 2 3; do
+    apt-get -y -q -o DPkg::Lock::Timeout=300 "$@" && return 0
+    sleep 20
+  done
+  return 1
+}
+get update
+get install --no-install-recommends """
+
+TASKS = """$ErrorActionPreference='Stop'
+$s=New-Object -ComObject Schedule.Service;$s.Connect();$f=$s.GetFolder('\\')
+foreach($t in $f.GetTasks(1)){if($t.Name -like 'embeddington*'){
+$n=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($t.Name))
+$x=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($t.Xml))
+$w='emb-task {0} {1} {2} {3:s} {4} {5}'
+$w -f $n,[int]$t.State,$t.LastTaskResult,$t.LastRunTime,$t.Enabled,$x}}
+'emb-end'"""
+ENABLE = """$ErrorActionPreference='Stop'
+$s=New-Object -ComObject Schedule.Service;$s.Connect();$f=$s.GetFolder('\\')
+foreach($t in $f.GetTasks(1)){if($t.Name -like 'embeddington update*'){$t.Enabled=$%s}}"""
+EVENTS = """Get-WinEvent -LogName Microsoft-Windows-TaskScheduler/Operational -MaxEvents 400 |
+Where-Object {$_.Message -like '*embeddington*'} | Select-Object -First 30 |
+ForEach-Object {'{0:T} {1} {2}' -f $_.TimeCreated,$_.Id,($_.Message -replace '\\s+',' ')}"""
 
 
-def fact(name, value):
-    """Print one answer, on one line."""
-    print(f"FACT {name}: {' | '.join(str(value).split(chr(10)))[:900]}", flush=True)
+class Wrong(Exception):
+    """Something isn't as it has to be. The text says what."""
 
 
-def run(argv, *, timeout=300):
-    """Run a command; return (exit code, output), with a timeout as code 124."""
-    # The runner's PowerShell 7 hands its module folder on, which Windows PowerShell can't use.
-    env = {key: value for key, value in os.environ.items() if key.upper() != "PSMODULEPATH"}
-    try:
-        res = subprocess.run(argv, capture_output=True, timeout=timeout, env=env)
-    except subprocess.TimeoutExpired:
-        return 124, "timed out"
-    except OSError as err:
-        return 127, str(err)
-    text = (res.stdout + res.stderr).replace(b"\0", b"").decode("utf-8", "replace")
-    return res.returncode, text.replace("\r", "").strip()
+def ok(what):
+    """Print one thing that is proven."""
+    print(f"OK {what}", flush=True)
 
 
-def encoded(script):
-    """A PowerShell script as ``-EncodedCommand`` takes it."""
-    quiet = "$ProgressPreference='SilentlyContinue';" + script
-    return base64.b64encode(quiet.encode("utf-16-le")).decode()
+def note(text):
+    """Print something worth knowing that proves nothing."""
+    print(f"  {text}", flush=True)
 
 
-def windows(script, **kw):
-    """Run PowerShell on the Windows side."""
-    return run(["powershell.exe", "-NoProfile", "-EncodedCommand", encoded(script)], **kw)
+def expect(got, wanted, what):
+    """Say that ``what`` is proven when ``got`` is ``wanted``, else raise `Wrong`."""
+    if got != wanted:
+        raise Wrong(f"{what}: expected {wanted!r}, got {got!r}")
+    ok(what)
 
 
-def inside(*argv, user=USER):
-    """Run a command in the distribution."""
-    return run(["wsl.exe", "-d", DISTRO, "-u", user, "--exec", *argv])
+# --- Who may run this ---------------------------------------------------------------------------
 
 
-def from_inside(script):
-    """Run PowerShell the way the installer would have to: from inside the distribution."""
-    return inside(POWERSHELL, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded(script))
+def refusal(env, system):
+    """Why the Windows side must not run here, or None on GitHub's own Windows machines.
 
+    Args:
+        env: The environment.
+        system: What `os.name` says.
 
-def task_xml(command, arguments, *, when, logon="InteractiveToken"):
-    """A daily task like the one the installer would make."""
-    return f"""<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-<Triggers><CalendarTrigger><StartBoundary>{when:%Y-%m-%dT%H:%M:00}</StartBoundary>
-<ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger></Triggers>
-<Principals><Principal id="Author"><LogonType>{logon}</LogonType>
-<RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
-<Settings><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-<StartWhenAvailable>true</StartWhenAvailable>
-<ExecutionTimeLimit>PT12H</ExecutionTimeLimit></Settings>
-<Actions Context="Author"><Exec><Command>{escape(command)}</Command>
-<Arguments>{escape(arguments)}</Arguments></Exec></Actions></Task>"""
-
-
-def put(name, xml, logon=INTERACTIVE):
-    """A script that registers a task."""
+    Returns:
+        A sentence, or None.
+    """
+    hosted = (
+        env.get("GITHUB_ACTIONS") == "true" and env.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    )
+    if hosted and system == "nt":
+        return None
     return (
-        f"$ErrorActionPreference='Stop';try{{{COM}"
-        f"$f.RegisterTask('{name}',@'\n{xml}\n'@,6,$null,$null,{logon})|Out-Null;'registered'"
-        f"{CAUGHT}"
+        "This turns the clock and deletes embeddington's data at the end, so it runs on GitHub's "
+        "own Windows machines only. Nothing was done."
     )
 
 
-def state(name):
-    """What Task Scheduler says about a task."""
-    return windows(
-        f"try{{{COM}$t=$f.GetTask('{name}');"
-        f'"state=$($t.State) result=$($t.LastTaskResult) last=$($t.LastRunTime)"{CAUGHT}'
-    )[1]
+def refusal_inside(mark=MARK, version=Path("/proc/version"), owner=0):
+    """Why the part inside the distribution must not run here, or None where it may.
 
+    Args:
+        mark: The file that the Windows side writes as root.
+        version: Where Linux says what it is.
+        owner: Who the mark has to belong to.
 
-def write(path, text):
-    """Put a file into the distribution."""
-    data = base64.b64encode(text.encode()).decode()
-    inside("bash", "-c", f"echo {data} | base64 -d > '{path}'")
-
-
-def make_distro():
-    """Install the distribution with an ordinary user, as people have it."""
-    run(["wsl.exe", "--install", DISTRO, "--no-launch"], timeout=1200)
-    code, said = inside("sh", "-c", f"useradd -m -s /bin/bash {USER} && id {USER}", user="root")
-    fact("user", f"{code} {said}")
-    if code:
-        sys.exit("The distribution can't be used, so nothing can be measured.")
-    inside("sh", "-c", f"printf '\\n[user]\\ndefault={USER}\\n' >> /etc/wsl.conf", user="root")
-    run(["wsl.exe", "--terminate", DISTRO])
-
-
-def watch(label, launcher, arguments, *, wait):
-    """Register a task for soon, stop WSL2, and say how the task went."""
-    when = datetime.now() + timedelta(seconds=100)
-    xml = task_xml(launcher, arguments, when=when)
-    fact(f"{label} registered", from_inside(put(f"emb-{label}", xml)))
-    run(["wsl.exe", "--shutdown"])
-    time.sleep(max(0, (when - datetime.now()).total_seconds()) + wait)
-    fact(f"{label} state", state(f"emb-{label}"))
-
-
-def odd_path():
-    """A folder name with everything in it; then the same without a console window."""
-    folder = "/home/tester/a b'c %TEMP% $(Arg0) & d\u00e9"
-    inside("mkdir", "-p", folder)
-    quoted = "'" + folder.replace("'", "'\"'\"'") + "'"
-    command = f"cd {quoted} && {{ pwd; echo $WSL_DISTRO_NAME; tty; env; }} > odd.txt 2>&1; exit 5"
-    words = ["-d", DISTRO, "--exec", "/bin/sh", "-c", command]
-    look = 'cd /home/tester; ls; for f in */odd.txt; do grep -v \'^PATH=\' "$f"; rm "$f"; done'
-    watch("odd", WSL, subprocess.list2cmdline(words), wait=20)
-    fact("odd wrote", inside("bash", "-c", look))
-    watch("headless", CONHOST, subprocess.list2cmdline(["--headless", WSL, *words]), wait=20)
-    fact("headless wrote", inside("bash", "-c", look))
-
-
-def reading():
-    """How fast and how clearly a task reads from inside, there and not there."""
-    for what, name in (("there", "emb-odd"), ("missing", "no-such")):
-        started = time.monotonic()
-        fact(f"read {what}", from_inside(f"try{{{COM}$f.GetTask('{name}').Xml{CAUGHT}"))
-        fact(f"read {what} seconds", round(time.monotonic() - started, 1))
-        started = time.monotonic()
-        fact(f"schtasks {what}", inside(SCHTASKS, "/query", "/xml", "/tn", name))
-        fact(f"schtasks {what} seconds", round(time.monotonic() - started, 1))
-    gone = f"try{{{COM}$f.DeleteTask('emb-odd',0);'deleted'{CAUGHT}"
-    fact("delete", from_inside(gone))
-    fact("delete again", from_inside(gone))
-
-
-def renews_itself():
-    """A task whose own run registers it anew: does that run go on to its end?"""
-    when = datetime.now() + timedelta(hours=3)
-    script = encoded(put("emb-renew", task_xml(WSL, "--version", when=when)))
-    write(
-        "/home/tester/renew.sh",
-        f"cd; {POWERSHELL} -NoProfile -EncodedCommand {script} > renew.txt 2>&1\n"
-        "sleep 20; echo went on >> renew.txt; exit 3\n",
+    Returns:
+        A sentence, or None.
+    """
+    try:
+        marked = mark.read_text().strip() == MARK_TEXT and mark.stat().st_uid == owner
+        if marked and "microsoft" in version.read_text().lower():
+            return None
+    except (OSError, UnicodeDecodeError):
+        pass
+    return (
+        "This part is started by scripts/ci_wsl_nightly.py itself, in a distribution it made on a "
+        "throwaway machine. Nothing was done."
     )
-    watch("renew", WSL, f"-d {DISTRO} --exec /bin/sh /home/tester/renew.sh", wait=50)
-    fact("renew wrote", inside("cat", "/home/tester/renew.txt"))
 
 
-def ordinary_user():
-    """Whether someone who isn't an administrator may make such tasks for themselves."""
-    password = f"Aa1!{secrets.token_hex(5)}"  # longer than 14 characters, `net user` asks back
-    made = (
-        f"net user plain '{password}' /add | Out-Null; $LASTEXITCODE;"
-        "'administrator: ' + ((net localgroup Administrators) -contains 'plain')"
-    )
-    fact("ordinary user", windows(made, timeout=60))
-    for name, logon in (("InteractiveToken", INTERACTIVE), ("S4U", S4U)):
-        when = datetime.now() + timedelta(hours=5)
-        script = put(f"plain-{name}", task_xml(WSL, "--version", when=when, logon=name), logon)
-        with open(rf"{PUBLIC}\t.ps1", "w", encoding="utf-8-sig") as file:
-            file.write(f"whoami; {script}")
-        code, said = windows(
-            f"$p=ConvertTo-SecureString '{password}' -AsPlainText -Force;"
-            "$c=New-Object System.Management.Automation.PSCredential('plain',$p);"
-            "$r=Start-Process powershell.exe -Credential $c -WorkingDirectory C:\\ -PassThru "
-            f"-RedirectStandardOutput {PUBLIC}\\{name}.txt -ArgumentList "
-            f"'-NoProfile -NonInteractive -ExecutionPolicy Bypass -File {PUBLIC}\\t.ps1';"
-            f"$r.WaitForExit(60000); Get-Content {PUBLIC}\\{name}.txt",
-            timeout=120,
+# --- Reading what Windows prints ----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Task:
+    """One of embeddington's tasks, as Task Scheduler tells of it.
+
+    Attributes:
+        name: Its name.
+        state: `RUNNING` and so on.
+        result: The exit code of its last run. With ``conhost --headless`` always 0.
+        last: When it last started, as text; something from 1999 or before when it never did.
+        enabled: False when somebody turned it off.
+        xml: What it is made of.
+    """
+
+    name: str
+    state: int
+    result: int
+    last: str
+    enabled: bool
+    xml: str
+
+    @property
+    def going(self):
+        """Whether it runs, or is about to."""
+        return self.state in (QUEUED, RUNNING)
+
+    @property
+    def action(self):
+        """The program it starts, and the program's arguments."""
+        root = ET.fromstring(self.xml)
+        return root.findtext(".//{*}Command") or "", root.findtext(".//{*}Arguments") or ""
+
+    def __str__(self):
+        on = "on" if self.enabled else "off"
+        return f"{self.name}: {on}, state {self.state}, result {self.result}, last {self.last}"
+
+
+def read_tasks(said):
+    """The tasks in what the `TASKS` script printed.
+
+    Raises:
+        Wrong: The script didn't get to its end, so a task may be missing.
+    """
+    lines = said.splitlines()
+    if "emb-end" not in (line.strip() for line in lines):
+        raise Wrong(f"Task Scheduler's list can't be read: {said[-1500:]}")
+    found = []
+    for line in lines:
+        if not line.startswith("emb-task "):
+            continue
+        parts = re.fullmatch(r"emb-task (\S+) (\d+) (-?\d+) (\S*) (True|False) (\S+)", line.strip())
+        if not parts:
+            raise Wrong(f"a line of Task Scheduler's list can't be read: {line}")
+        name, state, result, last, enabled, xml = parts.groups()
+        found.append(
+            Task(_text(name), int(state), int(result), last, enabled == "True", _text(xml))
         )
-        fact(f"ordinary user {name}", f"{code} {said[-500:]}")
+    return found
 
 
-def missed():
-    """A start that the clock jumps over, as sleep does: is it made up for?"""
-    when = datetime.now() + timedelta(minutes=4)
-    xml = task_xml(r"C:\Windows\System32\cmd.exe", "/c exit 5", when=when)
-    fact("missed registered", windows(put("emb-missed", xml)))
-    fact("clock", windows("Set-Date (Get-Date).AddMinutes(10)"))
-    said = ""
-    for minute in range(14):
-        time.sleep(60)
-        said = f"after {minute + 1} min {state('emb-missed')}"
-        if "result=5" in said:
-            break
-    fact("missed", said)
-    windows("Set-Date (Get-Date).AddMinutes(-10)")
+def _text(encoded):
+    return base64.b64decode(encoded).decode("utf-8")
 
 
-def main():
-    """Measure everything, one after the other: two at once would start WSL2 for each other."""
-    if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.name != "nt":
-        sys.exit("This runs on GitHub's own Windows machines only.")
-    make_distro()
-    ordinary_user()
-    odd_path()
-    reading()
-    renews_itself()
-    missed()
+def has_distro(said):
+    """Whether `DISTRO` is a line of what ``wsl --list --quiet`` printed."""
+    return DISTRO in (line.strip() for line in said.splitlines())
+
+
+def soon(now, seconds):
+    """The first whole minute that is at least ``seconds`` after ``now``."""
+    at = now + timedelta(seconds=seconds)
+    whole = at.replace(second=0, microsecond=0)
+    return whole if whole == at else whole + timedelta(minutes=1)
+
+
+def mounted(path):
+    """Where WSL2 shows a folder on a Windows drive: ``D:\\a\\b`` is ``/mnt/d/a/b``."""
+    path = PureWindowsPath(path)
+    if not re.fullmatch("[A-Za-z]:", path.drive):
+        raise Wrong(f"{path} isn't on a Windows drive")
+    return "/".join(["/mnt", path.drive[0].lower(), *path.parts[1:]])
+
+
+def decoded(raw):
+    """What a Windows program printed, as text: wsl.exe's own messages can be UTF-16."""
+    return raw.replace(b"\0", b"").decode("utf-8", "replace").replace("\r", "").strip()
+
+
+# --- The Windows side ---------------------------------------------------------------------------
+
+
+class Computer:
+    """The Windows computer: every command goes through `run`."""
+
+    def __init__(self, env, sleep=time.sleep):
+        env = dict(env)
+        self.ps7 = env  # with the module folders that PowerShell 7 hands on
+        modules = next((key for key in env if key.upper() == "PSMODULEPATH"), "PSModulePath")
+        if "powershell\\7" not in env.get(modules, "").lower():
+            own = r"C:\Program Files\PowerShell\7\Modules"
+            self.ps7 = {**env, modules: f"{own};{env.get(modules, '')}".rstrip(";")}
+        self.env = {key: value for key, value in env.items() if key != modules}
+        self.sleep = sleep
+        self.deadline = time.monotonic() + ALL_SECONDS
+
+    def run(self, argv, *, limit=300, good=(0,), shown=None, live=False, env=None, quiet=False):
+        """Run a command and return what it printed.
+
+        Args:
+            argv: The command.
+            limit: The seconds it may take; never more than the whole test has left.
+            good: The exit codes that are fine; None for all.
+            shown: How the log names it. Default: as it is.
+            live: Its output goes straight to the log, and "" is returned.
+            env: Its environment. Default: this process's, without PowerShell 7's folders.
+            quiet: Leave the command out of the log.
+
+        Returns:
+            stdout and stderr together.
+
+        Raises:
+            Wrong: It didn't start, took too long, or ended with another exit code.
+        """
+        shown = shown or subprocess.list2cmdline(argv)
+        if not quiet:
+            print(f"  $ {shown}", flush=True)
+        limit = max(1, min(limit, self.deadline - time.monotonic()))
+        # A file, not a pipe: what a stopped wsl.exe leaves behind would hold a pipe open.
+        with tempfile.TemporaryFile() as out:
+            where = {} if live else {"stdout": out, "stderr": subprocess.STDOUT}
+            code = None
+            try:
+                code = subprocess.run(argv, timeout=limit, env=env or self.env, **where).returncode
+            except subprocess.TimeoutExpired:
+                pass
+            except OSError as err:
+                raise Wrong(f"`{shown}` didn't start: {err}") from None
+            out.seek(0)
+            said = decoded(out.read())
+        tail = "its output is above" if live else said[-3000:] or "it printed nothing"
+        if code is None:
+            raise Wrong(f"`{shown}` took more than {limit:.0f} seconds: {tail}")
+        if good is not None and code not in good:
+            raise Wrong(f"`{shown}` ended with exit code {code}: {tail}")
+        return said
+
+    def powershell(self, script, what, **how):
+        """Run a script in Windows PowerShell; ``what`` names it in the log."""
+        quiet = "$ProgressPreference='SilentlyContinue';" + script
+        encoded = base64.b64encode(quiet.encode("utf-16-le")).decode()
+        argv = ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]
+        return self.run(argv, shown=f"PowerShell: {what}", **{"limit": 120, **how})
+
+    def shell(self, user, script, what, **how):
+        """Run a bash script in the distribution. It stops at its first failure."""
+        note(f"as {user}, {what}:")
+        for line in script.splitlines():
+            note(f"  | {line}")
+        # As base64 in a file: no quoting on the way, and the script isn't on its own stdin.
+        file = f"/tmp/ci-{user}.sh"
+        text = base64.b64encode(script.encode()).decode()
+        command = f"echo {text} | base64 -d > {file} && bash -eu {file}"
+        return self.run([*_wsl(user), "sh", "-c", command], shown=f"wsl, as {user}: {what}", **how)
+
+    def step(self, name, *words, limit=300, ps7=False):
+        """Run one step of this file inside the distribution, its output straight to the log."""
+        script = f"{SOURCE}/scripts/ci_wsl_nightly.py"
+        argv = [*_wsl(USER), "python3", "-u", script, "--inside", name, *words]
+        self.run(argv, limit=limit, live=True, env=self.ps7 if ps7 else None)
+
+    def tasks(self, quiet=False):
+        """Embeddington's tasks in Task Scheduler."""
+        return read_tasks(self.powershell(TASKS, "list embeddington's tasks", quiet=quiet))
+
+    def task(self, quiet=False):
+        """The one task there has to be."""
+        found = self.tasks(quiet)
+        if len(found) != 1:
+            raise Wrong(f"there should be one embeddington task: {[str(one) for one in found]}")
+        if not quiet:
+            note(str(found[0]))
+        return found[0]
+
+    def turn(self, on):
+        """Turn our task on or off, as a person does in Task Scheduler."""
+        self.powershell(ENABLE % ("true" if on else "false"), f"turn the task {_on(on)}")
+        if self.task().enabled is not on:
+            raise Wrong(f"Windows didn't turn the task {_on(on)}")
+
+    def awake(self):
+        """Whether the distribution runs. Asking doesn't start it."""
+        return has_distro(self.run(["wsl.exe", "--list", "--running", "--quiet"], good=None))
+
+    def stop_wsl(self):
+        """Stop WSL2, as closing everything does in time."""
+        self.run(["wsl.exe", "--shutdown"], limit=120)
+        for _ in range(10):
+            if not self.awake():
+                return
+            self.sleep(3)
+        raise Wrong("WSL2 still runs after it was stopped")
+
+    def wait(self, what, over, limit):
+        """Ask for the task until ``over(task)``, and return it. Raises `Wrong` after ``limit``."""
+        end, seen = time.monotonic() + limit, None
+        while True:
+            task = self.task(quiet=True)
+            if str(task) != seen:
+                seen = str(task)
+                note(seen)
+            if over(task):
+                return task
+            if time.monotonic() > end:
+                raise Wrong(f"{what} within {limit} seconds: {task}")
+            self.sleep(10)
+
+    def see_it_run(self, when, limit):
+        """Stop WSL2, and wait until Windows has run the task at ``when`` and it is over."""
+        before = self.task()
+        self.stop_wsl()
+        left = (when - datetime.now()).total_seconds()
+        if left < 5:
+            raise Wrong("getting ready took too long: the task's time has come already")
+        self.sleep(left - 5)
+        if self.awake():
+            raise Wrong("something else started WSL2 before the task did")
+        self.see_it_end(before, 180, limit)
+
+    def see_it_end(self, before, starts, limit):
+        """Wait for a run that is newer than ``before``, and for its end."""
+        began = time.monotonic()
+        self.wait("the task didn't start", lambda task: task.last != before.last, starts)
+        note(f"it started; waited {time.monotonic() - began:.0f} s")
+        self.wait("the task didn't end", lambda task: not task.going, limit)
+        note(f"it ended; waited {time.monotonic() - began:.0f} s")
+
+
+def _on(on):
+    return "on" if on else "off"
+
+
+def _wsl(user):
+    return ["wsl.exe", "-d", DISTRO, "-u", user, "--cd", "/", "--exec"]
+
+
+def _free():
+    for drive in ("C:\\", "D:\\"):
+        try:
+            note(f"free on {drive} {shutil.disk_usage(drive).free // 2**30} GB")
+        except OSError:
+            note(f"there is no {drive}")
+
+
+def no_tasks(pc, what):
+    """Embeddington has no task in Windows."""
+    expect([str(task) for task in pc.tasks()], [], what)
+
+
+def make_distro(pc):
+    """Make the distribution, with an ordinary user and the commit under test."""
+    _free()
+    if pc.tasks():
+        raise Wrong("there is an embeddington task on this computer already")
+    if has_distro(pc.run(["wsl.exe", "--list", "--quiet"], good=None)):
+        raise Wrong(f"there is a distribution {DISTRO} on this computer already")
+    # So that a fault later on shows what Task Scheduler did.
+    log = "Microsoft-Windows-TaskScheduler/Operational"
+    pc.run(["wevtutil.exe", "set-log", log, "/enabled:true", "/quiet:true"], good=None)
+    # WSL2 takes half of the memory by itself, which is little for two databases.
+    Path.home().joinpath(".wslconfig").write_text("[wsl2]\nmemory=12GB\n", encoding="ascii")
+    pc.run(["wsl.exe", "--install", DISTRO, "--no-launch"], limit=1200)
+    _wsl_conf(
+        pc,
+        WSL_CONF,
+        f"useradd -m -s /bin/bash {USER}\necho '{MARK_TEXT}' > {MARK}\nchmod 644 {MARK}\n",
+    )
+    pc.stop_wsl()
+    packages = "python3-rich python3-venv git cron curl ca-certificates"
+    pc.shell("root", f"{APT}{packages}", "get the small packages", limit=900)
+    first = pc.shell(
+        USER, "cat /proc/1/comm; id; python3 --version; wslpath -w /", "look around", limit=120
+    )
+    note(" | ".join(first.splitlines()))
+    if "systemd" not in first.splitlines():  # a warning of wsl.exe can come before it
+        raise Wrong("the distribution doesn't run systemd")
+    _copy_source(pc)
+    ok("a distribution with an ordinary user and systemd")
+
+
+def _wsl_conf(pc, text, first=""):
+    pc.shell("root", f"{first}cat > /etc/wsl.conf <<'END'\n{text}END\n", "write /etc/wsl.conf")
+
+
+def _copy_source(pc):
+    """Put the commit under test into the distribution, with Linux' line endings."""
+    commit = pc.run(["git", "-C", str(CHECKOUT), "rev-parse", "HEAD"]).splitlines()[-1]
+    # The checkout belongs to somebody else there, and git wants to be told that it's fine. A
+    # file of its own, so that the install that is tested doesn't see it.
+    script = f"""printf '[safe]\\n\\tdirectory = *\\n' > {HOME}/ci-gitconfig
+export GIT_CONFIG_GLOBAL={HOME}/ci-gitconfig
+git init -q --bare {SOURCE}.git
+git -C {SOURCE}.git fetch -q --update-shallow "file://{mounted(CHECKOUT)}" HEAD:refs/heads/main
+git -C {SOURCE}.git symbolic-ref HEAD refs/heads/main
+git clone -q file://{SOURCE}.git {SOURCE}
+git -C {SOURCE} rev-parse HEAD
+"""
+    said = pc.shell(USER, script, "copy the commit under test", limit=600)
+    if said.splitlines()[-1:] != [commit]:
+        raise Wrong(f"the distribution has another commit than {commit}: {said[-500:]}")
+
+
+def our_task(pc):
+    """Make, read, renew and delete the task, with and without PowerShell 7's folders."""
+    pc.step("task", "Windows PowerShell's own folders")
+    no_tasks(pc, "Windows has no task left after that")
+    pc.step("task", "PowerShell 7's module folders", ps7=True)
+    no_tasks(pc, "Windows has no task left after that either")
+
+
+def turned_off(pc):
+    """A task that is turned off in Windows reads as off, and nobody turns it on again."""
+    pc.step("stub", PLAIN, "05:43")
+    pc.turn(False)
+    pc.step("reads-off")
+    expect(pc.task().enabled, False, "an unattended renewal leaves a turned-off task off")
+    pc.step("remove-task")
+    no_tasks(pc, "a turned-off task can be deleted")
+
+
+def no_interop(pc):
+    """Where Linux can't start Windows programs, cron takes over and nothing breaks."""
+    _wsl_conf(pc, WSL_CONF + NO_INTEROP)
+    pc.stop_wsl()
+    pc.step("no-interop")
+    no_tasks(pc, "without Windows programs, no task was made")
+    _wsl_conf(pc, WSL_CONF)
+    pc.stop_wsl()
+    pc.step("interop-back")
+
+
+def _headless(task):
+    program, arguments = task.action
+    note(f"it starts: {program} {arguments}")
+    if program != CONHOST or not arguments.startswith(HEADLESS):
+        raise Wrong("the task's action isn't the one without a console window")
+
+
+def _stub_runs(pc, kind, what):
+    when = soon(datetime.now(), 90)
+    pc.step("stub", kind, f"{when:%H:%M}")
+    _headless(pc.task())
+    pc.see_it_run(when, limit=180)
+    pc.step("ran", kind)
+    ok(what)
+
+
+def headless(pc):
+    """With WSL2 stopped, the task starts it and its command really runs."""
+    _stub_runs(pc, PLAIN, "with WSL2 stopped, the headless task starts it and runs the command")
+
+
+def odd_folder(pc):
+    """The same from a folder with every awkward sign in its name."""
+    _stub_runs(pc, "odd", f"a folder named {FOLDERS['odd']} runs")
+
+
+def missed(pc):
+    """A start that the clock jumps over, as sleep does, is made up for."""
+    when = soon(datetime.now(), 150)
+    pc.step("stub", PLAIN, f"{when:%H:%M}")
+    before = pc.task()
+    pc.stop_wsl()
+    if datetime.now() >= when:
+        raise Wrong("getting ready took too long: the task's time has come already")
+    _turn_clock(pc, JUMP_MINUTES)
+    try:
+        if datetime.now() <= when:
+            raise Wrong("the clock didn't jump over the task's time")
+        pc.see_it_end(before, 14 * 60, 180)
+    finally:
+        _turn_clock(pc, -JUMP_MINUTES)
+    pc.step("ran", PLAIN)
+    ok("a start that the clock jumped over is made up for")
+    # Its last run is in the future now. The next one is made anew.
+    pc.step("remove-task")
+    no_tasks(pc, "no task is left from the cheap proofs")
+
+
+def _turn_clock(pc, minutes):
+    now = pc.powershell(
+        f"$ErrorActionPreference='Stop';Set-Date (Get-Date).AddMinutes({minutes}) | Out-Null;"
+        "'{0:s}' -f (Get-Date)",
+        f"turn the clock by {minutes} minutes",
+    )
+    note(f"Windows' clock says {now}")
+
+
+def container_runtime(pc):
+    """Docker Engine from Ubuntu's own packages, started by systemd, for the ordinary user."""
+    packages = "docker.io docker-compose-v2 docker-buildx"
+    pc.shell(
+        "root",
+        f"{APT}{packages}\nusermod -aG docker {USER}\nsystemctl enable docker\n",
+        "get the container runtime",
+        limit=1200,
+    )
+    pc.stop_wsl()
+    pc.step("runtime")
+
+
+def install(pc):
+    """Install from the commit under test, and approve the nightly update in a terminal."""
+    pc.step("install", limit=70 * 60)
+    _free()
+    no_tasks(pc, "the install made no task before a person approved it")
+    pc.step("approve", limit=600)
+    _headless(pc.task())
+    ok("the approved task is in Windows' Task Scheduler")
+
+
+def night(pc):
+    """One nightly update that Windows starts while WSL2 is stopped."""
+    when = soon(datetime.now(), 240)
+    pc.step("before-night", f"{when:%H:%M}", limit=180)
+    pc.see_it_run(when, limit=45 * 60)
+    pc.step("after-night", f"{when:%H:%M}", limit=1200)
+    _headless(pc.task())
+    ok("after that run the task is still there")
+
+
+def stays_off(pc):
+    """A real unattended update leaves a task alone that was turned off in Windows."""
+    pc.turn(False)
+    pc.step("update-while-off", limit=1800)
+    expect(pc.task().enabled, False, "a real unattended update leaves a turned-off task off")
+    pc.turn(True)
+
+
+def move(pc):
+    """Turn the update off, go back to an old crontab line, and move it to Windows."""
+    pc.step("turn-off", limit=600)
+    no_tasks(pc, "turning the nightly update off deletes the task")
+    pc.step("move", limit=2400)
+    task = pc.task()
+    _headless(task)
+    if not task.enabled or f"T{OLD_TIME}:00" not in task.xml:
+        raise Wrong(f"the moved task doesn't run at {OLD_TIME}")
+    ok("the move made the task at the old line's time")
+
+
+def uninstall(pc):
+    """Uninstall with the data: no task is left."""
+    pc.step("uninstall", limit=1200)
+    no_tasks(pc, "after the uninstall Windows has no embeddington task")
+
+
+CHEAP = [
+    ("the distribution", make_distro),
+    ("our task", our_task),
+    ("turned off", turned_off),
+    ("no interop", no_interop),
+    ("headless", headless),
+    ("odd folder", odd_folder),
+    ("missed start", missed),
+]
+REAL = [
+    ("container runtime", container_runtime),
+    ("install", install),
+    ("one night", night),
+    ("stays off", stays_off),
+    ("move from cron", move),
+    ("uninstall", uninstall),
+]
+
+
+def evidence(pc):
+    """Print what is known after a fault. Nothing here can fail the run a second time."""
+    pc.deadline = time.monotonic() + EVIDENCE_SECONDS
+
+    def show(what, ask):
+        print(f"-- {what}", flush=True)
+        try:
+            print(ask() or "(nothing)", flush=True)
+        except Exception as err:  # noqa: BLE001 - the fault itself is what counts
+            print(f"(can't be had: {err})", flush=True)
+
+    def tasks():
+        return "\n".join(f"{task}\n{task.xml}" for task in pc.tasks())
+
+    # WSL2 last: looking into it starts it.
+    show("the distributions", lambda: pc.run(["wsl.exe", "-l", "-v"], good=None, limit=60))
+    show("embeddington's tasks", tasks)
+    show("what Task Scheduler did", lambda: pc.powershell(EVENTS, "events", good=None))
+    show("free space", _free)
+    show("inside the distribution", lambda: pc.step("evidence", limit=300))
+
+
+def prove(pc, steps):
+    """Run the steps and stop at the first that isn't right.
+
+    Args:
+        pc: The `Computer`.
+        steps: Names and functions.
+
+    Returns:
+        The exit code.
+    """
+    start = time.monotonic()
+    for name, step in steps:
+        print(f"== {name} (after {(time.monotonic() - start) / 60:.1f} min)", flush=True)
+        try:
+            step(pc)
+        except Exception as err:  # noqa: BLE001 - whatever it is, the evidence has to be shown
+            if not isinstance(err, Wrong):
+                traceback.print_exc(file=sys.stdout)
+            print(f"FAIL {name}: {err}", flush=True)
+            evidence(pc)
+            return 1
+    print(f"== all done after {(time.monotonic() - start) / 60:.1f} min", flush=True)
+    return 0
+
+
+# --- Inside the distribution --------------------------------------------------------------------
+
+
+def _full_install():
+    """The other test's tools. Only Linux can import them."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import ci_full_install
+
+    return ci_full_install
+
+
+def _product():
+    """The product's scheduler code and its way to run a command, from the commit under test."""
+    sys.path.insert(0, str(CHECKOUT))
+    from installer import schedule, windows_task
+    from installer.runner import run
+
+    return windows_task, schedule, run
+
+
+def make_stub(home, kind):
+    """Make a folder like an install, with a stand-in for the update that writes what it sees.
+
+    Args:
+        home: The home folder.
+        kind: A key of `FOLDERS`.
+
+    Returns:
+        The folder.
+    """
+    folder = Path(home) / FOLDERS[kind]
+    program = folder / ".venv" / "bin" / "embeddington-setup"
+    program.parent.mkdir(parents=True, exist_ok=True)
+    (folder / "consumer").mkdir(exist_ok=True)
+    (folder / "consumer" / ".env").write_text("CI_STUB=from-the-env-file\n")
+    program.write_text(
+        f'#!/bin/sh\n{{ pwd -P; echo "$*"; echo "$CI_STUB"; }} > "$HOME/{RAN}"\necho {STUB_SAYS}\n'
+    )
+    program.chmod(0o755)
+    return folder
+
+
+def check_stub(home, kind):
+    """Look that the stand-in ran as the update would, and clear what it left.
+
+    Raises:
+        Wrong: It didn't run, or saw something else.
+    """
+    home = Path(home)
+    ran, log = home / RAN, home / LOG
+    said = log.read_text(errors="replace") if log.exists() else "(there is no log)"
+    if not ran.exists():
+        raise Wrong(f"the command didn't run; its log says: {said[-2000:]}")
+    saw = ran.read_text(errors="replace").splitlines()
+    wanted = [str((home / FOLDERS[kind]).resolve()), "--yes", "from-the-env-file"]
+    if saw != wanted:
+        raise Wrong(f"the command ran with {saw}, not {wanted}")
+    if STUB_SAYS not in said:
+        raise Wrong(f"what the command printed isn't in its log: {said[-2000:]}")
+    ran.unlink()
+    log.unlink()
+
+
+def in_task(label):
+    """Every change to our task, one after the other, through the product's own code."""
+    windows_task, _, run = _product()
+    folder = make_stub(Path.home(), PLAIN)
+    asked = "[Console]::Out.WriteLine($env:PSModulePath)"
+    encoded = base64.b64encode(asked.encode("utf-16-le")).decode()
+    seen = run(
+        [windows_task.POWERSHELL, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        stdin_devnull=True,
+        errors="replace",
+    )
+    note(f"PowerShell looks for modules in: {seen.out.strip()}")
+
+    def same(got, wanted, what):
+        expect(got, wanted, f"{what} ({label})")
+
+    look, there = windows_task.look, windows_task.Look
+    began = time.monotonic()
+    same(look(run), there("absent", None), "a task that isn't there reads as absent")
+    note(f"that took {time.monotonic() - began:.1f} s")
+    same(windows_task.install(run, folder, time="05:43"), "installed", "the task is made")
+    same(look(run), there("there", "05:43"), "it is there, at its time")
+    same(windows_task.refresh(run, folder), "unchanged", "renewing it at once changes nothing")
+    same(windows_task.refresh(run, folder, time="05:44"), "refreshed", "it gets a new time")
+    same(look(run), there("there", "05:44"), "the new time is there")
+    same(windows_task.remove(run), "removed", "it is deleted")
+    same(look(run), there("absent", None), "it is gone")
+    same(windows_task.remove(run), "absent", "deleting it again finds nothing")
+
+
+def in_stub(kind, at):
+    """Make the task for a stand-in."""
+    windows_task, _, run = _product()
+    folder = make_stub(Path.home(), kind)
+    for name in (RAN, LOG):
+        (Path.home() / name).unlink(missing_ok=True)
+    if windows_task.install(run, folder, time=at) != "installed":
+        raise Wrong("the task for the stand-in wasn't made")
+    note(f"the task runs at {at}: {windows_task.command(folder)}")
+
+
+def in_ran(kind):
+    """Look what the stand-in saw."""
+    check_stub(Path.home(), kind)
+
+
+def in_reads_off():
+    """A turned-off task reads as off, and an unattended update's two ways leave it alone."""
+    from rich.console import Console
+
+    windows_task, schedule, run = _product()
+    folder, where = Path.home() / FOLDERS[PLAIN], {"platform": "wsl2"}
+    off = windows_task.Look("off", None)
+    expect(windows_task.look(run), off, "a task turned off in Windows reads as off")
+    expect(schedule.present(run, **where), False, "nothing counts as scheduled then")
+    expect(windows_task.refresh(run, folder), "absent", "a renewal passes it over")
+    offered = schedule.offer(Console(), run, folder, assume_yes=True, **where)
+    expect(offered, "skipped-unattended", "an unattended offer turns nothing on")
+    windows_task.forget()
+    expect(windows_task.look(run), off, "it still reads as off")
+
+
+def in_remove_task():
+    """Delete the stand-in's task."""
+    windows_task, _, run = _product()
+    expect(windows_task.remove(run), "removed", "the stand-in's task is deleted")
+
+
+def in_no_interop():
+    """Measure what starting a Windows program gives here, and that cron takes over."""
+    from rich.console import Console
+
+    windows_task, schedule, run = _product()
+    from installer.engine.context import this_platform
+
+    asked = [windows_task.POWERSHELL, "-NoProfile", "-Command", "exit 0"]
+    for how, argv in (("directly", asked), ("by sh", ["/bin/sh", "-c", shlex.join(asked)])):
+        try:
+            res = run(argv, timeout=60, errors="replace")
+            note(f"PowerShell {how}: exit code {res.rc}, {(res.err or res.out).strip()!r}")
+        except OSError as err:
+            note(f"PowerShell {how}: OSError {err.errno}, {err.strerror}")
+    formats = Path("/proc/sys/fs/binfmt_misc")
+    note(f"formats Linux can start: {sorted(one.name for one in formats.glob('*'))}")
+
+    where = {"platform": this_platform()}
+    folder = make_stub(Path.home(), PLAIN)
+    foreign = "0 5 1 1 * /usr/bin/true"
+    _write_crontab(run, f"{foreign}\n")
+    expect(where["platform"], "wsl2", "the product knows this for WSL2")
+    expect(windows_task.look(run).state, "no-windows", "it sees that Windows can't be asked")
+    expect(schedule.scheduler(run, **where), None, "nothing is scheduled yet")
+    made = schedule.install(run, folder, time="04:10", **where)
+    note(f"turning it on says: {made}")
+    expect(made in ("installed", "installed-cron-down"), True, "the update can be turned on")
+    expect(schedule.scheduler(run, **where), "cron", "cron runs it")
+    expect(schedule.installed_time(run, **where), "04:10", "at the time that was asked for")
+    renewed = schedule.refresh(Console(), run, folder, **where)
+    expect(renewed, "unchanged", "an update renews the crontab line without trouble")
+    expect(schedule.remove(run, **where), "removed", "it can be turned off")
+    left = run(["crontab", "-l"]).out.split("\n")
+    expect(foreign in left, True, "a line that isn't ours stays")
+    expect(any("embeddington" in line for line in left), False, "our line is gone")
+    run(["crontab", "-r"])
+
+
+def _write_crontab(run, text):
+    file = Path.home() / "ci-crontab"
+    file.write_text(text)
+    res = run(["crontab", str(file)])
+    if res.rc != 0:
+        raise Wrong(f"the crontab can't be written: {res.err}")
+
+
+def in_interop_back():
+    """With the setting gone, Windows answers again."""
+    windows_task, _, run = _product()
+    expect(windows_task.look(run).state, "absent", "with interop back, Windows answers again")
+
+
+# The real install.
+
+
+def _machine():
+    """The other test's machine, with the install in a folder with a space."""
+    ci = _full_install()
+    work = Path.home() / "ci-work"  # not /tmp, which a new start of WSL2 can empty
+    work.mkdir(exist_ok=True)
+    m = ci.Machine(SOURCE, os.environ, work)
+    m.clone = m.home / "My Files" / "embeddington"
+    return ci, m
+
+
+def _wait_for_runtime():
+    """Wait until the container runtime answers, which takes a moment after a start of WSL2."""
+    end = time.monotonic() + 180
+    while True:
+        res = subprocess.run(["docker", "info"], capture_output=True, text=True, timeout=120)
+        if res.returncode == 0:
+            return
+        if time.monotonic() > end:
+            raise Wrong(f"the container runtime doesn't answer: {res.stderr[-1500:]}")
+        time.sleep(3)
+
+
+def _well(ci, m):
+    """The health check, once the containers had time to start again with WSL2."""
+    end = time.monotonic() + 600
+    while True:
+        try:
+            return ci.check(m)
+        except ci.Wrong as err:
+            if time.monotonic() > end:
+                raise
+            note(f"not well yet: {err}")
+            time.sleep(20)
+
+
+def _scheduled(m):
+    """What ``embeddington status`` says about the schedule."""
+    return m.document(m.command, "status", "--json")["updates"]["schedule"]
+
+
+def _approve(m, proposal):
+    m.answer("y", m.command, "approve", proposal, timeout=300)
+
+
+def _waiting(m, kind):
+    """The id of the one change of this kind that waits for a person."""
+    found = m.document(m.command, "pending", "--json")["pending"]
+    ids = [one["id"] for one in found if one["kind"] == kind]
+    if len(ids) != 1:
+        raise Wrong(f"one {kind} should be waiting: {[one['id'] for one in found]}")
+    return ids[0]
+
+
+def good_result(doc, codes):
+    """Look that an install or update went well, and return its exit code.
+
+    Args:
+        doc: Its result document.
+        codes: The exit codes that are fine.
+
+    Raises:
+        Wrong: It didn't.
+    """
+    cards = [*doc.get("errors", []), *filter(None, [doc.get("error")])]
+    said = [f"{card['code']} {card['summary']}" for card in cards]
+    waiting = [one["title"] for one in doc.get("pending", [])]
+    note(f"exit code {doc.get('exit_code')}, waiting: {waiting}")
+    if said or doc.get("exit_code") not in codes or not doc.get("receipt"):
+        raise Wrong(f"exit code {doc.get('exit_code')}, errors {said}, waiting {waiting}")
+    return doc["exit_code"]
+
+
+def in_runtime():
+    """The container runtime answers the ordinary user after a start of WSL2."""
+    _wait_for_runtime()
+    for argv in (
+        ["docker", "version"],
+        ["docker", "compose", "version"],
+        ["docker", "buildx", "ls"],
+    ):
+        res = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+        note(f"{shlex.join(argv)}: {' | '.join(res.stdout.split(chr(10)))[:400]}")
+        if res.returncode != 0:
+            raise Wrong(f"`{shlex.join(argv)}` ended with {res.returncode}: {res.stderr[-1000:]}")
+    ok("the container runtime answers the ordinary user")
+
+
+def in_install():
+    """Install one release with answers, the nightly update among them."""
+    ci, m = _machine()
+    _wait_for_runtime()
+    ci.prepare(m)
+    m.clone.parent.mkdir(exist_ok=True)
+    source = {
+        "EMBEDDINGTON_CLONE_URL": f"file://{m.origin}",
+        "EMBEDDINGTON_INSTALL_DIR": str(m.clone),
+    }
+    launcher = m.work / "install.sh"
+    plan = m.document("bash", launcher, "--plan", "--json", **source)
+    questions = {one["id"]: one for one in plan["questions"]}
+    offered = [one["value"] for one in questions.get("releases", {}).get("options", [])]
+    names = [name for name in offered if name != "all"]
+    if not names or "updates" not in questions:
+        raise Wrong(f"the plan doesn't ask for releases and updates: {sorted(questions)}")
+    answers = {"releases": names[0], "updates": "on"}
+    if "path_entry" in questions:
+        answers["path_entry"] = "no"
+    file = m.work / "answers.json"
+    file.write_text(json.dumps(answers))
+    note(f"answers: {answers}")
+    command = ("bash", launcher, "--answers", file)
+    doc = m.document(*command, ok=(0, 1, 3), timeout=ci.INSTALL_TIMEOUT, **source)
+    good_result(doc, (3,))
+    ok("the install went well, and the nightly update waits for a person")
+    _well(ci, m)
+    ok("the install is well")
+    print(subprocess.run(["df", "-h", "/"], capture_output=True, text=True).stdout, flush=True)
+
+
+def in_approve():
+    """Approve the waiting nightly update, as a person does in a terminal."""
+    _, m = _machine()
+    expect(_scheduled(m), None, "status shows no schedule before the yes")
+    _approve(m, _waiting(m, "schedule-install"))
+    expect(_scheduled(m), "task-scheduler 06:00", "status names Windows' Task Scheduler")
+
+
+def in_before_night(at):
+    """Set the time, publish a newer commit, and keep what the records say now."""
+    ci, m = _machine()
+    m.run(m.command, "settings", "set", "updates.time", at)
+    expect(_scheduled(m), f"task-scheduler {at}", "the nightly update has the new time")
+    edit = m.work / "edit"
+    m.run("git", "clone", "-q", f"file://{m.origin}", edit)
+    m.git(edit, "commit", "-q", "--allow-empty", "-m", "a newer commit")
+    m.git(edit, "push", "-q", "origin", "HEAD:main")
+    state = ci._state_dir(m)
+    (m.work / "before.json").write_text(
+        json.dumps(
+            {
+                "commit": m.git(edit, "rev-parse", "HEAD"),
+                "record": ci._text(state / ci.RECORD_NAME),
+                "history": ci._text(state / ci.HISTORY_NAME),
+            }
+        )
+    )
+
+
+def judge_night(before, record, history, log):
+    """Look that the night's run was a whole update that worked.
+
+    Args:
+        before: The "record" and "history" texts from before it.
+        record: The update record now, or None.
+        history: The run history now, or None.
+        log: The nightly log, or None.
+
+    Raises:
+        Wrong: It wasn't.
+    """
+    if history in (None, before["history"]):
+        raise Wrong("the nightly run recorded nothing in the history")
+    last = json.loads(history.strip().splitlines()[-1])
+    note(f"the history says: {last}")
+    if last.get("flow") != "update" or last.get("ok") is not True:
+        raise Wrong(f"the nightly run wasn't an update that worked: {last}")
+    if record in (None, before["record"]):
+        raise Wrong("the nightly run recorded no successful update")
+    note(f"the update record says: {record.strip()}")
+    if json.loads(record).get("pull") != "ok":
+        raise Wrong("the nightly run couldn't bring the new code")
+    if "Receipt" not in (log or ""):
+        raise Wrong("the nightly log doesn't go as far as the receipt")
+    if "EMB-62" in log:
+        raise Wrong("the nightly run had trouble with its own schedule (EMB-62)")
+
+
+def in_after_night(at):
+    """Judge the run that Windows started."""
+    ci, m = _machine()
+    going = subprocess.run(["pgrep", "-af", "embeddington-setup"], capture_output=True, text=True)
+    if going.stdout.strip():
+        raise Wrong(f"Windows calls the task over, but its update still runs: {going.stdout}")
+    before, state = json.loads((m.work / "before.json").read_text()), ci._state_dir(m)
+    ci._show_end(m)
+    judge_night(
+        before,
+        ci._text(state / ci.RECORD_NAME),
+        ci._text(state / ci.HISTORY_NAME),
+        ci._text(ci._log(m)),
+    )
+    ok("Windows started WSL2 and a whole nightly update ran in it")
+    commit = m.git(m.clone, "rev-parse", "HEAD")
+    expect(commit, before["commit"], "the nightly run brought the newer commit")
+    expect(_scheduled(m), f"task-scheduler {at}", "the nightly run kept its own task")
+    _wait_for_runtime()
+    _well(ci, m)
+    ok("the install is well after the night")
+
+
+def _unattended_update(ci, m):
+    _wait_for_runtime()
+    command = (m.command, "update", "--yes", "--json")
+    doc = m.document(*command, ok=(0, 1, 3), timeout=ci.INSTALL_TIMEOUT)
+    good_result(doc, (0, 3))
+    return doc
+
+
+def _our_lines(m):
+    """Our lines in the crontab; an empty list also without a crontab."""
+    res = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=60)
+    return [line for line in res.stdout.splitlines() if "embeddington" in line]
+
+
+def in_update_while_off():
+    """An unattended update while the task is turned off in Windows."""
+    ci, m = _machine()
+    expect(_scheduled(m), None, "status shows no schedule while the task is off")
+    doc = _unattended_update(ci, m)
+    expect(doc["status"]["updates"]["schedule"], None, "the update turned nothing on")
+    expect(_our_lines(m), [], "it wrote no crontab line either")
+
+
+def in_turn_off():
+    """Turn the nightly update off, as a person does."""
+    _, m = _machine()
+    command = (m.command, "settings", "set", "updates.enabled", "off", "--json")
+    _approve(m, m.document(*command, ok=(3,))["proposal_id"])
+    expect(_scheduled(m), None, "status shows no schedule after turning it off")
+
+
+def in_move():
+    """Write the crontab line of an older version, and let an update offer the move."""
+    ci, m = _machine()
+    hour, minute = OLD_TIME.split(":")
+    tab = m.work / "crontab"
+    tab.write_text(
+        f"{ci.FOREIGN_LINE}\n{int(minute)} {int(hour)} * * * PATH=/usr/bin:$PATH; "
+        f"cd {shlex.quote(str(m.clone))} && set -a && . consumer/.env && set +a && "
+        f".venv/bin/embeddington-setup --yes >> $HOME/{LOG} 2>&1\n"
+    )
+    m.run("crontab", tab)
+    expect(_scheduled(m), f"cron {OLD_TIME}", "status names cron for the old line")
+    _unattended_update(ci, m)
+    expect(len(_our_lines(m)), 1, "the update left the old line in place")
+    _approve(m, _waiting(m, "schedule-move"))
+    expect(_our_lines(m), [], "the approved move took the old line away")
+    lines = m.run("crontab", "-l").splitlines()
+    expect(ci.FOREIGN_LINE in lines, True, "the line that isn't ours stayed")
+    expect(_scheduled(m), f"task-scheduler {OLD_TIME}", "the move kept the old line's time")
+
+
+def in_uninstall():
+    """Uninstall with the data."""
+    ci, m = _machine()
+    _wait_for_runtime()
+    ci.uninstall(m)
+    expect(_our_lines(m), [], "no crontab line is left")
+    ok("the uninstall left nothing in the distribution")
+
+
+def in_evidence():
+    """Print what the distribution knows after a fault. The product hides its own secrets."""
+    for argv in (
+        ["uptime"],
+        ["df", "-h", "/"],
+        ["free", "-m"],
+        ["systemctl", "is-active", "docker", "cron"],
+        ["systemctl", "--failed", "--no-pager"],
+        ["docker", "ps", "-a"],
+        ["pgrep", "-af", "embeddington"],
+        ["crontab", "-l"],
+    ):
+        print(f"-- {shlex.join(argv)}", flush=True)
+        try:
+            res = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+            print((res.stdout + res.stderr).strip(), flush=True)
+        except (OSError, subprocess.TimeoutExpired) as err:
+            print(f"(can't be had: {err})", flush=True)
+    ci, m = _machine()
+    ci._show_end(m)
+    ci._show_logs(m)
+
+
+INSIDE = {
+    "task": in_task,
+    "stub": in_stub,
+    "ran": in_ran,
+    "reads-off": in_reads_off,
+    "remove-task": in_remove_task,
+    "no-interop": in_no_interop,
+    "interop-back": in_interop_back,
+    "runtime": in_runtime,
+    "install": in_install,
+    "approve": in_approve,
+    "before-night": in_before_night,
+    "after-night": in_after_night,
+    "update-while-off": in_update_while_off,
+    "turn-off": in_turn_off,
+    "move": in_move,
+    "uninstall": in_uninstall,
+    "evidence": in_evidence,
+}
+
+
+def inside(name, words):
+    """Run one step in the distribution.
+
+    Args:
+        name: A key of `INSIDE`.
+        words: What the step takes.
+
+    Returns:
+        The exit code. The Windows side collects the evidence.
+    """
+    try:
+        INSIDE[name](*words)
+    except Exception as err:  # noqa: BLE001 - whatever it is, the log has to say it
+        if type(err).__name__ != "Wrong":  # ours or the other test's
+            traceback.print_exc(file=sys.stdout)
+            said = getattr(err, "evidence", None)
+            if said:
+                note(f"evidence: {said}")
+        print(f"FAIL inside, {name}: {err}", flush=True)
+        return 1
+    return 0
+
+
+def main(argv=None, env=None, system=None):
+    """Run the test, or with ``--inside`` one step of it.
+
+    Args:
+        argv: The arguments. Default: this process's.
+        env: The environment. Default: this process's.
+        system: What `os.name` says; given in tests.
+
+    Returns:
+        The exit code: 0 when everything was proven.
+    """
+    argv = sys.argv[1:] if argv is None else argv
+    env = os.environ if env is None else env
+    within = argv[:1] == ["--inside"]
+    why = refusal_inside() if within else refusal(env, system or os.name)
+    if why:
+        print(f"FAIL {why}", flush=True)
+        return 1
+    if within and len(argv) > 1 and argv[1] in INSIDE:
+        return inside(argv[1], argv[2:])
+    if argv not in ([], ["--quick"]):
+        print("usage: ci_wsl_nightly.py [--quick]", flush=True)
+        return 2
+    return prove(Computer(env), CHEAP if argv else [*CHEAP, *REAL])
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
