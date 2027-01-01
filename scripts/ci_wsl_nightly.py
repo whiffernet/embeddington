@@ -62,6 +62,7 @@ QUEUED, RUNNING = 2, 4  # Task Scheduler's own numbers for a task's state
 CONHOST = r"C:\Windows\System32\conhost.exe"
 HEADLESS = r"--headless C:\Windows\System32\wsl.exe -d "
 JUMP_MINUTES = 10
+JUMPS = 3
 LATE = timedelta(minutes=2)  # an ordinary start comes within seconds of its time
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")  # another one after each start of WSL2
 BOOT = "ci-boot-before"
@@ -70,16 +71,7 @@ FOUND = "ci-findings"
 OPTIONAL = ("mcp deps", "not installed (optional)")
 # What the nightly run says when the databases are still loading.
 SLOW_STORES = "The databases don't answer yet"
-BACK_SECONDS = 130  # for putting the clock back when the whole test's time is over
-EVENT_SECONDS = 45  # for showing what changed the clock, then
-JUMPS = 3
-START_SECONDS = 12 * 60  # how long a start that was jumped over may take
-TIME_SERVICE, VM_TIME_SERVICE = "w32time", "vmictimesync"  # Windows' own, and Hyper-V's
-LOGS = (
-    "Microsoft-Windows-TaskScheduler/Operational",
-    "System",
-    "Microsoft-Windows-Time-Service/Operational",
-)
+BACK_SECONDS = 90  # for putting the clock back when the whole test's time is over
 LOG = "embeddington-update.log"
 RAN = "stub-ran.txt"
 STUB_SAYS = "the stand-in says hello"
@@ -127,30 +119,13 @@ $k='HKCU:/Software/Microsoft/Windows/CurrentVersion/Lxss'
 if(Test-Path $k){Get-ChildItem $k | ForEach-Object {$n=$_.GetValue('DistributionName')
 if($n){"emb-distro $n"}}}
 'emb-end'"""
-# The time services could put the clock right while a test has it turned.
-STOP_SERVICE = """$s=Get-Service {0} -ErrorAction SilentlyContinue
-if($s.Status -eq 'Running'){{Stop-Service {0} -Force}};(Get-Service {0}).Status"""
-START_SERVICE = "Start-Service {0};(Get-Service {0}).Status"
-# The clock, our task and the time services, all in one moment.
-LOOK = """$ErrorActionPreference='Stop'
-$s=New-Object -ComObject Schedule.Service;$s.Connect();$f=$s.GetFolder('\\')
+# Windows' time service could put the clock right while a test has it turned.
+STOP_TIME = """$s=Get-Service w32time -ErrorAction SilentlyContinue
+if($s.Status -eq 'Running'){Stop-Service w32time -Force};(Get-Service w32time).Status"""
+READING = """$s=New-Object -ComObject Schedule.Service;$s.Connect();$f=$s.GetFolder('\\')
 foreach($t in $f.GetTasks(1)){if($t.Name -like 'embeddington*'){
-$w='emb-look {0:s} {1} {2:s} {3:s} {4}'
-$w -f (Get-Date),[int]$t.State,$t.LastRunTime,$t.NextRunTime,$t.NumberOfMissedRuns}}
-foreach($n in 'w32time','vmictimesync'){$v=Get-Service $n -ErrorAction SilentlyContinue
-$at='absent';if($v){$at=$v.Status};"emb-service $n $at"}
-'emb-end'"""
-# The newest event's number in each log. Times don't help to find the later ones: the clock moves.
-MARKS = """foreach($l in %s){$r=0
-try{$r=(Get-WinEvent -LogName $l -MaxEvents 1 -ErrorAction Stop).RecordId}catch{}
-"emb-mark $r $l"}""" % ",".join(f"'{log}'" for log in LOGS)
-# An empty list is an error to Get-WinEvent, but not to us. %s: the log, and which events.
-SINCE = """try{$e=@(Get-WinEvent -LogName '%s' -FilterXPath "%s" -MaxEvents 400 -ErrorAction Stop)
-if($e.Count -eq 400){'only the newest 400, older ones are left out:'}
-$e | Sort-Object RecordId | ForEach-Object {$m=$_.Message -replace '\\s+',' '
-if($m.Length -gt 400){$m=$m.Substring(0,400)}
-'{0:s} {1} {2} {3}' -f $_.TimeCreated,$_.ProviderName,$_.Id,$m}
-}catch{if($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*'){"can't be read: $_"}}"""
+'clock {0:s}, next start {1:s}, missed {2}' -f (Get-Date),$t.NextRunTime,$t.NumberOfMissedRuns}}"""
+START_TIME = "Start-Service w32time;(Get-Service w32time).Status"
 # Writes a line to the journal each time somebody starts `docker`. It only watches the file, so
 # the update runs as it does on any computer.
 WATCH = "ci-docker-asked"
@@ -185,12 +160,8 @@ class TimeOver(Wrong):
     """The whole test has no time left, so nothing is said about the step it was in."""
 
 
-class NotMadeUp(Wrong):
-    """The clock jumped over a start, and nothing shows that Windows made up for it."""
-
-
-class ClockWrong(Wrong):
-    """The clock couldn't be put right, so nothing can go on."""
+class TooLate(Wrong):
+    """What was waited for didn't come in its time."""
 
 
 def ok(what):
@@ -327,73 +298,6 @@ def read_tasks(said):
     return found
 
 
-@dataclass(frozen=True)
-class Look:
-    """What Windows says at one moment while the clock is played with.
-
-    Attributes:
-        clock: Its clock.
-        state: The task's state.
-        last: When the task last started, as text.
-        next: When it will start next, as text.
-        missed: How many starts Task Scheduler says it missed.
-        services: The state of each time service, by its name; "absent" when there is none.
-    """
-
-    clock: datetime
-    state: int
-    last: str
-    next: str
-    missed: int
-    services: dict
-
-    def __str__(self):
-        services = ", ".join(f"{name} {state}" for name, state in self.services.items())
-        return (
-            f"clock {self.clock:%H:%M:%S}, task state {self.state}, last {self.last}, "
-            f"next {self.next}, missed {self.missed}; {services}"
-        )
-
-
-def read_look(said):
-    """The `Look` in what the `LOOK` script printed.
-
-    Raises:
-        Wrong: It didn't get to its end, or there isn't exactly one task.
-    """
-    lines = [line.strip() for line in said.splitlines()]
-    found = re.findall(r"(?m)^emb-look (\S+) (\d+) (\S*) (\S*) (\d+)\s*$", said)
-    if "emb-end" not in lines or len(found) != 1:
-        raise Wrong(f"the clock and the task can't be read: {said[-1500:]}")
-    clock, state, last, then, missed_runs = found[0]
-    services = dict(re.findall(r"(?m)^emb-service (\S+) (\S+)\s*$", said))
-    at = datetime.fromisoformat(clock)
-    return Look(at, int(state), last, then, int(missed_runs), services)
-
-
-def read_marks(said):
-    """The newest event's number in each log, from what the `MARKS` script printed."""
-    found = re.findall(r"(?m)^emb-mark (\d+) (\S+)\s*$", said)
-    return {log: int(number) for number, log in found}
-
-
-def event_queries(marks):
-    """Which events to show of each of `LOGS`, as (log, XPath) pairs.
-
-    Task Scheduler's are all shown, not only our task's. Of the System log only what says that the
-    clock was changed, and by what.
-
-    Args:
-        marks: The number of the newest event before the jump, by log. A missing one counts as 0.
-    """
-    named = "Provider[@Name='Microsoft-Windows-%s']"
-    clock = f"({named % 'Kernel-General'} and (EventID=1 or EventID=24))"
-    only = {"System": f" and ({clock} or {named % 'Time-Service'})"}
-    return [
-        (log, f"*[System[EventRecordID>{marks.get(log, 0)}{only.get(log, '')}]]") for log in LOGS
-    ]
-
-
 def _text(encoded):
     return base64.b64decode(encoded).decode("utf-8")
 
@@ -510,7 +414,7 @@ class Computer:
         self.deadline = time.monotonic() + ALL_SECONDS
         self.over = f"the whole test's time of {ALL_SECONDS // 60} minutes is over"
         self.made = False  # whether the distribution is ours to look into
-        self.unproven, self.findings = [], []
+        self.kept, self.findings = [], []  # lines for the summary
         self.since = None  # when the night began, in seconds since 1970
 
     def run(self, argv, *, limit=300, good=(0,), shown=None, live=False, env=None, quiet=False):
@@ -596,8 +500,13 @@ class Computer:
 
     def not_proven(self, what):
         """Say that something couldn't be proven, now and at the end."""
-        self.unproven.append(what)
-        print(f"NOT PROVEN {what}", flush=True)
+        self.kept.append(f"NOT PROVEN {what}")
+        print(self.kept[-1], flush=True)
+
+    def count(self, what, times, of):
+        """Say how often something held, now and at the end. It is proven only if it always did."""
+        self.kept.append(f"{'OK' if times == of else 'NOT PROVEN'} {what}: {times} of {of} times")
+        print(self.kept[-1], flush=True)
 
     def distributions(self):
         """The names of all WSL distributions of this Windows user."""
@@ -619,13 +528,6 @@ class Computer:
             note(str(found[0]))
         return found[0]
 
-    def look(self, when, quiet=False):
-        """The clock, the task and the time services; ``when`` names the moment in the log."""
-        look = read_look(self.powershell(LOOK, "look at the clock and the task", quiet=quiet))
-        if not quiet:
-            note(f"{when}: {look}")
-        return look
-
     def turn(self, on):
         """Turn our task on or off, as a person does in Task Scheduler."""
         self.powershell(ENABLE % ("true" if on else "false"), f"turn the task {_on(on)}")
@@ -646,7 +548,7 @@ class Computer:
         raise Wrong("WSL2 still runs after it was stopped")
 
     def wait(self, what, over, limit):
-        """Ask for the task until ``over(task)``, and return it. Raises `Wrong` after ``limit``."""
+        """Ask for the task until ``over(task)``; return it. Raises `TooLate` after ``limit``."""
         end, seen = time.monotonic() + limit, None
         while True:
             task = self.task(quiet=True)
@@ -656,7 +558,7 @@ class Computer:
             if over(task):
                 return task
             if time.monotonic() > end:
-                raise Wrong(f"{what} within {limit} seconds: {task}")
+                raise TooLate(f"{what} within {limit} seconds: {task}")
             self.pause(10)
 
     def see_it_run(self, when, limit):
@@ -834,157 +736,64 @@ def odd_folder(pc):
 
 
 def missed(pc):
-    """A start that the clock jumps over, as sleep does, is made up for. Tried three times.
-
-    One of them stops the virtual machine's own time service too. No start at all is a fault. A
-    start in some but not all is NOT PROVEN, and the run goes on.
-    """
-    missing, faults = [], []
+    """The task asks for a missed start to be made up for, and it is counted how often it is."""
+    # On 2027-01-01 Windows started the task at once in 3 of 6 jumps of the clock, and not at all in
+    # the others, though it had noticed each jump of the last run. So the count measures Windows,
+    # not us, and never fails the run. Sleep itself isn't tested: setting a clock isn't the same.
+    made = 0
     for number in range(1, JUMPS + 1):
-        name, fault = f"JUMP {number} of {JUMPS}", None
-        print(f"-- {name.lower()}", flush=True)
-        try:
-            print(f"{name}: made up for; {_jump(pc, also=number == 2)}", flush=True)
-        except (TimeOver, ClockWrong):
-            raise
-        except Wrong as err:
-            fault = f"jump {number}: {err}"
-            (missing if isinstance(err, NotMadeUp) else faults).append(fault)
-            print(f"{name}: NOT made up for; {err}", flush=True)
-        try:
-            if fault:
-                note(f"the task was: {pc.task(quiet=True).xml}")
-            # Its last run may be in the future now. The next one is made anew.
-            pc.step("remove-task")
-            no_tasks(pc, "no task is left from this jump")
-        except TimeOver:
-            raise
-        except Wrong as err:
-            faults.append(f"after jump {number}: {err}")
-    if faults:
-        raise Wrong("; ".join(faults + missing))
-    if len(missing) == JUMPS:
-        raise Wrong(
-            f"none of {JUMPS} starts that the clock jumped over was made up for: "
-            + "; ".join(missing)
-        )
-    made = f"{JUMPS - len(missing)} of {JUMPS}"
-    if missing:
-        what = "that a start the clock jumped over is made up for each time"
-        pc.not_proven(f"{what}: it was {made} times; {'; '.join(missing)}")
-    else:
-        ok(f"a start that the clock jumped over is made up for, {JUMPS} times of {JUMPS}")
+        note(f"jump {number} of {JUMPS}")
+        made += _jump(pc)
+        # Its last run may be in the future now. The next one is made anew.
+        pc.step("remove-task")
+        no_tasks(pc, "no task is left from this jump")
+    pc.count("a start that the clock jumped over is made up for", made, JUMPS)
 
 
-def _jump(pc, also):
-    """Let the clock jump over one start, and wait for Windows to make up for it.
-
-    Args:
-        pc: The `Computer`.
-        also: Stop the virtual machine's own time service too, when it runs.
-
-    Returns:
-        The times, as text.
-
-    Raises:
-        NotMadeUp: The task didn't start, or the clock wasn't ahead when it did.
-        ClockWrong: The clock or a time service couldn't be put right again.
-        Wrong: Something else isn't right.
-    """
+def _jump(pc):
+    """Let the clock jump over a start. Returns whether Windows made up for it."""
     when = soon(datetime.now(), 150)
     pc.step("stub", PLAIN, f"{when:%H:%M}")
+    before = pc.task()
+    asks = ET.fromstring(before.xml).findtext(".//{*}StartWhenAvailable")
+    expect(asks, "true", "the task asks Windows to make up for a missed start")
     pc.stop_wsl()
-    marks = read_marks(pc.powershell(MARKS, "the newest event of each log", good=None))
-    look = pc.look("at first")
-    runs = look.services.get(VM_TIME_SERVICE, "unknown")
-    if also and runs != "Running":
-        note(f"{VM_TIME_SERVICE} isn't stopped: it is {runs}")
-    also = also and runs == "Running"
-    real, began, fault, stopped, said = datetime.now(), time.monotonic(), None, False, ""
+    real, began, task = datetime.now(), time.monotonic(), None
     try:
-        note(f"{TIME_SERVICE}: {_service(pc, STOP_SERVICE, TIME_SERVICE)}")
-        if also:
-            stopped = True
-            _stop_vm_time(pc)
-        before = pc.look("just before the jump").last
+        said = pc.powershell(STOP_TIME, "stop the time service", good=None)
+        note(f"Windows' time service: {said}")
         if datetime.now() >= when:
-            raise NotMadeUp("getting ready took too long: the task's time has come already")
+            raise Wrong("getting ready took too long: the task's time has come already")
+        note(pc.powershell(READING, "the task before the jump", good=None))
         _set_clock(pc, datetime.now() + timedelta(minutes=JUMP_MINUTES))
         jumped = datetime.now()
         if jumped <= when + LATE:
-            raise NotMadeUp(f"the clock didn't jump over the task's time {when}: it says {jumped}")
-        started = _see_it_start(pc, before, jumped)
-        said = judge_missed(when, jumped, started.last)
-        pc.wait("the task didn't end", lambda task: not task.going, 180)
-    except Wrong as err:
-        fault = err
+            raise Wrong(f"the clock didn't jump over the task's time {when}: it says {jumped}")
+        note(pc.powershell(READING, "the task after the jump", good=None))
+        try:
+            task = pc.wait("the task didn't start", lambda now: now.last != before.last, 60)
+        except TooLate as err:
+            note(str(err))
+        else:
+            pc.wait("the task didn't end", lambda now: not now.going, 180)
     finally:
-        problems = _clock_back(pc, real, began, stopped)
-        _show_changes(pc, marks)
+        problems = _clock_back(pc, real, began)
     if problems:
-        first = f"{fault}; " if fault else ""
-        raise ClockWrong(f"{first}the clock wasn't put back: {'; '.join(problems)}")
-    if fault:
-        raise fault
+        raise Wrong(f"the clock wasn't put back: {'; '.join(problems)}")
+    if task is None:
+        return False
+    judge_missed(when, jumped, task.last)
     pc.step("ran", PLAIN)
-    return said
+    return True
 
 
-def _service(pc, script, name, **how):
-    what = "stop" if script is STOP_SERVICE else "start"
-    return pc.powershell(script.format(name), f"{what} {name}", good=None, **how).strip()
-
-
-def _stop_vm_time(pc):
-    """Stop the virtual machine's own time service. If that fails, the jump goes on without it."""
-    try:
-        said = _service(pc, STOP_SERVICE, VM_TIME_SERVICE)
-    except TimeOver:
-        raise
-    except Wrong as err:
-        said = f"{VM_TIME_SERVICE} can't be stopped: {err}"
-    note(f"{VM_TIME_SERVICE}: {said}")
-
-
-def _see_it_start(pc, before, jumped):
-    """Wait for a start, and show the clock and the task right away and every 30 seconds.
-
-    Args:
-        pc: The `Computer`.
-        before: When the task last started before the jump.
-        jumped: What the clock said after the jump, which was just now.
-
-    Returns:
-        The `Look` that saw the start.
-
-    Raises:
-        NotMadeUp: There was none within `START_SECONDS`.
-    """
-    began, shown = time.monotonic(), None
-    while True:
-        look = pc.look("waiting", quiet=True)
-        passed = time.monotonic() - began
-        over = look.last != before or passed > START_SECONDS
-        if shown is None or passed - shown >= 30 or over:
-            shown = passed
-            # Something that puts the clock back shows here as about -600 s.
-            off = (look.clock - jumped).total_seconds() - passed
-            note(f"{passed:.0f} s after the jump: {look}; the clock is off by {off:.0f} s")
-        if look.last != before:
-            return look
-        if over:
-            raise NotMadeUp(f"the task didn't start within {START_SECONDS} seconds: {look}")
-        pc.pause(10)
-
-
-def _clock_back(pc, real, began, also):
-    """Put the clock right and start the time services, also when the time is over.
+def _clock_back(pc, real, began):
+    """Put the clock right and start Windows' time service, also when the time is over.
 
     Args:
         pc: The `Computer`.
         real: What the clock said before it was turned.
         began: What `time.monotonic` said then.
-        also: Whether the virtual machine's own time service was stopped too.
 
     Returns:
         What went wrong, as texts. It doesn't raise, or it would hide an earlier fault.
@@ -994,15 +803,13 @@ def _clock_back(pc, real, began, also):
         # By the time that passed, since something else may have turned the clock meanwhile.
         _set_clock(pc, real + timedelta(seconds=time.monotonic() - began), limit=40)
 
-    def start(name):
-        note(f"{name}: {_service(pc, START_SERVICE, name, limit=40)}")
+    def service():
+        said = pc.powershell(START_TIME, "start the time service", good=None, limit=40)
+        note(f"Windows' time service: {said}")
 
-    acts = [clock, lambda: start(TIME_SERVICE)]
-    if also:
-        acts.append(lambda: start(VM_TIME_SERVICE))
     problems, deadline = [], pc.deadline
     pc.deadline = max(deadline, time.monotonic() + BACK_SECONDS)
-    for act in acts:
+    for act in (clock, service):
         try:
             act()
         except Wrong as err:
@@ -1010,22 +817,6 @@ def _clock_back(pc, real, began, also):
             note(f"PROBLEM {err}")
     pc.deadline = deadline
     return problems
-
-
-def _show_changes(pc, marks):
-    """Show what Task Scheduler did since the jump, and what changed the clock. Never raises."""
-    deadline = pc.deadline
-    pc.deadline = max(deadline, time.monotonic() + EVENT_SECONDS)
-    for log, query in event_queries(marks):
-        try:
-            said = pc.powershell(
-                SINCE % (log, query), f"{log}: events since the jump", good=None, limit=40
-            )
-        except Exception as err:  # noqa: BLE001 - an earlier fault is what counts
-            said = f"(can't be had: {err})"
-        for line in said.splitlines() or ["(nothing)"]:
-            note(f"  {line}")
-    pc.deadline = deadline
 
 
 def judge_missed(planned, jumped, last):
@@ -1036,17 +827,13 @@ def judge_missed(planned, jumped, last):
         jumped: What the clock said after the jump.
         last: When the task started, as Windows tells it.
 
-    Returns:
-        The three times, as text.
-
     Raises:
-        NotMadeUp: It started at about its planned time, so the clock was put right before it.
+        Wrong: It started at about its planned time, so the clock was put right before it.
     """
     started = datetime.fromisoformat(last)
-    said = f"planned {planned:%H:%M:%S}, jumped to {jumped:%H:%M:%S}, started {started:%H:%M:%S}"
+    note(f"planned {planned:%H:%M:%S}, jumped to {jumped:%H:%M:%S}, started {started:%H:%M:%S}")
     if started <= planned + LATE:
-        raise NotMadeUp(f"the task started at its ordinary time: {said}")
-    return said
+        raise Wrong("the task started at its ordinary time, so nothing was made up for")
 
 
 def _set_clock(pc, to, **how):
@@ -1214,9 +1001,7 @@ def prove(pc, steps):
         left = [name for name, _ in steps if name not in done]
         if left:
             print(f"== not done: {', '.join(left)}", flush=True)
-        for what in pc.unproven:
-            print(f"NOT PROVEN {what}", flush=True)
-        for line in pc.findings:
+        for line in [*pc.kept, *pc.findings]:
             print(line, flush=True)
 
     for name, step in steps:
