@@ -168,6 +168,8 @@ def _detect_updates_enabled(ctx):
         return "on", "a launchd agent runs it"
     if name == "cron":
         return "on", "an embeddington line is in your crontab"
+    if name == "task-scheduler":
+        return "on", "a task in Windows' Task Scheduler runs it"
     return None
 
 
@@ -175,8 +177,28 @@ def _detect_updates_time(ctx):
     found = _installed_time(ctx)
     if not found:
         return None
-    where = "the launchd agent" if _scheduler(ctx) == "launchd" else "your crontab"
+    where = {
+        "launchd": "the launchd agent",
+        "task-scheduler": "the task in Windows' Task Scheduler",
+    }.get(_scheduler(ctx), "your crontab")
     return found, f"read from {where}"
+
+
+def nightly_unread(ctx):
+    """What couldn't be read on WSL2, so that nobody takes the nightly update for off.
+
+    Args:
+        ctx: The EngineContext.
+
+    Returns:
+        `schedule.unknown`'s words, or "". Always "" on a Mac, whose unreadable crontab is rarely
+        more than an administrator's rule and has sentences of its own.
+    """
+    from installer import schedule
+
+    if ctx.platform != "wsl2":
+        return ""
+    return schedule.unknown(ctx.run, platform=ctx.platform, home=ctx.home, env=ctx.env)
 
 
 def _env_file(ctx):
@@ -274,11 +296,12 @@ def _apply_updates_time(ctx, value):
     """Rewrite the time of the schedule that is there, at once; with none, do nothing.
 
     Returns:
-        `schedule.LINE_MAY_RUN` when a Mac's crontab can't be read, so that a line in it would
+        `schedule.LINE_MAY_RUN` when the crontab can't be read, so that a line in it would
         keep its old time; else "".
 
     Raises:
-        SetupError: EMB-62 when the crontab or a Mac's agent couldn't be read or rewritten.
+        SetupError: EMB-62 when the crontab, a Mac's agent or the task in Windows couldn't be
+            read or rewritten.
     """
     from installer import schedule
 
@@ -291,8 +314,8 @@ def _apply_updates_time(ctx, value):
         env=ctx.env,
         home=ctx.home,
     )
-    unread = ctx.platform == "darwin" and schedule.crontab_unreadable(ctx.run)
-    return schedule.LINE_MAY_RUN if unread else ""
+    unread = schedule.unknown(ctx.run, platform=ctx.platform, home=ctx.home, env=ctx.env)
+    return schedule.LINE_MAY_RUN if schedule.place("cron") in unread else ""
 
 
 def _spec(
@@ -655,6 +678,8 @@ def _view_from_schedule(ctx, spec, stored):
         if saved is not None and saved != found[0]:
             evidence += f"; settings.toml says {saved}"
         return _make_view(spec, found[0], "detected", evidence)
+    if unread := nightly_unread(ctx):
+        return _make_view(spec, "unknown", "unknown", f"{unread} couldn't be read")
     if spec.key == "updates.enabled":
         # No schedule means off, whatever was saved; a saved "on" is out of date.
         note = None
@@ -716,7 +741,7 @@ def view(ctx, values=None):
 
     Returns:
         A SettingView per registered setting, in registry order. The nightly update's two are
-        "unknown" when the crontab didn't answer in time.
+        "unknown" when nothing says whether it is on.
 
     Raises:
         SetupError: EMB-71 when ``values`` is None and the file can't be read.

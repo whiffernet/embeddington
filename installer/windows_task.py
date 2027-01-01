@@ -34,6 +34,7 @@ POWERSHELL = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
 WHERE = "Windows' Task Scheduler"
 # What a change asks and does has a limit, since a nightly run has nobody who could end it.
 CHANGE_SECONDS = 120
+LOOK_SECONDS = 30  # a look from anywhere: PowerShell can hang, and somebody waits for the screen
 _PAUSE_SECONDS = 2  # before a question that WSL couldn't pass on is asked again
 # `status` asks several times in a row, and each time takes about a second.
 _REMEMBER_SECONDS = 5
@@ -41,7 +42,7 @@ _WSL = r"C:\Windows\System32\wsl.exe"
 _CONHOST = r"C:\Windows\System32\conhost.exe"  # without it a console window pops up
 _MISSING, _REFUSED = "80070002", "80070005"
 _CREATE_OR_UPDATE, _INTERACTIVE_TOKEN = 6, 3
-_UNCHANGED = "so the nightly task wasn't changed."
+UNCHANGED = "so the nightly task wasn't changed."
 _TURN_OFF = "embeddington settings set updates.enabled off"
 
 # `emb-on` says that PowerShell runs our script at all. Where a company restricts PowerShell
@@ -133,8 +134,11 @@ _seen: dict = {}
 _answered: set = set()
 
 
-def _forget():
-    """Forget every look. One that is still going on keeps the old dict, so it is forgotten too."""
+def forget():
+    """Forget every look, so that the next one asks Windows.
+
+    One that is still going on keeps the old dict, so it is forgotten too.
+    """
     global _seen
     _seen = {}
 
@@ -364,7 +368,8 @@ def _same(ours, theirs):
 def look(run, *, env=None, home=None, sleep=clock.sleep):
     """Whether our task is there, and when it runs.
 
-    The answer is remembered for 5 seconds, or until the task is changed from here.
+    The answer is remembered for 5 seconds, or until the task is changed from here. So is that
+    there was none in time, or a screen that looks three times would wait three times.
 
     Args:
         run: runner.run-compatible callable.
@@ -376,9 +381,19 @@ def look(run, *, env=None, home=None, sleep=clock.sleep):
         A `Look`. Any task with our name counts as ours.
 
     Raises:
-        TimeoutExpired: Windows didn't answer within the time limit ``run`` has.
+        LookTimedOut: Windows didn't answer within `LOOK_SECONDS`.
     """
-    _, answer = _read(run, os.environ if env is None else env, sleep)
+    from installer.engine.reading import LookTimedOut  # it imports this module
+
+    env = os.environ if env is None else env
+    seen, key = _seen, (run, env.get("WSL_DISTRO_NAME"), "late")
+    try:
+        if clock.monotonic() < seen.get(key, (0,))[0]:
+            raise LookTimedOut([POWERSHELL])
+        _, answer = _read(run, env, sleep, timeout=LOOK_SECONDS, own_session=True)
+    except TimeoutExpired as err:
+        seen[key] = (clock.monotonic() + _REMEMBER_SECONDS,)
+        raise LookTimedOut([POWERSHELL]) from err
     if answer.kind == "ok":
         if _off(answer.data):
             return Look("off", None)
@@ -401,7 +416,7 @@ def available(run, *, env=None, sleep=clock.sleep):
         sure that is.
 
     Raises:
-        TimeoutExpired: Windows didn't answer within the time limit ``run`` has.
+        LookTimedOut: Windows didn't answer within `LOOK_SECONDS`.
     """
     return look(run, env=env, sleep=sleep).state != "no-windows"
 
@@ -418,7 +433,7 @@ def _error(answer, fix, again):
     reason = " ".join(said.split()) or "no message"
     return SetupError(
         "EMB-62",
-        f"{what} ({reason}), {_UNCHANGED}",
+        f"{what} ({reason}), {UNCHANGED}",
         fix,
         fix_command=again,
         evidence=Evidence("powershell.exe", answer.rc, said),
@@ -426,7 +441,7 @@ def _error(answer, fix, again):
 
 
 @contextlib.contextmanager
-def _in_time(fix, again, ending=_UNCHANGED):
+def _in_time(fix, again, ending=UNCHANGED):
     """Turn a timeout into EMB-62; ``ending`` says what became of the task."""
     try:
         yield
@@ -464,7 +479,7 @@ def _change(run, whose, action, sleep, fix, again):
         with _in_time(fix, again, "so it isn't known whether the nightly task changed."):
             return _ask(run, whose, action, sleep, timeout=CHANGE_SECONDS)
     finally:
-        _forget()
+        forget()
 
 
 def _xml_for(whose, repo_root, **how):
@@ -476,7 +491,7 @@ def _xml_for(whose, repo_root, **how):
     except UnicodeEncodeError as err:
         raise SetupError(
             "EMB-62",
-            f"A folder's name isn't valid UTF-8, {_UNCHANGED}",
+            f"A folder's name isn't valid UTF-8, {UNCHANGED}",
             "Look at the embeddington folder, your home folder, and the folders of embeddington's "
             "data and of the `docker` program. Rename the one with the odd letters, then try "
             "again.",

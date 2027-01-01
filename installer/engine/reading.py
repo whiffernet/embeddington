@@ -20,7 +20,7 @@ import dataclasses
 import itertools
 from pathlib import PurePath
 
-from installer import launchd, runner
+from installer import launchd, runner, windows_task
 from installer.engine import cards
 from installer.errors import Evidence, SetupError
 
@@ -36,7 +36,7 @@ _STORES = {
     ("httpx", "TimeoutException"): ("Qdrant", "qdrant"),
     ("requests", "Timeout"): ("ArangoDB", "arango"),
 }
-# What a change asks before it writes anything.
+# What a change asks before it writes anything. `windows_task` gives its own looks a limit.
 _LOOKS = (["crontab", "-l"], ["launchctl", "print"])
 # program -> (the status document's section it is asked for, the card's code, what happened,
 # what to do when it keeps happening). Any other program has a card without a section.
@@ -59,6 +59,13 @@ _PROGRAMS = {
         "Your crontab couldn't be read",
         "run `crontab -l` in a terminal to see what it waits for.",
     ),
+    "powershell.exe": (
+        "updates",
+        "EMB-62",
+        f"{windows_task.WHERE} didn't answer",
+        "restart Windows.",
+    ),
+    "wslpath": ("updates", "EMB-62", "WSL2's `wslpath` didn't answer", "restart Windows."),
     "git": (
         "updates",
         "EMB-99",
@@ -133,6 +140,16 @@ class LookTimedOut(runner.TimeoutExpired, SetupError):
     def __init__(self, cmd):
         """``cmd`` is what was run."""
         runner.TimeoutExpired.__init__(self, cmd, COMMAND_SECONDS)
+        if PurePath(cmd[0]).name == "powershell.exe":  # its words are a script nobody can read
+            SetupError.__init__(
+                self,
+                "EMB-62",
+                f"{windows_task.WHERE} didn't answer within {COMMAND_SECONDS} seconds, "
+                f"{windows_task.UNCHANGED}",
+                f"{_BUSY}restart Windows.",
+                evidence=Evidence("powershell.exe", None, ""),
+            )
+            return
         asked = " ".join(cmd[:2])
         left = launchd.UNCHANGED if cmd[0] == "launchctl" else "so your crontab was left alone."
         SetupError.__init__(
@@ -144,27 +161,37 @@ class LookTimedOut(runner.TimeoutExpired, SetupError):
         )
 
 
+def limited_run(run):
+    """``run`` for the nightly schedule: a look at it has a limit, and a change has none.
+
+    Args:
+        run: runner.run-compatible callable.
+
+    Returns:
+        A callable like it. A look that runs out of time raises `LookTimedOut`.
+    """
+
+    def limited(cmd, **how):
+        if list(cmd[:2]) not in _LOOKS:
+            return run(cmd, **how)
+        try:
+            return run(cmd, **{**how, "timeout": COMMAND_SECONDS, "own_session": True})
+        except runner.TimeoutExpired:
+            raise LookTimedOut(cmd) from None
+
+    return limited
+
+
 def limited_looks(ctx):
     """``ctx`` for a change made at once: what it reads has a limit, what it writes has none.
-
-    A look that runs out of time raises `LookTimedOut`.
 
     Args:
         ctx: The EngineContext.
 
     Returns:
-        The context to make the change with.
+        The context to make the change with: its ``run`` is a `limited_run`.
     """
-
-    def run(cmd, **how):
-        if list(cmd[:2]) not in _LOOKS:
-            return ctx.run(cmd, **how)
-        try:
-            return ctx.run(cmd, **{**how, "timeout": COMMAND_SECONDS, "own_session": True})
-        except runner.TimeoutExpired:
-            raise LookTimedOut(cmd) from None
-
-    return dataclasses.replace(ctx, run=run)
+    return dataclasses.replace(ctx, run=limited_run(ctx.run))
 
 
 class Reader:
@@ -278,7 +305,7 @@ def _late(exc: BaseException) -> tuple[str | None, SetupError] | None:
             said = f"{name} didn't answer within {exc.timeout:g} seconds."
             return None, SetupError("EMB-99", said, f"{_ONLY_BUSY}.")
         section, code, what, advice = _PROGRAMS[name]
-        if name != exc.cmd[0]:
+        if name != exc.cmd[0] and name != "powershell.exe":
             section = None  # a try of one of several: what is shown doesn't hang on it
         words = [name, *exc.cmd[1:]]
         asked = " ".join(itertools.takewhile(lambda word: not word.startswith("-"), words))

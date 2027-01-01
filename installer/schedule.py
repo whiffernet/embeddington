@@ -27,9 +27,17 @@ AGENT_PATH = f"~/Library/LaunchAgents/{launchd.LABEL}.plist"
 _REMOVE_LINE = "Remove the embeddington line yourself with `crontab -e`."
 _LINE_THERE = "The embeddington line in your crontab is still there."
 _TURN_ON = launchd.TURN_ON
+DELETE_TASK = (
+    "Open Task Scheduler in Windows and delete any task whose name starts with "
+    '"embeddington update".'
+)
 LINE_MAY_RUN = (
     "Your crontab couldn't be read, so an embeddington line in it may still run: look with "
     "`crontab -e`."
+)
+TASK_MAY_RUN = (
+    f"{windows_task.WHERE} gave no answer, so an embeddington task in it may still run too, in an "
+    "old folder perhaps: look in Task Scheduler in Windows."
 )
 # What only the person can know on a Mac where nothing may read the crontab, and what a wrong
 # answer does. Turning the agent on there needs their yes to it.
@@ -108,14 +116,7 @@ class _Task:
         if outcome != "no-windows":
             return outcome
         # It answered a moment ago, or nobody would have come here.
-        raise SetupError(
-            "EMB-62",
-            "Windows programs can't be started from here any more, so an embeddington task in "
-            f"{windows_task.WHERE} may still run.",
-            "Open Task Scheduler in Windows and delete any task whose name starts with "
-            '"embeddington update".',
-            evidence=Evidence("powershell.exe", None, ""),
-        )
+        raise _windows_gone(f"so an embeddington task in {windows_task.WHERE} may still run.")
 
     @staticmethod
     def install(run, repo_root, **kw):
@@ -133,6 +134,16 @@ class _Task:
         )
 
 
+def _windows_gone(so):
+    """EMB-62 for Windows programs that could be started a moment ago; ``so`` says what follows."""
+    return SetupError(
+        "EMB-62",
+        f"Windows programs can't be started from here any more, {so}",
+        DELETE_TASK,
+        evidence=Evidence("powershell.exe", None, ""),
+    )
+
+
 def _is_wsl2(platform):
     return platform == "wsl2"
 
@@ -144,6 +155,74 @@ def _own(run, platform, env):
     if _is_wsl2(platform) and windows_task.available(run, env=env):
         return _Task
     return None
+
+
+def _as_shown(run, platform, env, windows):
+    """`_own` for a change that a person approved, asked anew.
+
+    Raises EMB-62 when ``windows`` (what the preview was about; None: no preview) isn't so now.
+    """
+    if windows is None or not _is_wsl2(platform):
+        return _own(run, platform, env)
+    windows_task.forget()
+    own = _own(run, platform, env)
+    if (own is not None) is not windows:
+        now = "can be started from here again" if own else "can't be started from here any more"
+        raise SetupError(
+            "EMB-62",
+            f"Windows programs {now}, which isn't what you were shown, so nothing was changed.",
+            "Look at the change again as it stands now, then approve it: embeddington pending",
+            fix_command="embeddington pending",
+        )
+    return own
+
+
+def task(run, *, env=None):
+    """Our task in Windows, for what shows it. Never raises.
+
+    Args:
+        run: runner.run-compatible callable, to ask Windows.
+        env: See the module docstring.
+
+    Returns:
+        A `windows_task.Look`; "unknown" also when Windows didn't answer in time.
+    """
+    try:
+        return windows_task.look(run, env=env)
+    except TimeoutExpired:
+        return windows_task.Look("unknown", None)
+
+
+def remove_task(run, *, env=None, home=None):
+    """Delete our task in Windows, and leave a crontab line alone.
+
+    Args:
+        run: runner.run-compatible callable.
+        env: See the module docstring.
+        home: The user's home directory (default: Path.home()).
+
+    Returns:
+        "removed" or "absent".
+
+    Raises:
+        SetupError: EMB-62 when the task may still be there.
+    """
+    return _Task.remove(run, env, home)
+
+
+def task_command(repo_root, *, which=None, env=None, home=None):
+    """The shell command the task in Windows runs.
+
+    Args:
+        repo_root: the clone root the job cd's into.
+        which: shutil.which-compatible; injected in tests.
+        env: See the module docstring.
+        home: The user's home directory (default: Path.home()).
+
+    Returns:
+        The command ``/bin/sh -c`` gets.
+    """
+    return windows_task.command(repo_root, which=which, env=env, home=home)
 
 
 def scheduler(run, *, platform=None, home=None, env=None):
@@ -356,24 +435,26 @@ def agent_command(repo_root, *, time, which=None, env=None, home=None):
     return job["ProgramArguments"][2]
 
 
-def check_takeover(run):
-    """Whether a Mac has our crontab line, after checking that launchd can take it over.
+def check_takeover(run, *, platform="darwin"):
+    """Whether our crontab line is there, after checking that it can be taken over.
 
     A Mac used only over SSH has a working cron job; an agent there would wait for a login
     that may never come.
 
     Args:
         run: runner.run-compatible callable.
+        platform: "darwin" or "wsl2".
 
     Returns:
         True when the line is there.
 
     Raises:
-        SetupError: EMB-62 when the crontab can't be read, or has the line while nobody is
-            logged in on the desktop.
+        SetupError: EMB-62 when the crontab can't be read, or a Mac's has the line while nobody
+            is logged in on the desktop.
     """
     line = _line_there(run)
-    _need_login_for(run, line)
+    if _is_mac(platform):
+        _need_login_for(run, line)
     return line
 
 
@@ -421,6 +502,7 @@ def install(
     env=None,
     home=None,
     no_line=False,
+    windows=None,
 ):
     """Turn the nightly update on, without asking anything.
 
@@ -437,6 +519,8 @@ def install(
         home: The user's home directory (default: Path.home()).
         no_line: A person saw `UNREAD_RISK` and said yes, so a Mac's crontab that can't be
             read doesn't stop this. One that can be read is still gone by.
+        windows: What a person approved on WSL2: True for a task in Windows, False for a
+            crontab line. When it can't be that any more, nothing is changed.
 
     Returns:
         "installed"; with cron also "installed-cron-down"; on a Mac where nobody is logged in
@@ -446,7 +530,7 @@ def install(
         SetupError: EMB-62. The message says what is scheduled afterwards.
         ValueError: When ``time`` isn't a 24-hour time.
     """
-    own = _own(run, platform, env)
+    own = _as_shown(run, platform, env, windows)
     if own is None:
         return cron.install_cron_line(
             run,
@@ -510,7 +594,7 @@ def _line_stayed(own, run, time, had_one, env, home, err):
     )
 
 
-def remove(run, *, platform=None, home=None, env=None):
+def remove(run, *, platform=None, home=None, env=None, windows=None):
     """Turn the nightly update off: a Mac's agent or the task in Windows first, then the line.
 
     A crontab line goes even when the agent or task can't be removed. `windows_not_asked` says
@@ -521,6 +605,7 @@ def remove(run, *, platform=None, home=None, env=None):
         platform: See the module docstring.
         home: The user's home directory (default: Path.home()).
         env: See the module docstring.
+        windows: As `install` takes it.
 
     Returns:
         "removed", or "absent" when there was nothing to remove.
@@ -528,7 +613,7 @@ def remove(run, *, platform=None, home=None, env=None):
     Raises:
         SetupError: EMB-62. The message says what is left.
     """
-    own = _own(run, platform, env)
+    own = _as_shown(run, platform, env, windows)
     if own is None:
         return cron.remove_cron_lines(run)
     try:
@@ -556,7 +641,7 @@ def remove(run, *, platform=None, home=None, env=None):
     return "removed" if "removed" in (gone, line) else "absent"
 
 
-def turn_off(run, *, platform=None, home=None, env=None):
+def turn_off(run, *, platform=None, home=None, env=None, windows=None):
     """`remove` for a person's "off", which an unreadable crontab stops only where cron is all.
 
     Where an administrator doesn't allow `crontab`, no "off" could ever be carried out.
@@ -566,6 +651,7 @@ def turn_off(run, *, platform=None, home=None, env=None):
         platform: See the module docstring.
         home: The user's home directory (default: Path.home()).
         env: See the module docstring.
+        windows: As `install` takes it.
 
     Returns:
         `remove`'s outcome, or "unread" for a crontab that can't be read: any agent or task is
@@ -575,7 +661,7 @@ def turn_off(run, *, platform=None, home=None, env=None):
         SetupError: EMB-62, as `remove` does: an agent or task that can't be removed, or a
             crontab that can be read and not written.
     """
-    own = _own(run, platform, env)
+    own = _as_shown(run, platform, env, windows)
     if own is None or not crontab_unreadable(run):
         return remove(run, platform=platform, home=home, env=env)
     try:
@@ -633,6 +719,8 @@ def set_time(run, repo_root, time, *, which=None, platform=None, env=None, home=
         line = False  # as in `refresh`
     try:
         renewed = own.refresh(run, repo_root, time=time, **kw)
+        if renewed == "no-windows":  # it answered a moment ago
+            raise _windows_gone("so the update time wasn't changed.")
     except SetupError as err:
         if line:
             raise _also(err, _LINE_THERE) from err
@@ -672,7 +760,9 @@ def refresh(console, run, repo_root, *, which=None, platform=None, env=None, hom
     somebody disabled stays as it is. Beside an agent or task a crontab that can't be read is no
     failure, or every update would fail on a Mac that doesn't allow `crontab`. A line can still be
     in it (one written by hand, or one that couldn't be removed), so `LINE_MAY_RUN` is shown when
-    the agent or task changed. Where there is only cron it is the crontab line alone, silently.
+    the agent or task changed. The same goes the other way round for a line beside a Windows that
+    always refuses (`TASK_MAY_RUN`). Where there is only cron it is the crontab line alone,
+    silently.
 
     Args:
         console: rich Console.
@@ -709,6 +799,11 @@ def refresh(console, run, repo_root, *, which=None, platform=None, env=None, hom
                 console.print(LINE_MAY_RUN)
         else:
             line_error = err
+    if own_error and own is _Task and line in ("refreshed", "unchanged"):
+        if task(run, env=env).state == "unknown":
+            own_error, renewed = None, "absent"
+            if line == "refreshed":
+                console.print(TASK_MAY_RUN)
     if own_error:
         if line in ("refreshed", "unchanged"):
             own_error = _also(own_error, _LINE_THERE)

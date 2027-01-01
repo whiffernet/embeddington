@@ -3,6 +3,7 @@
 Windows, PowerShell and the crontab are fakes, and home is tmp_path.
 """
 
+import base64
 import io
 import re
 from types import SimpleNamespace
@@ -62,7 +63,7 @@ def there(home, tab="", time="07:30", **how):
     """A machine on which an older clone's task runs at ``time``."""
     machine = Wsl(tab, **how)
     windows_task.install(machine.windows, "/old/emb", time=time, env=ENV, home=home, **WHICH)
-    windows_task._forget()
+    windows_task.forget()
     return machine
 
 
@@ -353,9 +354,40 @@ def test_refresh_shows_that_windows_didnt_answer(tmp_path):
     assert outcome == "failed" and "EMB-62" in said and REFUSED in said
     machine = unknown(tmp_path, LINE)
     outcome, said = renew(machine, tmp_path)
-    assert outcome == "failed" and "crontab is still there" in said and "/new/emb" in machine.tab
+    # Where Windows always refuses, every update would fail beside a line that works.
+    assert outcome == "refreshed" and said == schedule.TASK_MAY_RUN and "/new/emb" in machine.tab
+    assert renew(machine, tmp_path) == ("unchanged", "")
     late = Wsl(windows=Windows(answer=TimeoutExpired("x", 120)))
     assert renew(late, tmp_path)[0] == "failed"
+
+
+def test_refresh_shows_a_task_that_couldnt_be_renewed(tmp_path):
+    """Windows can be read, so this isn't one that always refuses."""
+    machine = there(tmp_path, LINE)
+
+    def run(cmd, **how):
+        machine.windows.refuse = None
+        if cmd[0].endswith("powershell.exe"):
+            script = base64.b64decode(cmd[4]).decode("utf-16-le")
+            machine.windows.refuse = REFUSED if "RegisterTask" in script else None
+        return machine(cmd, **how)
+
+    outcome, said = renew(run, tmp_path)
+    assert outcome == "failed" and REFUSED in said and "crontab is still there" in said
+
+
+def test_set_time_notices_windows_going_away_half_way(tmp_path):
+    machine = there(tmp_path, LINE)
+
+    def run(cmd, **how):
+        answer = machine(cmd, **how)
+        if cmd[0] == "crontab":  # a slow one: what Windows said before isn't remembered
+            windows_task.forget()
+            machine.windows.answer = NO_POWERSHELL
+        return answer
+
+    error = failed(lambda: set_time(run, tmp_path))
+    assert "update time wasn't changed" in error.friendly and machine.tab == LINE
 
 
 def test_refresh_shows_a_line_that_couldnt_be_renewed(tmp_path):
@@ -505,7 +537,7 @@ def test_the_production_steps_see_the_task(tmp_path, steps):
     assert deps["cron_time"]() == "07:30" and deps["schedule_unknown"]() == ""
     assert deps["refresh_cron"](Console(file=io.StringIO())) == "refreshed"
     assert "/new/emb" in machine.windows.tasks[NAME]
-    windows_task._forget()
+    windows_task.forget()
     assert steps(unknown(tmp_path))["schedule_unknown"]() == WIN
 
 

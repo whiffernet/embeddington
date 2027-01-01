@@ -633,6 +633,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
     """
     from consumer import writers
     from embeddington.apply import schema_names
+    from installer.engine.reading import limited_run
 
     run = runner.run if run is None else run
     note = (lambda _text: None) if note is None else note
@@ -716,7 +717,14 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
             input_fn=input_fn,
         )
 
-    queue = _ProposalQueue(lambda: _engine_context(repo_root, args, run))
+    # A `crontab` that hangs must not hold up a run. The document has limits of its own, and wants
+    # to know what ran out of them.
+    nightly = run if reading is not None else limited_run(run)
+
+    def known(ask, otherwise):
+        return ask() if reading is not None else runner.in_time(ask, otherwise)
+
+    queue = _ProposalQueue(lambda: _engine_context(repo_root, args, nightly))
     propose = queue.propose if propose is None else propose
 
     return {
@@ -811,12 +819,14 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
         "remember_desktop_decline": lambda: desktop.remember_decline(),
         "install_cron": lambda console, assume_yes, input_fn: offer_nightly(
             console,
-            _engine_context(repo_root, args, run),
+            _engine_context(repo_root, args, nightly),
             assume_yes=assume_yes,
             input_fn=input_fn,
         ),
-        "refresh_cron": lambda console: schedule.refresh(console, run, repo_root, **_nightly_on()),
-        "move_due": lambda: _move_due(run, repo_root),
+        "refresh_cron": lambda console: schedule.refresh(
+            console, nightly, repo_root, **_nightly_on()
+        ),
+        "move_due": lambda: known(lambda: _move_due(nightly, repo_root), False),
         "run_uninstall": run_uninstall_dep,
         "git_head": lambda: run(["git", "-C", str(repo_root), "rev-parse", "HEAD"]).out.strip(),
         "git_changed_files": lambda pre_sha: (lambda r: r.out.split() if r.rc == 0 else [])(
@@ -841,10 +851,11 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
             lexical_index.chunk_text_status(import_step.QDRANT_URL, import_step.COLLECTION)
             == "absent"
         ),
-        "cron_present": lambda: schedule.present(run, **_nightly_on()),
-        "cron_time": lambda: schedule.installed_time(run, **_nightly_on()),
-        "scheduler": lambda: schedule.scheduler(run, **_nightly_on()),
-        "schedule_unknown": lambda: schedule.unknown(run, **_nightly_on()),
+        # One that didn't answer in time may be there, so a run renews it and then says why not.
+        "cron_present": lambda: known(lambda: schedule.present(nightly, **_nightly_on()), True),
+        "cron_time": lambda: known(lambda: schedule.installed_time(nightly, **_nightly_on()), None),
+        "scheduler": lambda: known(lambda: schedule.scheduler(nightly, **_nightly_on()), "unknown"),
+        "schedule_unknown": lambda: schedule.unknown(nightly, **_nightly_on()),
         "record_install_path": lambda: install_record.record_install_path(repo_root),
         "record_update": lambda mode, pull_ok=None: update_record.record_update(
             repo_root, mode, run, pull_ok=pull_ok

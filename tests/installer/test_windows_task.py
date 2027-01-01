@@ -27,7 +27,7 @@ NO_DOCKER = {"which": lambda _: None}
 def linux_user(monkeypatch):
     """Every test is the Linux user "tester", and no look is remembered from another test."""
     be(monkeypatch, "tester")
-    windows_task._forget()
+    windows_task.forget()
     windows_task._answered.clear()
 
 
@@ -493,7 +493,7 @@ def test_a_brief_fault_is_asked_about_once_more(tmp_path):
         (lambda: install(run, tmp_path, sleep=waits.append), "installed"),
         (lambda: windows_task.remove(run, env=ENV, sleep=waits.append), "removed"),
     ):
-        windows_task._forget()
+        windows_task.forget()
         run.answer = [FAULT]
         assert ask() == answer
     assert waits == [windows_task._PAUSE_SECONDS] * 5
@@ -534,12 +534,12 @@ def test_a_look_that_runs_out_of_time_says_so():
             ask(run, env=ENV)
 
 
-def test_a_look_takes_the_time_limit_of_whoever_asks(tmp_path):
-    """A limit given here would stand in for the shorter one of a screen that waits."""
+def test_a_look_has_a_shorter_time_limit_than_a_change(tmp_path):
+    """Somebody waits for what a look shows."""
     run = Windows()
     windows_task.look(run, env=ENV)
     install(run, tmp_path)
-    assert run.limits == [None, windows_task.CHANGE_SECONDS]
+    assert run.limits == [windows_task.LOOK_SECONDS, windows_task.CHANGE_SECONDS]
 
 
 def test_a_refresh_has_a_time_limit_from_its_first_question_on(tmp_path):

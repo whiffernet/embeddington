@@ -478,7 +478,8 @@ def test_mac_previews_warn_last_about_a_folder_macos_keeps_private(ctx_factory, 
 
 @pytest.mark.parametrize("platform", ["linux", "wsl2"])
 def test_a_documents_folder_off_a_mac_changes_no_preview(ctx_factory, platform):
-    ctx = ctx_factory(run=CrontabRun(""), platform=platform)
+    run = CrontabRun("")
+    ctx = ctx_factory(run=without_windows(run) if platform == "wsl2" else run, platform=platform)
     inside = dataclasses.replace(ctx, repo_root=ctx.home / "Documents" / "embeddington")
     [after] = ScheduleInstall().preview(inside, {"time": "07:30"}).after
     assert after == line(inside, "07:30")
@@ -523,14 +524,14 @@ def test_mac_move_of_a_line_without_a_plain_time_uses_six(ctx_factory):
     assert launchd.installed_time(ctx.home) == "06:00"
 
 
-@pytest.mark.parametrize("platform", ["linux", "wsl2"])
-def test_the_move_is_refused_outside_a_mac(ctx_factory, platform):
+@pytest.mark.parametrize("platform, code", [("linux", "EMB-72"), ("wsl2", "EMB-62")])
+def test_the_move_is_refused_where_there_is_only_cron(ctx_factory, platform, code):
     run = CrontabRun("")
-    ctx = ctx_factory(run=run, platform=platform)
+    ctx = ctx_factory(run=without_windows(run) if platform == "wsl2" else run, platform=platform)
     for step in (ScheduleMove().preview, ScheduleMove().is_done, ScheduleMove().apply):
         with pytest.raises(SetupError) as exc:
             step(ctx, {})
-        assert exc.value.code == "EMB-72"
+        assert exc.value.code == code
     assert run.writes == []
 
 
