@@ -7,7 +7,9 @@ step are fakes, and the state folder is tmp_path.
 from dataclasses import replace
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from qdrant_client.http.exceptions import UnexpectedResponse
 
 from consumer import state_paths
 from installer import cli, errors, state
@@ -24,7 +26,7 @@ class Night:
     def __init__(self, tmp_path, *, running=ALL, answers=False, counts=(5, 5), wakes=True):
         self.running, self.answers, self.counts, self.wakes = running, answers, counts, wakes
         self.repo, self.env = tmp_path / "clone", {"EMBEDDINGTON_HOME": str(tmp_path / "state")}
-        self.home, self.refuses = tmp_path, False
+        self.home, self.refuses, self.qdrant_refuses = tmp_path, False, False
         (self.repo / "consumer").mkdir(parents=True)
         (self.repo / "consumer" / ".env").write_text("ARANGO_ROOT_PASSWORD=x\n")
         cursor = state_paths.default_cursor_path(self.env, tmp_path)
@@ -43,6 +45,8 @@ class Night:
         def ask():
             if which and self.refuses:
                 raise arango_error(401)
+            if not which and self.qdrant_refuses:
+                raise UnexpectedResponse(401, "Unauthorized", b"", httpx.Headers())
             if not self.answers:
                 raise OSError("connection refused")
             return self.counts[which]
@@ -166,8 +170,31 @@ def test_a_store_that_refuses_our_password_has_answered(tmp_path):
     """Running containers that may be another copy's are left alone, as before."""
     night = Night(tmp_path, answers=True)
     night.refuses = True
-    night.go("--yes")
+
+    def refused(*_args, **_how):  # as the real one, which counts what is in the stores
+        raise errors.SetupError("EMB-44", "ArangoDB refuses the password.", "Look.")
+
+    night.deps["run_import"] = refused
+    assert night.go("--yes") == 1
+    assert "record_update" not in night.rec.order and night.rec.recorded_pull == []
     assert "compose" not in night.rec.order and "wait_for_stores" not in night.rec.order
+
+
+def test_a_qdrant_that_loads_and_then_refuses_our_key_promises_no_new_code(tmp_path, monkeypatch):
+    noted = []
+    monkeypatch.setattr(cli.runlog, "note", lambda _log, text, **_how: noted.append(text))
+    night = Night(tmp_path)
+
+    def refused(_console):
+        night.answers = True
+        night.qdrant_refuses = True
+        raise errors.SetupError("EMB-33", "Qdrant refuses the key.", "Look.")
+
+    night.deps.update(wait_for_stores=refused, wait_for_services=refused)
+    assert night.go("--yes") == 1
+    assert "git_pull" not in night.rec.order and night.rec.recorded_pull == []
+    for said in (night.said, " ".join(noted)):
+        assert "EMB-33" in said and "new code" not in said
 
 
 @pytest.mark.parametrize("found", [True, False], ids=["found", "gone"])

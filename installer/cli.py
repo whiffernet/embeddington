@@ -2587,6 +2587,14 @@ def _is_set_up(st):
     return st.env_present and st.cursor_present and not refused
 
 
+def _goes_on_as_update(st):
+    """Whether an unattended run with this state is an update.
+
+    Only stores that were read and are empty need what an install does.
+    """
+    return _is_set_up(st) and (st.stores_populated or not st.stores_read)
+
+
 def _wait_for_slow_stores(console, deps, st, tell):
     """Start what isn't running and wait for the stores, for an unattended run that decides then.
 
@@ -2608,6 +2616,7 @@ def _wait_for_slow_stores(console, deps, st, tell):
     """
     from installer import background
 
+    failed = None
     tell("The databases don't answer yet, so I wait for them to start.")
     with background.in_front(_state_dir(), os.environ, "update"):
         deps["own_containers"]()
@@ -2616,8 +2625,12 @@ def _wait_for_slow_stores(console, deps, st, tell):
                 _start_containers(console, deps)
             deps["wait_for_stores"](console)
         except errors.SetupError as err:
-            tell(f"{err.code}: {err.friendly} I go on with the update for its new code.")
-    return deps["detect_state"](console)
+            failed = f"{err.code}: {err.friendly}"
+    st = deps["detect_state"](console)
+    if failed:  # a store that refuses us by now gets no update
+        goes_on = " I go on with the update for its new code." if _goes_on_as_update(st) else ""
+        tell(failed + goes_on)
+    return st
 
 
 def _start_flow(console, deps, args, input_fn, on_receipt=None):
@@ -3119,8 +3132,7 @@ def main(
                 st = deps["detect_state"](console)
             if not st.stores_read:
                 st = _wait_for_slow_stores(console, deps, st, tell)
-            # Only stores that were read and are empty need what an install does.
-            if _is_set_up(st) and (st.stores_populated or not st.stores_read):
+            if _goes_on_as_update(st):
                 return _update_flow(console, deps, args, input_fn, on_step)
         return _install_flow(console, deps, st, args, input_fn, on_step)
     except errors.SetupError as err:
