@@ -108,6 +108,7 @@ def box(ctx_factory, tmp_path, monkeypatch):
         deps = make_deps(rec)
         queue = cli._ProposalQueue(lambda: ctx)
         deps["propose"], deps["waiting"] = queue.propose, queue.waiting
+        deps["kinds_waiting"] = queue.kinds_waiting
         deps["install_cron"] = rec.step("install_cron", "skipped-unattended")
         deps["offer_path_entry"] = lambda console, assume_yes, input_fn: "pending-unattended"
         return SimpleNamespace(ctx=ctx, run=run, rec=rec, deps=deps)
@@ -1509,3 +1510,118 @@ def test_an_answered_update_that_cannot_move_the_claude_server_warns(
     assert receipt[at + 2] == "To fix it: Run pip."
     assert [card["code"] for card in doc["warnings"]] == ["EMB-51"]
     assert (doc["ok"], doc["errors"]) == (True, [])
+
+
+# --- what a run says of the changes it leaves waiting (issue 274) -------------------------
+
+EARLY = "0 3 * * * cd /srv/embeddington && .venv/bin/embeddington-setup --update --yes"
+
+
+def told(b, *items):
+    """Run the answers: each step's end that isn't a plain "done", the history's ``waiting``,
+    the exit code and the kinds that wait."""
+    doc, ends = plan_doc(b), []
+
+    def on_step(step, state, detail=None):
+        if state not in ("start", "done"):
+            ends.append((step, state, detail))
+
+    answers = plan.parse_answers(doc, list(items))
+    result = plan.apply_install(b.ctx, doc, answers, deps=b.deps, on_step=on_step)
+    entry = history.read(cli._state_dir())[0]
+    return ends, entry["waiting"], result["exit_code"], waiting_kinds(result)
+
+
+def turned_off(b):
+    settings.save(b.ctx, {"updates.enabled": "off"})
+    b.deps["install_cron"] = lambda *_a: "turned-off"
+
+
+def line_there(b):
+    b.deps["cron_present"] = lambda: True
+    b.deps["install_cron"] = lambda *_a: "already"
+
+
+@pytest.mark.parametrize("mode", ["install", "update"])
+@pytest.mark.parametrize(
+    ("before", "machine", "items", "step", "kind"),
+    [
+        (turned_off, {}, ("updates=on", "path_entry=no"), "updates", "schedule-install"),
+        (line_there, {"crontab": NIGHTLY}, ("updates=on", "updates_time=03:00", "path_entry=no"),
+         "updates", "schedule-install"),
+        (line_there, {"crontab": NIGHTLY}, ("updates=off", "path_entry=no"),
+         "updates", "schedule-remove"),
+        (lambda b: None, {}, ("updates=off", "path_entry=yes"), "command", "path-entry"),
+        (lambda b: None, {}, (*QUIET, "claude_desktop=config"), "claude", "desktop-config"),
+    ],
+    ids=["on-after-off", "new-time", "off", "path", "desktop"],
+)  # fmt: skip
+def test_a_step_waits_when_its_answer_leaves_a_change(
+    box, mode, before, machine, items, step, kind
+):
+    desktop_app = {"platform": "darwin"} if kind == "desktop-config" else {}
+    b = box(state=FRESH if mode == "install" else ALL_GOOD, **machine, **desktop_app)
+    if mode == "update":
+        make_existing(b)
+        items = ("mode=update", *items)
+    if kind == "desktop-config":
+        (b.ctx.home / "Library" / "Application Support" / "Claude").mkdir(parents=True)
+    before(b)
+    assert told(b, *items) == ([(step, "waiting", kind)], True, 3, [kind])
+
+
+@pytest.mark.parametrize("mode", ["install", "update"])
+def test_a_step_waits_for_nothing_when_its_change_is_in_place(box, mode):
+    b = box(state=FRESH if mode == "install" else ALL_GOOD, crontab=EARLY)
+    if mode == "update":
+        make_existing(b)
+    line_there(b)
+    items = ("mode=update",) if mode == "update" else ()
+    ends = told(b, *items, "updates=on", "updates_time=03:00", "path_entry=no")
+    assert ends == ([], False, 0, [])
+
+
+def test_a_mac_whose_agent_gets_a_new_time_waits(box, monkeypatch):
+    b = box(platform="darwin", run=MacRun(), state=ALL_GOOD)
+    make_existing(b)
+    write_agent(b.ctx.home)
+    line_there(b)
+    got = told(b, "mode=update", "updates=on", "updates_time=03:00", "path_entry=no")
+    assert got == ([("updates", "waiting", "schedule-install")], True, 3, ["schedule-install"])
+
+
+@pytest.mark.parametrize("mode", ["install", "update"])
+def test_a_run_that_stops_after_a_step_leaves_nothing_waiting(box, mode):
+    """It proposes its changes only at its end, so a run that never gets there left none."""
+    b = box(state=FRESH if mode == "install" else ALL_GOOD)
+    if mode == "update":
+        make_existing(b)
+
+    def stops():
+        raise SetupError("EMB-99", "it stopped here", "fix it")
+
+    b.deps["record_install_path"] = stops
+    items = ("mode=update",) if mode == "update" else ()
+    ends, waits, code, kinds = told(b, *items, "updates=on", "path_entry=yes")
+    assert ("updates", "waiting", "schedule-install") in ends
+    assert (waits, code, kinds) == (False, 1, [])
+    assert pending.list_proposals(b.ctx) == []
+
+
+def test_a_stopped_run_waits_for_what_an_earlier_one_left_in_pending(box):
+    b = box()
+    pending.propose(b.ctx, "schedule-install", {"time": "06:00"}, why="earlier")
+
+    def stops():
+        raise SetupError("EMB-99", "it stopped here", "fix it")
+
+    b.deps["record_install_path"] = stops
+    assert told(b, "updates=on", "path_entry=no")[1:3] == (True, 1)
+
+
+def test_a_forecast_that_breaks_does_not_end_the_run(box, monkeypatch):
+    b = box()
+    monkeypatch.setattr(pending, "would_wait", lambda *_a, **_k: 1 / 0)
+    ends, waits, code, kinds = told(b, "updates=on", "path_entry=yes")
+    assert (ends, waits, code) == ([], False, 3)  # the changes wait all the same
+    assert sorted(kinds) == ["path-entry", "schedule-install"]
