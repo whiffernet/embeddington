@@ -3,7 +3,7 @@
 Importing this module registers each one in `installer.engine.changes.REGISTRY`.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -197,6 +197,7 @@ class _Words:
         will: What it does from now on.
         drop: The steps that take it away.
         gone: What is so when it is taken away.
+        about: `Preview.about`: the scheduler's name, as `schedule.scheduler` gives it.
     """
 
     runs: tuple[str, str]
@@ -233,10 +234,12 @@ _WINDOWS = _Words(
     gone="Windows' Task Scheduler no longer runs the update.",
     about="task-scheduler",
 )
+# The docs once told people on WSL2 to make one.
+_OLD_ADVICE = "A task you made in Windows yourself for this can go."
 # What Windows says about a task that doesn't run, by `windows_task.Look`'s states.
 _NO_TASK_RUNS = {
     "absent": "Windows has no embeddington task.",
-    "off": "Windows has an embeddington task, but it is turned off there.",
+    "off": schedule.TASK_OFF,
     "unknown": ("Windows' Task Scheduler gave no answer, so it may have an embeddington task."),
 }
 _IF_SILENT = (
@@ -262,11 +265,6 @@ class _Found(NamedTuple):
     time: str | None
 
 
-def _where(ctx):
-    """The keywords that `schedule`'s functions take."""
-    return {"platform": ctx.platform, "home": ctx.home, "env": ctx.env}
-
-
 def _own(ctx):
     """``(words, task)`` for this system's own scheduler, or ``(None, None)`` with only cron.
 
@@ -283,7 +281,7 @@ def _own(ctx):
 
 def _found(ctx, words, task):
     """What is scheduled, where there is more than cron; the arguments are `_own`'s."""
-    where = _where(ctx)
+    where = ctx.schedule_where
     time = line = None
     if words is _WINDOWS:
         state, time = task.state, task.time
@@ -307,16 +305,12 @@ def _by_windows(preview):
 
 def _old_task(ctx):
     """The warning for a WSL2 that can't ask Windows, as a list; empty everywhere else."""
-    return [schedule.OLD_TASK] if schedule.windows_not_asked(ctx.run, **_asks(ctx)) else []
-
-
-def _asks(ctx):
-    return {"platform": ctx.platform, "env": ctx.env}
+    return [schedule.OLD_TASK] if schedule.windows_not_asked(ctx.run, **ctx.schedule_where) else []
 
 
 def _unsure(ctx):
     """What couldn't be read, so that what is scheduled isn't known; "" when all is."""
-    return schedule.unknown(ctx.run, **_where(ctx))
+    return schedule.unknown(ctx.run, **ctx.schedule_where)
 
 
 def _line_unread(ctx):
@@ -517,7 +511,7 @@ class ScheduleInstall:
         Raises:
             SetupError: EMB-72 for bad params.
         """
-        time, where = self._time(params), _where(ctx)
+        time, where = self._time(params), ctx.schedule_where
         return (
             schedule.present(ctx.run, **where)
             and schedule.installed_time(ctx.run, **where) == time
@@ -683,7 +677,7 @@ class ScheduleRemove:
         Returns:
             Whether nothing is known to be scheduled.
         """
-        return _held(ctx, lambda: not schedule.present(ctx.run, **_where(ctx)))
+        return _held(ctx, lambda: not schedule.present(ctx.run, **ctx.schedule_where))
 
     def apply(self, ctx, params):
         """Remove the schedule.
@@ -721,7 +715,7 @@ class ScheduleRemove:
     def _turn_off(self, ctx, params, windows=None):
         if params:
             _no_params(self.kind, params)
-        outcome = schedule.turn_off(ctx.run, **_where(ctx), windows=windows)
+        outcome = schedule.turn_off(ctx.run, **ctx.schedule_where, windows=windows)
         off = "Nightly updates are off."
         return f"{off} {schedule.LINE_MAY_RUN}" if outcome == "unread" else off
 
@@ -796,7 +790,8 @@ class ScheduleMove:
             "Run `embeddington settings set updates.enabled off`, then approve, to stop the "
             "nightly update."
         )
-        return _own_install_preview(ctx, own, title, self._time(ctx), undo)
+        preview = _own_install_preview(ctx, own, title, self._time(ctx), undo)
+        return preview if mac else replace(preview, after=[*preview.after, _OLD_ADVICE])
 
     def is_done(self, ctx, params):
         """True when no embeddington line is in the crontab, whatever Windows says.
@@ -825,7 +820,7 @@ class ScheduleMove:
         Returns:
             Whether the line is gone.
         """
-        return _held(ctx, lambda: not schedule.on_old_cron(ctx.run, **_where(ctx)))
+        return _held(ctx, lambda: not schedule.on_old_cron(ctx.run, **ctx.schedule_where))
 
     def apply(self, ctx, params):
         """Set up the agent or the task, then take the line out of the crontab.

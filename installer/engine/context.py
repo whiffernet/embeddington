@@ -105,6 +105,11 @@ class EngineContext:
             exists=lambda path: Path(path).exists(),
         )
 
+    @property
+    def schedule_where(self):
+        """Where the nightly schedule is: the keywords `installer.schedule`'s functions take."""
+        return {"platform": self.platform, "home": self.home, "env": self.env}
+
     def state_dir(self):
         """Return this user's state directory (not created here)."""
         return resolve_state_dir(self.env, self.home)

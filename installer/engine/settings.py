@@ -153,13 +153,13 @@ def _validate_cap(raw):
 def _scheduler(ctx):
     from installer import schedule
 
-    return schedule.scheduler(ctx.run, platform=ctx.platform, home=ctx.home, env=ctx.env)
+    return schedule.scheduler(ctx.run, **ctx.schedule_where)
 
 
 def _installed_time(ctx):
     from installer import schedule
 
-    return schedule.installed_time(ctx.run, platform=ctx.platform, home=ctx.home, env=ctx.env)
+    return schedule.installed_time(ctx.run, **ctx.schedule_where)
 
 
 def _detect_updates_enabled(ctx):
@@ -198,7 +198,7 @@ def nightly_unread(ctx):
 
     if ctx.platform != "wsl2":
         return ""
-    return schedule.unknown(ctx.run, platform=ctx.platform, home=ctx.home, env=ctx.env)
+    return schedule.unknown(ctx.run, **ctx.schedule_where)
 
 
 def _env_file(ctx):
@@ -310,14 +310,12 @@ def _apply_updates_time(ctx, value):
         ctx.repo_root,
         value,
         which=ctx.which,
-        platform=ctx.platform,
-        env=ctx.env,
-        home=ctx.home,
         tell=told.append,
+        **ctx.schedule_where,
     )
     if told:
         return told[0]
-    unread = schedule.unknown(ctx.run, platform=ctx.platform, home=ctx.home, env=ctx.env)
+    unread = schedule.unknown(ctx.run, **ctx.schedule_where)
     return schedule.LINE_MAY_RUN if schedule.place("cron") in unread else ""
 
 

@@ -127,11 +127,6 @@ class Survey:
     unseen: list
     desktop_steps: list
 
-    @property
-    def crontab_unread(self):
-        """True when the crontab is among `unseen`."""
-        return CRONTAB_UNREAD in self.unseen
-
 
 class Look(NamedTuple):
     """What a look inside both stores found.

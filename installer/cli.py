@@ -272,7 +272,7 @@ def _only_silence(ctx):
     A crontab that can't be read, or doesn't answer in time, is for `schedule.offer` to show: a
     line in it may still run.
     """
-    where = {"platform": ctx.platform, "env": ctx.env, "home": ctx.home}
+    where = ctx.schedule_where
     return (
         ctx.platform == "wsl2"
         and schedule.unknown(ctx.run, **where) == schedule.place("task-scheduler")
@@ -309,11 +309,9 @@ def offer_nightly(console, ctx, *, assume_yes, input_fn):
         ctx.repo_root,
         assume_yes=assume_yes,
         input_fn=input_fn,
-        platform=ctx.platform,
         default=not turned_off,
-        env=ctx.env,
-        home=ctx.home,
         person=ctx.interactive,
+        **ctx.schedule_where,
     )
     if outcome in ("installed", "installed-cron-down", "installed-next-login"):
         settings.remember(ctx, "updates.enabled", "on")
@@ -749,7 +747,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
         return "" if where["platform"] == "darwin" else schedule.unknown(nightly, **where)
 
     def asks_windows():
-        where = {key: _nightly_on()[key] for key in ("platform", "env")}
+        where = _nightly_on()
         return where["platform"] == "wsl2" and not schedule.windows_not_asked(nightly, **where)
 
     # A `crontab` that hangs must not hold up a run. The document has limits of its own, and wants
@@ -936,7 +934,8 @@ def _cron_receipt(outcome, repo_root, platform=None, time=None, windows=False):
         outcome: the string offer_nightly returned.
         repo_root: the clone root (for the manual line when not enabled).
         platform: "darwin", "linux" or "wsl2" (default: this machine's).
-        time: ``"HH:MM"`` of a schedule that was only renewed, or None when it isn't known.
+        time: ``"HH:MM"`` of a schedule that was only renewed or turned on again, or None when it
+            isn't known.
         windows: whether Windows runs the updates of this WSL2, so that no crontab line is asked
             for.
 
@@ -944,7 +943,10 @@ def _cron_receipt(outcome, repo_root, platform=None, time=None, windows=False):
         A ready-to-print receipt fragment.
     """
     if outcome in ("installed", "installed-cron-down", "installed-next-login"):
-        line = "  Auto-updates: enabled (daily 06:00). Remove with embeddington-setup --uninstall."
+        line = (
+            f"  Auto-updates: enabled (daily {time or schedule.cron.DEFAULT_TIME}). "
+            "Remove with embeddington-setup --uninstall."
+        )
         if outcome == "installed-next-login":
             line += f"\n    {schedule.NEXT_LOGIN}"
         if outcome == "installed-cron-down":
@@ -1301,6 +1303,15 @@ def _feed_ended(day, today=None):
         return False
 
 
+def _nightly_at(deps, outcome, windows):
+    """When the schedule of this outcome runs, or None where the receipt's 06:00 is right.
+
+    A task that was turned off in Windows is turned on again at its own time.
+    """
+    asks = outcome in ("refreshed", "unchanged") or (windows and outcome == "installed")
+    return deps["cron_time"]() if asks else None
+
+
 def _update_receipt(
     did,
     points,
@@ -1314,6 +1325,7 @@ def _update_receipt(
     platform=None,
     scheduler=None,
     windows=False,
+    time=None,
 ):
     """Render a two-shape Update receipt: light when nothing structural changed,
     heavy (enumerated) when one-time upgrades landed.
@@ -1335,6 +1347,7 @@ def _update_receipt(
         scheduler: what runs the nightly update, as `schedule.scheduler` names it, for a
             "refreshed" outcome.
         windows: as `_cron_receipt` takes it.
+        time: as `_cron_receipt` takes it.
 
     Returns:
         A ready-to-print receipt string.
@@ -1364,7 +1377,7 @@ def _update_receipt(
             "Claude Desktop (Claude Code auto-loads) to use the new code"
         )
     if cron_outcome in ("installed", "installed-cron-down"):
-        heavy.append("  Auto-updates: enabled (daily 06:00)")
+        heavy.append(f"  Auto-updates: enabled (daily {time or schedule.cron.DEFAULT_TIME})")
     if cron_outcome == "installed-next-login":
         heavy.append(f"  Auto-updates: enabled (daily 06:00). {schedule.NEXT_LOGIN}")
     if cron_outcome == "refreshed":
@@ -1837,6 +1850,7 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
 
     steps.begin("receipt")
     ui.rule(console, "Receipt")
+    windows = deps["asks_windows"]()
     kept.print(
         _update_receipt(
             did,
@@ -1849,7 +1863,8 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
             smoke,
             desktop_result,
             scheduler=deps["scheduler"]() if cron_outcome == "refreshed" else None,
-            windows=deps["asks_windows"](),
+            windows=windows,
+            time=_nightly_at(deps, cron_outcome, windows),
         )
     )
     kept.print(command_line)
@@ -2846,8 +2861,8 @@ def _install_body(console, deps, st, args, input_fn, cards, steps, *, repairing=
     retiring = _retiring_line(result)
     if retiring:
         data += "\n" + retiring
-    nightly_at = deps["cron_time"]() if cron_outcome in ("refreshed", "unchanged") else None
     windows = deps["asks_windows"]()
+    nightly_at = _nightly_at(deps, cron_outcome, windows)
     console.print(
         f"  Install:   {_repo_root()}\n"
         f"  State:     {state_paths.resolve_state_dir(os.environ, Path.home())}\n"

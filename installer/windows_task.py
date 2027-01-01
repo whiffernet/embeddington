@@ -421,6 +421,26 @@ def look(run, *, env=None, home=None, sleep=clock.sleep):
     return Look(answer.kind, None)
 
 
+def time_when_off(run, *, env=None, sleep=clock.sleep):
+    """The time that a task somebody turned off in Windows would run at, to turn it on again.
+
+    Args:
+        run: runner.run-compatible callable.
+        env: Environment mapping the distribution is read from (default: os.environ).
+        sleep: time.sleep-compatible; injected in tests.
+
+    Returns:
+        ``"HH:MM"``, or None when the task isn't off, has no one plain time, or Windows doesn't
+        answer.
+    """
+    try:
+        _, answer = _read(run, os.environ if env is None else env, sleep, **_LOOK)
+    except TimeoutExpired:
+        return None
+    off = answer.kind == "ok" and _off(answer.data)
+    return _time(_values(answer.data)) if off else None
+
+
 def _error(answer, fix, again):
     """EMB-62 for a script that didn't do what it should."""
     said = f"HRESULT {answer.data}" if answer.kind == "failed" else answer.said

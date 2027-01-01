@@ -40,6 +40,7 @@ TASK_OLD_TIME = (
     f"{windows_task.WHERE} gave no answer, so a task made earlier may still run too, at its old "
     "time: look in Task Scheduler in Windows."
 )
+TASK_OFF = "Windows has an embeddington task, but it is turned off there."
 OLD_TASK = (
     "If you turned this on through Windows before, that task may still run: look in Task Scheduler "
     'in Windows for a name that starts with "embeddington update".'
@@ -358,7 +359,7 @@ def unknown(run, *, platform=None, home=None, env=None):
     return " and ".join([*unread, windows_task.WHERE] if silent else unread)
 
 
-def windows_not_asked(run, *, platform=None, env=None):
+def windows_not_asked(run, *, platform=None, home=None, env=None):
     """True on a WSL2 from which no Windows program can be started, so that cron is used.
 
     A task from an earlier time may still be there, and no other answer here says so. A caller
@@ -368,6 +369,7 @@ def windows_not_asked(run, *, platform=None, env=None):
     Args:
         run: runner.run-compatible callable, to ask Windows.
         platform: See the module docstring.
+        home: Taken like the other readers; a task isn't in the home folder.
         env: See the module docstring.
 
     Returns:
@@ -927,7 +929,8 @@ def offer(
         assume_yes: unattended: no prompt, and nothing new is turned on.
         input_fn: prompt reader.
         platform: See the module docstring.
-        default: What Enter answers (False for someone who turned the updates off).
+        default: What Enter answers (False for someone who turned the updates off). A task that
+            is turned off in Windows is always left so by Enter; a yes keeps its time.
         env: Environment mapping the state folder is resolved from (default: os.environ).
         home: The user's home directory (default: Path.home()).
         person: True when a person answers in a terminal. Only they can say that there is no
@@ -962,8 +965,13 @@ def offer(
         return refresh(console, run, repo_root, platform=platform, env=env, home=home)
     if assume_yes:
         return "skipped-unattended"
+    time, question = cron.DEFAULT_TIME, cron.OFFER_QUESTION
+    if state == "off":
+        time = windows_task.time_when_off(run, env=env) or time
+        question, default = f"Turn it on again, daily at {time}?", False
+        console.print(TASK_OFF)
     try:
-        if not ui.confirm(console, cron.OFFER_QUESTION, default=default, input_fn=input_fn):
+        if not ui.confirm(console, question, default=default, input_fn=input_fn):
             if unread:
                 console.print(LINE_MAY_RUN)
             return "declined"
@@ -974,7 +982,7 @@ def offer(
         return install(
             run,
             repo_root,
-            time=cron.DEFAULT_TIME,
+            time=time,
             platform=platform,
             env=env,
             home=home,

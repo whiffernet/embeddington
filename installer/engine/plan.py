@@ -366,10 +366,8 @@ def _updates_questions(ctx, existing):
     default_on, default_time = "on", saved or DEFAULT_UPDATE_TIME
     source, time_source = {}, ""
     if existing:
-        name = schedule.scheduler(ctx.run, platform=ctx.platform, home=ctx.home, env=ctx.env)
-        installed = schedule.installed_time(
-            ctx.run, platform=ctx.platform, home=ctx.home, env=ctx.env
-        )
+        name = schedule.scheduler(ctx.run, **ctx.schedule_where)
+        installed = schedule.installed_time(ctx.run, **ctx.schedule_where)
         if name:
             place = schedule.place(name)
             where = f"{place}, {installed}" if installed else place
@@ -1528,13 +1526,13 @@ def _schedule_change(ctx, plan, answers, run, job):
     """
     updates = answers.get("updates")
     if updates == "on":
-        if schedule.on_old_cron(run, platform=ctx.platform, home=ctx.home, env=ctx.env):
+        if schedule.on_old_cron(run, **ctx.schedule_where):
             return None  # it stays there: `_on_old_cron`
         return "schedule-install", {"time": _update_time(plan, answers)}, _NIGHTLY_ANSWERS
     if updates == "off" and "updates" in job.given:
         # Only when said by name: a defaulted "off" leaves the schedule as it is, and is no "no".
         # What can't be read may still run the update: don't call it off.
-        where = {"platform": ctx.platform, "home": ctx.home, "env": ctx.env}
+        where = ctx.schedule_where
         if schedule.unknown(run, **where) or schedule.present(run, **where):
             return "schedule-remove", {}, ("updates",)
     return None
@@ -1548,7 +1546,7 @@ def _on_old_cron(ctx, time, named, run, job):
     """
     if "updates" in job.given:  # as approving it would: an old no ends
         settings.remember(ctx, "updates.enabled", "on")
-    where = {"platform": ctx.platform, "home": ctx.home, "env": ctx.env}
+    where = ctx.schedule_where
     if not named or {schedule.line_time(run), schedule.installed_time(run, **where)} == {time}:
         job.in_place("schedule-install")
     else:

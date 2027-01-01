@@ -124,6 +124,13 @@ def test_a_task_turned_off_in_windows_stays_off(wsl, update):
     assert machine.windows.tasks == before and machine.tab == ""
 
 
+def test_turned_on_again_by_a_person_it_keeps_its_time(wsl, update):
+    ctx, machine = wsl("off")
+    code, text, _steps = update(ctx, ("--update",), input_fn=lambda: "y")
+    assert code == 0 and "Auto-updates: enabled (daily 07:30)" in text and "06:00" not in text
+    assert windows_task.look(machine, env=ENV).time == "07:30"
+
+
 # --- receipts ------------------------------------------------------------------------------
 
 
@@ -326,7 +333,7 @@ def test_the_survey_hands_over_every_sentence(wsl, tmp_path):
     ctx.repo_root.mkdir(exist_ok=True)
     run = Both(machine.windows, {"crontab -l": RunResult(1, "", "denied")})
     found = uninstall.survey(run, ctx.repo_root, env=ctx.env, home=ctx.home, platform="wsl2")
-    assert found.crontab_unread and len(found.unseen) == 2
+    assert len(found.unseen) == 2
     assert found.unseen[0] == uninstall.CRONTAB_UNREAD and WIN in found.unseen[1]
     mac = uninstall.survey(run, ctx.repo_root, env=ctx.env, home=ctx.home, platform="darwin")
     assert mac.unseen == [uninstall.CRONTAB_UNREAD]

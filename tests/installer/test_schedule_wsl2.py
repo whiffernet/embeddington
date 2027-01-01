@@ -449,6 +449,30 @@ def test_offer_asks_where_nothing_runs(tmp_path, make):
     assert schedule.scheduler(machine, **where(tmp_path)) == "task-scheduler"
 
 
+@pytest.mark.parametrize("default", [True, False])
+def test_enter_leaves_a_task_that_is_turned_off_in_windows(tmp_path, default):
+    machine = off(tmp_path)
+    before = dict(machine.windows.tasks)
+    outcome, said, asked = offer(machine, tmp_path, answer="", default=default)
+    assert (outcome, asked, machine.windows.tasks) == ("declined", 1, before)
+    assert "turned off there" in said
+
+
+@pytest.mark.parametrize("starts, time", [("T07:30:00", "07:30"), ("T07:30:00Z", "06:00")])
+def test_a_yes_turns_it_on_again_at_its_old_time(tmp_path, monkeypatch, starts, time):
+    machine, asked = off(tmp_path), []
+    machine.windows.tasks[NAME] = machine.windows.tasks[NAME].replace("T07:30:00", starts)
+    confirm = schedule.ui.confirm
+    monkeypatch.setattr(
+        schedule.ui,
+        "confirm",
+        lambda con, text, **how: asked.append(text) or confirm(con, text, **how),
+    )
+    assert offer(machine, tmp_path)[0] == "installed"
+    assert schedule.installed_time(machine, **where(tmp_path)) == time
+    assert asked == [f"Turn it on again, daily at {time}?"]
+
+
 @pytest.mark.parametrize("assume_yes", [True, False])
 @pytest.mark.parametrize("make, tab", [(there, ""), (there, LINE), (off, LINE)])
 def test_offer_renews_what_is_there(tmp_path, make, tab, assume_yes):

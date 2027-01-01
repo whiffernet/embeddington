@@ -180,6 +180,7 @@ def test_the_move_preview_and_its_yes(wsl):
     assert preview.title == "Let Windows run the nightly update"
     assert preview.before == [NO_TASK, LINE_SAID]
     assert "07:15" in preview.after[0] and preview.after[1] == runs(ctx)
+    assert preview.after[2:] == ["A task you made in Windows yourself for this can go."]
     assert preview.steps[:2] == [CREATE, REMOVE_LINE]
     assert approve(ctx, "schedule-move").status == "applied"
     assert windows_task.look(machine, env=ctx.env).time == "07:15" and machine.tab == OTHERS

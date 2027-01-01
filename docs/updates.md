@@ -203,7 +203,11 @@ starts WSL2 for the update, whether or not you have a terminal open:
 
 The commands above set it up and change it. To look at it, open **Task Scheduler** in Windows and
 choose **Task Scheduler Library**: its name starts with "embeddington update". Switched off there,
-it stays off until you turn the updates on again with the command above.
+it stays off until you turn the updates on again with the command above. An update you run
+yourself asks whether to turn it on again: Enter leaves it off, and a yes keeps its time.
+
+**If you made a task in Windows yourself for this**, as this page once advised, you can delete it
+once Windows runs the update.
 
 When Windows doesn't answer, `embeddington status` shows the schedule as `unknown`, which doesn't
 mean off. [EMB-62](troubleshooting.md#emb-62) has what to do.
@@ -244,8 +248,8 @@ it; in one you write by hand, put `EMBEDDINGTON_HOME=<that dir>` right before
 
 A scheduled update that fails does so silently: the cron daemon isn't running, macOS won't let a
 background job read the folder, the computer was asleep at that time (cron skips it) or off,
-nobody is logged in on a Mac's desktop or in Windows, or WSL2 wasn't running while cron has its
-update. So the install records each successful run, and tells you when they stop:
+nobody is logged in on a Mac's desktop or in Windows, WSL2 wasn't running while cron has its
+update, or the container runtime wasn't running. So the install records each successful run, and tells you when they stop:
 
 ```bash
 embeddington check
@@ -279,9 +283,11 @@ Each platform has a wrinkle worth knowing:
   see `crontab` itself refused: grant your terminal app **Full Disk Access** (System Settings →
   Privacy & Security) and try again. Where an administrator doesn't allow it, see
   [EMB-62](troubleshooting.md#emb-62).
-- **WSL2:** there is nothing to start. Windows' Task Scheduler runs the update while you are
-  logged in to Windows, and is told to run a missed one as soon as it can
-  ([more](#on-wsl2)). If WSL2 can't start Windows programs, cron runs it: then WSL2 has to be
+- **WSL2:** Windows' Task Scheduler runs the update while you are logged in to Windows, and is
+  told to run a missed one as soon as it can ([more](#on-wsl2)). The container runtime has to
+  start by itself. For Docker Desktop, turn on **Start Docker Desktop when you sign in to your
+  computer** in its settings, under **General**. Docker Engine inside WSL2 needs `systemd=true`
+  under `[boot]` in `/etc/wsl.conf`, and once `sudo systemctl enable docker`. If WSL2 can't start Windows programs, cron runs it: then WSL2 has to be
   running at that time, with `systemd=true` under `[boot]` in `/etc/wsl.conf` to start cron.
   Without that, run `embeddington update` by hand when you want fresh data.
 
