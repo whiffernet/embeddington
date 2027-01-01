@@ -366,13 +366,15 @@ def _updates_questions(ctx, existing):
     default_on, default_time = "on", saved or DEFAULT_UPDATE_TIME
     source, time_source = {}, ""
     if existing:
-        name = schedule.scheduler(ctx.run, platform=ctx.platform, home=ctx.home)
-        installed = schedule.installed_time(ctx.run, platform=ctx.platform, home=ctx.home)
+        name = schedule.scheduler(ctx.run, platform=ctx.platform, home=ctx.home, env=ctx.env)
+        installed = schedule.installed_time(
+            ctx.run, platform=ctx.platform, home=ctx.home, env=ctx.env
+        )
         if name:
             place = schedule.place(name)
             where = f"{place}, {installed}" if installed else place
         else:
-            default_on, where = "off", schedule.missing(ctx.platform)
+            default_on, where = "off", schedule.missing(ctx.platform, ctx.run, env=ctx.env)
         source = {"source": where}
         default_time = installed or saved or DEFAULT_UPDATE_TIME
         time_source = (
@@ -1523,14 +1525,14 @@ def _schedule_change(ctx, plan, answers, run, job):
     """
     updates = answers.get("updates")
     if updates == "on":
-        if schedule.on_cron_on_a_mac(run, platform=ctx.platform, home=ctx.home):
+        if schedule.on_old_cron(run, platform=ctx.platform, home=ctx.home, env=ctx.env):
             return None  # it stays there: `_on_macs_cron`
         return "schedule-install", {"time": _update_time(plan, answers)}, _NIGHTLY_ANSWERS
     if updates == "off" and "updates" in job.given:
         # Only when said by name: a defaulted "off" leaves the schedule as it is, and is no "no".
         # A Mac's crontab that can't be read may still run the update: don't call it off.
         unsure = ctx.platform == "darwin" and schedule.crontab_unreadable(run)
-        if unsure or schedule.present(run, platform=ctx.platform, home=ctx.home):
+        if unsure or schedule.present(run, platform=ctx.platform, home=ctx.home, env=ctx.env):
             return "schedule-remove", {}, ("updates",)
     return None
 
@@ -1543,12 +1545,12 @@ def _on_macs_cron(ctx, time, named, run, job):
     """
     if "updates" in job.given:  # as approving it would: an old no ends
         settings.remember(ctx, "updates.enabled", "on")
-    where = {"platform": ctx.platform, "home": ctx.home}
+    where = {"platform": ctx.platform, "home": ctx.home, "env": ctx.env}
     if not named or {schedule.line_time(run), schedule.installed_time(run, **where)} == {time}:
         job.in_place("schedule-install")
     else:
         try:
-            schedule.set_time(run, ctx.repo_root, time, which=ctx.which, env=ctx.env, **where)
+            schedule.set_time(run, ctx.repo_root, time, which=ctx.which, **where)
         except SetupError as err:
             job.schedule_stuck(err)
             return

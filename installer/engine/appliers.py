@@ -186,7 +186,7 @@ def _crontab_runs(run):
 
 def _mac_found(ctx):
     """What is scheduled on a Mac: the agent's sentence and the crontab's, or None for each."""
-    where = {"platform": ctx.platform, "home": ctx.home}
+    where = {"platform": ctx.platform, "home": ctx.home, "env": ctx.env}
     agent = line = None
     if schedule.scheduler(ctx.run, **where) == "launchd":
         time = schedule.installed_time(ctx.run, **where)
@@ -195,7 +195,7 @@ def _mac_found(ctx):
             if time
             else "macOS updates embeddington on its own schedule."
         )
-    if schedule.on_cron_on_a_mac(ctx.run, **where):
+    if schedule.on_old_cron(ctx.run, **where):
         line = _crontab_runs(ctx.run)
     return agent, line
 
@@ -227,7 +227,7 @@ def _mac_install_preview(ctx, title, time, undo):
     before = [said for said in (agent, line) if said]
     if not before and not unread:
         before = [_NO_SCHEDULE_ON_A_MAC]
-    where = {"platform": ctx.platform, "home": ctx.home}
+    where = {"platform": ctx.platform, "home": ctx.home, "env": ctx.env}
     if not line and agent and schedule.installed_time(ctx.run, **where) == time:
         return Preview(
             title=title,
@@ -360,11 +360,11 @@ class ScheduleInstall:
             SetupError: EMB-72 for bad params.
         """
         time = self._time(params)
-        where = {"platform": ctx.platform, "home": ctx.home}
+        where = {"platform": ctx.platform, "home": ctx.home, "env": ctx.env}
         return (
             schedule.present(ctx.run, **where)
             and schedule.installed_time(ctx.run, **where) == time
-            and not schedule.on_cron_on_a_mac(ctx.run, **where)
+            and not schedule.on_old_cron(ctx.run, **where)
         )
 
     def apply(self, ctx, params):
@@ -506,7 +506,7 @@ class ScheduleRemove:
         Returns:
             Whether nothing is scheduled.
         """
-        return not schedule.present(ctx.run, platform=ctx.platform, home=ctx.home)
+        return not schedule.present(ctx.run, platform=ctx.platform, home=ctx.home, env=ctx.env)
 
     def apply(self, ctx, params):
         """Remove the schedule.
@@ -524,7 +524,7 @@ class ScheduleRemove:
         """
         if params:
             _no_params(self.kind, params)
-        outcome = schedule.turn_off(ctx.run, platform=ctx.platform, home=ctx.home)
+        outcome = schedule.turn_off(ctx.run, platform=ctx.platform, home=ctx.home, env=ctx.env)
         off = "Nightly updates are off."
         return f"{off} {schedule.LINE_MAY_RUN}" if outcome == "unread" else off
 
@@ -611,7 +611,7 @@ class ScheduleMove:
         Returns:
             Whether the line is gone.
         """
-        return not schedule.on_cron_on_a_mac(ctx.run, platform=ctx.platform, home=ctx.home)
+        return not schedule.on_old_cron(ctx.run, platform=ctx.platform, home=ctx.home, env=ctx.env)
 
     def apply(self, ctx, params):
         """Write and load the agent, then take the line out of the crontab.

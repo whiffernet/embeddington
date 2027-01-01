@@ -53,7 +53,7 @@ NIGHTLY = "0 6 * * * cd /srv/embeddington && .venv/bin/embeddington-setup --upda
 
 
 class CrontabRun(FakeRun):
-    """A FakeRun whose ``crontab -l`` lists ``line``; every other command replies rc=0."""
+    """A FakeRun whose ``crontab -l`` lists ``line``. Windows has no program; the rest is rc=0."""
 
     def __init__(self, line):
         super().__init__()
@@ -63,6 +63,8 @@ class CrontabRun(FakeRun):
         result = super().__call__(cmd, **kwargs)
         if list(cmd)[:2] == ["crontab", "-l"]:
             return RunResult(0, self.line + "\n", "")
+        if cmd[0] == "wslpath" or cmd[0].endswith("powershell.exe"):
+            return RunResult(127, "", f"command not found: {cmd[0]}")
         return result
 
 

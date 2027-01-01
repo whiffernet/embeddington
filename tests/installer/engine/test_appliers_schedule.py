@@ -11,7 +11,7 @@ from installer.engine.appliers import ScheduleInstall, ScheduleMove, ScheduleRem
 from installer.engine.levels import Level, Route
 from installer.errors import SetupError
 from installer.runner import RunResult
-from tests.installer.conftest import write_agent
+from tests.installer.conftest import without_windows, write_agent
 
 
 class CrontabRun:
@@ -75,6 +75,7 @@ def test_only_a_mac_skips_the_note_about_the_cron_daemon(ctx_factory, platform, 
     def run(cmd, **kw):
         return crontab(cmd, **kw) if cmd[0] == "crontab" else RunResult(1, "", "")  # none found
 
+    run = without_windows(run) if platform == "wsl2" else run
     message = ScheduleInstall().apply(ctx_factory(run=run, platform=platform), {"time": "06:00"})
     assert message.startswith("Nightly updates are on, at 06:00.")
     assert ("No cron daemon was detected" in message) is warned

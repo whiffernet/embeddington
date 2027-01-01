@@ -9,7 +9,7 @@ from rich.console import Console
 from installer import launchd, schedule
 from installer.errors import SetupError
 from installer.runner import RunResult
-from tests.installer.conftest import FakeRun, write_agent
+from tests.installer.conftest import FakeRun, without_windows, write_agent
 
 LINE = "15 7 * * * cd /x && .venv/bin/embeddington-setup --yes\n"
 
@@ -81,9 +81,11 @@ def test_no_platform_means_this_machines(tmp_path, monkeypatch):
     ],
 )
 def test_a_move_is_due_while_a_mac_has_a_cron_line(tmp_path, platform, line, agent, due):
+    """On WSL2 without Windows; `test_schedule_wsl2.py` has the one with it."""
     if agent:
         write_agent(tmp_path)
-    got = schedule.on_cron_on_a_mac(crontab(line), platform=platform, home=tmp_path)
+    run = crontab(line) if platform != "wsl2" else without_windows(crontab(line))
+    got = schedule.on_old_cron(run, platform=platform, home=tmp_path)
     assert got is due
 
 
@@ -97,7 +99,7 @@ def test_place_names_where_the_schedule_is():
     [
         ("darwin", "this Mac has no nightly update"),
         ("linux", "your crontab has no embeddington line"),
-        ("wsl2", "your crontab has no embeddington line"),
+        ("wsl2", "this WSL2 has no nightly update"),
     ],
 )
 def test_missing_words_the_absent_schedule(platform, words):
@@ -113,11 +115,12 @@ def test_linux_turns_it_on_and_off_with_cron_alone(tmp_path, monkeypatch, platfo
         monkeypatch.setattr(launchd, name, no)
     run = FakeRun([RunResult(1, "", "no crontab for me")])
     kw = {"platform": platform, "env": {}, "home": tmp_path}
-    assert schedule.install(run, "/opt/emb", time="06:00", **kw) == "installed"
+    on = without_windows if platform == "wsl2" else lambda it: it
+    assert schedule.install(on(run), "/opt/emb", time="06:00", **kw) == "installed"
     assert [c["cmd"][0] for c in run.calls][:2] == ["crontab", "crontab"]
-    assert schedule.remove(crontab(LINE), platform=platform, home=tmp_path) == "removed"
-    assert schedule.set_time(crontab(LINE), "/opt/emb", "08:00", **kw) == "refreshed"
-    assert schedule.set_time(crontab(""), "/opt/emb", "08:00", **kw) == "absent"
+    assert schedule.remove(on(crontab(LINE)), platform=platform, home=tmp_path) == "removed"
+    assert schedule.set_time(on(crontab(LINE)), "/opt/emb", "08:00", **kw) == "refreshed"
+    assert schedule.set_time(on(crontab("")), "/opt/emb", "08:00", **kw) == "absent"
 
 
 def test_linux_a_time_that_cant_be_written_says_so_as_before(tmp_path):
@@ -380,6 +383,8 @@ def test_linux_refresh_is_crons_and_silent(tmp_path, monkeypatch, platform, brok
 
     for name in ("present", "refresh"):
         monkeypatch.setattr(launchd, name, no)
-    outcome, said = renew(Machine(LINE, **broken), tmp_path, platform=platform)
+    machine = Machine(LINE, **broken)
+    run = without_windows(machine) if platform == "wsl2" else machine
+    outcome, said = renew(run, tmp_path, platform=platform)
     assert outcome == ("failed" if broken else "refreshed")
     assert said == ""

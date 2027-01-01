@@ -153,13 +153,13 @@ def _validate_cap(raw):
 def _scheduler(ctx):
     from installer import schedule
 
-    return schedule.scheduler(ctx.run, platform=ctx.platform, home=ctx.home)
+    return schedule.scheduler(ctx.run, platform=ctx.platform, home=ctx.home, env=ctx.env)
 
 
 def _installed_time(ctx):
     from installer import schedule
 
-    return schedule.installed_time(ctx.run, platform=ctx.platform, home=ctx.home)
+    return schedule.installed_time(ctx.run, platform=ctx.platform, home=ctx.home, env=ctx.env)
 
 
 def _detect_updates_enabled(ctx):
@@ -661,7 +661,9 @@ def _view_from_schedule(ctx, spec, stored):
         if saved == "on":
             from installer import schedule
 
-            note = f"settings.toml says on, but {schedule.missing(ctx.platform)}"
+            note = (
+                f"settings.toml says on, but {schedule.missing(ctx.platform, ctx.run, env=ctx.env)}"
+            )
         return _make_view(spec, "off", "default", note)
     if saved is not None:
         return _make_view(spec, saved, "you", None)

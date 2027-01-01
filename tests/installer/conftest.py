@@ -9,11 +9,13 @@ import plistlib
 import shutil
 import signal
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from installer import cli, launchd, port_owner, runner
+from installer.engine import context
 from installer.runner import RunResult
 
 
@@ -33,6 +35,25 @@ def _state_dir_in_tmp(tmp_path, monkeypatch):
 def _no_real_apps(monkeypatch):
     """The folders in /Applications aren't looked through on the computer that runs the tests."""
     monkeypatch.setattr("installer.docker_case._in_a_subfolder", lambda _folder, _app: False)
+
+
+@pytest.fixture(autouse=True)
+def _not_on_wsl2(monkeypatch):
+    """The tests go alike on a developer's WSL2, where a schedule would ask the real Windows."""
+    monkeypatch.setattr(
+        context, "this_platform", lambda: "darwin" if sys.platform == "darwin" else "linux"
+    )
+
+
+def without_windows(run):
+    """``run`` on a WSL2 from which no Windows program can be started."""
+
+    def asked(cmd, **how):
+        if cmd[0] == "wslpath" or cmd[0].endswith("powershell.exe"):
+            return RunResult(127, "", f"command not found: {cmd[0]}")
+        return run(cmd, **how)
+
+    return asked
 
 
 @pytest.fixture(autouse=True)

@@ -582,6 +582,16 @@ def _take_back_offer(deps):
         deps["withdraw"](edits_change.KIND, "nothing keeps new code out now")
 
 
+def _nightly_on():
+    """Where the nightly schedule is: the keywords `schedule`'s functions take.
+
+    `sys.platform` says "linux" on WSL2, where Windows may run the update, so it isn't enough.
+    """
+    from installer.engine import context
+
+    return {"platform": context.this_platform(), "env": os.environ, "home": Path.home()}
+
+
 def _move_due(run, repo_root):
     """Whether to offer this machine the move to launchd: a Mac on cron where it would work.
 
@@ -590,10 +600,11 @@ def _move_due(run, repo_root):
     """
     from installer.engine import paths
 
-    home = Path.home()
+    where = _nightly_on()
     return (
-        schedule.on_cron_on_a_mac(run, platform=sys.platform, home=home)
-        and not paths.protected_folder(repo_root, home=home, platform=sys.platform)
+        where["platform"] == "darwin"
+        and schedule.on_old_cron(run, **where)
+        and not paths.protected_folder(repo_root, home=where["home"], platform=where["platform"])
         and schedule.desktop_login(run)
     )
 
@@ -804,9 +815,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
             assume_yes=assume_yes,
             input_fn=input_fn,
         ),
-        "refresh_cron": lambda console: schedule.refresh(
-            console, run, repo_root, platform=sys.platform, env=os.environ, home=Path.home()
-        ),
+        "refresh_cron": lambda console: schedule.refresh(console, run, repo_root, **_nightly_on()),
         "move_due": lambda: _move_due(run, repo_root),
         "run_uninstall": run_uninstall_dep,
         "git_head": lambda: run(["git", "-C", str(repo_root), "rev-parse", "HEAD"]).out.strip(),
@@ -832,9 +841,10 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
             lexical_index.chunk_text_status(import_step.QDRANT_URL, import_step.COLLECTION)
             == "absent"
         ),
-        "cron_present": lambda: schedule.present(run, platform=sys.platform, home=Path.home()),
-        "cron_time": lambda: schedule.installed_time(run, platform=sys.platform, home=Path.home()),
-        "scheduler": lambda: schedule.scheduler(run, platform=sys.platform, home=Path.home()),
+        "cron_present": lambda: schedule.present(run, **_nightly_on()),
+        "cron_time": lambda: schedule.installed_time(run, **_nightly_on()),
+        "scheduler": lambda: schedule.scheduler(run, **_nightly_on()),
+        "schedule_unknown": lambda: schedule.unknown(run, **_nightly_on()),
         "record_install_path": lambda: install_record.record_install_path(repo_root),
         "record_update": lambda mode, pull_ok=None: update_record.record_update(
             repo_root, mode, run, pull_ok=pull_ok
@@ -877,9 +887,8 @@ def _cron_receipt(outcome, repo_root, platform=None, time=None):
     Args:
         outcome: the string offer_nightly returned.
         repo_root: the clone root (for the manual line when not enabled).
-        platform: "darwin", "linux" or "wsl2" (default: sys.platform).
-        time: ``"HH:MM"`` of a Mac's schedule that was only renewed, or None when it isn't
-            known.
+        platform: "darwin", "linux" or "wsl2" (default: this machine's).
+        time: ``"HH:MM"`` of a schedule that was only renewed, or None when it isn't known.
 
     Returns:
         A ready-to-print receipt fragment.
@@ -902,12 +911,12 @@ def _cron_receipt(outcome, repo_root, platform=None, time=None):
             "  Auto-updates: off, as you chose. To turn them on: "
             "embeddington settings set updates.enabled on"
         )
-    if (sys.platform if platform is None else platform) == "darwin":
-        if outcome in ("refreshed", "unchanged"):
-            return (
-                f"  Auto-updates: on{f' (daily {time})' if time else ''}. To turn them off: "
-                "embeddington settings set updates.enabled off"
-            )
+    if outcome in ("refreshed", "unchanged"):  # a Mac's schedule, or one beside Windows'
+        return (
+            f"  Auto-updates: on{f' (daily {time})' if time else ''}. To turn them off: "
+            "embeddington settings set updates.enabled off"
+        )
+    if (platform or _nightly_on()["platform"]) == "darwin":
         if outcome == "failed":
             return (
                 "  Auto-updates: not changed, see the error above. To enable later: "
@@ -1271,9 +1280,9 @@ def _update_receipt(
         smoke: (status, detail) from smoke_test_server, or None when it did not run.
         desktop_result: the desktop.DesktopResult of this run's Claude Desktop offer, or
             None when none was made.
-        platform: "darwin", "linux" or "wsl2" (default: sys.platform).
-        scheduler: what runs the nightly update ("launchd" or "cron"), for a "refreshed"
-            outcome.
+        platform: "darwin", "linux" or "wsl2" (default: this machine's).
+        scheduler: what runs the nightly update, as `schedule.scheduler` names it, for a
+            "refreshed" outcome.
 
     Returns:
         A ready-to-print receipt string.
@@ -1309,7 +1318,7 @@ def _update_receipt(
     if cron_outcome == "refreshed":
         heavy.append(
             "  Auto-updates: the nightly schedule was renewed"
-            if scheduler == "launchd"
+            if scheduler in ("launchd", "task-scheduler")
             else "  Auto-updates: cron refreshed to the current self-upgrading form"
         )
     if wiring is not None and wiring.registration == "refreshed":
@@ -1321,7 +1330,7 @@ def _update_receipt(
     if did.get("retiring"):
         lines.append(did["retiring"])
     # Only a Mac has a line for this: elsewhere the receipt says what it always did.
-    went_wrong = cron_outcome == "failed" and (platform or sys.platform) == "darwin"
+    went_wrong = cron_outcome == "failed" and (platform or _nightly_on()["platform"]) == "darwin"
     if heavy:
         lines.append("  One-time upgrades applied:")
         lines.extend(heavy)
@@ -1895,8 +1904,9 @@ def _moved_flow(console, deps):
     Args:
         console: rich Console.
         deps: the step-function bundle (needs "ensure_claude_wiring", "cron_present",
-            "refresh_cron", "write_shim", "desktop_before_move" and "record_install_path").
-            "refresh_cron" renews a Mac's agent too, and shows why when it can't.
+            "schedule_unknown", "refresh_cron", "write_shim", "desktop_before_move" and
+            "record_install_path"). "refresh_cron" renews a Mac's agent and a task in Windows
+            too, and shows why when it can't.
 
     Returns:
         0, or 1 when something still points at the old folder.
@@ -1911,9 +1921,10 @@ def _moved_flow(console, deps):
     if wiring.deps != "absent" and wiring.registration != "absent":
         done.append(("Claude Code", wiring.registration in ("refreshed", "current")))
     # A Mac always renews: a crontab that can't be read looks like none to `cron_present`,
-    # and without an agent its line may still name the old folder.
+    # and without an agent its line may still name the old folder. The same goes for a WSL2
+    # where Windows gave no answer.
     mac = sys.platform == "darwin"
-    if mac or deps["cron_present"]():
+    if mac or deps["cron_present"]() or deps["schedule_unknown"]():
         outcome = deps["refresh_cron"](console)
         if outcome != "absent" or not mac:
             done.append(("Nightly updates", outcome != "failed"))

@@ -126,6 +126,7 @@ def make_deps(rec):
         "index_absent": lambda: rec._record("index_absent") or False,
         "cron_present": lambda: rec._record("cron_present") or False,
         "cron_time": lambda: None,
+        "schedule_unknown": lambda: "",
         "move_due": lambda: False,
         "scheduler": lambda: "cron" if deps["cron_present"]() else None,
         "record_install_path": lambda: rec._record("record_install") or True,

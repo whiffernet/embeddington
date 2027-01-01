@@ -17,7 +17,7 @@ from consumer.state_paths import resolve_state_dir
 from installer.engine.levels import is_interactive
 
 
-def _platform():
+def this_platform():
     """Return "darwin", "wsl2" or "linux" for this machine."""
     if sys.platform == "darwin":
         return "darwin"
@@ -94,7 +94,7 @@ class EngineContext:
             http_get=runner.http_get,
             env=env,
             home=Path.home(),
-            platform=_platform(),
+            platform=this_platform(),
             now=lambda: datetime.now(timezone.utc),
             sleep=time.sleep,
             console=Console(stderr=json_mode),
