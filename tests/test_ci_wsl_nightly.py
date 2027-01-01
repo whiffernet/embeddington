@@ -136,7 +136,7 @@ def test_no_inside_step_runs_here(name, monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("there", ["a task", "a distribution", "a .wslconfig", "no answer"])
-def test_a_computer_that_somebody_uses_isnt_changed(tmp_path, monkeypatch, there):
+def test_a_computer_that_somebody_uses_isnt_changed(tmp_path, monkeypatch, capsys, there):
     monkeypatch.setenv("HOME", str(tmp_path))
     config = tmp_path / ".wslconfig"
     pc = Played(tasks=[_line()] if there == "a task" else [])
@@ -146,8 +146,10 @@ def test_a_computer_that_somebody_uses_isnt_changed(tmp_path, monkeypatch, there
         pc.said[LIST] = "Access is denied"
     elif there == "a .wslconfig":
         config.write_text("mine")
-    with pytest.raises(ci.Wrong, match="already|can't be read"):
-        ci.make_distro(pc)
+    assert ci.prove(pc, ci.CHEAP) == 1
+    said = capsys.readouterr().out
+    assert ("can't be read" if there == "no answer" else "already") in said
+    assert said.rstrip().endswith("Nothing was done.")
     assert set(pc.calls) <= {LIST, "PowerShell: list embeddington's tasks"}
     assert config.exists() == (there == "a .wslconfig")
     if config.exists():
@@ -326,8 +328,15 @@ class Played(ci.Computer):
         return next(n for n, call in enumerate(self.calls) if part in call)
 
 
+def _ours(**how):
+    """A `Played` computer whose distribution the script made."""
+    pc = Played(**how)
+    pc.made = True
+    return pc
+
+
 def test_the_first_fault_stops_it_and_the_evidence_comes(capsys):
-    pc, ran = Played(fails="wsl.exe -l -v"), []
+    pc, ran = _ours(fails="wsl.exe -l -v"), []
 
     def bad(_pc):
         raise ci.Wrong("the lights went out")
@@ -340,11 +349,40 @@ def test_the_first_fault_stops_it_and_the_evidence_comes(capsys):
     assert ci.prove(pc, steps[:1]) == 0
 
 
+def test_a_distribution_that_isnt_ours_is_not_looked_into(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    pc = Played(fails="wsl.exe --install")
+    assert ci.prove(pc, ci.CHEAP) == 1
+    assert "wsl.exe -l -v" in pc.calls
+    assert not any("--exec" in call or "wsl, as" in call for call in pc.calls)
+
+
+def test_findings_are_repeated_at_the_end(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ci.finding("the graph\n is red")
+    assert ci.inside("findings", []) == 0
+    kept = capsys.readouterr().out.splitlines()[1]
+    assert kept == "FINDING the graph is red"
+    for fault in (None, "one"):
+        pc = _ours()
+        pc.step = lambda name, *_, **_how: f"a warning\n{kept}\n" if name == "findings" else ""
+        pc.not_proven("something")
+        assert ci.prove(pc, [("one", lambda _pc, fault=fault: fault and 1 / 0)]) == bool(fault)
+        said = capsys.readouterr().out
+        assert said.endswith(f"NOT PROVEN something\n{kept}\n")
+
+
+def test_findings_that_cant_be_read_dont_fail_the_run(capsys):
+    pc = _ours(fails="--inside findings")
+    assert ci.prove(pc, [("one", lambda _pc: None)]) == 0
+    assert "FINDING the findings can't be read" in capsys.readouterr().out
+
+
 def test_an_error_nobody_thought_of_has_its_evidence_too(capsys):
-    pc = Played()
+    pc = _ours()
     assert ci.prove(pc, [("one", lambda _pc: 1 / 0)]) == 1
     said = capsys.readouterr().out
-    assert "ZeroDivisionError" in said and "--inside evidence" in pc.calls[-1]
+    assert "ZeroDivisionError" in said and pc.at("--inside evidence")
 
 
 def test_wsl_is_stopped_before_the_task_starts_and_not_looked_into_until_it_is_over():
@@ -388,7 +426,7 @@ def _play_clock(script, monkeypatch):
         def now(cls):
             return real.now() + timedelta(seconds=jumped[-1] if jumped else 0)
 
-    def set_clock(_pc, to):
+    def set_clock(_pc, to, **_how):
         jumped.append((to - real.now()).total_seconds())
 
     monkeypatch.setattr(script, "datetime", Clock)
@@ -435,8 +473,50 @@ def test_a_clock_that_was_put_right_before_the_start_proves_nothing(monkeypatch,
     assert "planned" in capsys.readouterr().out and len(jumped) == 2
 
 
+@pytest.mark.parametrize("ending", ["time over", "service won't stop", "clock won't go back"])
+def test_the_clock_and_its_service_are_put_right_in_every_ending(monkeypatch, capsys, ending):
+    _played_run(monkeypatch)  # the real `run`, with its deadline
+    pc, asked = ci.Computer({}, sleep=lambda _seconds: None), []
+    ask = pc.powershell
+
+    def powershell(script, what, **how):
+        ask(script, what, **how)
+        asked.append(what.split(" to ")[0])
+        if ending == "service won't stop" and what.startswith("stop"):
+            raise ci.Wrong("first fault")
+        if ending == "clock won't go back" and asked.count("set the clock") == 2:
+            asked.append("")
+            raise ci.Wrong("Set-Date failed")
+        return ""
+
+    def see(*_):
+        if ending == "time over":
+            pc.deadline = 0
+            pc.run(["x"])
+        return ci.Task("one", 3, 0, _now(ci), True, "")
+
+    jumped = _later(datetime.now()) + timedelta(minutes=10)
+    times = iter([datetime.now()] * 4)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls):
+            return next(times, jumped)
+
+    monkeypatch.setattr(ci, "datetime", Clock)
+    monkeypatch.setattr(pc, "powershell", powershell)
+    monkeypatch.setattr(pc, "step", lambda *_, **_how: "")
+    monkeypatch.setattr(pc, "task", lambda: None)
+    monkeypatch.setattr(pc, "stop_wsl", lambda: None)
+    monkeypatch.setattr(pc, "see_it_end", see)
+    wanted = {"time over": "is over, before `x`", "service won't stop": "first fault"}
+    with pytest.raises(ci.Wrong, match=wanted.get(ending, "wasn't put back: Set-Date failed")):
+        ci.missed(pc)
+    assert [what for what in asked if what][-2:] == ["set the clock", "start the time service"]
+
+
 def test_a_clock_that_doesnt_jump_is_wrong(monkeypatch):
-    monkeypatch.setattr(ci, "_set_clock", lambda *_: None)
+    monkeypatch.setattr(ci, "_set_clock", lambda *_, **_how: None)
     pc = Played([_line()])
     pc.see_it_end = lambda *_: pytest.fail("it waited for the task")
     with pytest.raises(ci.Wrong, match="didn't jump"):
@@ -562,6 +642,7 @@ def _for_linux(script, monkeypatch):
     for _, step in [*script.CHEAP, *script.REAL]:
         step(pc)
     pc.step("evidence")
+    pc.step("findings")
     return handed
 
 
@@ -666,13 +747,42 @@ def test_a_look_without_an_answer_says_what_powershell_said(distribution, capsys
     assert "our question:" in said and "the module could not be loaded" in said
 
 
+def test_a_powershell_that_hangs_is_asked_plainly(distribution, monkeypatch, capsys):
+    _, _, run = ci._product()
+
+    def hangs(cmd, **how):
+        if "-EncodedCommand" in cmd:
+            raise subprocess.TimeoutExpired(cmd, how["timeout"])
+        return run(cmd, **how)
+
+    monkeypatch.setattr(ci, "_product", lambda: (windows_task, schedule, hangs))
+    for step in ("task", "modules", "remove-task"):
+        windows_task.forget()
+        assert ci.inside(step, ["own"] if step == "task" else []) == 1
+        said = capsys.readouterr().out
+        assert "PowerShell directly: exit code 126, 'Exec format error'" in said
+        assert "our question: TimeoutExpired" in said and f"FAIL inside, {step}" in said
+
+
 def test_the_module_folders_are_printed_for_windows(distribution, capsys):
     assert ci.inside("modules", []) == 0
     assert ci.seen_modules(capsys.readouterr().out) == r"C:\some\Modules"
 
 
+def test_folders_that_come_unasked_are_named_in_the_first_round(monkeypatch):
+    pc = Played()
+    step = pc.step
+    pc.step = lambda name, *words, **how: step(name, *words, **how) or f"modules: {SEVEN}"
+    ci.our_task(pc)
+    assert pc.at("--inside task unasked") < pc.at("--inside task seven")
+    assert not any("--inside task own" in call for call in pc.calls) and len(pc.unproven) == 1
+
+
 @pytest.mark.parametrize("well", [True, False])
-def test_an_install_that_isnt_well_at_once_is_a_finding(installed, monkeypatch, capsys, well):
+def test_an_install_that_isnt_well_at_once_is_a_finding(
+    installed, tmp_path, monkeypatch, capsys, well
+):
+    monkeypatch.setenv("HOME", str(tmp_path))  # where it is kept for the end
     full, m = ci._machine()
     answers = iter([well, False, True])
 

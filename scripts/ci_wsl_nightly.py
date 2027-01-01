@@ -65,6 +65,8 @@ JUMP_MINUTES = 10
 LATE = timedelta(minutes=2)  # an ordinary start comes within seconds of its time
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")  # another one after each start of WSL2
 BOOT = "ci-boot-before"
+FOUND = "ci-findings"
+BACK_SECONDS = 90  # for putting the clock back when the whole test's time is over
 LOG = "embeddington-update.log"
 RAN = "stub-ran.txt"
 STUB_SAYS = "the stand-in says hello"
@@ -75,7 +77,11 @@ FOLDERS = {
 }
 # Whose module folders PowerShell is given. The keys go through wsl.exe, which reads its command
 # line in its own way, so they have no space and no quote.
-MODULES = {"own": "Windows PowerShell's own folders", "seven": "PowerShell 7's module folders"}
+MODULES = {
+    "own": "Windows PowerShell's own folders",
+    "seven": "PowerShell 7's module folders",
+    "unasked": "PowerShell 7's module folders, which were there unasked",
+}
 # The time of the old crontab line, which the move has to keep.
 OLD_TIME = "03:30"
 
@@ -138,6 +144,10 @@ class Wrong(Exception):
     """Something isn't as it has to be. The text says what."""
 
 
+class NotOurs(Wrong):
+    """Somebody may use this computer, so nothing was done, and nothing more is done either."""
+
+
 class TimeOver(Wrong):
     """The whole test has no time left, so nothing is said about the step it was in."""
 
@@ -160,8 +170,11 @@ def expect(got, wanted, what):
 
 
 def finding(text):
-    """Print something a person would meet too, though the test goes on."""
-    print(f"FINDING {text}", flush=True)
+    """Print something a person would meet too, though the test goes on, and keep it for the end."""
+    line = f"FINDING {' '.join(text.split())}"
+    print(line, flush=True)
+    with (Path.home() / FOUND).open("a", encoding="utf-8") as kept:
+        kept.write(f"{line}\n")
 
 
 # --- Who may run this ---------------------------------------------------------------------------
@@ -377,7 +390,8 @@ class Computer:
         self.sleep = sleep
         self.deadline = time.monotonic() + ALL_SECONDS
         self.over = f"the whole test's time of {ALL_SECONDS // 60} minutes is over"
-        self.unproven = []
+        self.made = False  # whether the distribution is ours to look into
+        self.unproven, self.findings = [], []
         self.since = None  # when the night began, in seconds since 1970
 
     def run(self, argv, *, limit=300, good=(0,), shown=None, live=False, env=None, quiet=False):
@@ -565,7 +579,10 @@ def no_tasks(pc, what):
 def make_distro(pc):
     """Make the distribution, with an ordinary user and the commit under test."""
     config = Path.home() / ".wslconfig"
-    _nobodys(pc, config)
+    try:
+        _nobodys(pc, config)
+    except Wrong as err:
+        raise NotOurs(f"{err}. Nothing was done.") from None
     _free()
     # So that a fault later on shows what Task Scheduler did.
     log = "Microsoft-Windows-TaskScheduler/Operational"
@@ -573,6 +590,7 @@ def make_distro(pc):
     # WSL2 takes half of the memory by itself, which is little for two databases.
     config.write_text("[wsl2]\nmemory=12GB\n", encoding="ascii")
     pc.run(["wsl.exe", "--install", DISTRO, "--no-launch"], limit=1200)
+    pc.made = True
     _wsl_conf(
         pc,
         WSL_CONF,
@@ -594,12 +612,12 @@ def make_distro(pc):
 def _nobodys(pc, config):
     """Raise `Wrong` when somebody uses WSL or embeddington here. Nothing was changed by then."""
     if config.exists():
-        raise Wrong(f"there is a {config} on this computer already. Nothing was done.")
+        raise Wrong(f"there is a {config} on this computer already")
     there = pc.distributions()
     if there:
-        raise Wrong(f"there are distributions on this computer already: {there}. Nothing was done.")
+        raise Wrong(f"there are distributions on this computer already: {there}")
     if pc.tasks():
-        raise Wrong("there is an embeddington task on this computer already. Nothing was done.")
+        raise Wrong("there is an embeddington task on this computer already")
 
 
 def _wsl_conf(pc, text, first=""):
@@ -631,7 +649,7 @@ def our_task(pc):
     note(f"PowerShell looks for modules in: {seen}")
     if of_seven(seen):
         pc.not_proven(what.format("only " + MODULES["own"], seen))
-    pc.step("task", "own")
+    pc.step("task", "unasked" if of_seven(seen) else "own")
     no_tasks(pc, "Windows has no task left after that")
     seen = seen_modules(pc.step("modules", ps7=True, live=False))
     note(f"with PowerShell 7's folders handed to wsl.exe, it looks in: {seen}")
@@ -695,27 +713,59 @@ def missed(pc):
     pc.step("stub", PLAIN, f"{when:%H:%M}")
     before = pc.task()
     pc.stop_wsl()
-    note(f"Windows' time service: {pc.powershell(STOP_TIME, 'stop the time service', good=None)}")
     real, began = datetime.now(), time.monotonic()
-    if real >= when:
-        raise Wrong("getting ready took too long: the task's time has come already")
     try:
-        _set_clock(pc, real + timedelta(minutes=JUMP_MINUTES))
+        said = pc.powershell(STOP_TIME, "stop the time service", good=None)
+        note(f"Windows' time service: {said}")
+        if datetime.now() >= when:
+            raise Wrong("getting ready took too long: the task's time has come already")
+        _set_clock(pc, datetime.now() + timedelta(minutes=JUMP_MINUTES))
         jumped = datetime.now()
         if jumped <= when + LATE:
             raise Wrong(f"the clock didn't jump over the task's time {when}: it says {jumped}")
         task = pc.see_it_end(before, 14 * 60, 180)
     finally:
-        # By the time that passed, since something else may have turned the clock meanwhile.
-        _set_clock(pc, real + timedelta(seconds=time.monotonic() - began))
-        on = pc.powershell(START_TIME, "start the time service", good=None)
-        note(f"Windows' time service: {on}")
+        problems = _clock_back(pc, real, began)
+    if problems:
+        raise Wrong(f"the clock wasn't put back: {'; '.join(problems)}")
     judge_missed(when, jumped, task.last)
     pc.step("ran", PLAIN)
     ok("a start that the clock jumped over is made up for")
     # Its last run may be in the future now. The next one is made anew.
     pc.step("remove-task")
     no_tasks(pc, "no task is left from the cheap proofs")
+
+
+def _clock_back(pc, real, began):
+    """Put the clock right and start Windows' time service, also when the time is over.
+
+    Args:
+        pc: The `Computer`.
+        real: What the clock said before it was turned.
+        began: What `time.monotonic` said then.
+
+    Returns:
+        What went wrong, as texts. It doesn't raise, or it would hide an earlier fault.
+    """
+
+    def clock():
+        # By the time that passed, since something else may have turned the clock meanwhile.
+        _set_clock(pc, real + timedelta(seconds=time.monotonic() - began), limit=40)
+
+    def service():
+        said = pc.powershell(START_TIME, "start the time service", good=None, limit=40)
+        note(f"Windows' time service: {said}")
+
+    problems, deadline = [], pc.deadline
+    pc.deadline = max(deadline, time.monotonic() + BACK_SECONDS)
+    for act in (clock, service):
+        try:
+            act()
+        except Wrong as err:
+            problems.append(str(err))
+            note(f"PROBLEM {err}")
+    pc.deadline = deadline
+    return problems
 
 
 def judge_missed(planned, jumped, last):
@@ -735,11 +785,12 @@ def judge_missed(planned, jumped, last):
         raise Wrong("the task started at its ordinary time, so nothing was made up for")
 
 
-def _set_clock(pc, to):
+def _set_clock(pc, to, **how):
     now = pc.powershell(
         f"$ErrorActionPreference='Stop';$t=[datetime]::ParseExact('{to:%Y-%m-%dT%H:%M:%S}','s',$null)"
         ";Set-Date $t | Out-Null;'{0:s}' -f (Get-Date)",
         f"set the clock to {to:%H:%M:%S}",
+        **how,
     )
     note(f"Windows' clock says {now}")
 
@@ -863,8 +914,20 @@ def evidence(pc):
     show("embeddington's tasks", tasks)
     show("what Task Scheduler did", lambda: pc.powershell(EVENTS, "events", good=None))
     show("free space", _free)
+    if not pc.made:
+        return
     show("when Docker came up", lambda: show_docker_times(pc))
     show("inside the distribution", lambda: pc.step("evidence", limit=300) or None)
+    _collect_findings(pc)
+
+
+def _collect_findings(pc):
+    """Get what the inside steps found, for the summary. Never raises."""
+    try:
+        said = pc.step("findings", live=False, limit=60)
+        pc.findings = [line for line in said.splitlines() if line.startswith("FINDING ")]
+    except Exception as err:  # noqa: BLE001 - what was proven stays proven
+        pc.findings = [f"FINDING the findings can't be read, look for them above: {err}"]
 
 
 def prove(pc, steps):
@@ -886,6 +949,8 @@ def prove(pc, steps):
             print(f"== not done: {', '.join(left)}", flush=True)
         for what in pc.unproven:
             print(f"NOT PROVEN {what}", flush=True)
+        for line in pc.findings:
+            print(line, flush=True)
 
     for name, step in steps:
         print(f"== {name} (after {(time.monotonic() - start) / 60:.1f} min)", flush=True)
@@ -895,6 +960,8 @@ def prove(pc, steps):
             if not isinstance(err, Wrong):
                 traceback.print_exc(file=sys.stdout)
             print(f"FAIL {name}: {err}", flush=True)
+            if isinstance(err, NotOurs):
+                return 1
             evidence(pc)
             if isinstance(err, TimeOver):
                 print(f"FAIL {name}: no fault was found, but the time is over", flush=True)
@@ -902,6 +969,8 @@ def prove(pc, steps):
             return 1
         done.append(name)
     print(f"== all done after {(time.monotonic() - start) / 60:.1f} min", flush=True)
+    if pc.made:
+        _collect_findings(pc)
     summary()
     return 0
 
@@ -977,20 +1046,25 @@ def check_stub(home, kind, old_boot):
     log.unlink()
 
 
+# A question to a PowerShell that may hang. It ends with everything it started.
+_SHORT = {"timeout": 30, "own_session": True}
+
+
 def _tell_powershell(windows_task, run):
     """Print what PowerShell answers from here, and what our own question to it comes to."""
     asked = [windows_task.POWERSHELL, "-NoProfile", "-Command", "exit 0"]
     for how, argv in (("directly", asked), ("by sh", ["/bin/sh", "-c", shlex.join(asked)])):
         try:
-            res = run(argv, timeout=60, errors="replace")
+            res = run(argv, errors="replace", **_SHORT)
             note(f"PowerShell {how}: exit code {res.rc}, {(res.err or res.out).strip()!r}")
         except OSError as err:
             note(f"PowerShell {how}: OSError {err.errno}, {err.strerror}")
         except subprocess.TimeoutExpired:
-            note(f"PowerShell {how}: no answer in 60 seconds")
+            note(f"PowerShell {how}: no answer in {_SHORT['timeout']} seconds")
     try:
-        whose, _ = windows_task._whose(run, os.environ, timeout=60)
-        note(f"our question: {windows_task._ask_once(run, whose, windows_task._GET, timeout=60)}")
+        whose, _ = windows_task._whose(run, os.environ, **_SHORT)
+        answer = windows_task._ask_once(run, whose, windows_task._GET, **_SHORT)
+        note(f"our question: {answer}")
     except Exception as err:  # noqa: BLE001 - only more to read about a fault
         note(f"our question: {err!r}")
 
@@ -1020,6 +1094,7 @@ def in_modules():
         [windows_task.POWERSHELL, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
         stdin_devnull=True,
         errors="replace",
+        **_SHORT,
     )
     if res.rc != 0:
         raise Wrong(f"PowerShell ended with {res.rc}: {(res.err or res.out)[-1500:]}")
@@ -1279,6 +1354,12 @@ def _check_after_install(ci, m):
         ok("the install is well right after it")
 
 
+def in_findings():
+    """Print the findings of all steps so far once more."""
+    kept = Path.home() / FOUND
+    print(kept.read_text(encoding="utf-8") if kept.exists() else "no findings", flush=True)
+
+
 def in_approve():
     """Approve the waiting nightly update, as a person does in a terminal."""
     _, m = _machine()
@@ -1449,6 +1530,7 @@ def in_evidence():
 
 INSIDE = {
     "modules": in_modules,
+    "findings": in_findings,
     "task": in_task,
     "stub": in_stub,
     "ran": in_ran,
@@ -1469,6 +1551,10 @@ INSIDE = {
 }
 
 
+# The steps that ask Windows through the product's own code, in this process.
+ASKING = {"modules", "task", "stub", "reads-off", "remove-task", "no-interop", "interop-back"}
+
+
 def inside(name, words):
     """Run one step in the distribution.
 
@@ -1487,6 +1573,9 @@ def inside(name, words):
             said = getattr(err, "evidence", None)
             if said:
                 note(f"evidence: {said}")
+            if name in ASKING:  # such as a PowerShell that hangs
+                windows_task, _, run = _product()
+                _tell_powershell(windows_task, run)
         print(f"FAIL inside, {name}: {err}", flush=True)
         return 1
     return 0
