@@ -141,3 +141,13 @@ def test_register_refuses_a_kind_ids_cannot_be_built_from(kind):
     with pytest.raises(ValueError):
         changes.register(odd)
     assert kind not in changes.REGISTRY
+
+
+def test_a_commented_out_line_is_a_change_in_the_preview_too(ctx_factory):
+    """`is_done` says there is something to do, so the preview must show it."""
+    ctx = ctx_factory()
+    profile = _profile(ctx)
+    profile.write_text(f"{path_shim.PROFILE_MARKER}\n# {path_shim.PROFILE_EXPORT}\n")
+    change = PathEntry()
+    assert not change.is_done(ctx, {})
+    assert len(change.preview(ctx, {}).steps) == 2

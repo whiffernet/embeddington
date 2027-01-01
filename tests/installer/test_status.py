@@ -1042,3 +1042,11 @@ def test_a_linked_folder_is_still_this_clones_python(tmp_path, folder, ok):
         overrides={"registration": lambda: Registration(str(found), "server.py", None)},
     )
     assert got["claude"]["mcp_python_ok"] is ok
+
+
+def test_another_program_in_our_environment_isnt_its_python(tmp_path):
+    from installer import mcp_env
+
+    own = mcp_env.mcp_python(tmp_path)
+    assert mcp_env.is_own_python(own, tmp_path)  # also when it isn't there
+    assert not mcp_env.is_own_python(own.with_name("pip"), tmp_path)

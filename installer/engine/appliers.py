@@ -79,7 +79,7 @@ class PathEntry:
         except OSError:
             before = f"{profile} exists but can't be read."
         else:
-            if path_shim.PROFILE_MARKER.encode() in raw:
+            if path_shim.has_profile_block(profile):
                 return Preview(
                     title=title,
                     before=[f"{profile} already has the embeddington PATH lines."],

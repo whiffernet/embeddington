@@ -226,7 +226,7 @@ def _shell_finds_us(env):
         return False
     # A shim names the clone's folder with its links followed.
     names = (script, script.parent.resolve() / COMMAND)
-    return SHIM_MARKER in text and any(f'"{name}"' in text for name in names)
+    return SHIM_MARKER in text and any(f'"{_in_quotes(name)}"' in text for name in names)
 
 
 def _expand(entry, env):
@@ -315,16 +315,16 @@ class ProfileEditError(OSError):
 
 
 def has_profile_block(profile):
-    """True iff ``profile`` already carries `PROFILE_MARKER`.
+    """True iff ``profile`` already has our two lines. The marker alone puts nothing on PATH.
 
     Args:
         profile: the shell profile's path.
 
     Returns:
-        Whether the marker is in the file; False when it is missing or unreadable.
+        Whether both lines are in the file; False when it is missing or unreadable.
     """
     try:
-        return PROFILE_MARKER.encode() in Path(profile).read_bytes()
+        return _strip_block(Path(profile).read_bytes())[1] > 0
     except OSError:
         return False
 
@@ -334,7 +334,7 @@ def add_profile_block(profile, *, now=None):
 
     Bytes throughout: a profile may be Latin-1 or CRLF, and none of it is ours to
     re-encode. The edit is a true append (preceded by one newline when the file lacks a
-    trailing one). Nothing is written when the marker is already there, and a missing
+    trailing one). Nothing is written when the block is already there, and a missing
     profile is created holding just the block.
 
     Args:
@@ -353,7 +353,7 @@ def add_profile_block(profile, *, now=None):
     backup = None
     try:
         raw = profile.read_bytes() if profile.exists() else b""
-        if PROFILE_MARKER.encode() in raw:
+        if _strip_block(raw)[1]:
             return None
         if profile.exists():
             backup = _backup(profile, now)

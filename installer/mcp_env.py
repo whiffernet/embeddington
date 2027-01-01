@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 
 from consumer import state_paths
+from installer import mcp_clients
 
 MCP_ENV_DIR = ".mcp-venv"
 LEGACY_ENV_DIR = ".venv"
@@ -79,7 +80,7 @@ def is_own_python(command: str | Path, repo_root: Path) -> bool:
         True when it is `mcp_python` of this clone. It may not exist.
     """
     found, own = Path(command), mcp_python(repo_root)
-    return found.name == own.name and os.path.realpath(found.parent) == os.path.realpath(own.parent)
+    return found.name == own.name and mcp_clients.same_folder(found.parent, own.parent)
 
 
 def has_python(repo_root: Path, env_dir: str) -> bool:

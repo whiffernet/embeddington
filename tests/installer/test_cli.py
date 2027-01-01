@@ -1525,7 +1525,7 @@ def _venvs(tmp_path, *names):
         python.symlink_to(tmp_path / "python3")
 
 
-@pytest.mark.parametrize("registered, ok", [("link", True), ("other", False)])
+@pytest.mark.parametrize("registered, ok", [("link", True), ("other", False), ("clone", True)])
 def test_doctor_knows_this_clones_python_behind_a_linked_folder(
     tmp_path, monkeypatch, registered, ok
 ):
