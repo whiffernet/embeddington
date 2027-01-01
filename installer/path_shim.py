@@ -315,16 +315,16 @@ class ProfileEditError(OSError):
 
 
 def has_profile_block(profile):
-    """True iff ``profile`` already has our two lines. The marker alone puts nothing on PATH.
+    """True iff ``profile`` already has our two lines, also when the second was edited.
 
     Args:
         profile: the shell profile's path.
 
     Returns:
-        Whether both lines are in the file; False when it is missing or unreadable.
+        Whether they are there; False without the file, or when it can't be read.
     """
     try:
-        return _strip_block(Path(profile).read_bytes())[1] > 0
+        return _has_block(Path(profile).read_bytes())
     except OSError:
         return False
 
@@ -353,7 +353,7 @@ def add_profile_block(profile, *, now=None):
     backup = None
     try:
         raw = profile.read_bytes() if profile.exists() else b""
-        if _strip_block(raw)[1]:
+        if _has_block(raw):
             return None
         if profile.exists():
             backup = _backup(profile, now)
@@ -424,6 +424,15 @@ def offer_path_entry(console, *, home, env, platform, assume_yes, input_fn, now=
         return "failed"
     console.print(f"  Added to {profile}. Open a new terminal to pick it up.")
     return "added"
+
+
+def _has_block(raw):
+    """Whether our marker stands over a line that names the folder and isn't commented out."""
+    lines = [line.strip() for line in raw.splitlines()]
+    return any(
+        line == PROFILE_MARKER.encode() and b".local/bin" in after and not after.startswith(b"#")
+        for line, after in zip(lines, lines[1:], strict=False)
+    )
 
 
 def _strip_block(raw):

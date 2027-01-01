@@ -456,6 +456,25 @@ def test_a_line_that_was_commented_out_isnt_there(tmp_path):
     assert profile.read_text().endswith(BLOCK) and path_shim.has_profile_block(profile)
 
 
+@pytest.mark.parametrize(
+    "line, there",
+    [
+        ('export PATH="$PATH:$HOME/.local/bin"', True),
+        ('  export PATH="$HOME/.local/bin:$PATH"  ', True),
+        ('  # export PATH="$HOME/.local/bin:$PATH"', False),
+        ("export EDITOR=vi", False),
+        ("", False),
+    ],
+)
+def test_our_line_may_have_been_edited(tmp_path, line, there):
+    """A person who changed it has it, and isn't asked about it every night."""
+    profile = tmp_path / ".zshrc"
+    profile.write_text(f"{path_shim.PROFILE_MARKER}\n{line}\n")
+    assert path_shim.has_profile_block(profile) is there
+    path_shim.add_profile_block(profile)
+    assert profile.read_text().count(path_shim.PROFILE_MARKER) == (1 if there else 2)
+
+
 @pytest.mark.parametrize("name", ["plain", "cost$HOME", 'q"uote', "back\\slash"])
 def test_a_shim_for_us_is_found_whatever_the_folders_name(tmp_path, monkeypatch, name):
     target = path_shim.shim_target(tmp_path / name)
