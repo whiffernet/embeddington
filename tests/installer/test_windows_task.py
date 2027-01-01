@@ -28,6 +28,11 @@ def linux_user(monkeypatch):
     """Every test is the Linux user "tester", and no look is remembered from another test."""
     be(monkeypatch, "tester")
     windows_task._forget()
+    windows_task._answered.clear()
+
+
+def no_sleep(_seconds):
+    raise AssertionError("nothing to wait for")
 
 
 def be(monkeypatch, name):
@@ -39,12 +44,12 @@ class Windows:
     """A fake `run` that decodes the script it is given and plays a Task Scheduler.
 
     ``refuse`` is the HRESULT every script ends in, ``answer`` a RunResult (or an exception)
-    PowerShell gives instead of running anything.
+    PowerShell gives instead of running anything. A list is used up one call at a time.
     """
 
     def __init__(self, *, refuse=None, answer=None, wslpath=None, user="Anna"):
         self.tasks = {}
-        self.calls, self.scripts, self.limits = [], [], []
+        self.calls, self.scripts, self.limits, self.wslpath_limits = [], [], [], []
         self.refuse, self.answer, self.user = refuse, answer, user
         self.wslpath = wslpath or RunResult(127, "", "command not found: wslpath")
 
@@ -52,6 +57,9 @@ class Windows:
         self.calls.append(list(cmd))
         if cmd[0] == "wslpath":
             assert cmd == ["wslpath", "-w", "/"]
+            self.wslpath_limits.append(how.get("timeout"))
+            if isinstance(self.wslpath, BaseException):
+                raise self.wslpath
             return self.wslpath
         assert cmd[0] == "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
         assert cmd[1:4] == ["-NoProfile", "-NonInteractive", "-EncodedCommand"]
@@ -60,9 +68,12 @@ class Windows:
         script = base64.b64decode(cmd[4]).decode("utf-16-le")
         self.scripts.append(script)
         self.limits.append(how.get("timeout"))
-        if isinstance(self.answer, BaseException):
-            raise self.answer
-        return self.answer or self.play(script)
+        answer = self.answer
+        if isinstance(answer, list):
+            answer = answer.pop(0) if answer else None
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer or self.play(script)
 
     def play(self, script):
         said = [base64.b64decode(text).decode() for text in re.findall(r"\(T '(.*?)'\)", script)]
@@ -98,7 +109,9 @@ def rewritten(xml):
     ET.register_namespace("", NS[1:-1])
     root = ET.fromstring(xml)
     settings = root.find(f"{NS}Settings")
-    settings.remove(settings.find(f"{NS}MultipleInstancesPolicy"))
+    for name in ("MultipleInstancesPolicy", "WakeToRun", "RunLevel", "DaysInterval"):
+        holder = next(one for one in root.iter() if one.find(NS + name) is not None)
+        holder.remove(holder.find(NS + name))
     settings[:] = reversed(settings)
     ET.SubElement(settings, f"{NS}Enabled").text = "true"
     info = ET.SubElement(root, f"{NS}RegistrationInfo")
@@ -106,12 +119,15 @@ def rewritten(xml):
     return '<?xml version="1.0" encoding="UTF-16"?>\n' + ET.tostring(root, encoding="unicode")
 
 
+HOW = {"env": ENV, "sleep": no_sleep, **NO_DOCKER}
+
+
 def install(run, home, root="/opt/emb", time="06:00", **kw):
-    return windows_task.install(run, root, time=time, home=home, **{"env": ENV, **NO_DOCKER, **kw})
+    return windows_task.install(run, root, time=time, home=home, **{**HOW, **kw})
 
 
 def refresh(run, home, root="/opt/emb", **kw):
-    return windows_task.refresh(run, root, home=home, **{"env": ENV, **NO_DOCKER, **kw})
+    return windows_task.refresh(run, root, home=home, **{**HOW, **kw})
 
 
 def task(root, home, time="06:00", **kw):
@@ -314,11 +330,26 @@ def test_the_distribution_comes_from_wslpath_without_the_variable(tmp_path, root
 
 
 @pytest.mark.parametrize(
-    "said", [RunResult(127, "", ""), RunResult(1, "", "no"), RunResult(0, "C:\\\n", "")]
+    "said",
+    [
+        RunResult(127, "", ""),
+        RunResult(1, "", "no"),
+        RunResult(0, "C:\\\n", ""),
+        OSError(11, "busy"),
+    ],
 )
-def test_without_a_distribution_there_is_no_task_scheduler(said):
+def test_without_a_distribution_nothing_is_known(tmp_path, said):
     run = Windows(wslpath=said)
-    assert windows_task.look(run, env={}) == windows_task.Look("no-windows", None)
+    assert windows_task.look(run, env={}) == windows_task.Look("unknown", None)
+    assert refresh(run, tmp_path, env={}) == "failed"
+    for change in (
+        lambda: install(run, tmp_path, env={}),
+        lambda: windows_task.remove(run, env={}),
+        lambda: refresh(run, tmp_path, env={}, strict=True),
+    ):
+        with pytest.raises(SetupError) as raised:
+            change()
+        assert raised.value.code == "EMB-62" and "wasn't changed" in raised.value.friendly
     assert run.scripts == []
 
 
@@ -394,8 +425,9 @@ def test_a_task_without_one_readable_time_is_there(xml):
         RunResult(0, "", ""),
         RunResult(0, "emb-on\nemb-ok not base64\n", ""),
         RunResult(-9, "", ""),
+        OSError(11, "Resource temporarily unavailable"),
     ],
-    ids=["refused", "broke off", "silent", "garbled", "killed"],
+    ids=["refused", "broke off", "silent", "garbled", "killed", "no more processes"],
 )
 def test_an_answer_that_says_nothing_is_unknown_never_absent(answer):
     run = Windows(answer=answer)
@@ -410,20 +442,66 @@ def test_an_answer_that_says_nothing_is_unknown_never_absent(answer):
         RunResult(126, "", "cannot execute binary file: Exec format error"),
         OSError(8, "Exec format error"),
         PermissionError(13, "Permission denied"),
-        RunResult(1, "", "<3>WSL (9) ERROR: UtilConnectUnix:520: connect failed 111"),
         RunResult(9, "emb-blocked\r\n", ""),
     ],
-    ids=["no program", "rc 126", "no interop", "not allowed", "interop broke", "locked down"],
+    ids=["no program", "rc 126", "no interop", "not allowed", "locked down"],
 )
 def test_where_windows_programs_cannot_run_there_is_no_task_scheduler(tmp_path, answer):
     run = Windows(answer=answer)
     assert windows_task.look(run, env=ENV) == windows_task.Look("no-windows", None)
     assert windows_task.available(run, env=ENV) is False
-    assert windows_task.remove(run, env=ENV) == "absent"
-    assert refresh(run, tmp_path, strict=True) == "absent"
+    assert windows_task.remove(run, env=ENV) == "no-windows"
+    assert refresh(run, tmp_path, strict=True) == "no-windows"
     with pytest.raises(SetupError) as raised:
         install(run, tmp_path)
     assert raised.value.code == "EMB-62"
+
+
+FAULT = RunResult(1, "", "<3>WSL (9) ERROR: UtilAcceptVsock:271: accept4 failed 110")
+
+
+def test_a_brief_fault_is_asked_about_once_more(tmp_path):
+    run, waits = Windows(), []
+    install(run, tmp_path)
+    for ask, answer in (
+        (lambda: windows_task.look(run, env=ENV, sleep=waits.append).state, "there"),
+        (lambda: windows_task.available(run, env=ENV, sleep=waits.append), True),
+        (lambda: refresh(run, tmp_path, time="09:00", sleep=waits.append), "refreshed"),
+        (lambda: install(run, tmp_path, sleep=waits.append), "installed"),
+        (lambda: windows_task.remove(run, env=ENV, sleep=waits.append), "removed"),
+    ):
+        windows_task._forget()
+        run.answer = [FAULT]
+        assert ask() == answer
+    assert waits == [windows_task._PAUSE_SECONDS] * 5
+    assert run.tasks == {}
+
+
+def test_a_lasting_fault_means_no_windows_when_windows_never_answered(tmp_path):
+    """A company that blocks PowerShell looks like this, and cron must go on working there."""
+    run, waits = Windows(answer=FAULT), []
+    assert windows_task.look(run, env=ENV, sleep=waits.append).state == "no-windows"
+    assert windows_task.remove(run, env=ENV, sleep=waits.append) == "no-windows"
+    assert len(waits) == 2 and len(run.scripts) == 4
+
+
+def test_a_lasting_fault_after_an_answer_is_unknown(tmp_path):
+    run = Windows()
+    install(run, tmp_path)
+    run.answer = FAULT
+    other = {"env": ENV, "sleep": lambda _: None}
+    assert windows_task.look(run, **other) == windows_task.Look("unknown", None)
+    with pytest.raises(SetupError) as raised:
+        windows_task.remove(run, **other)
+    assert raised.value.code == "EMB-62" and "accept4 failed" in raised.value.evidence.output_tail
+    with pytest.raises(SetupError):
+        refresh(run, tmp_path, strict=True, time="09:00", sleep=lambda _: None)
+    assert list(run.tasks) == [NAME]
+
+
+def test_two_different_faults_are_unknown():
+    run = Windows(answer=[FAULT, RunResult(5, "", "something else")])
+    assert windows_task.look(run, env=ENV, sleep=lambda _: None).state == "unknown"
 
 
 def test_a_look_that_runs_out_of_time_says_so():
@@ -439,6 +517,15 @@ def test_a_look_takes_the_time_limit_of_whoever_asks(tmp_path):
     windows_task.look(run, env=ENV)
     install(run, tmp_path)
     assert run.limits == [None, windows_task.CHANGE_SECONDS]
+
+
+def test_a_refresh_has_a_time_limit_from_its_first_question_on(tmp_path):
+    """A nightly run has nobody who could end it."""
+    run = Windows(wslpath=RunResult(0, "\\\\wsl$\\Debian\\\n", ""))
+    install(run, tmp_path, env={})
+    assert refresh(run, tmp_path, env={}, time="09:00") == "refreshed"
+    windows_task.remove(run, env={})
+    assert set(run.limits) == set(run.wslpath_limits) == {windows_task.CHANGE_SECONDS}
 
 
 def test_two_looks_in_a_row_ask_once(monkeypatch):
@@ -531,6 +618,98 @@ def test_a_change_that_runs_out_of_time_does_not_claim_an_outcome(tmp_path):
         assert raised.value.code == "EMB-62"
         assert "isn't known" in raised.value.friendly
         assert "wasn't changed" not in raised.value.friendly
+
+
+def test_a_question_that_runs_out_of_time_changed_nothing(tmp_path):
+    late = TimeoutExpired("wslpath", 120)
+    no_distro, no_look = Windows(wslpath=late), Windows(answer=late)
+    for ask in (
+        lambda: install(no_distro, tmp_path, env={}),
+        lambda: windows_task.remove(no_distro, env={}),
+        lambda: refresh(no_distro, tmp_path, env={}, strict=True),
+        lambda: refresh(no_look, tmp_path, strict=True),
+    ):
+        with pytest.raises(SetupError) as raised:
+            ask()
+        assert raised.value.code == "EMB-62"
+        assert "in time, so the nightly task wasn't changed" in raised.value.friendly
+
+
+class Late(TimeoutExpired, SetupError):
+    """Both kinds of error, as `installer.engine.reading.LookTimedOut` is."""
+
+    def __init__(self):
+        TimeoutExpired.__init__(self, "powershell.exe", 30)
+        SetupError.__init__(self, "EMB-62", "its own words", "its own fix")
+
+
+def test_an_error_that_already_has_its_words_keeps_them(tmp_path):
+    run = Windows(answer=Late())
+    for ask in (
+        lambda: install(run, tmp_path),
+        lambda: windows_task.remove(run, env=ENV),
+        lambda: refresh(run, tmp_path, strict=True),
+    ):
+        with pytest.raises(Late):
+            ask()
+
+
+def test_the_script_needs_no_module(tmp_path):
+    """WSL opened from PowerShell 7 hands on a module folder Windows PowerShell can't use."""
+    run = Windows()
+    install(run, tmp_path)
+    refresh(run, tmp_path)
+    windows_task.remove(run, env=ENV)
+    for script in run.scripts:
+        assert re.findall(r"\b[A-Z][a-z]+-[A-Z]\w+", script) == []
+        assert "GetTypeFromProgID('Schedule.Service')" in script
+
+
+def test_a_folder_name_that_is_not_utf8_is_a_failure(tmp_path):
+    run = Windows()
+    install(run, tmp_path)
+    before = dict(run.tasks)
+    root = "/opt/caf\udce9"  # how Python writes a Latin-1 name
+    assert refresh(run, tmp_path, root=root) == "failed"
+    for change in (
+        lambda: install(run, tmp_path, root=root),
+        lambda: refresh(run, tmp_path, root=root, strict=True),
+    ):
+        with pytest.raises(SetupError) as raised:
+            change()
+        assert raised.value.code == "EMB-62"
+        (raised.value.friendly + raised.value.fix).encode()  # it can be printed
+    assert run.tasks == before
+
+
+def switched_off(xml, where):
+    root = ET.fromstring(xml)
+    holder = root.find("/".join(NS + step for step in where.split("/")))
+    for old in holder.findall(f"{NS}Enabled"):
+        holder.remove(old)
+    ET.SubElement(holder, f"{NS}Enabled").text = "false"
+    return ET.tostring(root, encoding="unicode")
+
+
+@pytest.mark.parametrize("where", ["Settings", "Triggers/CalendarTrigger"])
+def test_a_task_somebody_disabled_is_off_and_stays_off(tmp_path, where):
+    run = Windows()
+    install(run, tmp_path)
+    run.tasks[NAME] = off = switched_off(run.tasks[NAME], where)
+    assert windows_task.look(run, env=ENV) == windows_task.Look("off", None)
+    assert refresh(run, tmp_path, root="/opt/moved", time="09:00", strict=True) == "absent"
+    assert run.tasks[NAME] == off
+    assert install(run, tmp_path) == "installed"
+    assert windows_task.look(run, env=ENV) == windows_task.Look("there", "06:00")
+    run.tasks[NAME] = off
+    assert windows_task.remove(run, env=ENV) == "removed"
+
+
+def test_a_task_with_another_trigger_still_on_is_there():
+    run = Windows()
+    off = TRIGGER.replace("</CalendarTrigger>", "<Enabled>false</Enabled></CalendarTrigger>")
+    run.tasks[NAME] = f"<Task><Triggers>{off}{TRIGGER}</Triggers></Task>"
+    assert windows_task.look(run, env=ENV) == windows_task.Look("there", None)
 
 
 def test_remove_twice(tmp_path):

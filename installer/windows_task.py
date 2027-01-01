@@ -10,6 +10,8 @@ go into a script as base64 too, so none of them can end the string it stands in.
 
 import base64
 import binascii
+import contextlib
+import errno
 import os
 import pwd
 import re
@@ -17,7 +19,7 @@ import shlex
 import subprocess
 import time as clock
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -30,8 +32,9 @@ from installer.runner import TimeoutExpired
 
 POWERSHELL = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
 WHERE = "Windows' Task Scheduler"
-# A change has a limit of its own, since a nightly run has nobody who could end it.
+# What a change asks and does has a limit, since a nightly run has nobody who could end it.
 CHANGE_SECONDS = 120
+_PAUSE_SECONDS = 2  # before a question that WSL couldn't pass on is asked again
 # `status` asks several times in a row, and each time takes about a second.
 _REMEMBER_SECONDS = 5
 _WSL = r"C:\Windows\System32\wsl.exe"
@@ -42,14 +45,16 @@ _UNCHANGED = "so the nightly task wasn't changed."
 _TURN_OFF = "embeddington settings set updates.enabled off"
 
 # `emb-on` says that PowerShell runs our script at all. Where a company restricts PowerShell
-# (its "constrained language"), a script can't reach Task Scheduler.
+# (its "constrained language"), a script can't reach Task Scheduler. No cmdlet is used: WSL opened
+# from PowerShell 7 hands on a module folder that Windows PowerShell can't use.
 _SCRIPT = (
     "$ProgressPreference='SilentlyContinue';$ErrorActionPreference='Stop';"
     "if($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage'){{'emb-blocked';exit 9}};"
     "[Console]::Out.WriteLine('emb-on');"
     "function T($b){{[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b))}};"
     "try{{$n='embeddington update - '+[Environment]::UserName+' - '+(T '{name}');"
-    "$s=New-Object -ComObject Schedule.Service;$s.Connect();$f=$s.GetFolder('\\');$r='';"
+    "$s=[Activator]::CreateInstance([Type]::GetTypeFromProgID('Schedule.Service'));"
+    "$s.Connect();$f=$s.GetFolder('\\');$r='';"
     "{action};[Console]::Out.WriteLine('emb-ok '+$r)"
     "}}catch{{$e=$_.Exception.GetBaseException();"
     "[Console]::Out.WriteLine('emb-failed {{0:X8}}' -f $e.HResult);exit 9}}"
@@ -57,8 +62,7 @@ _SCRIPT = (
 _GET = "$r=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($f.GetTask($n).Xml))"
 _DELETE = "$f.DeleteTask($n,0)"
 _REGISTER = (
-    "$f.RegisterTask($n,(T '{xml}'),"
-    f"{_CREATE_OR_UPDATE},$null,$null,{_INTERACTIVE_TOKEN})|Out-Null"
+    f"[void]$f.RegisterTask($n,(T '{{xml}}'),{_CREATE_OR_UPDATE},$null,$null,{_INTERACTIVE_TOKEN})"
 )
 
 _XML = """<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -88,9 +92,16 @@ class Look:
     """What Windows' Task Scheduler says about our task.
 
     Attributes:
-        state: "there", "absent", "unknown" when it gave no usable answer, or "no-windows" when
-            Windows programs can't be started from here.
-        time: When the task runs, as ``"HH:MM"``; None when that can't be read.
+        state: One of these:
+
+            - "there": it is there and runs.
+            - "off": somebody disabled it in Windows, so nothing is scheduled.
+            - "absent": Windows says that there is no such task.
+            - "unknown": there was no usable answer. Never take it for "absent".
+            - "no-windows": Windows programs can't be started from here, so there is only cron.
+              The sign was clear, or the same failure came twice and Windows never answered this
+              process before. A task from an earlier time may still be there.
+        time: When the task runs, as ``"HH:MM"``; None when it doesn't or that can't be read.
     """
 
     state: str
@@ -102,7 +113,8 @@ class _Answer:
     """What one script came to.
 
     Attributes:
-        kind: "ok", "failed" (``data`` is the HRESULT), "unknown" or "no-windows".
+        kind: "ok", "failed" (``data`` is the HRESULT), "unknown" or "no-windows"; "fault" only
+            between `_ask_once` and `_ask`.
         data: What the script handed back.
         rc: PowerShell's exit code, when there was one.
         said: What PowerShell printed, when none of it was ours.
@@ -114,7 +126,11 @@ class _Answer:
     said: str = ""
 
 
+_NO_DISTRO = _Answer("unknown", said="the name of this WSL distribution couldn't be read")
 _seen: dict = {}
+# Whose tasks Windows has answered about in this process. Where it did, PowerShell isn't blocked,
+# so a later failure is only a fault.
+_answered: set = set()
 
 
 def _forget():
@@ -181,12 +197,12 @@ def task_xml(repo_root, *, distro, user, time, which=None, env=None, home=None):
     )
 
 
-def _whose(run, env):
+def _whose(run, env, **limit):
     """The distribution and the Linux user a task is for, or None when one isn't known."""
     distro = env.get("WSL_DISTRO_NAME")
     if not distro:  # cron doesn't hand it on
         try:
-            res = run(["wslpath", "-w", "/"])
+            res = run(["wslpath", "-w", "/"], **limit)
         except OSError:
             return None
         found = re.match(r"\\\\(?:wsl\.localhost|wsl\$)\\([^\\]+)", res.out.strip(), re.IGNORECASE)
@@ -211,8 +227,8 @@ def _base64(text, encoding="utf-8"):
     return base64.b64encode(text.encode(encoding)).decode()
 
 
-def _ask(run, whose, action, **limit):
-    """Run one script in PowerShell. Raises only TimeoutExpired."""
+def _ask_once(run, whose, action, **limit):
+    """Run one script in PowerShell. "fault" means that it failed before our script began."""
     script = _SCRIPT.format(name=_base64(_name(whose)), action=action)
     argv = [POWERSHELL, "-NoProfile", "-NonInteractive", "-EncodedCommand"]
     try:
@@ -220,24 +236,51 @@ def _ask(run, whose, action, **limit):
             [*argv, _base64(script, "utf-16-le")], stdin_devnull=True, errors="replace", **limit
         )
     except OSError as err:  # with interop off, Linux can't start a Windows program at all
-        return _Answer("no-windows", said=err.strerror or "")
+        never = err.errno in (errno.ENOENT, errno.EACCES, errno.EPERM, errno.ENOEXEC)
+        return _Answer("no-windows" if never else "unknown", said=err.strerror or "")
+    began = re.search(r"^emb-on\s*$", res.out, re.MULTILINE)
+    if began:
+        _answered.add(whose)
     ended = re.search(r"^emb-(ok|failed) ?(\S*)\s*$", res.out, re.MULTILINE)
     if ended:
         return _Answer(ended[1], ended[2], res.rc)
     # Redact first, then cut, so a cut can't leave a credential the scrub no longer sees.
     said = redact_urls(res.err or res.out or "").strip()[-200:]
-    began = re.search(r"^emb-on\s*$", res.out, re.MULTILINE)
-    return _Answer("no-windows" if res.rc > 0 and not began else "unknown", rc=res.rc, said=said)
+    if res.rc in (126, 127) or re.search(r"^emb-blocked\s*$", res.out, re.MULTILINE):
+        kind = "no-windows"
+    else:
+        kind = "fault" if res.rc > 0 and not began else "unknown"
+    return _Answer(kind, rc=res.rc, said=said)
 
 
-def _read(run, env):
-    """Our task's XML as an "ok" `_Answer`, remembered for a moment. Raises TimeoutExpired."""
-    seen, key = _seen, (run, env.get("WSL_DISTRO_NAME"))
-    until, answer = seen.get(key, (0, None))
-    if answer and clock.monotonic() < until:
+def _ask(run, whose, action, sleep, **limit):
+    """Run one script, and once more after a fault. Raises only TimeoutExpired.
+
+    A fault can be a moment's trouble in WSL, or a company that blocks PowerShell. The second
+    fails the same way each time, and Windows has never answered there.
+    """
+    answer = _ask_once(run, whose, action, **limit)
+    if answer.kind != "fault":
         return answer
-    whose = _whose(run, env)
-    answer = _ask(run, whose, _GET) if whose else _Answer("no-windows")
+    sleep(_PAUSE_SECONDS)
+    again = _ask_once(run, whose, action, **limit)
+    if again.kind != "fault":
+        return again
+    blocked = again.rc == answer.rc and whose not in _answered
+    return replace(again, kind="no-windows" if blocked else "unknown")
+
+
+def _read(run, env, sleep, **limit):
+    """Whose task it is, and its XML as an "ok" `_Answer`; both are remembered for a moment.
+
+    Raises TimeoutExpired.
+    """
+    seen, key = _seen, (run, env.get("WSL_DISTRO_NAME"))
+    until, *known = seen.get(key, (0,))
+    if known and clock.monotonic() < until:
+        return known
+    whose = _whose(run, env, **limit)
+    answer = _ask(run, whose, _GET, sleep, **limit) if whose else _NO_DISTRO
     if answer.kind == "ok":
         try:
             xml = base64.b64decode(answer.data, validate=True).decode("utf-8")
@@ -245,10 +288,26 @@ def _read(run, env):
         except (binascii.Error, UnicodeDecodeError):
             answer = _Answer("unknown", rc=answer.rc, said="an answer that can't be read")
     now = clock.monotonic()
-    for old in [old for old, (until, _) in list(seen.items()) if until <= now]:
+    for old in [old for old, (until, *_) in list(seen.items()) if until <= now]:
         seen.pop(old, None)  # or the app, open for days, would keep every `run` it ever had
-    seen[key] = (now + _REMEMBER_SECONDS, answer)
-    return answer
+    seen[key] = (now + _REMEMBER_SECONDS, whose, answer)
+    return whose, answer
+
+
+def _off(xml):
+    """Whether somebody disabled the task, as a whole or by every trigger it has."""
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        return False
+
+    def disabled(part):
+        return (part.findtext("{*}Enabled") or "").strip() in ("false", "0")
+
+    triggers = root.findall("{*}Triggers/*")
+    return any(map(disabled, root.findall("{*}Settings"))) or (
+        bool(triggers) and all(map(disabled, triggers))
+    )
 
 
 def _values(xml):
@@ -280,7 +339,7 @@ def _same(ours, theirs):
     )
 
 
-def look(run, *, env=None, home=None):
+def look(run, *, env=None, home=None, sleep=clock.sleep):
     """Whether our task is there, and when it runs.
 
     The answer is remembered for 5 seconds, or until the task is changed from here.
@@ -289,6 +348,7 @@ def look(run, *, env=None, home=None):
         run: runner.run-compatible callable.
         env: Environment mapping the distribution is read from (default: os.environ).
         home: Taken like the other readers; a task isn't in the home folder.
+        sleep: time.sleep-compatible; injected in tests.
 
     Returns:
         A `Look`. Any task with our name counts as ours.
@@ -296,28 +356,32 @@ def look(run, *, env=None, home=None):
     Raises:
         TimeoutExpired: Windows didn't answer within the time limit ``run`` has.
     """
-    answer = _read(run, os.environ if env is None else env)
+    _, answer = _read(run, os.environ if env is None else env, sleep)
     if answer.kind == "ok":
+        if _off(answer.data):
+            return Look("off", None)
         return Look("there", _time(_values(answer.data)))
     if answer.kind == "failed":
         return Look("absent" if answer.data == _MISSING else "unknown", None)
     return Look(answer.kind, None)
 
 
-def available(run, *, env=None):
+def available(run, *, env=None, sleep=clock.sleep):
     """Whether Windows can be asked from here, even if it then refuses.
 
     Args:
         run: runner.run-compatible callable.
         env: Environment mapping the distribution is read from (default: os.environ).
+        sleep: time.sleep-compatible; injected in tests.
 
     Returns:
-        False where no Windows program can be started: then there is only cron.
+        False where no Windows program can be started: then there is only cron. `Look` says how
+        sure that is.
 
     Raises:
         TimeoutExpired: Windows didn't answer within the time limit ``run`` has.
     """
-    return look(run, env=env).state != "no-windows"
+    return look(run, env=env, sleep=sleep).state != "no-windows"
 
 
 def _error(answer, fix, again):
@@ -339,15 +403,21 @@ def _error(answer, fix, again):
     )
 
 
-def _late(fix, again):
-    """EMB-62 for a script that was still running when its time was over."""
-    return SetupError(
-        "EMB-62",
-        f"{WHERE} didn't answer in time, so it isn't known whether the nightly task changed.",
-        fix,
-        fix_command=again,
-        evidence=Evidence("powershell.exe", None, ""),
-    )
+@contextlib.contextmanager
+def _in_time(fix, again, ending=_UNCHANGED):
+    """Turn a timeout into EMB-62; ``ending`` says what became of the task."""
+    try:
+        yield
+    except SetupError:
+        raise  # `reading.LookTimedOut` is a TimeoutExpired too, and has its own words
+    except TimeoutExpired as err:
+        raise SetupError(
+            "EMB-62",
+            f"{WHERE} didn't answer in time, {ending}",
+            fix,
+            fix_command=again,
+            evidence=Evidence("powershell.exe", None, ""),
+        ) from err
 
 
 def _run_again(again):
@@ -357,36 +427,52 @@ def _run_again(again):
     )
 
 
-def _change(run, whose, action):
-    """Run a script that changes the task, and forget what was seen before."""
+def _place(run, env, fix, again):
+    """`_whose` for a change. Raises EMB-62 when it isn't known."""
+    with _in_time(fix, again):
+        whose = _whose(run, env, timeout=CHANGE_SECONDS)
+    if whose is None:
+        raise _error(_NO_DISTRO, fix, again)
+    return whose
+
+
+def _change(run, whose, action, sleep, fix, again):
+    """Run a script that changes the task, and forget what was seen before. Raises EMB-62."""
     try:
-        return _ask(run, whose, action, timeout=CHANGE_SECONDS)
+        with _in_time(fix, again, "so it isn't known whether the nightly task changed."):
+            return _ask(run, whose, action, sleep, timeout=CHANGE_SECONDS)
     finally:
         _forget()
 
 
-def _register(run, repo_root, *, time, which, env, home, again):
-    """Register the task in one step: Windows keeps the old one when it refuses the new one."""
-    fix = _run_again(again)
+def _xml_for(whose, repo_root, **how):
+    """`task_xml`, checked to be text that Windows can be given. Raises EMB-62."""
+    distro, user = whose
+    xml = task_xml(repo_root, distro=distro, user=user, **how)
     try:
-        whose = _whose(run, env)
-        if whose is None:
-            raise _error(_Answer("no-windows"), fix, again)
-        distro, user = whose
-        xml = task_xml(
-            repo_root, distro=distro, user=user, time=time, which=which, env=env, home=home
-        )
-        answer = _change(run, whose, _REGISTER.format(xml=_base64(xml)))
-    except SetupError:
-        raise
-    except TimeoutExpired as err:
-        raise _late(fix, again) from err
+        xml.encode("utf-8")
+    except UnicodeEncodeError as err:
+        raise SetupError(
+            "EMB-62",
+            f"A folder's name isn't valid UTF-8, {_UNCHANGED}",
+            "Look at the embeddington folder, your home folder, and the folders of embeddington's "
+            "data and of the `docker` program. Rename the one with the odd letters, then try "
+            "again.",
+        ) from err
+    return xml
+
+
+def _register(run, whose, xml, sleep, fix, again):
+    """Register the task in one step: Windows keeps the old one when it refuses the new one."""
+    answer = _change(run, whose, _REGISTER.format(xml=_base64(xml)), sleep, fix, again)
     if answer.kind != "ok":
         raise _error(answer, fix, again)
 
 
-def install(run, repo_root, *, time, which=None, env=None, home=None):
+def install(run, repo_root, *, time, which=None, env=None, home=None, sleep=clock.sleep):
     """Register the task, or replace the one that is there, without asking anything.
+
+    A task that somebody disabled is replaced by one that runs.
 
     Args:
         run: runner.run-compatible callable.
@@ -396,6 +482,7 @@ def install(run, repo_root, *, time, which=None, env=None, home=None):
         env: Environment mapping the distribution and the state folder are read from
             (default: os.environ).
         home: The user's home directory (default: Path.home()).
+        sleep: time.sleep-compatible; injected in tests.
 
     Returns:
         "installed".
@@ -406,52 +493,61 @@ def install(run, repo_root, *, time, which=None, env=None, home=None):
         ValueError: When ``time`` isn't a 24-hour time.
     """
     env = os.environ if env is None else env
-    _register(run, repo_root, time=time, which=which, env=env, home=home, again=TURN_ON)
+    fix = _run_again(TURN_ON)
+    whose = _place(run, env, fix, TURN_ON)
+    xml = _xml_for(whose, repo_root, time=time, which=which, env=env, home=home)
+    _register(run, whose, xml, sleep, fix, TURN_ON)
     return "installed"
 
 
-def remove(run, *, env=None, home=None):
+def remove(run, *, env=None, home=None, sleep=clock.sleep):
     """Delete the task of this Windows user, distribution and Linux user, and no other.
 
     Args:
         run: runner.run-compatible callable.
         env: Environment mapping the distribution is read from (default: os.environ).
         home: Taken like the other functions; a task isn't in the home folder.
+        sleep: time.sleep-compatible; injected in tests.
 
     Returns:
-        "removed", or "absent" when there is no such task. Where no Windows program can be
-        started, it is "absent" too: `available` tells the two apart.
+        "removed"; "absent" when Windows says that there is no such task; or "no-windows" when
+        no Windows program can be started, so that a task may still be there (see `Look`).
 
     Raises:
-        SetupError: EMB-62 when Windows refuses or doesn't answer.
+        SetupError: EMB-62 when Windows refuses or gives no usable answer.
     """
     fix = (
         f"Run `{_TURN_OFF}` again in a few minutes. If it still fails, open Task Scheduler in "
-        "Windows and delete the embeddington task yourself."
+        "Windows and delete {}."
     )
-    try:
-        whose = _whose(run, os.environ if env is None else env)
-        if whose is None:
-            return "absent"
-        fix = fix.replace(
-            "the embeddington task", f'the "embeddington update" task that ends in "{_name(whose)}"'
-        )
-        answer = _change(run, whose, _DELETE)
-    except SetupError:
-        raise
-    except TimeoutExpired as err:
-        raise _late(fix, _TURN_OFF) from err
+    env = os.environ if env is None else env
+    whose = _place(run, env, fix.format("the embeddington task yourself"), _TURN_OFF)
+    fix = fix.format(f'the "embeddington update" task that ends in "{_name(whose)}" yourself')
+    answer = _change(run, whose, _DELETE, sleep, fix, _TURN_OFF)
     if answer.kind == "ok":
         return "removed"
-    if answer.kind == "no-windows" or answer.data == _MISSING:
+    if answer.kind == "no-windows":
+        return "no-windows"
+    if answer.data == _MISSING:
         return "absent"
     raise _error(answer, fix, _TURN_OFF)
 
 
-def refresh(run, repo_root, *, time=None, which=None, strict=False, env=None, home=None):
+def refresh(
+    run,
+    repo_root,
+    *,
+    time=None,
+    which=None,
+    strict=False,
+    env=None,
+    home=None,
+    sleep=clock.sleep,
+):
     """Silently bring an existing task to the current form.
 
-    The task's own run may do this: Windows lets it go on to its end.
+    The task's own run may do this: Windows lets it go on to its end. Only what we set is looked
+    at, so something a person added, such as a second trigger, stays until we change the task.
 
     Args:
         run: runner.run-compatible callable.
@@ -463,9 +559,12 @@ def refresh(run, repo_root, *, time=None, which=None, strict=False, env=None, ho
         env: Environment mapping the distribution and the state folder are read from
             (default: os.environ).
         home: The user's home directory (default: Path.home()).
+        sleep: time.sleep-compatible; injected in tests.
 
     Returns:
-        "refreshed" | "unchanged" | "absent" | "failed".
+        "refreshed" | "unchanged" | "absent" | "no-windows" | "failed". A task that somebody
+        disabled is left alone and counts as "absent". With "no-windows" a task may still be
+        there (see `Look`).
 
     Raises:
         SetupError: EMB-62 with ``strict`` when the task couldn't be read or changed.
@@ -474,23 +573,23 @@ def refresh(run, repo_root, *, time=None, which=None, strict=False, env=None, ho
     env = os.environ if env is None else env
     # With a schedule there, turning it on again would change nothing.
     again = f"embeddington settings set updates.time {time}" if time else "embeddington update"
+    fix = _run_again(again)
     try:
-        try:
-            answer, whose = _read(run, env), _whose(run, env)
-        except SetupError:
-            raise
-        except TimeoutExpired as err:
-            raise _late(_run_again(again), again) from err
-        if answer.kind == "no-windows" or answer.data == _MISSING or whose is None:
+        with _in_time(fix, again):
+            whose, answer = _read(run, env, sleep, timeout=CHANGE_SECONDS)
+        if answer.kind == "no-windows":
+            return "no-windows"
+        if answer.data == _MISSING:
             return "absent"
         if answer.kind != "ok":
-            raise _error(answer, _run_again(again), again)
-        how = {"which": which, "env": env, "home": home}
-        how["time"] = time or _time(_values(answer.data)) or cron.DEFAULT_TIME
-        distro, user = whose
-        if _same(task_xml(repo_root, distro=distro, user=user, **how), answer.data):
+            raise _error(answer, fix, again)
+        if _off(answer.data):
+            return "absent"
+        keep = time or _time(_values(answer.data)) or cron.DEFAULT_TIME
+        xml = _xml_for(whose, repo_root, time=keep, which=which, env=env, home=home)
+        if _same(xml, answer.data):
             return "unchanged"
-        _register(run, repo_root, again=again, **how)
+        _register(run, whose, xml, sleep, fix, again)
     except SetupError:
         if strict:
             raise
