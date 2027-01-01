@@ -11,6 +11,7 @@ import pytest
 from installer import cli, declined, schedule, uninstall, windows_task
 from installer.engine import context, pending, plan, settings
 from installer.engine.appliers import ScheduleInstall, ScheduleMove, ScheduleRemove
+from installer.engine.reading import LookTimedOut
 from installer.errors import SetupError
 from installer.runner import RunResult, TimeoutExpired
 from tests.installer.conftest import without_windows
@@ -317,6 +318,52 @@ def test_an_attended_run_after_a_no_shows_no_error(silent, monkeypatch, no, flow
     )
     assert code == 0 and ("EMB-62" in text) is not no
     assert settings.load(ctx).get("updates.enabled") == ("off" if no else None)
+
+
+@pytest.mark.parametrize("crontab", ["hangs", "unreadable"])
+@pytest.mark.parametrize("flow", ["--update", "--repair"])
+def test_after_a_no_a_line_that_may_run_is_named(silent, monkeypatch, crontab, flow):
+    monkeypatch.setattr(context, "this_platform", lambda: "wsl2")
+    monkeypatch.setenv("WSL_DISTRO_NAME", ENV["WSL_DISTRO_NAME"])
+    ctx, machine = silent("absent", unreadable=crontab == "unreadable")
+    settings.save(ctx, {"updates.enabled": "off"})
+
+    def run(cmd, **how):
+        if crontab == "hangs" and cmd[0] == "crontab":
+            raise LookTimedOut(cmd)  # as `reading.limited_run` hands it on
+        return machine(cmd, **how)
+
+    code, text, _steps = mac_update(monkeypatch, dataclasses.replace(ctx, run=run), (flow,))
+    assert code == 0 and "Receipt" in text
+    assert "EMB-62" in text and "crontab -" in text and "off, as you chose" not in text
+
+
+@pytest.mark.parametrize(
+    "how, note", [({"refuse": REFUSED}, "TASK_OLD_TIME"), ({"answer": NO_POWERSHELL}, "OLD_TASK")]
+)
+@pytest.mark.parametrize("by", ["settings", "answers"])
+def test_a_new_time_that_missed_the_task_says_so_though_windows_is_back(wsl, how, note, by):
+    ctx, machine = wsl("there", LINE)
+    for name, value in how.items():
+        setattr(machine.windows, name, value)
+    windows_task.forget()
+
+    def slow(cmd, **kw):
+        answer = machine(cmd, **kw)
+        if cmd[0] == "crontab" and cmd[1] != "-l":  # the line is written: Windows answers again
+            machine.windows.refuse = machine.windows.answer = None
+            windows_task.forget()
+        return answer
+
+    ctx = dataclasses.replace(ctx, run=slow)
+    if by == "settings":
+        said = settings.set_value(ctx, "updates.time", "09:00").note
+    else:
+        job = Job("updates", "updates_time")
+        plan._on_old_cron(ctx, "09:00", True, slow, job)
+        said = " ".join(job.receipt)
+    assert getattr(schedule, note) in said and "0 9 * * *" in machine.tab
+    assert schedule.installed_time(machine, **where(ctx)) == "07:30"
 
 
 def test_the_installers_steps_say_the_same(silent, monkeypatch):

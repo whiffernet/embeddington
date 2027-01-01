@@ -1552,15 +1552,14 @@ def _on_old_cron(ctx, time, named, run, job):
     if not named or {schedule.line_time(run), schedule.installed_time(run, **where)} == {time}:
         job.in_place("schedule-install")
     else:
+        told = []
         try:
-            schedule.set_time(run, ctx.repo_root, time, which=ctx.which, **where)
+            schedule.set_time(run, ctx.repo_root, time, which=ctx.which, tell=told.append, **where)
         except SetupError as err:
             job.schedule_stuck(err)
             return
         job.receipt.append(f"Nightly updates: on, now at {time}.")
-        # A Mac's crontab was read: its line is why we are here.
-        if ctx.platform == "wsl2" and (left := schedule.after_new_time(run, **where)):
-            job.receipt.append(left)
+        job.receipt.extend(told)
     if ctx.platform == "wsl2":
         said = "Nightly updates: your crontab still runs them."
         turned_down = declined.stands(ctx.state_dir(), "schedule-move", {})

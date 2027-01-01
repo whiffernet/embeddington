@@ -280,8 +280,8 @@ def test_turn_off_isnt_stopped_by_an_unreadable_crontab(tmp_path):
     assert machine.windows.tasks == {}
 
 
-def set_time(machine, home):
-    return schedule.set_time(machine, "/new/emb", "09:00", **WHICH, **where(home))
+def set_time(machine, home, **kw):
+    return schedule.set_time(machine, "/new/emb", "09:00", **WHICH, **where(home), **kw)
 
 
 @pytest.mark.parametrize(
@@ -307,9 +307,9 @@ def test_set_time_changes_what_is_there(tmp_path, make, tab, outcome, time):
 @pytest.mark.parametrize("how", [{"refuse": REFUSED}, {"answer": TimeoutExpired("x", 30)}])
 def test_set_time_with_windows_not_answering_changes_only_a_line(tmp_path, how):
     machine = Wsl(LINE, Windows(**how))
-    assert set_time(machine, tmp_path) == "refreshed" and "0 9 * * *" in machine.tab
-    said = schedule.after_new_time(machine, **where(tmp_path))
-    assert said == schedule.TASK_OLD_TIME
+    said = []
+    assert set_time(machine, tmp_path, tell=said.append) == "refreshed"
+    assert "0 9 * * *" in machine.tab and said == [schedule.TASK_OLD_TIME]
     assert WIN in failed(lambda: set_time(Wsl("", Windows(**how)), tmp_path)).friendly
 
 
@@ -335,7 +335,10 @@ def test_set_time_with_one_of_both_says_which(tmp_path):
 
 
 def test_set_time_beside_an_unreadable_crontab(tmp_path):
-    assert set_time(there(tmp_path, unreadable=True), tmp_path) == "refreshed"
+    said = []
+    machine = there(tmp_path, unreadable=True)
+    assert set_time(machine, tmp_path, tell=said.append) == "refreshed"
+    assert said == [schedule.LINE_MAY_RUN]
     error = failed(lambda: set_time(Wsl(LINE, unreadable=True), tmp_path))
     assert "Couldn't read your crontab" in error.friendly and "Mac" not in error.fix
 

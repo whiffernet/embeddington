@@ -392,26 +392,6 @@ def can_move(run, *, env=None):
     return task(run, env=env).state in ("absent", "there") and cron.cron_line_present(run)
 
 
-def after_new_time(run, *, platform=None, env=None, home=None):
-    """What may still run at its old time after `set_time`, because nobody could look there.
-
-    Args:
-        run: runner.run-compatible callable, to read the crontab and ask Windows.
-        platform: See the module docstring.
-        env: See the module docstring.
-        home: The user's home directory (default: Path.home()).
-
-    Returns:
-        `LINE_MAY_RUN`, `TASK_OLD_TIME`, `OLD_TASK` where Windows can't be asked, or "".
-    """
-    if windows_not_asked(run, platform=platform, env=env):
-        return OLD_TASK
-    unread = unknown(run, platform=platform, home=home, env=env)
-    if place("cron") in unread:
-        return LINE_MAY_RUN
-    return TASK_OLD_TIME if unread else ""
-
-
 def missing(platform, run=None, *, env=None):
     """How to say that no nightly update is scheduled.
 
@@ -758,11 +738,21 @@ def _set_line_time(run, repo_root, time, *, which, env, home):
     return outcome
 
 
-def set_time(run, repo_root, time, *, which=None, platform=None, env=None, home=None):
+def set_time(
+    run,
+    repo_root,
+    time,
+    *,
+    which=None,
+    platform=None,
+    env=None,
+    home=None,
+    tell=lambda _sentence: None,
+):
     """Give the schedule that is there a new time; with none, do nothing.
 
-    Beside a Windows that gives no answer, a crontab line that is there gets it all the same:
-    `after_new_time` says what may be left.
+    Beside a Windows that gives no answer, a crontab line that is there gets it all the same.
+    What was passed over is told from here: asked again, Windows can have come back.
 
     Args:
         run: runner.run-compatible callable.
@@ -772,6 +762,8 @@ def set_time(run, repo_root, time, *, which=None, platform=None, env=None, home=
         platform: See the module docstring.
         env: Environment mapping the state folder is resolved from (default: os.environ).
         home: The user's home directory (default: Path.home()).
+        tell: Called with a sentence for what may still run at its old time on WSL2, because
+            it couldn't be reached: `TASK_OLD_TIME`, `OLD_TASK` or `LINE_MAY_RUN`.
 
     Returns:
         "refreshed", "unchanged", or "absent" when nothing is scheduled.
@@ -783,7 +775,11 @@ def set_time(run, repo_root, time, *, which=None, platform=None, env=None, home=
     kw = {"which": which, "env": env, "home": home}
     own = _own(run, platform, env)
     if own is None:
-        return _set_line_time(run, repo_root, time, **kw)
+        outcome = _set_line_time(run, repo_root, time, **kw)
+        if _is_wsl2(platform):
+            tell(OLD_TASK)
+        return outcome
+    passed_over = None
     try:
         line = _line_there(run)
     except TimeoutExpired:
@@ -794,6 +790,8 @@ def set_time(run, repo_root, time, *, which=None, platform=None, env=None, home=
                 raise _may_vouch(err) from err
             raise
         line = False  # as in `refresh`
+        if own is _Task:
+            passed_over = LINE_MAY_RUN
     try:
         renewed = own.refresh(run, repo_root, time=time, **kw)
         if renewed == "no-windows":  # it answered a moment ago
@@ -803,8 +801,10 @@ def set_time(run, repo_root, time, *, which=None, platform=None, env=None, home=
             raise
         if own is _Agent or own.state(run, env, home) != "unknown":
             raise _also(err, _LINE_THERE) from err
-        renewed = "absent"  # as in `refresh`
+        renewed, passed_over = "absent", TASK_OLD_TIME  # as in `refresh`
     if not line:
+        if passed_over:
+            tell(passed_over)
         return renewed
     try:
         outcome = _set_line_time(run, repo_root, time, **kw)
@@ -818,6 +818,8 @@ def set_time(run, repo_root, time, *, which=None, platform=None, env=None, home=
             _REMOVE_LINE,
             evidence=err.evidence,
         ) from err
+    if passed_over:
+        tell(passed_over)
     return "refreshed" if "refreshed" in (renewed, outcome) else outcome
 
 

@@ -296,7 +296,7 @@ def _apply_updates_time(ctx, value):
     """Rewrite the time of the schedule that is there, at once; with none, do nothing.
 
     Returns:
-        `schedule.after_new_time`'s words for what may keep its old time, or "".
+        What may keep its old time, because it couldn't be reached (`schedule.set_time`), or "".
 
     Raises:
         SetupError: EMB-62 when the crontab, a Mac's agent or the task in Windows couldn't be
@@ -304,6 +304,7 @@ def _apply_updates_time(ctx, value):
     """
     from installer import schedule
 
+    told = []
     schedule.set_time(
         ctx.run,
         ctx.repo_root,
@@ -312,8 +313,12 @@ def _apply_updates_time(ctx, value):
         platform=ctx.platform,
         env=ctx.env,
         home=ctx.home,
+        tell=told.append,
     )
-    return schedule.after_new_time(ctx.run, platform=ctx.platform, env=ctx.env, home=ctx.home)
+    if told:
+        return told[0]
+    unread = schedule.unknown(ctx.run, platform=ctx.platform, home=ctx.home, env=ctx.env)
+    return schedule.LINE_MAY_RUN if schedule.place("cron") in unread else ""
 
 
 def _spec(

@@ -338,7 +338,6 @@ BROKEN = RunResult(1, "", "no")
 def test_a_wslpath_that_fails_leaves_the_task_unknown(tmp_path, said):
     run = Windows(wslpath=said)
     assert windows_task.look(run, env={}) == windows_task.Look("unknown", None)
-    assert windows_task.available(run, env={}) is True
     assert refresh(run, tmp_path, env={}) == "failed"
     for change in (
         lambda: install(run, tmp_path, env={}),
@@ -368,7 +367,6 @@ def test_without_a_name_a_missing_program_means_no_windows(tmp_path, wslpath, po
     """A container on a WSL2 machine has neither; cron has no WSL_DISTRO_NAME."""
     run = Windows(wslpath=wslpath, answer=powershell)
     assert windows_task.look(run, env={}) == windows_task.Look("no-windows", None)
-    assert windows_task.available(run, env={}) is False
     assert windows_task.remove(run, env={}) == "no-windows"
     assert refresh(run, tmp_path, env={}, strict=True) == "no-windows"
     with pytest.raises(SetupError) as raised:
@@ -413,7 +411,6 @@ def test_look_finds_the_task_and_its_time(tmp_path):
 def test_look_without_a_task():
     run = Windows()
     assert windows_task.look(run, env=ENV) == windows_task.Look("absent", None)
-    assert windows_task.available(run, env=ENV) is True
 
 
 BOUNDARY = "<StartBoundary>{}</StartBoundary>"
@@ -455,7 +452,6 @@ def test_a_task_without_one_readable_time_is_there(xml):
 def test_an_answer_that_says_nothing_is_unknown_never_absent(answer):
     run = Windows(answer=answer)
     assert windows_task.look(run, env=ENV) == windows_task.Look("unknown", None)
-    assert windows_task.available(run, env=ENV) is True
 
 
 @pytest.mark.parametrize(
@@ -472,7 +468,6 @@ def test_an_answer_that_says_nothing_is_unknown_never_absent(answer):
 def test_where_windows_programs_cannot_run_there_is_no_task_scheduler(tmp_path, answer):
     run = Windows(answer=answer)
     assert windows_task.look(run, env=ENV) == windows_task.Look("no-windows", None)
-    assert windows_task.available(run, env=ENV) is False
     assert windows_task.remove(run, env=ENV) == "no-windows"
     assert refresh(run, tmp_path, strict=True) == "no-windows"
     with pytest.raises(SetupError) as raised:
@@ -488,7 +483,6 @@ def test_a_brief_fault_is_asked_about_once_more(tmp_path):
     install(run, tmp_path)
     for ask, answer in (
         (lambda: windows_task.look(run, env=ENV, sleep=waits.append).state, "there"),
-        (lambda: windows_task.available(run, env=ENV, sleep=waits.append), True),
         (lambda: refresh(run, tmp_path, time="09:00", sleep=waits.append), "refreshed"),
         (lambda: install(run, tmp_path, sleep=waits.append), "installed"),
         (lambda: windows_task.remove(run, env=ENV, sleep=waits.append), "removed"),
@@ -496,7 +490,7 @@ def test_a_brief_fault_is_asked_about_once_more(tmp_path):
         windows_task.forget()
         run.answer = [FAULT]
         assert ask() == answer
-    assert waits == [windows_task._PAUSE_SECONDS] * 5
+    assert waits == [windows_task._PAUSE_SECONDS] * 4
     assert run.tasks == {}
 
 
@@ -529,9 +523,8 @@ def test_two_different_faults_are_unknown():
 
 def test_a_look_that_runs_out_of_time_says_so():
     run = Windows(answer=TimeoutExpired("powershell.exe", 30))
-    for ask in (windows_task.look, windows_task.available):
-        with pytest.raises(TimeoutExpired):
-            ask(run, env=ENV)
+    with pytest.raises(TimeoutExpired):
+        windows_task.look(run, env=ENV)
 
 
 def test_a_look_has_a_shorter_time_limit_than_a_change(tmp_path):
@@ -557,7 +550,7 @@ def test_two_looks_in_a_row_ask_once(monkeypatch):
     run = Windows(wslpath=RunResult(0, "\\\\wsl$\\Debian\\\n", ""))
     windows_task.look(run, env={})
     now[0] += 4.9
-    windows_task.available(run, env={})
+    windows_task.look(run, env={})
     assert len(run.calls) == 2  # wslpath and PowerShell, once each
     now[0] += 0.2
     windows_task.look(run, env={})

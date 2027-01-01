@@ -421,24 +421,6 @@ def look(run, *, env=None, home=None, sleep=clock.sleep):
     return Look(answer.kind, None)
 
 
-def available(run, *, env=None, sleep=clock.sleep):
-    """Whether Windows can be asked from here, even if it then refuses.
-
-    Args:
-        run: runner.run-compatible callable.
-        env: Environment mapping the distribution is read from (default: os.environ).
-        sleep: time.sleep-compatible; injected in tests.
-
-    Returns:
-        False where no Windows program can be started: then there is only cron. `Look` says how
-        sure that is.
-
-    Raises:
-        LookTimedOut: Windows didn't answer within `LOOK_SECONDS`.
-    """
-    return look(run, env=env, sleep=sleep).state != "no-windows"
-
-
 def _error(answer, fix, again):
     """EMB-62 for a script that didn't do what it should."""
     said = f"HRESULT {answer.data}" if answer.kind == "failed" else answer.said

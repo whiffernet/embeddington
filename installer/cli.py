@@ -267,11 +267,16 @@ def _waiting_section(console, deps):
 
 
 def _only_silence(ctx):
-    """Whether all that is known of a WSL2's nightly schedule is that Windows won't say."""
+    """Whether all that isn't known of a WSL2's nightly schedule is what Windows won't say.
+
+    A crontab that can't be read, or doesn't answer in time, is for `schedule.offer` to show: a
+    line in it may still run.
+    """
+    where = {"platform": ctx.platform, "env": ctx.env, "home": ctx.home}
     return (
         ctx.platform == "wsl2"
-        and schedule.task(ctx.run, env=ctx.env).state == "unknown"
-        and not schedule.present(ctx.run, platform=ctx.platform, env=ctx.env, home=ctx.home)
+        and schedule.unknown(ctx.run, **where) == schedule.place("task-scheduler")
+        and not schedule.present(ctx.run, **where)
     )
 
 
