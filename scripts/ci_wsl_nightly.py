@@ -66,6 +66,10 @@ LATE = timedelta(minutes=2)  # an ordinary start comes within seconds of its tim
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")  # another one after each start of WSL2
 BOOT = "ci-boot-before"
 FOUND = "ci-findings"
+# The Claude server's packages: nobody asked for them in an install without Claude.
+OPTIONAL = ("mcp deps", "not installed (optional)")
+# What the nightly run says when the databases are still loading.
+SLOW_STORES = "The databases don't answer yet"
 BACK_SECONDS = 90  # for putting the clock back when the whole test's time is over
 LOG = "embeddington-update.log"
 RAN = "stub-ran.txt"
@@ -313,10 +317,11 @@ def of_seven(modules):
 
 
 def docker_times(said):
-    """When Docker was first asked for and when it was up, from the journal's lines.
+    """When Docker was first asked for, and when it and the databases were up.
 
     Args:
-        said: Lines that start with the seconds since 1970, as ``journalctl -o short-unix`` has.
+        said: Lines of the journal, which start with the seconds since 1970 (``-o short-unix``),
+            and of the databases' own logs, which start with the time in UTC.
 
     Returns:
         A sentence.
@@ -327,14 +332,24 @@ def docker_times(said):
         return float(found[1]) if found else None
 
     def told(at):
-        return (
-            "never, says the journal" if at is None else f"{datetime.fromtimestamp(at):%H:%M:%S.%f}"
-        )
+        return "never, says its log" if at is None else f"{datetime.fromtimestamp(at):%H:%M:%S.%f}"
 
-    asked, up = first(r"inotifywait\[\d+\]: started"), first(r"Started docker\.service")
-    line = f"docker was first asked for: {told(asked)}; it was up: {told(up)}"
-    if asked is not None and up is not None:
-        line += f"; up {up - asked:+.1f} s after the first question"
+    def ready(what):
+        found = re.search(rf"^(\S{{19}})(\.\d+)?Z .*{what}", said, re.MULTILINE)
+        if not found:
+            return None
+        return datetime.fromisoformat(f"{found[1]}+00:00").timestamp() + float(found[2] or 0)
+
+    asked = first(r"inotifywait\[\d+\]: started")
+    line = f"docker was first asked for: {told(asked)}"
+    for name, at in (
+        ("docker", first(r"Started docker\.service")),
+        ("qdrant", ready("Qdrant HTTP listening")),
+        ("arango", ready("is ready for business")),
+    ):
+        line += f"; {name} was up: {told(at)}"
+        if asked is not None and at is not None:
+            line += f" ({at - asked:+.1f} s)"
     return line
 
 
@@ -836,10 +851,13 @@ def show_docker_times(pc):
     """Print when Docker came up and when it was first asked for, from root's journal."""
     since = "-30min" if pc.since is None else f"@{pc.since}"
     how = f"--since={since} -o short-unix --no-pager"
+    logs = f"--since={'30m' if pc.since is None else pc.since}"
     script = f"""journalctl --list-boots --no-pager | tail -n 4
 journalctl -u {WATCH} {how} | head -n 8
 journalctl -u docker.service {how} | grep -F "Started docker.service" | head -n 3
 journalctl -u docker.service -u docker.socket {how} | head -n 40
+docker logs -t {logs} consumer-qdrant-1 2>&1 | grep -F "HTTP listening" | head -n 3
+docker logs -t {logs} consumer-arango-1 2>&1 | grep -F "is ready for business" | head -n 3
 """
     said = pc.shell("root", script, "look when Docker came up", good=None, limit=60)
     for line in said.splitlines():
@@ -1244,15 +1262,43 @@ def _wait_for_runtime():
         time.sleep(3)
 
 
+def _check(ci, m):
+    """The other test's health check, for an install that has no Claude server's packages.
+
+    Raises:
+        Wrong: A row isn't ok that should be, or is missing.
+    """
+    doc = m.document(m.command, "check", "--json", ok=(0, 1))
+    rows = [*doc.get("preflight", []), *doc.get("rows", [])]
+    red = []
+    for row in rows:
+        name, detail = row["name"], row["detail"]
+        excused = (
+            (name, detail) == OPTIONAL
+            or (name == ci.MAY_BE_UNKNOWN and row.get("unknown"))
+            or (name == ci.CLAUDE_ROW and not m.has_claude)
+        )
+        mark = "ok " if row["ok"] else "?  " if excused else "RED"
+        print(f"    {mark} {name}: {detail}", flush=True)
+        if mark == "RED":
+            red.append(f"{name}: {detail}")
+    missing = sorted(ci.CORE_ROWS - {row["name"] for row in rows})
+    if missing or red or not doc.get("healthy"):
+        raise Wrong(
+            f"the check isn't all ok: {'; '.join(red) or 'no red row'}; missing: {missing}; "
+            f"healthy: {doc.get('healthy')}; {doc.get('error') or 'no error'}"
+        )
+
+
 def _well(ci, m):
     """The health check, once the containers had time to start again with WSL2."""
     began = time.monotonic()
     end = began + 600
     while True:
         try:
-            ci.check(m)
+            _check(ci, m)
             return note(f"it was well after {time.monotonic() - began:.0f} s")
-        except ci.Wrong as err:
+        except (Wrong, ci.Wrong) as err:
             if time.monotonic() > end:
                 raise
             note(f"not well yet: {err}")
@@ -1345,8 +1391,8 @@ def in_install():
 def _check_after_install(ci, m):
     """Look once, as a person does. Only when that isn't well, say so and wait."""
     try:
-        ci.check(m)
-    except ci.Wrong as err:
+        _check(ci, m)
+    except (Wrong, ci.Wrong) as err:
         finding(f"right after the install the health check isn't all ok: {err}")
         _well(ci, m)
         ok("the install is well after a wait")
@@ -1390,6 +1436,38 @@ def in_before_night(at):
     )
 
 
+def _show_start(ci, m):
+    """Print how the nightly run began: its log, and the commands it ran first, with times."""
+    log = ci._text(ci._log(m)) or "(nothing)"
+    runs = ci._text(ci._state_dir(m) / "run.log") or "(nothing)"
+    last = runs.rpartition("=== embeddington run")[2]
+    for what, text in (("the start of the nightly log", log), ("its first commands", last)):
+        for secret in ci._secrets(m):
+            text = text.replace(secret, "***")
+        lines = [line[:200] for line in text.splitlines()[:60]]
+        print("\n".join([f"-- {what}", *lines]), flush=True)
+
+
+def night_went(last, log):
+    """Which way the nightly run took, and whether the databases answered at its start.
+
+    Args:
+        last: Its entry in the history.
+        log: The nightly log, or None.
+
+    Returns:
+        A sentence.
+    """
+    flow = last.get("flow")
+    if SLOW_STORES in (log or ""):
+        stores = "the databases didn't answer at its start, and it waited for them"
+    elif flow == "update":
+        stores = "the databases answered at its start"
+    else:
+        stores = "so at its start the databases, or something else of the install, didn't answer"
+    return f"the nightly run went the way of the {flow}; {stores}"
+
+
 def judge_night(before, record, history, log):
     """Look that the night's run was a whole update that worked.
 
@@ -1406,6 +1484,12 @@ def judge_night(before, record, history, log):
         raise Wrong("the nightly run recorded nothing in the history")
     last = json.loads(history.strip().splitlines()[-1])
     note(f"the history says: {last}")
+    note(night_went(last, log))
+    if last.get("flow") == "install":
+        raise Wrong(
+            "the nightly run took the install for none and went the install's way, which brings "
+            f"no new code: {last}"
+        )
     if last.get("flow") != "update" or last.get("ok") is not True:
         raise Wrong(f"the nightly run wasn't an update that worked: {last}")
     if record in (None, before["record"]):
@@ -1426,6 +1510,7 @@ def in_after_night(at):
     if going.stdout.strip():
         raise Wrong(f"Windows calls the task over, but its update still runs: {going.stdout}")
     before, state = json.loads((m.work / "before.json").read_text()), ci._state_dir(m)
+    _show_start(ci, m)
     ci._show_end(m)
     if BOOT_ID.read_text() == before["boot"]:
         raise Wrong("WSL2 wasn't stopped before the night: it is still the same start")
@@ -1524,6 +1609,7 @@ def in_evidence():
         except (OSError, subprocess.TimeoutExpired) as err:
             print(f"(can't be had: {err})", flush=True)
     ci, m = _machine()
+    _show_start(ci, m)
     ci._show_end(m)
     ci._show_logs(m)
 

@@ -12,7 +12,7 @@ import json
 import os
 import subprocess
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PureWindowsPath
 
 import pytest
@@ -546,8 +546,15 @@ def test_the_journal_says_when_docker_came_up():
     asked = "1798800000.100000 host inotifywait[90]: started"
     up = "1798800004.600000 host systemd[1]: Started docker.service - Docker Engine."
     said = ci.docker_times(f"-- Boot 1 --\n{asked}\n{asked.replace('00.1', '09.1')}\n{up}")
-    assert "up +4.5 s after" in said
-    assert "it was up: never" in ci.docker_times(asked)
+    assert "docker was up" in said and "(+4.5 s)" in said and "qdrant was up: never" in said
+    assert "docker was up: never" in ci.docker_times(asked)
+    day = datetime.fromtimestamp(1798800000, timezone.utc).strftime("%Y-%m-%dT%H:%M")
+    stores = (
+        f"{day}:06.600000123Z 2027 INFO qdrant::actix: Qdrant HTTP listening on 6333\n"
+        f"{day}:09Z 2027 INFO [cf3f4] {{general}} ArangoDB (version 3.12.4) is ready for business."
+    )
+    said = ci.docker_times(f"{asked}\n{up}\n{stores}")
+    assert "(+6.5 s)" in said and said.endswith("(+8.9 s)")
 
 
 def _later(now):
@@ -786,11 +793,11 @@ def test_an_install_that_isnt_well_at_once_is_a_finding(
     full, m = ci._machine()
     answers = iter([well, False, True])
 
-    def check(_m):
+    def check(_ci, _m):
         if not next(answers):
-            raise full.Wrong("the graph is red")
+            raise ci.Wrong("the graph is red")
 
-    monkeypatch.setattr(full, "check", check)
+    monkeypatch.setattr(ci, "_check", check)
     monkeypatch.setattr(ci.time, "sleep", lambda _seconds: None)
     ci._check_after_install(full, m)
     said = capsys.readouterr().out
@@ -851,8 +858,91 @@ def _night(**changes):
     ci.judge_night(BEFORE, **how)
 
 
-def test_a_good_night_passes():
+def test_a_good_night_passes(capsys):
     _night()
+    assert "way of the update; the databases answered at its start" in capsys.readouterr().out
+    _night(log=f"{ci.SLOW_STORES}, so I wait for them to start.\n--- Receipt ---")
+    assert "didn't answer at its start, and it waited" in capsys.readouterr().out
+
+
+def test_a_night_that_took_the_install_for_none_is_wrong(capsys):
+    """It ends with 0 and a receipt, and records an install without a pull."""
+    record = json.dumps({"at": "2027-01-01T05:50:00Z"})
+    with pytest.raises(ci.Wrong, match="went the install's way"):
+        _night(last={"flow": "install"}, record=record)
+    assert "way of the install; so at its start the databases" in capsys.readouterr().out
+
+
+def test_the_sentence_about_slow_databases_is_the_products_own():
+    assert ci.SLOW_STORES in (ROOT / "installer" / "cli.py").read_text()
+
+
+def test_the_start_of_the_night_is_shown_without_secrets(tmp_path, capsys):
+    full = ci._full_install()
+    env = {"HOME": str(tmp_path), "PATH": ""}
+    m = full.Machine(ROOT, env, tmp_path)
+    m.clone = tmp_path / "My Files"
+    (m.clone / "consumer").mkdir(parents=True)
+    (m.clone / "consumer" / ".env").write_text("ARANGO_PASSWORD=hunter22\n")
+    full._log(m).write_text("first line hunter22\n" + "more\n" * 99)
+    state = full._state_dir(m)
+    state.mkdir(parents=True)
+    (state / "run.log").write_text(
+        "=== embeddington run A ===\nolder\n=== embeddington run B ===\nT docker info  rc=1\n"
+    )
+    ci._show_start(full, m)
+    said = capsys.readouterr().out
+    assert "first line ***" in said and "docker info  rc=1" in said
+    assert "hunter22" not in said and "older" not in said and said.count("more") == 59
+
+
+# What `check --json` said on the real machine, without Claude.
+ROWS = {
+    "consumer/.env": "present",
+    "containers": "qdrant+arango running",
+    "embed": "running",
+    "stores": "populated",
+    "cursor": "every held release has a cursor",
+    "store disk": "1011.6 GB free",
+    "mcp deps": "not installed (optional)",
+    "mcp reach": "this clone only (project scope)",
+    "mcp tools": "not set up (optional)",
+}
+
+
+@pytest.mark.parametrize(
+    "red, detail, missing, healthy, fine",
+    [
+        (None, None, None, True, True),
+        ("mcp deps", "fastmcp 9 isn't one the server was tested with", None, True, False),
+        ("embed", "down (EMB-32)", None, False, False),
+        (None, None, "stores", True, False),
+        (None, None, None, False, False),
+    ],
+)
+def test_only_what_such_an_install_lacks_is_excused(red, detail, missing, healthy, fine, capsys):
+    rows = [
+        {"name": name, "detail": said, "ok": name not in ("mcp deps", "mcp reach")}
+        for name, said in ROWS.items()
+        if name != missing
+    ]
+    for row in rows:
+        if row["name"] == red:
+            row.update(ok=False, detail=detail)
+
+    class Machine:
+        command, has_claude = "embeddington", False
+
+        def document(self, *_words, **_how):
+            return {"healthy": healthy, "preflight": [], "rows": rows}
+
+    full = ci._full_install()
+    if fine:
+        ci._check(full, Machine())
+        assert "?   mcp deps" in capsys.readouterr().out
+    else:
+        with pytest.raises(ci.Wrong, match=red or missing or "healthy: False"):
+            ci._check(full, Machine())
 
 
 @pytest.mark.parametrize(
