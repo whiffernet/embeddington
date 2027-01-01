@@ -3,6 +3,8 @@
 import contextlib
 import io
 import json
+import os
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,10 +13,11 @@ from unittest.mock import MagicMock
 import pytest
 from rich.console import Console
 
-from installer import cli, errors, path_shim, stack
+from installer import cli, errors, handover, path_shim, runner, stack
 from installer.claude_step import WiringResult
 from installer.desktop import DesktopResult
 from installer.engine import history
+from installer.runner import RunResult
 from installer.state import InstallState
 
 ALL_GOOD = InstallState(True, True, True, True, True, True, arango_accepted=True)
@@ -117,6 +120,7 @@ def make_deps(rec):
         "refresh_cron": rec.step("refresh_cron", "unchanged"),
         "run_uninstall": rec.step("uninstall", 0),
         "git_head": rec.step("git_head", "OLDSHA"),
+        "git_has_commit": lambda _sha: False,
         "git_changed_files": lambda _pre: rec._record("git_changed_files") or [],
         "resync_venv": rec.step("resync_venv", RunResult(0, "", "")),
         "mcp_deps_installed": lambda: rec._record("mcp_deps_installed") or rec.mcp_deps,
@@ -529,6 +533,51 @@ def test_update_skips_venv_resync_when_no_packaging_change():
     assert cli.main(["--yes"], console=console(), deps=deps, input_fn=lambda: "") == 0
     assert "resync_venv" not in rec.order
     assert "compose" in rec.order  # everything else still runs
+
+
+@pytest.mark.parametrize(
+    "given, known, since",
+    [
+        ("a" * 40, True, "a" * 40),
+        ("a" * 40, False, "OLDSHA"),  # of another clone
+        ("", True, "OLDSHA"),
+        ("--output=x", True, "OLDSHA"),
+        (None, True, "OLDSHA"),
+    ],
+)
+def test_an_update_that_an_older_version_began_counts_from_its_start(
+    monkeypatch, given, known, since
+):
+    """Else what that version pulled looks like nothing new, and its dependencies never come."""
+    if given is None:
+        monkeypatch.delenv(handover.UPDATED_FROM, raising=False)
+    else:
+        monkeypatch.setenv(handover.UPDATED_FROM, given)
+    rec, asked = Recorder(state=ALL_GOOD), []
+    deps = make_deps(rec)
+    deps["git_has_commit"] = lambda _sha: known
+    deps["git_pull"] = lambda _c: asked.append(os.environ.get(handover.UPDATED_FROM)) or pulled
+    pulled = RunResult(0, "", "")
+    deps["git_changed_files"] = lambda pre: asked.append(pre) or ["pyproject.toml"]
+    assert cli.main(["--yes"], console=console(), deps=deps, input_fn=lambda: "") == 0
+    assert asked == [None, since]  # and no program that the run starts gets to see it
+    assert "resync_venv" in rec.order
+
+
+def test_git_says_whether_the_clone_has_a_commit(tmp_path):
+    def git(*args):
+        who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        done = subprocess.run(
+            ["git", "-C", tmp_path, *who, *args], check=True, capture_output=True, text=True
+        )
+        return done.stdout.strip()
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "x")
+    has = cli._production_deps(tmp_path, SimpleNamespace(), runner.run)["git_has_commit"]
+    assert has(git("rev-parse", "HEAD")) is True
+    assert has(git("rev-parse", "HEAD^{tree}")) is False
+    assert has("a" * 40) is False
 
 
 def test_update_skips_cron_offer_when_already_present():

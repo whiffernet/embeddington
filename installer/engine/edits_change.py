@@ -12,6 +12,9 @@ import hashlib
 import shlex
 from pathlib import Path
 
+import installer.handover  # noqa: F401 - first: it ends an older version's update
+
+# isort: split
 from installer import path_shim
 from installer.engine import clone, code_news, display, halfway, pull
 from installer.engine.changes import Preview, register

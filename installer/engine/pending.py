@@ -20,6 +20,9 @@ from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from pathlib import Path
 
+import installer.handover  # noqa: F401 - first: it ends an older version's update
+
+# isort: split
 from installer import background, declined, path_shim, runlog, ui
 from installer.engine import (
     appliers,  # noqa: F401 - importing it registers the built-ins

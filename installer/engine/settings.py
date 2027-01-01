@@ -24,6 +24,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
+import installer.handover  # noqa: F401 - first: it ends an older version's update
+
+# isort: split
 from installer.engine import pending, reading
 from installer.engine.context import EngineContext
 from installer.engine.files import write_private

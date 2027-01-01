@@ -11,6 +11,7 @@ import importlib
 import json
 import os
 import pkgutil
+import re
 import shlex
 import shutil
 import sys
@@ -475,6 +476,26 @@ def _load_the_program():
         load(package)
 
 
+def _commit_before(deps):
+    """The clone's commit from before this update, also when an older version began it.
+
+    That one has pulled already and handed over (see `installer.handover`). Counted from now,
+    nothing would be new, and dependencies that changed would never be installed.
+
+    Args:
+        deps: the step-function bundle (needs "git_head" and "git_has_commit").
+
+    Returns:
+        The commit, as git names it.
+    """
+    from installer import handover
+
+    given = os.environ.pop(handover.UPDATED_FROM, "")
+    if re.fullmatch("[0-9a-f]{40}", given) and deps["git_has_commit"](given):
+        return given
+    return deps["git_head"]()
+
+
 def _finished_halfway(pull, kept, console, deps):
     """After a failed pull: finish what a pull that stopped halfway left, and pull once more.
 
@@ -863,6 +884,9 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
         "move_due": lambda: known(lambda: _move_due(nightly, repo_root), False),
         "run_uninstall": run_uninstall_dep,
         "git_head": lambda: run(["git", "-C", str(repo_root), "rev-parse", "HEAD"]).out.strip(),
+        "git_has_commit": lambda sha: (
+            run(["git", "-C", str(repo_root), "cat-file", "-e", f"{sha}^{{commit}}"]).rc == 0
+        ),
         "git_changed_files": lambda pre_sha: (lambda r: r.out.split() if r.rc == 0 else [])(
             run(["git", "-C", str(repo_root), "diff", "--name-only", pre_sha, "HEAD"])
         ),
@@ -1698,7 +1722,7 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     steps.begin("code")
     _load_the_program()
     deps["own_containers"]()  # before new code comes: a copy that can't update stays as it is
-    pre, earlier = deps["git_head"](), deps["left_behind"]()
+    pre, earlier = _commit_before(deps), deps["left_behind"]()
     pull, said = deps["git_pull"](console), False
     # What a program gets as the receipt. What went wrong on the way is kept too, here and
     # below: without it, the receipt of a stuck clone reads as a quiet update.
