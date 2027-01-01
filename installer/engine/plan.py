@@ -471,7 +471,11 @@ def _questions(ctx, findings, runtimes, *, launcher, install_dir):
     questions.extend(_updates_questions(ctx, existing))
     bin_dir = ctx.home / ".local" / "bin"
     shell = Path(ctx.env.get("SHELL", "")).name
-    if shell in ("bash", "zsh") and not path_shim.dir_on_path(bin_dir, ctx.env):
+    if (
+        shell in ("bash", "zsh")
+        and not path_shim.dir_on_path(bin_dir, ctx.env)
+        and not path_shim.has_profile_block(path_shim.profile_path(shell, ctx.home, ctx.platform))
+    ):
         questions.append(
             _yes_no(
                 "path_entry",

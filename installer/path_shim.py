@@ -11,6 +11,7 @@ Everything here takes ``home`` / ``env`` explicitly so tests never touch the rea
 """
 
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -68,14 +69,20 @@ def shim_target(repo_root, command=COMMAND):
     return Path(repo_root).resolve() / ".venv" / "bin" / command
 
 
+def _in_quotes(path):
+    """A path as it stands between double quotes in a shell script, where these four count."""
+    return re.sub(r'([\\"$`])', r"\\\1", str(path))
+
+
 def _shim_text(repo_root, command):
-    target = shim_target(repo_root, command)
+    target = _in_quotes(shim_target(repo_root, command))
+    folder = _in_quotes(Path(repo_root).resolve())
     return (
         "#!/bin/sh\n"
         "# embeddington shim — points at the clone below; safe to delete\n"
         f'if [ ! -x "{target}" ]; then\n'
         "  {\n"
-        f"""    printf '%s\\n' "embeddington isn't in {Path(repo_root).resolve()} any more."\n"""
+        f"""    printf '%s\\n' "embeddington isn't in {folder} any more."\n"""
         "    echo 'If you moved or deleted that folder, run the installer again. It asks where"
         " the folder is now:'\n"
         f"    echo '  {INSTALL_COMMAND}'\n"
@@ -219,7 +226,7 @@ def _shell_finds_us(env):
         return False
     # A shim names the clone's folder with its links followed.
     names = (script, script.parent.resolve() / COMMAND)
-    return SHIM_MARKER in text and any(f'"{name}"' in text for name in names)
+    return SHIM_MARKER in text and any(f'"{_in_quotes(name)}"' in text for name in names)
 
 
 def _expand(entry, env):
@@ -308,16 +315,16 @@ class ProfileEditError(OSError):
 
 
 def has_profile_block(profile):
-    """True iff ``profile`` already carries `PROFILE_MARKER`.
+    """True iff ``profile`` already has our two lines, also when the second was edited.
 
     Args:
         profile: the shell profile's path.
 
     Returns:
-        Whether the marker is in the file; False when it is missing or unreadable.
+        Whether they are there; False without the file, or when it can't be read.
     """
     try:
-        return PROFILE_MARKER.encode() in Path(profile).read_bytes()
+        return _has_block(Path(profile).read_bytes())
     except OSError:
         return False
 
@@ -327,7 +334,7 @@ def add_profile_block(profile, *, now=None):
 
     Bytes throughout: a profile may be Latin-1 or CRLF, and none of it is ours to
     re-encode. The edit is a true append (preceded by one newline when the file lacks a
-    trailing one). Nothing is written when the marker is already there, and a missing
+    trailing one). Nothing is written when the block is already there, and a missing
     profile is created holding just the block.
 
     Args:
@@ -346,7 +353,7 @@ def add_profile_block(profile, *, now=None):
     backup = None
     try:
         raw = profile.read_bytes() if profile.exists() else b""
-        if PROFILE_MARKER.encode() in raw:
+        if _has_block(raw):
             return None
         if profile.exists():
             backup = _backup(profile, now)
@@ -397,6 +404,9 @@ def offer_path_entry(console, *, home, env, platform, assume_yes, input_fn, now=
         return "failed"
 
     profile = profile_path(shell, home, platform)
+    if has_profile_block(profile):
+        console.print(f"  {profile} already has the line — open a new terminal.")
+        return "added"
     console.print(
         f"  The [bold]embeddington[/bold] command lives in {shim_dir(home)}, which isn't on "
         f"your PATH. I can add these two lines to {profile} (a backup is saved first):\n"
@@ -405,9 +415,6 @@ def offer_path_entry(console, *, home, env, platform, assume_yes, input_fn, now=
     if not ui.confirm(console, "Add them?", default=True, input_fn=input_fn):
         return "declined"
 
-    if has_profile_block(profile):
-        console.print(f"  {profile} already has the line — open a new terminal.")
-        return "added"
     try:
         add_profile_block(profile, now=now)
     except ProfileEditError as exc:
@@ -417,6 +424,15 @@ def offer_path_entry(console, *, home, env, platform, assume_yes, input_fn, now=
         return "failed"
     console.print(f"  Added to {profile}. Open a new terminal to pick it up.")
     return "added"
+
+
+def _has_block(raw):
+    """Whether our marker stands over a line that names the folder and isn't commented out."""
+    lines = [line.strip() for line in raw.splitlines()]
+    return any(
+        line == PROFILE_MARKER.encode() and b".local/bin" in after and not after.startswith(b"#")
+        for line, after in zip(lines, lines[1:], strict=False)
+    )
 
 
 def _strip_block(raw):

@@ -616,3 +616,16 @@ def test_a_release_list_that_breaks_off_mid_answer_offers_every_release(ctx_fact
     ctx = dataclasses.replace(ctx, http_get=broken)
     doc = plan.build_install_plan(ctx, launcher=False, runtimes=[rt()])
     assert [o["value"] for o in q(doc, "releases")["options"]] == ["all"]
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_the_path_isnt_asked_about_when_the_profile_has_the_line(ctx_factory, there):
+    """In the terminal that was open before, the folder isn't on the PATH yet."""
+    from installer import path_shim
+
+    ctx = make(ctx_factory)
+    shell = Path(ctx.env["SHELL"]).name
+    if there:
+        path_shim.add_profile_block(path_shim.profile_path(shell, ctx.home, ctx.platform))
+    asked = ids(plan.build_install_plan(ctx, launcher=False, runtimes=[rt()]))
+    assert ("path_entry" in asked) is not there

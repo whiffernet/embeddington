@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 
 from consumer import state_paths
+from installer import mcp_clients
 
 MCP_ENV_DIR = ".mcp-venv"
 LEGACY_ENV_DIR = ".venv"
@@ -63,6 +64,23 @@ def mcp_python(repo_root: Path) -> Path:
         `<root>/.mcp-venv/bin/python` (it may not exist yet).
     """
     return repo_root / MCP_ENV_DIR / "bin" / "python"
+
+
+def is_own_python(command: str | Path, repo_root: Path) -> bool:
+    """Whether a registered interpreter is this clone's, also when its path goes through a link.
+
+    Only the folder is followed. The python in it is itself a link, to the one program that
+    every environment on the computer may share.
+
+    Args:
+        command: the interpreter as the registration names it.
+        repo_root: the clone root.
+
+    Returns:
+        True when it is `mcp_python` of this clone. It may not exist.
+    """
+    found, own = Path(command), mcp_python(repo_root)
+    return found.name == own.name and mcp_clients.same_folder(found.parent, own.parent)
 
 
 def has_python(repo_root: Path, env_dir: str) -> bool:

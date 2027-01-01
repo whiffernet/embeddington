@@ -135,7 +135,7 @@ def _claude(deps, repo_root, env, home, platform):
     python_ok = None
     if registered is not None:
         wired = Path(registered.command)
-        python_ok = wired.exists() and wired == expected
+        python_ok = wired.exists() and mcp_env.is_own_python(wired, repo_root)
 
     clients = mcp_clients.read_clients(env=env, home=home)
     desktop_state = desktop.desktop_status(home, platform, lambda: clients, repo_root)
@@ -636,7 +636,10 @@ def render_status(console, status, now=None):
             desktop_state = f"connected {when}" if when else "connected"
             if claude.get("desktop_server") == desktop.UNKNOWN_SERVER:
                 desktop_state += desktop.UNSURE_WHICH
-        console.print(f"  Claude Desktop: {_mark(claude['desktop'])} {desktop_state}")
+        mark = _mark(claude["desktop"])
+        if desktop_state in ("not installed", "not wired"):  # a choice, as `check` says too
+            mark, desktop_state = "[dim]–[/dim]", f"{desktop_state} (optional)"
+        console.print(f"  Claude Desktop: {mark} {desktop_state}")
     if claude["last_connected"]:
         when = relative_time(claude["last_connected"], now) or claude["last_connected"]
         console.print(f"  Last client connection: {when}")

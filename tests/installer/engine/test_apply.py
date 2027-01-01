@@ -575,14 +575,23 @@ def test_explicit_updates_off_proposes_removing_a_launchd_agent(box, monkeypatch
     assert not any(line.startswith("Nightly updates: off") for line in result["receipt"])
 
 
-def test_a_change_already_in_place_is_said_and_not_queued(box):
+@pytest.mark.parametrize("planned_before", [True, False])
+def test_a_change_already_in_place_is_said_and_not_queued(box, planned_before):
+    """The line can be there when the plan is made, or come between the plan and the run."""
     b = box()
     profile = path_shim.profile_path("zsh", b.ctx.home, "linux")
+    doc = plan_doc(b)
     profile.write_text(f"{path_shim.PROFILE_MARKER}\n{path_shim.PROFILE_EXPORT}\n")
     before = profile.read_bytes()
-    result = apply(b, "updates=off", "path_entry=yes")
+    if planned_before:
+        answers = plan.parse_answers(doc, ["updates=off", "path_entry=yes"])
+        result = plan.apply_install(b.ctx, doc, answers, deps=b.deps)
+        said = "Nothing to change for path-entry: it's already in place."
+    else:
+        result = apply(b, "updates=off", "path_entry=yes")
+        said = "Left out of your answers, as it isn't asked here: path_entry"
     assert pending.list_proposals(b.ctx) == [] and result["exit_code"] == 0
-    assert "Nothing to change for path-entry: it's already in place." in result["receipt"]
+    assert any(line.startswith(said) for line in result["receipt"])
     assert profile.read_bytes() == before
 
 

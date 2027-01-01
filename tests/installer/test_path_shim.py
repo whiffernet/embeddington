@@ -63,6 +63,23 @@ def test_the_shim_runs_the_clones_command_with_its_arguments(tmp_path):
     assert (ran.returncode, ran.stdout, ran.stderr) == (3, "logs|two words|", "")
 
 
+@pytest.mark.parametrize(
+    "name", ['a "b"', "$HOME", "`id`", "$(id)", "back\\slash", "it's", "a\\$b"]
+)
+def test_the_shim_takes_a_folders_name_as_it_is(tmp_path, name):
+    target = path_shim.shim_target(tmp_path / name)
+    path_shim.write_shim(tmp_path / name, tmp_path)
+    gone = _run_shim(tmp_path, "status")
+    assert gone.returncode == 127
+    first = gone.stderr.splitlines()[0]
+    assert first == f"embeddington isn't in {(tmp_path / name).resolve()} any more."
+    target.parent.mkdir(parents=True)
+    target.write_text('#!/bin/sh\nprintf "%s|" "$@"\n')
+    target.chmod(0o755)
+    ran = _run_shim(tmp_path, "$HOME", 'a "b"')
+    assert (ran.returncode, ran.stdout, ran.stderr) == (0, '$HOME|a "b"|', "")
+
+
 def test_the_shim_says_what_to_do_when_its_folder_is_gone(tmp_path):
     path_shim.write_shim(tmp_path / "old", tmp_path)
     ran = _run_shim(tmp_path, "status")
@@ -190,7 +207,7 @@ def test_missing_profile_is_created_without_a_backup(tmp_path):
 
 def test_existing_block_is_not_duplicated(tmp_path):
     (tmp_path / ".zshrc").write_text(BLOCK)
-    assert offer(tmp_path) == "added"
+    assert offer(tmp_path, answers=()) == "added"  # nothing to ask about
     assert (tmp_path / ".zshrc").read_text() == BLOCK
 
 
@@ -427,3 +444,43 @@ def test_has_profile_block(tmp_path):
     assert path_shim.has_profile_block(profile) is False
     profile.write_bytes(b"export A=1\n" + BLOCK_B)
     assert path_shim.has_profile_block(profile) is True
+
+
+def test_a_line_that_was_commented_out_isnt_there(tmp_path):
+    """The marker alone puts nothing on the PATH, so the offer is made, and a yes adds it."""
+    profile = tmp_path / ".zshrc"
+    profile.write_text(f"{path_shim.PROFILE_MARKER}\n# {path_shim.PROFILE_EXPORT}\n")
+    assert path_shim.has_profile_block(profile) is False
+    assert offer(tmp_path, answers=("n",)) == "declined"
+    assert offer(tmp_path) == "added"
+    assert profile.read_text().endswith(BLOCK) and path_shim.has_profile_block(profile)
+
+
+@pytest.mark.parametrize(
+    "line, there",
+    [
+        ('export PATH="$PATH:$HOME/.local/bin"', True),
+        ('  export PATH="$HOME/.local/bin:$PATH"  ', True),
+        ('  # export PATH="$HOME/.local/bin:$PATH"', False),
+        ("export EDITOR=vi", False),
+        ("", False),
+    ],
+)
+def test_our_line_may_have_been_edited(tmp_path, line, there):
+    """A person who changed it has it, and isn't asked about it every night."""
+    profile = tmp_path / ".zshrc"
+    profile.write_text(f"{path_shim.PROFILE_MARKER}\n{line}\n")
+    assert path_shim.has_profile_block(profile) is there
+    path_shim.add_profile_block(profile)
+    assert profile.read_text().count(path_shim.PROFILE_MARKER) == (1 if there else 2)
+
+
+@pytest.mark.parametrize("name", ["plain", "cost$HOME", 'q"uote', "back\\slash"])
+def test_a_shim_for_us_is_found_whatever_the_folders_name(tmp_path, monkeypatch, name):
+    target = path_shim.shim_target(tmp_path / name)
+    target.parent.mkdir(parents=True)
+    target.write_text("")
+    path_shim.write_shim(tmp_path / name, tmp_path)
+    monkeypatch.setattr(path_shim, "_own_script", lambda: target)
+    env = {"PATH": str(path_shim.shim_dir(tmp_path))}
+    assert path_shim.person_command("pending", env=env) == "embeddington pending"
