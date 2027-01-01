@@ -295,6 +295,35 @@ def test_updates_shows_no_time_while_nightly_updates_are_off():
     run_app(app, scenario)
 
 
+def test_updates_doesnt_call_a_schedule_off_that_couldnt_be_read():
+    """A switch that shows "off" would offer to turn on what may well be on."""
+    app, bridge, _ = make_app(FakeBridge(setting_values={"updates.enabled": "on"}))
+    late = "Your crontab couldn't be read within 30 seconds."
+
+    async def scenario(pilot):
+        tab = await open_updates(pilot, app)
+        for key in ("updates.enabled", "updates.time"):
+            bridge.setting_values[key] = bridge.setting_sources[key] = "unknown"
+            bridge.setting_evidence[key] = late
+        tab.refresh_data()
+        await wait_until(pilot, lambda: late in texts(tab.query_one("#panel-schedule")))
+        shown = texts(tab.query_one("#panel-schedule"))
+        assert "unknown" in shown and "off" not in shown.split()
+        assert tab.query_one("#enabled", Switch).disabled
+        assert not tab.query_one("#time-row").display
+        await wait_until(pilot, lambda: not tab._inflight)
+        for key, value in (("updates.enabled", "on"), ("updates.time", "07:15")):
+            bridge.setting_values[key], bridge.setting_sources[key] = value, "detected"
+            bridge.setting_evidence.pop(key)
+        tab.refresh_data()
+        await wait_until(pilot, lambda: tab.query_one("#time-row").display)
+        assert not tab.query_one("#enabled", Switch).disabled
+        assert late not in texts(tab.query_one("#panel-schedule"))
+        assert not [c for c in bridge.calls if c[0] == "set_setting"]
+
+    run_app(app, scenario)
+
+
 def test_updates_time_change_just_do_it_calls_set_setting():
     app, bridge, _ = make_app()
 

@@ -22,7 +22,8 @@ _SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # `bootstrap` right after `bootout` answers 37 while the old job is still on its way out.
 _IN_PROGRESS = 37
 _RETRIES = 5
-_UNCHANGED = "so the launchd agent wasn't changed."
+# How an error's sentence ends; `install` puts another ending there when it couldn't undo.
+UNCHANGED = "so the launchd agent wasn't changed."
 TURN_ON = "embeddington settings set updates.enabled on"
 _TURN_OFF = "embeddington settings set updates.enabled off"
 # `bootout` came first, so a failed reload of the old agent leaves nothing loaded.
@@ -162,7 +163,7 @@ def _write(path, data):
 def _file_error(path, err):
     return SetupError(
         "EMB-62",
-        f"Couldn't change {path} ({err.strerror}), {_UNCHANGED}",
+        f"Couldn't change {path} ({err.strerror}), {UNCHANGED}",
         "Check that the file and its folder are yours and can be written, then try again.",
     )
 
@@ -174,7 +175,7 @@ def _launchctl_error(command, res, again):
     reason = " ".join(said.split())[-200:] or "no message"
     return SetupError(
         "EMB-62",
-        f"`{command}` exited {res.rc} ({reason}), {_UNCHANGED}",
+        f"`{command}` exited {res.rc} ({reason}), {UNCHANGED}",
         f"Run `{again}` from a Terminal window on the Mac's desktop. If it still fails, "
         "`launchctl`'s message above says why.",
         fix_command=again,
@@ -228,7 +229,7 @@ def _take_back(run, path, before, ours, unloaded, domain, sleep):
         return loads + "macOS loads the new schedule at the next login."
     if ours and unloaded and _bootstrap(run, path, domain, sleep).rc != 0:
         return _OFF
-    return _UNCHANGED
+    return UNCHANGED
 
 
 def install(
@@ -280,7 +281,7 @@ def install(
         # Only `bootstrap` fails after `bootout` has unloaded the old job.
         unloaded = err.evidence.command == "launchctl bootstrap"
         ending = _take_back(run, path, before, ours, unloaded, _domain(uid), sleep)
-        friendly = err.friendly.removesuffix(_UNCHANGED) + ending
+        friendly = err.friendly.removesuffix(UNCHANGED) + ending
         raise SetupError(
             err.code, friendly, err.fix, fix_command=err.fix_command, evidence=err.evidence
         ) from err

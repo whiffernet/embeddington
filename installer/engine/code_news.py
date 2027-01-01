@@ -13,7 +13,7 @@ import shlex
 from dataclasses import dataclass
 
 from installer import path_shim, runlog, runner
-from installer.engine import display
+from installer.engine import display, reading
 from installer.errors import Evidence, SetupError
 
 CHANGELOG_URL = "https://github.com/whiffernet/embeddington/blob/main/CHANGELOG.md"
@@ -68,8 +68,14 @@ def look(ctx) -> News:
         The news.
 
     Raises:
-        SetupError: EMB-11 without git; EMB-13 when the remote couldn't be asked.
+        SetupError: EMB-11 without git; EMB-13 when the remote couldn't be asked; EMB-99 when
+            git didn't answer in time.
     """
+    with reading.limited(ctx) as ctx:
+        return _look(ctx)
+
+
+def _look(ctx) -> News:
     where, reason = followed(ctx)
     if where is None:
         return _stuck(ctx, reason)

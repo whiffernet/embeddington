@@ -15,26 +15,31 @@ then ends what was started for it.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import itertools
+from pathlib import PurePath
 
-from installer import runner
+from installer import launchd, runner
 from installer.engine import cards
-from installer.errors import SetupError
+from installer.errors import Evidence, SetupError
 
 COMMAND_SECONDS = 30
 # `docker system df -v` measures every volume. On a busy computer it took 50 seconds.
 VOLUMES_SECONDS = 120
 STORE_SECONDS = 60  # for one call: a store that is importing answers a count slowly
 Left = runner.Left
-_BUSY = "It may only be busy: try again in a few minutes. If it keeps happening, "
+_ONLY_BUSY = "It may only be busy: try again in a few minutes"
+_BUSY = f"{_ONLY_BUSY}. If it keeps happening, "
 # What each store's client library raises, by name: importing them here would load both.
 _STORES = {
     ("httpx", "TimeoutException"): ("Qdrant", "qdrant"),
     ("requests", "Timeout"): ("ArangoDB", "arango"),
 }
+# What a change asks before it writes anything.
+_LOOKS = (["crontab", "-l"], ["launchctl", "print"])
 # program -> (the status document's section it is asked for, the card's code, what happened,
-# what to do when it keeps happening). Any other program isn't asked for anything shown.
+# what to do when it keeps happening). Any other program has a card without a section.
 _PROGRAMS = {
     "docker": (
         "stack",
@@ -77,6 +82,91 @@ def ran_out(exc: BaseException) -> SetupError | None:
     return None if found is None else found[1]
 
 
+def _within(ctx, ask):
+    """``ctx`` whose ``run`` goes through ``ask(cmd, run)``, and always has a time limit."""
+
+    def run(cmd, *, timeout=None, **how):
+        how |= {"timeout": COMMAND_SECONDS if timeout is None else timeout, "own_session": True}
+        return ask(cmd, lambda: ctx.run(cmd, **how))
+
+    return dataclasses.replace(ctx, run=run)
+
+
+@contextlib.contextmanager
+def limited(ctx):
+    """For a document that can't do without an answer: it ends in the card of what ran out.
+
+    Args:
+        ctx: The EngineContext.
+
+    Yields:
+        The context to read with. Its programs have `COMMAND_SECONDS`, or the limit they are
+        called with, and no terminal. After the block it runs them as ``ctx`` does: a change is
+        applied with the very context it was looked at with.
+
+    Raises:
+        SetupError: What didn't answer in time.
+    """
+    within, looking = _within(ctx, lambda _cmd, ask: ask()), True
+
+    def run(cmd, **how):
+        return (within if looking else ctx).run(cmd, **how)
+
+    try:
+        yield dataclasses.replace(ctx, run=run)
+    except Exception as exc:
+        late = ran_out(exc)
+        if late is None:
+            raise
+        raise late from exc
+    finally:
+        looking = False
+
+
+class LookTimedOut(runner.TimeoutExpired, SetupError):
+    """A look before or between writes that got no answer.
+
+    Both kinds of error, so that nobody takes it for an answer: code that detects lets a
+    timeout through, and code that has written something takes it back on a SetupError.
+    """
+
+    def __init__(self, cmd):
+        """``cmd`` is what was run."""
+        runner.TimeoutExpired.__init__(self, cmd, COMMAND_SECONDS)
+        asked = " ".join(cmd[:2])
+        left = launchd.UNCHANGED if cmd[0] == "launchctl" else "so your crontab was left alone."
+        SetupError.__init__(
+            self,
+            "EMB-62",
+            f"`{asked}` didn't answer within {COMMAND_SECONDS} seconds, {left}",
+            f"{_ONLY_BUSY}. If it keeps happening, run `{asked}` in a terminal to see why.",
+            evidence=Evidence(asked, None, ""),
+        )
+
+
+def limited_looks(ctx):
+    """``ctx`` for a change made at once: what it reads has a limit, what it writes has none.
+
+    A look that runs out of time raises `LookTimedOut`.
+
+    Args:
+        ctx: The EngineContext.
+
+    Returns:
+        The context to make the change with.
+    """
+
+    def run(cmd, **how):
+        if list(cmd[:2]) not in _LOOKS:
+            return ctx.run(cmd, **how)
+        try:
+            return ctx.run(cmd, **{**how, "timeout": COMMAND_SECONDS, "own_session": True})
+        except runner.TimeoutExpired:
+            raise LookTimedOut(cmd) from None
+
+    return dataclasses.replace(ctx, run=run)
+
+
 class Reader:
     """Somebody who reads and may leave, such as the app. Only what reads belongs here."""
 
@@ -91,13 +181,15 @@ class Reader:
             ctx: The EngineContext.
 
         Returns:
-            One whose programs have no terminal and end when the reader leaves. After that
+            One whose programs have no terminal and end when the reader leaves, or after
+            `COMMAND_SECONDS` when they are called without a limit. Once the reader has left,
             nothing is asked through it any more: it raises `Left`.
         """
         programs = self._programs
 
-        def run(cmd, **how):
+        def run(cmd, *, timeout=None, **how):
             programs.go_on()
+            how |= {"timeout": COMMAND_SECONDS if timeout is None else timeout}
             return ctx.run(cmd, **{**how, "own_session": True, "among": programs})
 
         def http_get(*args, **how):
@@ -140,12 +232,7 @@ class Reading:
         Args:
             ctx: The EngineContext.
         """
-
-        def run(cmd, *, timeout=None, **how):
-            how |= {"timeout": COMMAND_SECONDS if timeout is None else timeout}
-            return self._ask([cmd[0]], lambda: ctx.run(cmd, **{**how, "own_session": True}))
-
-        self.ctx = dataclasses.replace(ctx, run=run)
+        self.ctx = _within(ctx, lambda cmd, ask: self._ask([cmd[0]], ask))
         self.store_seconds = STORE_SECONDS
         self.unavailable: dict[str, dict] = {}
         self._over: dict[str, Exception] = {}
@@ -176,20 +263,25 @@ class Reading:
             return ask()
         except Exception as exc:
             found = _late(exc)
-            if found is not None:
+            if found is not None and found[0] is not None:
                 self.unavailable.setdefault(found[0], cards.card(found[1]))
             if found is not None or isinstance(exc, runner.TimeoutExpired):
                 self._over[whom[0]] = exc
             raise
 
 
-def _late(exc: BaseException) -> tuple[str, SetupError] | None:
-    """The section and the card of what ran out of time, or None."""
+def _late(exc: BaseException) -> tuple[str | None, SetupError] | None:
+    """The section, if it has one, and the card of what ran out of time; or None."""
     if isinstance(exc, runner.TimeoutExpired):
-        if exc.cmd[0] not in _PROGRAMS:
-            return None
-        section, code, what, advice = _PROGRAMS[exc.cmd[0]]
-        asked = " ".join(itertools.takewhile(lambda word: not word.startswith("-"), exc.cmd))
+        name = PurePath(exc.cmd[0]).name
+        if name not in _PROGRAMS:
+            said = f"{name} didn't answer within {exc.timeout:g} seconds."
+            return None, SetupError("EMB-99", said, f"{_ONLY_BUSY}.")
+        section, code, what, advice = _PROGRAMS[name]
+        if name != exc.cmd[0]:
+            section = None  # a try of one of several: what is shown doesn't hang on it
+        words = [name, *exc.cmd[1:]]
+        asked = " ".join(itertools.takewhile(lambda word: not word.startswith("-"), words))
         return section, SetupError(
             code,
             f"{what} within {exc.timeout:g} seconds{f' ({asked})' if ' ' in asked else ''}.",

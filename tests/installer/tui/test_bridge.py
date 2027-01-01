@@ -8,15 +8,15 @@ from concurrent.futures import Future
 
 import pytest
 
-from installer import uninstall
+from installer import launchd, uninstall
 from installer.engine import changes, history, pending, reading, settings
 from installer.engine.levels import Level, Route
 from installer.errors import SetupError
-from installer.runner import RunResult
+from installer.runner import RunResult, TimeoutExpired
 from installer.tui import bridge
 from installer.tui.bridge import Bridge, BridgeError, LineSink, quiet_context
 from installer.tui.demo import FakeBridge
-from tests.installer.conftest import FakeRun
+from tests.installer.conftest import FakeRun, Hangs, write_agent
 from tests.installer.engine.conftest import FIXED_NOW
 from tests.installer.tui.conftest import WAIT, HeldReads
 from tests.installer.uninstall_box import Box
@@ -701,3 +701,75 @@ def test_everyone_who_waits_for_a_shared_read_is_let_go(ctx_factory, monkeypatch
     held.open_all()
     for caller in callers:
         assert isinstance(caller.exception(WAIT), asyncio.CancelledError)
+
+
+def test_a_change_whose_look_ran_out_of_time_says_what_did_not_answer(ctx_factory, monkeypatch):
+    ctx = ctx_factory(run=Hangs(lambda *_a, **_k: RunResult(0, "", ""), "crontab"))
+    monkeypatch.setattr(pending, "prepare_approval", lambda c, _id: c.run(["crontab", "-l"]))
+    with pytest.raises(BridgeError) as late:
+        Bridge(ctx).prepare("an-id")
+    assert late.value.card["code"] == "EMB-62"
+    assert late.value.card["summary"] == "Your crontab couldn't be read within 30 seconds."
+
+
+def test_saving_a_time_ends_when_the_crontab_never_answers(ctx_factory):
+    """Its reads have a limit, so the app can always be closed. What it writes has none."""
+    hangs = Hangs(lambda *_a, **_k: RunResult(0, "", ""), "crontab -l")
+    ctx = ctx_factory(run=hangs)
+    with pytest.raises(BridgeError) as late:
+        Bridge(ctx).set_setting("updates.time", "03:00")
+    assert late.value.card["code"] == "EMB-62"
+    assert {limit for _cmd, limit, _own in hangs.calls} == {reading.COMMAND_SECONDS}
+
+    line = "0 6 * * * cd /x && .venv/bin/embeddington-setup --yes\n"
+    ran = Hangs(lambda cmd, **_k: RunResult(0, line if cmd[-1] == "-l" else "", ""))
+    Bridge(ctx_factory(run=ran)).set_setting("updates.time", "03:00")
+    assert {(cmd == "crontab -l", limit) for cmd, limit, _own in ran.calls} == {
+        (True, reading.COMMAND_SECONDS),
+        (False, None),
+    }
+
+
+@pytest.mark.parametrize(("key", "value"), [("updates.enabled", "off"), ("updates.enabled", "on")])
+def test_a_schedule_that_was_not_read_is_not_taken_for_none(ctx_factory, key, value):
+    hangs = Hangs(lambda *_a, **_k: RunResult(0, "", ""), "crontab -l")
+    ctx = ctx_factory(run=hangs)
+    with pytest.raises(BridgeError) as late:
+        Bridge(ctx).set_setting(key, value)
+    assert late.value.card["code"] == "EMB-62" and "didn't answer" in late.value.card["summary"]
+    assert settings.load(ctx) == {} and pending.list_proposals(ctx) == []
+
+
+def test_a_mac_that_does_not_say_who_is_logged_in_keeps_the_old_time(ctx_factory):
+    hangs = Hangs(lambda *_a, **_k: RunResult(0, "", ""), "launchctl print")
+    ctx = ctx_factory(platform="darwin", run=hangs)
+    write_agent(ctx.home)
+    before = launchd.agent_path(ctx.home).read_bytes()
+    with pytest.raises(BridgeError) as late:
+        Bridge(ctx).set_setting("updates.time", "03:00")
+    assert late.value.card["code"] == "EMB-62" and late.value.card["summary"] == (
+        "`launchctl print` didn't answer within 30 seconds, so the launchd agent wasn't changed."
+    )
+    assert launchd.agent_path(ctx.home).read_bytes() == before and settings.load(ctx) == {}
+    assert not [cmd for cmd, _limit, _own in hangs.calls if "bootout" in cmd]
+
+
+def test_a_crontab_line_that_was_not_read_first_changes_nothing(ctx_factory):
+    """The agent would run at the new time, and the line at the old one, with no word of it."""
+    line, reads = "0 6 * * * cd /x && .venv/bin/embeddington-setup --yes\n", []
+
+    def run(cmd, **_how):
+        if cmd == ["crontab", "-l"]:
+            reads.append(cmd)
+            if len(reads) == 1:
+                raise TimeoutExpired(cmd, 30)
+            return RunResult(0, line, "")
+        return RunResult(0, "", "")
+
+    ctx = ctx_factory(platform="darwin", run=run)
+    write_agent(ctx.home)
+    before = launchd.agent_path(ctx.home).read_bytes()
+    with pytest.raises(BridgeError) as late:
+        Bridge(ctx).set_setting("updates.time", "03:00")
+    assert late.value.card["code"] == "EMB-62"
+    assert launchd.agent_path(ctx.home).read_bytes() == before and settings.load(ctx) == {}

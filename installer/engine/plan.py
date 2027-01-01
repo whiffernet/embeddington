@@ -36,7 +36,7 @@ from installer import (
 )
 from installer.docker_case import runtime_name
 from installer.docker_probe import find_runtimes, installed, rank_runtimes
-from installer.engine import cards, jsonout, paths, settings
+from installer.engine import cards, jsonout, paths, reading, settings
 from installer.engine.appliers import RuntimeInstall
 from installer.engine.findings import UNFINISHED, collect_findings, findings_to_json
 from installer.engine.levels import Level
@@ -536,7 +536,7 @@ def actions_for_answers(ctx, answers, *, launcher, install_dir=None):
     return actions
 
 
-def build_install_plan(ctx, *, launcher, install_dir=None, runtimes=None):
+def build_install_plan(ctx, *, launcher, install_dir=None, runtimes=None, for_a_run=False):
     """Build the read-only install plan.
 
     Args:
@@ -544,11 +544,23 @@ def build_install_plan(ctx, *, launcher, install_dir=None, runtimes=None):
         launcher: True when the plan is for the launcher (no clone exists yet).
         install_dir: A folder to ask about instead of ``~/embeddington`` (launcher only).
         runtimes: Container runtimes already sensed (default: sensed and ranked here, once).
+        for_a_run: A run follows at once, and a run waits for what is slow. A plan to look at
+            has time limits.
 
     Returns:
         The plan document: ``schema``, ``kind`` ("install-plan"), ``findings``,
         ``questions`` (recommended option first), ``actions`` and ``notes``.
+
+    Raises:
+        SetupError: Something it can't do without didn't answer in time.
     """
+    if for_a_run:
+        return _install_plan(ctx, launcher, install_dir, runtimes)
+    with reading.limited(ctx) as ctx:
+        return _install_plan(ctx, launcher, install_dir, runtimes)
+
+
+def _install_plan(ctx, launcher, install_dir, runtimes):
     if runtimes is None:
         runtimes = rank_runtimes(find_runtimes(ctx))
     findings = collect_findings(ctx, runtimes=runtimes)

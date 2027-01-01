@@ -26,6 +26,7 @@ from installer.engine import (
     cards,
     display,
     edits_change,  # noqa: F401 - importing it registers its kind
+    reading,
     release_changes,  # noqa: F401 - importing it registers the release kinds
 )
 from installer.engine.changes import KIND_PATTERN, REGISTRY, Preview, fingerprint
@@ -516,7 +517,8 @@ def apply_prepared(ctx, prepared):
         SetupError: EMB-94 while an install or update goes on in the background (nothing is
             applied, and the proposal still waits); EMB-72 when the preview rebuilt now differs
             from the one the person saw (nothing is applied); EMB-81 when the proposal isn't
-            waiting any more;
+            waiting any more; the card of what didn't answer in time, when that look at it
+            didn't end (nothing is applied, and it still waits);
             EMB-82 (or the applier's own error) when applying failed, after the proposal
             is marked failed. An applier that raises anything else is a bug: the proposal
             is marked failed and EMB-99 is raised.
@@ -530,8 +532,8 @@ def apply_prepared(ctx, prepared):
         background.refuse_beside(ctx.state_dir(), ctx.env, untouched="Nothing was changed.")
     proposal = _waiting(ctx, proposal.id)
     change = _change(proposal.kind)
-    pinned = _pin(ctx, prepared.pinned_now)
-    preview = change.preview(pinned, proposal.params)
+    with reading.limited(_pin(ctx, prepared.pinned_now)) as pinned:
+        preview = change.preview(pinned, proposal.params)
     if fingerprint(preview) != prepared.fingerprint:
         again = path_shim.approve_command(proposal.id, ctx.env)
         raise SetupError(

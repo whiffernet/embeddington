@@ -4,6 +4,7 @@ Nothing here can reach a real uninstall: the app runs on the demo's doubles, and
 on through the command use the made-up machine of `tests.installer.uninstall_box`.
 """
 
+import asyncio
 import contextlib
 import signal
 import threading
@@ -14,6 +15,7 @@ from textual.containers import VerticalScroll
 from textual.widgets import Button
 
 from installer import uninstall
+from installer.tui import app as app_module
 from installer.tui.app import UNINSTALL, EmbeddingtonApp
 from installer.tui.bridge import make_card
 from installer.tui.control import ControlCenter
@@ -170,6 +172,26 @@ def test_only_an_end_that_leads_to_the_questions_says_so(monkeypatch, capsys, en
     assert make_app().run() == end
     line = "The app has closed. The questions start once its last readings have ended.\n"
     assert capsys.readouterr().out == (line if says else "")
+
+
+@pytest.mark.parametrize("slow", [True, False])
+def test_an_end_that_waits_for_a_last_reading_says_so(monkeypatch, capsys, slow):
+    """A database that is asked can't be interrupted, and by then the terminal is empty."""
+    monkeypatch.setattr(app_module, "WAIT_BEFORE_SAYING", 0.02 if slow else 30)
+    said = threading.Event()
+
+    async def ended(self, **_how):
+        self.exit()
+        if slow:
+            asyncio.get_running_loop().run_in_executor(None, said.wait, 10)
+
+    show = print
+    monkeypatch.setattr(
+        app_module, "print", lambda *a, **k: (show(*a, **k), said.set()), raising=False
+    )
+    monkeypatch.setattr(App, "run_async", ended)
+    make_app().run()
+    assert capsys.readouterr().out == (f"{app_module.STILL_READING}\n" if slow else "")
 
 
 STOPS = (signal.SIGTSTP, signal.SIGCONT)

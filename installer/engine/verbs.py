@@ -444,7 +444,7 @@ def install_verb(args, ctx):
 
 def _checked_answers(args, ctx):
     """The install plan and the answers given to it, checked (EMB-73 when they don't fit)."""
-    doc = plan.build_install_plan(ctx, launcher=False)
+    doc = plan.build_install_plan(ctx, launcher=False, for_a_run=True)
     path = Path(args.answers) if args.answers else None
     return doc, plan.parse_answers(doc, args.answer, path)
 
