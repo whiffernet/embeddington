@@ -354,7 +354,15 @@ def mac_update(monkeypatch, ctx, argv=("--update", "--yes"), input_fn=lambda: ""
     queue = cli._ProposalQueue(lambda: ctx)
     rec = Recorder(state=InstallState(True, True, True, True, True, True))
     deps = make_deps(rec)
-    for name in ("cron_present", "cron_time", "scheduler", "refresh_cron", "move_due"):
+    for name in (
+        "cron_present",
+        "cron_time",
+        "scheduler",
+        "schedule_unknown",
+        "asks_windows",
+        "refresh_cron",
+        "move_due",
+    ):
         deps[name] = real[name]
     deps["install_cron"] = lambda console, assume_yes, input_fn: cli.offer_nightly(
         console, ctx, assume_yes=assume_yes, input_fn=input_fn

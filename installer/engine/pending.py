@@ -32,7 +32,7 @@ from installer.engine import (
 from installer.engine.changes import KIND_PATTERN, REGISTRY, Preview, fingerprint
 from installer.engine.files import write_private
 from installer.engine.levels import actor
-from installer.errors import SetupError
+from installer.errors import NotAsShown, SetupError
 
 PENDING_DIR = "pending"
 ALREADY_DONE = "already done"
@@ -516,7 +516,8 @@ def apply_prepared(ctx, prepared):
         NeedsPerson: When ``ctx.interactive`` is false.
         SetupError: EMB-94 while an install or update goes on in the background (nothing is
             applied, and the proposal still waits); EMB-72 when the preview rebuilt now differs
-            from the one the person saw (nothing is applied); EMB-81 when the proposal isn't
+            from the one the person saw, or the applier finds that it would do something else
+            (nothing is applied, and the proposal still waits); EMB-81 when the proposal isn't
             waiting any more; the card of what didn't answer in time, when that look at it
             didn't end (nothing is applied, and it still waits);
             EMB-82 (or the applier's own error) when applying failed, after the proposal
@@ -534,12 +535,13 @@ def apply_prepared(ctx, prepared):
     change = _change(proposal.kind)
     with reading.limited(_pin(ctx, prepared.pinned_now)) as pinned:
         preview = change.preview(pinned, proposal.params)
+    again = path_shim.approve_command(proposal.id, ctx.env)
+    review = f"Review the change as it stands now and approve again: {again}"
     if fingerprint(preview) != prepared.fingerprint:
-        again = path_shim.approve_command(proposal.id, ctx.env)
         raise SetupError(
             "EMB-72",
             f"{display.clean(proposal.kind)} changed while you were looking at it.",
-            f"Nothing was applied. Review the change as it stands now and approve again: {again}",
+            f"Nothing was applied. {review}",
             fix_command=again,
         )
     proposal.preview, proposal.fingerprint = preview.to_dict(), fingerprint(preview)
@@ -550,6 +552,8 @@ def apply_prepared(ctx, prepared):
             result = seen(pinned, proposal.params, preview)
         else:
             result = change.apply(pinned, proposal.params)
+    except NotAsShown as err:  # it changed after the look above
+        raise SetupError(err.code, err.friendly, review, fix_command=again) from err
     except SetupError as err:
         _resolve(ctx, proposal, "failed", f"{err.code} {err.friendly}")
         raise

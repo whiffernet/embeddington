@@ -24,7 +24,7 @@ from installer import launchd, runner, uninstall
 from installer.cron import cron_line
 from installer.errors import SetupError
 from installer.runner import RunResult
-from tests.installer.conftest import FakeHttp, Hangs, write_agent
+from tests.installer.conftest import FakeHttp, Hangs, without_windows, write_agent
 from tests.installer.uninstall_box import Box
 
 KNOWN_QDRANT = (200, '{"result": {"collections": [{"name": "technology"}]}}')
@@ -957,7 +957,7 @@ UNREAD = (
     ],
 )
 def test_a_mac_hears_of_a_crontab_that_couldnt_be_read(tmp_path, platform, listed, said):
-    run = MapRun({"crontab -l": listed})
+    run = without_windows(MapRun({"crontab -l": listed}))
     _, _, out = drive(tmp_path, ["n"] * 5, run=run, platform=platform, crontab=None)
     text = " ".join(out.split())
     assert (UNREAD in text) is said
@@ -1022,14 +1022,14 @@ def test_the_survey_only_reads(tmp_path, nothing_real, monkeypatch, capsys):
     assert capsys.readouterr() == ("", "")
     asked = {" ".join(call.split()[:2]) for call in box.run.calls}
     assert asked == {"crontab -l", "claude mcp", "du -sh"}  # no container runtime, no store
-    assert found.crontab_text == f"5 5 * * * mine\n{OUR_LINE}" and not found.crontab_unread
+    assert found.crontab_text == f"5 5 * * * mine\n{OUR_LINE}" and not found.unseen
     assert found.desktop_steps[-1].startswith("Then quit Claude Desktop")
 
 
 def test_the_survey_says_when_the_crontab_couldnt_be_read(tmp_path, nothing_real):
     box = Box(tmp_path / "box", {"crontab -l": RunResult(1, "", "crontab: permission denied")})
     found = uninstall.survey(box.run, box.repo, **box.where("darwin"))
-    assert found.crontab_unread and found.crontab_text == ""
+    assert found.unseen == [uninstall.CRONTAB_UNREAD] and found.crontab_text == ""
     assert "cron" not in {item.key for item in found.items}
     assert uninstall.CRONTAB_UNREAD == UNREAD
 

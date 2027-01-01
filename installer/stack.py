@@ -560,6 +560,38 @@ class _EmbedWatch:
             )
 
 
+def wait_for_stores(console, http_get, *, sleep=None, clock=None, timeout=180):
+    """Poll until Qdrant and ArangoDB answer, whatever the embed service does.
+
+    Args:
+        console: Rich Console for status updates.
+        http_get: Callable that performs HTTP GET and returns (status, body).
+        sleep: Time.sleep override (injected for testing).
+        clock: time.monotonic override (injected for testing).
+        timeout: Seconds to wait for both (default 180).
+
+    Raises:
+        SetupError: EMB-31 when they don't answer in time; EMB-33 when Qdrant refuses our key.
+    """
+    sleep = time.sleep if sleep is None else sleep
+    clock = time.monotonic if clock is None else clock
+
+    with Waiting(console, "Waiting for the databases to start.", "the databases") as waiting:
+        start = clock()
+        while not (
+            _qdrant_up(http_get) and _up(http_get, "http://127.0.0.1:8529/_api/version", {200, 401})
+        ):
+            if clock() - start > timeout:
+                raise SetupError(
+                    "EMB-31",
+                    "Qdrant/ArangoDB containers didn't come up in time.",
+                    "Check `docker compose ps` and `docker compose logs` in consumer/, "
+                    "then re-run.",
+                )
+            waiting.tick(clock() - start)
+            sleep(5)
+
+
 def wait_for_services(
     console,
     http_get,
@@ -598,20 +630,7 @@ def wait_for_services(
     sleep = time.sleep if sleep is None else sleep
     clock = time.monotonic if clock is None else clock
 
-    with Waiting(console, "Waiting for the databases to start.", "the databases") as waiting:
-        start = clock()
-        while not (
-            _qdrant_up(http_get) and _up(http_get, "http://127.0.0.1:8529/_api/version", {200, 401})
-        ):
-            if clock() - start > store_timeout:
-                raise SetupError(
-                    "EMB-31",
-                    "Qdrant/ArangoDB containers didn't come up in time.",
-                    "Check `docker compose ps` and `docker compose logs` in consumer/, "
-                    "then re-run.",
-                )
-            waiting.tick(clock() - start)
-            sleep(5)
+    wait_for_stores(console, http_get, sleep=sleep, clock=clock, timeout=store_timeout)
 
     first = "Waiting for the search model to load. The first time, it downloads about 2 GB."
     with Waiting(console, first, "the search model") as waiting:

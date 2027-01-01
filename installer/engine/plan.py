@@ -366,13 +366,16 @@ def _updates_questions(ctx, existing):
     default_on, default_time = "on", saved or DEFAULT_UPDATE_TIME
     source, time_source = {}, ""
     if existing:
-        name = schedule.scheduler(ctx.run, platform=ctx.platform, home=ctx.home)
-        installed = schedule.installed_time(ctx.run, platform=ctx.platform, home=ctx.home)
+        name = schedule.scheduler(ctx.run, **ctx.schedule_where)
+        installed = schedule.installed_time(ctx.run, **ctx.schedule_where)
         if name:
             place = schedule.place(name)
             where = f"{place}, {installed}" if installed else place
+        elif unread := settings.nightly_unread(ctx):
+            default_on = "off" if settings.nightly_turned_off(ctx) else "on"
+            where = f"{unread} couldn't be read"
         else:
-            default_on, where = "off", schedule.missing(ctx.platform)
+            default_on, where = "off", schedule.missing(ctx.platform, ctx.run, env=ctx.env)
         source = {"source": where}
         default_time = installed or saved or DEFAULT_UPDATE_TIME
         time_source = (
@@ -957,7 +960,7 @@ class _Job:
         self.receipt.append(f"Nothing to change for {kind}: it's already in place.")
 
     def schedule_stuck(self, err):
-        """Receipt a Mac's schedule that can't be changed from here: said, not a failed run."""
+        """Receipt a schedule that can't be changed from here: said, not a failed run."""
         self.receipt.append(f"{err.code}: {err.friendly} {err.fix}")
 
 
@@ -1523,36 +1526,44 @@ def _schedule_change(ctx, plan, answers, run, job):
     """
     updates = answers.get("updates")
     if updates == "on":
-        if schedule.on_cron_on_a_mac(run, platform=ctx.platform, home=ctx.home):
-            return None  # it stays there: `_on_macs_cron`
+        if schedule.on_old_cron(run, **ctx.schedule_where):
+            return None  # it stays there: `_on_old_cron`
         return "schedule-install", {"time": _update_time(plan, answers)}, _NIGHTLY_ANSWERS
     if updates == "off" and "updates" in job.given:
         # Only when said by name: a defaulted "off" leaves the schedule as it is, and is no "no".
-        # A Mac's crontab that can't be read may still run the update: don't call it off.
-        unsure = ctx.platform == "darwin" and schedule.crontab_unreadable(run)
-        if unsure or schedule.present(run, platform=ctx.platform, home=ctx.home):
+        # What can't be read may still run the update: don't call it off.
+        where = ctx.schedule_where
+        if schedule.unknown(run, **where) or schedule.present(run, **where):
             return "schedule-remove", {}, ("updates",)
     return None
 
 
-def _on_macs_cron(ctx, time, named, run, job):
-    """``updates=on`` on a Mac whose crontab has our line: it stays there, on cron.
+def _on_old_cron(ctx, time, named, run, job):
+    """``updates=on`` on a Mac or WSL2 whose crontab has our line: it stays there, on cron.
 
-    Moving it to launchd is a change of its own, which the updates offer. A time given by
-    name is set at once, as `settings set updates.time` does.
+    Moving it to launchd or to Windows is a change of its own, which the updates offer. A time
+    given by name is set at once, as `settings set updates.time` does.
     """
     if "updates" in job.given:  # as approving it would: an old no ends
         settings.remember(ctx, "updates.enabled", "on")
-    where = {"platform": ctx.platform, "home": ctx.home}
+    where = ctx.schedule_where
     if not named or {schedule.line_time(run), schedule.installed_time(run, **where)} == {time}:
         job.in_place("schedule-install")
     else:
+        told = []
         try:
-            schedule.set_time(run, ctx.repo_root, time, which=ctx.which, env=ctx.env, **where)
+            schedule.set_time(run, ctx.repo_root, time, which=ctx.which, tell=told.append, **where)
         except SetupError as err:
             job.schedule_stuck(err)
             return
         job.receipt.append(f"Nightly updates: on, now at {time}.")
+        job.receipt.extend(told)
+    if ctx.platform == "wsl2":
+        said = "Nightly updates: your crontab still runs them."
+        turned_down = declined.stands(ctx.state_dir(), "schedule-move", {})
+        if not turned_down and schedule.can_move(run, env=ctx.env):
+            said += " Windows can do it better, and the next update offers to move them."
+        job.receipt.append(said)
     if named:
         settings.remember(ctx, "updates.time", time)
 
@@ -1560,7 +1571,7 @@ def _on_macs_cron(ctx, time, named, run, job):
 def _after_the_run(ctx, plan, answers, steps, run, job):
     """After a run that finished: Claude, then the preview-first changes the answers ask for.
 
-    ``updates=on`` proposes the schedule, except on a Mac that is on cron (`_on_macs_cron`);
+    ``updates=on`` proposes the schedule, except where an old crontab line runs (`_on_old_cron`);
     ``updates=off`` given by name is saved, or, with a nightly update scheduled, proposes
     removing it (the schedule is only read). A ``path_entry=no`` given by name is kept too, so
     that no update asks either again (#246).
@@ -1573,7 +1584,7 @@ def _after_the_run(ctx, plan, answers, steps, run, job):
         time = _update_time(plan, answers)
         named = _TIME_ANSWER in job.given and answers[_TIME_ANSWER] != "other"
         if change is None:
-            _on_macs_cron(ctx, time, named, run, job)
+            _on_old_cron(ctx, time, named, run, job)
         else:
             if named:
                 # Saved at once, as `settings set updates.time` does, so that a later run that

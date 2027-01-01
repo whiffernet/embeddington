@@ -31,6 +31,9 @@ class Preview:
         steps: What applying does, in order.
         backup: The backup it will make, or None when there is nothing to back up.
         undo: How to put things back.
+        about: Which scheduler a change to the nightly schedule is about, by `schedule.scheduler`'s
+            name, where it isn't the crontab alone. Only the code that applies it asks; it is in
+            no document.
     """
 
     title: str
@@ -39,10 +42,13 @@ class Preview:
     steps: list[str]
     backup: str | None
     undo: str
+    about: str | None = None
 
     def to_dict(self):
-        """Return the preview as a JSON-ready dict with the attribute names as keys."""
-        return asdict(self)
+        """Return the preview as a JSON-ready dict, by attribute name, without ``about``."""
+        shown = asdict(self)
+        del shown["about"]
+        return shown
 
 
 class Change(Protocol):

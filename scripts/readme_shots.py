@@ -756,6 +756,7 @@ def _install_deps(machine, console, stills):
         "proof_of_life": lambda _con: import_step.proof_of_life(lambda: POINTS, lambda: ENTITIES),
         "record_update": record_update,
         "claude_wiring": claude_wiring,
+        "asks_windows": lambda: False,
         "install_cron": lambda con, assume_yes, input_fn: cron.install_cron(
             con, machine.run, CLONE, assume_yes=assume_yes, input_fn=input_fn
         ),

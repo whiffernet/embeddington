@@ -266,12 +266,27 @@ def _waiting_section(console, deps):
         display.say(console, f"  {title} — {path_shim.approve_command(pid)}")
 
 
+def _only_silence(ctx):
+    """Whether all that isn't known of a WSL2's nightly schedule is what Windows won't say.
+
+    A crontab that can't be read, or doesn't answer in time, is for `schedule.offer` to show: a
+    line in it may still run.
+    """
+    where = ctx.schedule_where
+    return (
+        ctx.platform == "wsl2"
+        and schedule.unknown(ctx.run, **where) == schedule.place("task-scheduler")
+        and not schedule.present(ctx.run, **where)
+    )
+
+
 def offer_nightly(console, ctx, *, assume_yes, input_fn):
     """The wizard's nightly-update step, minding what the person chose before.
 
     Someone who turned the nightly update off isn't asked again by an unattended run, and
-    at a terminal Enter leaves it off (#183). The answer is saved, so a later run knows; a
-    Mac's schedule that is only renewed is no answer.
+    at a terminal Enter leaves it off (#183). While Windows gives no answer they
+    aren't asked there either: the same error would come back with every update. The answer
+    is saved, so a later run knows; a Mac's schedule that is only renewed is no answer.
 
     Args:
         console: rich Console.
@@ -280,13 +295,13 @@ def offer_nightly(console, ctx, *, assume_yes, input_fn):
         input_fn: prompt reader.
 
     Returns:
-        `schedule.offer`'s outcome, or "turned-off" for an unattended run that leaves
-        a turned-off nightly update alone.
+        `schedule.offer`'s outcome, or "turned-off" for a run that leaves a turned-off nightly
+        update alone.
     """
     from installer.engine import settings
 
     turned_off = settings.nightly_turned_off(ctx)
-    if assume_yes and turned_off:
+    if turned_off and (assume_yes or _only_silence(ctx)):
         return "turned-off"
     outcome = schedule.offer(
         console,
@@ -294,11 +309,9 @@ def offer_nightly(console, ctx, *, assume_yes, input_fn):
         ctx.repo_root,
         assume_yes=assume_yes,
         input_fn=input_fn,
-        platform=ctx.platform,
         default=not turned_off,
-        env=ctx.env,
-        home=ctx.home,
         person=ctx.interactive,
+        **ctx.schedule_where,
     )
     if outcome in ("installed", "installed-cron-down", "installed-next-login"):
         settings.remember(ctx, "updates.enabled", "on")
@@ -336,7 +349,8 @@ def _queue_schedule(console, deps, outcome):
 
 
 def _queue_move(console, deps, outcome):
-    """Offer a Mac that is still on cron the move to launchd, as a change that waits.
+    """Offer a Mac or WSL2 that is still on cron the move to its own scheduler, as a change that
+    waits.
 
     Args:
         console: rich Console.
@@ -353,6 +367,12 @@ def _queue_move(console, deps, outcome):
         "Your Mac skips the nightly update when it is asleep at that time. "
         "macOS's own scheduler catches up."
     )
+    if _nightly_on()["platform"] == "wsl2":
+        why = (
+            "WSL2 shuts down when nothing uses it, and then your crontab runs nothing. Windows' "
+            "own scheduler starts WSL2 for the update, and is told to run a missed one as soon as "
+            "it can."
+        )
     try:
         proposed = deps["propose"]("schedule-move", {}, why)
     except errors.SetupError as err:
@@ -582,18 +602,32 @@ def _take_back_offer(deps):
         deps["withdraw"](edits_change.KIND, "nothing keeps new code out now")
 
 
-def _move_due(run, repo_root):
-    """Whether to offer this machine the move to launchd: a Mac on cron where it would work.
+def _nightly_on():
+    """Where the nightly schedule is: the keywords `schedule`'s functions take.
 
-    That takes someone logged in on the desktop and a clone outside the folders macOS keeps
-    from background jobs.
+    `sys.platform` says "linux" on WSL2, where Windows may run the update, so it isn't enough.
+    """
+    from installer.engine import context
+
+    return {"platform": context.this_platform(), "env": os.environ, "home": Path.home()}
+
+
+def _move_due(run, repo_root):
+    """Whether to offer this machine the move from cron to its own scheduler: where it would work.
+
+    On a Mac that takes someone logged in on the desktop and a clone outside the folders macOS
+    keeps from background jobs. On WSL2 it takes a Windows that answers, and whose task nobody
+    turned off there.
     """
     from installer.engine import paths
 
-    home = Path.home()
+    where = _nightly_on()
+    if where["platform"] == "wsl2":
+        return schedule.can_move(run, env=where["env"])
     return (
-        schedule.on_cron_on_a_mac(run, platform=sys.platform, home=home)
-        and not paths.protected_folder(repo_root, home=home, platform=sys.platform)
+        where["platform"] == "darwin"
+        and schedule.on_old_cron(run, **where)
+        and not paths.protected_folder(repo_root, home=where["home"], platform=where["platform"])
         and schedule.desktop_login(run)
     )
 
@@ -622,6 +656,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
     """
     from consumer import writers
     from embeddington.apply import schema_names
+    from installer.engine.reading import limited_run
 
     run = runner.run if run is None else run
     note = (lambda _text: None) if note is None else note
@@ -698,14 +733,31 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
 
         return uninstall.run_uninstall(
             console,
-            run,
+            nightly,
             repo_root,
             assume_yes=assume_yes,
             really_delete_data=really,
+            platform=_nightly_on()["platform"],
             input_fn=input_fn,
         )
 
-    queue = _ProposalQueue(lambda: _engine_context(repo_root, args, run))
+    def schedule_unknown():
+        # A Mac has sentences of its own for a crontab it can't read.
+        where = _nightly_on()
+        return "" if where["platform"] == "darwin" else schedule.unknown(nightly, **where)
+
+    def asks_windows():
+        where = _nightly_on()
+        return where["platform"] == "wsl2" and not schedule.windows_not_asked(nightly, **where)
+
+    # A `crontab` that hangs must not hold up a run. The document has limits of its own, and wants
+    # to know what ran out of them.
+    nightly = run if reading is not None else limited_run(run)
+
+    def known(ask, otherwise):
+        return ask() if reading is not None else runner.in_time(ask, otherwise)
+
+    queue = _ProposalQueue(lambda: _engine_context(repo_root, args, nightly))
     propose = queue.propose if propose is None else propose
 
     return {
@@ -755,6 +807,7 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
             input_fn=input_fn,
             propose=propose,
         ),
+        "wait_for_stores": lambda console: stack.wait_for_stores(console, runner.http_get),
         "wait_for_services": lambda console: stack.wait_for_services(
             console, runner.http_get, run=run, consumer_dir=repo_root / "consumer"
         ),
@@ -800,14 +853,14 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
         "remember_desktop_decline": lambda: desktop.remember_decline(),
         "install_cron": lambda console, assume_yes, input_fn: offer_nightly(
             console,
-            _engine_context(repo_root, args, run),
+            _engine_context(repo_root, args, nightly),
             assume_yes=assume_yes,
             input_fn=input_fn,
         ),
         "refresh_cron": lambda console: schedule.refresh(
-            console, run, repo_root, platform=sys.platform, env=os.environ, home=Path.home()
+            console, nightly, repo_root, **_nightly_on()
         ),
-        "move_due": lambda: _move_due(run, repo_root),
+        "move_due": lambda: known(lambda: _move_due(nightly, repo_root), False),
         "run_uninstall": run_uninstall_dep,
         "git_head": lambda: run(["git", "-C", str(repo_root), "rev-parse", "HEAD"]).out.strip(),
         "git_changed_files": lambda pre_sha: (lambda r: r.out.split() if r.rc == 0 else [])(
@@ -832,9 +885,12 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
             lexical_index.chunk_text_status(import_step.QDRANT_URL, import_step.COLLECTION)
             == "absent"
         ),
-        "cron_present": lambda: schedule.present(run, platform=sys.platform, home=Path.home()),
-        "cron_time": lambda: schedule.installed_time(run, platform=sys.platform, home=Path.home()),
-        "scheduler": lambda: schedule.scheduler(run, platform=sys.platform, home=Path.home()),
+        # One that didn't answer in time may be there, so a run renews it and then says why not.
+        "cron_present": lambda: known(lambda: schedule.present(nightly, **_nightly_on()), True),
+        "cron_time": lambda: known(lambda: schedule.installed_time(nightly, **_nightly_on()), None),
+        "scheduler": lambda: known(lambda: schedule.scheduler(nightly, **_nightly_on()), "unknown"),
+        "schedule_unknown": schedule_unknown,
+        "asks_windows": asks_windows,
         "record_install_path": lambda: install_record.record_install_path(repo_root),
         "record_update": lambda mode, pull_ok=None: update_record.record_update(
             repo_root, mode, run, pull_ok=pull_ok
@@ -871,21 +927,26 @@ def _render_rows(console, results):
             console.print(f"  [yellow]{r.name}:[/yellow] {escape(r.fix)}")
 
 
-def _cron_receipt(outcome, repo_root, platform=None, time=None):
+def _cron_receipt(outcome, repo_root, platform=None, time=None, windows=False):
     """Render the receipt's auto-updates line for an offer_nightly outcome.
 
     Args:
         outcome: the string offer_nightly returned.
         repo_root: the clone root (for the manual line when not enabled).
-        platform: "darwin", "linux" or "wsl2" (default: sys.platform).
-        time: ``"HH:MM"`` of a Mac's schedule that was only renewed, or None when it isn't
-            known.
+        platform: "darwin", "linux" or "wsl2" (default: this machine's).
+        time: ``"HH:MM"`` of a schedule that was only renewed or turned on again, or None when it
+            isn't known.
+        windows: whether Windows runs the updates of this WSL2, so that no crontab line is asked
+            for.
 
     Returns:
         A ready-to-print receipt fragment.
     """
     if outcome in ("installed", "installed-cron-down", "installed-next-login"):
-        line = "  Auto-updates: enabled (daily 06:00). Remove with embeddington-setup --uninstall."
+        line = (
+            f"  Auto-updates: enabled (daily {time or schedule.cron.DEFAULT_TIME}). "
+            "Remove with embeddington-setup --uninstall."
+        )
         if outcome == "installed-next-login":
             line += f"\n    {schedule.NEXT_LOGIN}"
         if outcome == "installed-cron-down":
@@ -902,12 +963,12 @@ def _cron_receipt(outcome, repo_root, platform=None, time=None):
             "  Auto-updates: off, as you chose. To turn them on: "
             "embeddington settings set updates.enabled on"
         )
-    if (sys.platform if platform is None else platform) == "darwin":
-        if outcome in ("refreshed", "unchanged"):
-            return (
-                f"  Auto-updates: on{f' (daily {time})' if time else ''}. To turn them off: "
-                "embeddington settings set updates.enabled off"
-            )
+    if outcome in ("refreshed", "unchanged"):  # a Mac's schedule, or one beside Windows'
+        return (
+            f"  Auto-updates: on{f' (daily {time})' if time else ''}. To turn them off: "
+            "embeddington settings set updates.enabled off"
+        )
+    if windows or (platform or _nightly_on()["platform"]) == "darwin":
         if outcome == "failed":
             return (
                 "  Auto-updates: not changed, see the error above. To enable later: "
@@ -1242,6 +1303,15 @@ def _feed_ended(day, today=None):
         return False
 
 
+def _nightly_at(deps, outcome, windows):
+    """When the schedule of this outcome runs, or None where the receipt's 06:00 is right.
+
+    A task that was turned off in Windows is turned on again at its own time.
+    """
+    asks = outcome in ("refreshed", "unchanged") or (windows and outcome == "installed")
+    return deps["cron_time"]() if asks else None
+
+
 def _update_receipt(
     did,
     points,
@@ -1254,6 +1324,8 @@ def _update_receipt(
     desktop_result=None,
     platform=None,
     scheduler=None,
+    windows=False,
+    time=None,
 ):
     """Render a two-shape Update receipt: light when nothing structural changed,
     heavy (enumerated) when one-time upgrades landed.
@@ -1271,9 +1343,11 @@ def _update_receipt(
         smoke: (status, detail) from smoke_test_server, or None when it did not run.
         desktop_result: the desktop.DesktopResult of this run's Claude Desktop offer, or
             None when none was made.
-        platform: "darwin", "linux" or "wsl2" (default: sys.platform).
-        scheduler: what runs the nightly update ("launchd" or "cron"), for a "refreshed"
-            outcome.
+        platform: "darwin", "linux" or "wsl2" (default: this machine's).
+        scheduler: what runs the nightly update, as `schedule.scheduler` names it, for a
+            "refreshed" outcome.
+        windows: as `_cron_receipt` takes it.
+        time: as `_cron_receipt` takes it.
 
     Returns:
         A ready-to-print receipt string.
@@ -1303,13 +1377,13 @@ def _update_receipt(
             "Claude Desktop (Claude Code auto-loads) to use the new code"
         )
     if cron_outcome in ("installed", "installed-cron-down"):
-        heavy.append("  Auto-updates: enabled (daily 06:00)")
+        heavy.append(f"  Auto-updates: enabled (daily {time or schedule.cron.DEFAULT_TIME})")
     if cron_outcome == "installed-next-login":
         heavy.append(f"  Auto-updates: enabled (daily 06:00). {schedule.NEXT_LOGIN}")
     if cron_outcome == "refreshed":
         heavy.append(
             "  Auto-updates: the nightly schedule was renewed"
-            if scheduler == "launchd"
+            if scheduler in ("launchd", "task-scheduler")
             else "  Auto-updates: cron refreshed to the current self-upgrading form"
         )
     if wiring is not None and wiring.registration == "refreshed":
@@ -1320,8 +1394,9 @@ def _update_receipt(
         lines += _release_lines(did["releases"], "  Releases: ")
     if did.get("retiring"):
         lines.append(did["retiring"])
-    # Only a Mac has a line for this: elsewhere the receipt says what it always did.
-    went_wrong = cron_outcome == "failed" and (platform or sys.platform) == "darwin"
+    # Where there is only cron, the receipt says what it always did.
+    own = windows or (platform or _nightly_on()["platform"]) == "darwin"
+    went_wrong = cron_outcome == "failed" and own
     if heavy:
         lines.append("  One-time upgrades applied:")
         lines.extend(heavy)
@@ -1775,6 +1850,7 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
 
     steps.begin("receipt")
     ui.rule(console, "Receipt")
+    windows = deps["asks_windows"]()
     kept.print(
         _update_receipt(
             did,
@@ -1787,6 +1863,8 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
             smoke,
             desktop_result,
             scheduler=deps["scheduler"]() if cron_outcome == "refreshed" else None,
+            windows=windows,
+            time=_nightly_at(deps, cron_outcome, windows),
         )
     )
     kept.print(command_line)
@@ -1895,8 +1973,9 @@ def _moved_flow(console, deps):
     Args:
         console: rich Console.
         deps: the step-function bundle (needs "ensure_claude_wiring", "cron_present",
-            "refresh_cron", "write_shim", "desktop_before_move" and "record_install_path").
-            "refresh_cron" renews a Mac's agent too, and shows why when it can't.
+            "schedule_unknown", "asks_windows", "refresh_cron", "write_shim",
+            "desktop_before_move" and "record_install_path"). "refresh_cron" renews a Mac's
+            agent and a task in Windows too, and shows why when it can't.
 
     Returns:
         0, or 1 when something still points at the old folder.
@@ -1911,9 +1990,10 @@ def _moved_flow(console, deps):
     if wiring.deps != "absent" and wiring.registration != "absent":
         done.append(("Claude Code", wiring.registration in ("refreshed", "current")))
     # A Mac always renews: a crontab that can't be read looks like none to `cron_present`,
-    # and without an agent its line may still name the old folder.
+    # and without an agent its line may still name the old folder. The same goes for a WSL2
+    # where Windows gave no answer.
     mac = sys.platform == "darwin"
-    if mac or deps["cron_present"]():
+    if mac or deps["cron_present"]() or deps["schedule_unknown"]():
         outcome = deps["refresh_cron"](console)
         if outcome != "absent" or not mac:
             done.append(("Nightly updates", outcome != "failed"))
@@ -1921,8 +2001,8 @@ def _moved_flow(console, deps):
     for what, ok in done:
         if ok:
             console.print(f"  [green]✓[/green] {what} uses the new folder")
-        elif mac and what == "Nightly updates":
-            # One of the agent and the line may have been pointed here: the error says which.
+        elif what == "Nightly updates" and (mac or deps["asks_windows"]()):
+            # The line, or the agent or task, may have been pointed here: the error says which.
             console.print(f"  [red]✗[/red] {what}: something went wrong, see the error above")
         else:
             console.print(f"  [red]✗[/red] {what} couldn't be pointed at the new folder")
@@ -2102,6 +2182,8 @@ def _staleness_row(record, label=None):
     else:
         name, ok = "updates", False
         detail = f"last successful run {days}d ago ({version}) — {tier}"
+    if label == status.UNKNOWN_SCHEDULE:
+        label = "nightly schedule unknown"
     return (name, ok, f"{detail} · {label}" if label else detail)
 
 
@@ -2141,7 +2223,13 @@ def _notice_if_stale(console, deps, *, updating=False):
     tier, days = update_record.staleness(record)
     if tier in ("unknown", "fresh"):
         return
-    if deps["cron_present"]():
+    name = deps["scheduler"]()
+    unread = deps["schedule_unknown"]() or ("the nightly schedule" if name == "unknown" else "")
+    if unread and name != "cron":
+        cause = (
+            f"{unread} couldn't be read, so it isn't known whether automatic updates are set up."
+        )
+    elif deps["cron_present"]():
         # The URL ends the line, so no full stop gets read as part of it.
         cause = (
             "a nightly job is scheduled but hasn't been running — see auto-updates on your "
@@ -2489,6 +2577,62 @@ def _start_containers(console, deps, on_receipt=None):
         _tell_of_the_key(console, deps, on_receipt)
 
 
+def _is_set_up(st):
+    """Whether an install is there whose stores may only be starting: settings and a cursor.
+
+    A store that refuses this folder's password or key has answered: waiting changes nothing, and
+    running containers can be another copy's (`_install_body` leaves those alone).
+    """
+    refused = st.arango_unauthorized or st.qdrant_unauthorized
+    return st.env_present and st.cursor_present and not refused
+
+
+def _goes_on_as_update(st):
+    """Whether an unattended run with this state is an update.
+
+    Only stores that were read and are empty need what an install does.
+    """
+    return _is_set_up(st) and (st.stores_populated or not st.stores_read)
+
+
+def _wait_for_slow_stores(console, deps, st, tell):
+    """Start what isn't running and wait for the stores, for an unattended run that decides then.
+
+    A computer that just started is still loading them, and an install must not be taken for none:
+    the install's way brings no new code. The search model isn't waited for, as it isn't asked.
+
+    Args:
+        console: rich Console.
+        deps: the step-function bundle (needs "own_containers", "compose_up", "wait_for_stores").
+        st: the detected InstallState.
+        tell: callable(str), for the screen and the log.
+
+    Returns:
+        The InstallState afterwards. Stores that stayed silent, or containers that didn't start,
+        are no error here: new code can be what repairs them, and the update says it again.
+
+    Raises:
+        SetupError: EMB-94 beside another run; EMB-39 for another copy's containers.
+    """
+    from installer import background
+
+    failed = None
+    tell("The databases don't answer yet, so I wait for them to start.")
+    with background.in_front(_state_dir(), os.environ, "update"):
+        deps["own_containers"]()
+        try:
+            if not st.containers_running:
+                _start_containers(console, deps)
+            deps["wait_for_stores"](console)
+        except errors.SetupError as err:
+            failed = f"{err.code}: {err.friendly}"
+    st = deps["detect_state"](console)
+    if failed:  # a store that refuses us by now gets no update
+        goes_on = " I go on with the update for its new code." if _goes_on_as_update(st) else ""
+        tell(failed + goes_on)
+    return st
+
+
 def _start_flow(console, deps, args, input_fn, on_receipt=None):
     """Bring the stack up: Docker (never installed unattended), compose, readiness.
 
@@ -2730,13 +2874,14 @@ def _install_body(console, deps, st, args, input_fn, cards, steps, *, repairing=
     retiring = _retiring_line(result)
     if retiring:
         data += "\n" + retiring
-    nightly_at = deps["cron_time"]() if cron_outcome in ("refreshed", "unchanged") else None
+    windows = deps["asks_windows"]()
+    nightly_at = _nightly_at(deps, cron_outcome, windows)
     console.print(
         f"  Install:   {_repo_root()}\n"
         f"  State:     {state_paths.resolve_state_dir(os.environ, Path.home())}\n"
         f"{data}\n"
         f"{_claude_receipt(wiring)}\n"
-        f"{_cron_receipt(cron_outcome, _repo_root(), time=nightly_at)}\n"
+        f"{_cron_receipt(cron_outcome, _repo_root(), time=nightly_at, windows=windows)}\n"
         f"{command_line}\n"
         f"  Health:    embeddington-setup --check\n"
         f"  Leaving?   embeddington-setup --uninstall\n"
@@ -2976,6 +3121,19 @@ def main(
         installed = st.containers_running and st.stores_populated and st.cursor_present
         if installed:
             return _menu(console, deps, st, args, input_fn, on_step)
+        if args.yes and _is_set_up(st):  # the nightly run, mostly
+
+            def tell(line):
+                console.print(line, markup=False, soft_wrap=True)
+                runlog.note(log, line, redact=redact)
+
+            if not st.docker_present:  # not on the PATH, which doesn't mean that it is gone
+                deps["ensure_docker"](console, args.yes, input_fn)
+                st = deps["detect_state"](console)
+            if not st.stores_read:
+                st = _wait_for_slow_stores(console, deps, st, tell)
+            if _goes_on_as_update(st):
+                return _update_flow(console, deps, args, input_fn, on_step)
         return _install_flow(console, deps, st, args, input_fn, on_step)
     except errors.SetupError as err:
         runlog.note(log, f"{err.code} {err.friendly}", redact=redact)

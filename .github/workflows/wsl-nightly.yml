@@ -1,0 +1,34 @@
+name: wsl-nightly
+
+# Tries the nightly update on real Windows: a task in Windows' Task Scheduler has to start a
+# WSL2 distribution that is shut down and run the update in it. All of the logic is in
+# scripts/ci_wsl_nightly.py, which refuses to run anywhere but on GitHub's own runners.
+on:
+  pull_request:
+    paths:
+      - "installer/schedule.py"
+      - "installer/windows_task.py"
+      - "scripts/ci_wsl_nightly.py"
+      - ".github/workflows/wsl-nightly.yml"
+  schedule:
+    - cron: "17 11 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wsl-nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wsl2:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      PYTHONUTF8: "1"
+      WSL_UTF8: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - run: python scripts/ci_wsl_nightly.py

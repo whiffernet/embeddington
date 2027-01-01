@@ -38,19 +38,25 @@ SCHEDULE_LABEL = "{name} {time}"
 _TIME_UNKNOWN = "{name} (time unknown)"
 
 
+UNKNOWN_SCHEDULE = "unknown"
+
+
 def schedule_label(deps):
     """The nightly-update schedule as shown by status and doctor, or None when there is none.
 
     Args:
-        deps: The step-function bundle (cron_time, scheduler).
+        deps: The step-function bundle (cron_time, scheduler, schedule_unknown).
 
     Returns:
-        ``"cron HH:MM"`` or ``"launchd HH:MM"``, with ``(time unknown)`` when the schedule
-        doesn't have one plain hour and minute, or None with no schedule.
+        ``"cron HH:MM"``, ``"launchd HH:MM"`` or ``"task-scheduler HH:MM"``, with ``(time
+        unknown)`` when the schedule doesn't have one plain hour and minute; ``"unknown"`` when
+        it couldn't be read, or None with no schedule.
     """
     name = deps["scheduler"]()
     if name is None:
-        return None
+        return UNKNOWN_SCHEDULE if deps["schedule_unknown"]() else None
+    if name == UNKNOWN_SCHEDULE:
+        return name
     time = deps["cron_time"]()
     return (SCHEDULE_LABEL if time else _TIME_UNKNOWN).format(name=name, time=time)
 
