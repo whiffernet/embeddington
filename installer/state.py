@@ -391,7 +391,8 @@ def detect_state(
     # missing binary (runner.run's contract); any other non-zero is a daemon that is not
     # answering. Querying compose in that state buys a guaranteed failure and a confusing
     # error line, so skip it and report the container state as unknown-hence-not-running.
-    # Only what is read for a person gives its `run` a time limit; the flows wait.
+    # What is read for a person gives its `run` a time limit, and the nightly run gives this one
+    # call its own (`docker_seconds`); the other flows wait.
     no_answer = RunResult(docker_probe.RC_TIMEOUT, "", "")
     limit = {} if docker_seconds is None else {"timeout": docker_seconds}
     info = in_time(lambda: run(["docker", "info"], **limit), no_answer)
