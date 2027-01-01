@@ -350,8 +350,9 @@ to it. Starting the engine doesn't help then. The install that is offered brings
 <a id="emb-21"></a>
 ### EMB-21 — container runtime not reachable
 
-The runtime's daemon didn't answer within the wait window. Start it manually (OrbStack/Docker
-Desktop, `colima start`, or `sudo systemctl start docker`), then re-run.
+The runtime's daemon didn't answer within the wait window: two minutes, or ten in the nightly
+update. Start it manually (OrbStack/Docker Desktop, `colima start`, or
+`sudo systemctl start docker`), then re-run.
 
 **On Linux and WSL2, "Docker is running, but it refuses your user"** is something else: your user
 isn't in the `docker` group yet, which is normal on a fresh install. Add it with

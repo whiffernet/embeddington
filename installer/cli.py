@@ -653,7 +653,36 @@ def _move_due(run, repo_root):
     )
 
 
-def _production_deps(repo_root, args, run=None, note=None, *, propose=None, reading=None):
+def _is_nightly(repo_root, args):
+    """Whether this is the scheduled update of an install: ``--yes`` alone, and nobody waits.
+
+    The line that cron, launchd and Windows run is `cron.update_command`. A person, the app,
+    Claude Code and install.sh (which shows the banner itself) can run the same one, and a first
+    install does too.
+    """
+    from installer.engine import levels
+
+    other = args.update or args.start or args.desktop or args.repair or args.uninstall
+    if not args.yes or other or args.check or args.moved:
+        return False
+    if os.environ.get("EMBEDDINGTON_BANNER_SHOWN"):
+        return False
+    if levels.actor(os.environ, interactive=levels.is_interactive()) != "an unattended run":
+        return False
+    set_up = (repo_root / "consumer" / ".env").exists()
+    return set_up and state.install_recorded(os.environ, Path.home())
+
+
+def _production_deps(
+    repo_root,
+    args,
+    run=None,
+    note=None,
+    *,
+    propose=None,
+    reading=None,
+    nobody_waits=False,
+):
     """The real step functions, partially applied with production wiring.
 
     Args:
@@ -674,6 +703,8 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
         reading: the `installer.engine.reading.Reading` these steps look for, whose limits
             the stores get too (default: none, and the stores may take as long as they need).
             `run` is its context's.
+        nobody_waits: the scheduled update runs these steps (`_is_nightly`). A container runtime
+            that is still starting gets longer then, and one that hangs holds nothing up.
     """
     from consumer import writers
     from embeddington.apply import schema_names
@@ -721,7 +752,8 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
                 raise OSError("stores not readable")
 
             points = entities = emptied = unreadable
-        return state.detect_state(repo_root, run, points, entities, emptied=emptied)
+        limit = {"docker_seconds": docker_ladder.ASK_SECONDS} if nobody_waits else {}
+        return state.detect_state(repo_root, run, points, entities, emptied=emptied, **limit)
 
     def memory_cap():
         return stack.adaptive_memory_cap(stack.container_memory_bytes(run))
@@ -813,6 +845,9 @@ def _production_deps(repo_root, args, run=None, note=None, *, propose=None, read
             assume_yes=assume_yes,
             input_fn=input_fn,
             propose=propose,
+            wait_seconds=docker_ladder.NIGHTLY_WAIT_SECONDS
+            if nobody_waits
+            else docker_ladder.WAIT_SECONDS,
         ),
         "ensure_env": lambda _c: stack.ensure_env_file(
             repo_root / "consumer", memory_cap=memory_cap
@@ -3082,6 +3117,7 @@ def main(
             args,
             runlog.wrap(runner.run, log, redact=redact),
             lambda text: runlog.note(log, text, redact=redact),
+            nobody_waits=_is_nightly(repo_root, args),
         )
 
     if args.check and args.json:
