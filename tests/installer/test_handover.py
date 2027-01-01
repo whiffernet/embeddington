@@ -260,6 +260,10 @@ from installer import stopping
 if "EMBEDDINGTON_UPDATED_FROM" in os.environ:
     print("the new run")
     sys.exit(0)
+# As a terminal starts it. A shell's background job, and all it starts, has Ctrl-C ignored.
+signal.signal(signal.SIGINT, signal.default_int_handler)
+for other in (signal.SIGTERM, signal.SIGHUP):
+    signal.signal(other, signal.SIG_DFL)
 moment, number = sys.argv[1], int(sys.argv[2])
 old = types.ModuleType("installer.cli")
 exec("def main(): pass\\ndef _update_flow(args, work): return work()", vars(old))
