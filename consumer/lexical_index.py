@@ -1,19 +1,14 @@
-"""Consumer-side warm-up twin of the MCP's authoritative chunk_text lazy-ensure.
+"""Builds the lexical index: the ``chunk_text`` payload field and its full-text index.
 
-``mcp/qdrant_client.py``'s ``QdrantSearchClient.ensure_chunk_text`` (async) is the
-per-start authoritative lazy-ensure: every MCP server start probes
-``chunk_text_status`` and, if absent, materializes the ``chunk_text`` payload field
-out of ``_node_content`` and builds its full-text index before the lexical search
-lane is usable. A baseline restore recreates the Qdrant collection from a bare
-vector snapshot, so it always comes back without the field or the index -- the
-first MCP start after a restore would otherwise pay the full ~150k-point
-materialization inline, blocking the first request.
+The install, the updates, an added release and ``embeddington-consume ensure-index`` run this.
+The MCP server only looks at the
+index (``chunk_text_status`` in ``mcp/qdrant_client.py``) and never writes to Qdrant, so while
+the index is missing its lexical search lane stays off, also after a restart.
 
-This module is the SYNC twin, run once at the end of a baseline import (and via the
-standalone ``embeddington-consume ensure-index`` command) so that cost is paid
-during the restore -- already slow, already-awaited-for -- instead of at the first
-MCP request. The REST bodies mirror ``mcp/qdrant_client.py`` exactly; consumer/ must
-not import mcp/ (separate packages, no shared runtime), hence the duplication.
+A baseline restore recreates the Qdrant collection from a bare vector snapshot, so it always
+comes back without the field and the index. They are built at the end of the import (about
+150k points), and on their own by ``embeddington-consume ensure-index``. The status probe
+mirrors the server's: consumer/ must not import mcp/ (separate packages, no shared runtime).
 
 Writes here touch only the consumer's own local Qdrant collection -- never part of
 the published baseline/diff snapshots.
@@ -215,7 +210,7 @@ def ensure_chunk_text_index(
     """Ensure chunk_text exists + is indexed; return the final status.
 
     Run once after a baseline restore (which silently drops both the field and
-    the index) so the first MCP start doesn't pay the materialization cost.
+    the index), so that the MCP server finds it ready.
     Degraded states are never raised by this function itself -- only the probe's
     own transport/status failures are folded into "unavailable" (via
     ``chunk_text_status``); a failure of the materialize or index-create step
@@ -225,8 +220,7 @@ def ensure_chunk_text_index(
     lands a beat later (live-observed race) -- a re-probe run immediately
     after a successful create can still read "absent" even though the
     create genuinely succeeded. The post-create probe is retried briefly
-    (up to 5 times, 0.5s apart) until the status moves off "absent", mirroring
-    ``mcp/qdrant_client.py::QdrantSearchClient.ensure_chunk_text``'s async poll.
+    (up to 5 times, 0.5s apart) until the status moves off "absent".
 
     Args:
         url: Qdrant base URL.

@@ -5,8 +5,9 @@ consume embeddington (as a registered MCP, by importing the modules, or by
 hand-rolling clients against the same data), diff your assumptions against this
 file. It is versioned with the code, so an update keeps it current.
 
-- **Current as of:** `v0.14.53` (embeddington repo line — see `CHANGELOG.md` at
-  the repo root, which is now the git-tag-synced authority going forward).
+- **Which version it describes:** the code it comes with. The version of that code
+  is its git tag, which `embeddington status` shows. A field that came later names
+  the version it came with.
 - Version tags sprinkled through this doc's body (`upstream v0.3.4`,
   `upstream v0.3.5`, `upstream v0.3.7`) predate embeddington's own version
   line — they record when a shape was introduced in the upstream server
@@ -516,12 +517,13 @@ a `lexical` field in the response.
 
 **`chunk_text` index lifecycle:** the field and its full-text index live on
 the consumer's own Qdrant collection — never part of the published
-baseline/diff snapshots. The server ensures it at every start (materializing
-prose into `chunk_text` and building the index if either is missing) and,
-if it isn't `"ready"` yet, lazily re-checks at most once per 60s per process
-on `enrich`/`vector_search` calls — this self-heals after a baseline
-restore, which recreates the collection and always drops both the field and
-the index. States that matter to a caller:
+baseline/diff snapshots. The install, the updates and an added release build them. The MCP server
+never writes to Qdrant: it looks at the index when it starts and, while it isn't
+`"ready"`, again on `enrich`/`vector_search` calls, at most once per 60s per
+process. So it notices a finished index without a restart, but a restart doesn't
+build one. If the warning below stays, run `embeddington update`, which finishes
+what is missing, or only that step: `.venv/bin/embeddington-consume ensure-index`
+in the install folder. States that matter to a caller:
 
 - **`"ready"`** — the lexical lane runs normally; `warnings` carries no
   lexical-degradation entry (from either tool).
@@ -537,16 +539,14 @@ the index. States that matter to a caller:
   degradation only implicitly via a dense-lane-only, possibly shorter
   `results` list. Both gaps are closed: the note is now unconditional and
   explicit on every call, on every return path, for both tools.)
-- **`"unavailable"`** — the startup ensure itself failed (e.g. Qdrant
+- **`"unavailable"`** — the look at the index itself failed (e.g. Qdrant
   unreachable); same degraded (skip + unconditional `warnings` note on both
   tools) behavior as above.
 
-A first-ever `ensure` on a fresh restore materializes the whole corpus
+The first build after a restore covers the whole corpus
 (measured: 152,191/152,194 points in ~3m30s on the reference stack — 3
-no-prose points are excluded by design). Baseline imports pay this cost
-during the restore itself, via the standalone `embeddington-consume
-ensure-index` warm-up, so the first live tool call after an install or
-re-baseline doesn't block on it.
+no-prose points are excluded by design). It is part of the import itself, so no
+tool call waits for it.
 
 ---
 
@@ -564,11 +564,10 @@ _Changelog of shape-affecting releases: upstream v0.3.0 (vector_search collectio
 param), upstream v0.3.4 (edge `source_document` + `source_quote`), upstream
 v0.3.5 (edge `releases` + `extraction_type`; entity `description`→
 `source_documents`+`releases`; node `releases`) — legacy references predating
-embeddington's own version line, see the note under "Current as of" above._
+embeddington's own version line, see the notes at the top._
 
 _embeddington `v0.3.0`: `enrich` response-level `edge_budget` (concept dedup,
 predicate-diversity selection, explicit `truncation`/`suggest`, per-concept
 error scoping, `predicates` filter), server-side `EMBEDDINGTON_MAX_RESPONSE_TOKENS`
 ceiling, `kg_neighbors` explicit `truncation`, entity `degree`. Full details in
-`CHANGELOG.md` (repo root) — that file, plus `pyproject.toml` / git tags, is
-the current, tag-tracked version history going forward._
+`CHANGELOG.md` (repo root)._

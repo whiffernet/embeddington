@@ -759,3 +759,19 @@ def test_preflight_prints_targets_even_when_unreachable(monkeypatch, tmp_path, c
     out = capsys.readouterr().out
     assert "update — targets" in out
     assert args.qdrant_url in _target_line(out, "qdrant")
+
+
+def test_an_index_that_could_not_be_finished_is_one_line_not_a_traceback(monkeypatch, capsys):
+    from consumer import lexical_index
+
+    def _boom(*a, **k):
+        raise lexical_index.LexicalIndexError("scroll failed: 404: no such collection")
+
+    _stub_heavy_deps(monkeypatch)
+    monkeypatch.setattr(cli.updater, "update", _boom)
+
+    assert cli.main(["update"]) == 1
+
+    err = capsys.readouterr().err
+    assert err.startswith("error: ") and "scroll failed: 404" in err
+    assert "run the update again" in err

@@ -248,12 +248,11 @@ with a lexical lane per identifier-like token in the query (`cmdb_rel_ci`,
 `com.snc.discovery`) — ServiceNow queries lean hard on exact table/field/
 plugin names, which is precisely where dense-only retrieval was weakest. The
 lexical lane runs against a **consumer-local** `chunk_text` full-text index
-that the server creates automatically on its own — every server start
-ensures it exists, and the first-ever materialization on a fresh restore
-covers the whole corpus (measured ~152k points in ~3.5 minutes on the
-reference stack); a baseline restore recreates the Qdrant collection from
-scratch and drops it, so `embeddington-consume update`'s baseline-import
-path re-warms it as part of the restore itself, not on your first query.
+that the install and the updates build as part of the import (measured
+~152k points in ~3.5 minutes on the reference stack). The server only looks
+whether it is ready and never writes to Qdrant. If answers keep warning that
+the lexical lane is degraded, run `embeddington update`; restarting the
+server doesn't help.
 The dense lane also drops chunks below a minimum similarity score
 (`EMBEDDINGTON_SCORE_THRESHOLD`, default `0.50`) instead of padding weak
 matches in just to hit `top_k`/`limit` — so both tools can legitimately
