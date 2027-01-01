@@ -61,6 +61,7 @@ from consumer.releases import add as release_add  # noqa: E402
 from consumer.releases.add import AddOps  # noqa: E402
 from consumer.releases.index import parse_index  # noqa: E402
 from installer import (  # noqa: E402
+    background,  # noqa: E402
     claude_step,
     cli,
     cron,
@@ -557,7 +558,7 @@ def demo_machine(machine):
     - the files a release add records (the releases still to add, the KG schema, and that
       releases are held), which print nothing: not written;
     - installer.status's release state: the releases this run added are held;
-    - the run history: not written.
+    - the run history and the lock of a run that is going: not written.
 
     Args:
         machine: the DemoMachine whose answers to give.
@@ -595,6 +596,9 @@ def demo_machine(machine):
         patches.enter_context(mock.patch.object(release_add, "add_release", machine.add_release))
         patches.enter_context(mock.patch.object(pending_adds, "write", lambda *_args: None))
         patches.enter_context(mock.patch.object(history, "record", lambda *_a, **_k: None))
+        patches.enter_context(
+            mock.patch.object(background, "in_front", lambda *_args: contextlib.nullcontext())
+        )
         patches.enter_context(
             mock.patch.object(import_step, "_persist_kg_schema", lambda *_args: None)
         )

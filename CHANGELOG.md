@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- **FIX: an uninstall notices an install in another terminal** (#281). An install, update or repair holds a lock from its start to its end, also outside the background. Beside it, `embeddington uninstall`, `approve`, the app and a second install or update change nothing and say what is running (EMB-94).
 - **FIX: an install from answers says rightly what waits for you** (#274). A step ended as "done" though its change waited in Pending: turning nightly updates back on, a new update time, turning them off, the command on your PATH and Claude Desktop's config. And a run that stopped could say in `embeddington history` that something waited when nothing did.
 - **FIX: the app no longer waits for good for a program that hangs** (#271). When git, `crontab` or another program it asks never answered, a screen could stay empty until you closed the app. Now each question has a time limit, 30 seconds for most, and then the screen says what didn't answer. Settings that couldn't be read show "unknown" and not "off". When closing the app takes a moment because a database is still being asked, the terminal says so.
 - **FIX: you hear about Qdrant's new key also when a run stopped** (#272). An install from before Qdrant had a key gets one, and is told once that a script or dashboard of yours needs it. When the containers couldn't start in that run, or a later step stopped the update, no run ever said so. Now the first one whose containers start does.

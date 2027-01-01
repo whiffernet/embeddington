@@ -1018,6 +1018,10 @@ It can also mean that an install or update is running in the background. The app
 `embeddington approve` and `embeddington uninstall` change nothing beside one.
 `embeddington status` says how it is going, and `embeddington stop --background` stops it.
 
+An install, update or repair in another terminal, in the app or from the nightly schedule counts
+from its first question to its end, and a second one doesn't start beside it. Wait until it has
+ended, or stop it with Ctrl-C in its terminal. One that was killed blocks nothing.
+
 From `install.sh` it means that another one has been downloading and setting up embeddington for
 over 15 minutes. Of two installers started together, only one does that, and the other waits for it.
 Wait until it is done, or stop it with Ctrl-C in its terminal, then re-run. The one that waits also

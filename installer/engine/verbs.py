@@ -466,21 +466,23 @@ def install_answers_verb(args, ctx, *, deps=None):
 
     Returns:
         The result's exit code: 0 done, 3 waiting for a person, 1 failed or an error card
-        (EMB-73 for answers that don't fit the plan).
+        (EMB-73 for answers that don't fit the plan, EMB-94 beside another run).
     """
     failure = None
     quiet = jsonout.stdout_to_stderr() if args.json else contextlib.nullcontext()
     with quiet:
         try:
-            doc, answers = _checked_answers(args, ctx)
-            result = plan.apply_install(
-                ctx,
-                doc,
-                answers,
-                deps=deps,
-                on_step=progress.from_env(ctx.env, now=ctx.now),
-                kept=args.answers == str(background.answers_kept(ctx.state_dir())),
-            )
+            # Held here too: the last steps come after the wizard, which holds it for itself.
+            with background.in_front(ctx.state_dir(), ctx.env, "install"):
+                doc, answers = _checked_answers(args, ctx)
+                result = plan.apply_install(
+                    ctx,
+                    doc,
+                    answers,
+                    deps=deps,
+                    on_step=progress.from_env(ctx.env, now=ctx.now),
+                    kept=args.answers == str(background.answers_kept(ctx.state_dir())),
+                )
         except SetupError as err:
             failure = err
         else:

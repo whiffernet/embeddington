@@ -1949,6 +1949,28 @@ def test_a_second_start_needs_no_embeddington_script(tmp_path, script):
     _answered_at_once(rig, proc, state)
 
 
+@pytest.mark.parametrize("how", ["--answers", "plain"])
+def test_beside_a_run_in_a_terminal_the_launcher_stops_and_touches_nothing(tmp_path, how):
+    rig = _second_start_rig(tmp_path)
+    state = rig.home / ".local" / "share" / "embeddington"
+    lock = _run_lock(state)
+    lock.rename(lock.with_name("terminal.lock"))
+    holder = _HOLD, str(lock.with_name("terminal.lock"))
+    with subprocess.Popen(
+        [sys.executable, "-c", *holder], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    ) as run:
+        assert run.stdout.readline() == "held\n"
+        proc = _whole(rig, "--background") if how == "--answers" else _plain_install(rig, "--yes")
+        run.stdin.close()
+    said = proc.stdout + proc.stderr
+    assert proc.returncode == 1 and "[EMB-94]" in said and "already running" in said
+    assert "Ctrl-C" in said and "stop --background" not in said and "Traceback" not in said
+    if how == "--answers":
+        assert json.loads(proc.stdout)["error"]["code"] == "EMB-94"
+    assert not _pulled(rig)
+    assert _logged(rig, "venv") == _logged(rig, "pip") == _logged(rig, "embeddington") == []
+
+
 def test_the_question_imports_nothing_from_the_folder_it_was_run_in(tmp_path):
     rig = _second_start_rig(tmp_path)
     (rig.root / "consumer").mkdir()

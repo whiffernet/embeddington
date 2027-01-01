@@ -659,6 +659,15 @@ class Bridge:
         return background.going(self.ctx.state_dir())
 
     @_guarded
+    def run_in_front(self) -> str | None:
+        """The install or update that another process runs outside the background, looked at now.
+
+        Returns:
+            One sentence that names it, or None when none is going.
+        """
+        return background.going_in_front(self.ctx.state_dir())
+
+    @_guarded
     def installed(self) -> bool:
         """Whether the install breadcrumb names this clone.
 

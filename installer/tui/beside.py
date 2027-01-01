@@ -1,4 +1,4 @@
-"""What the app says and does beside an install or update that goes on in the background.
+"""What the app says and does beside an install or update that it didn't start itself.
 
 `beside_run` is the one question to ask before something that writes starts: it gives the
 sentence that says why not now, or None. `installer.tui.review` asks it for every approval,
@@ -35,7 +35,7 @@ def background_text(run: dict) -> str:
 
 
 def beside_run(bridge: Any) -> str | None:
-    """Look now whether an install or update goes on in the background.
+    """Look now whether an install or update goes on, in the background or in a terminal.
 
     Only a lock and a small file are read. One may have started since a tab was read, so ask
     this right before the change.
@@ -44,13 +44,13 @@ def beside_run(bridge: Any) -> str | None:
         bridge: The `installer.tui.bridge.Bridge` (or a demo double).
 
     Returns:
-        `background_text` of the run that is going. None when none is, or that can't be told.
+        The sentence about the run that is going. None when none is, or that can't be told.
     """
     try:
         going = bridge.background_run()
+        return bridge.run_in_front() if going is None else background_text(going)
     except BridgeError:
         return None
-    return None if going is None else background_text(going)
 
 
 def ended_text(run: dict) -> str:

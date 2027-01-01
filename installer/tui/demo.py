@@ -90,6 +90,7 @@ class FakeBridge:
         approval_result: What an approved change says it did.
         installed_value: What `installed` answers.
         background_data: What `background_run` answers (None: no run is going).
+        front_data: What `run_in_front` answers (None: no run is going).
         retires_on_value: What `retires_on` answers (None: the feed has no end date).
         findings_data, plan_data, status_data, metrics_data, history_data, cards_data,
         offered_data, logs_data, uninstall_data: The canned answers (tests may replace
@@ -135,6 +136,7 @@ class FakeBridge:
         self.approval_result = "This is the demo: nothing was changed."
         self.installed_value = installed
         self.background_data: dict | None = None
+        self.front_data: str | None = None
         self.retires_on_value: str | None = None
         self.findings_data = list(FINDINGS)
         self.plan_data = copy.deepcopy(PLAN)
@@ -388,6 +390,11 @@ class FakeBridge:
         """The run going in the background: none, unless a test says so."""
         self._call("background_run")
         return copy.deepcopy(self.background_data)
+
+    def run_in_front(self) -> str | None:
+        """The run going in a terminal: none, unless a test says so."""
+        self._call("run_in_front")
+        return self.front_data
 
     def installed(self) -> bool:
         """Whether this clone counts as installed."""
