@@ -246,6 +246,22 @@ def _release_fields(env, home):
     }
 
 
+def install_recorded(env, home):
+    """Whether the state folder says that an install is here: a cursor, or releases.
+
+    Args:
+        env: Environment mapping the state folder is resolved from.
+        home: The user's home directory.
+
+    Returns:
+        True for a single-release install and for one that holds releases, damaged or not.
+    """
+    from consumer.releases import state as release_state
+
+    releases = release_state.state_path(state_paths.resolve_state_dir(env, home))
+    return state_paths.default_cursor_path(env, home).exists() or releases.exists()
+
+
 def _emptied(ask):
     """What ``ask`` says is gone from the stores, or None when that isn't known."""
     try:
@@ -329,6 +345,7 @@ def detect_state(
     find_spec=None,
     disk_usage=shutil.disk_usage,
     docker_case=None,
+    docker_seconds=None,
 ):
     """Detect install state.
 
@@ -347,6 +364,8 @@ def detect_state(
             the container runtime keeps its data (injected in tests).
         docker_case: ``info -> docker_case.Case``, asked only after a failed
             ``docker info`` (default: `docker_case.case_of` for this computer).
+        docker_seconds: limit for ``docker info`` (default: what ``run`` gives it). Out of
+            time reads as a runtime that is there and doesn't answer.
 
     Returns:
         InstallState. Any store error reads as "not populated" — detection must never
@@ -374,7 +393,8 @@ def detect_state(
     # error line, so skip it and report the container state as unknown-hence-not-running.
     # Only what is read for a person gives its `run` a time limit; the flows wait.
     no_answer = RunResult(docker_probe.RC_TIMEOUT, "", "")
-    info = in_time(lambda: run(["docker", "info"]), no_answer)
+    limit = {} if docker_seconds is None else {"timeout": docker_seconds}
+    info = in_time(lambda: run(["docker", "info"], **limit), no_answer)
     docker_present = info.rc != 127
     docker_reachable = info.rc == 0
     case = None
@@ -418,8 +438,7 @@ def detect_state(
         # During a change nobody can say what is missing: it may be on its way.
         known = stores_read and releases["release_health"].change is None
         releases["releases_emptied"] = _emptied(emptied) if known else None
-    legacy_cursor = state_paths.default_cursor_path(env, home).exists()
-    cursor_present = legacy_cursor or releases.get("release_install", False)
+    cursor_present = install_recorded(env, home)
 
     # [CRITIC] NOT find_spec from this process. That tests the wizard's interpreter, not
     # the one .mcp.json launches — and the repo's own `mcp/` directory (no __init__.py)

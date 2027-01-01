@@ -4,6 +4,7 @@
 step are fakes, and the state folder is tmp_path.
 """
 
+import subprocess
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -298,12 +299,19 @@ def test_the_production_steps_can_wait_for_the_stores(tmp_path, monkeypatch):
 # --- how long a run waits for a container runtime that is still starting (issue 300) ------
 
 
-def _docker_wait(tmp_path, monkeypatch, *argv, env=(), terminal=False, missing=None):
+def _docker_wait(
+    tmp_path, monkeypatch, *argv, env=(), terminal=False, missing=None, releases=False
+):
     """The seconds `cli.main` gives the runtime, through its real wiring; nothing is run."""
     night, seen = Night(tmp_path), {}
+    if releases:  # such an install has no cursor file, and a migrate deletes it
+        night.cursor.unlink()
+        held = tmp_path / "state" / "releases" / "state.json"
+        held.parent.mkdir()
+        held.write_text("{}")
     if missing:
         (night.cursor if missing == "cursor" else night.repo / "consumer" / ".env").unlink()
-    for name in ("CLAUDECODE", "EMBEDDINGTON_ACTOR", "XDG_DATA_HOME"):
+    for name in ("CLAUDECODE", "EMBEDDINGTON_ACTOR", "EMBEDDINGTON_BANNER_SHOWN", "XDG_DATA_HOME"):
         monkeypatch.delenv(name, raising=False)
     for name, value in {**night.env, **dict(env)}.items():
         monkeypatch.setenv(name, value)
@@ -331,8 +339,29 @@ def _docker_wait(tmp_path, monkeypatch, *argv, env=(), terminal=False, missing=N
     return seen["wait_seconds"]
 
 
-def test_the_nightly_run_gives_a_starting_runtime_ten_minutes(tmp_path, monkeypatch):
-    assert _docker_wait(tmp_path, monkeypatch, "--yes") == 600
+@pytest.mark.parametrize("releases", [False, True], ids=["one release", "releases"])
+def test_the_nightly_run_gives_a_starting_runtime_ten_minutes(tmp_path, monkeypatch, releases):
+    assert _docker_wait(tmp_path, monkeypatch, "--yes", releases=releases) == 600
+
+
+@pytest.mark.parametrize("nightly, limit", [(True, 30), (False, None)])
+def test_the_nightly_runs_first_look_at_docker_has_a_limit(tmp_path, monkeypatch, nightly, limit):
+    """It comes before the wait, and a docker that hangs would hold the run there."""
+    night, limits = Night(tmp_path), []
+
+    def run(cmd, timeout=None, **_how):
+        if cmd[:2] == ["docker", "info"]:
+            limits.append(timeout)
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        return RunResult(1, "", "")
+
+    for name, value in {**night.env, "HOME": str(tmp_path)}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(cli.stack, "read_password", run)  # so that no store is asked
+    args = cli._build_parser().parse_args(["--yes"])
+    deps = cli._production_deps(night.repo, args, run, nobody_waits=nightly)
+    st = deps["detect_state"](None)
+    assert limits == [limit] and st.docker_present and not st.docker_reachable
 
 
 @pytest.mark.parametrize(
@@ -341,6 +370,7 @@ def test_the_nightly_run_gives_a_starting_runtime_ten_minutes(tmp_path, monkeypa
         (["--yes"], {"terminal": True}),
         (["--yes"], {"env": {"CLAUDECODE": "1"}}),
         (["--yes"], {"env": {"EMBEDDINGTON_ACTOR": "app"}}),
+        (["--yes"], {"env": {"EMBEDDINGTON_BANNER_SHOWN": "1"}}),
         (["--yes"], {"missing": "cursor"}),
         (["--yes"], {"missing": ".env"}),
         (["--yes", "--update"], {}),
@@ -348,8 +378,8 @@ def test_the_nightly_run_gives_a_starting_runtime_ten_minutes(tmp_path, monkeypa
         (["--yes", "--repair"], {}),
         ([], {}),
     ],
-    ids=["terminal", "Claude Code", "app", "no cursor", "no .env", "update", "start", "repair",
-         "no --yes"],
+    ids=["terminal", "Claude Code", "app", "install.sh", "no cursor", "no .env", "update", "start",
+         "repair", "no --yes"],
 )  # fmt: skip
 def test_a_run_somebody_waits_for_keeps_two_minutes(tmp_path, monkeypatch, argv, how):
     assert _docker_wait(tmp_path, monkeypatch, *argv, **how) == 120

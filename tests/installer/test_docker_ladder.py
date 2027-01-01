@@ -788,31 +788,43 @@ def test_the_wait_for_the_daemon_is_said_in_a_log():
     ]
 
 
-def _waits(answer, wait_seconds):
-    """Wait for a runtime that never comes; returns the seconds slept, the limits and the error."""
-    slept, limits = [], []
+def _waits(wait_seconds, *, takes=0, hangs=False):
+    """Wait for a runtime that never comes; each question ``takes`` seconds or hangs.
+
+    Returns:
+        The seconds the wait took, the limit of each question, and the error.
+    """
+    now, limits = [0], []
 
     def run(_cmd, timeout=None, **_how):
         limits.append(timeout)
-        return answer(timeout)
+        now[0] += timeout if hangs else takes
+        if hangs:
+            raise subprocess.TimeoutExpired("docker info", timeout)
+        return RunResult(1, "", "down")
+
+    def sleep(seconds):
+        now[0] += seconds
 
     con = Console(file=io.StringIO(), force_terminal=False, width=200)
     with pytest.raises(errors.SetupError) as caught:
-        docker_ladder._wait_for_daemon(con, run, slept.append, wait_seconds)
-    return sum(slept), limits, caught.value
+        docker_ladder._wait_for_daemon(con, run, sleep, wait_seconds, clock=lambda: now[0])
+    return now[0], limits, caught.value
 
 
 def test_a_docker_that_hangs_while_it_starts_doesnt_hold_the_wait_forever():
-    def hangs(timeout):
-        raise subprocess.TimeoutExpired("docker info", timeout)
+    took, limits, err = _waits(120, hangs=True)
+    assert err.code == "EMB-21" and set(limits) == {30}
+    assert 120 <= took <= 120 + 30 + docker_ladder.POLL_SECONDS
 
-    slept, limits, err = _waits(hangs, 120)
-    assert err.code == "EMB-21" and None not in limits
-    # What the hanging calls took counts: two minutes stay about two minutes.
-    assert 120 <= slept + sum(limits) < 120 + docker_ladder.POLL_SECONDS + max(limits)
+
+@pytest.mark.parametrize("takes", [0, 10, 29])
+def test_the_time_docker_takes_to_say_no_counts_too(takes):
+    took, _limits, _err = _waits(600, takes=takes)
+    assert 600 <= took <= 600 + takes + docker_ladder.POLL_SECONDS
 
 
 @pytest.mark.parametrize("seconds, said", [(120, "120 seconds"), (600, "10 minutes")])
 def test_the_error_says_how_long_it_waited(seconds, said):
-    slept, _limits, err = _waits(lambda _t: RunResult(1, "", "down"), seconds)
-    assert slept == seconds and f"didn't answer within {said}." in err.friendly
+    took, _limits, err = _waits(seconds)
+    assert took == seconds and f"didn't answer within {said}." in err.friendly

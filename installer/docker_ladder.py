@@ -269,11 +269,11 @@ def _wait_for_daemon(
             if info.rc == 0:
                 return
             said = what_it_said(info)
-            waiting.tick(clock() - start)
+            took = clock() - start
+            waiting.tick(took)
             sleep(POLL_SECONDS)
-            waited += POLL_SECONDS
-            if info.rc == docker_probe.RC_TIMEOUT:
-                waited += ASK_SECONDS
+            # The clock counts what docker itself took; where it stands still, the pauses count.
+            waited = max(waited, took) + POLL_SECONDS
     if has_group and refuses_this_user(said):
         seen = diag or docker_probe.DockerDiagnosis(reachable=False)
         now = replace(seen, stderr_tail=docker_probe.stderr_tail(said), timed_out=False)

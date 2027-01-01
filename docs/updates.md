@@ -286,11 +286,15 @@ Each platform has a wrinkle worth knowing:
   [EMB-62](troubleshooting.md#emb-62).
 - **WSL2:** Windows' Task Scheduler runs the update while you are logged in to Windows, and is
   told to run a missed one as soon as it can ([more](#on-wsl2)). The container runtime has to
-  start by itself, and the update gives it ten minutes. For Docker Desktop, turn on **Start Docker Desktop when you sign in to your
+  start by itself. For Docker Desktop, turn on **Start Docker Desktop when you sign in to your
   computer** in its settings, under **General**. Docker Engine inside WSL2 needs `systemd=true`
-  under `[boot]` in `/etc/wsl.conf`, and once `sudo systemctl enable docker`. If WSL2 can't start Windows programs, cron runs it: then WSL2 has to be
-  running at that time, with `systemd=true` under `[boot]` in `/etc/wsl.conf` to start cron.
-  Without that, run `embeddington update` by hand when you want fresh data.
+  under `[boot]` in `/etc/wsl.conf`, and once `sudo systemctl enable docker`. If WSL2 can't
+  start Windows programs, cron runs it: then WSL2 has to be running at that time, with
+  `systemd=true` under `[boot]` in `/etc/wsl.conf` to start cron. Without that, run
+  `embeddington update` by hand when you want fresh data.
+- **Everywhere:** the nightly update gives a container runtime that is still starting ten minutes.
+  If it doesn't answer by then, the run ends with [EMB-21](troubleshooting.md#emb-21), and the
+  next one is the next night's.
 
 ## Moving the install folder
 
