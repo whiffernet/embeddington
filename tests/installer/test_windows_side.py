@@ -121,7 +121,14 @@ def test_a_pc_with_every_claude():
 def test_what_isnt_there_is_none():
     facts = look(windows(), platform="wsl2", env=ENV).facts
     assert facts.claude is facts.claude_script is facts.claude_config is None
-    assert facts.desktop_dirs == ()
+    assert facts.desktop_dirs == facts.desktop_unseen == ()
+
+
+def test_a_folder_that_wasnt_looked_into_is_named():
+    """Otherwise Claude Desktop would read as not installed."""
+    server = [r"\\server\anna\Claude", r"H:\Local\Packages"]
+    facts = look(windows(desktop_unseen=server), platform="wsl2", env=ENV).facts
+    assert facts.desktop_dirs == () and facts.desktop_unseen == tuple(server)
 
 
 def test_silence_is_unknown(hangs):
@@ -463,7 +470,19 @@ def test_a_script_has_as_many_closing_brackets_as_opening_ones(script):
 def test_a_folder_is_touched_only_on_a_local_drive():
     """A mapped drive whose server is away can hang longer than a look may take."""
     script = windows_side.FACTS_SCRIPT
-    assert script.index(".DriveType") < script.index("-ne 'Fixed'") < script.index("[IO.File]")
+    near = script[script.index("function Near") : script.index("function Program")]
+    assert ".DriveType -eq 'Fixed'" in near and "[IO.File]" not in near
+    assert "!(Near $d)){continue}" in script[: script.index("[IO.File]")]
+
+
+def test_claude_desktops_folders_are_touched_only_on_a_local_drive():
+    """A company can keep AppData on a server. What isn't touched is said."""
+    script = windows_side.FACTS_SCRIPT
+    script = script[script.index("$dirs=") :]
+    assert script.startswith("$dirs=@();")
+    for folder in ("$c", "$p"):
+        guard = script.index(f"if(!(Near {folder})){{Say 'desktop_unseen' {folder}}}else")
+        assert guard < script.index("[IO.Directory]")
 
 
 def test_the_drives_script_asks_for_nothing_but_the_drive():

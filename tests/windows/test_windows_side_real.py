@@ -84,7 +84,31 @@ def test_claude_desktops_folders_are_listed(tmp_path):
     assert facts(APPDATA=roaming, LOCALAPPDATA=local).desktop_dirs == (str(packaged),)
     (roaming / "Claude").mkdir(parents=True)
     both = (str(roaming / "Claude"), str(packaged))
-    assert facts(APPDATA=roaming, LOCALAPPDATA=local).desktop_dirs == both
+    found = facts(APPDATA=roaming, LOCALAPPDATA=local)
+    assert (found.desktop_dirs, found.desktop_unseen) == (both, ())
+
+
+def test_claude_desktops_folders_on_a_server_are_named_and_not_looked_into(tmp_path):
+    (tmp_path / "Claude").mkdir()
+    packaged = tmp_path / "Packages" / "Claude_test" / "LocalCache" / "Roaming" / "Claude"
+    packaged.mkdir(parents=True)
+    drive, rest = str(tmp_path)[0], str(tmp_path)[2:]
+    shared = rf"\\localhost\{drive}$" + rest
+    if not os.path.isdir(shared):  # the share is there only for an administrator
+        pytest.skip("this PC doesn't share its drives")
+    found = facts(APPDATA=shared, LOCALAPPDATA=shared)
+    assert found.desktop_dirs == ()
+    assert found.desktop_unseen == (rf"{shared}\Claude", rf"{shared}\Packages")
+    found = facts(APPDATA=shared, LOCALAPPDATA=tmp_path)
+    assert found.desktop_dirs == (str(packaged),)
+    assert found.desktop_unseen == (rf"{shared}\Claude",)
+
+
+def test_claude_desktops_folders_on_a_drive_that_isnt_there_are_named():
+    unused = next(one for one in "QRSTUVWXYZ" if not os.path.exists(f"{one}:\\"))
+    found = facts(APPDATA=rf"{unused}:\gone", LOCALAPPDATA=rf"{unused}:\gone")
+    assert found.desktop_dirs == ()
+    assert found.desktop_unseen == (rf"{unused}:\gone\Claude", rf"{unused}:\gone\Packages")
 
 
 def test_claude_desktops_own_program_isnt_taken_for_claude_code(tmp_path):
