@@ -882,6 +882,42 @@ def test_the_wizard_says_where_to_find_one_that_was_right_already(tmp_path, monk
     assert "Registered as embeddington-local" in con.file.getvalue()
 
 
+# --- a claude of Windows isn't one inside WSL2 (#215) ------------------------------------
+
+WINDOWS_CLAUDE = "/mnt/c/Users/me/AppData/Roaming/npm/claude"
+
+
+def test_windows_claude_is_not_taken_for_one_inside():
+    assert claude_step.linux_claude(lambda _name: WINDOWS_CLAUDE) is None
+    assert claude_step.linux_claude(lambda _name: None) is None
+    inside = "/home/me/.local/bin/claude"
+    assert claude_step.linux_claude(lambda _name: inside) == inside
+
+
+def test_the_wizard_connects_nothing_inside_when_only_windows_has_claude(tmp_path):
+    run = FakeRun()
+    got = claude_step.offer_claude_wiring(
+        console(), run, tmp_path, assume_yes=True, which=lambda _n: WINDOWS_CLAUDE, platform="linux"
+    )
+    assert got.deps == "no-claude" and run.calls == []
+
+
+@pytest.mark.parametrize(
+    "call, answer",
+    [
+        ("registration", None),
+        ("user_scope_present", False),
+        ("register_user_scope", False),
+        ("refresh_user_scope", "absent"),
+    ],
+)
+def test_windows_claude_is_never_run_from_the_path(tmp_path, monkeypatch, call, answer):
+    """It would take the folders of this system for Windows' own."""
+    monkeypatch.setattr(claude_step.shutil, "which", lambda _name: WINDOWS_CLAUDE)
+    run = FakeRun()
+    assert _answers(call, run, tmp_path) == answer and run.calls == []
+
+
 # --- claude never inherits the installer's stdin (#226) --------------------------------
 #
 # install.sh starts the installer with `< /dev/tty`. Claude Code's macOS build exits 1 with

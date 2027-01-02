@@ -35,6 +35,7 @@ from installer import (
     schedule,
     windows_side,
 )
+from installer.claude_step import linux_claude
 from installer.docker_case import runtime_name
 from installer.docker_probe import find_runtimes, installed, rank_runtimes
 from installer.engine import cards, jsonout, paths, reading, settings
@@ -439,7 +440,7 @@ def _questions(ctx, findings, runtimes, *, launcher, install_dir):
     questions.append(_runtime_question(ctx, runtimes))
     if not existing:
         questions.append(_releases_question(ctx))
-    if ctx.which("claude"):
+    if linux_claude(ctx.which):
         questions.append(
             _yes_no(
                 "claude_code",

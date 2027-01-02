@@ -22,6 +22,7 @@ from installer import (
     windows_side,
 )
 from installer import state as install_state
+from installer.claude_step import linux_claude
 from installer.docker_case import runtime_name
 from installer.docker_probe import find_runtimes, rank_runtimes
 from installer.runner import RunResult, TimeoutExpired
@@ -191,7 +192,7 @@ def _existing_install_finding(ctx):
 
 
 def _claude_code_finding(ctx):
-    path = ctx.which("claude")
+    path = linux_claude(ctx.which)
     if path:
         return Finding("claude_code", "Claude Code", OK, "installed", True, {"path": str(path)})
     return Finding("claude_code", "Claude Code", MISSING, "not found", None, {})

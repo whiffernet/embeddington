@@ -24,6 +24,23 @@ from pathlib import Path
 from typing import NamedTuple
 
 from installer import desktop, errors, mcp_clients, mcp_env, runner, ui
+from installer.windows_side import is_windows_program
+
+
+def linux_claude(which=shutil.which) -> str | None:
+    """Where Claude Code is on this system. In WSL2, the one of Windows doesn't count.
+
+    WSL2 puts Windows' Path behind its own, so Linux finds a Claude Code from npm there. What it
+    registers is for Windows, where this system's paths mean nothing; `windows_claude` does that.
+
+    Args:
+        which: `shutil.which`-compatible callable.
+
+    Returns:
+        Its path, or None.
+    """
+    found = which("claude")
+    return None if found is None or is_windows_program(found) else found
 
 
 def offer_claude_wiring(
@@ -74,7 +91,7 @@ def offer_claude_wiring(
     which = shutil.which if which is None else which
     platform = sys.platform if platform is None else platform
     home = Path.home() if home is None else Path(home)
-    has_code = which("claude") is not None
+    has_code = linux_claude(which) is not None
     has_desktop = desktop.detect_desktop(platform=platform, home=home).installed
     if not (has_code or has_desktop):
         console.print(
@@ -585,7 +602,11 @@ def _run_claude(run, argv):
     install.sh starts the installer with ``< /dev/tty``, and Claude Code's macOS build
     exits 1 with "EINVAL: invalid argument, kqueue" when it inherits that. None of these
     commands asks anything, so none of them needs the person's keyboard.
+
+    A ``claude`` of Windows isn't run: for `linux_claude` there is none then.
     """
+    if is_windows_program(shutil.which(argv[0]) or ""):
+        return runner.RunResult(127, "", f"command not found: {argv[0]}")
     return run(argv, stdin_devnull=True)
 
 

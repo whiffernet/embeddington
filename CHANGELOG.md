@@ -4,6 +4,7 @@ Every merge to `main` is released under its own git tag, so new entries stay und
 "Unreleased". `embeddington status` says which version you have, `embeddington news` what is new.
 
 ## Unreleased
+- **FIX: on WSL2, a Claude Code that is only on Windows is no longer taken for one inside Linux** (#215). Linux finds one from npm on Windows' PATH. The installer offered to connect it and registered a path that Windows can't start. Now `embeddington status` and the installer count only a Claude Code inside WSL2.
 - **FIX: on WSL2, the free disk space is that of the Windows drive when less is free there** (#215). Linux shows its virtual disk, which can look far bigger than what is left on the drive that holds it, so an install or a release could start and then fill up Windows. The disk checks, `embeddington check`, `embeddington metrics` and the app now count the smaller of the two, and the checks say "on the Windows drive" when it is that one. [How to get room back](docs/troubleshooting.md#windows-drive).
 - **FIX: on WSL2 without a container runtime, the installer recommends Docker Engine inside Linux** (#215). It called Docker Desktop on Windows the easiest path, and then offered Docker Engine. Docker Desktop still works too.
 - **FIX: a healthy install no longer shows a red `mcp python`** (#171). `embeddington check` and `embeddington status` said that Claude points at another Python when the path went through a linked folder, such as a home folder that is a link.

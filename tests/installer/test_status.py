@@ -245,6 +245,11 @@ def test_claude_not_installed_when_no_binary_on_path(tmp_path):
     assert called == []
 
 
+def test_a_claude_of_windows_is_not_one_inside_wsl2(tmp_path, monkeypatch):
+    monkeypatch.setattr(status.shutil, "which", lambda _name, path=None: "/mnt/c/npm/claude")
+    assert collect(tmp_path)["claude"]["code"] == "not installed"
+
+
 def test_claude_installed_but_not_registered(tmp_path):
     got = collect(tmp_path, path=claude_on_path(tmp_path))
     assert got["claude"]["code"] == "not registered"
