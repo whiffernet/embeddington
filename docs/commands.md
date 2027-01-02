@@ -135,10 +135,11 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   that are Just do it run, the rest wait in Pending (exit 3). `--json` goes with `--plan` or
   `--answers`. Answers that don't match the plan are [EMB-73](troubleshooting.md#emb-73).
   `claude_code`, `claude_desktop`, `windows_claude_code`, `windows_claude_desktop` and
-  `path_entry` are only asked where they apply, which can differ between two shells. An answer to one that isn't asked is left out, and a line of the
-  `receipt` says so. A question without an answer takes its default, except that Claude on Windows
-  (the two `windows_claude_...`, asked in WSL2) is connected only for an answer. After a run with
-  `--background`, a line of the `receipt` names those questions and their defaults.
+  `path_entry` are only asked where they apply, which can differ between two shells. An answer
+  to one that isn't asked is left out, and a line of the `receipt` says so. A question without
+  an answer takes its default, except that Claude on Windows (the two `windows_claude_...`,
+  asked in WSL2) is connected only for an answer. After a run with `--background`, a line of
+  the `receipt` names those questions and their defaults.
   On a finished install, `--answer mode=repair` repairs it without asking anything. Your data
   stays and is brought up to date, as in an update. A held release whose data is gone from your
   stores, or incomplete because its last add stopped, is downloaded again. It is what **Repair** in
@@ -281,8 +282,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   settings, status, pending changes, recent errors, the run journal, the end of the last
   [background run](claude.md#asking-claude-to-install-or-upgrade)'s own output and the
   container logs, and copy its text to the clipboard unless `--no-copy`. Passwords, tokens
-  and keys are masked, your home folder is shown as `~` and your account name as `<user>`.
-  Each recent error says whether an install or update has finished since. The file lands in
+  and keys are masked, your home folder is shown as `~`, your account name as
+  `<user>`, and a network folder of Windows as `<network folder>`. Each recent error says whether an install or update has finished since. The file lands in
   `bundles/` under your [state directory](configuration.md#the-state-directory). Paste it
   into your own Claude. If it can't be written, that's [EMB-74](troubleshooting.md#emb-74).
   Check it before you share it. The masking can't catch:

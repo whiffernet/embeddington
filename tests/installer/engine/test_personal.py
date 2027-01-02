@@ -64,6 +64,59 @@ def test_a_windows_name_with_a_space_is_hidden(text, shown):
     assert personal.hide(shown, JANE) == shown
 
 
+@pytest.mark.parametrize(
+    "text, shown",
+    [
+        ("Debian, user anna, /home/anna/emb", "Debian, user <user>, /home/<user>/emb"),
+        ("Debian, user al, another program", "Debian, user <user>, another program"),
+        ("wsl.exe -d Debian -u al --cd / --exec", "wsl.exe -d Debian -u <user> --cd / --exec"),
+        ('["-d", "Debian", "-u", "al", "--cd"]', '["-d", "Debian", "-u", "<user>", "--cd"]'),
+        (r"\\files\anna\Claude", r"\\<network folder>"),
+        (r"\\files\anna\Claude isn't on a drive", r"\\<network folder> isn't on a drive"),
+        (r"\\files\Anna B\My Claude isn't on it", r"\\<network folder> isn't on it"),
+        (r'"\\\\files\\anna\\Claude", 1', r'"\\\\<network folder>", 1'),
+        (r"\\?\UNC\files\anna\Claude", r"\\<network folder>"),
+        (r'"\\\\?\\UNC\\files\\anna"', r'"\\\\<network folder>"'),
+        (r"\\10.0.0.7\c$\Users\Anna B\x", r"\\<network folder>"),
+        (
+            r"\\wsl.localhost\Debian\home\anna\emb",
+            r"\\wsl.localhost\Debian\home\<user>\emb",
+        ),
+        (r"\\wsl$\Debian\home\anna", r"\\wsl$\Debian\home\<user>"),
+        (
+            r'"\\\\wsl.localhost\\Debian\\home\\anna\\emb"',
+            r'"\\\\wsl.localhost\\Debian\\home\\<user>\\emb"',
+        ),
+        (
+            r"\\?\UNC\wsl.localhost\Debian\home\anna\x",
+            r"\\?\UNC\wsl.localhost\Debian\home\<user>\x",
+        ),
+        (r"\\?\C:\Users\Anna B\x", r"\\?\C:\Users\<user>\x"),
+    ],
+)
+def test_another_account_and_a_network_folder_are_hidden(text, shown):
+    assert personal.hide(text, JANE) == shown
+    assert personal.hide(shown, JANE) == shown
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "the user has, as said, no access",
+        "the container runs as user root, which is fine",
+        "Debian, user root, /srv/emb",
+        "no user named, /srv/emb",
+        r"\\wsl.localhost\Debian\srv\emb",
+        r"\\.\pipe\docker_engine",
+        r'"C:\\tools\\claude.exe"',
+        r'"one\\ntwo\\nthree"',
+        "https://files/anna/Claude",
+    ],
+)
+def test_ordinary_sentences_and_local_paths_stay(text):
+    assert personal.hide(text, JANE) == text
+
+
 def test_a_home_that_starts_another_path_is_not_cut_in_the_middle():
     person = personal.Person(homes=("/srv/jan",), names=())
     assert personal.hide("/srv/janet/x /srv/jan/x /srv/jan", person) == "/srv/janet/x ~/x ~"

@@ -896,8 +896,11 @@ def _production_deps(
         ),
         "run_import": run_import,
         "proof_of_life": proof,
-        "claude_wiring": lambda console, assume_yes, input_fn: claude_step.offer_claude_wiring(
-            console, run, repo_root, assume_yes=assume_yes, input_fn=input_fn
+        # `how`: what a run from answers asks of `offer_claude_wiring` in WSL2.
+        "claude_wiring": lambda console, assume_yes, input_fn, **how: (
+            claude_step.offer_claude_wiring(
+                console, run, repo_root, assume_yes=assume_yes, input_fn=input_fn, **how
+            )
         ),
         "ensure_claude_wiring": lambda console: claude_step.ensure_claude_wiring(
             console, run, repo_root
@@ -1119,19 +1122,34 @@ def _claude_receipt(wiring):
     return "\n".join([_claude_line(wiring), *_windows_lines(wiring.windows)])
 
 
-_WINDOWS_CODE_RECEIPT = {
-    "registered": "connected, in every directory",
-    "current": "connected already",
-    "declined": f"not connected (to add it later, run: {windows_claude.LATER})",
-    "by-hand": "not connected: run the two lines above in Windows",
-    "failed": "not connected: run the two lines above in Windows",
-}
-_WINDOWS_DESKTOP_RECEIPT = {
-    "config": "in its config file; open Claude Desktop again to load it",
-    "current": "connected already",
-    "declined": f"not connected (to add it later, run: {desktop.OFFER_COMMAND})",
-    "failed": "not connected: see the error above",
-}
+def _windows_words(outcome, why, *, by_hand, again):
+    """What became of one Claude on Windows, or None for one that isn't there.
+
+    Args:
+        outcome: ``Offered.code`` or ``Offered.desktop``.
+        why: ``Offered.why``.
+        by_hand: What to say when it couldn't be connected.
+        again: The arguments of `embeddington-setup` that offer it again.
+    """
+    broken = {
+        windows_claude.SERVER: "the server check failed, see EMB-52 above",
+        windows_claude.PACKAGES: "the server's packages couldn't be installed, see EMB-51 above",
+    }.get(why)
+    later = windows_claude.later(*again)
+    if outcome == "current":
+        return f"connected already, but {broken}" if broken else "connected already"
+    if outcome == "held" and broken:
+        return f"not connected, because {broken}. Once the server works, {later}"
+    if outcome == "held" and why == windows_claude.UNATTENDED:
+        return f"not connected, because that takes your yes. To connect it, {later}"
+    return {
+        "registered": "connected, in every directory",
+        "config": "in its config file; open Claude Desktop again to load it",
+        "declined": f"not connected, as you chose. To connect it later, {later}",
+        "held": f"not connected, as you chose. To connect it later, {later}",
+        "by-hand": by_hand,
+        "failed": by_hand,
+    }.get(outcome)
 
 
 def _windows_lines(offered):
@@ -1139,12 +1157,23 @@ def _windows_lines(offered):
     if offered is None:
         return []
     if offered.unseen:
-        return [f"  Windows:   not looked at ({offered.unseen}): see above"]
-    said = (
-        (windows_claude.CODE, _WINDOWS_CODE_RECEIPT.get(offered.code)),
-        (windows_claude.DESKTOP, _WINDOWS_DESKTOP_RECEIPT.get(offered.desktop)),
+        return [f"  Windows:   {escape(windows_claude.silence_line(offered.unseen))}"]
+    code = _windows_words(
+        offered.code,
+        offered.why,
+        by_hand="not connected: in Windows, run what is shown above",
+        again=(),
     )
-    return [f"  Windows:   {name}: {words}" for name, words in said if words]
+    on_desktop = _windows_words(
+        offered.desktop,
+        offered.why,
+        by_hand="not connected: see the error above",
+        again=("--desktop",),
+    )
+    said = ((windows_claude.CODE, code), (windows_claude.DESKTOP, on_desktop))
+    lines = [f"{name}: {words}" for name, words in said if words]
+    lines += [f"{says}." for says in offered.folders]
+    return [f"  Windows:   {escape(line)}" for line in lines]
 
 
 def _claude_line(wiring):
@@ -1160,6 +1189,8 @@ def _claude_line(wiring):
         return "  Claude:    skipped (re-run embeddington-setup to wire it up later)"
     if wiring.deps == "failed":
         return "  Claude:    dependency install failed — see EMB-51 above"
+    if wiring.verify in ("missing-tools", "handshake-timeout"):  # it did start
+        return f"  Claude:    server check failed ({wiring.verify}) — see EMB-52 above"
     if wiring.verify != "verified":
         return f"  Claude:    server didn't start ({wiring.verify}) — see EMB-52 above"
     if wiring.registration in ("registered", "refreshed", "current"):

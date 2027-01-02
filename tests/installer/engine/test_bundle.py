@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 import pytest
 
 from installer import background, command, runlog
-from installer.engine import bundle, cards, history, jsonout, verbs
+from installer.engine import bundle, cards, findings, history, jsonout, personal, verbs
 from installer.errors import SetupError
 from installer.runner import RunResult
 from tests import test_install_sh as shared
@@ -258,6 +258,23 @@ def test_a_home_folder_with_an_accent_is_hidden_inside_json_too(ctx_factory, tmp
     cards.record(ctx.state_dir(), SetupError("EMB-32", "x", f"See {home}/a"), flow="install")
     out = build(ctx)
     assert "canaryjos" not in out and "See ~/a" in out
+
+
+def test_the_bundle_hides_another_account_and_a_network_folder(ctx_factory, monkeypatch):
+    """The person sees both in full on the screen; a public issue doesn't get them."""
+    share = r"\\canaryserver\canaryanna\Claude"
+    wsl = r"\\wsl.localhost\Debian\home\canaryanna\emb"
+    found = findings.Finding(
+        "windows_claude_code", "Claude Code on Windows", "OK", f"installed; {share} isn't here",
+        True, {"entry": "Debian, user canaryanna, /home/canaryanna/emb", "path": share, "at": wsl},
+    )  # fmt: skip
+    monkeypatch.setattr(bundle, "collect_findings", lambda _ctx: [found])
+    ctx = make_ctx(ctx_factory)
+    out = bundle.build_bundle(ctx)
+    assert "canaryanna" not in out and "canaryserver" not in out
+    assert "Debian, user <user>, /home/<user>/emb" in out and "wsl.localhost" in out
+    who = personal.person(ctx)
+    assert bundle._hide_person(out, who) == out
 
 
 def test_a_secret_that_holds_the_account_name_is_still_hidden_whole(ctx_factory, tmp_path):

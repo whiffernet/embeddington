@@ -18,7 +18,7 @@ from pathlib import Path, PurePath, PureWindowsPath
 
 from rich.markup import escape
 
-from installer import desktop, mcp_env, ui, windows_side
+from installer import desktop, mcp_env, path_shim, ui, windows_side
 from installer.desktop import DESKTOP_KEY as NAME
 from installer.errors import SetupError
 from installer.mcp_clients import is_gone, same_folder
@@ -360,26 +360,35 @@ def connect_shown(run, seen, repo_root, shown, **where) -> tuple[str, Entry]:
     return ("failed" if done in ("other", "registered") else done), now
 
 
-def hand_lines(repo_root, seen, entry, **where) -> list[str]:
+def hand_lines(repo_root, seen, entry, *, before=None, **where) -> list[str]:
     """How a person connects Claude Code on Windows without us, line by line.
 
     Args:
         repo_root: The clone root.
         seen: What `windows_side.look` came to, with a place.
         entry: The `Entry` that is there now.
+        before: The one that was there before we tried.
         **where: ``env`` and ``home``, as for `words`.
 
     Returns:
-        A heading, `by_hand`'s lines, and what the first of them does.
+        A heading, `by_hand`'s lines, and what the first of them does. When our try has removed
+        the entry and added none, that first, and only the line that adds one.
     """
+    heading = "In Windows, open Command Prompt and run:"
+    lines = [f"  {line}" for line in by_hand(repo_root, seen.place, **where)]
+    if before is not None and before.whose in (OURS, OTHER) and entry.whose == ABSENT:
+        gone = (
+            f"The old {NAME} entry ({before.says}) is gone: I removed it, but couldn't add the new "
+            "one. The command below puts one back, for this embeddington."
+        )
+        return [gone, heading, lines[-1]]
     first = f"The first line removes the old {NAME} entry. If there is none, it says so: go on."
     if entry.whose == UNREADABLE:
         first = (
             f"I couldn't see what is there now ({entry.says}). The first line removes whatever "
             f"has the name {NAME}."
         )
-    lines = by_hand(repo_root, seen.place, **where)
-    return ["In Windows, open Command Prompt and run:", *(f"  {line}" for line in lines), first]
+    return [heading, *lines, first]
 
 
 # --- Claude Desktop ------------------------------------------------------------------------
@@ -651,8 +660,23 @@ def remove_desktop(run, seen, repo_root, *, now, **where) -> list[Path]:
 # --- what is there, and the questions ------------------------------------------------------
 
 CODE, DESKTOP = "Claude Code on Windows", "Claude Desktop on Windows"
-LATER = "embeddington-setup --repair"
 _NOT_THERE = ("not-offered", "not-offered")
+# Why nothing was connected, for `Offered.why`.
+SERVER, PACKAGES, CHOSEN, UNATTENDED = "server", "packages", "chosen", "unattended"
+
+
+def later(*args, env=None) -> str:
+    """How a person connects Claude on Windows another time, as the end of a sentence.
+
+    Args:
+        *args: What `embeddington-setup` is run with (default: ``--repair``).
+        env: The environment whose PATH counts (default: this process's).
+
+    Returns:
+        It says which terminal, as other messages send a person to Windows' Command Prompt.
+    """
+    command = path_shim.setup_command(*(args or ("--repair",)), env=env)
+    return f"run in your Linux (WSL2) terminal: {command}"
 
 
 @dataclass(frozen=True)
@@ -666,7 +690,7 @@ class Found:
             can't be read, else somebody else's, else one that isn't right.
         path: The program, for Claude Code.
         by_script: Whether Claude Code is npm's, which Linux can't run.
-        unseen: What wasn't looked into beside ``entry``, in the words of `Entry.says`.
+        unseen: Claude Desktop's folders that weren't looked into, in the words of `Entry.says`.
     """
 
     name: str
@@ -682,14 +706,20 @@ class Offered:
     """What came of offering both, for the receipt.
 
     Attributes:
-        code: registered | current | declined | by-hand | failed | not-offered.
-        desktop: config | current | declined | failed | not-offered.
+        code: registered | current | declined | by-hand | failed | held | not-offered. "held" is
+            one that is there and wasn't asked about, and "not-offered" one that isn't there.
+        desktop: config | current | declined | failed | held | not-offered.
         unseen: Why Windows couldn't be looked at, else empty.
+        why: For "held", and for "current" where the server failed: SERVER, PACKAGES, CHOSEN or
+            UNATTENDED.
+        folders: `Found.unseen` of Claude Desktop.
     """
 
     code: str
     desktop: str
     unseen: str = ""
+    why: str = ""
+    folders: tuple[str, ...] = ()
 
 
 def find(run, seen, repo_root, **where) -> tuple[Found, Found]:
@@ -722,7 +752,8 @@ def _found_desktop(configs):
     entries = [config.entry for config in configs if config.plan]
     if not entries:
         if unseen:
-            return Found(DESKTOP, None, Entry(UNREADABLE, False, "; ".join(unseen)))
+            entry = Entry(UNREADABLE, False, "; ".join(unseen))
+            return Found(DESKTOP, None, entry, unseen=unseen)
         return Found(DESKTOP, False, _NONE)
     order = (UNREADABLE, OTHER, ABSENT, OURS)
     worst = min(entries, key=lambda entry: (order.index(entry.whose), entry.right))
@@ -753,19 +784,60 @@ def question(found) -> str:
     return f"{name} has another program under the name {NAME}. Use this embeddington instead?"
 
 
-def silence_line(unseen) -> str:
+def beforehand(found) -> str:
+    """What a person should know before they say yes, where a yes doesn't connect by itself.
+
+    Args:
+        found: A `Found` that is there.
+
+    Returns:
+        Part of a sentence, or an empty text.
+    """
+    if found.entry.whose == UNREADABLE and found.name == DESKTOP:
+        return f"{found.entry.says}, so the install can't change it, and shows you what to do"
+    if found.entry.whose == UNREADABLE:
+        return f"{found.entry.says}, so the install can only show you how to do it yourself"
+    if found.by_script:
+        return "the install can't change this one itself, and shows you two lines to run"
+    return ""
+
+
+def held(both, why) -> Offered:
+    """The `Offered` of a run that didn't get to ask.
+
+    Args:
+        both: What `find` returned.
+        why: SERVER, PACKAGES, CHOSEN or UNATTENDED.
+
+    Returns:
+        An `Offered` that has what is there.
+    """
+    code, found = both
+    if code.there is None:
+        return Offered(*_NOT_THERE, unseen=code.entry.says)
+    ends = (
+        "current" if one.entry.right else "held" if one.there else "not-offered" for one in both
+    )
+    return Offered(*ends, why=why, folders=found.unseen)
+
+
+def silence_line(unseen, env=None) -> str:
     """What is said when Windows couldn't be looked at.
 
     Args:
         unseen: Why, as in ``Entry.says``.
+        env: As for `later`.
 
     Returns:
-        One line.
+        One line. It can hold ``[``, which rich takes for markup.
     """
-    return (
-        f"{unseen}, so I couldn't look for Claude there. To connect it later, run in a terminal: "
-        f"{LATER}"
-    )
+    so = f"{unseen}, so I couldn't look for Claude there."
+    if unseen == _UNSEEN["no-windows"].says:
+        return (
+            f"{so} WSL2 has a setting for that in /etc/wsl.conf: take away enabled=false under "
+            f"[interop] and restart Windows. Then {later(env=env)}"
+        )
+    return f"{so} To connect it later, {later(env=env)}"
 
 
 def offer(
@@ -798,12 +870,11 @@ def offer(
         _say(console, silence_line(says))
         return Offered(*_NOT_THERE, says)
     where = {"env": ctx.env, "home": home or ctx.home} if ctx else {"home": home}
-    found, _desktop = find(run, seen, repo_root, **where)
+    found, on_desktop = find(run, seen, repo_root, **where)
     code = _offer_code(console, run, seen, repo_root, input_fn, found, **where)
     how = {"platform": platform, "input_fn": input_fn, "now": now}
-    return Offered(
-        code, offer_desktop(console, run, repo_root, **how, seen=seen, ctx=ctx, home=home)
-    )
+    done = offer_desktop(console, run, repo_root, **how, seen=seen, ctx=ctx, home=home)
+    return Offered(code, done, folders=on_desktop.unseen)
 
 
 def _say(console, *lines):
@@ -830,8 +901,12 @@ def _offer_code(console, run, seen, repo_root, input_fn, found, **where):
         if found.entry.right:
             console.print(f"[green]✓[/green] {CODE} already has embeddington.")
             return "current"
-        runs = " ".join(words(repo_root, seen.place, **where))
-        _say(console, f"{CODE} would get one entry, {NAME}, that runs:", f"  {runs}")
+        known = beforehand(found)
+        if known:
+            _say(console, f"{CODE}: {known}.")
+        else:
+            runs = " ".join(words(repo_root, seen.place, **where))
+            _say(console, f"{CODE} would get one entry, {NAME}, that runs:", f"  {runs}")
         if not _ask(console, found, input_fn):
             return "declined"
         shown = found.entry if found.entry.whose == OTHER else None
@@ -843,8 +918,9 @@ def _offer_code(console, run, seen, repo_root, input_fn, found, **where):
             break
         _say(console, f"The {NAME} entry of {CODE} has changed meanwhile, so I left it alone.")
         found = replace(found, entry=entry)
-    _say(console, f"I couldn't connect {CODE} myself.")
-    _say(console, *hand_lines(repo_root, seen, entry, **where))
+    if not known:
+        _say(console, f"I couldn't connect {CODE} myself.")
+    _say(console, *hand_lines(repo_root, seen, entry, before=found.entry, **where))
     return done
 
 
@@ -888,6 +964,8 @@ def offer_desktop(
         console.print(f"[green]✓[/green] {DESKTOP} already has embeddington.")
         _say(console, *pending.left_out(ctx, kind, {}))
         return "current"
+    if known := beforehand(found):
+        _say(console, f"{DESKTOP}: {known}.")
     if not _ask(console, found, input_fn):
         return "declined"
     try:

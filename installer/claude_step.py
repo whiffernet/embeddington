@@ -77,6 +77,8 @@ def offer_claude_wiring(
     sleep=None,
     now=None,
     http_post=None,
+    windows=True,
+    handshake=False,
 ):
     """Install the server's deps once, prove it starts, then offer each Claude found.
 
@@ -105,6 +107,9 @@ def offer_claude_wiring(
         now: zero-argument callable returning an aware datetime (default: UTC now).
         http_post: runner.http_post-compatible callable that asks the search model
             (default: that one).
+        windows: False leaves Claude on Windows out, for a caller that connects it itself.
+        handshake: Whether the server must also pass `smoke_test_server` before anything is said
+            to work or registered. It always must before an offer about Windows.
 
     Returns:
         WiringResult describing each part of the outcome.
@@ -114,17 +119,23 @@ def offer_claude_wiring(
     home = Path.home() if home is None else Path(home)
     has_code = linux_claude(which) is not None
     has_desktop = desktop.detect_desktop(platform=platform, home=home).installed
-    seen, on_windows, unconnected, unseen = None, [], [], ""
-    if platform == "wsl2":
+    both, on_windows, unconnected, unseen = None, [], [], ""
+    if platform == "wsl2" and windows:
         console.print("[dim]Looking for Claude on Windows.[/dim]")
         seen = windows_side.look(run, platform=platform)
         both = windows_claude.find(run, seen, repo_root, home=home)
         on_windows = [one.name for one in both if one.there]
         unconnected = [one.name for one in both if one.there and not one.entry.right]
         unseen = "" if seen.facts else both[0].entry.says
-    if not (has_code or has_desktop or on_windows) and unseen:
-        console.print(windows_claude.silence_line(unseen), style="dim", markup=False)
-        return WiringResult("no-claude", "not-run", "not-offered", windows=_no_offer(unseen))
+
+    def held(why):
+        return None if both is None else windows_claude.held(both, why)
+
+    if not (has_code or has_desktop or on_windows) and both and both[1].there is None:
+        folders = [f"{says}." for says in both[1].unseen]
+        for line in folders or [windows_claude.silence_line(unseen)]:
+            console.print(line, style="dim", markup=False, soft_wrap=True)
+        return WiringResult("no-claude", "not-run", "not-offered", windows=held(""))
     if not (has_code or has_desktop or on_windows):
         console.print(
             "[dim]Neither Claude Code nor Claude Desktop is installed here, so there is "
@@ -133,16 +144,20 @@ def offer_claude_wiring(
         )
         return WiringResult("no-claude", "not-run", "not-offered")
     if assume_yes and unseen:
-        console.print(windows_claude.silence_line(unseen), style="dim", markup=False)
+        line = windows_claude.silence_line(unseen)
+        console.print(line, style="dim", markup=False, soft_wrap=True)
     if assume_yes and unconnected:
-        # An answered run has asked about Windows already, and connects it after this step.
         console.print(
-            f"[dim]{_listed(unconnected)}: connected only with your yes. To connect later, run in "
-            f"a terminal: {windows_claude.LATER}[/dim]"
+            f"{_listed(unconnected)}: connected only with your yes. To connect later, "
+            f"{windows_claude.later()}",
+            style="dim",
+            markup=False,
+            soft_wrap=True,
         )
     if assume_yes and not has_code:
         if on_windows:
-            return WiringResult("skipped", "not-run", "not-offered", windows=_no_offer(unseen))
+            on = held(windows_claude.UNATTENDED)
+            return WiringResult("skipped", "not-run", "not-offered", windows=on)
         # Claude Desktop is wired only with someone at the keyboard, so an unattended run
         # has nothing to install the server's dependencies for.
         console.print(
@@ -160,7 +175,8 @@ def offer_claude_wiring(
         assume_yes=assume_yes,
         input_fn=input_fn,
     ):
-        return WiringResult("skipped", "not-run", "not-offered")
+        on = held(windows_claude.CHOSEN)
+        return WiringResult("skipped", "not-run", "not-offered", windows=on)
 
     if mcp_env.ensure_mcp_env(run, repo_root) == "failed":
         error = errors.SetupError(
@@ -169,15 +185,22 @@ def offer_claude_wiring(
             _install_by_hand(repo_root),
         )
         ui.show_error(console, error)
-        return WiringResult("failed", "not-run", "not-offered", error=error)
+        on = held(windows_claude.PACKAGES)
+        return WiringResult("failed", "not-run", "not-offered", error=error, windows=on)
 
     wake_search_model(console, runner.http_post if http_post is None else http_post)
     verify_status, detail = verify_mcp_server(run, repo_root)
+    # A Windows that is silent now may answer by the time it is asked again.
+    handshake = handshake or (not assume_yes and bool(on_windows or unseen))
+    if verify_status == "verified" and handshake:
+        status, detail = smoke_test_server(run, repo_root)
+        verify_status = "verified" if status == "ok" else status
     if verify_status != "verified":
         # Shown, never raised: a server that won't start costs the user nothing they
         # already had, and the data update that preceded this is worth keeping.
         ui.show_error(console, mcp_verification_error(verify_status, detail, repo_root=repo_root))
-        return WiringResult("installed", verify_status, "not-offered")
+        on = held(windows_claude.SERVER)
+        return WiringResult("installed", verify_status, "not-offered", windows=on)
 
     console.print("\n[green]✓[/green] MCP server verified — it starts and answers.")
     registration = "no-cli"
@@ -218,35 +241,15 @@ def offer_claude_wiring(
             sleep=time.sleep if sleep is None else sleep,
             now=(lambda: datetime.now(timezone.utc)) if now is None else now,
         )
-    windows = None
-    if seen is not None:
-        windows = _no_offer(unseen)
-        if not assume_yes:
-            check = bool(on_windows or unseen)  # one that is silent now may answer later
-            windows = _offer_windows(
-                console, run, repo_root, platform, input_fn, now, home, check=check
-            )
-    return WiringResult("installed", verify_status, registration, desktop_result, windows=windows)
-
-
-def _no_offer(unseen=""):
-    """The `windows_claude.Offered` of a run that connected nothing there."""
-    return windows_claude.Offered("not-offered", "not-offered", unseen)
-
-
-def _offer_windows(console, run, repo_root, platform, input_fn, now, home, *, check):
-    """`windows_claude.offer`, once the server has passed the check that Claude Desktop needs.
-
-    It looks at Windows again: the packages and the checks can have taken minutes.
-    """
-    if check:
-        error = mcp_verification_error(*smoke_test_server(run, repo_root), repo_root=repo_root)
-        if error is not None:
-            ui.show_error(console, error)
-            return _no_offer()
-    at = datetime.now(timezone.utc) if now is None else now()
-    how = {"platform": platform, "input_fn": input_fn, "now": at, "home": home}
-    return windows_claude.offer(console, run, repo_root, **how)
+    on = held(windows_claude.UNATTENDED)
+    if both and handshake and not assume_yes:
+        # It looks at Windows again: the packages and the checks can have taken minutes.
+        at = datetime.now(timezone.utc) if now is None else now()
+        how = {"platform": platform, "input_fn": input_fn, "now": at, "home": home}
+        on = windows_claude.offer(console, run, repo_root, **how)
+    return WiringResult(
+        "installed", verify_status, registration, desktop_result, windows=on, handshake=handshake
+    )
 
 
 def _by_hand(repo_root, *parts):
@@ -378,14 +381,16 @@ def _no_desktop_in_windows(console, run, repo_root, platform, home):
     if found.there is None:
         console.print(
             f"I couldn't look for Claude Desktop on Windows: {found.entry.says}. If it is "
-            f"installed there, try again later: {desktop.OFFER_COMMAND}",
+            f"installed there, later {windows_claude.later('--desktop')}",
             markup=False,
             soft_wrap=True,
         )
         return desktop.DesktopResult("failed", False)
     console.print(
-        "Claude Desktop isn't installed on Windows. Install it there, open it once, then run "
-        f"{desktop.OFFER_COMMAND} again."
+        "Claude Desktop isn't installed on Windows. Install it there, open it once, then "
+        f"{windows_claude.later('--desktop')}",
+        markup=False,
+        soft_wrap=True,
     )
     return desktop.DesktopResult("not-installed", False)
 
@@ -901,5 +906,7 @@ class WiringResult:
     desktop: "desktop.DesktopResult | None" = None
     # Why the server's packages couldn't be installed (EMB-51), when they couldn't.
     error: "errors.SetupError | None" = None
-    # What came of each Claude on Windows; None outside WSL2, and before the server verified.
+    # What came of each Claude on Windows; None outside WSL2, and where it was left out.
     windows: windows_claude.Offered | None = None
+    # Whether "verified" includes the handshake of `smoke_test_server`.
+    handshake: bool = False

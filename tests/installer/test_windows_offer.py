@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 from rich.console import Console
 
-from installer import claude_step, cli, desktop, runner, windows_claude, windows_side
+from installer import claude_step, cli, desktop, path_shim, runner, windows_claude, windows_side
 from installer.engine import context, pending
 from installer.runner import RunResult, TimeoutExpired
 from installer.windows_side import Place
@@ -22,6 +22,7 @@ NOW = datetime(2027, 1, 1, 12, 0, tzinfo=timezone.utc)
 HERE = Place("Ubuntu-24.04", "tester")
 DESKTOP_DIR = rf"{PROFILE}\AppData\Roaming\Claude"
 FILE = "claude_desktop_config.json"
+SHARE = r"\\files\anna\Claude"
 OLDER = {"type": "stdio", "command": "/home/me/emb/.mcp-venv/bin/python",
          "args": ["/home/me/emb/mcp/server.py"]}  # fmt: skip
 
@@ -223,6 +224,54 @@ def test_what_did_not_work_is_shown_for_command_prompt(tmp_path, clone):
         assert f"  {line}\n" in said  # in one piece, to be copied
 
 
+def test_a_replacement_that_fails_says_that_the_old_entry_is_gone(tmp_path, clone):
+    run = Machine(tmp_path, theirs(), desktop=False, broken=9)
+    got, said = offered(run, clone, "y")
+    assert got.code == "failed" and NAME not in run.servers
+    assert "entry (Ubuntu-22.04, user me, /home/me/emb) is gone" in said and "puts one back" in said
+
+
+@pytest.mark.parametrize("script", [True, False])
+def test_what_it_cannot_do_is_said_before_the_question(tmp_path, clone, script):
+    run = Machine(tmp_path, desktop=False, script=script)
+    if not script:
+        run.settings.write_text("{broken")
+    _got, said = offered(run, clone, "y")
+    before, after = said.split("[Y/n]")
+    words = "shows you two lines to run" if script else "only show you how to do it yourself"
+    assert words in before and "would get" not in before and "I couldn't connect" not in after
+
+
+def test_a_desktop_file_it_cannot_read_is_said_before_the_question(tmp_path, clone):
+    run = Machine(tmp_path, code=False)
+    run.file.write_text("{broken")
+    _got, said = offered(run, clone, "y")
+    assert "so the install can't change it, and shows you what to do" in said.split("[Y/n]")[0]
+
+
+def test_where_linux_cannot_start_windows_programs_the_setting_is_named(tmp_path, clone):
+    run = Machine(tmp_path)
+    run.windows.answer = OSError(8, "Exec format error")
+    got, said = offered(run, clone)
+    assert got.unseen == "Linux can't start Windows programs here", got
+    assert "/etc/wsl.conf" in said and "[interop]" in said and "restart Windows" in said
+    came = claude_step.WiringResult("no-claude", "not-run", "not-offered", windows=got)
+    shown = paper()
+    shown.print(cli._claude_receipt(came))
+    assert "[interop]" in shown.file.getvalue()
+
+
+def test_the_command_has_its_full_path_until_the_shell_finds_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert windows_claude.later().endswith("/embeddington-setup --repair")
+    assert "in your Linux (WSL2) terminal: /" in windows_claude.later()
+    monkeypatch.setattr(path_shim, "_shell_finds_us", lambda _env: True)
+    setup = tmp_path / "embeddington-setup"
+    setup.write_text("#!/bin/sh\n")
+    setup.chmod(0o755)
+    assert windows_claude.later().endswith("terminal: embeddington-setup --repair")
+
+
 def test_npms_claude_is_done_by_hand(tmp_path, clone):
     got, said = offered(Machine(tmp_path, desktop=False, script=True), clone, "y")
     assert got.code == "by-hand" and "In Windows, open Command Prompt and run:" in said
@@ -292,8 +341,72 @@ def test_a_server_that_fails_its_check_is_not_offered(tmp_path, clone):
     run = Machine(tmp_path)
     run.smoke = RunResult(1, "", "boom")
     got, said = wire(run, clone, tmp_path, "y")
-    assert got.windows.code == "not-offered" and run.verbs() == [] and not run.file.exists()
-    assert "EMB-" in said
+    assert run.verbs() == [] and not run.file.exists()
+    receipt = cli._claude_receipt(got)
+    assert "EMB-52" in said and "verified" not in said + receipt
+    for name in ("Claude Code on Windows", "Claude Desktop on Windows"):
+        assert f"{name}: not connected, because the server check failed, see EMB-52" in receipt
+    assert "Once the server works, run in your Linux (WSL2) terminal: " in receipt
+
+
+def test_nor_is_a_claude_code_inside_linux_then(tmp_path, clone):
+    run = Machine(tmp_path)
+    run.smoke = RunResult(1, "", "boom")
+    got, said = wire(run, clone, tmp_path, "y", inside=True)
+    assert "verified" not in said + cli._claude_receipt(got)
+    assert not [cmd for cmd in run.ran if cmd[0] == "claude" and "add" in cmd]
+
+
+class Broken(Machine):
+    """A machine on which the command that ``fails`` picks does."""
+
+    fails = staticmethod(lambda _cmd: False)
+
+    def __call__(self, cmd, **how):
+        if self.fails([str(part) for part in cmd]):
+            return RunResult(1, "", "boom")
+        return super().__call__(cmd, **how)
+
+
+@pytest.mark.parametrize(
+    "fails, answer, why",
+    [
+        (lambda cmd: "import fastmcp" in cmd or "venv" in cmd, "y", "see EMB-51 above"),
+        (lambda cmd: cmd[-1] == "mcp/server.py", "y", "the server check failed, see EMB-52 above"),
+        (lambda _cmd: False, "n", "not connected, as you chose"),
+    ],
+)
+def test_each_claude_gets_its_line_however_the_step_ends(tmp_path, clone, fails, answer, why):
+    run = Broken(tmp_path, unseen=[SHARE])
+    run.fails = fails
+    got, _said = wire(run, clone, tmp_path, answer)
+    receipt = cli._claude_receipt(got)
+    lines = [line for line in receipt.splitlines() if "on Windows: not connected" in line]
+    assert len(lines) == 2 and all(why in line for line in lines), receipt
+    assert "verified" not in receipt and SHARE in receipt
+
+
+def test_an_unattended_install_has_its_lines_too(tmp_path, clone):
+    got, _said = wire(Machine(tmp_path), clone, tmp_path, assume_yes=True)
+    receipt = cli._claude_receipt(got)
+    assert receipt.count("on Windows: not connected, because that takes your yes.") == 2
+
+
+@pytest.mark.parametrize("how", [{}, {"code": False, "desktop": False}])
+def test_the_wizards_receipt_names_folders_it_did_not_look_at(tmp_path, clone, how):
+    run = Machine(tmp_path, unseen=[SHARE], **how)
+    got, said = wire(run, clone, tmp_path, *(["y", "n", "n"] if not how else []))
+    assert SHARE in cli._claude_receipt(got) and "Neither" not in said
+
+
+def test_the_real_desktop_only_dep_works_in_wsl2(tmp_path, clone, monkeypatch):
+    run = Machine(tmp_path)
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    deps = cli._production_deps(clone, SimpleNamespace(), run)
+    console = paper()
+    got = deps["desktop_only"](console, keys("n"))
+    assert got.route == "skipped", console.file.getvalue()
+    assert "Connect Claude Desktop on Windows" in console.file.getvalue()
 
 
 @pytest.mark.parametrize("inside", [True, False])
@@ -301,8 +414,8 @@ def test_an_unattended_wiring_changes_nothing_in_windows(tmp_path, clone, inside
     run = Machine(tmp_path)
     got, said = wire(run, clone, tmp_path, inside=inside, assume_yes=True)
     assert run.verbs() == [] and not run.file.exists()
-    assert got.windows == windows_claude.Offered("not-offered", "not-offered")
     assert "Claude Code on Windows and Claude Desktop on Windows: connected only with" in said
+    assert "in your Linux (WSL2) terminal: " in said
     assert "embeddington-setup --repair" in said
 
 
@@ -332,7 +445,10 @@ def test_the_receipt_has_a_line_for_each_claude_on_windows():
 
     said = receipt("registered", "declined")
     assert "Claude Code on Windows: connected, in every directory" in said
-    assert "Claude Desktop on Windows: not connected (to add it later, run: " in said
+    assert (
+        "Claude Desktop on Windows: not connected, as you chose. To connect it later, run in"
+        in said
+    )
     assert "no Claude Code inside WSL2" in said
     silent = receipt("not-offered", "not-offered", "Windows didn't answer", deps="no-claude")
     assert "Windows didn't answer" in silent and "neither" not in silent

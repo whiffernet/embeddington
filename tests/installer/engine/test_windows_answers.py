@@ -1,12 +1,14 @@
 """Claude on Windows in the findings, the plan and an answered install. Windows is played."""
 
 import dataclasses
+import io
 import json
 import os
 
 import pytest
+from rich.console import Console
 
-from installer import windows_claude, windows_side
+from installer import claude_step, windows_claude, windows_side
 from installer.engine import findings, pending, plan
 from installer.errors import SetupError
 from installer.runner import RunResult
@@ -163,7 +165,9 @@ def test_the_plans_own_actions_change_nothing_in_windows(pc):
 
 def test_an_answer_nobody_gave_connects_nothing_in_windows(pc):
     b = pc()
-    result = apply(b)
+    doc = doc_of(b)
+    result = plan.apply_install(b.ctx, doc, plan.parse_answers(doc, []), deps=b.deps, kept=True)
+    assert "default was used" in said(result)
     assert b.run.verbs() == [] and not b.run.file.exists()
     assert "desktop-config" not in test_apply.waiting_kinds(result)
     assert "embeddington-setup --repair" in said(result) and "windows_claude" not in said(result)
@@ -185,7 +189,87 @@ def test_a_failed_server_check_registers_nothing(pc):
     b.deps["smoke_test_server"] = lambda: ("timeout", "")
     result = apply(b, f"{CODE}=yes", f"{DESKTOP}=config")
     assert b.run.verbs() == [] and "desktop-config" not in test_apply.waiting_kinds(result)
-    assert "not connected; the server check failed (timeout)" in said(result)
+    for name in ("Claude Code on Windows", "Claude Desktop on Windows"):
+        assert f"{name}: not connected, because the server check failed (timeout)." in said(result)
+    assert "Once the server works, run in your Linux (WSL2) terminal: " in said(result)
+
+
+def test_packages_that_fail_to_install_register_nothing(pc):
+    b = pc()
+    b.deps["mcp_deps_installed"] = lambda: False
+    b.deps["resync_mcp_deps"] = lambda _console: "failed"
+    result = apply(b, f"{CODE}=yes", f"{DESKTOP}=config")
+    assert b.run.verbs() == [] and "desktop-config" not in test_apply.waiting_kinds(result)
+    assert "not connected, because the server's packages couldn't be installed" in said(result)
+
+
+def real_wiring(b, paper):
+    """The wizard's own Claude step on this box, with a Claude Code inside Linux."""
+    b.deps["claude_wiring"] = lambda _console, yes, read, **how: claude_step.offer_claude_wiring(
+        paper, b.run, b.ctx.repo_root, assume_yes=yes, input_fn=read, home=b.ctx.home,
+        platform="wsl2", which=lambda _name: "/usr/bin/claude",
+        http_post=lambda *_a, **_k: (_ for _ in ()).throw(OSError()), **how,
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_an_answered_run_checks_the_server_before_it_says_anything_works(pc, works):
+    b, paper = pc(have=("claude",)), Console(file=io.StringIO(), width=300)
+    real_wiring(b, paper)
+    checks = []
+    b.deps["smoke_test_server"] = lambda: checks.append(1) or ("ok", "")
+    if not works:
+        b.run.smoke = RunResult(1, "", "boom")
+    result = apply(b, "claude_code=yes", f"{CODE}=yes", f"{DESKTOP}=config")
+    log = paper.file.getvalue()
+    assert "yes" not in log.split() and "on Windows" not in log  # M1: it was given already
+    assert checks == []  # one check, and every line goes by it
+    if works:
+        assert b.run.adds() == 1 and "MCP server verified" in log
+        return
+    everything = log + b.ctx.console.file.getvalue() + json.dumps(result)
+    assert b.run.verbs() == [] and "verified" not in everything
+    assert (
+        "Claude Code: not connected" in said(result) and "the server works, but" not in everything
+    )
+    assert said(result).count("not connected, because the server check failed") == 2
+
+
+def test_without_a_claude_inside_linux_the_wizards_step_is_left_out(pc):
+    b = pc()
+    called = []
+    b.deps["claude_wiring"] = lambda *_a, **_k: called.append(1)
+    apply(b, f"{CODE}=yes")
+    assert called == [] and b.run.adds() == 1
+
+
+def test_one_that_is_connected_already_is_not_called_unconnected(pc):
+    b = pc(desktop=False)
+    apply(b, f"{CODE}=yes")
+    b.deps["smoke_test_server"] = lambda: ("timeout", "")
+    line = "Claude Code on Windows: connected already, but the server check failed (timeout)."
+    assert line in said(apply(b, f"{CODE}=yes"))
+
+
+@pytest.mark.parametrize("answers", [(), (f"{DESKTOP}=no",), (f"{DESKTOP}=config",)])
+@pytest.mark.parametrize("desktop", [True, False])
+def test_folders_that_were_not_looked_at_are_always_in_the_receipt(pc, answers, desktop):
+    b = pc(code=False, desktop=desktop, unseen=[SHARE])
+    receipt = said(apply(b, *answers))
+    assert receipt.count(f"{SHARE} isn't on a drive of this PC") == 1
+
+
+def test_also_when_the_server_check_fails(pc):
+    b = pc(unseen=[SHARE])
+    b.deps["smoke_test_server"] = lambda: ("timeout", "")
+    assert SHARE in said(apply(b, f"{DESKTOP}=config"))
+
+
+def test_a_replacement_that_fails_says_that_the_old_entry_is_gone(pc):
+    b = pc(DEBIAN, broken=9)
+    receipt = said(apply(b, f"{CODE}={replacing(b)}"))
+    assert NAME not in b.run.servers
+    assert "entry (Debian, user me, /home/me/emb) is gone" in receipt and "puts one back" in receipt
 
 
 def test_desktop_goes_through_the_desktop_config_change(pc):

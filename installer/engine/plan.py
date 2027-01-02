@@ -453,10 +453,8 @@ def _windows_question(qid, found):
     theirs = entry.whose == windows_claude.OTHER
     if entry.right:
         reason = "it's connected already, and stays so"
-    elif entry.whose == windows_claude.UNREADABLE:
-        reason = f"{entry.says}, so the install can only show you how to do it yourself"
-    elif found.by_script:
-        reason = "the install can't change this one itself, and shows you two lines to run"
+    elif known := windows_claude.beforehand(found):
+        reason = known
     elif code:
         reason = f"adds one entry, {windows_claude.NAME}, once the server has passed its check"
         if theirs:
@@ -1250,10 +1248,14 @@ def _for_this_run(ctx, plan, answers, steps, run, job):
     if choice == "no" or (choice is None and ctx.platform == "wsl2"):
         inner["claude_wiring"] = no_claude
     elif choice == "yes":
-        wire = steps["claude_wiring"]
+        wire, how = steps["claude_wiring"], {}
+        if ctx.platform == "wsl2":
+            # `_claude_on_windows` connects those, and goes by this step's check of the server.
+            wanted = any(_asked_for(job, answers, qid) for qid in _WINDOWS_ANSWERS)
+            how = {"windows": False, "handshake": wanted}
 
         def connect(console):
-            wiring = wire(console, True, _no_answer)
+            wiring = wire(console, True, _no_answer, **how)
             if wiring.verify == "verified":
                 stuck = claude_step.register_user_scope(run, ctx.repo_root)
                 wiring = replace(wiring, registration="registered" if stuck else "failed")
@@ -1628,8 +1630,18 @@ def _claude_on_windows(ctx, answers, steps, run, job):
         zip(_WINDOWS_ANSWERS, windows_claude.find(run, seen, ctx.repo_root, **where), strict=True)
     )
     if seen.facts is None:
-        job.receipt.append(windows_claude.silence_line(both[_WINDOWS_CODE].entry.says))
+        says = both[_WINDOWS_CODE].entry.says
+        job.receipt.append(windows_claude.silence_line(says, ctx.env))
         return
+    _as_answered(ctx, answers, both, seen, steps, run, job)
+    left = pending.left_out(ctx, "desktop-config", {})
+    if left and not any(left[0] in line for line in job.receipt):
+        job.receipt.extend(left)
+
+
+def _as_answered(ctx, answers, both, seen, steps, run, job):
+    """`_claude_on_windows` for a Windows that answered: ``both`` is ``{question id: Found}``."""
+    later = windows_claude.later(env=ctx.env)
     wanted, unanswered = [], []
     for qid, found in both.items():
         if _asked_for(job, answers, qid) and found.there:
@@ -1640,27 +1652,20 @@ def _claude_on_windows(ctx, answers, steps, run, job):
             job.receipt.append(f"{found.name}: not found any more, so nothing was changed.")
         elif found.there and not found.entry.right:
             unanswered.append(found.name)
-        elif found.there is None:
-            job.receipt.extend(pending.left_out(ctx, "desktop-config", {}))
     if unanswered:
         job.receipt.append(
             f"{' and '.join(unanswered)}: not connected, because nobody said yes to that. To "
-            f"connect, run in a terminal: {windows_claude.LATER}"
+            f"connect, {later}"
         )
     if not wanted:
         return
-    stuck = None
-    if not steps["mcp_deps_installed"]() and steps["resync_mcp_deps"](ctx.console) == "failed":
-        stuck = "the server's dependencies didn't install (EMB-51)"
-    else:
-        status, _detail = steps["smoke_test_server"]()
-        if status != "ok":
-            stuck = f"the server check failed ({status})"
+    stuck = _server_stuck(ctx, steps, job)
     if stuck:
-        names = " and ".join(both[qid].name for qid in wanted)
-        job.receipt.append(
-            f"{names}: not connected; {stuck}. Later, run in a terminal: {windows_claude.LATER}"
-        )
+        for found in (both[qid] for qid in wanted):
+            said = f"not connected, because {stuck}. Once the server works, {later}"
+            if found.entry.right:
+                said = f"connected already, but {stuck}."
+            job.receipt.append(f"{found.name}: {said}")
         return
     if _WINDOWS_CODE in wanted:
         _connect_windows_code(ctx, answers[_WINDOWS_CODE], seen, run, job)
@@ -1670,13 +1675,31 @@ def _claude_on_windows(ctx, answers, steps, run, job):
         job.propose(kind, params, why, answered=answered)
 
 
+def _server_stuck(ctx, steps, job):
+    """Why Claude can't use the server, or None. Goes by this run's own check when it made one."""
+    packages = "the server's packages couldn't be installed (EMB-51)"
+    wiring = job.wiring
+    if wiring is not None:
+        if wiring.deps == "failed":
+            return packages
+        if wiring.verify not in ("verified", "not-run"):
+            return f"the server check failed ({wiring.verify})"
+        if wiring.verify == "verified" and wiring.handshake:
+            return None
+    if not steps["mcp_deps_installed"]() and steps["resync_mcp_deps"](ctx.console) == "failed":
+        return packages
+    status, _detail = steps["smoke_test_server"]()
+    return None if status == "ok" else f"the server check failed ({status})"
+
+
 def _connect_windows_code(ctx, answer, seen, run, job):
     """Connect Claude Code on Windows, and receipt it. Only the entry that was named is replaced."""
     from installer.claude_step import WHERE_TO_LOOK
 
     name, where = windows_claude.CODE, {"env": ctx.env, "home": ctx.home}
-    now = windows_claude.code_entry(run, seen, ctx.repo_root, **where)
-    shown = now if now.whose == windows_claude.OTHER and answer == _replacing(now) else None
+    before = windows_claude.code_entry(run, seen, ctx.repo_root, **where)
+    named = before.whose == windows_claude.OTHER and answer == _replacing(before)
+    shown = before if named else None
     done, now = windows_claude.connect_shown(run, seen, ctx.repo_root, shown, **where)
     if done == "registered":
         job.receipt.append(f"{name}: connected, in every directory: {WHERE_TO_LOOK}.")
@@ -1684,11 +1707,12 @@ def _connect_windows_code(ctx, answer, seen, run, job):
         job.receipt.append(
             f"{name}: not connected. Its {windows_claude.NAME} entry runs {_runs(now)}. Your "
             "answer wasn't about that one, so I left it alone. To use this embeddington instead, "
-            f"run in a terminal: {windows_claude.LATER}"
+            f"{windows_claude.later(env=ctx.env)}"
         )
     else:
         job.receipt.append(f"{name}: not connected, because I couldn't do it myself.")
-        job.receipt.extend(windows_claude.hand_lines(ctx.repo_root, seen, now, **where))
+        lines = windows_claude.hand_lines(ctx.repo_root, seen, now, before=before, **where)
+        job.receipt.extend(lines)
 
 
 def _runs(entry):

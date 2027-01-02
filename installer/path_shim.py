@@ -193,6 +193,24 @@ def person_command(*args, env=None):
     return own_command(*args)
 
 
+def setup_command(*args, env=None):
+    """Return a command line for the person's own shell that runs ``embeddington-setup``.
+
+    Args:
+        *args: What to run it with.
+        env: The environment whose PATH counts (default: this process's).
+
+    Returns:
+        ``embeddington-setup ARGS``, or the same with the full path where the shell may not find
+        it, as for `person_command`.
+    """
+    env = os.environ if env is None else env
+    name = f"{COMMAND}-setup"
+    if _shell_finds_us(env) and shutil.which(name, path=env.get("PATH", "")):
+        return shlex.join((name, *args))
+    return shlex.join((str(_own_script().with_name(name)), *args))
+
+
 def approve_command(id, env=None):
     """Return the command that approves a change, as the person can type it.
 

@@ -1,4 +1,4 @@
-"""Hide who a debug bundle came from: the home folder and the account name.
+r"""Hide who a debug bundle came from: the home folder and the account name.
 
 A bundle gets attached to public issues. Its secrets are masked in `installer.engine.bundle`;
 this module takes out the person. The home folder becomes ``~``, so a path still says where
@@ -7,6 +7,13 @@ Any other ``/Users/NAME`` or ``/home/NAME`` becomes ``/Users/<user>``, which als
 runtime's own view of the folder (``/host_mnt/Users/NAME``), someone else's home on the same
 computer, and a path that was cut short in the middle of the name. In a folder of Windows the
 whole name goes, with its spaces.
+
+Another account is hidden only where our own words name it: as `windows_claude.Entry.says` writes
+it (``Debian, user NAME, /home/...``) and in the ``-u NAME`` that wsl.exe gets. A network path
+(``\\server\share\folder``) becomes ``\\<network folder>``. One into another WSL system
+(``\\wsl.localhost\SYSTEM``) says where things are, so there only the home's name goes.
+
+Where a name can have spaces, what follows it up to the next slash or punctuation can go with it.
 
 Not hidden: an account name shorter than `MIN_NAME` letters on its own, a full name, the
 computer's name, and a company's name in a log line.
@@ -19,6 +26,7 @@ from typing import NamedTuple
 
 HOME = "~"
 USER = "<user>"
+NETWORK = "<network folder>"
 MIN_NAME = 3
 # Account names that point at nobody, and words the bundle can't be read without: hiding
 # every "root" would hide Arango's own user.
@@ -37,6 +45,28 @@ _WINDOWS_HOME = re.compile(
     r"""(?P<lead>(?:\b[a-z]:(?:/|\\{1,2})|/mnt/[a-z]/)Users(?:/|\\{1,2}))(?!Shared\b)"""
     r"""[^/\\"\[\]:;|=,+*?<>\r\n]+""",
     re.IGNORECASE,
+)
+
+# A network path begins with its separator twice. The separator is one backslash, and two or more
+# where the path is inside JSON.
+_TWICE = r"(?<!\\)(?P<s>\\+)(?P=s)(?!\\)(?:[?.](?P=s)UNC(?P=s))?"
+_WSL = r"wsl(?:\.localhost|\$)(?P=s)"
+_PART = r"""[^/\\"\[\]:;|=,+*?<>\r\n]"""
+_NETWORK = re.compile(
+    rf"{_TWICE}(?!{_WSL}|\.+(?P=s))[\w.$-]+(?P=s)(?!\\)(?:{_PART}+(?P=s)(?!\\))*{_PART}+?"
+    # The last name ends where one of our sentences about the folder goes on.
+    rf"(?=\s+(?:isn't|can't|doesn't|wasn't|didn't|and)\b|(?!{_PART})|\Z)",
+    re.IGNORECASE,
+)
+_WSL_HOME = re.compile(
+    rf"(?P<lead>{_TWICE}{_WSL}[^\\]+(?P=s))"
+    rf"(?:(?P<home>home(?P=s))[^\s/\\\"'`:,;<>()]+|(?P<mnt>mnt(?P=s)[a-z](?P=s)Users(?P=s)){_PART}+)",
+    re.IGNORECASE,
+)
+# "user" stands in many sentences, so only what follows in our own words counts.
+_OUR_WORDS = re.compile(
+    r"""(?P<lead>, user )(?P<name>[^\s,<]+)(?=, (?:[/~<]|another program))"""
+    r"""|(?P<u>(?<![\w-])-u(?: |\\*",\s*\\*"))(?P<arg>[^\s,"\\<]+)(?=(?: |\\*",\s*\\*")--cd\b)"""
 )
 
 
@@ -88,8 +118,14 @@ def person(ctx):
     )
 
 
+def _without_account(hit):
+    """A match of `_OUR_WORDS` without the account, unless its name points at nobody."""
+    name = hit["name"] or hit["arg"]
+    return hit[0] if name.lower() in NOT_PERSONAL else (hit["lead"] or hit["u"]) + USER
+
+
 def hide(text, who):
-    """Replace the person's home folder and account name in ``text``.
+    """Replace the person's home folder and account name in ``text``, and network folders.
 
     Run it after the secrets are masked, never before: a password can hold the account
     name, and one that has been changed is no longer recognised.
@@ -99,11 +135,15 @@ def hide(text, who):
         who: The `Person` to hide.
 
     Returns:
-        The text with ``~`` and ``<user>`` in their place. Hiding twice changes nothing.
+        The text with ``~``, ``<user>`` and ``<network folder>`` in their place. Hiding twice
+        changes nothing.
     """
     for home in who.homes:
         # Not in the middle of a longer path, nor at the start of a longer name.
         text = re.sub(rf"(?<![\w.~-]){re.escape(home)}(?![\w-]|\.\w)", HOME, text)
+    text = _NETWORK.sub(lambda hit: hit["s"] * 2 + NETWORK, text)
+    text = _WSL_HOME.sub(lambda hit: hit["lead"] + (hit["home"] or hit["mnt"]) + USER, text)
+    text = _OUR_WORDS.sub(_without_account, text)
     text = _WINDOWS_HOME.sub(lambda hit: hit.group("lead") + USER, text)
     text = _ANY_HOME.sub(lambda hit: hit.group("lead") + USER, text)
     for name in who.names:
