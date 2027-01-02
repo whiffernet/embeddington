@@ -1497,7 +1497,12 @@ def test_what_may_be_left_out_takes_what_its_question_takes(box, monkeypatch):
     shell(b)
     (b.ctx.home / "Applications" / "Claude.app").mkdir(parents=True)
     asked = {q["id"]: [o["value"] for o in q["options"]] for q in plan_doc(b)["questions"]}
-    known = {qid: list(values) for qid, (values, _why) in plan.SOMETIMES_ASKED.items()}
+    # Those about Windows are asked only in WSL2: test_windows_answers.py compares them.
+    known = {
+        qid: list(values)
+        for qid, (values, _why) in plan.SOMETIMES_ASKED.items()
+        if not qid.startswith("windows_")
+    }
     assert known == {qid: asked.get(qid) for qid in known}
 
 

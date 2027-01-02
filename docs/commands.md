@@ -134,9 +134,10 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   repeated `--answer KEY=VALUE` installs with your answers to the plan's questions: changes
   that are Just do it run, the rest wait in Pending (exit 3). `--json` goes with `--plan` or
   `--answers`. Answers that don't match the plan are [EMB-73](troubleshooting.md#emb-73).
-  `claude_code`, `claude_desktop` and `path_entry` are only asked where they apply, which can
-  differ between two shells. An answer to one that isn't asked is left out, and a line of the
-  `receipt` says so. A question without an answer takes its default. After a run with
+  `claude_code`, `claude_desktop`, `windows_claude_code`, `windows_claude_desktop` and
+  `path_entry` are only asked where they apply, which can differ between two shells. An answer to one that isn't asked is left out, and a line of the
+  `receipt` says so. A question without an answer takes its default, except that Claude on Windows
+  (the two `windows_claude_...`, asked in WSL2) is connected only for an answer. After a run with
   `--background`, a line of the `receipt` names those questions and their defaults.
   On a finished install, `--answer mode=repair` repairs it without asking anything. Your data
   stays and is brought up to date, as in an update. A held release whose data is gone from your
@@ -229,7 +230,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   `approve_with`: the exact command for your terminal, `null` once the change is decided.
 - `embeddington propose KIND [key=value ...]` (`--why TEXT`, `--json`): put a change in
   Pending. This is how Claude asks; it never applies the change. When there is nothing to
-  change, it also says what it couldn't look at; under `--json` that is the list `left_out`.
+  change, it also says what it couldn't look at; under `--json` that is the list `left_out`. The
+  key is there only then.
 - `embeddington approve ID`: show the change as it stands now and apply it if you say yes.
   Its last line says what was done, and what is left to do: a container runtime that was just
   installed usually has to be opened, or to let your user in, before the install can use it.
@@ -378,7 +380,7 @@ The installer and menu. All flags are optional.
 | `--update`             | Run the **Update** directly, no menu (what `embeddington update` runs)     |
 | `--repair`             | Run the **Repair** directly, no menu: re-check every part and fix what's broken. Your data stays and is brought up to date, as in an update |
 | `--start`              | Bring the local stack up (what `embeddington start` runs)                  |
-| `--desktop`            | Add embeddington to Claude Desktop (macOS), nothing else                   |
+| `--desktop`            | Add embeddington to Claude Desktop (macOS, or Windows from WSL2), only that |
 | `--moved`              | Point Claude, the daily job and the command at this folder, after [moving it](updates.md#moving-the-install-folder) |
 | `--uninstall`          | Interactively remove embeddington, asking about each owned item separately |
 | `--yes`                | Unattended: defaults everywhere, no prompts                                |

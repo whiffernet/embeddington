@@ -5,17 +5,20 @@ because ``claude mcp get`` starts the server to answer, which takes up to half a
 are changed only by its own ``claude.exe``. Claude Desktop has no such program: its file is
 written here, and only ever after a person's yes.
 
-Nothing here raises for a Windows that doesn't answer, and nothing prints.
+Nothing here raises for a Windows that doesn't answer. Only what asks a person prints: `offer` and
+`offer_desktop`.
 """
 
 import json
 import os
 import re
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePath, PureWindowsPath
 
-from installer import desktop, mcp_env
+from rich.markup import escape
+
+from installer import desktop, mcp_env, ui, windows_side
 from installer.desktop import DESKTOP_KEY as NAME
 from installer.errors import SetupError
 from installer.mcp_clients import is_gone, same_folder
@@ -26,6 +29,8 @@ OURS, OTHER, ABSENT, UNREADABLE = "ours", "other", "absent", "unreadable"
 
 CHANGE_SECONDS = 120
 _ANOTHER_PROGRAM = "another program"
+# What an entry starts, for `question`.
+INSTALL, LINUX_PATH, PROGRAM = "install", "linux-path", "program"
 _REMOVE = ["mcp", "remove", NAME, "-s", "user"]
 # wsl.exe's options that take a value, by what they name.
 _OPTIONS = {
@@ -52,11 +57,14 @@ class Entry:
         says: What it is, for a person: "Ubuntu-22.04, user me, /home/me/embeddington", or why
             it can't be read. Empty only for ABSENT. It never has another program's settings,
             but names and folders can hold ``[``, which rich takes for markup.
+        starts: INSTALL for an embeddington through wsl.exe, LINUX_PATH for one that Windows can't
+            start, because its command is a path of Linux, and PROGRAM for anything else.
     """
 
     whose: str
     right: bool
     says: str
+    starts: str = PROGRAM
 
 
 _NONE = Entry(ABSENT, False, "")
@@ -124,7 +132,12 @@ def judge(spec, repo_root, place, *, env=None, home=None) -> Entry:
     command = spec.get("command") if isinstance(spec, dict) else None
     args = spec.get("args") if isinstance(spec, dict) else None
     known = isinstance(command, str) and PureWindowsPath(command).name.lower() in ("wsl.exe", "wsl")
-    if not known or not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+    listed = isinstance(args, list) and all(isinstance(arg, str) for arg in args)
+    if not known or not listed:
+        # An npm `claude` of Windows that was started from Linux wrote these.
+        folder = _taken_apart(args)[2] if listed and str(command).startswith("/") else None
+        if folder:
+            return Entry(OTHER, False, f"{folder}, by a path that only Linux knows", LINUX_PATH)
         return Entry(OTHER, False, _ANOTHER_PROGRAM)
     distro, user, folder = _taken_apart(args)
     says = ", ".join(
@@ -142,7 +155,8 @@ def judge(spec, repo_root, place, *, env=None, home=None) -> Entry:
         and (same_folder(folder, repo_root) or is_gone(folder))
     )
     right = [command, *args] == words(repo_root, place, env=env, home=home)
-    return Entry(OURS, right, says) if ours else Entry(OTHER, False, says)
+    starts = INSTALL if folder else PROGRAM
+    return Entry(OURS, right, says, starts) if ours else Entry(OTHER, False, says, starts)
 
 
 def _settings(run, facts):
@@ -232,7 +246,8 @@ def connect_code(run, seen, repo_root, *, replace=False, **where) -> str:
         run: runner.run-compatible callable.
         seen: What `windows_side.look` came to.
         repo_root: The clone root.
-        replace: Whether a person said yes to replacing an entry that is OTHER.
+        replace: The `Entry` that is OTHER and that a person said yes to replacing: one that isn't
+            the same any more stays. True is for whatever is there.
         **where: ``env`` and ``home``, as for `words`.
 
     Returns:
@@ -242,14 +257,14 @@ def connect_code(run, seen, repo_root, *, replace=False, **where) -> str:
             - "failed": it isn't, and there may be none now: show `by_hand`. Nothing was run when
               ``seen`` has no facts or the settings can't be read.
             - "by-hand": Linux can't run this Claude Code, as with one from npm: show `by_hand`.
-            - "other": somebody else's, and ``replace`` is False. Nothing was run.
+            - "other": somebody else's, and not what ``replace`` allows. Nothing was run.
     """
     entry = code_entry(run, seen, repo_root, **where)
     if seen.facts is None or entry.whose == UNREADABLE:
         return "failed"
     if entry.right:
         return "registered"
-    if entry.whose == OTHER and not replace:
+    if entry.whose == OTHER and replace is not True and replace != entry:
         return "other"
     claude = _claude(run, seen)
     if claude is None:
@@ -322,6 +337,51 @@ def _quoted(word):
     return quoted if quoted.startswith('"') else f'"{quoted}"'
 
 
+def connect_shown(run, seen, repo_root, shown, **where) -> tuple[str, Entry]:
+    """`connect_code` on a person's yes, and what Claude Code has afterwards.
+
+    Args:
+        run: runner.run-compatible callable.
+        seen: What `windows_side.look` came to.
+        repo_root: The clone root.
+        shown: The `Entry` that the question named, or None for one that named none.
+        **where: ``env`` and ``home``, as for `words`.
+
+    Returns:
+        What `connect_code` returns, and the `Entry` that is there now. "other" means that it is
+        somebody else's and not ``shown``, also when it came while ours was added.
+    """
+    done = connect_code(run, seen, repo_root, replace=shown or False, **where)
+    now = code_entry(run, seen, repo_root, **where)
+    if now.right:
+        return "registered", now
+    if now.whose == OTHER and now != shown:
+        return "other", now
+    return ("failed" if done in ("other", "registered") else done), now
+
+
+def hand_lines(repo_root, seen, entry, **where) -> list[str]:
+    """How a person connects Claude Code on Windows without us, line by line.
+
+    Args:
+        repo_root: The clone root.
+        seen: What `windows_side.look` came to, with a place.
+        entry: The `Entry` that is there now.
+        **where: ``env`` and ``home``, as for `words`.
+
+    Returns:
+        A heading, `by_hand`'s lines, and what the first of them does.
+    """
+    first = f"The first line removes the old {NAME} entry. If there is none, it says so: go on."
+    if entry.whose == UNREADABLE:
+        first = (
+            f"I couldn't see what is there now ({entry.says}). The first line removes whatever "
+            f"has the name {NAME}."
+        )
+    lines = by_hand(repo_root, seen.place, **where)
+    return ["In Windows, open Command Prompt and run:", *(f"  {line}" for line in lines), first]
+
+
 # --- Claude Desktop ------------------------------------------------------------------------
 
 _DESKTOP_FILE = desktop.CONFIG_RELPATH.name
@@ -360,6 +420,26 @@ def desktop_entry(repo_root, place, **where) -> dict:
     """
     command, *args = words(repo_root, place, **where)
     return {"command": command, "args": args}
+
+
+def is_hidden(path) -> bool:
+    """Whether Linux doesn't find a file that Windows may have, as when its drive isn't mounted.
+
+    Args:
+        path: A `DesktopConfigFile.path`.
+
+    Returns:
+        False for one that Linux finds and may not open, or that something keeps open.
+    """
+    if not isinstance(path, Path):
+        return True
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def _identity(path):
@@ -566,3 +646,259 @@ def remove_desktop(run, seen, repo_root, *, now, **where) -> list[Path]:
         if config.entry.whose == OURS
     ]
     return [backup for backup in write_desktop(ours, now=now) if backup]
+
+
+# --- what is there, and the questions ------------------------------------------------------
+
+CODE, DESKTOP = "Claude Code on Windows", "Claude Desktop on Windows"
+LATER = "embeddington-setup --repair"
+_NOT_THERE = ("not-offered", "not-offered")
+
+
+@dataclass(frozen=True)
+class Found:
+    """One Claude on Windows, as a person is asked about it.
+
+    Attributes:
+        name: `CODE` or `DESKTOP`.
+        there: Whether it is installed. None when that can't be told; ``entry.says`` has why.
+        entry: Our `Entry` in it. Of Claude Desktop's files, the one that says most: one that
+            can't be read, else somebody else's, else one that isn't right.
+        path: The program, for Claude Code.
+        by_script: Whether Claude Code is npm's, which Linux can't run.
+        unseen: What wasn't looked into beside ``entry``, in the words of `Entry.says`.
+    """
+
+    name: str
+    there: bool | None
+    entry: Entry
+    path: str | None = None
+    by_script: bool = False
+    unseen: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Offered:
+    """What came of offering both, for the receipt.
+
+    Attributes:
+        code: registered | current | declined | by-hand | failed | not-offered.
+        desktop: config | current | declined | failed | not-offered.
+        unseen: Why Windows couldn't be looked at, else empty.
+    """
+
+    code: str
+    desktop: str
+    unseen: str = ""
+
+
+def find(run, seen, repo_root, **where) -> tuple[Found, Found]:
+    """Claude Code and Claude Desktop on Windows, each with our entry. Changes nothing.
+
+    Args:
+        run: runner.run-compatible callable.
+        seen: What `windows_side.look` came to.
+        repo_root: The clone root.
+        **where: ``env`` and ``home``, as for `words`.
+
+    Returns:
+        A `Found` for each.
+    """
+    if seen.facts is None:
+        unsure = _UNSEEN[seen.state]
+        there = False if unsure is _NONE else None
+        return Found(CODE, there, unsure), Found(DESKTOP, there, unsure)
+    program = seen.facts.claude or seen.facts.claude_script
+    code = Found(CODE, False, _NONE)
+    if program:
+        entry = code_entry(run, seen, repo_root, **where)
+        code = Found(CODE, True, entry, program, not seen.facts.claude)
+    return code, _found_desktop(desktop_configs(run, seen, repo_root, **where))
+
+
+def _found_desktop(configs):
+    """The `Found` in `desktop_configs`, for a Windows that answered."""
+    unseen = tuple(config.entry.says for config in configs if not config.plan)
+    entries = [config.entry for config in configs if config.plan]
+    if not entries:
+        if unseen:
+            return Found(DESKTOP, None, Entry(UNREADABLE, False, "; ".join(unseen)))
+        return Found(DESKTOP, False, _NONE)
+    order = (UNREADABLE, OTHER, ABSENT, OURS)
+    worst = min(entries, key=lambda entry: (order.index(entry.whose), entry.right))
+    return Found(DESKTOP, True, worst, unseen=unseen)
+
+
+def question(found) -> str:
+    """What a person is asked about one Claude on Windows.
+
+    Args:
+        found: A `Found` that is there.
+
+    Returns:
+        The question. For an entry that is OTHER it says whose it is: only a yes to that replaces
+        it. It can hold ``[``, which rich takes for markup.
+    """
+    name, entry = found.name, found.entry
+    if entry.whose != OTHER:
+        return f"Connect {name} to embeddington?"
+    if entry.starts == INSTALL:
+        return f"{name} runs the embeddington in {entry.says}. Use this one instead?"
+    if entry.starts == LINUX_PATH:
+        folder = entry.says.rpartition(",")[0]
+        return (
+            f"{name} has an old entry for the embeddington in {folder}. It can't work, because "
+            "Windows can't start it that way. Replace it with one for this embeddington?"
+        )
+    return f"{name} has another program under the name {NAME}. Use this embeddington instead?"
+
+
+def silence_line(unseen) -> str:
+    """What is said when Windows couldn't be looked at.
+
+    Args:
+        unseen: Why, as in ``Entry.says``.
+
+    Returns:
+        One line.
+    """
+    return (
+        f"{unseen}, so I couldn't look for Claude there. To connect it later, run in a terminal: "
+        f"{LATER}"
+    )
+
+
+def offer(
+    console, run, repo_root, *, platform, input_fn, now, seen=None, ctx=None, home=None
+) -> Offered:
+    """Offer a person to connect each Claude on Windows. Without their yes nothing changes.
+
+    Only for a run with somebody at the keyboard, and once the server has passed its check.
+
+    Args:
+        console: rich Console.
+        run: runner.run-compatible callable.
+        repo_root: The clone root.
+        platform: What `context.this_platform` says.
+        input_fn: Prompt reader.
+        now: Aware datetime, for the backup of Claude Desktop's file.
+        seen: What `windows_side.look` came to (default: it looks now).
+        ctx: The EngineContext for the change to Claude Desktop's file (default: the real one).
+        home: The Linux home directory (default: Path.home()).
+
+    Returns:
+        An `Offered`.
+    """
+    if seen is None:
+        seen = windows_side.look(run, platform=platform)
+    if seen.facts is None:
+        if seen.state == "not-wsl2":
+            return Offered(*_NOT_THERE)
+        says = _UNSEEN[seen.state].says
+        _say(console, silence_line(says))
+        return Offered(*_NOT_THERE, says)
+    where = {"env": ctx.env, "home": home or ctx.home} if ctx else {"home": home}
+    found, _desktop = find(run, seen, repo_root, **where)
+    code = _offer_code(console, run, seen, repo_root, input_fn, found, **where)
+    how = {"platform": platform, "input_fn": input_fn, "now": now}
+    return Offered(
+        code, offer_desktop(console, run, repo_root, **how, seen=seen, ctx=ctx, home=home)
+    )
+
+
+def _say(console, *lines):
+    """Print lines as they are, each in one piece so that it can be copied."""
+    for line in lines:
+        console.print(line, markup=False, highlight=False, soft_wrap=True)
+
+
+def _ask(console, found, input_fn):
+    """Ask `question`. Enter never replaces somebody else's entry."""
+    return ui.confirm(
+        console,
+        escape(question(found)),
+        default=found.entry.whose != OTHER,
+        input_fn=input_fn,
+    )
+
+
+def _offer_code(console, run, seen, repo_root, input_fn, found, **where):
+    """Claude Code's part of `offer`: its outcome for `Offered`."""
+    if not found.there:
+        return "not-offered"
+    while True:
+        if found.entry.right:
+            console.print(f"[green]✓[/green] {CODE} already has embeddington.")
+            return "current"
+        runs = " ".join(words(repo_root, seen.place, **where))
+        _say(console, f"{CODE} would get one entry, {NAME}, that runs:", f"  {runs}")
+        if not _ask(console, found, input_fn):
+            return "declined"
+        shown = found.entry if found.entry.whose == OTHER else None
+        done, entry = connect_shown(run, seen, repo_root, shown, **where)
+        if done == "registered":
+            console.print(f"[green]✓[/green] {CODE} is connected, in every directory.")
+            return done
+        if done != "other":
+            break
+        _say(console, f"The {NAME} entry of {CODE} has changed meanwhile, so I left it alone.")
+        found = replace(found, entry=entry)
+    _say(console, f"I couldn't connect {CODE} myself.")
+    _say(console, *hand_lines(repo_root, seen, entry, **where))
+    return done
+
+
+def offer_desktop(
+    console, run, repo_root, *, platform, input_fn, now, seen=None, ctx=None, home=None
+) -> str:
+    """Claude Desktop's part of `offer`. Its file changes only by approving ``desktop-config``.
+
+    Args:
+        console: As for `offer`, and so are the others.
+        run: runner.run-compatible callable.
+        repo_root: The clone root.
+        platform: What `context.this_platform` says.
+        input_fn: Prompt reader.
+        now: Aware datetime.
+        seen: What `windows_side.look` came to, with facts (default: it looks now).
+        ctx: The EngineContext.
+        home: The Linux home directory.
+
+    Returns:
+        ``Offered.desktop``. "declined" can leave the change waiting in Pending.
+    """
+    from installer.engine import pending
+    from installer.engine.context import EngineContext
+
+    if seen is None:
+        seen = windows_side.look(run, platform=platform)
+    ctx = ctx or EngineContext.production(repo_root)
+    if home is not None:
+        ctx = replace(ctx, home=Path(home))
+    ctx = replace(
+        ctx, run=run, platform=platform, console=console, input_fn=input_fn, now=lambda: now
+    )
+    kind = "desktop-config"
+    _code, found = find(run, seen, repo_root, env=ctx.env, home=ctx.home)
+    if not found.there:
+        if found.there is None:
+            _say(console, *pending.left_out(ctx, kind, {}))
+        return "not-offered"
+    if found.entry.right:
+        console.print(f"[green]✓[/green] {DESKTOP} already has embeddington.")
+        _say(console, *pending.left_out(ctx, kind, {}))
+        return "current"
+    if not _ask(console, found, input_fn):
+        return "declined"
+    try:
+        waiting = pending.propose(ctx, kind, {}, why=f"Connect {DESKTOP} to embeddington.")
+        if waiting.status != "pending":  # somebody did it meanwhile
+            return "current"
+        done = pending.approve(ctx, waiting.id)
+    except pending.NeedsPerson as err:
+        _say(console, str(err))
+        return "declined"
+    except SetupError as err:
+        ui.show_error(console, err)
+        return "failed"
+    return "config" if done.status == "applied" else "declined"

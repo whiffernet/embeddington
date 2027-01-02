@@ -5,7 +5,8 @@ this module takes out the person. The home folder becomes ``~``, so a path still
 things are, and the account name becomes ``<user>`` wherever it stands as a word of its own.
 Any other ``/Users/NAME`` or ``/home/NAME`` becomes ``/Users/<user>``, which also covers a
 runtime's own view of the folder (``/host_mnt/Users/NAME``), someone else's home on the same
-computer, and a path that was cut short in the middle of the name.
+computer, and a path that was cut short in the middle of the name. In a folder of Windows the
+whole name goes, with its spaces.
 
 Not hidden: an account name shorter than `MIN_NAME` letters on its own, a full name, the
 computer's name, and a company's name in a log line.
@@ -28,6 +29,14 @@ NOT_PERSONAL = frozenset(
 # The name starts with a letter or a digit, so `~/home/.local` is no one's home.
 _ANY_HOME = re.compile(
     r"""(?P<lead>(?:/|(?<=:)\\{1,2})(?:Users|home)(?:/|\\{1,2}))(?!Shared\b)[^\W_][^\s/\\"'`:,;<>()]*"""
+)
+
+# A name in Windows can have spaces and apostrophes, so it goes on until the next slash, or until
+# a character that no name there can have.
+_WINDOWS_HOME = re.compile(
+    r"""(?P<lead>(?:\b[a-z]:(?:/|\\{1,2})|/mnt/[a-z]/)Users(?:/|\\{1,2}))(?!Shared\b)"""
+    r"""[^/\\"\[\]:;|=,+*?<>\r\n]+""",
+    re.IGNORECASE,
 )
 
 
@@ -95,6 +104,7 @@ def hide(text, who):
     for home in who.homes:
         # Not in the middle of a longer path, nor at the start of a longer name.
         text = re.sub(rf"(?<![\w.~-]){re.escape(home)}(?![\w-]|\.\w)", HOME, text)
+    text = _WINDOWS_HOME.sub(lambda hit: hit.group("lead") + USER, text)
     text = _ANY_HOME.sub(lambda hit: hit.group("lead") + USER, text)
     for name in who.names:
         text = re.sub(rf"(?<![^\W_]){re.escape(name)}(?![^\W_])", USER, text, flags=re.I)

@@ -16,14 +16,22 @@ import pwd
 import shlex
 import shutil
 import subprocess
-import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
 
-from installer import desktop, errors, mcp_clients, mcp_env, runner, ui
+from installer import (
+    desktop,
+    errors,
+    mcp_clients,
+    mcp_env,
+    runner,
+    ui,
+    windows_claude,
+    windows_side,
+)
 from installer.windows_side import is_windows_program
 
 
@@ -41,6 +49,18 @@ def linux_claude(which=shutil.which) -> str | None:
     """
     found = which("claude")
     return None if found is None or is_windows_program(found) else found
+
+
+def _platform(given):
+    """The platform to go by: in WSL2 `sys.platform` says "linux", which hides the Windows there."""
+    from installer.engine import context
+
+    return context.this_platform() if given is None else given
+
+
+def _listed(names):
+    """One name, or "A and B", or "A, B and C"."""
+    return " and ".join(filter(None, [", ".join(names[:-1]), names[-1]]))
 
 
 def offer_claude_wiring(
@@ -62,8 +82,9 @@ def offer_claude_wiring(
 
     Claude Code (the `claude` CLI on PATH) gets the every-directory registration offer;
     Claude Desktop (macOS) gets its own offer, made only after a real MCP handshake
-    passes, because Desktop launches the server with nobody watching a terminal. Nothing
-    here writes a password: server.py reads consumer/.env itself.
+    passes, because Desktop launches the server with nobody watching a terminal. In WSL2 the
+    same goes for each Claude on Windows (`windows_claude.offer`). Nothing here writes a
+    password: server.py reads consumer/.env itself.
 
     Never fatal. Every failure here is shown and stepped over; the graph is complete and
     queryable without any of it.
@@ -73,10 +94,10 @@ def offer_claude_wiring(
         run: Callable that runs a subprocess command (takes cmd argv list).
         repo_root: Path to the repo root.
         assume_yes: If True, skip prompts and assume affirmative answers. Unattended
-            runs never register Claude Code or touch Claude Desktop.
+            runs never register Claude Code, touch Claude Desktop or change anything in Windows.
         which: Callable to locate a binary on PATH (default: shutil.which).
         input_fn: Callable to read user input (default: builtins.input).
-        platform: `sys.platform`-style name (default: sys.platform).
+        platform: As `context.this_platform` names it (default: what it says).
         home: home directory (default: Path.home()).
         read_clients: zero-argument callable returning the MCP client record (default:
             mcp_clients.read_clients).
@@ -89,18 +110,39 @@ def offer_claude_wiring(
         WiringResult describing each part of the outcome.
     """
     which = shutil.which if which is None else which
-    platform = sys.platform if platform is None else platform
+    platform = _platform(platform)
     home = Path.home() if home is None else Path(home)
     has_code = linux_claude(which) is not None
     has_desktop = desktop.detect_desktop(platform=platform, home=home).installed
-    if not (has_code or has_desktop):
+    seen, on_windows, unconnected, unseen = None, [], [], ""
+    if platform == "wsl2":
+        console.print("[dim]Looking for Claude on Windows.[/dim]")
+        seen = windows_side.look(run, platform=platform)
+        both = windows_claude.find(run, seen, repo_root, home=home)
+        on_windows = [one.name for one in both if one.there]
+        unconnected = [one.name for one in both if one.there and not one.entry.right]
+        unseen = "" if seen.facts else both[0].entry.says
+    if not (has_code or has_desktop or on_windows) and unseen:
+        console.print(windows_claude.silence_line(unseen), style="dim", markup=False)
+        return WiringResult("no-claude", "not-run", "not-offered", windows=_no_offer(unseen))
+    if not (has_code or has_desktop or on_windows):
         console.print(
             "[dim]Neither Claude Code nor Claude Desktop is installed here, so there is "
             "nothing to wire up. The graph works either way; mcp/README.md shows how to "
             "connect Claude later.[/dim]"
         )
         return WiringResult("no-claude", "not-run", "not-offered")
+    if assume_yes and unseen:
+        console.print(windows_claude.silence_line(unseen), style="dim", markup=False)
+    if assume_yes and unconnected:
+        # An answered run has asked about Windows already, and connects it after this step.
+        console.print(
+            f"[dim]{_listed(unconnected)}: connected only with your yes. To connect later, run in "
+            f"a terminal: {windows_claude.LATER}[/dim]"
+        )
     if assume_yes and not has_code:
+        if on_windows:
+            return WiringResult("skipped", "not-run", "not-offered", windows=_no_offer(unseen))
         # Claude Desktop is wired only with someone at the keyboard, so an unattended run
         # has nothing to install the server's dependencies for.
         console.print(
@@ -109,11 +151,8 @@ def offer_claude_wiring(
         )
         return WiringResult("skipped", "not-run", "not-offered")
 
-    found = " and ".join(
-        name
-        for name, present in (("Claude Code", has_code), ("Claude Desktop", has_desktop))
-        if present
-    )
+    linux = (("Claude Code", has_code), ("Claude Desktop", has_desktop))
+    found = _listed([name for name, present in linux if present] + on_windows)
     if not ui.confirm(
         console,
         f"{found} detected. Wire up the embeddington MCP server (installs mcp/ deps)?",
@@ -179,7 +218,35 @@ def offer_claude_wiring(
             sleep=time.sleep if sleep is None else sleep,
             now=(lambda: datetime.now(timezone.utc)) if now is None else now,
         )
-    return WiringResult("installed", verify_status, registration, desktop_result)
+    windows = None
+    if seen is not None:
+        windows = _no_offer(unseen)
+        if not assume_yes:
+            check = bool(on_windows or unseen)  # one that is silent now may answer later
+            windows = _offer_windows(
+                console, run, repo_root, platform, input_fn, now, home, check=check
+            )
+    return WiringResult("installed", verify_status, registration, desktop_result, windows=windows)
+
+
+def _no_offer(unseen=""):
+    """The `windows_claude.Offered` of a run that connected nothing there."""
+    return windows_claude.Offered("not-offered", "not-offered", unseen)
+
+
+def _offer_windows(console, run, repo_root, platform, input_fn, now, home, *, check):
+    """`windows_claude.offer`, once the server has passed the check that Claude Desktop needs.
+
+    It looks at Windows again: the packages and the checks can have taken minutes.
+    """
+    if check:
+        error = mcp_verification_error(*smoke_test_server(run, repo_root), repo_root=repo_root)
+        if error is not None:
+            ui.show_error(console, error)
+            return _no_offer()
+    at = datetime.now(timezone.utc) if now is None else now()
+    how = {"platform": platform, "input_fn": input_fn, "now": at, "home": home}
+    return windows_claude.offer(console, run, repo_root, **how)
 
 
 def _by_hand(repo_root, *parts):
@@ -242,7 +309,7 @@ def offer_desktop_only(
         run: runner.run-compatible callable.
         repo_root: the clone root.
         input_fn: prompt reader.
-        platform: `sys.platform`-style name (default: sys.platform).
+        platform: As `context.this_platform` names it (default: what it says).
         home: home directory (default: Path.home()).
         read_clients: zero-argument callable returning the MCP client record (default:
             mcp_clients.read_clients).
@@ -253,13 +320,19 @@ def offer_desktop_only(
         desktop.DesktopResult; route "failed" when the server's environment couldn't be
         set up or the server failed its handshake (the error is shown).
     """
-    platform = sys.platform if platform is None else platform
+    platform = _platform(platform)
     home = Path.home() if home is None else Path(home)
     repo_root = Path(repo_root)
-    if platform != "darwin":
-        console.print("Claude Desktop setup is for macOS; there is nothing to add here.")
+    if platform not in ("darwin", "wsl2"):
+        console.print(
+            "Claude Desktop setup is for macOS and Windows; there is nothing to add here."
+        )
         return desktop.DesktopResult("unsupported", False)
-    if not desktop.detect_desktop(platform=platform, home=home).installed:
+    if platform == "wsl2":
+        missing = _no_desktop_in_windows(console, run, repo_root, platform, home)
+        if missing is not None:
+            return missing
+    elif not desktop.detect_desktop(platform=platform, home=home).installed:
         console.print(
             "Claude Desktop isn't installed here. Install it, open it once, then run "
             f"{desktop.OFFER_COMMAND} again."
@@ -282,17 +355,56 @@ def offer_desktop_only(
     if error is not None:
         ui.show_error(console, error)
         return desktop.DesktopResult("failed", False)
-    return desktop.offer_desktop_wiring(
-        console,
-        run,
-        repo_root,
-        assume_yes=False,
-        input_fn=input_fn,
-        home=home,
-        platform=platform,
-        read_clients=mcp_clients.read_clients if read_clients is None else read_clients,
-        sleep=time.sleep if sleep is None else sleep,
-        now=(lambda: datetime.now(timezone.utc)) if now is None else now,
+    flow = {
+        "input_fn": input_fn,
+        "home": home,
+        "platform": platform,
+        "read_clients": mcp_clients.read_clients if read_clients is None else read_clients,
+        "sleep": time.sleep if sleep is None else sleep,
+        "now": (lambda: datetime.now(timezone.utc)) if now is None else now,
+    }
+    if platform == "wsl2":
+        return _desktop_in_windows(console, run, repo_root, **flow)
+    return desktop.offer_desktop_wiring(console, run, repo_root, assume_yes=False, **flow)
+
+
+def _no_desktop_in_windows(console, run, repo_root, platform, home):
+    """Say why Claude Desktop on Windows can't be offered: a DesktopResult, or None when it can."""
+    console.print("[dim]Looking for Claude Desktop on Windows.[/dim]")
+    seen = windows_side.look(run, platform=platform)
+    _code, found = windows_claude.find(run, seen, repo_root, home=home)
+    if found.there:
+        return None
+    if found.there is None:
+        console.print(
+            f"I couldn't look for Claude Desktop on Windows: {found.entry.says}. If it is "
+            f"installed there, try again later: {desktop.OFFER_COMMAND}",
+            markup=False,
+            soft_wrap=True,
+        )
+        return desktop.DesktopResult("failed", False)
+    console.print(
+        "Claude Desktop isn't installed on Windows. Install it there, open it once, then run "
+        f"{desktop.OFFER_COMMAND} again."
+    )
+    return desktop.DesktopResult("not-installed", False)
+
+
+def _desktop_in_windows(
+    console, run, repo_root, *, input_fn, home, platform, read_clients, sleep, now
+):
+    """`offer_desktop_only` for WSL2: the offer, then the wait for the first connection."""
+    since = now()
+    how = {"platform": platform, "input_fn": input_fn, "now": since, "home": home}
+    done = windows_claude.offer_desktop(console, run, repo_root, **how)
+    if done == "current":
+        server = desktop.desktop_server(read_clients, repo_root)
+        here = server == desktop.THIS_INSTALL
+        return desktop.DesktopResult("config", here, (), server == desktop.UNKNOWN_SERVER)
+    if done != "config":
+        return desktop.DesktopResult("failed" if done == "failed" else "skipped", False)
+    return desktop.wait_after_config(
+        console, read_clients, repo_root, since=since, sleep=sleep, input_fn=input_fn
     )
 
 
@@ -789,3 +901,5 @@ class WiringResult:
     desktop: "desktop.DesktopResult | None" = None
     # Why the server's packages couldn't be installed (EMB-51), when they couldn't.
     error: "errors.SetupError | None" = None
+    # What came of each Claude on Windows; None outside WSL2, and before the server verified.
+    windows: windows_claude.Offered | None = None

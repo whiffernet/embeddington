@@ -1146,6 +1146,8 @@ class DesktopConfig:
 
     def _in_windows(self, ctx, params):
         """(files that can be changed, what wasn't looked into) in Windows, or EMB-72."""
+        from installer import windows_claude
+
         if params:
             _no_params(self.kind, params)
         seen, configs = self._windows_configs(ctx)
@@ -1156,10 +1158,16 @@ class DesktopConfig:
         if broken:
             fix = f"Fix or move {broken.path}, then propose the change again."
             if not broken.reached:  # it may be healthy
+                readable = "its drive has to be mounted here"
+                if not windows_claude.is_hidden(broken.path):
+                    readable = (
+                        "quit Claude Desktop and whatever else has the file open, and check that "
+                        "you are allowed to read it"
+                    )
                 fix = (
-                    "Leave the file where it is, and make sure that Linux can read it: its drive "
-                    "has to be mounted here. Then propose the change again. Or open Claude "
-                    f"Desktop's settings in Windows and {self._by_hand(ctx, seen)}"
+                    "Leave the file where it is, and make sure that Linux can read it: "
+                    f"{readable}. Then propose the change again. Or open Claude Desktop's "
+                    f"settings in Windows and {self._by_hand(ctx, seen)}"
                 )
             raise SetupError(
                 "EMB-72",

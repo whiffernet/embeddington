@@ -19,6 +19,7 @@ from installer import (
     install_record,
     preflight,
     stack,
+    windows_claude,
     windows_side,
 )
 from installer import state as install_state
@@ -206,11 +207,40 @@ def _claude_desktop_finding(ctx):
     )
     if not info.supported:
         return Finding(
-            "claude_desktop", "Claude Desktop", NOT_SUPPORTED, "macOS only for now", None, {}
+            "claude_desktop", "Claude Desktop", NOT_SUPPORTED, "only on macOS and Windows", None, {}
         )
     if info.installed:
         return Finding("claude_desktop", "Claude Desktop", OK, "installed", True, {})
     return Finding("claude_desktop", "Claude Desktop", MISSING, "not found", None, {})
+
+
+def look_at_windows(ctx):
+    """Claude Code and Claude Desktop on Windows, for the findings and for the plan's questions.
+
+    Args:
+        ctx: The EngineContext.
+
+    Returns:
+        ``{key: windows_claude.Found}`` by the findings' keys; empty outside WSL2.
+    """
+    if ctx.platform != "wsl2":
+        return {}
+    seen = windows_side.look(ctx.run, platform=ctx.platform, env=ctx.env, sleep=ctx.sleep)
+    code, desk = windows_claude.find(ctx.run, seen, ctx.repo_root, env=ctx.env, home=ctx.home)
+    return {"windows_claude_code": code, "windows_claude_desktop": desk}
+
+
+def _windows_finding(key, found):
+    """One Claude on Windows. What couldn't be looked at is a WARN, never "not found"."""
+    if found.there is False:
+        return Finding(key, found.name, MISSING, "not found", None, {})
+    if found.entry.whose == windows_claude.UNREADABLE:
+        return Finding(key, found.name, WARN, found.entry.says, None, {})
+    value = "installed, and connected to embeddington" if found.entry.right else "installed"
+    evidence = {"path": found.path} if found.path else {}
+    if found.entry.says and not found.entry.right:
+        evidence["entry"] = found.entry.says
+    return Finding(key, found.name, OK, "; ".join([value, *found.unseen]), True, evidence)
 
 
 def _ports_finding(rows):
@@ -245,12 +275,13 @@ def _python_finding(row):
     return Finding("python", "Python", NOT_SUPPORTED, row.detail, False, {"detail": row.detail})
 
 
-def collect_findings(ctx, *, runtimes=None, connect=None, disk_usage=None):
+def collect_findings(ctx, *, runtimes=None, connect=None, disk_usage=None, on_windows=None):
     """Gather every finding, in a fixed order.
 
     The order is os, memory, disk, one row per container runtime, existing_install,
-    claude_code, claude_desktop, ports, git, python. Disk, ports and python come from the
-    preflight rows rather than being checked again here.
+    claude_code, claude_desktop, in WSL2 windows_claude_code and windows_claude_desktop, ports,
+    git, python. Disk, ports and python come from the preflight rows rather than being checked
+    again here.
 
     Args:
         ctx: The EngineContext.
@@ -258,6 +289,7 @@ def collect_findings(ctx, *, runtimes=None, connect=None, disk_usage=None):
         connect: Port-listening check passed to the preflight (injected in tests).
         disk_usage: ``shutil.disk_usage``-compatible callable (default: one that counts the
             Windows drive too in WSL2).
+        on_windows: What `look_at_windows` returned (default: it looks now).
 
     Returns:
         The list of Finding.
@@ -266,6 +298,8 @@ def collect_findings(ctx, *, runtimes=None, connect=None, disk_usage=None):
         runtimes = rank_runtimes(find_runtimes(ctx))
     if disk_usage is None:
         disk_usage = windows_side.disk_usage(ctx.run, platform=ctx.platform, env=ctx.env)
+    if on_windows is None:
+        on_windows = look_at_windows(ctx)
     rows = {
         row.name: row
         for row in preflight.run_preflight(
@@ -289,6 +323,7 @@ def collect_findings(ctx, *, runtimes=None, connect=None, disk_usage=None):
         _existing_install_finding(ctx),
         _claude_code_finding(ctx),
         _claude_desktop_finding(ctx),
+        *(_windows_finding(key, found) for key, found in on_windows.items()),
         _ports_finding(port_rows),
         _git_finding(ctx),
         _python_finding(rows["python"]),

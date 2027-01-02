@@ -48,6 +48,22 @@ def test_what_names_nobody_is_left_alone(text):
     assert personal.hide(text, JANE) == text
 
 
+@pytest.mark.parametrize(
+    "text, shown",
+    [
+        (
+            "C:\\Users\\José O'Neil\\AppData and /mnt/c/Users/José O'Neil/x",
+            "C:\\Users\\<user>\\AppData and /mnt/c/Users/<user>/x",
+        ),
+        ("c:/users/José O'Neil/x", "c:/users/<user>/x"),
+        ('"D:\\\\Users\\\\José O\'Neil\\\\x"', '"D:\\\\Users\\\\<user>\\\\x"'),
+    ],
+)
+def test_a_windows_name_with_a_space_is_hidden(text, shown):
+    assert personal.hide(text, JANE) == shown
+    assert personal.hide(shown, JANE) == shown
+
+
 def test_a_home_that_starts_another_path_is_not_cut_in_the_middle():
     person = personal.Person(homes=("/srv/jan",), names=())
     assert personal.hide("/srv/janet/x /srv/jan/x /srv/jan", person) == "/srv/janet/x ~/x ~"

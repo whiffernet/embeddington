@@ -732,6 +732,10 @@ def _never_connected(after):
             "when it connects. Claude Desktop's Settings > Developer shows the server's "
             "own error if it won't start."
         ),
+        "windows": (
+            "Quit Claude Desktop in Windows completely, also its icon next to the clock, and open "
+            "it again. Its Settings > Developer shows the server's own error if it won't start."
+        ),
     }
     return errors.SetupError(
         "EMB-55",
@@ -885,6 +889,34 @@ def _config_route(console, run, info, repo_root, *, home, input_fn, read_clients
     if outcome == "timeout":
         ui.show_error(console, _never_connected("config"))
     return DesktopResult("config", False)
+
+
+def wait_after_config(console, read_clients, repo_root, *, since, sleep, input_fn):
+    """Wait for Claude Desktop on Windows to connect, once its config has our entry.
+
+    Args:
+        console: rich Console.
+        read_clients: zero-argument callable returning the MCP client record.
+        repo_root: the clone root.
+        since: aware datetime; only a connection after it counts.
+        sleep: pause function.
+        input_fn: prompt reader, whose Enter ends the wait.
+
+    Returns:
+        DesktopResult with route "config".
+    """
+    outcome = _wait_with_enter(
+        console,
+        read_clients,
+        repo_root,
+        since=since,
+        sleep=sleep,
+        input_fn=input_fn,
+        on_outcome=lambda got: _report_connection(console, got, ()),
+    )
+    if outcome == "timeout":
+        ui.show_error(console, _never_connected("windows"))
+    return DesktopResult("config", outcome == "connected", (), outcome == "unsure")
 
 
 def offer_desktop_wiring(

@@ -37,7 +37,7 @@ def no_sleep(_seconds):
 
 
 def be(monkeypatch, name):
-    account = SimpleNamespace(pw_name=name)
+    account = SimpleNamespace(pw_name=name, pw_dir=f"/home/{name}")
     monkeypatch.setattr("pwd.getpwuid", lambda _uid: account)
 
 

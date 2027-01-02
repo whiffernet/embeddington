@@ -50,6 +50,7 @@ from installer import (
     stopping,
     ui,
     update_record,
+    windows_claude,
     windows_side,
 )
 from installer.cron import cron_line
@@ -1115,6 +1116,41 @@ def _claude_receipt(wiring):
     Returns:
         A ready-to-print receipt fragment.
     """
+    return "\n".join([_claude_line(wiring), *_windows_lines(wiring.windows)])
+
+
+_WINDOWS_CODE_RECEIPT = {
+    "registered": "connected, in every directory",
+    "current": "connected already",
+    "declined": f"not connected (to add it later, run: {windows_claude.LATER})",
+    "by-hand": "not connected: run the two lines above in Windows",
+    "failed": "not connected: run the two lines above in Windows",
+}
+_WINDOWS_DESKTOP_RECEIPT = {
+    "config": "in its config file; open Claude Desktop again to load it",
+    "current": "connected already",
+    "declined": f"not connected (to add it later, run: {desktop.OFFER_COMMAND})",
+    "failed": "not connected: see the error above",
+}
+
+
+def _windows_lines(offered):
+    """The receipt's lines for the `windows_claude.Offered` of this run, or none."""
+    if offered is None:
+        return []
+    if offered.unseen:
+        return [f"  Windows:   not looked at ({offered.unseen}): see above"]
+    said = (
+        (windows_claude.CODE, _WINDOWS_CODE_RECEIPT.get(offered.code)),
+        (windows_claude.DESKTOP, _WINDOWS_DESKTOP_RECEIPT.get(offered.desktop)),
+    )
+    return [f"  Windows:   {name}: {words}" for name, words in said if words]
+
+
+def _claude_line(wiring):
+    """The receipt's lines for Claude on this system."""
+    if wiring.deps == "no-claude" and wiring.windows is not None:
+        return "  Claude:    not found in this Linux system"
     if wiring.deps == "no-claude":
         return (
             "  Claude:    neither Claude Code nor Claude Desktop found — see mcp/README.md "
@@ -1133,6 +1169,8 @@ def _claude_receipt(wiring):
         )
     elif wiring.registration == "no-cli":
         line = "  Claude:    server verified (Claude Code not found)"
+        if wiring.windows is not None:
+            line = "  Claude:    server verified (no Claude Code inside WSL2)"
     else:
         line = "  Claude:    verified — run `claude` from this clone to query the graph"
     if wiring.desktop is None:
@@ -3038,7 +3076,7 @@ def _build_parser():
     parser.add_argument(
         "--desktop",
         action="store_true",
-        help="add embeddington to Claude Desktop (macOS), nothing else",
+        help="add embeddington to Claude Desktop (macOS, or Windows from WSL2), nothing else",
     )
     parser.add_argument(
         "--moved",
