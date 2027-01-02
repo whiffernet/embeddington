@@ -134,7 +134,7 @@ def offer_claude_wiring(
     def inside_wsl2():
         if both is None or not has_code:
             return ""
-        return "current" if user_scope_present(run) else "held"
+        return _registered_for(run, repo_root)
 
     if not (has_code or has_desktop or on_windows) and both and both[1].there is None:
         folders = [f"{says}." for says in both[1].unseen]
@@ -831,6 +831,13 @@ def user_scope_present(run):
     return _run_claude(run, ["claude", "mcp", "get", USER_SCOPE_NAME]).rc == 0
 
 
+def _registered_for(run, repo_root):
+    """`WiringResult.inside` for the registration there is now. Changes nothing."""
+    if not user_scope_present(run):
+        return "held"
+    return "current" if _points_here(registration(run), repo_root) else "other"
+
+
 def register_user_scope(run, repo_root):
     """Point the user-scope registration at THIS clone; return whether it stuck.
 
@@ -917,6 +924,7 @@ class WiringResult:
     windows: windows_claude.Offered | None = None
     # Whether "verified" includes the handshake of `smoke_test_server`.
     handshake: bool = False
-    # Claude Code inside WSL2, where the packages or the server failed: "held", or "current" when
-    # it was registered before. Empty when there is none, and where ``windows`` is None.
+    # Claude Code inside WSL2, where the packages or the server failed: "held", or when it
+    # was registered before, "current" for this clone and "other" for anything else. Empty when
+    # there is none, and where ``windows`` is None.
     inside: str = ""

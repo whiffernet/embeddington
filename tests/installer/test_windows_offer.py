@@ -8,7 +8,16 @@ from types import SimpleNamespace
 import pytest
 from rich.console import Console
 
-from installer import claude_step, cli, desktop, path_shim, runner, windows_claude, windows_side
+from installer import (
+    claude_step,
+    cli,
+    desktop,
+    mcp_env,
+    path_shim,
+    runner,
+    windows_claude,
+    windows_side,
+)
 from installer.engine import context, pending
 from installer.runner import RunResult, TimeoutExpired
 from installer.windows_side import Place
@@ -375,12 +384,32 @@ def test_the_receipt_says_so_of_claude_code_inside_wsl2(tmp_path, clone, broken,
     assert line.endswith("embeddington-setup --repair") and "--desktop" not in receipt
 
 
-def test_one_inside_wsl2_that_is_registered_is_not_called_unconnected(tmp_path, clone):
-    run = Machine(tmp_path)
+@pytest.mark.parametrize("this_one", [True, False])
+def test_one_inside_wsl2_that_is_registered_is_not_called_unconnected(tmp_path, clone, this_one):
+    """An entry of our name can run the server of another folder, as after a move."""
+    folder = clone if this_one else tmp_path / "older"
+    env = "".join(f"    {name}={value}\n" for name, value in mcp_env.server_env().items())
+    entry = (
+        "embeddington-local:\n  Scope: User config (available in all your projects)\n"
+        f"  Type: stdio\n  Command: {mcp_env.mcp_python(folder)}\n"
+        f"  Args: {folder / 'mcp' / 'server.py'}\n  Environment:\n{env}"
+    )
+
+    class Registered(Machine):
+        def __call__(self, cmd, **how):
+            got = super().__call__(cmd, **how)
+            return RunResult(0, entry, "") if cmd[:3] == ["claude", "mcp", "get"] else got
+
+    run = Registered(tmp_path)
     run.smoke = RunResult(1, "", "boom")
     got, _said = wire(run, clone, tmp_path, "y", inside=True)
-    line = "Claude Code inside WSL2: connected already, but the server check failed"
-    assert line in cli._claude_receipt(got)
+    receipt = cli._claude_receipt(got)
+    (line,) = [line for line in receipt.splitlines() if "Claude Code inside WSL2" in line]
+    if this_one:
+        assert "connected already, but the server check failed, see EMB-52" in line
+        return
+    assert "connected already" not in line and "to another embeddington" in line
+    assert "the server check failed, see EMB-52" in line and line.endswith("-setup --repair")
 
 
 class Broken(Machine):

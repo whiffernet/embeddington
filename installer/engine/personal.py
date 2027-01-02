@@ -57,15 +57,18 @@ _WINDOWS_HOME = re.compile(
 
 # Where a path can begin after a letter: `\n` in JSON is a line end.
 _LINE = r"(?<=\\[nrt])"
-# A log can have wrapped the line between any two of the words.
-_WORDS = "".join(rf"(?: |\r?\n\s{{0,40}}){re.escape(word)}" for word in NOT_ON_A_DRIVE.split())
-# In our own sentence about a folder that wasn't looked at, all of the path goes, whatever its form.
+# Our own sentence about a folder that wasn't looked at. A log can have wrapped the line between any
+# two of its words.
 _NOT_LOOKED_AT = re.compile(
-    rf"""(?:(?:\b|{_LINE})[a-z]:[/\\]|(?:(?<![^\s"'(=])|{_LINE})(?P<twice>\\{{2,8}}(?!\\)|//)(?:\?\\+)?)"""
-    r"""(?:(?!\s(?:\\\\|//))[^:*?"<>|\r\n])*?"""
-    rf"(?={_WORDS})",
-    re.IGNORECASE,
+    "".join(rf"(?: |\r?\n[ \t]{{0,40}}){re.escape(word)}" for word in NOT_ON_A_DRIVE.split())
 )
+# Where the path in front of it can begin: a drive, or two separators.
+_BEGINS = re.compile(
+    rf"(?:\b|{_LINE})[a-zA-Z]:[/\\]"
+    rf"""|(?:(?<![^\s"'(=])|{_LINE})(?P<twice>\\{{2,8}}(?!\\)|//)(?:\?\\+)?"""
+)
+# What no path has after its beginning: these characters, and a blank before two separators.
+_NOT_IN_A_PATH = (*':*?"<>|\r\n', *(blank + twice for blank in " \t" for twice in (r"\\", "//")))
 
 # A network path begins with its separator twice. The separator is one backslash, and two or more
 # where the path is inside JSON.
@@ -151,6 +154,25 @@ def _without_account(hit):
     return hit[0] if name.lower() in NOT_PERSONAL else (hit["lead"] or hit["u"]) + USER
 
 
+def _without_folders_not_looked_at(text):
+    """``text`` with `NETWORK` for all of the path in front of each `_NOT_LOOKED_AT`.
+
+    It goes from the sentence back to where the path begins, and reads nothing twice. So a path of
+    any length goes as a whole, and the time grows only with the length of the text.
+    """
+    out, done = [], 0
+    for words in _NOT_LOOKED_AT.finditer(text):
+        before, done = text[done : words.start()], words.end()
+        last = max(before.rfind(stop) for stop in _NOT_IN_A_PATH) + 1
+        # The `:` of a drive and the `?` of `\\?` are such characters too, a little behind it.
+        for begin in _BEGINS.finditer(before, max(0, last - 10)):
+            if begin.end() > last:
+                before = before[: begin.start()] + (begin["twice"] or "") + NETWORK
+                break
+        out += (before, words[0])
+    return "".join([*out, text[done:]])
+
+
 def hide(text, who):
     """Replace the person's home folder and account name in ``text``, and network folders.
 
@@ -168,7 +190,7 @@ def hide(text, who):
     for home in who.homes:
         # Not in the middle of a longer path, nor at the start of a longer name.
         text = re.sub(rf"(?<![\w.~-]){re.escape(home)}(?![\w-]|\.\w)", HOME, text)
-    text = _NOT_LOOKED_AT.sub(lambda hit: (hit["twice"] or "") + NETWORK, text)
+    text = _without_folders_not_looked_at(text)
     text = _NETWORK.sub(lambda hit: (hit["quote"] or "") + hit["s"] * 2 + NETWORK, text)
     text = _WSL_HOME.sub(lambda hit: hit["lead"] + (hit["home"] or hit["mnt"]) + USER, text)
     text = _OUR_WORDS.sub(_without_account, text)

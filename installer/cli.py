@@ -1131,7 +1131,7 @@ def _windows_words(outcome, why, *, by_hand="", again=()):
     """What became of one Claude on Windows, or inside WSL2. None for one that isn't there.
 
     Args:
-        outcome: ``Offered.code`` or ``Offered.desktop``.
+        outcome: ``Offered.code``, ``Offered.desktop`` or ``WiringResult.inside``.
         why: ``Offered.why``.
         by_hand: What to say when it couldn't be connected.
         again: The arguments of `embeddington-setup` that offer it again after a no. One that
@@ -1144,6 +1144,11 @@ def _windows_words(outcome, why, *, by_hand="", again=()):
     later = windows_claude.later(*(again if outcome == "declined" else ()))
     if outcome == "current":
         return f"connected already, but {broken}" if broken else "connected already"
+    if outcome == "other":
+        return (
+            f"connected, but to another embeddington or with other settings, and {broken}. To "
+            f"connect it to this one once the server works, {later}"
+        )
     if outcome == "held" and broken:
         return f"not connected, because {broken}. Once the server works, {later}"
     if outcome == "held" and why == windows_claude.UNATTENDED:

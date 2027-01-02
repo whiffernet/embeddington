@@ -139,6 +139,18 @@ def test_what_is_hidden_and_what_stays(text, shown):
     assert personal.hide(shown, JANE) == shown
 
 
+# A good pattern takes well under half a second for each of these. One whose time grows with the
+# square of the length takes 15 seconds or more, so a busy machine can't blur the difference.
+SECONDS = 4
+
+
+def seconds(text):
+    start = time.process_time()
+    personal.hide(text, JANE)
+    return time.process_time() - start
+
+
+@pytest.mark.parametrize("end", ["", f" {ELSEWHERE}"], ids=["alone", "sentence"])
 @pytest.mark.parametrize("quote", ["", "'", '"'])
 @pytest.mark.parametrize(
     "line",
@@ -153,10 +165,39 @@ def test_what_is_hidden_and_what_stays(text, shown):
     ],
     ids=["even", "odd", "long name", "long name with commas", "spaces", "deep", "drive"],
 )
-def test_a_line_of_a_megabyte_takes_less_than_a_second(line, quote):
-    start = time.process_time()
-    personal.hide(quote + line, JANE)
-    assert time.process_time() - start < 1
+def test_time_for_a_line_of_a_megabyte(line, quote, end):
+    assert seconds(quote + line + end) < SECONDS
+
+
+# For each pattern in `hide`, what can begin a match again and again on one line.
+PIECES = [
+    # the sentence about a folder that wasn't looked at
+    "(//a", r"=\\a", r"\r//", r"\n\\a", "'//a", " //a", "H:\\a", f" {NOT_ON_A_DRIVE}",
+    " isn't on a", "\n ",
+    # a network path
+    r"(\\ab\a", r"'\\ab\a", r'"\\ab\a', r"\\ab\a'b", r"=\\ab/a", r" \\ab@a", r"\\?\UNC\ab",
+    " isn't",
+    # another WSL system
+    r"(\\wsl$\a", r"\\wsl$\a\home\a", r"\\wsl$\a\mnt\c\Users\a b",
+    # an account in our own words
+    ", user a", ", user a, ", "-u a ", '-u", ', "-u\\",
+    # homes, and the account's own name
+    r"C:\Users\a", "/mnt/c/Users/a b", "/home/a", "/Users/", "/Users/canaryjane", "canaryjane",
+    "\n", " ", "\\", "/", "a",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("end", ["", f" {ELSEWHERE}"], ids=["alone", "sentence"])
+@pytest.mark.parametrize("piece", PIECES)
+def test_time_for_a_piece_repeated_on_one_line(piece, end):
+    assert seconds(piece * (100_000 // len(piece)) + end) < SECONDS
+
+
+@pytest.mark.parametrize("start", ["H:", r"\\files", r"\\?\UNC\files"])
+def test_a_path_of_any_length_goes_as_a_whole(start):
+    text = f"installed; {start}\\anna" + r"\Smith, Anna" * 5_000 + f" {ELSEWHERE}"
+    lead = "" if start == "H:" else "\\\\"
+    assert personal.hide(text, JANE) == f"installed; {lead}<network folder> {ELSEWHERE}"
 
 
 def test_a_home_that_starts_another_path_is_not_cut_in_the_middle():
