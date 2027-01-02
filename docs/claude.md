@@ -111,15 +111,24 @@ it. An update repairs this install's entry in Claude Code when it is out of date
 Desktop it only tells you, because that file changes only with your yes.
 
 After a break, the first question takes longer, or Claude says that the stack isn't answering yet:
-Windows has stopped WSL2 meanwhile, and it has to start again. Ask again a little later.
+Windows has stopped WSL2 meanwhile, and it has to start again. Ask again after about half a minute
+(on a test machine the answer was there after about 37 seconds, yours may take longer). If it still
+says so after a few minutes, run `embeddington status` in your Linux terminal. Docker Desktop or
+Rancher Desktop has to be open, if you use one.
 [Why, and how to keep it running](configuration.md#wsl2-stops-when-nothing-uses-it).
+
+**Tried** on a test machine with Windows, with Docker Engine inside Linux: install, update, move and
+uninstall with both entries. Claude Code connected, also after WSL2 had stopped, and a test program
+that starts the server with the same entry got real answers.
 
 **Not tried yet:**
 
-- A question in Claude Desktop on Windows. Its entry is written and checked, and the same words work
-  from Claude Code, but nobody has seen Claude Desktop use them yet.
+- A person's own PC.
+- A question in Claude Desktop on Windows. Its entry is written and checked, but nobody has seen
+  Claude Desktop use it yet.
 - The Claude Desktop from the Microsoft Store.
 - A Claude Desktop that stays open while its settings file changes.
+- Claude on Windows with Docker Desktop or Rancher Desktop.
 - A second Linux user with an embeddington of their own.
 
 ## The tools

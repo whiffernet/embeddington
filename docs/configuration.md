@@ -166,11 +166,19 @@ ssh -N -L 6333:127.0.0.1:6333 -L 8529:127.0.0.1:8529 -L 8100:127.0.0.1:8100 you@
 
 Windows stops a Linux system about 15 seconds after the last program that used it has ended, and
 embeddington's databases stop with it. An open Claude on Windows that is connected to embeddington
-counts as a use. After a break, Claude starts the Linux system again by itself, and the databases
-start with it. Until they answer, Claude may say that the stack isn't answering and name
-`embeddington start`. You don't need that command here: ask again a little later. All this is for a
-container runtime inside Linux; Docker Desktop and Rancher Desktop run on Windows, and have to be
-open there.
+counts as a use. After a break, Claude starts the Linux system again by itself, and with a container
+runtime inside Linux the databases start with it. Until they answer, Claude may say that the stack
+isn't answering yet and name `embeddington start`. You don't need that command here: ask again after
+about half a minute. If it still says so after a few minutes, run `embeddington status` in your
+Linux terminal.
+
+On a test machine, yours may take longer: Claude Code connected after about 15 seconds, instead of
+about 5 with WSL2 running. A question asked at once got "isn't answering yet", and the real answer
+was there about 37 seconds after the start. The server looks for the databases at most every 20
+seconds, so asking more often doesn't help.
+
+Docker Desktop and Rancher Desktop are the exception: they run on Windows, and the databases start
+only when they are open.
 
 If you want the databases to stay up, let Windows keep the Linux system running. It then also keeps
 the memory that they use. In Windows, press Windows+R, enter `notepad %UserProfile%\.wslconfig`, and

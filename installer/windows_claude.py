@@ -33,10 +33,11 @@ OURS, OTHER, ABSENT, UNREADABLE = "ours", "other", "absent", "unreadable"
 
 CHANGE_SECONDS = 120
 # How long the server looks for the databases before it greets Claude. Only for Claude on Windows,
-# where a break stops WSL2 and with it the databases. Measured on Windows at GitHub: Claude Code
-# connected 27 to 29 s after such a stop, and gives up at 30. About 15 s of that was the server's
-# own wait, as long as `mcp/config.py` has it. With WSL2 awake it took 4.4 s. A server that greets
-# before the databases are there says so at a question, and looks again at the next ones.
+# where a break stops WSL2 and with it the databases. Claude Code gives up at 30 s. Measured on
+# Windows at GitHub, it connected 27 to 29 s after such a stop with the 15 s of `mcp/config.py`, and
+# about 15 s after it with these 5. With WSL2 awake it takes about 5 s either way. A server that
+# greets before the databases are there says so at a question, and looks again at the next ones, at
+# most every 20 s: a question asked at once had its real answer about 37 s after the start.
 _DEADLINE = {"EMBEDDINGTON_STARTUP_DEADLINE": "5"}
 _ANOTHER_PROGRAM = "another program"
 # What an entry starts, for `question`.

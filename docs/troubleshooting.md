@@ -97,9 +97,11 @@ try). You do **not** need to restart Claude. The server re-checks at most once e
 seconds (`EMBEDDINGTON_LIMITED_REPROBE_SECONDS`, kept between 15 and 30), so a running
 Claude recovers on the first question asked about 20 to 30 seconds after the stack is up.
 
-**Claude on Windows, after a break?** WSL2 had stopped, and the databases are still starting. Wait a
-little and ask again; you don't need the `embeddington start` from the message, because they
-start by themselves. [Why, and how to keep it running](configuration.md#wsl2-stops-when-nothing-uses-it).
+**Claude on Windows, after a break?** WSL2 had stopped, and the databases are still starting. Ask
+again after about half a minute. With a container runtime inside Linux they start by themselves, so
+you don't need the `embeddington start` from the message. Docker Desktop and Rancher Desktop have to
+be open in Windows. If it still says so after a few minutes, run `embeddington status` in your Linux
+terminal. [Why, and how to keep it running](configuration.md#wsl2-stops-when-nothing-uses-it).
 
 To see what is down, run `embeddington status`: it shows Docker, then Qdrant, Arango and
 embed each as up or down, whether the graph is populated, and arrow lines with the next
