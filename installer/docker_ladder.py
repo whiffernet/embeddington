@@ -568,8 +568,8 @@ def _linux_ladder(
 ):
     if platform == "wsl2":
         console.print(
-            "[dim]WSL2 detected. Easiest path: Docker Desktop on Windows with WSL "
-            "integration enabled. Or install docker inside this distro:[/dim]"
+            "[dim]WSL2 detected. I can install Docker Engine inside this Linux system. Docker "
+            "Desktop on Windows works too, with WSL integration turned on:[/dim]"
         )
     if os_release_text is None:
         try:

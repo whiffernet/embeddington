@@ -7,13 +7,14 @@ isn't right. Each thing it proved is one line, ``OK <what>``.
 
 The cheap proofs come first. A small stand-in takes the place of the real update:
 
-1. our task is made, read, renewed and deleted; renewing it at once changes nothing;
-2. the same with the module folders of PowerShell 7 in the environment;
-3. a task that is turned off in Windows reads as off and stays off;
-4. where Linux can't start Windows programs, the nightly update falls back to cron;
-5. with WSL2 stopped, the task starts it and runs the command, without a console window;
-6. the same from a folder whose name has every awkward sign in it;
-7. the task asks Windows to make up for a missed start. How often Windows does, when the clock
+1. Windows names the person's folder and this system, and the free space of its drive;
+2. our task is made, read, renewed and deleted; renewing it at once changes nothing;
+3. the same with the module folders of PowerShell 7 in the environment;
+4. a task that is turned off in Windows reads as off and stays off;
+5. where Linux can't start Windows programs, the nightly update falls back to cron;
+6. with WSL2 stopped, the task starts it and runs the command, without a console window;
+7. the same from a folder whose name has every awkward sign in it;
+8. the task asks Windows to make up for a missed start. How often Windows does, when the clock
    jumps over one, is only counted.
 
 What couldn't be proven, though nothing is wrong, is a line ``NOT PROVEN <what>``. It comes again
@@ -673,6 +674,11 @@ git -C {SOURCE} rev-parse HEAD
         raise Wrong(f"the distribution has another commit than {commit}: {said[-500:]}")
 
 
+def windows_around(pc):
+    """From inside, Windows tells about itself what the installer wants to know."""
+    pc.step("windows-side", Path.home().as_posix())
+
+
 def our_task(pc):
     """Make, read, renew and delete the task, with and without PowerShell 7's folders."""
     what = "our task with {}: the PowerShell inside looks for modules in: {}"
@@ -949,6 +955,7 @@ def uninstall(pc):
 
 CHEAP = [
     ("the distribution", make_distro),
+    ("Windows around it", windows_around),
     ("our task", our_task),
     ("turned off", turned_off),
     ("no interop", no_interop),
@@ -1134,8 +1141,11 @@ def _tell_powershell(windows_task, run):
         except subprocess.TimeoutExpired:
             note(f"PowerShell {how}: no answer in {_SHORT['timeout']} seconds")
     try:
-        whose, _ = windows_task._whose(run, os.environ, **_SHORT)
-        answer = windows_task._ask_once(run, whose, windows_task._GET, **_SHORT)
+        from installer import windows_side  # `_product` made it importable
+
+        whose, _ = windows_side.place(run, os.environ, **_SHORT)
+        body = windows_task.script(whose, windows_task._GET)
+        answer = windows_side.ask_once(run, body, who=whose, **_SHORT)
         note(f"our question: {answer}")
     except Exception as err:  # noqa: BLE001 - only more to read about a fault
         note(f"our question: {err!r}")
@@ -1155,6 +1165,31 @@ def _expect_look(windows_task, run, wanted, what):
     if got != wanted:
         _tell_powershell(windows_task, run)
     expect(got, wanted, what)
+
+
+def in_windows_side(profile):
+    """The product's two questions about Windows itself. ``profile`` is the person's folder."""
+    windows_task, _, run = _product()
+    from installer import windows_side
+    from installer.engine.context import this_platform
+
+    def asked(question):
+        began = time.monotonic()
+        found = question(run, platform=this_platform())
+        note(f"that took {time.monotonic() - began:.1f} s")
+        return found
+
+    seen = asked(windows_side.look)
+    got = (seen.state, seen.facts and PureWindowsPath(seen.facts.profile), seen.place)
+    wanted = ("there", PureWindowsPath(profile), windows_side.Place(DISTRO, USER))
+    if got != wanted:
+        _tell_powershell(windows_task, run)
+    expect(got, wanted, "Windows names the person's folder and this system")
+    free = asked(windows_side.drive_free)
+    if not free:
+        _tell_powershell(windows_task, run)
+        raise Wrong(f"Windows doesn't say how much is free on its drive: {free}")
+    ok(f"Windows says how much is free on the drive of this system: {free} bytes")
 
 
 def in_modules():
@@ -1669,6 +1704,7 @@ def in_evidence():
 
 
 INSIDE = {
+    "windows-side": in_windows_side,
     "modules": in_modules,
     "findings": in_findings,
     "task": in_task,
@@ -1692,7 +1728,16 @@ INSIDE = {
 
 
 # The steps that ask Windows through the product's own code, in this process.
-ASKING = {"modules", "task", "stub", "reads-off", "remove-task", "no-interop", "interop-back"}
+ASKING = {
+    "windows-side",
+    "modules",
+    "task",
+    "stub",
+    "reads-off",
+    "remove-task",
+    "no-interop",
+    "interop-back",
+}
 
 
 def inside(name, words):

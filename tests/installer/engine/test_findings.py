@@ -13,6 +13,8 @@ from installer.docker_probe import Runtime, find_runtimes, rank_runtimes
 from installer.engine import findings
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
+from tests.installer.test_windows_side import small_drive
+from tests.installer.test_windows_task import ENV
 
 WORDS = {"OK", "WARN", "MISSING", "NOT RUNNING", "NOT SUPPORTED"}
 ORB = "~/.orbstack/bin/docker"
@@ -479,3 +481,31 @@ def test_a_mac_with_14_gb_free_is_told_it_needs_more_before_a_first_install(ctx_
     cursor.write_text("x")
     again = disk()  # it already holds data: an update must not be held up
     assert again.state == "OK" and again.ok is not False
+
+
+# --- WSL2: the Windows drive counts (#215) ---------------------------------------------
+
+
+def _disk_finding_of(ctx):
+    rows = findings.collect_findings(ctx, runtimes=[], connect=lambda _p: False)
+    return next(f for f in rows if f.key == "disk")
+
+
+def test_wsl2_counts_the_windows_drive(ctx_factory, monkeypatch):
+    played = small_drive(monkeypatch)
+
+    def run(cmd, **how):
+        windows = cmd[0] == "wslpath" or cmd[0].endswith("powershell.exe")
+        return played(cmd, **how) if windows else RunResult(0, "", "")
+
+    disk = _disk_finding_of(ctx_factory(run=run, platform="wsl2", env=ENV))
+    assert disk.ok is False and disk.value.startswith("2 GB free on the Windows drive")
+
+
+def test_off_wsl2_no_powershell_is_started_for_the_disk(ctx_factory, monkeypatch):
+    played = small_drive(monkeypatch)
+    ctx = ctx_factory(platform="linux", env=ENV)
+    disk = _disk_finding_of(ctx)
+    assert disk.ok is True and disk.value == "900 GB free (want 12+ for comfort)"
+    assert not played.calls
+    assert not any(call["cmd"][0].endswith("powershell.exe") for call in ctx.run.calls)

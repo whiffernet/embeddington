@@ -9,11 +9,21 @@ from pathlib import Path
 
 import pytest
 
-from installer import cli, command, mcp_env, network_access, runner, state, update_record
+from installer import (
+    cli,
+    command,
+    mcp_env,
+    network_access,
+    runner,
+    state,
+    update_record,
+    windows_side,
+)
 from installer.engine import (
     bundle,
     changes,
     code_news,
+    context,
     findings,
     metrics,
     pending,
@@ -138,6 +148,31 @@ def test_a_program_that_hangs_is_unknown_and_nothing_else_changes(
 
     run.hung = ()
     assert bundle.status_document(ctx) == healthy  # the next reading asks again
+
+
+@pytest.mark.parametrize("line", [True, False], ids=["an old cron line", "no cron line"])
+@pytest.mark.parametrize("first", [bundle.status_document, metrics.collect])
+def test_a_powershell_that_still_hangs_keeps_its_card(machine, monkeypatch, first, line):
+    """A refresh doesn't wait for it again, and says all the same that Windows didn't answer.
+
+    Whoever waited for it: the metrics only ask for the free space.
+    """
+    StoreWire(monkeypatch)
+    monkeypatch.setattr(context, "this_platform", lambda: "wsl2")
+    monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu-24.04")
+    ctx, run = machine(windows_side.POWERSHELL)
+    ctx, answers = dataclasses.replace(ctx, platform="wsl2"), run.run
+    run.run = lambda cmd, **how: (
+        RunResult(1, "", "no crontab") if cmd[0] == "crontab" and not line else answers(cmd, **how)
+    )
+    first(ctx)
+    for _ in range(2):
+        doc = bundle.status_document(ctx)
+        assert doc["updates"]["schedule"] == ("cron 06:00" if line else "unknown")
+        card = doc["unavailable"]["updates"]
+        assert card["code"] == "EMB-62"
+        assert "Task Scheduler didn't answer within 30 seconds" in card["summary"]
+    assert sum("powershell.exe" in cmd for cmd, _limit, _own in run.calls) == 1
 
 
 @pytest.mark.parametrize("hung", ["Qdrant", "ArangoDB"])

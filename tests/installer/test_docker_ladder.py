@@ -828,3 +828,15 @@ def test_the_time_docker_takes_to_say_no_counts_too(takes):
 def test_the_error_says_how_long_it_waited(seconds, said):
     took, _limits, err = _waits(seconds)
     assert took == seconds and f"didn't answer within {said}." in err.friendly
+
+
+def test_wsl2_recommends_docker_engine_inside():
+    said, err = ensure_with_console(
+        FakeRun([ABSENT]), platform="wsl2", answers=("n",), os_release="ID=ubuntu\n"
+    )
+    said = " ".join(said.split())
+    assert (
+        "WSL2 detected. I can install Docker Engine inside this Linux system. Docker Desktop on "
+        "Windows works too, with WSL integration turned on:"
+    ) in said
+    assert "asiest path" not in said and err.code == "EMB-20"

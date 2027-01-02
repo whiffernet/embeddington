@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from consumer import state_paths
-from installer import claude_step, docker_ladder, docker_probe, mcp_env, stack
+from installer import claude_step, docker_ladder, docker_probe, mcp_env, stack, windows_side
 from installer import docker_case as cases
 from installer.errors import SetupError
 from installer.runner import RunResult, in_time
@@ -67,6 +67,8 @@ class InstallState:
     # when the runtime doesn't say where that is or the folder isn't on this machine (a
     # runtime that keeps its data inside a virtual machine).
     container_free_bytes: int | None = None
+    # Those are the Windows drive's, which has less free than Linux sees (WSL2).
+    container_free_on_windows: bool = False
     # Arango answered HTTP 401 to consumer/.env's password when its entities were counted
     # (issue 193). False when it answered, failed in any other way, or wasn't asked.
     arango_unauthorized: bool = False
@@ -273,8 +275,8 @@ def _emptied(ask):
 _ROOT_DIR = "Docker Root Dir"
 
 
-def _container_free_bytes(info, disk_usage):
-    """Free bytes in the folder `docker info` names as its data root, or None.
+def _container_disk(info, disk_usage):
+    """``disk_usage`` of the folder `docker info` names as its data root, or None.
 
     None when the daemon didn't answer, its answer names no data root (a runtime that
     doesn't print one), or the folder isn't on this machine (the runtime runs in a virtual
@@ -286,7 +288,7 @@ def _container_free_bytes(info, disk_usage):
         key, sep, value = line.strip().partition(":")
         if sep and key == _ROOT_DIR and value.strip():
             try:
-                return int(disk_usage(value.strip())[2])
+                return disk_usage(value.strip())
             except OSError:  # not on this machine (FileNotFoundError), or unreadable
                 return None
     return None
@@ -446,6 +448,7 @@ def detect_state(
     # is importable as a namespace package, so find_spec("mcp") can report success on a
     # machine with no SDK installed at all. Ask the interpreter that does the work.
     mcp_deps = in_time(lambda: mcp_env.mcp_deps_installed(run, repo_root), False)
+    disk = _container_disk(info, disk_usage)
     return InstallState(
         env_present,
         containers_running,
@@ -460,7 +463,8 @@ def detect_state(
         frozenset(services),
         services_known,
         stores_read,
-        container_free_bytes=_container_free_bytes(info, disk_usage),
+        container_free_bytes=None if disk is None else int(disk[2]),
+        container_free_on_windows=disk is not None and bool(windows_side.on_drive(disk[2])),
         arango_unauthorized=arango_unauthorized,
         arango_accepted=isinstance(entities, int),
         exported_password_differs=differs,

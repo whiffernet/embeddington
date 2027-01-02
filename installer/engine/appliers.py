@@ -1670,7 +1670,8 @@ class RuntimeInstall:
             )
         if ctx.platform == "wsl2":
             before.append(
-                "On WSL2, Docker Desktop on Windows with WSL integration is the easier path."
+                "Docker Desktop on Windows with WSL integration works too, if you'd rather use "
+                "that."
             )
         return Preview(
             title=f"Install {name}",

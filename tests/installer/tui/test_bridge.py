@@ -18,6 +18,8 @@ from installer.tui.bridge import Bridge, BridgeError, LineSink, quiet_context
 from installer.tui.demo import FakeBridge
 from tests.installer.conftest import FakeRun, Hangs, write_agent
 from tests.installer.engine.conftest import FIXED_NOW
+from tests.installer.test_windows_side import small_drive
+from tests.installer.test_windows_task import ENV
 from tests.installer.tui.conftest import WAIT, HeldReads
 from tests.installer.uninstall_box import Box
 
@@ -773,3 +775,20 @@ def test_a_crontab_line_that_was_not_read_first_changes_nothing(ctx_factory):
         Bridge(ctx).set_setting("updates.time", "03:00")
     assert late.value.card["code"] == "EMB-62"
     assert launchd.agent_path(ctx.home).read_bytes() == before and settings.load(ctx) == {}
+
+
+def test_wsl2_counts_the_windows_drive_and_asks_once_a_refresh(ctx_factory, monkeypatch):
+    """The Paths tab checks the folder while the other tabs read the metrics."""
+    played = small_drive(monkeypatch)
+
+    def run(cmd, *, among=None, **how):
+        if cmd[0].endswith("powershell.exe"):
+            assert among is not None  # closing the app ends it
+            return played(cmd, **how)
+        return RunResult(1, "", "no")
+
+    b = Bridge(ctx_factory(run=run, platform="wsl2", env=ENV))
+    disk = next(c for c in b.check_dir("~/new") if c.name == "disk")
+    assert disk.level == "refuse" and "2 GB free on the Windows drive" in disk.message
+    assert b.metrics()["disk_free_bytes"] == 2 * 2**30
+    assert len(played.calls) == 1

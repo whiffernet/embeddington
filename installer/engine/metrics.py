@@ -6,19 +6,19 @@ section that can't be read is ``None`` in the document, and its error card sits 
 runtime through ``ctx.run`` (``docker stats``, ``docker inspect`` for each container's own
 memory limit, ``docker info`` and ``docker system df -v``); the graph counts
 come from the same stores the release verbs use (``release_changes.connect_stores``);
-free disk is ``shutil.disk_usage``. Every command and every store call has a time limit
-(`installer.engine.reading`), and before each store call `EngineContext.go_on` may end it all.
+free disk is ``shutil.disk_usage``, or in WSL2 the Windows drive's when that is less. Every
+command and every store call has a time limit (`installer.engine.reading`), and before each store
+call `EngineContext.go_on` may end it all.
 """
 
 from __future__ import annotations
 
 import json
 import re
-import shutil
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from installer import docker_case, docker_probe
+from installer import docker_case, docker_probe, windows_side
 from installer.engine import cards, reading, release_cards, release_changes
 from installer.engine.bundle import SERVICES
 from installer.errors import SetupError
@@ -318,12 +318,13 @@ def _error(ctx, exc) -> SetupError:
     return release_cards.release_error(exc)
 
 
-def collect(ctx, *, disk_usage=shutil.disk_usage) -> dict:
+def collect(ctx, *, disk_usage=None) -> dict:
     """Read every metric; a section that can't be read becomes None with its card.
 
     Args:
         ctx: The EngineContext.
-        disk_usage: ``shutil.disk_usage``-compatible callable (injected in tests).
+        disk_usage: ``shutil.disk_usage``-compatible callable (default: one that counts the
+            Windows drive too in WSL2).
 
     Returns:
         ``{"schema": 1, "kind": "metrics", "graph", "services", "mem_total_bytes", "volumes",
@@ -333,6 +334,10 @@ def collect(ctx, *, disk_usage=shutil.disk_usage) -> dict:
         unreadable, so this always ends. The container runtime isn't asked again then: what
         it would have been asked for gets the same card.
     """
+    if disk_usage is None:
+        # Before `Reading` gives each document a `run` of its own: a look at Windows is remembered
+        # by its `run`, and has a time limit anyway.
+        disk_usage = windows_side.disk_usage(ctx.run, platform=ctx.platform, env=ctx.env)
     ctx = reading.Reading(ctx).ctx
     unavailable: dict[str, dict] = {}
 

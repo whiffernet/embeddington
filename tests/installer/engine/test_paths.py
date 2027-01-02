@@ -3,6 +3,7 @@
 from collections import namedtuple
 from pathlib import Path
 
+from installer import windows_side
 from installer.engine import paths
 
 HOME = Path("/Users/pat")
@@ -275,3 +276,16 @@ def test_same_folder_expands_a_typed_path_and_folds_case_on_macos_only():
     assert same("~/embeddington", "linux")
     assert same("~/x/../embeddington", "linux")
     assert not same("~/other", "darwin")
+
+
+def test_the_disk_check_names_the_windows_drive(tmp_path):
+    def check(free_gb):
+        drive = Usage(1000 * GB, 1, windows_side.DriveBytes(free_gb * GB))
+        rows = paths.check_install_dir(
+            tmp_path / "new", home=tmp_path, platform="wsl2", disk_usage=lambda _path: drive
+        )
+        return next(c.message for c in rows if c.name == "disk")
+
+    assert check(2) == "Only 2 GB free on the Windows drive; embeddington needs at least 3 GB."
+    assert check(5) == "Only 5 GB free on the Windows drive; 12 GB or more is comfortable."
+    assert check(50) == "50 GB free on the Windows drive"

@@ -33,6 +33,7 @@ from installer import (
     path_shim,
     release_choice,
     schedule,
+    windows_side,
 )
 from installer.docker_case import runtime_name
 from installer.docker_probe import find_runtimes, installed, rank_runtimes
@@ -145,10 +146,15 @@ def _install_dir_question(ctx, install_dir):
     target = Path(install_dir) if install_dir else ctx.home / "embeddington"
 
     holds_data = disk_room.holds_data(ctx.env, ctx.home)
+    disk_usage = windows_side.disk_usage(ctx.run, platform=ctx.platform, env=ctx.env)
 
     def check(folder):
         return paths.check_install_dir(
-            folder, home=ctx.home, platform=ctx.platform, holds_data=holds_data
+            folder,
+            home=ctx.home,
+            platform=ctx.platform,
+            disk_usage=disk_usage,
+            holds_data=holds_data,
         )
 
     checks = check(target)

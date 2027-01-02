@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from installer import cli, launchd, port_owner, runner
+from installer import cli, launchd, port_owner, runner, windows_side
 from installer.engine import context
 from installer.runner import RunResult
 
@@ -43,6 +43,12 @@ def _not_on_wsl2(monkeypatch):
     monkeypatch.setattr(
         context, "this_platform", lambda: "darwin" if sys.platform == "darwin" else "linux"
     )
+
+
+@pytest.fixture(autouse=True)
+def _windows_may_answer():
+    """That Windows didn't answer in one test isn't remembered in the next."""
+    windows_side.forget()
 
 
 def without_windows(run):

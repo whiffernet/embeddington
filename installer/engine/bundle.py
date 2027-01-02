@@ -37,7 +37,7 @@ from pathlib import Path
 import installer.handover  # noqa: F401 - first: it ends an older version's update
 
 # isort: split
-from installer import background, mcp_clients, mcp_env, runlog, update_record
+from installer import background, mcp_clients, mcp_env, runlog, update_record, windows_side
 from installer.engine import cards, display, files, history, pending, personal, reading, settings
 from installer.engine.findings import collect_findings, findings_to_json
 from installer.errors import SetupError
@@ -632,6 +632,12 @@ def status_document(ctx, *, deps=None):
         home=ctx.home,
         platform="darwin" if ctx.platform == "darwin" else "linux",
     )
+    if ctx.platform == "wsl2":
+        # Another reading may have waited for Windows a moment ago. Then this one didn't start
+        # PowerShell for the schedule, and so never saw it run out of time.
+        silence = windows_side.silence(**windows_side.LOOK)
+        if silence:
+            late.unavailable.setdefault("updates", cards.card(reading.ran_out(silence)))
     return {**doc, "unavailable": late.unavailable} if late.unavailable else doc
 
 
