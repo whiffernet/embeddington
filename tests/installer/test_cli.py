@@ -112,7 +112,8 @@ def make_deps(rec):
         "ensure_claude_wiring": rec.step(
             "claude_wiring", WiringResult("present", "verified", "refreshed")
         ),
-        "refresh_windows_claude": lambda: Refreshed("absent", "absent"),
+        "refresh_windows_claude": lambda _say: Refreshed("absent", "absent"),
+        "windows_claude_told": lambda: None,
         "windows_claude_state": lambda: None,
         "smoke_test_server": lambda: ("ok", ""),
         "largest_release_disk": lambda: None,  # the release index isn't read here

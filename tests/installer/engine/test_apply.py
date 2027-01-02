@@ -29,6 +29,7 @@ from installer import (
     path_shim,
     runner,
     schedule,
+    stack,
 )
 from installer.claude_step import USER_SCOPE_NAME, WiringResult
 from installer.docker_probe import Runtime
@@ -36,6 +37,7 @@ from installer.engine import appliers, cards, history, jsonout, pending, plan, s
 from installer.engine.context import EngineContext
 from installer.errors import SetupError
 from installer.runner import RunResult
+from installer.windows_claude import Refreshed
 from tests.installer.conftest import FakeRun, write_agent
 from tests.installer.engine.test_appliers_schedule import MacRun
 from tests.installer.test_cli import ALL_GOOD, FRESH, Recorder, make_deps
@@ -528,6 +530,24 @@ def test_a_run_that_stops_before_or_after_the_schedule_leaves_nothing(box, mode,
     assert result["exit_code"] == 1 and result["pending"] == []
     assert pending.list_proposals(b.ctx, include_resolved=True) == []
     assert settings.load(b.ctx) == {}
+
+
+@pytest.mark.parametrize("stops", [True, False], ids=["a later step stops", "it ends well"])
+def test_an_entry_that_went_from_windows_is_in_the_receipt(box, stops):
+    b, answers = box_for(box, "update")
+    lost = Refreshed("failed", "absent", hand=("It is gone.", "  claude mcp add x"))
+    b.deps["refresh_windows_claude"] = lambda _say: lost
+    b.deps["compose_up"] = lambda _console: True  # whose note isn't told twice either
+
+    def stop(*_args):
+        raise SetupError("EMB-44", "The stores didn't answer.", "Start them.")
+
+    if stops:
+        b.deps["record_install_path"] = stop
+    result = apply(b, *answers)
+    assert result["exit_code"] == stops
+    assert result["receipt"].count("claude mcp add x") == 1
+    assert sum(stack.KEY_NOTE in line for line in result["receipt"]) == 1
 
 
 def test_a_time_answered_by_name_is_the_saved_time_from_then_on(box):

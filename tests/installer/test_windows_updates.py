@@ -17,6 +17,7 @@ from installer import cli, mcp_clients, status, windows_claude, windows_side
 from installer.claude_step import WiringResult
 from installer.engine import bundle, context, personal
 from installer.engine.context import EngineContext
+from installer.errors import SetupError
 from installer.runner import RunResult, TimeoutExpired
 from installer.windows_claude import refresh
 from tests.installer.test_cli import ALL_GOOD, Recorder, make_deps
@@ -54,12 +55,18 @@ def real(run, clone):
     return cli._production_deps(clone, SimpleNamespace(yes=True), run)
 
 
+def on_windows(run, clone):
+    """The real steps of an update and a move that are about Claude on Windows."""
+    steps = real(run, clone)
+    return {name: steps[name] for name in ("refresh_windows_claude", "windows_claude_told")}
+
+
 def update(run, clone, monkeypatch, **deps):
     """An update whose step for Windows is the real one: its exit code, its text, its receipt."""
     monkeypatch.setattr(cli, "_repo_root", lambda: clone)
     console, kept = paper(), []
     steps = make_deps(Recorder(state=ALL_GOOD))
-    steps["refresh_windows_claude"] = real(run, clone)["refresh_windows_claude"]
+    steps |= on_windows(run, clone)
     args = cli._build_parser().parse_args(["--update", "--yes"])
     code = cli._update_flow(
         console, {**steps, **deps}, args, lambda: pytest.fail("asked"), on_receipt=kept.extend
@@ -71,7 +78,7 @@ def moved(run, clone, monkeypatch, **deps):
     monkeypatch.setattr(cli, "_repo_root", lambda: clone)
     console = paper()
     steps = make_deps(Recorder(state=ALL_GOOD))
-    steps["refresh_windows_claude"] = real(run, clone)["refresh_windows_claude"]
+    steps |= on_windows(run, clone)
     code = cli._moved_flow(console, {**steps, **deps})
     return code, console.file.getvalue()
 
@@ -201,6 +208,29 @@ def test_a_wslpath_that_hangs_is_waited_for_once(tmp_path, clone, monkeypatch):
     assert run.verbs() == []
 
 
+@pytest.mark.parametrize("nth", range(1, 8))
+@pytest.mark.parametrize("flow", [update, moved])
+def test_a_wslpath_that_hangs_during_the_repair(tmp_path, clone, monkeypatch, nth, flow):
+    """Before anything was changed, it is a Windows that didn't answer."""
+    run, asked = Machine(tmp_path, ours(GONE)), []
+
+    def hangs(cmd, **how):
+        if cmd[0] == "wslpath":
+            asked.append(cmd)
+            if len(asked) == nth:
+                raise TimeoutExpired(["wslpath"], 30)
+        return run(cmd, **how)
+
+    code, said, *_kept = flow(hangs, clone, monkeypatch)
+    if run.verbs():
+        # The entry was there before, so this one is right or the person gets the lines.
+        fine = f"✓ {CODE}" in said or "I repaired it" in said
+        assert fine is not ("In Windows, open Command Prompt" in said)
+    else:
+        assert code == 0 and "Windows didn't answer, so I couldn't check" in said
+        assert "Command Prompt" not in said and "✗" not in said
+
+
 def test_an_update_says_what_it_repaired(tmp_path, clone, monkeypatch):
     code, said, kept = update(Machine(tmp_path, ours(GONE)), clone, monkeypatch)
     assert code == 0 and "Windows:  Claude Code's entry was out of date. I repaired it." in said
@@ -258,6 +288,120 @@ def test_windows_is_looked_at_only_with_a_server_that_works(
     assert bool(run.ran) is asks and run.adds() == asks
 
 
+# --- an entry that a repair took out and couldn't add ----------------------------------------
+
+
+@pytest.fixture
+def add_line(clone):
+    return windows_claude.by_hand(clone, HERE)[1]
+
+
+def no_repair(tmp_path):
+    """A Windows where the old entry goes and the new one doesn't come."""
+    return Machine(tmp_path, ours(GONE), broken=9)
+
+
+def raises(error):
+    def step(*_args, **_how):
+        raise error
+
+    return step
+
+
+def run_out(run, clone, monkeypatch, **deps):
+    """An update that a step ends: what is on the screen, and what a program gets."""
+    monkeypatch.setattr(cli, "_repo_root", lambda: clone)
+    console, kept = paper(), []
+    steps = {**make_deps(Recorder(state=ALL_GOOD)), **on_windows(run, clone), **deps}
+    args = cli._build_parser().parse_args(["--update", "--yes"])
+    with pytest.raises((SetupError, KeyboardInterrupt)):
+        cli._update_flow(console, steps, args, None, on_receipt=kept.extend)
+    return console.file.getvalue(), kept
+
+
+def test_a_lost_entry_is_said_once_in_an_update_that_ends_well(
+    tmp_path, clone, monkeypatch, add_line
+):
+    run = no_repair(tmp_path)
+    _code, said, kept = update(run, clone, monkeypatch)
+    assert said.count(add_line) == kept.count(add_line) == 1
+    assert said.index(add_line) < said.index("─ Receipt ─")  # at once
+    assert "Windows" not in update(run, clone, monkeypatch)[1]  # told
+
+
+def test_a_lost_entry_is_said_when_a_later_step_fails(tmp_path, clone, monkeypatch, add_line):
+    run = no_repair(tmp_path)
+    stop = raises(SetupError("EMB-51", "It broke.", "Mend it."))
+    said, kept = run_out(run, clone, monkeypatch, record_install_path=stop)
+    assert said.count(add_line) == kept.count(add_line) == 1
+    assert "Windows" not in update(run, clone, monkeypatch)[1]  # told
+
+
+def test_a_lost_entry_is_said_when_somebody_stops_the_run(tmp_path, clone, monkeypatch, add_line):
+    """The app's Stop gives a program no document, so the status and the next run say it too."""
+    run = no_repair(tmp_path)
+    stop = raises(KeyboardInterrupt())
+    said, kept = run_out(run, clone, monkeypatch, record_install_path=stop)
+    assert said.count(add_line) == 1 and kept == []
+    doc = document(run, clone)
+    assert doc["claude"]["windows"]["code"] == "not registered"
+    gone = "an update took the old entry out and couldn't add the new one"
+    assert shown(doc)[CODE] == f"✗ not registered: {gone}"
+    [fix] = [line for line in doc["fix"] if CODE in line]
+    assert fix.startswith("To connect") and fix.endswith("embeddington-setup --repair")
+    assert update(run, clone, monkeypatch)[2].count(add_line) == 1 and run.adds() == 2
+    assert "Windows" not in update(run, clone, monkeypatch)[1]
+    assert shown(document(run, clone))[CODE] == "– not registered (optional)"
+
+
+def test_a_lost_entry_is_said_when_the_repair_itself_is_stopped(
+    tmp_path, clone, monkeypatch, add_line
+):
+    run = Machine(tmp_path, ours(GONE))
+    run.before_add = raises(KeyboardInterrupt())
+    said, _kept = run_out(run, clone, monkeypatch)
+    assert NAME not in run.servers and said.count(add_line) == 1
+    assert update(run, clone, monkeypatch)[2].count(add_line) == 1
+
+
+def test_an_entry_that_came_back_is_not_called_lost(tmp_path, clone, monkeypatch):
+    run = no_repair(tmp_path)
+    run_out(run, clone, monkeypatch, record_install_path=raises(KeyboardInterrupt()))
+    run.write({"mcpServers": {NAME: ours(clone)}})
+    assert shown(document(run, clone))[CODE] == "✓ registered"
+    assert "Windows" not in update(run, clone, monkeypatch)[1]
+    run.write({"mcpServers": {}})  # and a person takes it out themselves
+    assert "Windows" not in update(run, clone, monkeypatch)[1]
+
+
+def test_a_move_that_is_stopped_has_said_what_is_lost(tmp_path, clone, monkeypatch, add_line):
+    monkeypatch.setattr(cli, "_repo_root", lambda: clone)
+    run, console = no_repair(tmp_path), paper()
+    steps = {**make_deps(Recorder(state=ALL_GOOD)), **on_windows(run, clone)}
+    with pytest.raises(KeyboardInterrupt):
+        cli._moved_flow(console, {**steps, "write_shim": raises(KeyboardInterrupt())})
+    assert console.file.getvalue().count(add_line) == 1
+
+
+# --- what an update doesn't repeat every night -----------------------------------------------
+
+
+def test_only_a_move_says_that_windows_cannot_be_asked(tmp_path, clone, monkeypatch):
+    run = Machine(tmp_path, ours(GONE))
+    run.windows.answer = RunResult(127, "", "command not found")
+    assert "Windows" not in update(run, clone, monkeypatch)[1]
+    code, said = moved(run, clone, monkeypatch)
+    assert code == 0 and "Linux can't start Windows programs here, so I couldn't check" in said
+
+
+def test_only_a_move_names_a_folder_that_was_not_looked_at(tmp_path, clone, monkeypatch):
+    run = Machine(tmp_path, desktop=False, unseen=[SHARE])
+    assert SHARE not in update(run, clone, monkeypatch)[1]
+    code, said = moved(run, clone, monkeypatch)
+    line = f"{DESKTOP}: {SHARE} isn't on a drive of this PC, so I didn't look there.\n"
+    assert code == 0 and said.count(line) == 1
+
+
 # --- a move --------------------------------------------------------------------------------
 
 
@@ -279,7 +423,7 @@ def test_a_move_repairs_claude_on_windows(tmp_path, clone, monkeypatch):
 def test_a_move_with_a_claude_code_from_npm_shows_the_lines(tmp_path, clone, monkeypatch):
     run = Machine(tmp_path, ours(GONE), script=True)
     code, said = moved(run, clone, monkeypatch)
-    assert code == 1 and f"✗ {CODE} couldn't be pointed at the new folder" in said
+    assert code == 3 and f"✗ {CODE} couldn't be pointed at the new folder" in said
     for line in windows_claude.by_hand(clone, HERE):
         assert f"{line}\n" in said
     assert "To try again" not in said  # an update couldn't do it either
@@ -288,6 +432,15 @@ def test_a_move_with_a_claude_code_from_npm_shows_the_lines(tmp_path, clone, mon
 def test_a_move_with_a_silent_windows_says_so_and_is_no_failure(tmp_path, clone, monkeypatch):
     code, said = moved(Machine(tmp_path, ours(GONE)).silent(), clone, monkeypatch)
     assert code == 0 and "Windows didn't answer, so I couldn't check" in said and "✗" not in said
+    command = shlex.quote(str(clone / ".venv" / "bin" / "embeddington"))
+    later = "If you use Claude on Windows, run this later in your Linux (WSL2) terminal: "
+    assert f"{later}{command} update\n" in said
+
+
+def test_a_move_where_more_than_windows_failed_keeps_its_own_code(tmp_path, clone, monkeypatch):
+    run = Machine(tmp_path, ours(GONE), script=True)
+    code, said = moved(run, clone, monkeypatch, write_shim=lambda: "failed")
+    assert code == 1 and "To try again, run: " in said
 
 
 # --- the status ----------------------------------------------------------------------------
@@ -399,6 +552,14 @@ def test_an_old_entry_of_ours_is_red_and_says_what_repairs_it(tmp_path, clone):
     assert fix[0].endswith("embeddington update") and fix[1].endswith(PROPOSE)
 
 
+def test_an_old_entry_that_only_a_person_can_repair(tmp_path, clone):
+    """Claude Code from npm: an update would change nothing."""
+    doc = document(Machine(tmp_path, ours(GONE), script=True), clone)
+    [fix] = [line for line in doc["fix"] if CODE in line]
+    assert "two lines" in fix and "run in your Linux (WSL2) terminal: " in fix
+    assert fix.endswith("embeddington-setup --repair") and "update" not in fix
+
+
 def test_another_install_is_named_and_is_no_fault(tmp_path, clone):
     run = Machine(tmp_path, theirs(folder="/home/me/[red]x"))
     keep(run.file, {"command": "node", "args": [CANARY]})
@@ -445,6 +606,13 @@ def test_a_folder_that_was_not_looked_at_is_named(tmp_path, clone, desktop):
     status.render_status(console, doc)
     assert f"{windows['desktop_unseen'][0]}.\n" in console.file.getvalue()
     assert shown(doc)[DESKTOP] == ("– not registered (optional)" if desktop else "? unknown")
+
+
+def test_a_desktop_in_a_folder_nobody_looked_at_is_connected_when_it_connects(tmp_path, clone):
+    connects(clone)
+    doc = document(Machine(tmp_path, desktop=False, unseen=[SHARE]), clone)
+    assert shown(doc)[DESKTOP] == "✓ connected 2 h ago"
+    assert SHARE in doc["claude"]["windows"]["desktop_unseen"][0]
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin"])

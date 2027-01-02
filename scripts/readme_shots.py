@@ -757,7 +757,8 @@ def _install_deps(machine, console, stills):
         "proof_of_life": lambda _con: import_step.proof_of_life(lambda: POINTS, lambda: ENTITIES),
         "record_update": record_update,
         "claude_wiring": claude_wiring,
-        "refresh_windows_claude": lambda: windows_claude.Refreshed("absent", "absent"),
+        "refresh_windows_claude": lambda _say: windows_claude.Refreshed("absent", "absent"),
+        "windows_claude_told": lambda: None,
         "windows_claude_state": lambda: None,
         "asks_windows": lambda: False,
         "install_cron": lambda con, assume_yes, input_fn: cron.install_cron(

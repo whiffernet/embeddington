@@ -905,7 +905,10 @@ def _production_deps(
         "ensure_claude_wiring": lambda console: claude_step.ensure_claude_wiring(
             console, run, repo_root
         ),
-        "refresh_windows_claude": lambda: windows_claude.refresh(run, repo_root, **_this_machine()),
+        "refresh_windows_claude": lambda on_stop: windows_claude.refresh(
+            run, repo_root, on_stop=on_stop, **_this_machine()
+        ),
+        "windows_claude_told": lambda: windows_claude.told(env=os.environ, home=Path.home()),
         "windows_claude_state": lambda: windows_claude.state(
             run, repo_root, clients=mcp_clients.read_clients(), **_this_machine()
         ),
@@ -1594,18 +1597,32 @@ def _update_receipt(
     return "\n".join(lines)
 
 
-def _refresh_on_windows(deps, wiring):
+def _refresh_on_windows(console, deps, wiring):
     """Look after Claude on Windows, once the server it starts has passed its check.
 
+    What a person has to do after a repair that didn't work is printed at once: the old entry can
+    be gone then, and a later step may stop the run. After that the caller has to say
+    "windows_claude_told", unless a program still waits for the lines.
+
     Args:
+        console: rich Console, or a `_Kept` that keeps the lines for the receipt.
         deps: the step-function bundle (needs "refresh_windows_claude").
         wiring: what "ensure_claude_wiring" returned.
 
     Returns:
         A windows_claude.Refreshed, or None when nobody looked.
     """
+
+    def say(done):
+        for line in windows_claude.repair_lines(done):
+            console.print(f"  {line}", markup=False, highlight=False, soft_wrap=True)
+
     # "stack": the server starts, and only the databases behind it don't answer now.
-    return deps["refresh_windows_claude"]() if wiring.verify in ("verified", "stack") else None
+    if wiring.verify not in ("verified", "stack"):
+        return None
+    done = deps["refresh_windows_claude"](say)
+    say(done)
+    return done
 
 
 def _may_refill(args):
@@ -1876,6 +1893,11 @@ def _update_steps(console, deps, args, input_fn, cards, on_step=None, on_receipt
         # a program no document at all, so there the next run says it.
         if steps.new_key and isinstance(exc, Exception):
             _tell_of_the_key(console, deps, on_receipt)
+        # These are on the screen already. A stopped run leaves them to the next one as well.
+        if steps.on_windows and isinstance(exc, Exception):
+            if on_receipt is not None:
+                on_receipt(steps.on_windows)
+            deps["windows_claude_told"]()
         raise
     steps.finish()
     return code
@@ -2006,7 +2028,9 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     wiring = deps["ensure_claude_wiring"](console)
     if wiring.error is not None:
         warn(wiring.error)
-    on_windows = _refresh_on_windows(deps, wiring)
+    said_before = len(kept.lines)
+    on_windows = _refresh_on_windows(kept, deps, wiring)
+    steps.on_windows = kept.lines[said_before:]
 
     # A real handshake, not just "the process starts": the only thing that proves a client
     # can connect and see every tool. Only when the user has the server at all, and never
@@ -2075,6 +2099,9 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     if steps.new_key:
         deps["key_note_told"]()
         steps.new_key = False
+    if steps.on_windows:
+        deps["windows_claude_told"]()
+        steps.on_windows = []
     return 1 if _a_release_failed(result) else 0
 
 
@@ -2158,6 +2185,10 @@ def _offer_desktop_on_update(console, deps, args, input_fn, smoke):
     return result
 
 
+# `finish_move` in install.sh knows it.
+MOVED_BUT_WINDOWS = 3
+
+
 def _moved_flow(console, deps):
     """`embeddington-setup --moved`: point everything at this folder after it was moved.
 
@@ -2169,12 +2200,14 @@ def _moved_flow(console, deps):
         console: rich Console.
         deps: the step-function bundle (needs "ensure_claude_wiring", "cron_present",
             "schedule_unknown", "asks_windows", "refresh_cron", "write_shim",
-            "refresh_windows_claude", "desktop_before_move" and "record_install_path").
-            "refresh_cron" renews a Mac's agent and a task in Windows too, and shows why when it
-            can't.
+            "refresh_windows_claude", "windows_claude_told", "desktop_before_move" and
+            "record_install_path"). "refresh_cron" renews a Mac's agent and a task in Windows
+            too, and shows why when it can't.
 
     Returns:
-        0, or 1 when something still points at the old folder.
+        0; 1 when something still points at the old folder that an update can point here; or
+        `MOVED_BUT_WINDOWS` when that is only Claude Code on Windows, which a person has to do.
+        A Windows that gave no answer doesn't count: nobody knows what is there.
     """
     root = _repo_root()
     ui.rule(console, "New folder")
@@ -2185,7 +2218,7 @@ def _moved_flow(console, deps):
         ui.show_error(console, wiring.error)
     if wiring.deps != "absent" and wiring.registration != "absent":
         done.append(("Claude Code", wiring.registration in ("refreshed", "current")))
-    on_windows = _refresh_on_windows(deps, wiring)
+    on_windows = _refresh_on_windows(console, deps, wiring)
     if on_windows and on_windows.code in ("refreshed", "current", "failed", "by-hand"):
         done.append((windows_claude.CODE, on_windows.code in ("refreshed", "current")))
     # A Mac always renews: a crontab that can't be read looks like none to `cron_present`,
@@ -2210,10 +2243,11 @@ def _moved_flow(console, deps):
     # And in one piece, however long the path is: these are for copying.
     scripts = root / ".venv" / "bin"
     command = shlex.quote(str(scripts / "embeddington"))
-    for line in windows_claude.refresh_lines(on_windows, command=command) if on_windows else ():
+    for line in windows_claude.refresh_lines(on_windows, moved=command) if on_windows else ():
         console.print(f"  {line}", markup=False, highlight=False, soft_wrap=True)
-    # For Claude Code on Windows, the lines above are what helps: an update has no other way.
-    if not all(ok for what, ok in done if what != windows_claude.CODE):
+    # For Claude Code on Windows the lines above are what helps: an update can't do it either.
+    an_update_helps = not all(ok for what, ok in done if what != windows_claude.CODE)
+    if an_update_helps:
         console.print(f"  To try again, run: {command} update", markup=False, soft_wrap=True)
     if deps["desktop_before_move"]().startswith(("connected", "wired")):
         # Desktop's settings are only ever changed with a person's yes.
@@ -2221,7 +2255,11 @@ def _moved_flow(console, deps):
         wire = f"{shlex.quote(str(scripts / 'embeddington-setup'))} --desktop"
         console.print(f"    {wire}", markup=False, soft_wrap=True)
     deps["record_install_path"]()
-    return 1 if failed else 0
+    if on_windows:
+        deps["windows_claude_told"]()
+    if an_update_helps:
+        return 1
+    return MOVED_BUT_WINDOWS if failed else 0
 
 
 def _desktop_flow(console, deps, args, input_fn):
@@ -2935,6 +2973,7 @@ class _Steps:
         self._open = None
         self._end = ("done", None)
         self.new_key = False  # an update's containers have a key the person hasn't heard of
+        self.on_windows = []  # what the person has to do about Claude on Windows, for a program
 
     def begin(self, name):
         """Close the open step and start ``name``."""

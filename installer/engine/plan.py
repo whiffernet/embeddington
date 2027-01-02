@@ -1274,7 +1274,7 @@ def _run_wizard(ctx, job, argv, steps, mode, log, on_step=None):
     but nothing stopped it, so its receipt names each failed release with its card and the
     steps after the run still go ahead.
     """
-    from installer import cli, runlog
+    from installer import cli, runlog, stack
 
     raised, printed = [], []
     with cards.warned() as warned:
@@ -1299,6 +1299,9 @@ def _run_wizard(ctx, job, argv, steps, mode, log, on_step=None):
         job.errors.append(cards.card(err))
         job.receipt.append(f"The run stopped: {err.code} {err.friendly}")
         job.receipt.append(f"To fix it: {err.fix}")
+    if raised:
+        # What the run had to say without its receipt. `job.new_qdrant_key` has that note.
+        job.receipt += [line for line in printed if stack.KEY_NOTE not in line]
     job.errors.extend(no_certificate)
     if raised:
         _say_gathered_releases(job, raised)

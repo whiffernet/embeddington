@@ -10,6 +10,7 @@ Nothing here raises for a Windows that doesn't answer. Only what asks a person p
 adds one.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -19,8 +20,10 @@ from pathlib import Path, PurePath, PureWindowsPath
 
 from rich.markup import escape
 
+from consumer import state_paths
 from installer import desktop, mcp_env, path_shim, ui, windows_side
 from installer.desktop import DESKTOP_KEY as NAME
+from installer.engine.files import write_private
 from installer.errors import SetupError
 from installer.mcp_clients import is_gone, same_folder
 from installer.runner import TimeoutExpired
@@ -685,9 +688,9 @@ def later(*args, env=None) -> str:
     return _in_linux(command)
 
 
-def _in_linux(command):
+def _in_linux(command, when=""):
     """A command as the end of a sentence, with the terminal it is for."""
-    return f"run in your Linux (WSL2) terminal: {command}"
+    return f"run {when}in your Linux (WSL2) terminal: {command}"
 
 
 @dataclass(frozen=True)
@@ -1018,6 +1021,7 @@ class Refreshed:
         desktop_says: The same for Claude Desktop.
         hand: For "failed" and "by-hand", what `hand_lines` gives.
         unseen: `Found.unseen` of Claude Desktop.
+        asked: False where Linux can't start Windows programs, so that both are "unknown".
     """
 
     code: str
@@ -1026,6 +1030,45 @@ class Refreshed:
     desktop_says: str = ""
     hand: tuple[str, ...] = ()
     unseen: tuple[str, ...] = ()
+    asked: bool = True
+
+
+# In the state dir: an entry that a repair is taking out, from before it does until somebody was
+# told that none came back, or there is one again. It has `Entry.says`.
+_TAKEN_OUT = "windows_claude_taken_out"
+
+
+def _taken_out(env=None, home=None):
+    """Where `_TAKEN_OUT` is."""
+    env = os.environ if env is None else env
+    return state_paths.resolve_state_dir(env, Path.home() if home is None else home) / _TAKEN_OUT
+
+
+def _lost(code, **where):
+    """The entry that an earlier repair took out and nobody was told of, or None.
+
+    Args:
+        code: The `Found` of Claude Code. With an entry in it, nothing is lost.
+        **where: ``env`` and ``home``, as for `words`.
+    """
+    if not code.there or code.entry.whose != ABSENT:
+        return None
+    try:
+        return Entry(OURS, False, _taken_out(**where).read_text(encoding="utf-8"), INSTALL)
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def told(**where) -> None:
+    """Keep that a person has seen `repair_lines`, so that no later run says them. Never raises.
+
+    Only for after they were shown, and given to the program that asked, if one did.
+
+    Args:
+        **where: ``env`` and ``home``, as for `words`.
+    """
+    with contextlib.suppress(OSError):  # better said twice than never
+        _taken_out(**where).unlink(missing_ok=True)
 
 
 def _found_later(run, repo_root, platform, where):
@@ -1046,36 +1089,70 @@ def _found_later(run, repo_root, platform, where):
     return seen, *both
 
 
-def refresh(run, repo_root, *, platform, **where) -> Refreshed:
-    """Repair our entry in Claude Code on Windows, and look at Claude Desktop's. Never raises.
+def refresh(run, repo_root, *, platform, on_stop=None, **where) -> Refreshed:
+    """Repair our entry in Claude Code on Windows, and look at Claude Desktop's.
 
-    Only an entry that is OURS is repaired. None is ever added, so one that went missing in an
-    earlier repair stays away until a person connects it.
+    Only an entry that is OURS is repaired. None is ever added, so one that an earlier repair lost
+    stays away until a person connects it. Until `told`, that is "failed" here each time.
 
     Args:
         run: runner.run-compatible callable.
         repo_root: The clone root.
         platform: What `context.this_platform` says.
+        on_stop: Given a `Refreshed` when somebody stops the repair after it began to change
+            something: what they have to hear before the run ends.
         **where: ``env`` and ``home``, as for `words`.
 
     Returns:
         A `Refreshed`.
     """
     seen, code, on_desktop = _found_later(run, repo_root, platform, where)
-    came_to, hand = _came_to(code), ()
-    if code.outdated:
-        done, now = connect_shown(run, seen, repo_root, None, adds=False, **where)
-        came_to = "refreshed" if done == "registered" else done
-        if done in ("failed", "by-hand"):
-            hand = tuple(hand_lines(repo_root, seen, now, before=code.entry, **where))
-    return Refreshed(
-        came_to,
-        "out-of-date" if on_desktop.outdated else _came_to(on_desktop),
-        code.entry.says if came_to in ("unreadable", "unknown") else "",
-        on_desktop.entry.says if on_desktop.entry.whose == UNREADABLE else "",
-        hand,
-        on_desktop.unseen,
-    )
+
+    def came_to(word, says="", before=None, now=None):
+        hand = hand_lines(repo_root, seen, now, before=before, **where) if before else ()
+        return Refreshed(
+            word,
+            "out-of-date" if on_desktop.outdated else _came_to(on_desktop),
+            says,
+            on_desktop.entry.says if on_desktop.entry.whose == UNREADABLE else "",
+            tuple(hand),
+            on_desktop.unseen,
+            seen.state != "no-windows",
+        )
+
+    lost = _lost(code, **where)
+    if lost:
+        return came_to("failed", before=lost, now=code.entry)
+    if code.entry.whose in (OURS, OTHER):
+        told(**where)  # there is one again
+    if not code.outdated:
+        word = _came_to(code)
+        return came_to(word, code.entry.says if word in ("unreadable", "unknown") else "")
+
+    changing = False
+
+    def watched(cmd, **how):
+        nonlocal changing
+        if cmd[0] != "wslpath" and not changing:
+            changing = True
+            with contextlib.suppress(OSError):
+                write_private(_taken_out(**where), code.entry.says)
+        return run(cmd, **how)
+
+    try:
+        done, now = connect_shown(watched, seen, repo_root, None, adds=False, **where)
+    except KeyboardInterrupt:
+        now = code_entry(run, seen, repo_root, **where) if changing else code.entry
+        if changing and not now.right and on_stop:
+            on_stop(came_to("failed", before=code.entry, now=now))
+        raise
+    if changing and now.whose in (OURS, OTHER):
+        told(**where)
+    if done not in ("failed", "by-hand"):
+        return came_to("refreshed" if done == "registered" else done)
+    if not changing and windows_side.silence(**windows_side.LOOK):
+        return came_to("unknown", _UNSEEN["unknown"].says)
+    return came_to(done, before=code.entry, now=now)
 
 
 def _came_to(found):
@@ -1085,41 +1162,75 @@ def _came_to(found):
     return "current" if found.entry.right else found.entry.whose
 
 
-def refresh_lines(done, *, command=None) -> list[str]:
-    """What an update or a move says about a `Refreshed`, besides a repair that worked.
+def repair_lines(done) -> list[str]:
+    """What a person has to do themselves after a repair that didn't work.
+
+    An entry may be gone by then, so these are for right after the repair: a run can stop before
+    its receipt.
 
     Args:
         done: The `Refreshed`.
-        command: The command that runs this install's ``embeddington``, as a shell takes it
-            (default: the short one, where the shell finds it).
+
+    Returns:
+        Lines as `refresh_lines` has them, empty for anything but "by-hand" and "failed".
+    """
+    if done.code == "by-hand":
+        first = f"{CODE} has an old {NAME} entry, and I can't change this Claude Code myself."
+    elif done.code == "failed":
+        first = f"I couldn't repair the {NAME} entry of {CODE}."
+    else:
+        return []
+    return [first, *done.hand]
+
+
+def refresh_lines(done, *, moved=None) -> list[str]:
+    """What an update or a move says about a `Refreshed`, besides the repair.
+
+    Args:
+        done: The `Refreshed`.
+        moved: After a move, the command that runs ``embeddington`` in the new folder, as a shell
+            takes it. Then an entry is likely to be wrong, so what couldn't be looked at is said
+            too where that lasts: every update would repeat it, and `state` has it.
 
     Returns:
         Lines to print as they are, each in one piece: they have commands to copy. They can hold
         ``[``, which rich takes for markup. Empty when there is nothing to tell.
     """
     lines = []
-    if done.code == "by-hand":
-        lines.append(f"{CODE} has an old {NAME} entry, and I can't change this Claude Code myself.")
-    elif done.code == "failed":
-        lines.append(f"I couldn't repair the {NAME} entry of {CODE}.")
-    lines += done.hand
-    if done.code == done.desktop == "unknown" and done.code_says == done.desktop_says:
-        lines.append(f"Windows:  {done.code_says}, so I couldn't check Claude there.")
-    else:
+    # Folders that weren't looked into have lines of their own, below.
+    silent = [
+        (name, says)
         for name, came_to, says in (
             (CODE, done.code, done.code_says),
-            (DESKTOP, done.desktop, done.desktop_says),
-        ):
-            # Folders that weren't looked into have lines of their own, below.
-            if came_to == "unreadable" or (came_to == "unknown" and not done.unseen):
-                lines.append(f"{name}: {says}, so I couldn't check its {NAME} entry.")
-    lines += [f"{DESKTOP}: {says}." for says in done.unseen]
+            (DESKTOP, done.desktop, "" if done.unseen else done.desktop_says),
+        )
+        if came_to == "unknown" and says
+    ]
+    if done.asked or moved:
+        if len(silent) == 2:
+            lines.append(f"Windows:  {silent[0][1]}, so I couldn't check Claude there.")
+        else:
+            lines += [f"{name}: {_unchecked(says)}" for name, says in silent]
+    if done.code == "unreadable":
+        lines.append(f"{CODE}: {_unchecked(done.code_says)}")
+    if done.desktop == "unreadable":
+        lines.append(f"{DESKTOP}: {_unchecked(done.desktop_says)}")
+    if moved:
+        if silent and done.asked:
+            lines.append(
+                f"If you use Claude on Windows, {_in_linux(f'{moved} update', 'this later ')}"
+            )
+        lines += [f"{DESKTOP}: {says}." for says in done.unseen]
     if done.desktop == "out-of-date":
         lines.append(
-            f"{DESKTOP} has an old {NAME} entry. I change it only with your yes: "
-            f"{_propose(command)}"
+            f"{DESKTOP} has an old {NAME} entry. I change it only with your yes: {_propose(moved)}"
         )
     return lines
+
+
+def _unchecked(says):
+    """The end of a line about a Claude whose entry isn't known."""
+    return f"{says}, so I couldn't check its {NAME} entry."
 
 
 def _propose(command=None, env=None):
@@ -1130,6 +1241,7 @@ def _propose(command=None, env=None):
     return _in_linux(path_shim.person_command(*words, env=env))
 
 
+_GONE = "an update took the old entry out and couldn't add the new one"
 _CANNOT_ASK = "Linux can't start Windows programs here, or the Windows drive isn't at /mnt/c"
 
 
@@ -1151,7 +1263,9 @@ def state(run, repo_root, *, platform, clients, **where) -> dict | None:
             - desktop: The same words, or "connected <ISO time>" for an entry that is right and
               that Claude Desktop has used.
             - code_says, desktop_says: Whose the entry is, or why it isn't known. Only there
-              when there is something to say.
+              when there is something to say. For "not registered" that is a repair that lost
+              the entry, as long as nobody was told.
+            - code_by_hand: True for an "out of date" that only a person can repair.
             - desktop_unseen: A sentence for each folder that wasn't looked into, if any.
             - desktop_server: `desktop.desktop_server`'s answer while ``desktop`` is connected.
     """
@@ -1163,6 +1277,10 @@ def state(run, repo_root, *, platform, clients, **where) -> dict | None:
         found[key], says = _in_a_word(one, seen)
         if says:
             found[f"{key}_says"] = says
+    if code.outdated and code.by_script:
+        found["code_by_hand"] = True
+    if _lost(code, **where):
+        found["code_says"] = _GONE
     if on_desktop.unseen:
         found["desktop_unseen"] = list(on_desktop.unseen)
     only_unseen = on_desktop.there is None and on_desktop.unseen
@@ -1236,6 +1354,8 @@ def described(windows, part, ago, *, env=None) -> Described | None:
         return Described("ok", f"{word}{never}", unseen=unseen)
     if word == "not registered":
         how = later(*(() if part == "code" else ("--desktop",)), env=env)
+        if says:
+            return Described("bad", f"{word}: {says}", f"To connect {name} again, {how}", unseen)
         fix = f"To use the graph from {name} too, {how}"
         return Described("choice", f"{word} (optional)", fix, unseen)
     if word == "out of date":
@@ -1243,6 +1363,11 @@ def described(windows, part, ago, *, env=None) -> Described | None:
         if part == "code":
             how = _in_linux(path_shim.person_command("update", env=env))
         fix = f"{name} has an old {NAME} entry. To repair it, {how}"
+        if windows.get("code_by_hand") and part == "code":
+            fix = (
+                f"{name} has an old {NAME} entry, and I can't change this Claude Code myself. To "
+                f"see the two lines that repair it, {later(env=env)}"
+            )
         return Described("bad", f"{word}: it runs {says}", fix, unseen)
     if word == "another install":
         text = f"{word}: {says}"

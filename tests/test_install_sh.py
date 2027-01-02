@@ -2628,13 +2628,16 @@ def test_nothing_is_re_pointed_without_a_move(tmp_path, case):
     assert _logged(rig, "setup") == []
 
 
-def test_a_failed_re_pointing_never_stops_the_installer(tmp_path):
+@pytest.mark.parametrize("code", [1, 2, 3])
+def test_a_failed_re_pointing_never_stops_the_installer(tmp_path, code):
+    """3 is for a person: an update can't repair Claude Code on Windows either."""
     rig = _rig(tmp_path)
     clone = _an_install(tmp_path / "new")
-    _script(clone / ".venv/bin/embeddington-setup", "exit 2\n")
+    _script(clone / ".venv/bin/embeddington-setup", f"exit {code}\n")
     proc = _finish(rig, clone)
     assert proc.returncode == 0, proc.stderr
-    assert "embeddington update" in proc.stdout
+    assert ("embeddington update" in proc.stdout) is (code != 3)
+    assert ("Claude Code on Windows" in proc.stdout) is (code == 3)
 
 
 def test_a_moved_clones_python_environment_is_set_up_again(tmp_path):
