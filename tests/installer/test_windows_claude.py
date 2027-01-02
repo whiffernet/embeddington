@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from installer import windows_claude
+from installer import runner, windows_claude
 from installer.runner import RunResult, TimeoutExpired
 from installer.windows_claude import (
     ABSENT,
@@ -62,19 +62,20 @@ class Pc:
         folder: Where Linux finds the person's folder in Windows.
         calls: What was started, as (argv, keywords).
         broken: How many `mcp add` do nothing, though they exit with 0.
-        raises: What each claude.exe ends in instead, when set.
+        ends: What each claude.exe ends in instead, when set: an error, or a RunResult.
+        conf: The folder that `.config.json` counts in.
     """
 
-    def __init__(self, tmp_path, entry=None, *, script=False, broken=0, raises=None, config=None):
+    def __init__(self, tmp_path, entry=None, *, script=False, broken=0, ends=None, config=None):
         self.folder = tmp_path / "c" / "José O'Neil"
         self.folder.mkdir(parents=True)
         self.drives = {PROFILE: self.folder, r"C:\bin": tmp_path / "c" / "bin"}
-        self.settings = self.folder / ".claude.json"
+        self.conf, self.plain = self.folder / ".claude", self.folder / ".claude.json"
         if config:
-            self.drives[config] = tmp_path / "c" / "conf"
-            self.drives[config].mkdir()
-            self.settings = self.drives[config] / ".claude.json"
-        self.calls, self.broken, self.raises = [], broken, raises
+            self.drives[config] = self.conf = tmp_path / "c" / "conf"
+            self.conf.mkdir()
+            self.plain = self.conf / ".claude.json"
+        self.calls, self.broken, self.ends = [], broken, ends
         facts = Facts(
             profile=PROFILE,
             roaming=rf"{PROFILE}\AppData\Roaming",
@@ -87,6 +88,12 @@ class Pc:
         self.seen = Seen("there", facts, HERE)
         if entry is not None:
             self.write({"mcpServers": {"other": {"command": CANARY}, NAME: entry}})
+
+    @property
+    def settings(self):
+        """The file that Claude Code 2.1.358 uses: `.config.json` where there is one."""
+        newer = self.conf / ".config.json"
+        return newer if newer.is_file() else self.plain
 
     def write(self, settings):
         self.settings.write_text(json.dumps(settings), encoding="utf-8")
@@ -106,8 +113,10 @@ class Pc:
             known = cmd[2] in self.drives or folder in self.drives
             return RunResult(0, f"{found}\n", "") if known else RunResult(1, "", "wslpath: no")
         assert cmd[0] == str(self.drives[r"C:\bin"] / "claude.exe") and cmd[1] == "mcp"
-        if self.raises:
-            raise self.raises
+        if isinstance(self.ends, RunResult):
+            return self.ends
+        if self.ends:
+            raise self.ends
         servers = self.servers
         if cmd[2] == "remove":
             assert cmd[3:] == [NAME, "-s", "user"]
@@ -242,6 +251,67 @@ def test_the_folder_that_windows_names_for_claudes_settings_counts(tmp_path, clo
     assert code_entry(pc, pc.seen, clone, **HOW).right
 
 
+def with_config_json(pc, entry):
+    """Give Claude Code a `.config.json` with ``entry``, beside what `.claude.json` has."""
+    pc.conf.mkdir(exist_ok=True)
+    (pc.conf / ".config.json").write_text(
+        json.dumps({"mcpServers": {NAME: entry} if entry else {}})
+    )
+
+
+CONFIGS = pytest.mark.parametrize("config", [None, r"D:\my conf"], ids=["profile", "own folder"])
+
+
+@CONFIGS
+def test_a_config_json_is_the_file_that_counts(tmp_path, clone, config):
+    """Claude Code then neither reads nor writes `.claude.json`."""
+    pc = Pc(tmp_path, spec(clone), config=config)
+    with_config_json(pc, spec(clone, distro="Debian"))
+    assert code_entry(pc, pc.seen, clone, **HOW).whose == OTHER
+    assert connect_code(pc, pc.seen, clone, **HOW) == "other"
+    assert remove_code(pc, pc.seen, clone, **HOW) is True
+    assert pc.verbs() == [] and pc.servers == {NAME: spec(clone, distro="Debian")}
+    assert connect_code(pc, pc.seen, clone, replace=True, **HOW) == "registered"
+    assert pc.servers == {NAME: spec(clone)}
+
+
+@CONFIGS
+def test_ours_goes_from_the_file_that_counts(tmp_path, clone, config):
+    pc = Pc(tmp_path, config=config)
+    with_config_json(pc, None)
+    assert code_entry(pc, pc.seen, clone, **HOW) == Entry(ABSENT, False, "")
+    assert connect_code(pc, pc.seen, clone, **HOW) == "registered"
+    assert pc.servers == {NAME: spec(clone)} and not pc.plain.exists()
+    assert remove_code(pc, pc.seen, clone, **HOW) is True and pc.servers == {}
+
+
+def test_a_config_json_elsewhere_doesnt_count(tmp_path, clone):
+    """With CLAUDE_CONFIG_DIR, Claude Code doesn't look into the profile's `.claude`."""
+    pc = Pc(tmp_path, spec(clone), config=r"D:\my conf")
+    (pc.folder / ".claude").mkdir()
+    (pc.folder / ".claude" / ".config.json").write_text("{")
+    assert code_entry(pc, pc.seen, clone, **HOW).right
+
+
+@pytest.mark.parametrize("how", ["broken", "a link to nowhere", "in a link to nowhere"])
+def test_a_config_json_that_cannot_be_read_stops_everything(tmp_path, clone, how):
+    """A link that leads nowhere in Linux can lead somewhere in Windows."""
+    pc = Pc(tmp_path, spec("/gone"))
+    if how == "in a link to nowhere":
+        pc.conf.symlink_to(tmp_path / "nowhere")
+    else:
+        with_config_json(pc, None)
+        (pc.conf / ".config.json").unlink()
+        if how == "broken":
+            (pc.conf / ".config.json").write_text("{")
+        else:
+            (pc.conf / ".config.json").symlink_to(tmp_path / "nowhere")
+    says = rf"{PROFILE}\.claude\.config.json can't be read"
+    assert code_entry(pc, pc.seen, clone, **HOW) == Entry(UNREADABLE, False, says)
+    assert connect_code(pc, pc.seen, clone, replace=True, **HOW) == "failed"
+    assert remove_code(pc, pc.seen, clone, **HOW) is False and pc.verbs() == []
+
+
 @pytest.mark.parametrize("text", [None, "{}", '{"mcpServers": {}}', '{"mcpServers": null}'])
 def test_without_an_entry_it_is_absent(tmp_path, clone, text):
     pc = Pc(tmp_path)
@@ -311,7 +381,21 @@ def test_one_that_is_right_is_left_alone(tmp_path, clone):
 
 def test_the_first_entry_makes_the_file(tmp_path, clone):
     pc = Pc(tmp_path)
-    assert connect_code(pc, pc.seen, clone, **HOW) == "registered" and NAME in pc.servers
+    assert connect_code(pc, pc.seen, clone, **HOW) == "registered"
+    assert pc.verbs() == ["add"] and pc.servers == {NAME: spec(clone)}
+
+
+def test_an_entry_that_came_after_the_look_survives(tmp_path, clone):
+    """`mcp add` refuses a name that exists, so only what was read is ever removed."""
+    pc, theirs = Pc(tmp_path), spec(clone, distro="Debian")
+
+    def run(cmd, **how):
+        if cmd[0] != "wslpath" and not pc.verbs():
+            pc.write({"mcpServers": {NAME: theirs}})
+        return pc(cmd, **how)
+
+    assert connect_code(run, pc.seen, clone, **HOW) == "failed"
+    assert pc.verbs() == ["add"] and pc.servers == {NAME: theirs}
 
 
 def test_connecting_never_replaces_somebody_elses_by_itself(tmp_path, clone):
@@ -331,11 +415,34 @@ def test_an_add_that_fails_once_is_tried_again(tmp_path, clone, broken, came_to,
     assert connect_code(pc, pc.seen, clone, **HOW) == came_to and pc.verbs() == verbs
 
 
-@pytest.mark.parametrize("error", [TimeoutExpired("claude.exe", 120), OSError(8, "Exec format")])
-def test_a_claude_that_hangs_or_cannot_start_is_tried_once(tmp_path, clone, error):
-    pc = Pc(tmp_path, spec("/gone"), raises=error)
+@pytest.mark.parametrize(
+    "end",
+    [
+        TimeoutExpired("claude.exe", 120),
+        OSError(8, "Exec format error"),
+        RunResult(127, "", "command not found: claude.exe"),  # so `runner.run` says it isn't there
+    ],
+    ids=["hangs", "cannot start", "gone"],
+)
+def test_a_claude_that_hangs_or_cannot_start_is_tried_once(tmp_path, clone, end):
+    pc = Pc(tmp_path, spec("/gone"), ends=end)
     assert connect_code(pc, pc.seen, clone, **HOW) == "failed" and pc.verbs() == ["remove"]
     assert remove_code(pc, pc.seen, clone, **HOW) is False
+    pc.plain.unlink()
+    pc.calls.clear()
+    assert connect_code(pc, pc.seen, clone, **HOW) == "failed" and pc.verbs() == ["add"]
+
+
+def test_a_program_that_is_gone_is_noticed_with_the_real_runner(tmp_path, clone):
+    pc, asked = Pc(tmp_path, spec("/gone")), []
+
+    def run(cmd, **how):
+        if cmd[0] == "wslpath":
+            return pc(cmd, **how)
+        asked.append(cmd[2])
+        return runner.run(cmd, **how)  # nothing is at that path
+
+    assert connect_code(run, pc.seen, clone, **HOW) == "failed" and asked == ["remove"]
 
 
 @pytest.mark.parametrize("adds_first", [False, True], ids=["nothing added", "added"])

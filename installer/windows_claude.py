@@ -8,6 +8,7 @@ Nothing here raises for a Windows that doesn't answer, and nothing prints.
 """
 
 import json
+import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -22,7 +23,6 @@ from installer.windows_side import to_linux
 OURS, OTHER, ABSENT, UNREADABLE = "ours", "other", "absent", "unreadable"
 
 CHANGE_SECONDS = 120
-_SETTINGS = ".claude.json"
 _ANOTHER_PROGRAM = "another program"
 _REMOVE = ["mcp", "remove", NAME, "-s", "user"]
 # wsl.exe's options that take a value, by what they name.
@@ -143,10 +143,25 @@ def judge(spec, repo_root, place, *, env=None, home=None) -> Entry:
     return Entry(OURS, right, says) if ours else Entry(OTHER, False, says)
 
 
-def _settings(run, seen):
-    """Claude Code's settings file: as Windows names it, and where Linux finds it, or None."""
-    theirs = PureWindowsPath(seen.facts.claude_config or seen.facts.profile) / _SETTINGS
-    return str(theirs), to_linux(run, str(theirs))
+def _settings(run, facts):
+    """Claude Code's settings files, the one that counts first: as Windows and as Linux name each.
+
+    Where there is a ``.config.json``, Claude Code (tried with 2.1.358) neither reads nor writes
+    ``.claude.json``. Linux' name is None when it has none.
+    """
+    if facts.claude_config:
+        base, names = facts.claude_config, (".config.json", ".claude.json")
+    else:
+        base, names = facts.profile, (r".claude\.config.json", ".claude.json")
+    here = to_linux(run, base)
+    for name in names:
+        yield str(PureWindowsPath(base) / name), here and here.joinpath(*name.split("\\"))
+
+
+def _may_be_in_windows(path):
+    """Whether a file that Linux doesn't find may be there for Windows, behind a link."""
+    folder = path.parent
+    return os.path.islink(path) or (os.path.islink(folder) and is_gone(folder))
 
 
 def code_entry(run, seen, repo_root, **where) -> Entry:
@@ -164,19 +179,22 @@ def code_entry(run, seen, repo_root, **where) -> Entry:
     """
     if seen.facts is None:
         return _UNSEEN[seen.state]
-    theirs, path = _settings(run, seen)
-    unreadable = Entry(UNREADABLE, False, f"{theirs} can't be read")
-    if path is None:
-        return unreadable
-    try:
-        servers = json.loads(path.read_text(encoding="utf-8-sig")).get("mcpServers")
-        spec = None if servers is None else servers.get(NAME)
-    except FileNotFoundError:
-        # Without its folder, the drive may only be missing in Linux.
-        return unreadable if is_gone(path.parent) else _NONE
-    except (OSError, ValueError, AttributeError):  # the last one: JSON of another shape
-        return unreadable
-    return judge(spec, repo_root, seen.place, **where)
+    for theirs, path in _settings(run, seen.facts):
+        unreadable = Entry(UNREADABLE, False, f"{theirs} can't be read")
+        if path is None:
+            return unreadable
+        try:
+            servers = json.loads(path.read_text(encoding="utf-8-sig")).get("mcpServers")
+            spec = None if servers is None else servers.get(NAME)
+        except FileNotFoundError:
+            if _may_be_in_windows(path):
+                return unreadable
+        except (OSError, ValueError, AttributeError):  # the last one: JSON of another shape
+            return unreadable
+        else:
+            return judge(spec, repo_root, seen.place, **where)
+    # Without its folder, the drive may only be missing in Linux.
+    return unreadable if is_gone(path.parent) else _NONE
 
 
 def _claude(run, seen):
@@ -193,10 +211,10 @@ def _claude(run, seen):
     def ask(args):
         how = {"timeout": CHANGE_SECONDS, "own_session": True, "stdin_devnull": True}
         try:
-            run([str(program), *args], cwd=folder, errors="replace", **how)
+            res = run([str(program), *args], cwd=folder, errors="replace", **how)
         except (OSError, TimeoutExpired):
             return False
-        return True
+        return res.rc != 127  # so `runner.run` says that it isn't there
 
     return ask
 
@@ -205,7 +223,8 @@ def connect_code(run, seen, repo_root, *, replace=False, **where) -> str:
     """Make our entry in Claude Code on Windows the one that `words` gives.
 
     Whether it worked is read from the settings file: ``claude mcp add`` can exit with 0 and
-    have added nothing. When that left no entry at all, it is tried once more.
+    have added nothing. When that left no entry at all, it is tried once more. Only an entry that
+    was read is removed: the add refuses a name that exists, so one that came since stays.
 
     Args:
         run: runner.run-compatible callable.
@@ -233,7 +252,7 @@ def connect_code(run, seen, repo_root, *, replace=False, **where) -> str:
     claude = _claude(run, seen)
     if claude is None:
         return "by-hand"
-    if not claude(_REMOVE):  # `mcp add` refuses a name that exists
+    if entry.whose != ABSENT and not claude(_REMOVE):
         return "failed"
     for _ in range(2):
         ended = claude(_add(repo_root, seen.place, **where))
