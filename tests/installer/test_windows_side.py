@@ -54,6 +54,13 @@ def windows(**facts):
     return played
 
 
+def small_drive(monkeypatch, free=2 * 2**30):
+    """A WSL2 with 900 GB free on its own disk and ``free`` on Windows' drive. Gives its `run`."""
+    here = type(shutil.disk_usage("/"))(1000 * 2**30, 100 * 2**30, 900 * 2**30)
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: here)
+    return windows(drive_free=free)
+
+
 class Raises:
     """A `run` that only raises ``error``."""
 
@@ -354,7 +361,10 @@ def test_the_smaller_disk_counts(tmp_path, monkeypatch):
     for free in (7, here.free * 1000):
         windows_side.forget()
         usage = disk_usage(windows(drive_free=free), platform="wsl2", env=ENV)
-        assert usage(tmp_path) == (here.total, here.used, min(free, here.free))
+        found = usage(tmp_path)
+        assert found == (here.total, here.used, min(free, here.free)) and found.free == found[2]
+        said = " on the Windows drive" if free < here.free else ""
+        assert windows_side.on_drive(found) == said
 
 
 def test_a_drive_that_cannot_be_read_changes_nothing(tmp_path, hangs, monkeypatch):

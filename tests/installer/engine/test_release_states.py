@@ -27,8 +27,8 @@ from consumer.releases import drop as drop_mod
 from consumer.releases import state as state_mod
 from consumer.releases import stores
 from consumer.releases.lock import install_lock
-from installer import cli, import_step, release_import, status
-from installer.engine import cards, levels, release_cards
+from installer import cli, import_step, release_import, status, windows_side
+from installer.engine import cards, levels
 from installer.errors import SetupError, repair_helps
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
@@ -774,7 +774,7 @@ def test_a_store_that_cant_answer_on_a_full_disk_keeps_the_disks_card(install, m
     machine.put("a", "add")
     _not_ready(machine, "arango", 10**6)
     usage = SimpleNamespace(total=10**12, used=10**12, free=10**6)
-    monkeypatch.setattr(release_cards.shutil, "disk_usage", lambda _p: usage)
+    monkeypatch.setattr(windows_side.shutil, "disk_usage", lambda _p: usage)
     code, _waits, kept = _update(machine)
     assert code == 1 and [card["code"] for card in kept] == ["EMB-91"]
     assert machine.downloads() == []

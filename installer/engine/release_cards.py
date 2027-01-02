@@ -26,7 +26,6 @@ import http.client
 import json
 import re
 import shlex
-import shutil
 import socket
 import ssl
 import urllib.error
@@ -51,7 +50,8 @@ from embeddington.errors import (
     RecordError,
     SchemaVersionError,
 )
-from installer.engine import cards, display
+from installer import runner, windows_side
+from installer.engine import cards, context, display
 from installer.engine.release_health import GET_IT_BACK, MIGRATE_UNDO, SAME_MIGRATE, Trouble
 from installer.errors import SetupError
 
@@ -514,18 +514,19 @@ def _filled_up(exc: BaseException, rule: _Rule | None, work_dir: Path | None) ->
     while not folder.exists() and folder != folder.parent:
         folder = folder.parent
     try:
-        free = shutil.disk_usage(folder).free
+        usage = windows_side.disk_usage(runner.run, platform=context.this_platform())(folder)
     except OSError:
         return None
+    free, drive = usage.free, windows_side.on_drive(usage)
     if free >= _ALMOST_FULL_BYTES and code not in _NO_SPACE:
         return None
     sure = "the disk filled up" if code in _NO_SPACE else "the disk most likely filled up"
     return _card(
         "EMB-91",
         f"A step that writes your data failed ({type(exc).__name__}): {sure}. "
-        f"{human_size(free)} of disk is free now.",
-        f"Free some space on the disk that holds {work_dir}, then run the same command again. "
-        "If it repeats, " + BUNDLE_FIX[0].lower() + BUNDLE_FIX[1:],
+        f"{human_size(free)} {'is free' + drive if drive else 'of disk is free'} now.",
+        f"Free some space{drive or f' on the disk that holds {work_dir}'}, then run the same "
+        "command again. If it repeats, " + BUNDLE_FIX[0].lower() + BUNDLE_FIX[1:],
         rerun=True,
     )
 

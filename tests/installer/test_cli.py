@@ -20,6 +20,8 @@ from installer.desktop import DesktopResult
 from installer.engine import history
 from installer.runner import RunResult
 from installer.state import InstallState
+from tests.installer.test_windows_side import small_drive
+from tests.installer.test_windows_task import ENV
 
 ALL_GOOD = InstallState(True, True, True, True, True, True, arango_accepted=True)
 FRESH = InstallState(False, False, False, False, False, False)
@@ -2962,3 +2964,59 @@ def test_the_receipt_says_that_a_release_was_filled_again():
     assert cli._release_line(row) == (
         "brazil: its data was gone or incomplete, so it was downloaded again (pinned)"
     )
+
+
+# --- WSL2: the Windows drive counts (#215) ----------------------------------------------
+
+
+@pytest.fixture
+def small_wsl2(monkeypatch):
+    """The real deps' WSL2, with 2 GB free on Windows' drive. Its `run` plays Docker's data too."""
+    from installer.engine import context
+
+    played = small_drive(monkeypatch)
+    monkeypatch.setattr(context, "this_platform", lambda: "wsl2")
+    monkeypatch.setenv("WSL_DISTRO_NAME", ENV["WSL_DISTRO_NAME"])
+
+    def run(cmd, **how):
+        if cmd[0].endswith("powershell.exe"):
+            return played(cmd, **how)
+        return RunResult(0, "Docker Root Dir: /\n" if cmd[:2] == ["docker", "info"] else "", "")
+
+    run.windows = played
+    return run
+
+
+def test_the_real_deps_count_the_windows_drive(tmp_path, monkeypatch, small_wsl2):
+    monkeypatch.setattr("installer.preflight._default_connect", lambda _port: False)
+    deps = cli._production_deps(tmp_path, SimpleNamespace(), small_wsl2)
+    disk = next(row for row in deps["run_preflight"](None) if row.name == "disk")
+    assert not disk.ok and "2 GB free on the Windows drive" in disk.detail
+
+    st = deps["detect_state"](None)
+    assert st.container_free_bytes == 2 * 2**30 and st.container_free_on_windows
+    ok, detail = _doctor_rows_of(
+        replace(
+            ALL_GOOD,
+            container_free_bytes=st.container_free_bytes,
+            container_free_on_windows=st.container_free_on_windows,
+        ),
+        largest_release_disk=lambda: 2_500_000_000,
+    )[0]["store disk"]
+    assert ok is False and detail.startswith("only 2.1 GB free on the Windows drive, where the ")
+
+
+def test_the_status_document_does_not_ask_windows_for_a_number_it_does_not_show(
+    tmp_path, small_wsl2
+):
+    """The app reads it at every refresh."""
+    from installer.engine import reading
+
+    deps = cli._production_deps(
+        tmp_path,
+        SimpleNamespace(),
+        small_wsl2,
+        reading=SimpleNamespace(store_seconds=reading.STORE_SECONDS, count=lambda ask: ask),
+    )
+    deps["detect_state"](None)
+    assert not small_wsl2.windows.calls

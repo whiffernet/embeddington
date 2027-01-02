@@ -12,7 +12,10 @@ from installer.engine import appliers, plan
 from installer.engine.levels import Level
 from installer.engine.paths import PathCheck
 from installer.errors import SetupError
+from installer.runner import RunResult
 from tests.installer.conftest import write_agent
+from tests.installer.test_windows_side import small_drive
+from tests.installer.test_windows_task import ENV
 
 UBUNTU = 'ID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n'
 
@@ -629,3 +632,19 @@ def test_the_path_isnt_asked_about_when_the_profile_has_the_line(ctx_factory, th
         path_shim.add_profile_block(path_shim.profile_path(shell, ctx.home, ctx.platform))
     asked = ids(plan.build_install_plan(ctx, launcher=False, runtimes=[rt()]))
     assert ("path_entry" in asked) is not there
+
+
+def test_the_install_dir_question_counts_the_windows_drive(ctx_factory, monkeypatch):
+    """#215. The findings of the same plan have asked Windows already, so it isn't asked again."""
+    played = small_drive(monkeypatch)
+
+    def run(cmd, **how):
+        windows = cmd[0].endswith("powershell.exe")
+        return played(cmd, **how) if windows else RunResult(127, "", "")
+
+    ctx = ctx_factory(run=run, platform="wsl2", env=ENV)
+    doc = plan.build_install_plan(ctx, launcher=True, runtimes=[rt()])
+    evidence = q(doc, "install_dir")["options"][0]["evidence"]["disk"]
+    assert evidence.startswith("refuse: Only 2 GB free on the Windows drive")
+    asked = [script for script in played.scripts if "AvailableFreeSpace" in script]
+    assert len(asked) == 1

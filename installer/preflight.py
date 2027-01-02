@@ -8,7 +8,7 @@ import socket
 import sys
 from dataclasses import dataclass
 
-from installer import disk_room, docker_ladder, docker_probe, stack
+from installer import disk_room, docker_ladder, docker_probe, stack, windows_side
 
 
 @dataclass(frozen=True)
@@ -78,20 +78,21 @@ def _taken_row(port, service, http_get, services):
     return CheckResult(f"port {port}", False, f"taken by another {service}, not this install's")
 
 
-def _disk_row(free, limits):
+def _disk_row(usage, limits):
     """The disk row. Whole GB, rounded down, so it never seems to meet a limit it missed."""
-    free_gb, need, want = free // 2**30, limits.refuse_gb, limits.want_gb
+    free_gb, need, want = usage.free // 2**30, limits.refuse_gb, limits.want_gb
+    where = windows_side.on_drive(usage)
     takes = f"a first install can take {limits.can_take_gb}; " if limits.can_take_gb else ""
     if free_gb < need:
         return CheckResult(
             "disk",
             False,
-            f"{free_gb} GB free ({takes}it needs at least {need})",
-            fix=f"Free up at least {need} GB ({want}+ recommended) and re-run.",
+            f"{free_gb} GB free{where} ({takes}it needs at least {need})",
+            fix=f"Free up at least {need} GB ({want}+ recommended){where} and re-run.",
         )
     warn = free_gb < want
     detail = f"{takes}want {want}+" if takes and warn else f"want {want}+ for comfort"
-    return CheckResult("disk", True, f"{free_gb} GB free ({detail})", warn=warn)
+    return CheckResult("disk", True, f"{free_gb} GB free{where} ({detail})", warn=warn)
 
 
 def _memory_row(memory):
@@ -121,7 +122,8 @@ def run_preflight(
         http_get: runner.http_get-compatible callable (port classification).
         disk_path: filesystem path whose volume is measured for free space.
         version_info: (major, minor, micro); defaults to sys.version_info.
-        disk_usage: shutil.disk_usage-compatible; injected in tests.
+        disk_usage: shutil.disk_usage-compatible (default: that one). In WSL2 it is
+            `windows_side.disk_usage`, which counts the Windows drive too.
         connect: callable(port) -> bool (something listening?); injected in tests.
         disk_limits: the `disk_room.DiskLimits` that fit this machine and install.
         running: callable() -> the names of this install's running compose services (None
@@ -141,7 +143,7 @@ def run_preflight(
         CheckResult("python", py_ok, f"{version_info[0]}.{version_info[1]} (need 3.12+)")
     )
 
-    results.append(_disk_row(disk_usage(disk_path).free, disk_limits))
+    results.append(_disk_row(disk_usage(disk_path), disk_limits))
 
     taken = {port for port in PORT_SERVICES if connect(port)}
     services = running() if taken and running is not None else None

@@ -34,8 +34,8 @@ import installer.handover  # noqa: F401 - first: it ends an older version's upda
 from consumer.releases import errors as rel
 from consumer.releases import state as state_mod
 from consumer.releases.index import ReleaseEntry, ReleaseIndex, human_size
-from installer import declined, waiting
-from installer.engine import display
+from installer import declined, waiting, windows_side
+from installer.engine import display, paths
 from installer.engine.changes import Preview, register
 from installer.engine.levels import Level
 from installer.engine.release_cards import as_cards, failure_card, for_migrate
@@ -332,10 +332,32 @@ def _disk(ops, wiring: Wiring, entry: ReleaseEntry, current) -> tuple[int, int]:
     return needed, free
 
 
-def _add_ops(wiring: Wiring):
+def add_ops(wiring: Wiring, *, run, platform, env):
+    """The adds' ops: the wiring's own, else the real ones, which count the Windows drive in WSL2.
+
+    Args:
+        wiring: The `Wiring`.
+        run: runner.run-compatible callable, which asks Windows.
+        platform: What `context.this_platform` says.
+        env: Environment mapping.
+
+    Returns:
+        The ``consumer.releases.add.AddOps``.
+    """
     from consumer.releases.add import AddOps
 
-    return wiring.add_ops or AddOps.real(wiring.endpoints)
+    if wiring.add_ops:
+        return wiring.add_ops
+    usage = windows_side.disk_usage(run, platform=platform, env=env)
+
+    def free_space(folder):
+        return usage(paths.nearest_existing(Path(folder).absolute())).free
+
+    return dataclasses.replace(AddOps.real(wiring.endpoints), free_space=free_space)
+
+
+def _add_ops(ctx, wiring: Wiring):
+    return add_ops(wiring, run=ctx.run, platform=ctx.platform, env=ctx.env)
 
 
 def _add_steps(entry: ReleaseEntry, needed: int, free: int, *, readd: bool) -> list[str]:
@@ -611,7 +633,7 @@ class ReleaseAdd:
             state_mod.refuse_unfinished(current)
             if current is None:
                 add_mod.refuse_foreign_data(wiring.qdrant, wiring.arango, name, ctx.state_dir())
-            needed, free = _disk(_add_ops(wiring), wiring, entry, current)
+            needed, free = _disk(_add_ops(ctx, wiring), wiring, entry, current)
         mode = FOLLOW_CURRENT if name == wiring.index.current else PINNED
         held = set(_held(current))
         return Preview(
@@ -647,7 +669,7 @@ class ReleaseAdd:
                     mode=mode,
                     now=_iso(ctx),
                     index=wiring.index,
-                    ops=narrated_add_ops(phases, _add_ops(wiring)),
+                    ops=narrated_add_ops(phases, _add_ops(ctx, wiring)),
                 )
         except Exception as exc:
             raise failure_card(
@@ -710,7 +732,7 @@ class ReleaseReadd:
             state_mod.refuse_unfinished(current)
             if current is None:
                 add_mod.refuse_foreign_data(wiring.qdrant, wiring.arango, name, ctx.state_dir())
-            needed, free = _disk(_add_ops(wiring), wiring, entry, current)
+            needed, free = _disk(_add_ops(ctx, wiring), wiring, entry, current)
             marked = _marked(ctx, name)
         held = _held(current)
         mode = _readd_mode(wiring.index, held, name)
@@ -758,7 +780,7 @@ class ReleaseReadd:
                     mode=mode,
                     now=_iso(ctx),
                     index=wiring.index,
-                    ops=narrated_add_ops(phases, _add_ops(wiring)),
+                    ops=narrated_add_ops(phases, _add_ops(ctx, wiring)),
                 )
         except Exception as exc:
             raise failure_card(
@@ -1037,7 +1059,8 @@ class ReleaseMigrate:
             say(f"Adding {entry.name} ({choices.index(entry.name) + 1} of {len(choices)})...")
             return wiring.client_for(entry)
 
-        ops = wiring.migrate_ops or migrate_mod.MigrateOps.real(wiring.endpoints)
+        given = wiring.migrate_ops  # the real ones bring ops for the adds that only see Linux
+        ops = given or migrate_mod.MigrateOps.real(wiring.endpoints)
         ops = dataclasses.replace(
             ops,
             snapshot_qdrant=_only_while(
@@ -1056,7 +1079,7 @@ class ReleaseMigrate:
                 ops.drop_kg,
                 "Removing the single-release data...",
             ),
-            add=narrated_add_ops(phases, ops.add or _add_ops(wiring)),
+            add=narrated_add_ops(phases, (given and given.add) or _add_ops(ctx, wiring)),
         )
         say(
             "Moving this install to per-release feeds. Nothing is removed until the backup "

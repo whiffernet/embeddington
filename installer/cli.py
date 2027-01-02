@@ -50,6 +50,7 @@ from installer import (
     stopping,
     ui,
     update_record,
+    windows_side,
 )
 from installer.cron import cron_line
 from installer.engine import release_health
@@ -753,7 +754,16 @@ def _production_deps(
 
             points = entities = emptied = unreadable
         limit = {"docker_seconds": docker_ladder.ASK_SECONDS} if nobody_waits else {}
-        return state.detect_state(repo_root, run, points, entities, emptied=emptied, **limit)
+        # The status document doesn't show the free space, and the app reads it at every refresh:
+        # not worth a look at Windows.
+        room = {} if reading is not None else {"disk_usage": disk_usage}
+        return state.detect_state(
+            repo_root, run, points, entities, emptied=emptied, **limit, **room
+        )
+
+    def disk_usage(path):
+        where = _nightly_on()
+        return windows_side.disk_usage(run, platform=where["platform"], env=where["env"])(path)
 
     def memory_cap():
         return stack.adaptive_memory_cap(stack.container_memory_bytes(run))
@@ -823,6 +833,7 @@ def _production_deps(
             run,
             runner.http_get,
             disk_path=str(repo_root),
+            disk_usage=disk_usage,
             disk_limits=disk_room.limits(
                 disk_room.this_platform(),
                 holds_data=disk_room.holds_data(os.environ, Path.home()),
@@ -2212,7 +2223,8 @@ def _store_disk_row(st, largest):
             "not checked: the container runtime doesn't report the free space where it keeps "
             "the stores' data",
         )
-    where = f"{human_size(free)} free where the container runtime keeps the stores' data"
+    drive = " on the Windows drive," if st.container_free_on_windows else ""
+    where = f"{human_size(free)} free{drive} where the container runtime keeps the stores' data"
     if largest is None:
         return ("store disk", None, f"{where}; the release sizes couldn't be read just now")
     need = f"the largest release needs about {human_size(largest)}"

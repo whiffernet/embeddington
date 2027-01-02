@@ -6,11 +6,14 @@ the release result document `run_import` returns. Routing, the single-release (l
 pruning and the env-file helpers stay in ``import_step``.
 """
 
+import os
+
 import installer.handover  # noqa: F401 - first: it ends an older version's update
 
 # isort: split
 from consumer.releases import state as release_state
-from installer import declined, import_step, pending_adds
+from installer import declined, import_step, pending_adds, runner
+from installer.engine import context
 from installer.errors import SetupError
 
 
@@ -150,9 +153,11 @@ def _release_result(doc):
 
 def _engine_ops(wiring):
     """The ops of the adds and of the index steps; each add narrates them on its own."""
-    from consumer.releases.add import AddOps
+    from installer.engine import release_changes
 
-    return wiring.add_ops or AddOps.real(wiring.endpoints)
+    return release_changes.add_ops(
+        wiring, run=runner.run, platform=context.this_platform(), env=os.environ
+    )
 
 
 def _update_releases(

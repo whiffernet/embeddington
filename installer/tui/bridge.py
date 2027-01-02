@@ -39,6 +39,7 @@ from installer import (
     install_record,
     release_choice,
     uninstall,
+    windows_side,
 )
 from installer.claude_step import USER_SCOPE_NAME
 from installer.cron import normalize_time
@@ -343,9 +344,12 @@ class Bridge:
         self._deps = deps
         self._round: _Round | None = None
 
-    @property
+    @functools.cached_property
     def _reads(self) -> EngineContext:
-        """`ctx` for what only reads: `end_reads` ends its programs."""
+        """`ctx` for what only reads: `end_reads` ends its programs.
+
+        One for all reads: what Windows said is remembered by the `run` that asked.
+        """
         return self._reader.context(self.ctx)
 
     def new_round(self) -> None:
@@ -397,11 +401,13 @@ class Bridge:
         Returns:
             One `PathCheck` per check.
         """
+        ctx = self._reads
         return paths.check_install_dir(
             path,
-            home=self.ctx.home,
-            platform=self.ctx.platform,
-            holds_data=disk_room.holds_data(self.ctx.env, self.ctx.home),
+            home=ctx.home,
+            platform=ctx.platform,
+            disk_usage=windows_side.disk_usage(ctx.run, platform=ctx.platform, env=ctx.env),
+            holds_data=disk_room.holds_data(ctx.env, ctx.home),
         )
 
     @_guarded

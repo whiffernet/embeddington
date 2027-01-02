@@ -21,6 +21,8 @@ from installer.errors import SetupError
 from installer.runner import RunResult
 from tests.consumer.conftest import FakeArangoDb, FakeQdrantClient
 from tests.installer.conftest import FakeRun, Hangs, StoreWire
+from tests.installer.test_windows_side import small_drive
+from tests.installer.test_windows_task import ENV
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "docker"
 
@@ -416,3 +418,23 @@ def test_a_program_that_ran_out_is_gone_and_so_is_what_it_started(
     finally:
         with contextlib.suppress(ProcessLookupError, FileNotFoundError):
             os.kill(int(note.read_text()), signal.SIGKILL)
+
+
+def test_wsl2_counts_the_windows_drive_and_asks_once(ctx_factory, stores, monkeypatch):
+    """The app reads the metrics at every refresh, each time through a limited `run` of its own."""
+    played, docker = small_drive(monkeypatch), _stack_run()
+
+    def run(cmd, *, among=None, **how):
+        return (played if cmd[0].endswith("powershell.exe") else docker)(cmd, **how)
+
+    ctx = ctx_factory(run=run, platform="wsl2", env=ENV)
+    assert metrics.collect(ctx)["disk_free_bytes"] == 2 * 2**30
+    assert metrics.collect(ctx)["disk_free_bytes"] == 2 * 2**30
+    assert len(played.calls) == 1
+
+
+def test_a_windows_that_does_not_answer_leaves_linux_number(ctx_factory, stores, monkeypatch):
+    small_drive(monkeypatch)
+    run = Hangs(_stack_run(), "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe")
+    doc = metrics.collect(ctx_factory(run=run, platform="wsl2", env=ENV))
+    assert doc["disk_free_bytes"] == 900 * 2**30 and doc["unavailable"] == {}

@@ -478,6 +478,32 @@ def to_linux(run, windows_path) -> Path | None:
     return Path(found) if res.rc == 0 and found.startswith("/") else None
 
 
+class DriveUsage(NamedTuple):
+    """What `shutil.disk_usage` says, with the free space of the Windows drive.
+
+    Attributes:
+        total: Bytes of Linux' virtual disk.
+        used: Bytes used on it.
+        free: Bytes free on the Windows drive, which are fewer than Linux sees.
+    """
+
+    total: int
+    used: int
+    free: int
+
+
+def on_drive(usage) -> str:
+    """The words that belong after "2 GB free", so that nobody makes room in the wrong place.
+
+    Args:
+        usage: What a `disk_usage` callable, or `shutil.disk_usage`, returned.
+
+    Returns:
+        " on the Windows drive" when that is what counts, else "".
+    """
+    return " on the Windows drive" if isinstance(usage, DriveUsage) else ""
+
+
 def disk_usage(run, *, platform, env=None):
     """A `shutil.disk_usage` that knows about Windows' drive.
 
@@ -490,16 +516,17 @@ def disk_usage(run, *, platform, env=None):
         env: Environment mapping the distribution is read from (default: os.environ).
 
     Returns:
-        A callable like `shutil.disk_usage`. In WSL2 its ``free`` is the smaller of the two; when
-        the drive can't be read, it is what Linux says. Windows is asked when it is called.
+        A callable like `shutil.disk_usage`. In WSL2 it gives a `DriveUsage` when less is free on
+        the drive; when the drive can't be read, it is what Linux says. Windows is asked when it
+        is called.
     """
 
     def usage(path):
         here = shutil.disk_usage(path)
         facts = look(run, platform=platform, env=env).facts
-        if facts is None or facts.drive_free is None:
+        if facts is None or facts.drive_free is None or facts.drive_free >= here.free:
             return here
-        return here._replace(free=min(here.free, facts.drive_free))
+        return DriveUsage(here.total, here.used, facts.drive_free)
 
     return usage
 

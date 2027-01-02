@@ -1,6 +1,6 @@
 """Preflight: every check individually, then the aggregate."""
 
-from installer import preflight
+from installer import preflight, windows_side
 from installer.runner import RunResult
 from tests.installer.conftest import FakeHttp, FakeRun
 
@@ -176,3 +176,21 @@ def test_a_server_that_answers_like_ours_but_isnt_running_here_is_a_stranger():
 def test_nobody_to_ask_whose_it_is_warns_instead_of_calling_it_ours():
     row = _ports(lambda: None, 6333)["port 6333"]
     assert row.ok and row.warn and "ours" not in row.detail and "couldn't ask" in row.detail
+
+
+def test_the_disk_row_and_its_advice_name_the_windows_drive():
+    def row(free_gb):
+        drive = windows_side.DriveUsage(1000 * 2**30, 1, free_gb * 2**30)
+        rows = preflight.run_preflight(
+            FakeRun(),
+            FakeHttp(),
+            disk_path="/",
+            disk_usage=lambda _path: drive,
+            connect=closed_ports(),
+        )
+        return by_name(rows, "disk")
+
+    low = row(2)
+    assert low.detail == "2 GB free on the Windows drive (it needs at least 3)"
+    assert low.fix == "Free up at least 3 GB (12+ recommended) on the Windows drive and re-run."
+    assert row(50).detail == "50 GB free on the Windows drive (want 12+ for comfort)"

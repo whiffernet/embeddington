@@ -12,7 +12,15 @@ from dataclasses import asdict, dataclass, field
 
 from consumer import state_paths
 from consumer.releases import state as release_state
-from installer import desktop, disk_room, docker_ladder, install_record, preflight, stack
+from installer import (
+    desktop,
+    disk_room,
+    docker_ladder,
+    install_record,
+    preflight,
+    stack,
+    windows_side,
+)
 from installer import state as install_state
 from installer.docker_case import runtime_name
 from installer.docker_probe import find_runtimes, rank_runtimes
@@ -247,13 +255,16 @@ def collect_findings(ctx, *, runtimes=None, connect=None, disk_usage=None):
         ctx: The EngineContext.
         runtimes: Runtimes to report (default: sensed and ranked now).
         connect: Port-listening check passed to the preflight (injected in tests).
-        disk_usage: ``shutil.disk_usage``-compatible callable (injected in tests).
+        disk_usage: ``shutil.disk_usage``-compatible callable (default: one that counts the
+            Windows drive too in WSL2).
 
     Returns:
         The list of Finding.
     """
     if runtimes is None:
         runtimes = rank_runtimes(find_runtimes(ctx))
+    if disk_usage is None:
+        disk_usage = windows_side.disk_usage(ctx.run, platform=ctx.platform, env=ctx.env)
     rows = {
         row.name: row
         for row in preflight.run_preflight(

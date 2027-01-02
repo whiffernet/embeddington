@@ -6,6 +6,7 @@ a network, a container runtime or a real store.
 """
 
 import copy
+import dataclasses
 import errno
 import inspect
 import json
@@ -29,9 +30,12 @@ from embeddington.errors import (
     SchemaVersionError,
 )
 from installer import errors as setup_errors
+from installer import release_import, windows_side
 from installer.engine import changes, pending, release_cards, release_changes
 from installer.engine.levels import Level
 from installer.errors import SetupError
+from tests.installer.test_windows_side import small_drive
+from tests.installer.test_windows_task import ENV
 from tests.releases import fixtures as fx
 from tests.releases.test_migrate import MigrateFakes, legacy_stack
 
@@ -262,7 +266,7 @@ def _qdrant_refused():
 
 def _free(monkeypatch, free):
     monkeypatch.setattr(
-        release_cards.shutil, "disk_usage", lambda _p: SimpleNamespace(free=free, total=0, used=0)
+        windows_side.shutil, "disk_usage", lambda _p: SimpleNamespace(free=free, total=0, used=0)
     )
 
 
@@ -315,7 +319,7 @@ def test_a_disk_that_cannot_be_measured_or_named_leaves_the_error_as_it_was(monk
     def broken(_path):
         raise OSError("gone")
 
-    monkeypatch.setattr(release_cards.shutil, "disk_usage", broken)
+    monkeypatch.setattr(windows_side.shutil, "disk_usage", broken)
     assert release_cards.release_error(_qdrant_refused(), work_dir=tmp_path).code == "EMB-99"
 
 
@@ -894,3 +898,62 @@ def test_connect_wires_this_machines_stack_and_the_published_index(ctx_factory, 
     assert w.work_dir == ctx.state_dir() / "work"
     assert w.index.names() == ["a", "b"]
     assert (w.add_ops, w.migrate_ops) == (None, None)  # the real ops, built from the endpoints
+
+
+# --- WSL2: the Windows drive counts (#215) ----------------------------------------------
+
+
+def _real_ops_of(how, ctx, stack, monkeypatch):
+    """The adds' real ops as the release changes or the import build them."""
+    real = release_changes.Wiring(
+        index=stack.index, endpoints=fx.ENDPOINTS, qdrant=None, arango=None,
+        client_for=None, work_dir=stack.work_dir,
+    )  # fmt: skip
+    if how == "release_changes":
+        return release_changes._add_ops(ctx, real)
+    monkeypatch.setattr(release_import.runner, "run", ctx.run)
+    monkeypatch.setattr(release_import.context, "this_platform", lambda: ctx.platform)
+    monkeypatch.setenv("WSL_DISTRO_NAME", ENV["WSL_DISTRO_NAME"])
+    return release_import._engine_ops(real)
+
+
+@pytest.mark.parametrize("how", ["release_changes", "release_import"])
+@pytest.mark.parametrize(("platform", "free"), [("wsl2", 2), ("linux", 900)])
+def test_adding_a_release_counts_the_windows_drive(
+    ctx_factory, tmp_path, monkeypatch, how, platform, free
+):
+    played = small_drive(monkeypatch)
+    ctx = ctx_factory(run=played, platform=platform, env=ENV)
+    ops = _real_ops_of(how, ctx, sized_stack(tmp_path), monkeypatch)
+    assert ops.free_space(tmp_path / "not" / "there" / "yet") == free * 2**30
+    assert len(played.calls) == (platform == "wsl2")
+
+
+def test_a_migrates_adds_count_the_windows_drive(ctx_factory, tmp_path, monkeypatch):
+    """Its real ops bring ops for the adds along, which only see the virtual disk."""
+    from consumer.releases import migrate as migrate_mod
+
+    stack, fakes = sized_legacy(tmp_path)
+    w = dataclasses.replace(wiring(stack, fakes), add_ops=None, migrate_ops=None)
+    monkeypatch.setattr(release_changes, "connect", lambda _ctx: w)
+    seen = {}
+
+    def migrate(*_choices, ops, **_how):
+        seen["free"] = ops.add.free_space(tmp_path)
+        raise StoreWriteError("far enough")
+
+    monkeypatch.setattr(migrate_mod, "migrate", migrate)
+    ctx = ctx_factory(run=small_drive(monkeypatch), platform="wsl2", env=ENV)
+    with pytest.raises(SetupError):
+        changes.REGISTRY["release-migrate"].apply(ctx, {"releases": "a"})
+    assert seen == {"free": 2 * 2**30}
+
+
+def test_a_full_windows_drive_says_that_the_disk_filled_up(tmp_path, monkeypatch):
+    """Linux still sees room on its virtual disk, which can't grow any more."""
+    monkeypatch.setattr(release_cards.runner, "run", small_drive(monkeypatch))
+    monkeypatch.setattr(release_cards.context, "this_platform", lambda: "wsl2")
+    monkeypatch.setenv("WSL_DISTRO_NAME", ENV["WSL_DISTRO_NAME"])
+    err = release_cards.release_error(OSError(errno.EIO, "I/O error"), work_dir=tmp_path)
+    assert err.code == "EMB-91" and "2.1 GB is free on the Windows drive now" in err.friendly
+    assert err.fix.startswith("Free some space on the Windows drive, then run")

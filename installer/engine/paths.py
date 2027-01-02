@@ -9,7 +9,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from installer import disk_room
+from installer import disk_room, windows_side
 
 GB = 2**30
 MAX_PLAIN_PARTS = 8
@@ -100,7 +100,16 @@ def same_folder(path, other, *, home, platform, realpath=os.path.realpath, cwd=P
     return mine == theirs
 
 
-def _nearest_existing(path, exists):
+def nearest_existing(path, exists=Path.exists):
+    """The nearest folder at or above ``path`` that is there.
+
+    Args:
+        path: A full path.
+        exists: Path existence check.
+
+    Returns:
+        The Path.
+    """
     while not exists(path) and path != path.parent:
         path = path.parent
     return path
@@ -109,7 +118,7 @@ def _nearest_existing(path, exists):
 def _places(path, home, exists, realpath, cwd):
     """``path`` in full, the same with its symlinks followed, and ``home`` both ways."""
     target = _expand(str(path), home, cwd)
-    near = _nearest_existing(target, exists)
+    near = nearest_existing(target, exists)
     resolved = Path(realpath(near)) / target.relative_to(near)
     return target, resolved, [home, Path(realpath(home))]
 
@@ -189,7 +198,8 @@ def check_install_dir(
         is_dir: Directory check.
         listdir: Directory listing.
         access: ``os.access``-compatible check; called as ``access(path, os.W_OK)``.
-        disk_usage: ``shutil.disk_usage``-compatible callable.
+        disk_usage: ``shutil.disk_usage``-compatible callable. In WSL2 it is
+            `windows_side.disk_usage`, which counts the Windows drive too.
         realpath: ``os.path.realpath``-compatible; the nearest existing ancestor is resolved
             so a symlink into a protected or synced folder is seen.
         cwd: Current-directory callable, used to anchor a relative path.
@@ -242,7 +252,7 @@ def check_install_dir(
             )
         )
 
-    anchor = _nearest_existing(target, exists)
+    anchor = nearest_existing(target, exists)
     if access(anchor, os.W_OK):
         checks.append(PathCheck("writable", "ok", "You can write here."))
     else:
@@ -250,9 +260,10 @@ def check_install_dir(
 
     checks.append(_emptiness(target, exists, is_dir, listdir))
 
-    free = disk_usage(anchor).free
+    usage = disk_usage(anchor)
+    free = usage.free
     room = disk_room.limits(platform, holds_data=holds_data)
-    shown = f"{free // GB} GB free"
+    shown = f"{free // GB} GB free{windows_side.on_drive(usage)}"
     takes = f"a first install can take {room.can_take_gb} GB, so " if room.can_take_gb else ""
     if free < room.refuse_gb * GB:
         checks.append(

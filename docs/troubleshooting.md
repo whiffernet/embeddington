@@ -328,6 +328,14 @@ well past the size of the data
 ([why](configuration.md#how-much-room-youll-need-storage)). The message gives your numbers.
 Free up that much, then re-run.
 
+<a id="windows-drive"></a>
+**On WSL2, "on the Windows drive"** means that the drive in Windows that holds your Linux system
+has less free than Linux shows. Linux sees a virtual disk, which can look far bigger than the room
+that is left for it. Free up space in Windows. Space freed inside Linux doesn't go back to Windows
+by itself. To hand it back, run `wsl --terminate <system>` in PowerShell, which stops that Linux
+system and everything in it, and then `wsl --manage <system> --compact`. `wsl --list` shows the
+name to put for `<system>`. If WSL doesn't know `--compact`, `wsl --update` brings a newer one.
+
 <a id="emb-16"></a>
 ### EMB-16 — install dir isn't empty and isn't a clone
 
@@ -983,6 +991,9 @@ A release is downloaded, then staged and merged, and both need room at once. The
 gives how much is needed and how much is free. Free at least the difference on the disk
 that holds your state folder (see [the state directory](configuration.md#the-state-directory)),
 then run the same command again. Nothing was changed.
+
+On WSL2, when less is free on the Windows drive than Linux shows, that is the number you see:
+[free it in Windows](#windows-drive).
 
 On a Mac, the first release asks for about five times its listed size, because the container
 runtime's virtual disk grows that much while it loads.

@@ -131,3 +131,12 @@ def test_runtime_install_is_done_when_a_supported_runtime_answers(ctx_factory):
     run.up = True
     ctx = _ctx(ctx_factory, run=run)
     assert RuntimeInstall().is_done(ctx, {"runtime": "orbstack"})
+
+
+def test_on_wsl2_docker_desktop_is_the_other_choice(ctx_factory, monkeypatch):
+    monkeypatch.setattr(appliers, "_read_os_release", lambda: UBUNTU)
+    ctx = dataclasses.replace(_ctx(ctx_factory, platform="wsl2"), exists=lambda _p: False)
+    before = RuntimeInstall().preview(ctx, {"runtime": "docker-engine"}).before
+    assert before[-1] == (
+        "Docker Desktop on Windows with WSL integration works too, if you'd rather use that."
+    )
