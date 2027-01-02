@@ -221,13 +221,13 @@ def _ask(run, whose, action, sleep, **limit):
 def _read(run, env, sleep, **limit):
     """Whose task it is, and its XML as an "ok" `Answer`; both are remembered for a moment.
 
-    Raises TimeoutExpired, at once when Windows didn't answer a moment ago.
+    Raises TimeoutExpired, at once when Windows was given as long a moment ago and didn't answer.
     """
     seen, key = _seen, (run, env.get("WSL_DISTRO_NAME"))
     until, *known = seen.get(key, (0,))
     if known and clock.monotonic() < until:
         return known
-    windows_side.dont_wait_again()
+    windows_side.dont_wait_again(**limit)
     whose, answer = windows_side.place(run, env, **limit)
     if whose:
         answer = _ask(run, whose, _GET, sleep, **limit)

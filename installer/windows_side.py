@@ -48,7 +48,8 @@ _NOTHING = "$r=''"
 
 # One line for each of `Facts`' names, several for `desktop_dirs`, none for what isn't there.
 # The user's and the machine's Path are read from the registry, so they are newer than the
-# process's own. Only folders on a drive count: a network folder can hang, and Linux can't see it.
+# process's own. Only folders on a drive of this PC count: a network folder, under a drive letter
+# too, can hang for longer than a look may take. Asking for a drive's type doesn't touch it.
 # In Microsoft\WindowsApps, Claude.exe can be Claude Desktop.
 _FACTS = r"""
 function Say($n,$v){[Console]::Out.WriteLine('emb-'+$n+' '+
@@ -57,6 +58,8 @@ function Folder($n,$k){$v=[Environment]::GetEnvironmentVariable($n);
 if(!$v){$v=[Environment]::GetFolderPath($k)};$v};
 function Program($n){foreach($d in $path){$d=$d.Trim().Trim('"').TrimEnd('\');
 if($d -notmatch '^[a-z]:(\\|$)' -or $d -like '*\Microsoft\WindowsApps'){continue};
+try{$t=[IO.DriveInfo]::new($d.Substring(0,2)+'\').DriveType}catch{$t=''};
+if($t -ne 'Fixed'){continue};
 $f=$d+'\'+$n;if([IO.File]::Exists($f)){return $f}}};
 $user=Folder 'USERPROFILE' 'UserProfile';Say 'profile' $user;
 $roaming=Folder 'APPDATA' 'ApplicationData';Say 'roaming' $roaming;
@@ -71,12 +74,12 @@ $dirs=@($roaming+'\Claude');$p=$local+'\Packages';
 if([IO.Directory]::Exists($p)){foreach($d in [IO.Directory]::GetDirectories($p,'Claude_*')){
 $dirs+=$d+'\LocalCache\Roaming\Claude'}};
 foreach($d in $dirs){if([IO.Directory]::Exists($d)){Say 'desktop_dirs' $d}};
-$drive='C:';
+$drive='C:';try{
 $all=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(
 'Software\Microsoft\Windows\CurrentVersion\Lxss');
 if($all){foreach($i in $all.GetSubKeyNames()){$k=$all.OpenSubKey($i);
 if($k -and $k.GetValue('DistributionName') -eq (T '<distro>') -and
-[string]$k.GetValue('BasePath') -match '^(\\\\\?\\)?([a-z]:)'){$drive=$Matches[2]}}};
+[string]$k.GetValue('BasePath') -match '^(\\\\\?\\)?([a-z]:)'){$drive=$Matches[2]}}}}catch{};
 try{Say 'drive_free' ([IO.DriveInfo]::new($drive+'\').AvailableFreeSpace)}catch{}
 """.strip()
 
@@ -159,7 +162,8 @@ class Seen:
 
 
 _NO_NAME = Answer("unknown", said="the distribution's or the user's name couldn't be read")
-# Every look by what it was asked with, and under _LATE the last time that Windows didn't answer.
+# Every look by what it was asked with, and under _LATE the last time that Windows didn't answer,
+# with the error and the limit that ran out.
 _LATE = "late"
 _memory: dict = {}
 # The places Windows has answered in this process. Where it did, PowerShell isn't blocked, so a
@@ -193,27 +197,40 @@ def keep(memory: dict, key, seconds: float, *what) -> None:
     memory[key] = (now + seconds, *what)
 
 
-def dont_wait_again() -> None:
-    """Do nothing, unless Windows didn't answer a moment ago.
+def _seconds(limit):
+    """How long a question with this limit may take."""
+    seconds = limit.get("timeout")
+    return float("inf") if seconds is None else seconds
 
-    For looks. A change that a person asked for is worth another wait.
+
+def dont_wait_again(**limit) -> None:
+    """Do nothing, unless Windows was given as long as this a moment ago and didn't answer.
+
+    A question that may take longer is worth asking: Windows can be slow, above all when it has
+    just started.
+
+    Args:
+        **limit: The time limit of the question to come, as ``run`` takes it.
 
     Raises:
-        subprocess.TimeoutExpired: What that question ended in.
+        subprocess.TimeoutExpired: What the earlier question ended in.
     """
     until, *late = _memory.get(_LATE, (0,))
-    if late and time.monotonic() < until:
+    if late and time.monotonic() < until and _seconds(limit) <= late[1]:
         raise late[0].with_traceback(None)
 
 
 @contextlib.contextmanager
-def _noting_silence():
-    """Remember a timeout, for `dont_wait_again`."""
+def _noting_silence(limit):
+    """Remember a timeout and the limit that ran out, for `dont_wait_again`."""
     memory = _memory
     try:
         yield
     except subprocess.TimeoutExpired as err:
-        keep(memory, _LATE, _LATE_SECONDS, err)
+        until, *late = memory.get(_LATE, (0,))
+        # A look in another thread can run out after a longer question did.
+        longer = late[1] if late and time.monotonic() < until else 0
+        keep(memory, _LATE, _LATE_SECONDS, err, max(longer, _seconds(limit)))
         raise
 
 
@@ -242,7 +259,7 @@ def place(run, env, **limit) -> tuple[Place | None, Answer | None]:
     distro = env.get("WSL_DISTRO_NAME")
     if not distro:  # cron doesn't hand it on
         try:
-            with _noting_silence():
+            with _noting_silence(limit):
                 res = run(["wslpath", "-w", "/"], **limit)
         except OSError as err:
             if _never_starts(err):
@@ -300,7 +317,7 @@ def ask_once(run, body, *, who, **limit) -> Answer:
     script = to_base64(_BEFORE + body + _AFTER, "utf-16-le")
     memory = _memory
     try:
-        with _noting_silence():
+        with _noting_silence(limit):
             res = run([*argv, script], stdin_devnull=True, errors="replace", **limit)
     except OSError as err:  # with interop off, Linux can't start a Windows program at all
         kind = "no-windows" if _never_starts(err) else "unknown"
@@ -402,7 +419,7 @@ def look(run, *, platform, env=None, sleep=time.sleep) -> Seen:
     """Look at the Windows around this system. Never raises.
 
     The answer is remembered for 5 seconds. That there was none in time is remembered for 60,
-    together with `windows_task`, so a doctor or an update waits for it once.
+    together with `windows_task`, so looks wait for it once. What may take longer still asks.
 
     Args:
         run: runner.run-compatible callable.
@@ -421,7 +438,7 @@ def look(run, *, platform, env=None, sleep=time.sleep) -> Seen:
     if known and time.monotonic() < until:
         return known[0]
     try:
-        dont_wait_again()
+        dont_wait_again(**LOOK)
         seen = _look(run, env, sleep)
     except subprocess.TimeoutExpired:
         return Seen("unknown", None, None)
@@ -453,7 +470,7 @@ def to_linux(run, windows_path) -> Path | None:
         The path, or None when `wslpath` doesn't know one.
     """
     try:
-        with _noting_silence():
+        with _noting_silence(LOOK):
             res = run(["wslpath", "-u", windows_path], **LOOK)
     except (OSError, subprocess.TimeoutExpired):
         return None

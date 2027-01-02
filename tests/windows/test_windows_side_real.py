@@ -81,10 +81,14 @@ def test_claude_desktops_folders_are_listed(tmp_path):
 
 
 def test_claude_desktops_own_program_isnt_taken_for_claude_code(tmp_path):
+    here = facts(USERPROFILE=tmp_path)
+    if here.claude or here.claude_script:  # the registry's Path comes before the one made here
+        pytest.skip("this PC has Claude Code on its Path")
     apps = tmp_path / "Microsoft" / "WindowsApps"
     program(apps)
     script = program(tmp_path / "npm", "claude.cmd")
-    path = f"{os.environ['PATH']};{apps}\\;{tmp_path / 'npm'}"
+    unused = next(one for one in "QRSTUVWXYZ" if not os.path.exists(f"{one}:\\"))
+    path = f"{os.environ['PATH']};{unused}:\\gone;{apps}\\;{tmp_path / 'npm'}"
     found = facts(USERPROFILE=tmp_path, PATH=path)
     assert (found.claude, found.claude_script) == (None, script)
     claude = program(tmp_path / "bin")

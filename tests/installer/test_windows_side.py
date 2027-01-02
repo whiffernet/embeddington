@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from installer import windows_side, windows_task
+from installer import schedule, windows_side, windows_task
 from installer.runner import RunResult, TimeoutExpired
 from installer.windows_side import (
     Facts,
@@ -190,11 +190,72 @@ def test_a_hanging_windows_is_waited_for_once(hangs, now):
     with pytest.raises(TimeoutExpired):
         windows_task.look(hangs, env=ENV)
     assert windows_task.time_when_off(hangs, env=ENV) is None
-    assert windows_task.refresh(hangs, "/opt/emb", env=ENV, which=lambda _: None) == "failed"
     assert hangs.calls == 1
     now[0] += 2
     assert look(hangs, platform="wsl2", env=ENV).state == "unknown"
     assert hangs.calls == 2
+
+
+class Slow:
+    """A PowerShell that needs ``seconds`` for each answer; ``limits`` are those it was given."""
+
+    def __init__(self, seconds):
+        self.windows, self.seconds, self.limits = windows(), seconds, []
+
+    def __call__(self, cmd, **how):
+        if cmd[0] == "crontab":
+            return RunResult(1, "", "no crontab for tester")
+        self.limits.append(how["timeout"])
+        if how["timeout"] < self.seconds:
+            raise TimeoutExpired(cmd, how["timeout"])
+        return self.windows(cmd, **how)
+
+
+REFRESH = {"env": ENV, "which": lambda _: None}
+
+
+@pytest.mark.parametrize("time", [None, "05:00"], ids=["an update", "a new time"])
+def test_a_slow_windows_still_gets_the_longer_limit_after_a_look(tmp_path, time):
+    run = Slow(40)
+    windows_task.install(run, "/old/emb", time="06:00", home=tmp_path, **REFRESH)
+    run.limits.clear()
+    with pytest.raises(TimeoutExpired):
+        windows_task.look(run, env=ENV)
+    how = {"time": time, "home": tmp_path, **REFRESH}
+    assert windows_task.refresh(run, "/opt/emb", **how) == "refreshed"
+    assert run.limits == [30, 120, 120]
+
+
+def test_a_new_time_reaches_a_slow_windows(tmp_path):
+    run = Slow(40)
+    where = {"home": tmp_path, **REFRESH}
+    windows_task.install(run, "/opt/emb", time="06:00", **where)
+    assert schedule.set_time(run, "/opt/emb", "05:00", platform="wsl2", **where) == "refreshed"
+    assert "T05:00:00" in next(iter(run.windows.tasks.values()))
+
+
+def test_a_windows_that_always_hangs_is_waited_for_once_per_limit(tmp_path):
+    run = Slow(float("inf"))
+    for _ in range(3):
+        assert look(run, platform="wsl2", env=ENV).state == "unknown"
+        for time in (None, "05:00"):
+            how = {"time": time, "home": tmp_path, **REFRESH}
+            assert windows_task.refresh(run, "/opt/emb", **how) == "failed"
+        with pytest.raises(TimeoutExpired):
+            windows_task.look(run, env=ENV)
+    assert run.limits == [30, 120]
+
+
+def test_a_short_wait_that_ends_late_doesnt_shorten_what_is_remembered(hangs):
+    """A look in another thread can run out after a longer question did."""
+    who = Place("Ubuntu-24.04", "tester")
+    for seconds in (120, 30):
+        with pytest.raises(TimeoutExpired):
+            windows_side.ask_once(hangs, "$r=''", who=who, timeout=seconds)
+    with pytest.raises(TimeoutExpired):
+        windows_side.dont_wait_again(timeout=120)
+    windows_side.dont_wait_again(timeout=121)
+    windows_side.dont_wait_again()  # no limit is the longest
 
 
 def test_a_task_that_hangs_isnt_waited_for_again_by_a_look(hangs):
@@ -270,6 +331,18 @@ def test_the_script_has_as_many_closing_brackets_as_opening_ones():
     assert "'" not in script.replace("''", "")
     for opening, closing in ("()", "{}", "[]"):
         assert script.count(opening) == script.count(closing)
+
+
+def test_a_folder_is_touched_only_on_a_local_drive():
+    """A mapped drive whose server is away can hang longer than a look may take."""
+    script = windows_side.facts_script("Debian")
+    assert script.index(".DriveType") < script.index("-ne 'Fixed'") < script.index("[IO.File]")
+
+
+def test_a_registry_that_cant_be_read_loses_only_the_drive():
+    script = windows_side.facts_script("Debian")
+    lookup = script[script.index("$drive='C:';try{") : script.index("Say 'drive_free'")]
+    assert "Lxss" in lookup and "}catch{};" in lookup
 
 
 # --- the rest ------------------------------------------------------------------------------
