@@ -21,6 +21,7 @@ from installer import schedule, windows_task
 from installer.engine import context
 from installer.runner import RunResult
 from tests.installer.test_schedule_wsl2 import Wsl
+from tests.installer.test_windows_side import windows
 from tests.installer.test_windows_task import (
     NO_POWERSHELL,
     linux_user,  # noqa: F401 (an autouse fixture)
@@ -819,6 +820,46 @@ def distribution(tmp_path, monkeypatch):
     windows_task.forget()
     yield machine
     windows_task.forget()
+
+
+PROFILE = "C:/Users/Anna"  # as the Windows side hands it over
+
+
+def test_the_proof_that_windows_answers_about_itself(distribution, capsys):
+    distribution.windows = windows(profile=r"C:\Users\anna", drive_free=7)
+    assert ci.inside("windows-side", [PROFILE]) == 0
+    said = capsys.readouterr().out
+    assert "OK Windows names the person's folder and this system" in said
+    assert "OK Windows says how much is free on the drive" in said and "7 bytes" in said
+    assert ci.re.findall(r"that took \d+\.\d s", said) == ["that took 0.0 s"] * 2
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [{"profile": r"C:\Users\Bob"}, {"local": None}, {"drive_free": None}, {"drive_free": 0}],
+    ids=["another folder", "no folders", "no drive", "a full drive"],
+)
+def test_a_windows_that_says_too_little_about_itself_is_wrong(distribution, capsys, fault):
+    distribution.windows = windows(**fault)
+    assert ci.inside("windows-side", [PROFILE]) == 1
+    said = capsys.readouterr().out
+    assert "FAIL inside, windows-side" in said and "PowerShell directly: exit code 126" in said
+
+
+def test_another_systems_name_is_wrong(distribution, monkeypatch, capsys):
+    distribution.windows = windows()
+    monkeypatch.setenv("WSL_DISTRO_NAME", "Debian")
+    assert ci.inside("windows-side", [PROFILE]) == 1
+    assert "Debian" in capsys.readouterr().out
+
+
+def test_windows_is_asked_about_itself_before_anything_long():
+    pc = Played()
+    names = [name for name, _ in ci.CHEAP]
+    assert names[:3] == ["the distribution", "Windows around it", "our task"]
+    dict(ci.CHEAP)["Windows around it"](pc)
+    (call,) = pc.calls
+    assert call.endswith(f"--inside windows-side {Path.home().as_posix()}")
 
 
 def _turn_off(machine):
