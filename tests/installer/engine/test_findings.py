@@ -186,10 +186,15 @@ def test_findings_words_not_colours(ctx_factory):
 
 
 @pytest.mark.parametrize(
-    "path, state", [("/mnt/c/npm/claude", "MISSING"), ("/home/me/.local/bin/claude", "OK")]
+    "platform, path, state",
+    [
+        ("wsl2", "/mnt/c/npm/claude", "MISSING"),
+        ("wsl2", "/home/me/.local/bin/claude", "OK"),
+        ("linux", "/mnt/d/npm/claude", "OK"),  # a second disk
+    ],
 )
-def test_a_claude_of_windows_is_not_one_inside_wsl2(ctx_factory, path, state):
-    ctx = dataclasses.replace(ctx_factory(), which=lambda _name: path)
+def test_a_claude_of_windows_is_not_one_inside_wsl2(ctx_factory, platform, path, state):
+    ctx = dataclasses.replace(ctx_factory(platform=platform), which=lambda _name: path)
     found = findings._claude_code_finding(ctx)
     assert found.state == state and found.evidence == ({"path": path} if state == "OK" else {})
 

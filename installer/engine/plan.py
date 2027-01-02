@@ -17,7 +17,6 @@ this module and everything it imports at module level stay light: the wizard and
 are imported inside `apply_install`.
 """
 
-import hashlib
 import itertools
 import json
 import re
@@ -443,7 +442,7 @@ def _replacing(entry):
     It stands for the very entry that the question names: the answers can be used much later, or
     again, and by then another one may be there.
     """
-    return f"replace:{hashlib.sha256(entry.says.encode()).hexdigest()[:6]}"
+    return f"replace:{entry.digest[:6]}"
 
 
 def _windows_question(qid, found):
@@ -485,7 +484,7 @@ def _questions(ctx, findings, runtimes, *, launcher, install_dir, on_windows):
     questions.append(_runtime_question(ctx, runtimes))
     if not existing:
         questions.append(_releases_question(ctx))
-    if linux_claude(ctx.which):
+    if linux_claude(ctx.which, platform=ctx.platform):
         questions.append(
             _yes_no(
                 "claude_code",
@@ -1620,8 +1619,9 @@ def _asked_for(job, answers, qid):
 def _claude_on_windows(ctx, answers, steps, run, job):
     """Claude on Windows as answered: Claude Code at once, Claude Desktop by a change that waits.
 
-    Without an answer nothing changes there, and the receipt says how to connect it. It looks at
-    Windows again, because the run can have taken an hour since the plan.
+    Without an answer nothing is connected there, and the receipt says how to do it. Only our entry
+    in Claude Code is repaired all the same, by an update and by a repair. It looks at Windows
+    again, because the run can have taken an hour since the plan.
     """
     if ctx.platform != "wsl2":
         return
@@ -1644,30 +1644,41 @@ def _claude_on_windows(ctx, answers, steps, run, job):
 
 def _as_answered(ctx, answers, both, seen, steps, run, job):
     """`_claude_on_windows` for a Windows that answered: ``both`` is ``{question id: Found}``."""
-    later = windows_claude.later(env=ctx.env)
-    wanted, unanswered = [], []
+    later, where = windows_claude.later(env=ctx.env), {"env": ctx.env, "home": ctx.home}
+    repairs = answers.get("mode") in ("update", "repair")
+    wanted, outdated, unanswered = [], [], []
     for qid, found in both.items():
         if _asked_for(job, answers, qid) and found.there:
             wanted.append(qid)
         elif qid in job.given and qid in answers and found.there:
             job.receipt.append(f"{found.name}: left as it is, as answered.")
             if qid == _WINDOWS_CODE:
-                windows_claude.told(env=ctx.env, home=ctx.home)
+                windows_claude.told(**where)
         elif qid in job.given and qid in answers and found.there is False:
             job.receipt.append(f"{found.name}: not found any more, so nothing was changed.")
+        elif repairs and qid == _WINDOWS_CODE and windows_claude.needs_repair(found, **where):
+            # An update has done its repair by now. What came of it is in the receipt then.
+            if not any(found.name in line for line in job.receipt):
+                outdated.append(qid)
+        elif found.outdated:
+            outdated.append(qid)
         elif found.there and not found.entry.right:
             unanswered.append(found.name)
     if unanswered:
         job.receipt.append(
-            f"{' and '.join(unanswered)}: not connected, because nobody said yes to that. To "
-            f"connect, {later}"
+            f"{' and '.join(unanswered)}: not connected yet. That takes your yes: {later}"
         )
-    if not wanted:
+    if outdated and not repairs:
+        names = " and ".join(both[qid].name for qid in outdated)
+        job.receipt.append(f"{names}: out of date. To repair that after your yes, {later}")
+        outdated = []
+    if not wanted and not outdated:
         return
     stuck = _server_stuck(ctx, steps, job)
     if stuck:
-        for found in (both[qid] for qid in wanted):
-            said = f"not connected, because {stuck}. Once the server works, {later}"
+        for found in (both[qid] for qid in both if qid in (*wanted, *outdated)):
+            so = "out of date, and not repaired" if found.outdated else "not connected"
+            said = f"{so}, because {stuck}. Once the server works, {later}"
             if found.entry.right:
                 said = f"connected already, but {stuck}."
             job.receipt.append(f"{found.name}: {said}")
@@ -1678,6 +1689,37 @@ def _as_answered(ctx, answers, both, seen, steps, run, job):
         kind, params, answered = _WINDOWS_DESKTOP_CHANGE
         why = f"Connect {windows_claude.DESKTOP} to embeddington."
         job.propose(kind, params, why, answered=answered)
+    if _WINDOWS_CODE in outdated:
+        _repair_windows_code(ctx, run, job)
+    if _WINDOWS_DESKTOP in outdated:
+        job.receipt.append(
+            f"{windows_claude.DESKTOP}: out of date. I change its file only with your yes: "
+            f"{windows_claude.propose_line(env=ctx.env)}"
+        )
+
+
+def _repair_windows_code(ctx, run, job):
+    """Repair our entry in Claude Code on Windows as an update does, and receipt it.
+
+    It doesn't count as having told of an entry that it lost: the status goes on saying that.
+    """
+
+    def stopped(done):
+        for line in windows_claude.repair_lines(done):
+            ctx.console.print(line, markup=False, highlight=False, soft_wrap=True)
+
+    where = {"platform": ctx.platform, "env": ctx.env, "home": ctx.home}
+    done = windows_claude.refresh(run, ctx.repo_root, on_stop=stopped, **where)
+    name = windows_claude.CODE
+    if done.code == "refreshed":
+        job.receipt.append(f"{name}: its entry was out of date. I repaired it.")
+    elif done.code in ("unknown", "unreadable"):
+        job.receipt.append(
+            f"{name}: not repaired, because of this: {done.code_says}. To try again, "
+            f"{windows_claude.later(env=ctx.env)}"
+        )
+    else:
+        job.receipt.extend(windows_claude.repair_lines(done))
 
 
 def _server_stuck(ctx, steps, job):
@@ -1879,7 +1921,8 @@ def apply_install(ctx, plan, answers, *, deps=None, on_step=None, kept=False):
     - ``windows_claude_code`` and ``windows_claude_desktop`` act only when they were given, after
       the server's check: ``yes`` connects Claude Code on Windows (just-do-it), ``replace:…``
       does so in place of the entry that the question named, and ``config`` proposes
-      ``desktop-config``. Without an answer the receipt says how to connect it.
+      ``desktop-config``. Without an answer the receipt says how to connect it. An update and a
+      repair still put our own entry in Claude Code right, and name an old one in Claude Desktop.
     - ``updates=on`` proposes ``schedule-install`` at ``updates_time`` (one given by name
       is saved as ``updates.time``). A Mac whose crontab has our line keeps it, and a time
       given by name is set there at once. ``updates=off`` given by name proposes

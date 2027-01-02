@@ -378,7 +378,7 @@ def test_a_lost_entry_is_said_when_somebody_stops_the_run(tmp_path, clone, monke
     assert said.count(add_line) == 1 and kept == []
     doc = document(run, clone)
     assert doc["claude"]["windows"]["code"] == "not registered"
-    gone = "an update took the old entry out and couldn't add the new one"
+    gone = "a repair took the old entry out and couldn't add the new one"
     assert shown(doc)[CODE] == f"✗ not registered: {gone}"
     [fix] = [line for line in doc["fix"] if CODE in line]
     assert fix == lost_fix()

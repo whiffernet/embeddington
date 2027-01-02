@@ -193,7 +193,7 @@ def _existing_install_finding(ctx):
 
 
 def _claude_code_finding(ctx):
-    path = linux_claude(ctx.which)
+    path = linux_claude(ctx.which, platform=ctx.platform)
     if path:
         return Finding("claude_code", "Claude Code", OK, "installed", True, {"path": str(path)})
     return Finding("claude_code", "Claude Code", MISSING, "not found", None, {})

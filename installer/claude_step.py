@@ -35,7 +35,7 @@ from installer import (
 from installer.windows_side import is_windows_program
 
 
-def linux_claude(which=shutil.which) -> str | None:
+def linux_claude(which=shutil.which, *, platform=None) -> str | None:
     """Where Claude Code is on this system. In WSL2, the one of Windows doesn't count.
 
     WSL2 puts Windows' Path behind its own, so Linux finds a Claude Code from npm there. What it
@@ -43,12 +43,19 @@ def linux_claude(which=shutil.which) -> str | None:
 
     Args:
         which: `shutil.which`-compatible callable.
+        platform: As `context.this_platform` names it (default: what it says). Only WSL2 has
+            Windows under ``/mnt/<letter>/``: another PC can have a second disk there.
 
     Returns:
         Its path, or None.
     """
     found = which("claude")
-    return None if found is None or is_windows_program(found) else found
+    return None if found is None or _is_of_windows(found, platform) else found
+
+
+def _is_of_windows(path, platform=None):
+    """Whether a program is one of Windows, seen from WSL2."""
+    return is_windows_program(path) and _platform(platform) == "wsl2"
 
 
 def _platform(given):
@@ -117,15 +124,18 @@ def offer_claude_wiring(
     which = shutil.which if which is None else which
     platform = _platform(platform)
     home = Path.home() if home is None else Path(home)
-    has_code = linux_claude(which) is not None
+    has_code = linux_claude(which, platform=platform) is not None
     has_desktop = desktop.detect_desktop(platform=platform, home=home).installed
-    both, on_windows, unconnected, unseen = None, [], [], ""
+    both, on_windows, outdated, unconnected, unseen = None, [], [], [], ""
     if platform == "wsl2" and windows:
         console.print("[dim]Looking for Claude on Windows.[/dim]")
         seen = windows_side.look(run, platform=platform)
         both = windows_claude.find(run, seen, repo_root, home=home)
         on_windows = [one.name for one in both if one.there]
-        unconnected = [one.name for one in both if one.there and not one.entry.right]
+        outdated = [one.name for one in both if one.outdated]
+        unconnected = [
+            one.name for one in both if one.there and not one.entry.right and not one.outdated
+        ]
         unseen = "" if seen.facts else both[0].entry.says
 
     def held(why):
@@ -151,14 +161,14 @@ def offer_claude_wiring(
     if assume_yes and unseen:
         line = windows_claude.silence_line(unseen)
         console.print(line, style="dim", markup=False, soft_wrap=True)
-    if assume_yes and unconnected:
-        console.print(
-            f"{_listed(unconnected)}: connected only with your yes. To connect later, "
-            f"{windows_claude.later()}",
-            style="dim",
-            markup=False,
-            soft_wrap=True,
-        )
+    it = "them" if len(outdated) > 1 else "it"
+    for names, words in (
+        (outdated, f"out of date. To repair {it} after your yes"),
+        (unconnected, "connected only with your yes. To connect later"),
+    ):
+        if assume_yes and names:
+            line = f"{_listed(names)}: {words}, {windows_claude.later()}"
+            console.print(line, style="dim", markup=False, soft_wrap=True)
     if assume_yes and not has_code:
         if on_windows:
             on = held(windows_claude.UNATTENDED)
@@ -729,7 +739,7 @@ def _run_claude(run, argv):
 
     A ``claude`` of Windows isn't run: for `linux_claude` there is none then.
     """
-    if is_windows_program(shutil.which(argv[0]) or ""):
+    if _is_of_windows(shutil.which(argv[0]) or ""):
         return runner.RunResult(127, "", f"command not found: {argv[0]}")
     return run(argv, stdin_devnull=True)
 

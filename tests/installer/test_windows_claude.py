@@ -20,9 +20,8 @@ from installer.windows_claude import (
     by_hand,
     code_entry,
     connect_code,
-    desktop_entries,
+    desktop_configs,
     desktop_entry,
-    desktop_files,
     judge,
     remove_code,
     remove_desktop,
@@ -577,8 +576,18 @@ def keep(path, entry=None, **top):
     return path.read_bytes()
 
 
+def entries(run, seen, clone):
+    """Claude Desktop's files and our entry in each: ``(path, entry)``."""
+    return [(one.path, one.entry) for one in desktop_configs(run, seen, clone, **HOW)]
+
+
 def whose(pc, clone):
-    return [entry.whose for _path, entry in desktop_entries(pc, pc.seen, clone, **HOW)]
+    return [entry.whose for _path, entry in entries(pc, pc.seen, clone)]
+
+
+def files_of(run, seen, clone):
+    """The files that Linux has a name for."""
+    return [path for path, _entry in entries(run, seen, clone) if isinstance(path, Path)]
 
 
 def test_the_entry_has_no_env(clone):
@@ -588,16 +597,16 @@ def test_the_entry_has_no_env(clone):
     }
 
 
-def test_each_folder_has_its_file(tmp_path):
+def test_each_folder_has_its_file(tmp_path, clone):
     pc, *files = with_desktop(tmp_path, ROAMING, STORE)
-    assert desktop_files(pc, pc.seen) == files and not any(path.exists() for path in files)
+    assert files_of(pc, pc.seen, clone) == files and not any(path.exists() for path in files)
 
 
 def test_every_file_has_its_own_entry(tmp_path, clone):
     pc, one, two = with_desktop(tmp_path, ROAMING, STORE)
     keep(one, desktop_entry(clone, HERE, **HOW))
     keep(two, spec(clone, distro="Debian"))
-    [(path, first), (_, second)] = desktop_entries(pc, pc.seen, clone, **HOW)
+    [(path, first), (_, second)] = entries(pc, pc.seen, clone)
     assert path == one and first.whose == OURS and first.right
     assert second.whose == OTHER and "Debian" in second.says
     two.unlink()
@@ -608,7 +617,7 @@ def test_every_file_has_its_own_entry(tmp_path, clone):
 def test_a_file_that_cannot_be_read_is_named(tmp_path, clone, bad):
     pc, path = with_desktop(tmp_path, ROAMING)
     path.write_bytes(bad)
-    [(_, entry)] = desktop_entries(pc, pc.seen, clone, **HOW)
+    [(_, entry)] = entries(pc, pc.seen, clone)
     assert entry.whose == UNREADABLE and str(path) in entry.says
     assert remove_desktop(pc, pc.seen, clone, now=NOW, **HOW) == []
     assert path.read_bytes() == bad
@@ -623,34 +632,34 @@ def test_what_linux_cannot_see_isnt_an_absent_entry(tmp_path, clone, how):
         del pc.drives[ROAMING]
     else:
         path.symlink_to(tmp_path / "gone")
-    [(named, entry)] = desktop_entries(pc, pc.seen, clone, **HOW)
+    [(named, entry)] = entries(pc, pc.seen, clone)
     assert entry.whose == UNREADABLE and named.name == FILE and str(named) in entry.says
 
 
 def test_a_folder_on_a_server_is_named_and_never_touched(tmp_path, clone):
     server = r"\\files\anna\Claude"
     pc, path = with_desktop(tmp_path, STORE, unseen=[server])
-    rows = desktop_entries(pc, pc.seen, clone, **HOW)
+    rows = entries(pc, pc.seen, clone)
     assert [entry.whose for _, entry in rows] == [ABSENT, UNREADABLE]
     assert str(rows[1][0]) == server and server in rows[1][1].says
     assert not hasattr(rows[1][0], "open")  # so nobody can look by accident
-    assert desktop_files(pc, pc.seen) == [path]
+    assert files_of(pc, pc.seen, clone) == [path]
     assert not any(server in word for cmd, _ in pc.calls for word in cmd)
 
 
 @pytest.mark.parametrize("state, count", [("unknown", 1), ("no-windows", 1), ("not-wsl2", 0)])
 def test_silence_is_no_missing_claude_desktop(clone, state, count):
     seen, calls = Seen(state, None, None), []
-    rows = desktop_entries(calls.append, seen, clone, **HOW)
+    rows = entries(calls.append, seen, clone)
     assert [entry.whose for _, entry in rows] == [UNREADABLE] * count
     assert all(entry.says and not isinstance(path, PurePosixPath) for path, entry in rows)
-    assert desktop_files(calls.append, seen) == []
+    assert files_of(calls.append, seen, clone) == []
     assert remove_desktop(calls.append, seen, clone, now=NOW, **HOW) == [] == calls
 
 
 def test_without_claude_desktop_there_are_no_entries(tmp_path, clone):
     [pc] = with_desktop(tmp_path)
-    assert desktop_entries(pc, pc.seen, clone, **HOW) == []
+    assert entries(pc, pc.seen, clone) == []
 
 
 def test_only_ours_is_removed_and_each_file_is_saved(tmp_path, clone):
@@ -693,7 +702,7 @@ def test_two_names_of_one_file_count_once(tmp_path, clone, how):
     else:
         two.symlink_to(one)
     keep(one, desktop_entry(clone, HERE, **HOW))
-    assert desktop_files(pc, pc.seen) == [one] and whose(pc, clone) == [OURS]
+    assert files_of(pc, pc.seen, clone) == [one] and whose(pc, clone) == [OURS]
     assert len(remove_desktop(pc, pc.seen, clone, now=NOW, **HOW)) == 1
 
 
@@ -713,13 +722,13 @@ def same_number(monkeypatch, one, two, number):
 def test_a_junction_that_looks_like_a_folder_counts_once(tmp_path, clone, monkeypatch):
     pc, one, two = with_desktop(tmp_path, ROAMING, STORE)
     same_number(monkeypatch, one.parent, two.parent, 4711)
-    assert desktop_files(pc, pc.seen) == [one]
+    assert files_of(pc, pc.seen, clone) == [one]
 
 
 def test_a_drive_without_inodes_keeps_two_folders_apart(tmp_path, clone, monkeypatch):
     pc, one, two = with_desktop(tmp_path, ROAMING, STORE)
     same_number(monkeypatch, one.parent, two.parent, 0)
-    assert desktop_files(pc, pc.seen) == [one, two]
+    assert files_of(pc, pc.seen, clone) == [one, two]
 
 
 def test_a_second_name_that_nothing_gave_away_is_no_failure(tmp_path, clone, monkeypatch):

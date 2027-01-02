@@ -1160,6 +1160,10 @@ def _windows_words(outcome, why, *, by_hand="", again=()):
             f"connected, but to another embeddington or with other settings, and {broken}. To "
             f"connect it to this one once the server works, {later}"
         )
+    if outcome == "outdated" and broken:
+        return f"out of date, and not repaired, because {broken}. Once the server works, {later}"
+    if outcome == "outdated" and why == windows_claude.UNATTENDED:
+        return f"out of date. To repair it after your yes, {later}"
     if outcome == "held" and broken:
         return f"not connected, because {broken}. Once the server works, {later}"
     if outcome == "held" and why == windows_claude.UNATTENDED:
@@ -1169,6 +1173,7 @@ def _windows_words(outcome, why, *, by_hand="", again=()):
         "config": "in its config file; open Claude Desktop again to load it",
         "declined": f"not connected, as you chose. To connect it later, {later}",
         "held": f"not connected, as you chose. To connect it later, {later}",
+        "outdated": f"out of date, and left so, as you chose. To repair it later, {later}",
         "by-hand": by_hand,
         "failed": by_hand,
     }.get(outcome)

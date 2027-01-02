@@ -245,9 +245,11 @@ def test_claude_not_installed_when_no_binary_on_path(tmp_path):
     assert called == []
 
 
-def test_a_claude_of_windows_is_not_one_inside_wsl2(tmp_path, monkeypatch):
+@pytest.mark.parametrize("platform, there", [("wsl2", False), ("linux", True)])
+def test_a_claude_of_windows_is_not_one_inside_wsl2(tmp_path, monkeypatch, platform, there):
     monkeypatch.setattr(status.shutil, "which", lambda _name, path=None: "/mnt/c/npm/claude")
-    assert collect(tmp_path)["claude"]["code"] == "not installed"
+    code = collect(tmp_path, platform=platform)["claude"]["code"]
+    assert (code != "not installed") is there
 
 
 def test_claude_installed_but_not_registered(tmp_path):

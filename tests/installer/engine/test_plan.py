@@ -304,9 +304,12 @@ def test_plan_optional_questions_appear_only_when_they_apply(ctx_factory):
     assert "claude_desktop" not in ids(plan.build_install_plan(linux, launcher=False, runtimes=[]))
 
 
-def test_a_claude_of_windows_is_not_asked_about_as_one_inside(ctx_factory):
-    ctx = dataclasses.replace(make(ctx_factory), which=lambda _name: "/mnt/c/npm/claude")
-    assert "claude_code" not in ids(plan.build_install_plan(ctx, launcher=False, runtimes=[rt()]))
+@pytest.mark.parametrize("platform, asked", [("wsl2", False), ("linux", True)])
+def test_a_claude_of_windows_is_not_asked_about_as_one_inside(ctx_factory, platform, asked):
+    ctx = make(ctx_factory, platform=platform)
+    ctx = dataclasses.replace(ctx, which=lambda _name: "/mnt/c/npm/claude")
+    doc = plan.build_install_plan(ctx, launcher=False, runtimes=[rt()])
+    assert ("claude_code" in ids(doc)) is asked
 
 
 def test_plan_path_entry_asks_only_when_local_bin_is_missing_from_path(ctx_factory):

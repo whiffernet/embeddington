@@ -11,6 +11,7 @@ import pytest
 from rich.console import Console
 
 from installer import claude_step, ui
+from installer.engine import context
 from installer.runner import RunResult
 from tests.installer.conftest import FakeRun
 
@@ -888,18 +889,36 @@ WINDOWS_CLAUDE = "/mnt/c/Users/me/AppData/Roaming/npm/claude"
 
 
 def test_windows_claude_is_not_taken_for_one_inside():
-    assert claude_step.linux_claude(lambda _name: WINDOWS_CLAUDE) is None
-    assert claude_step.linux_claude(lambda _name: None) is None
+    def found(path, platform="wsl2"):
+        return claude_step.linux_claude(lambda _name: path, platform=platform)
+
+    assert found(WINDOWS_CLAUDE) is None and found(None) is None
     inside = "/home/me/.local/bin/claude"
-    assert claude_step.linux_claude(lambda _name: inside) == inside
+    assert found(inside) == inside
+
+
+DISK_CLAUDE = "/mnt/d/npm/bin/claude"  # a second disk of a PC without Windows
+
+
+@pytest.mark.parametrize("platform", ["linux", "wsl2"])
+def test_only_wsl2_has_windows_under_mnt(monkeypatch, platform):
+    """A PC without Windows can have its npm folder on a second disk."""
+    monkeypatch.setattr(context, "this_platform", lambda: platform)
+    monkeypatch.setattr(claude_step.shutil, "which", lambda *_a, **_k: DISK_CLAUDE)
+    run = FakeRun()
+    claude_step.user_scope_present(run)
+    there = platform == "linux"
+    assert bool(run.calls) is there
+    assert claude_step.linux_claude(lambda _name: DISK_CLAUDE) == (DISK_CLAUDE if there else None)
 
 
 def test_the_wizard_connects_nothing_inside_when_only_windows_has_claude(tmp_path):
     run = FakeRun()
     got = claude_step.offer_claude_wiring(
-        console(), run, tmp_path, assume_yes=True, which=lambda _n: WINDOWS_CLAUDE, platform="linux"
+        console(), run, tmp_path, assume_yes=True, which=lambda _n: WINDOWS_CLAUDE, platform="wsl2"
     )
-    assert got.deps == "no-claude" and run.calls == []
+    assert got.deps == "no-claude"
+    assert not [call for call in run.calls if "claude" in str(call["cmd"][0])]
 
 
 @pytest.mark.parametrize(
@@ -913,6 +932,7 @@ def test_the_wizard_connects_nothing_inside_when_only_windows_has_claude(tmp_pat
 )
 def test_windows_claude_is_never_run_from_the_path(tmp_path, monkeypatch, call, answer):
     """It would take the folders of this system for Windows' own."""
+    monkeypatch.setattr(context, "this_platform", lambda: "wsl2")
     monkeypatch.setattr(claude_step.shutil, "which", lambda _name: WINDOWS_CLAUDE)
     run = FakeRun()
     assert _answers(call, run, tmp_path) == answer and run.calls == []

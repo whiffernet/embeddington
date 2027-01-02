@@ -107,8 +107,8 @@ nothing changes in Windows: the installer only says how to connect them.
 The entry is named `embeddington-local` here too. It starts the server with `wsl.exe`, and names
 your Linux system and your Linux user, so it goes on working when you make another system the
 default. An entry of another embeddington or another program stays, unless you choose to replace
-it. An update repairs this install's entry in Claude Code when it is out of date. For Claude
-Desktop it only tells you, because that file changes only with your yes.
+it. An update, or **Repair** in the app, repairs this install's entry in Claude Code when it is out
+of date. For Claude Desktop you only get the command, because that file changes only with your yes.
 
 After a break, the first question takes longer, or Claude says that the stack isn't answering yet:
 Windows has stopped WSL2 meanwhile, and it has to start again. Ask again after about half a minute

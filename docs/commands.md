@@ -81,7 +81,7 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   On WSL2 there is a line for each Claude that is installed on Windows, and for both when that
   can't be told. Under `--json` that is `claude.windows`, with `code` and `desktop`: `registered`,
   `out of date` (this install's entry, but for an old folder or in an old form), `not registered`
-  (that's optional, unless an update lost the entry: then `code_says` is there), `another install`
+  (that's optional, unless a repair lost the entry: then `code_says` is there), `another install`
   (the entry of another embeddington or another program), `not installed`, `can't be read`,
   `unknown` (Windows didn't answer, or a folder wasn't looked into) or `can't be asked` (Linux
   can't start Windows programs). `desktop` is `connected` and a time once Claude Desktop has used
@@ -122,8 +122,9 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   no. `feed`, on a single-release install, says "the single-release feed stops updating on" its
   last day ("stopped" once it has come), and the command that moves the install ([the
   day](updates.md#moving-off-the-single-release-feed)).
-  On WSL2, `Claude Code on Windows` and `Claude Desktop on Windows` are advisory too, and turn red
-  only when this install's entry is out of date.
+  On WSL2, `Claude Code on Windows` and `Claude Desktop on Windows` are advisory too. They turn red
+  only when this install's entry is out of date, and the one of Claude Code also when a repair
+  lost its entry (see `update`).
   `store disk` compares the free space where the container runtime keeps the stores' data
   with the largest release on offer; it shows `?` when that space can't be measured from
   here (the runtime isn't answering, or it runs in a virtual machine, as on macOS) or the
@@ -133,12 +134,12 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   data / bring the local stack up. With no terminal on stdin they run unattended, as with
   `--yes`: no container runtime is installed, no shell profile is edited, Claude Desktop is not
   touched. On WSL2, an update repairs this install's entry in Claude Code on Windows when it is
-  out of date. It never adds one, and never changes somebody else's. For Claude Desktop on Windows
-  it only gives you the command. When a repair took the old entry out and couldn't add the new
-  one, the update shows the command that does. `embeddington status` and `embeddington check`
-  then stay red until Claude Code is connected again, until you say no to the installer's question
-  about it, or until an update tells you in the terminal or in the app. An update that runs at
-  night or in the background only writes it to its log, so that doesn't count.
+  out of date, and so does **Repair** in the app. Neither adds one, or changes somebody else's. For
+  Claude Desktop on Windows they only give you the command. When such a repair took the old entry
+  out and couldn't add the new one, you see the command that does. `embeddington status` and
+  `embeddington check` then stay red until Claude Code is connected again, until you say no to the
+  installer's question about it, or until an update tells you in the terminal or in the app. An
+  update that runs at night or in the background only writes it to its log, so that doesn't count.
   `embeddington update --background` starts the unattended update and returns at once; it goes on
   when you close the terminal.
 - `embeddington stop` (`--json`): stop the containers. Your data stays. With `--background` it

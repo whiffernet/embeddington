@@ -447,6 +447,42 @@ def test_an_unattended_install_has_its_lines_too(tmp_path, clone):
     assert receipt.count("on Windows: not connected, because that takes your yes.") == 2
 
 
+@pytest.mark.parametrize("inside", [True, False])
+def test_an_unattended_install_does_not_call_an_old_entry_unconnected(tmp_path, clone, inside):
+    old = spec("/home/me/old place/emb", user="tester")
+    run = Machine(tmp_path, old)
+    run.file.write_text(json.dumps({"mcpServers": {NAME: old}}))
+    got, said = wire(run, clone, tmp_path, assume_yes=True, inside=inside)
+    receipt = cli._claude_receipt(got)
+    both = "Claude Code on Windows and Claude Desktop on Windows"
+    assert f"{both}: out of date. To repair them after your yes, run in" in said
+    assert receipt.count("on Windows: out of date. To repair it after your yes, run in") == 2
+    assert "not connected" not in receipt and "connected only" not in said and run.verbs() == []
+
+
+@pytest.mark.parametrize("why, answer", [("the server check failed", "y"), ("as you chose", "n")])
+def test_nor_does_a_step_that_ends_early(tmp_path, clone, why, answer):
+    run = Machine(tmp_path, spec("/home/me/old place/emb", user="tester"), desktop=False)
+    run.smoke = RunResult(1, "", "boom")
+    got, _said = wire(run, clone, tmp_path, answer)
+    line = cli._claude_receipt(got).splitlines()[-1]
+    assert "out of date" in line and why in line and line.endswith("embeddington-setup --repair")
+
+
+def test_a_program_that_came_during_the_question_is_asked_about(tmp_path, clone):
+    run = Machine(tmp_path, {"command": "node", "args": ["a"]}, desktop=False)
+    read = keys("y", "n")
+
+    def another(prompt=""):
+        if len(read.left) == 2:
+            run.write({"mcpServers": {NAME: {"command": "python", "args": ["b"]}}})
+        return read(prompt)
+
+    how = {"platform": "wsl2", "input_fn": another, "now": NOW}
+    got = windows_claude.offer(paper(), run, clone, **how)
+    assert got.code == "declined" and run.verbs() == [] and read.left == []
+
+
 @pytest.mark.parametrize("how", [{}, {"code": False, "desktop": False}])
 def test_the_wizards_receipt_names_folders_it_did_not_look_at(tmp_path, clone, how):
     run = Machine(tmp_path, unseen=[SHARE], **how)
@@ -485,7 +521,7 @@ def test_the_real_deps_offer_windows_in_wsl2(tmp_path, clone, monkeypatch):
     run = Machine(tmp_path, desktop=False)
     monkeypatch.setattr(runner, "run", run)
     monkeypatch.setattr(cli.sys, "platform", "linux")
-    monkeypatch.setattr(claude_step, "linux_claude", lambda *_a: None)
+    monkeypatch.setattr(claude_step, "linux_claude", lambda *_a, **_how: None)
     deps = cli._production_deps(clone, SimpleNamespace(), run)
     got = deps["claude_wiring"](paper(), False, keys("y", "y"))
     assert got.windows.code == "registered" and run.adds() == 1

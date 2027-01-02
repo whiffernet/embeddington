@@ -11,11 +11,12 @@ adds one.
 """
 
 import contextlib
+import hashlib
 import json
 import os
 import re
 import subprocess
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePath, PureWindowsPath
 
 from rich.markup import escape
@@ -72,6 +73,8 @@ class Entry:
             start, because its command is a path of Linux, and PROGRAM for anything else.
         here: Whether it starts this install's folder and names no other system or user. One
             that is OTHER all the same was made by hand or by an older version.
+        digest: For OTHER, the SHA-256 of all of it, its settings too: "another program" is all
+            that ``says`` has for any of them, and a yes is for one.
     """
 
     whose: str
@@ -79,6 +82,7 @@ class Entry:
     says: str
     starts: str = PROGRAM
     here: bool = False
+    digest: str = field(default="", repr=False)
 
 
 _NONE = Entry(ABSENT, False, "")
@@ -144,6 +148,7 @@ def judge(spec, repo_root, place, *, env=None, home=None) -> Entry:
     """
     if spec is None:
         return _NONE
+    digest = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
     command = spec.get("command") if isinstance(spec, dict) else None
     args = spec.get("args") if isinstance(spec, dict) else None
     known = isinstance(command, str) and PureWindowsPath(command).name.lower() in ("wsl.exe", "wsl")
@@ -153,8 +158,9 @@ def judge(spec, repo_root, place, *, env=None, home=None) -> Entry:
         folder = _taken_apart(args)[2] if listed and str(command).startswith("/") else None
         if folder:
             says = f"{folder}, by a path that only Linux knows"
-            return Entry(OTHER, False, says, LINUX_PATH, same_folder(folder, repo_root))
-        return Entry(OTHER, False, _ANOTHER_PROGRAM)
+            here = same_folder(folder, repo_root)
+            return Entry(OTHER, False, says, LINUX_PATH, here, digest)
+        return Entry(OTHER, False, _ANOTHER_PROGRAM, digest=digest)
     distro, user, folder = _taken_apart(args)
     says = ", ".join(
         [
@@ -171,7 +177,7 @@ def judge(spec, repo_root, place, *, env=None, home=None) -> Entry:
     starts = INSTALL if folder else PROGRAM
     if ours:
         return Entry(OURS, right, says, starts, here)
-    return Entry(OTHER, False, says, starts, here)
+    return Entry(OTHER, False, says, starts, here, digest)
 
 
 def _settings(run, facts):
@@ -509,21 +515,6 @@ def _desktop_places(run, seen):
             yield folder, path
 
 
-def desktop_files(run, seen) -> list[Path]:
-    """Claude Desktop's config files that Linux has a name for. They may not exist.
-
-    None doesn't mean that Claude Desktop isn't installed: `desktop_entries` tells.
-
-    Args:
-        run: runner.run-compatible callable.
-        seen: What `windows_side.look` came to.
-
-    Returns:
-        ``claude_desktop_config.json`` in each of ``Facts.desktop_dirs``.
-    """
-    return [path for _folder, path in _desktop_places(run, seen) if path]
-
-
 def _planned(path, spec, repo_root, owner):
     """The plan for one file, where "it isn't there" is only said of a folder that is."""
     text, error = desktop._read_config(path)
@@ -556,6 +547,8 @@ def desktop_configs(run, seen, repo_root, **where) -> list[DesktopConfigFile]:
         First one for each of ``Facts.desktop_dirs``, then one for each of
         ``Facts.desktop_unseen``. Without facts a single one that says why. So it is empty only
         when Claude Desktop isn't installed in Windows, or for "not-wsl2".
+        An entry that is ABSENT is a file that has none of our name, or that isn't there though
+        its folder is. What can't be read or wasn't looked into is UNREADABLE.
     """
     if seen.facts is None:
         if seen.state == "not-wsl2":
@@ -589,25 +582,6 @@ def desktop_configs(run, seen, repo_root, **where) -> list[DesktopConfigFile]:
         unseen = Entry(UNREADABLE, False, says)
         found.append(DesktopConfigFile(PureWindowsPath(folder), unseen, None, theirs=folder))
     return found
-
-
-def desktop_entries(run, seen, repo_root, **where) -> list[tuple[PurePath, Entry]]:
-    """Our entry in each of Claude Desktop's files on Windows. Changes nothing.
-
-    Args:
-        run: runner.run-compatible callable.
-        seen: What `windows_side.look` came to.
-        repo_root: The clone root.
-        **where: ``env`` and ``home``, as for `words`.
-
-    Returns:
-        ``(path, entry)`` for each of `desktop_configs`. ABSENT is a file that has no entry of
-        our name, or isn't there though its folder is. What can't be read or wasn't looked into
-        is UNREADABLE, and its path may be a `PureWindowsPath`. An empty list means that Claude
-        Desktop isn't installed in Windows.
-    """
-    configs = desktop_configs(run, seen, repo_root, **where)
-    return [(config.path, config.entry) for config in configs]
 
 
 def write_desktop(changes, *, now, again=None) -> list[Path | None]:
@@ -664,7 +638,7 @@ def write_desktop(changes, *, now, again=None) -> list[Path | None]:
 def remove_desktop(run, seen, repo_root, *, now, shown=None, **where) -> list[Path]:
     """Take our entry out of Claude Desktop's files on Windows, where it is OURS.
 
-    Only for after a person's yes. What can't be read stays as it is: `desktop_entries` names it.
+    Only for after a person's yes. What can't be read stays as it is: `desktop_configs` names it.
 
     Args:
         run: runner.run-compatible callable.
@@ -744,12 +718,13 @@ class Offered:
     """What came of offering both, for the receipt.
 
     Attributes:
-        code: registered | current | declined | by-hand | failed | held | not-offered. "held" is
-            one that is there and wasn't asked about, and "not-offered" one that isn't there.
-        desktop: config | current | declined | failed | held | not-offered.
+        code: registered | current | declined | by-hand | failed | held | outdated | not-offered.
+            "held" is one that is there and wasn't asked about, "outdated" the same with an entry
+            that `Found.outdated` has, and "not-offered" one that isn't there.
+        desktop: config | current | declined | failed | held | outdated | not-offered.
         unseen: Why Windows couldn't be looked at, else empty.
-        why: For "held", and for "current" where the server failed: SERVER, PACKAGES, CHOSEN or
-            UNATTENDED.
+        why: For "held" and "outdated", and for "current" where the server failed: SERVER,
+            PACKAGES, CHOSEN or UNATTENDED.
         folders: `Found.unseen` of Claude Desktop.
     """
 
@@ -859,9 +834,13 @@ def held(both, why) -> Offered:
     code, found = both
     if code.there is None:
         return Offered(*_NOT_THERE, unseen=code.entry.says)
-    ends = (
-        "current" if one.entry.right else "held" if one.there else "not-offered" for one in both
-    )
+
+    def end(one):
+        if not one.there:
+            return "not-offered"
+        return "outdated" if one.outdated else "current" if one.entry.right else "held"
+
+    ends = (end(one) for one in both)
     return Offered(*ends, why=why, folders=found.unseen)
 
 
@@ -1083,6 +1062,19 @@ def _lost(code, **where):
         return None
 
 
+def needs_repair(code, **where) -> bool:
+    """Whether `refresh` has something to do or to tell about Claude Code.
+
+    Args:
+        code: The `Found` of Claude Code.
+        **where: ``env`` and ``home``, as for `words`.
+
+    Returns:
+        True for an entry that is out of date, and for one that an earlier repair lost.
+    """
+    return bool(code.outdated or _lost(code, **where))
+
+
 def told(**where) -> None:
     """Take away the note of an entry that a repair lost, so that no later run tells of it.
 
@@ -1248,7 +1240,8 @@ def refresh_lines(done, *, moved=None) -> list[str]:
         lines += [f"{DESKTOP}: {says}." for says in done.unseen]
     if done.desktop == "out-of-date":
         lines.append(
-            f"{DESKTOP} has an old {NAME} entry. I change it only with your yes: {_propose(moved)}"
+            f"{DESKTOP} has an old {NAME} entry. I change it only with your yes: "
+            f"{propose_line(moved)}"
         )
     return lines
 
@@ -1258,15 +1251,23 @@ def _unchecked(says):
     return f"{says}, so I couldn't check its {NAME} entry."
 
 
-def _propose(command=None, env=None):
-    """How a person repairs our entry in Claude Desktop on Windows."""
+def propose_line(command=None, env=None) -> str:
+    """How a person repairs our entry in Claude Desktop on Windows.
+
+    Args:
+        command: After a move, the command that runs ``embeddington`` in the new folder.
+        env: As for `later`.
+
+    Returns:
+        The end of a sentence, with the command.
+    """
     words = ("propose", "desktop-config")
     if command:
         return _in_linux(" ".join((command, *words)))
     return _in_linux(path_shim.person_command(*words, env=env))
 
 
-_GONE = "an update took the old entry out and couldn't add the new one"
+_GONE = "a repair took the old entry out and couldn't add the new one"
 _CANNOT_ASK = "Linux can't start Windows programs here, or the Windows drive isn't at /mnt/c"
 
 
@@ -1389,7 +1390,7 @@ def described(windows, part, ago, *, env=None) -> Described | None:
         fix = f"To use the graph from {name} too, {how}"
         return Described("choice", f"{word} (optional)", fix, unseen)
     if word == "out of date":
-        how = _propose(env=env)
+        how = propose_line(env=env)
         if part == "code":
             how = _in_linux(path_shim.person_command("update", env=env))
         fix = f"{name} has an old {NAME} entry. To repair it, {how}"

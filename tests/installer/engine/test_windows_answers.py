@@ -15,7 +15,7 @@ from installer.runner import RunResult
 from installer.windows_side import Place
 from tests.installer.engine import test_apply
 from tests.installer.engine.test_apply import apply, box  # noqa: F401 (a fixture)
-from tests.installer.test_windows_claude import CANARY, NAME, spec
+from tests.installer.test_windows_claude import CANARY, NAME, keep, spec
 from tests.installer.test_windows_offer import OLDER, Machine
 from tests.installer.test_windows_task import ENV, linux_user  # noqa: F401 (an autouse fixture)
 
@@ -28,11 +28,11 @@ SHARE = r"\\files\anna\Claude"
 def pc(box, tmp_path):  # noqa: F811
     """Build a WSL2 whose Windows has both Claudes, and no Claude Code inside."""
 
-    def make(entry=None, *, have=(), silent=False, **how):
+    def make(entry=None, *, have=(), silent=False, state=test_apply.FRESH, **how):
         run = Machine(tmp_path, entry, **how)
         if silent:
             run.silent()
-        b = box(platform="wsl2", have=have, run=run)
+        b = box(platform="wsl2", have=have, run=run, state=state)
         b.ctx = dataclasses.replace(b.ctx, env={**b.ctx.env, **ENV})
         return b
 
@@ -360,6 +360,121 @@ def test_what_an_answer_does_to_the_mark_of_a_lost_entry(pc, answers, server, th
         windows_side.forget()
     plan.apply_install(b.ctx, doc, given, deps=b.deps)
     assert note.exists() is left
+
+
+# --- an update or a repair of an install that is there ---------------------------------------
+
+OLD = spec("/home/me/old place/emb", user="tester")  # this system and user, and the folder is gone
+CODE_LINE, DESKTOP_LINE = "Claude Code on Windows", "Claude Desktop on Windows"
+
+
+def old_pc(pc, *, code=OLD, desktop=OLD, **how):
+    """An install whose entries in Windows are out of date, with the real status of both."""
+    b = pc(code, state=test_apply.ALL_GOOD, **how)
+    test_apply.make_existing(b)
+    if desktop:
+        keep(b.run.file, desktop)
+    where = {"platform": "wsl2", "env": b.ctx.env, "home": b.ctx.home}
+    b.deps["windows_claude_state"] = lambda: windows_claude.state(
+        b.run, b.ctx.repo_root, clients={}, **where
+    )
+    b.deps["refresh_windows_claude"] = lambda on_stop: windows_claude.refresh(
+        b.run, b.ctx.repo_root, on_stop=on_stop, **where
+    )
+    b.deps["ensure_claude_wiring"] = lambda _console: claude_step.WiringResult(
+        "present", "verified", "absent"
+    )
+    b.state = lambda: windows_claude.state(b.run, b.ctx.repo_root, clients={}, **where)
+    return b
+
+
+@pytest.mark.parametrize("mode", ["repair", "update"])
+def test_a_repair_mends_our_claude_code_and_names_our_old_claude_desktop(pc, mode):
+    b = old_pc(pc)
+    before = b.run.file.read_bytes()
+    receipt = said(apply(b, f"mode={mode}"))
+    assert "yes to that" not in receipt and "not connected" not in receipt
+    assert b.run.verbs() == ["remove", "add"] and b.run.file.read_bytes() == before
+    [line] = [line for line in receipt.splitlines() if line.startswith(DESKTOP_LINE)]
+    assert "out of date" in line and "only with your yes" in line
+    assert line.endswith("embeddington propose desktop-config")
+    assert (b.state()["code"], b.state()["desktop"]) == ("registered", "out of date")
+    if mode == "repair":
+        assert f"{CODE_LINE}: its entry was out of date. I repaired it." in receipt
+
+
+@pytest.mark.parametrize("mode", ["repair", "update"])
+@pytest.mark.parametrize("how", [{"broken": 9}, {"script": True}])
+def test_a_repair_that_does_not_work_says_what_to_do_once(pc, mode, how):
+    b = old_pc(pc, desktop=None, **how)
+    receipt = said(apply(b, f"mode={mode}"))
+    assert receipt.count("In Windows, open Command Prompt and run:") == 1
+    assert "nobody said yes" not in receipt and f"{CODE_LINE}: " not in receipt
+    # Claude Desktop has no entry, and nobody asked about it.
+    assert f"{DESKTOP_LINE}: not connected yet" in receipt
+    if "script" in how:
+        assert b.state()["code"] == "out of date"
+    else:
+        assert b.state()["code"] == "not registered" and "took the old entry" in str(b.state())
+
+
+def test_a_repair_goes_on_telling_of_an_entry_that_an_earlier_one_lost(pc):
+    b = old_pc(pc, code=None, desktop=None)
+    note = windows_claude._taken_out(env=b.ctx.env, home=b.ctx.home)
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text("old")
+    receipt = said(apply(b, "mode=repair"))
+    assert "couldn't add the new one" in receipt and f"{CODE_LINE}: " not in receipt
+    assert b.run.verbs() == [] and note.exists()
+
+
+def test_a_repair_with_a_broken_server_leaves_the_entry_and_says_why(pc):
+    b = old_pc(pc)
+    b.deps["smoke_test_server"] = lambda: ("timeout", "")
+    receipt = said(apply(b, "mode=repair"))
+    for name in (CODE_LINE, DESKTOP_LINE):
+        why = "out of date, and not repaired, because the server check failed (timeout)."
+        assert f"{name}: {why} Once the server works, run in" in receipt
+    assert b.run.verbs() == [] and b.state()["code"] == "out of date"
+
+
+def test_a_repair_adds_nothing_and_leaves_somebody_elses(pc):
+    b = old_pc(pc, code=DEBIAN, desktop=None)
+    receipt = said(apply(b, "mode=repair"))
+    assert b.run.verbs() == [] and not b.run.file.exists()
+    assert f"{CODE_LINE} and {DESKTOP_LINE}: not connected yet" in receipt
+    assert "nobody" not in receipt
+
+
+def test_a_no_leaves_an_old_entry_to_a_repair_too(pc):
+    b = old_pc(pc, desktop=None)
+    receipt = said(apply(b, "mode=repair", f"{CODE}=no"))
+    assert b.run.verbs() == [] and f"{CODE_LINE}: left as it is, as answered." in receipt
+
+
+def test_an_install_without_an_answer_names_our_old_entries(pc):
+    b = pc(OLD)
+    keep(b.run.file, OLD)
+    receipt = said(apply(b))
+    assert b.run.verbs() == [] and "not connected" not in receipt
+    assert f"{CODE_LINE} and {DESKTOP_LINE}: out of date. To repair" in receipt
+
+
+def test_a_yes_for_one_program_does_not_replace_another(pc):
+    """Both are "another program" to a person, and the second one has settings of its own."""
+    b = pc({"command": "node", "args": ["a"]})
+    doc = doc_of(b)
+    answers = plan.parse_answers(doc, [f"{CODE}={replacing(b)}"])
+    windows_side.forget()
+    b.run.write({"mcpServers": {NAME: {"command": "python", "args": ["b"], "env": {"K": CANARY}}}})
+    result = plan.apply_install(b.ctx, doc, answers, deps=b.deps)
+    assert b.run.verbs() == [] and "wasn't about that one" in said(result)
+    assert CANARY not in json.dumps(result)
+
+
+def test_a_yes_for_a_program_replaces_it(pc):
+    b = pc({"command": "node", "args": ["a"]})
+    assert f"{CODE_LINE}: connected" in said(apply(b, f"{CODE}={replacing(b)}"))
 
 
 def test_a_windows_that_stops_answering_is_said(pc):

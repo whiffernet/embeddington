@@ -122,7 +122,9 @@ def _docker_fix(st):
 def _claude(deps, run, repo_root, env, home, platform):
     """The ``claude`` section: Claude Code and Desktop wiring, interpreter health, contact."""
     expected = mcp_env.mcp_python(repo_root)
-    found = claude_step.linux_claude(lambda name: shutil.which(name, path=env.get("PATH")))
+    found = claude_step.linux_claude(
+        lambda name: shutil.which(name, path=env.get("PATH")), platform=platform
+    )
     on_path = found is not None
     late = object()
     registered = in_time(deps["registration"], late) if on_path else None
