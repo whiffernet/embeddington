@@ -1,0 +1,338 @@
+"""windows_side.py: what WSL2 asks Windows about. PowerShell is always a fake."""
+
+import base64
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from installer import windows_side, windows_task
+from installer.runner import RunResult, TimeoutExpired
+from installer.windows_side import (
+    Facts,
+    Place,
+    Seen,
+    disk_usage,
+    is_windows_program,
+    look,
+    to_linux,
+)
+from tests.installer.test_windows_task import (
+    ENV,
+    REFUSED,
+    Windows,
+    linux_user,  # noqa: F401 (an autouse fixture)
+)
+
+GB = 10**9
+ANNA = r"C:\Users\Anna"
+
+
+def _b64(text):
+    return base64.b64encode(text.encode()).decode()
+
+
+def windows(**facts):
+    """A `Windows` that answers the facts script, by default for a PC without any Claude.
+
+    A list gives one line for each of its values, and None gives no line.
+    """
+    said = {
+        "profile": ANNA,
+        "roaming": rf"{ANNA}\AppData\Roaming",
+        "local": rf"{ANNA}\AppData\Local",
+        "drive_free": 50 * GB,
+        **facts,
+    }
+    played = Windows()
+    for name, value in said.items():
+        for one in value if isinstance(value, list) else [value]:
+            if one is not None:
+                played.facts += f"emb-{name} {_b64(str(one))}\r\n"
+    return played
+
+
+class Raises:
+    """A `run` that only raises ``error``."""
+
+    def __init__(self, error):
+        self.error, self.calls = error, 0
+
+    def __call__(self, cmd, **how):
+        self.calls += 1
+        raise self.error
+
+
+@pytest.fixture
+def hangs():
+    return Raises(TimeoutExpired("powershell.exe", 30))
+
+
+@pytest.fixture
+def now(monkeypatch):
+    """The clock, as a list with one number."""
+    time = [100.0]
+    monkeypatch.setattr(windows_side.time, "monotonic", lambda: time[0])
+    return time
+
+
+def no_sleep(_seconds):
+    raise AssertionError("nothing to wait for")
+
+
+# --- look ----------------------------------------------------------------------------------
+
+
+def test_names_with_accents_and_quotes_arrive_unchanged():
+    seen = look(windows(profile="C:\\Users\\José O'Neil"), platform="wsl2", env=ENV)
+    assert seen.state == "there" and seen.facts.profile == "C:\\Users\\José O'Neil"
+
+
+def test_a_pc_with_every_claude():
+    desktop = [rf"{ANNA}\AppData\Roaming\Claude", r"C:\P\Claude_x\LocalCache\Roaming\Claude"]
+    run = windows(claude=r"C:\b\claude.exe", claude_config=r"D:\my conf", desktop_dirs=desktop)
+    assert look(run, platform="wsl2", env=ENV, sleep=no_sleep) == Seen(
+        "there",
+        Facts(
+            profile=ANNA,
+            roaming=rf"{ANNA}\AppData\Roaming",
+            local=rf"{ANNA}\AppData\Local",
+            claude=r"C:\b\claude.exe",
+            claude_script=None,
+            claude_config=r"D:\my conf",
+            desktop_dirs=tuple(desktop),
+            drive_free=50 * GB,
+        ),
+        Place("Ubuntu-24.04", "tester"),
+    )
+
+
+def test_what_isnt_there_is_none():
+    facts = look(windows(drive_free=None), platform="wsl2", env=ENV).facts
+    assert facts.claude is facts.claude_script is facts.claude_config is facts.drive_free is None
+    assert facts.desktop_dirs == ()
+
+
+def test_silence_is_unknown(hangs):
+    assert look(hangs, platform="wsl2", env=ENV) == Seen("unknown", None, None)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        Windows.failed(REFUSED),
+        Windows.ok(),
+        Windows.ok(lines="emb-profile n0t-base64\r\n"),
+        Windows.ok(lines=f"emb-profile {_b64(ANNA)}\r\n"),
+        RunResult(0, "", ""),
+        OSError(11, "Resource temporarily unavailable"),
+    ],
+    ids=["failed", "no facts", "garbled", "half of it", "silent", "no more processes"],
+)
+def test_an_answer_that_says_too_little_is_unknown(answer):
+    run = Windows(answer=answer)
+    assert look(run, platform="wsl2", env=ENV) == Seen("unknown", None, None)
+
+
+@pytest.mark.parametrize("failure", [OSError(8, "Exec format error"), PermissionError(13, "no")])
+def test_where_linux_cannot_start_windows_programs(failure):
+    assert look(Raises(failure), platform="wsl2", env=ENV).state == "no-windows"
+
+
+def test_a_brief_fault_is_asked_about_once_more():
+    run, waits = windows(), []
+    run.answer = [RunResult(1, "", "WSL ERROR: accept4 failed 110")]
+    assert look(run, platform="wsl2", env=ENV, sleep=waits.append).state == "there"
+    assert waits == [windows_side._PAUSE_SECONDS]
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_nothing_is_asked_off_wsl2(platform):
+    must_not_run = Raises(AssertionError("asked"))
+    assert look(must_not_run, platform=platform, env=ENV) == Seen("not-wsl2", None, None)
+
+
+def test_every_question_has_the_limit_of_a_look():
+    """cron gives no WSL_DISTRO_NAME, so `wslpath` is asked first."""
+    run, limits = windows(), []
+    run.wslpath = RunResult(0, "\\\\wsl.localhost\\Debian\\\n", "")
+
+    def asked(cmd, **how):
+        limits.append((cmd[0].rpartition("/")[2], how["timeout"], how["own_session"]))
+        return run(cmd, **how)
+
+    assert look(asked, platform="wsl2", env={}).place == Place("Debian", "tester")
+    assert limits == [("wslpath", 30, True), ("powershell.exe", 30, True)]
+
+
+# --- what is remembered --------------------------------------------------------------------
+
+
+def test_an_answer_is_kept_for_a_moment(now):
+    run = windows()
+    first = look(run, platform="wsl2", env=ENV)
+    now[0] += 4.9
+    assert look(run, platform="wsl2", env=ENV) is first and len(run.calls) == 1
+    now[0] += 0.2
+    look(run, platform="wsl2", env=ENV)
+    assert len(run.calls) == 2
+    windows_side.forget()
+    look(run, platform="wsl2", env=ENV)
+    assert len(run.calls) == 3
+
+
+def test_a_hanging_windows_is_waited_for_once(hangs, now):
+    for _ in range(2):
+        assert look(hangs, platform="wsl2", env=ENV).state == "unknown"
+    now[0] += 59
+    with pytest.raises(TimeoutExpired):
+        windows_task.look(hangs, env=ENV)
+    assert windows_task.time_when_off(hangs, env=ENV) is None
+    assert windows_task.refresh(hangs, "/opt/emb", env=ENV, which=lambda _: None) == "failed"
+    assert hangs.calls == 1
+    now[0] += 2
+    assert look(hangs, platform="wsl2", env=ENV).state == "unknown"
+    assert hangs.calls == 2
+
+
+def test_a_task_that_hangs_isnt_waited_for_again_by_a_look(hangs):
+    with pytest.raises(TimeoutExpired):
+        windows_task.look(hangs, env=ENV)
+    assert look(hangs, platform="wsl2", env=ENV).state == "unknown"
+    assert hangs.calls == 1
+
+
+def test_another_way_to_run_it_doesnt_wait_again(hangs):
+    """Each part of the app runs programs through a function of its own."""
+    look(hangs, platform="wsl2", env=ENV)
+    other = windows()
+    assert look(other, platform="wsl2", env=ENV).state == "unknown" and other.calls == []
+
+
+def test_without_a_name_a_hanging_wslpath_is_waited_for_once(hangs):
+    for _ in range(2):
+        assert look(hangs, platform="wsl2", env={}).state == "unknown"
+    assert hangs.calls == 1
+
+
+def test_the_tasks_name_is_still_told_when_powershell_hangs():
+    """`wslpath` can answer though PowerShell doesn't, and an uninstall names the task."""
+    run = Windows(answer=TimeoutExpired("powershell.exe", 30))
+    run.wslpath = RunResult(0, "\\\\wsl$\\Debian\\\n", "")
+    assert look(run, platform="wsl2", env={}).state == "unknown"
+    assert windows_task.ending(run, env={}) == "Debian - tester"
+
+
+def test_a_change_asks_all_the_same_and_its_answer_counts(hangs, tmp_path):
+    look(hangs, platform="wsl2", env=ENV)
+    run = windows()
+    how = {"env": ENV, "home": tmp_path, "which": lambda _: None}
+    assert windows_task.install(run, "/opt/emb", time="06:00", **how) == "installed"
+    assert look(run, platform="wsl2", env=ENV).state == "there"
+
+
+def test_a_change_that_ran_out_of_time_isnt_followed_by_another_wait(hangs):
+    with pytest.raises(windows_task.SetupError):
+        windows_task.remove(hangs, env=ENV)
+    assert look(hangs, platform="wsl2", env=ENV).state == "unknown"
+    assert hangs.calls == 1
+
+
+def test_a_look_that_was_under_way_when_all_was_forgotten_isnt_kept():
+    """The app looks in one thread while another one changes something."""
+    run = windows()
+
+    def slow(cmd, **how):
+        windows_side.forget()
+        return run(cmd, **how)
+
+    look(slow, platform="wsl2", env=ENV)
+    look(slow, platform="wsl2", env=ENV)
+    assert len(run.calls) == 2
+
+
+# --- the script ----------------------------------------------------------------------------
+
+
+def test_the_script_uses_no_cmdlet_and_only_ascii():
+    run = windows()
+    look(run, platform="wsl2", env={"WSL_DISTRO_NAME": "it's Jos\u00e9"})
+    (script,) = run.scripts
+    assert re.findall(r"\b[A-Z][a-z]+-[A-Z]\w+", script) == []
+    assert script.isascii() and "it's" not in script
+    assert f"'{_b64("it's Jos\u00e9")}'" in script
+
+
+def test_the_script_has_as_many_closing_brackets_as_opening_ones():
+    script = re.sub(r"'[^']*'", "''", windows_side.facts_script("Debian"))
+    assert "'" not in script.replace("''", "")
+    for opening, closing in ("()", "{}", "[]"):
+        assert script.count(opening) == script.count(closing)
+
+
+# --- the rest ------------------------------------------------------------------------------
+
+
+def test_the_smaller_disk_counts(tmp_path, monkeypatch):
+    here = shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: here)
+    for free in (7, here.free * 1000):
+        windows_side.forget()
+        usage = disk_usage(windows(drive_free=free), platform="wsl2", env=ENV)
+        assert usage(tmp_path) == (here.total, here.used, min(free, here.free))
+
+
+def test_a_drive_that_cannot_be_read_changes_nothing(tmp_path, hangs, monkeypatch):
+    real = shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: real)
+    assert disk_usage(hangs, platform="wsl2", env=ENV)(tmp_path) == real
+    windows_side.forget()
+    unread = windows(drive_free=None)
+    assert disk_usage(unread, platform="wsl2", env=ENV)(tmp_path) == real
+    assert disk_usage(Raises(AssertionError()), platform="linux", env=ENV)(tmp_path) == real
+
+
+@pytest.mark.parametrize(
+    "path, theirs",
+    [
+        ("/mnt/c/Users/me/.local/bin/claude.exe", True),
+        ("/mnt/c/Users/me/AppData/Roaming/npm/claude", True),
+        ("/home/me/.local/bin/claude", False),
+        ("/mnt/data/bin/claude", False),
+        (Path("/mnt/d/claude.exe"), True),
+    ],
+)
+def test_whose_program_it_is(path, theirs):
+    assert is_windows_program(path) is theirs
+
+
+def test_a_windows_path_as_linux_names_it():
+    asked = []
+
+    def run(cmd, **how):
+        asked.append((cmd, how["timeout"]))
+        return RunResult(0, "/mnt/c/Users/José O'Neil\n", "")
+
+    assert to_linux(run, "C:\\Users\\José O'Neil") == Path("/mnt/c/Users/José O'Neil")
+    assert asked == [(["wslpath", "-u", "C:\\Users\\José O'Neil"], 30)]
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        RunResult(1, "", "wslpath: Z:\\x"),
+        RunResult(127, "", "command not found: wslpath"),
+        RunResult(0, "\n", ""),
+        OSError(13, "Permission denied"),
+        subprocess.TimeoutExpired("wslpath", 30),
+    ],
+)
+def test_a_windows_path_linux_has_no_name_for(said):
+    def run(_cmd, **_how):
+        if isinstance(said, Exception):
+            raise said
+        return said
+
+    assert to_linux(run, "Z:\\x") is None

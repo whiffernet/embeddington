@@ -1134,8 +1134,11 @@ def _tell_powershell(windows_task, run):
         except subprocess.TimeoutExpired:
             note(f"PowerShell {how}: no answer in {_SHORT['timeout']} seconds")
     try:
-        whose, _ = windows_task._whose(run, os.environ, **_SHORT)
-        answer = windows_task._ask_once(run, whose, windows_task._GET, **_SHORT)
+        from installer import windows_side  # `_product` made it importable
+
+        whose, _ = windows_side.place(run, os.environ, **_SHORT)
+        body = windows_task.script(whose, windows_task._GET)
+        answer = windows_side.ask_once(run, body, who=whose, **_SHORT)
         note(f"our question: {answer}")
     except Exception as err:  # noqa: BLE001 - only more to read about a fault
         note(f"our question: {err!r}")
