@@ -1062,7 +1062,8 @@ def _lost(code, **where):
 def told(**where) -> None:
     """Keep that a person has seen `repair_lines`, so that no later run says them. Never raises.
 
-    Only for after they were shown, and given to the program that asked, if one did.
+    Only for after they were shown, and given to the program that asked, if one did. Not for a
+    run that nobody watches: its lines are only in a log.
 
     Args:
         **where: ``env`` and ``home``, as for `words`.
@@ -1355,7 +1356,12 @@ def described(windows, part, ago, *, env=None) -> Described | None:
     if word == "not registered":
         how = later(*(() if part == "code" else ("--desktop",)), env=env)
         if says:
-            return Described("bad", f"{word}: {says}", f"To connect {name} again, {how}", unseen)
+            leave = path_shim.person_command("update", env=env)
+            fix = (
+                f"To connect {name} again, {how} (if you don't want that, run {leave} there "
+                "once, and this red mark goes away)"
+            )
+            return Described("bad", f"{word}: {says}", fix, unseen)
         fix = f"To use the graph from {name} too, {how}"
         return Described("choice", f"{word} (optional)", fix, unseen)
     if word == "out of date":

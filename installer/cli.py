@@ -1601,8 +1601,8 @@ def _refresh_on_windows(console, deps, wiring):
     """Look after Claude on Windows, once the server it starts has passed its check.
 
     What a person has to do after a repair that didn't work is printed at once: the old entry can
-    be gone then, and a later step may stop the run. After that the caller has to say
-    "windows_claude_told", unless a program still waits for the lines.
+    be gone then, and a later step may stop the run. After that the caller has to call
+    `_told_of_windows`, unless a program still waits for the lines.
 
     Args:
         console: rich Console, or a `_Kept` that keeps the lines for the receipt.
@@ -1625,6 +1625,23 @@ def _refresh_on_windows(console, deps, wiring):
     return done
 
 
+def _told_of_windows(deps):
+    """Keep that a person knows of an entry that a repair lost, if one watches this run.
+
+    The nightly update's lines are only in its log, and Claude Code may not pass them on. So
+    after those the status stays red until a person's own run says it.
+    """
+    if _a_person_watches():
+        deps["windows_claude_told"]()
+
+
+def _a_person_watches():
+    """Whether a person started this run, at a terminal or in the app."""
+    from installer.engine import levels
+
+    return levels.actor(os.environ, interactive=levels.is_interactive()) == "you"
+
+
 def _may_refill(args):
     """Whether this run may download a release again whose data is gone from the stores.
 
@@ -1638,11 +1655,7 @@ def _may_refill(args):
     Returns:
         Whether it may.
     """
-    from installer.engine import levels
-
-    if getattr(args, "repair", False):
-        return True
-    return levels.actor(os.environ, interactive=levels.is_interactive()) == "you"
+    return getattr(args, "repair", False) or _a_person_watches()
 
 
 def _prove(console, deps, result):
@@ -1897,7 +1910,7 @@ def _update_steps(console, deps, args, input_fn, cards, on_step=None, on_receipt
         if steps.on_windows and isinstance(exc, Exception):
             if on_receipt is not None:
                 on_receipt(steps.on_windows)
-            deps["windows_claude_told"]()
+            _told_of_windows(deps)
         raise
     steps.finish()
     return code
@@ -2100,7 +2113,7 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
         deps["key_note_told"]()
         steps.new_key = False
     if steps.on_windows:
-        deps["windows_claude_told"]()
+        _told_of_windows(deps)
         steps.on_windows = []
     return 1 if _a_release_failed(result) else 0
 
@@ -2256,7 +2269,7 @@ def _moved_flow(console, deps):
         console.print(f"    {wire}", markup=False, soft_wrap=True)
     deps["record_install_path"]()
     if on_windows:
-        deps["windows_claude_told"]()
+        _told_of_windows(deps)
     if an_update_helps:
         return 1
     return MOVED_BUT_WINDOWS if failed else 0

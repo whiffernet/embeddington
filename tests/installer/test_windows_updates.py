@@ -13,9 +13,9 @@ from types import SimpleNamespace
 import pytest
 from rich.console import Console
 
-from installer import cli, mcp_clients, status, windows_claude, windows_side
+from installer import cli, mcp_clients, path_shim, status, windows_claude, windows_side
 from installer.claude_step import WiringResult
-from installer.engine import bundle, context, personal
+from installer.engine import bundle, context, levels, personal
 from installer.engine.context import EngineContext
 from installer.errors import SetupError
 from installer.runner import RunResult, TimeoutExpired
@@ -38,6 +38,31 @@ NOW = datetime(2027, 1, 1, 12, 0, tzinfo=timezone.utc)
 SETTINGS = rf"{PROFILE}\.claude.json"
 PROPOSE = "embeddington propose desktop-config"
 CODE, DESKTOP = "Claude Code on Windows", "Claude Desktop on Windows"
+
+
+def watched_by(monkeypatch, who):
+    """Who started the runs from here on: a "person" at a terminal, the "app", "Claude Code"."""
+    for name in ("CLAUDECODE", levels.ACTOR_VAR):
+        monkeypatch.delenv(name, raising=False)
+    if who == "app":
+        monkeypatch.setenv(levels.ACTOR_VAR, levels.ACTOR_APP)
+    if who == "Claude Code":
+        monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setattr(levels, "is_interactive", lambda *_a: who == "person")
+
+
+@pytest.fixture(autouse=True)
+def a_person_watches(monkeypatch):
+    watched_by(monkeypatch, "person")
+
+
+def lost_fix():
+    """What to do about an entry that a repair lost: connect it again, or leave it."""
+    repair, leave = path_shim.setup_command("--repair"), path_shim.person_command("update")
+    return (
+        f"To connect {CODE} again, run in your Linux (WSL2) terminal: {repair} "
+        f"(if you don't want that, run {leave} there once, and this red mark goes away)"
+    )
 
 
 def ours(folder):
@@ -348,7 +373,7 @@ def test_a_lost_entry_is_said_when_somebody_stops_the_run(tmp_path, clone, monke
     gone = "an update took the old entry out and couldn't add the new one"
     assert shown(doc)[CODE] == f"✗ not registered: {gone}"
     [fix] = [line for line in doc["fix"] if CODE in line]
-    assert fix.startswith("To connect") and fix.endswith("embeddington-setup --repair")
+    assert fix == lost_fix()
     assert update(run, clone, monkeypatch)[2].count(add_line) == 1 and run.adds() == 2
     assert "Windows" not in update(run, clone, monkeypatch)[1]
     assert shown(document(run, clone))[CODE] == "– not registered (optional)"
@@ -362,6 +387,64 @@ def test_a_lost_entry_is_said_when_the_repair_itself_is_stopped(
     said, _kept = run_out(run, clone, monkeypatch)
     assert NAME not in run.servers and said.count(add_line) == 1
     assert update(run, clone, monkeypatch)[2].count(add_line) == 1
+
+
+def is_red(run, clone, monkeypatch):
+    """Whether the status and the doctor both show the lost entry, with the way out."""
+    doc = document(run, clone)
+    red = shown(doc)[CODE].startswith("✗ not registered: ")
+    assert any(lost_fix() in line for line in doc["fix"]) is red
+    ok, said = checked(run, clone, monkeypatch)[0][CODE]
+    assert (ok is False and lost_fix() in said) is red
+    return red
+
+
+@pytest.mark.parametrize("watching", ["person", "app"])
+def test_an_entry_that_the_nightly_lost_stays_red_until_somebody_was_told(
+    tmp_path, clone, monkeypatch, add_line, watching
+):
+    run = no_repair(tmp_path)
+    watched_by(monkeypatch, "nobody")
+    for _night in range(2):
+        code, _said, kept = update(run, clone, monkeypatch)
+        assert code == 0 and kept.count(add_line) == 1  # its log has them
+        assert is_red(run, clone, monkeypatch)
+    watched_by(monkeypatch, watching)
+    assert update(run, clone, monkeypatch)[2].count(add_line) == 1
+    assert not is_red(run, clone, monkeypatch)
+    assert shown(document(run, clone))[CODE] == "– not registered (optional)"
+    assert "Windows" not in update(run, clone, monkeypatch)[1]
+    assert run.adds() == 2  # both in the first night: nothing connects by itself after that
+
+
+@pytest.mark.parametrize("who", ["nobody", "Claude Code"])
+@pytest.mark.parametrize("how", ["ends well", "a later step fails", "a move"])
+def test_a_run_that_no_person_watches_tells_nobody(tmp_path, clone, monkeypatch, who, how):
+    run = no_repair(tmp_path)
+    watched_by(monkeypatch, who)
+    if how == "a later step fails":
+        stop = raises(SetupError("EMB-51", "It broke.", "Mend it."))
+        run_out(run, clone, monkeypatch, record_install_path=stop)
+    else:
+        (moved if how == "a move" else update)(run, clone, monkeypatch)
+    assert is_red(run, clone, monkeypatch)
+
+
+def test_a_move_that_a_person_watches_has_told_them(tmp_path, clone, monkeypatch):
+    run = no_repair(tmp_path)
+    moved(run, clone, monkeypatch)
+    assert not is_red(run, clone, monkeypatch)
+
+
+def test_an_entry_that_the_nightly_lost_and_that_is_back_is_not_red(tmp_path, clone, monkeypatch):
+    run = no_repair(tmp_path)
+    watched_by(monkeypatch, "nobody")
+    update(run, clone, monkeypatch)
+    run.write({"mcpServers": {NAME: ours(clone)}})
+    assert shown(document(run, clone))[CODE] == "✓ registered"
+    update(run, clone, monkeypatch)
+    run.write({"mcpServers": {}})
+    assert not is_red(run, clone, monkeypatch)
 
 
 def test_an_entry_that_came_back_is_not_called_lost(tmp_path, clone, monkeypatch):

@@ -135,7 +135,9 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   touched. On WSL2, an update repairs this install's entry in Claude Code on Windows when it is
   out of date. It never adds one, and never changes somebody else's. For Claude Desktop on Windows
   it only gives you the command. When a repair took the old entry out and couldn't add the new
-  one, the update shows the command that does. `embeddington update --background` starts the
+  one, the update shows the command that does. `embeddington status` and `embeddington check`
+  then stay red until you connect it again, or until an update that you started yourself, in a
+  terminal or in the app, has told you. The nightly one doesn't count. `embeddington update --background` starts the
   unattended update and returns at once; it goes on when you close the terminal.
 - `embeddington stop` (`--json`): stop the containers. Your data stays. With `--background` it
   stops the install or update that runs in the background instead, and leaves the containers
