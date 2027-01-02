@@ -555,7 +555,7 @@ def desktop_configs(run, seen, repo_root, **where) -> list[DesktopConfigFile]:
         reached = plan.ok or (isinstance(path, Path) and _opens(path))
         found.append(DesktopConfigFile(path, entry, plan, reached))
     for folder in seen.facts.desktop_unseen:
-        says = f"{folder} isn't on a drive of this PC, so I didn't look there"
+        says = f"{folder} {windows_side.NOT_ON_A_DRIVE}, so I didn't look there"
         unseen = Entry(UNREADABLE, False, says)
         found.append(DesktopConfigFile(PureWindowsPath(folder), unseen, None))
     return found

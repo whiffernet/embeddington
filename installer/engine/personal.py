@@ -13,16 +13,24 @@ it (``Debian, user NAME, /home/...``) and in the ``-u NAME`` that wsl.exe gets. 
 (``\\server\share\folder``) becomes ``\\<network folder>``. One into another WSL system
 (``\\wsl.localhost\SYSTEM``) says where things are, so there only the home's name goes.
 
-Where a name can have spaces, what follows it up to the next slash or punctuation can go with it.
+In our own sentence about a folder that wasn't looked at (`windows_side.NOT_ON_A_DRIVE`) all of the
+path goes, as a network folder can have a drive letter too.
+
+Where a name can have spaces, what follows it on the line can go with it.
 
 Not hidden: an account name shorter than `MIN_NAME` letters on its own, a full name, the
-computer's name, and a company's name in a log line.
+computer's name, a company's name in a log line, a network folder under a drive letter in any
+other sentence, and a network path that begins with ``//``, which could be a comment or a path
+with a doubled slash. Outside quotes, what follows a comma or a semicolon in the last folder's
+name stays. A server whose name is one letter isn't told from a regular expression.
 """
 
 import os
 import re
 from pathlib import Path
 from typing import NamedTuple
+
+from installer.windows_side import NOT_ON_A_DRIVE
 
 HOME = "~"
 USER = "<user>"
@@ -47,20 +55,39 @@ _WINDOWS_HOME = re.compile(
     re.IGNORECASE,
 )
 
+# Where a path can begin after a letter: `\n` in JSON is a line end.
+_LINE = r"(?<=\\[nrt])"
+# A log can have wrapped the line between any two of the words.
+_WORDS = "".join(rf"(?: |\r?\n\s{{0,40}}){re.escape(word)}" for word in NOT_ON_A_DRIVE.split())
+# In our own sentence about a folder that wasn't looked at, all of the path goes, whatever its form.
+_NOT_LOOKED_AT = re.compile(
+    rf"""(?:(?:\b|{_LINE})[a-z]:[/\\]|(?:(?<![^\s"'(=])|{_LINE})(?P<twice>\\{{2,8}}(?!\\)|//)(?:\?\\+)?)"""
+    r"""(?:(?!\s(?:\\\\|//))[^:*?"<>|\r\n])*?"""
+    rf"(?={_WORDS})",
+    re.IGNORECASE,
+)
+
 # A network path begins with its separator twice. The separator is one backslash, and two or more
 # where the path is inside JSON.
-_TWICE = r"(?<!\\)(?P<s>\\+)(?P=s)(?!\\)(?:[?.](?P=s)UNC(?P=s))?"
-_WSL = r"wsl(?:\.localhost|\$)(?P=s)"
+_TWICE = r"(?<!\\)(?P<s>\\{1,8})(?P=s)(?!\\)(?:[?.](?P=s)UNC(?P=s))?"
+_SEP = r"(?:(?P=s)(?!\\)|/)"
+_WSL = r"wsl(?:\.localhost|\$)(?![\w.-])"
 _PART = r"""[^/\\"\[\]:;|=,+*?<>\r\n]"""
+_GOES_ON = r"\s(?:isn't|can't|doesn't|wasn't|didn't)\b"
 _NETWORK = re.compile(
-    rf"{_TWICE}(?!{_WSL}|\.+(?P=s))[\w.$-]+(?P=s)(?!\\)(?:{_PART}+(?P=s)(?!\\))*{_PART}+?"
-    # The last name ends where one of our sentences about the folder goes on.
-    rf"(?=\s+(?:isn't|can't|doesn't|wasn't|didn't|and)\b|(?!{_PART})|\Z)",
+    # After a letter it is an escape like `\\n`, and after a drive a path with doubled backslashes.
+    rf"""(?P<quote>["'])?(?<!\b[a-z]:)(?:(?<!\w)|{_LINE}){_TWICE}"""
+    # A server of one letter would be the `\\d` of a regular expression.
+    rf"(?!{_WSL})[\w$-][\w.$-]+(?:@\w+)*{_SEP}"
+    # In quotes it ends with them, and else where a sentence goes on or at punctuation. Before
+    # another separator, a folder can have all that Windows allows.
+    rf"(?(quote)[^\r\n]*?(?=\\{{0,8}}(?P=quote)(?!\w)|{_GOES_ON})"
+    rf"""|(?:[^/\\:*?"<>|\r\n]+{_SEP})*(?:{_PART}+?(?={_GOES_ON}|(?!{_PART})))?)""",
     re.IGNORECASE,
 )
 _WSL_HOME = re.compile(
-    rf"(?P<lead>{_TWICE}{_WSL}[^\\]+(?P=s))"
-    rf"(?:(?P<home>home(?P=s))[^\s/\\\"'`:,;<>()]+|(?P<mnt>mnt(?P=s)[a-z](?P=s)Users(?P=s)){_PART}+)",
+    rf"(?P<lead>{_TWICE}{_WSL}{_SEP}[^/\\\r\n]+{_SEP})"
+    rf"(?:(?P<home>home{_SEP})[^\s/\\\"'`:,;<>()]+|(?P<mnt>mnt{_SEP}[a-z]{_SEP}Users{_SEP}){_PART}+)",
     re.IGNORECASE,
 )
 # "user" stands in many sentences, so only what follows in our own words counts.
@@ -141,7 +168,8 @@ def hide(text, who):
     for home in who.homes:
         # Not in the middle of a longer path, nor at the start of a longer name.
         text = re.sub(rf"(?<![\w.~-]){re.escape(home)}(?![\w-]|\.\w)", HOME, text)
-    text = _NETWORK.sub(lambda hit: hit["s"] * 2 + NETWORK, text)
+    text = _NOT_LOOKED_AT.sub(lambda hit: (hit["twice"] or "") + NETWORK, text)
+    text = _NETWORK.sub(lambda hit: (hit["quote"] or "") + hit["s"] * 2 + NETWORK, text)
     text = _WSL_HOME.sub(lambda hit: hit["lead"] + (hit["home"] or hit["mnt"]) + USER, text)
     text = _OUR_WORDS.sub(_without_account, text)
     text = _WINDOWS_HOME.sub(lambda hit: hit.group("lead") + USER, text)

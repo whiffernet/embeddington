@@ -131,6 +131,11 @@ def offer_claude_wiring(
     def held(why):
         return None if both is None else windows_claude.held(both, why)
 
+    def inside_wsl2():
+        if both is None or not has_code:
+            return ""
+        return "current" if user_scope_present(run) else "held"
+
     if not (has_code or has_desktop or on_windows) and both and both[1].there is None:
         folders = [f"{says}." for says in both[1].unseen]
         for line in folders or [windows_claude.silence_line(unseen)]:
@@ -185,8 +190,10 @@ def offer_claude_wiring(
             _install_by_hand(repo_root),
         )
         ui.show_error(console, error)
-        on = held(windows_claude.PACKAGES)
-        return WiringResult("failed", "not-run", "not-offered", error=error, windows=on)
+        on, inside = held(windows_claude.PACKAGES), inside_wsl2()
+        return WiringResult(
+            "failed", "not-run", "not-offered", error=error, windows=on, inside=inside
+        )
 
     wake_search_model(console, runner.http_post if http_post is None else http_post)
     verify_status, detail = verify_mcp_server(run, repo_root)
@@ -199,8 +206,8 @@ def offer_claude_wiring(
         # Shown, never raised: a server that won't start costs the user nothing they
         # already had, and the data update that preceded this is worth keeping.
         ui.show_error(console, mcp_verification_error(verify_status, detail, repo_root=repo_root))
-        on = held(windows_claude.SERVER)
-        return WiringResult("installed", verify_status, "not-offered", windows=on)
+        on, inside = held(windows_claude.SERVER), inside_wsl2()
+        return WiringResult("installed", verify_status, "not-offered", windows=on, inside=inside)
 
     console.print("\n[green]✓[/green] MCP server verified — it starts and answers.")
     registration = "no-cli"
@@ -910,3 +917,6 @@ class WiringResult:
     windows: windows_claude.Offered | None = None
     # Whether "verified" includes the handshake of `smoke_test_server`.
     handshake: bool = False
+    # Claude Code inside WSL2, where the packages or the server failed: "held", or "current" when
+    # it was registered before. Empty when there is none, and where ``windows`` is None.
+    inside: str = ""

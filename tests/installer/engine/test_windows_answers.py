@@ -9,7 +9,7 @@ import pytest
 from rich.console import Console
 
 from installer import claude_step, windows_claude, windows_side
-from installer.engine import findings, pending, plan
+from installer.engine import bundle, findings, pending, plan
 from installer.errors import SetupError
 from installer.runner import RunResult
 from installer.windows_side import Place
@@ -400,3 +400,16 @@ def test_a_folder_that_linux_does_not_have_is_about_its_drive(pc):
     b = pc()
     b.run.file.parent.rmdir()
     assert "its drive has to be mounted here" in card(b)
+
+
+@pytest.mark.parametrize("desktop", [True, False])
+def test_a_bundle_hides_the_folders_it_did_not_look_at(pc, desktop):
+    """From what Windows says, through the real sentence and findings."""
+    folders = [r"\\canaryfiles\homes\Canary, Anna\Claude", r"H:\canaryanna\AppData\Roaming\Claude"]
+    b = pc(desktop=desktop, unseen=folders)
+    rows = findings.findings_to_json(findings.collect_findings(b.ctx))
+    said = " ".join(row["value"] for row in rows)
+    assert all(folder in said for folder in folders)
+    out = bundle.build_bundle(b.ctx)
+    assert "canary" not in out.lower()
+    assert out.count(f"<network folder> {windows_side.NOT_ON_A_DRIVE}, so I didn't look") == 2

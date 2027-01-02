@@ -282,10 +282,11 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   settings, status, pending changes, recent errors, the run journal, the end of the last
   [background run](claude.md#asking-claude-to-install-or-upgrade)'s own output and the
   container logs, and copy its text to the clipboard unless `--no-copy`. Passwords, tokens
-  and keys are masked, your home folder is shown as `~`, your account name as
-  `<user>`, and a network folder of Windows as `<network folder>`. Each recent error says whether an install or update has finished since. The file lands in
-  `bundles/` under your [state directory](configuration.md#the-state-directory). Paste it
-  into your own Claude. If it can't be written, that's [EMB-74](troubleshooting.md#emb-74).
+  and keys are masked, your home folder is shown as `~`, your account name as `<user>`,
+  and a network folder of Windows as `<network folder>`. Each recent error says whether an
+  install or update has finished since. The file lands in `bundles/` under your [state
+  directory](configuration.md#the-state-directory). Paste it into your own Claude. If it
+  can't be written, that's [EMB-74](troubleshooting.md#emb-74).
   Check it before you share it. The masking can't catch:
   - the name of a computer, a company or another person in a log line, your full name, or an
     account name of one or two letters on its own;

@@ -1119,23 +1119,29 @@ def _claude_receipt(wiring):
     Returns:
         A ready-to-print receipt fragment.
     """
-    return "\n".join([_claude_line(wiring), *_windows_lines(wiring.windows)])
+    lines = [_claude_line(wiring)]
+    if wiring.inside:
+        why = windows_claude.PACKAGES if wiring.deps == "failed" else windows_claude.SERVER
+        words = _windows_words(wiring.inside, why)
+        lines.append(f"  Claude:    Claude Code inside WSL2: {escape(words)}")
+    return "\n".join([*lines, *_windows_lines(wiring.windows)])
 
 
-def _windows_words(outcome, why, *, by_hand, again):
-    """What became of one Claude on Windows, or None for one that isn't there.
+def _windows_words(outcome, why, *, by_hand="", again=()):
+    """What became of one Claude on Windows, or inside WSL2. None for one that isn't there.
 
     Args:
         outcome: ``Offered.code`` or ``Offered.desktop``.
         why: ``Offered.why``.
         by_hand: What to say when it couldn't be connected.
-        again: The arguments of `embeddington-setup` that offer it again.
+        again: The arguments of `embeddington-setup` that offer it again after a no. One that
+            wasn't asked about gets ``--repair``, which offers every Claude.
     """
     broken = {
         windows_claude.SERVER: "the server check failed, see EMB-52 above",
         windows_claude.PACKAGES: "the server's packages couldn't be installed, see EMB-51 above",
     }.get(why)
-    later = windows_claude.later(*again)
+    later = windows_claude.later(*(again if outcome == "declined" else ()))
     if outcome == "current":
         return f"connected already, but {broken}" if broken else "connected already"
     if outcome == "held" and broken:
@@ -1162,7 +1168,6 @@ def _windows_lines(offered):
         offered.code,
         offered.why,
         by_hand="not connected: in Windows, run what is shown above",
-        again=(),
     )
     on_desktop = _windows_words(
         offered.desktop,

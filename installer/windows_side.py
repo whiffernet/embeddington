@@ -25,6 +25,8 @@ from installer.runlog import redact_urls
 POWERSHELL = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
 LOOK_SECONDS = 30  # a look from anywhere: PowerShell can hang, and somebody waits for the screen
 LOOK = {"timeout": LOOK_SECONDS, "own_session": True}  # what runs out ends with all it started
+# How we say that `Facts.desktop_unseen` weren't looked at. `engine.personal` hides by it.
+NOT_ON_A_DRIVE = "isn't on a drive of this PC"
 _PAUSE_SECONDS = 2  # before a question that WSL couldn't pass on is asked again
 # `status` asks several times in a row, and each time takes about a second.
 REMEMBER_SECONDS = 5

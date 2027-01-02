@@ -357,6 +357,32 @@ def test_nor_is_a_claude_code_inside_linux_then(tmp_path, clone):
     assert not [cmd for cmd in run.ran if cmd[0] == "claude" and "add" in cmd]
 
 
+@pytest.mark.parametrize("silent", [True, False])
+@pytest.mark.parametrize("broken, why", [("server", "EMB-52"), ("packages", "EMB-51")])
+def test_the_receipt_says_so_of_claude_code_inside_wsl2(tmp_path, clone, broken, why, silent):
+    """With only Claude Desktop on Windows, `--desktop` would leave Claude Code inside out."""
+    run = Broken(tmp_path, code=False)
+    if silent:
+        run.silent()
+    run.fails = lambda cmd: (
+        cmd[1:3] == ["mcp", "get"]
+        or (any("mcp_smoke" in part for part in cmd) if broken == "server" else "venv" in cmd)
+    )
+    got, _said = wire(run, clone, tmp_path, "y", inside=True)
+    receipt = cli._claude_receipt(got)
+    (line,) = [line for line in receipt.splitlines() if "Claude Code inside WSL2" in line]
+    assert "not connected, because the server" in line and f"see {why} above" in line
+    assert line.endswith("embeddington-setup --repair") and "--desktop" not in receipt
+
+
+def test_one_inside_wsl2_that_is_registered_is_not_called_unconnected(tmp_path, clone):
+    run = Machine(tmp_path)
+    run.smoke = RunResult(1, "", "boom")
+    got, _said = wire(run, clone, tmp_path, "y", inside=True)
+    line = "Claude Code inside WSL2: connected already, but the server check failed"
+    assert line in cli._claude_receipt(got)
+
+
 class Broken(Machine):
     """A machine on which the command that ``fails`` picks does."""
 
