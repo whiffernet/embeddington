@@ -78,6 +78,11 @@ ANSWER_SECONDS = 300  # until the databases have started and the server has noti
 PLACE = "ci-clone"  # holds the install's folder, which moves during the test
 FIRST_FOLDER, NEW_FOLDER = "my stuff", "new place"
 LET_GO = "ci-let-go.txt"
+# What the program that holds Claude Desktop's file lets others do meanwhile: nothing, or only read.
+# With the first our write fails when it reads the file, with the second when it replaces it.
+SHARES = ("None", "Read")
+SERVERS = "mcp/server[.]py"  # for pgrep; the brackets keep it from finding whoever asks for it
+CALLED = []  # what the product called in this step, with what came of it, for a failure
 
 # Both programs come from the internet, where one try can fail.
 CLAUDE_INSTALL = "irm https://claude.ai/install.ps1 | iex"
@@ -98,11 +103,11 @@ RUNNING = """$ErrorActionPreference='Stop'
 Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" |
 Where-Object {$_.CommandLine -like '*embeddington*'} | ForEach-Object {"emb-runs $($_.CommandLine)"}
 'emb-end'"""
-# Opens a file the way a program does that shares it with nobody, until another file appears.
+# Opens a file the way a program does that shares it as said, until another file appears.
 HOLD = (
     "$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';"
     "function T($b){[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b))};"
-    "$f=[IO.File]::Open((T '<file>'),'Open','Read','None');[Console]::Out.WriteLine('emb-held');"
+    "$f=[IO.File]::Open((T '<file>'),'Open','Read','<share>');[Console]::Out.WriteLine('emb-held');"
     "$n=0;while(![IO.File]::Exists((T '<flag>')) -and $n -lt 360){"
     "[Threading.Thread]::Sleep(500);$n++};$f.Close();[Console]::Out.WriteLine('emb-let-go')"
 )
@@ -351,8 +356,22 @@ def trust(file):
 
 
 def claude(pc, *args, env=None):
-    """Run Windows' Claude Code. Returns what it printed, whatever its exit code."""
-    return pc.run([str(claude_exe()), *args], good=None, limit=120, env=env, cwd=WORK)
+    """Run Windows' Claude Code. Returns what it printed, and only notes a bad exit code."""
+    said = pc.run([str(claude_exe()), *args], good=None, limit=120, env=env, cwd=WORK)
+    if pc.code:
+        note(f"claude.exe ended with exit code {pc.code}")
+    return said
+
+
+def _directly(pc, file, env=None):
+    """Start the server of our entry without Claude, and print what it and wsl.exe say."""
+    entry = servers(file)[NAME]
+    try:
+        with Talk([entry["command"], *entry["args"]], env or pc.env) as talk:
+            talk.hello()
+            note(f"started without Claude, it greets after {talk.seconds():.1f} s: {talk.said()}")
+    except (Wrong, OSError) as err:
+        note(f"started without Claude: {err}")
 
 
 def others_stay(*files):
@@ -381,7 +400,7 @@ def claude_code(pc):
         said = pc.powershell(CLAUDE_INSTALL, "install Claude Code", limit=600, good=None)
         if claude_exe().exists():
             break
-        note(f"Claude Code isn't there: {said[-1500:]}")
+        note(f"Claude Code isn't there, exit code {pc.code}: {said[-1500:]}")
     WORK.mkdir(parents=True, exist_ok=True)
     note(f"Claude Code: {pc.run([str(claude_exe()), '--version'], limit=120, cwd=WORK)}")
     trust(code_file())
@@ -393,7 +412,7 @@ def claude_desktop(pc):
     folder = desktop_file().parent
     for _ in range(2):
         said = pc.powershell(DESKTOP_INSTALL, "install Claude Desktop", limit=900, good=None)
-        note(f"winget: {said[-1500:]}")
+        note(f"PowerShell's exit code {pc.code}: {said[-1500:]}")
         for _ in range(12):  # it makes its folder when it is opened
             if folder.is_dir():
                 break
@@ -404,7 +423,7 @@ def claude_desktop(pc):
         raise Wrong(f"Claude Desktop made no {folder}")
     said = pc.powershell(STOP_DESKTOP, "close Claude Desktop", good=None)
     if "emb-none" not in said.splitlines():
-        raise Wrong(f"Claude Desktop can't be closed: {said}")
+        raise Wrong(f"Claude Desktop can't be closed, exit code {pc.code}: {said}")
     put(desktop_file(), {OTHER_NAME: OTHER})
     nightly._free()
 
@@ -422,14 +441,14 @@ def which_file(pc):
         for one, name in ((newer, NEWER), (older, OLDER)):
             trust(one)
             put(one, {name: OTHER})
-        known = [
-            name for name in (NEWER, OLDER) if "Scope:" in claude(pc, "mcp", "get", name, env=how)
-        ]
+        answers = {name: claude(pc, "mcp", "get", name, env=how) for name in (NEWER, OLDER)}
+        known = [name for name, said in answers.items() if "Scope:" in said]
         note(f"{where}: with both files there, Claude Code knows {known}")
         if known != [NEWER]:
             raise Wrong(
                 f"{where}: the installer takes {newer} for the file that counts, and Claude Code "
-                f"on Windows knows {known}, where {NEWER} is in that file and {OLDER} in {older}"
+                f"on Windows knows {known}, where {NEWER} is in that file and {OLDER} in {older}. "
+                f"It said: {answers}"
             )
         pc.step("connect-source", where, env=how)
         has_ours(newer, nightly.SOURCE)
@@ -521,6 +540,8 @@ def connects(pc):
             lines.append(judge_connect(what, said, seconds))
         except Wrong as err:  # all the times are wanted, also for a fault
             lines.append(f"FAULT {err}")
+            if not fault and not connected(said):
+                _directly(pc, code_file())
             fault = fault or err
         note(lines[-1])
     pc.kept += lines
@@ -540,6 +561,7 @@ class Talk:
         self.began = time.monotonic()
         self._err = tempfile.TemporaryFile()
         self._asked = 0
+        self.killed = False  # whether it had to be, because it didn't end with its client
         self._lines = queue.Queue()
         self._proc = subprocess.Popen(
             argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._err, env=env
@@ -560,8 +582,14 @@ class Talk:
         try:
             self._proc.wait(30)
         except subprocess.TimeoutExpired:
+            self.killed = True
             self._proc.kill()
+            self._proc.wait()
         self._err.close()
+
+    def running(self):
+        """Whether the server, or the wsl.exe in front of it, still runs."""
+        return self._proc.poll() is None
 
     def seconds(self):
         """The time since the server was started."""
@@ -573,7 +601,7 @@ class Talk:
             self._proc.stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
             self._proc.stdin.flush()
         except OSError as err:
-            raise Wrong(f"the server takes no message: {err}: {self._said()}") from None
+            raise Wrong(f"the server takes no message: {err}: {self.said()}") from None
 
     def ask(self, method, params, limit):
         """Send a request and return its whole answer.
@@ -593,9 +621,9 @@ class Talk:
             try:
                 line = self._lines.get(timeout=max(0.1, end - time.monotonic()))
             except queue.Empty:
-                raise Wrong(f"no answer to {method} in {limit:.0f} s: {self._said()}") from None
+                raise Wrong(f"no answer to {method} in {limit:.0f} s: {self.said()}") from None
             if line is None:
-                raise Wrong(f"the server ended before it answered {method}: {self._said()}")
+                raise Wrong(f"the server ended before it answered {method}: {self.said()}")
             try:
                 got = json.loads(line)
             except ValueError:
@@ -611,10 +639,15 @@ class Talk:
         self.ask("initialize", start, 120)
         self.send(method="notifications/initialized")
 
-    def _said(self):
+    def said(self):
+        """The end of what it printed for people, and its exit code when it has ended."""
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            self._proc.wait(2)  # its output can end a moment before it does
+        code = self._proc.poll()
+        state = "it still runs" if code is None else f"exit code {code}"
         size = self._err.seek(0, os.SEEK_END)
         self._err.seek(max(0, size - 4000))
-        return nightly.decoded(self._err.read()) or "it printed nothing"
+        return f"{state}, stderr: {nightly.decoded(self._err.read()) or '(nothing)'}"
 
 
 SEARCHES = (
@@ -681,7 +714,10 @@ def elsewhere(pc):
     has_ours(file, _root(moved=True))
     began = time.monotonic()
     said = claude(pc, "mcp", "get", NAME, env=env)
-    note(judge_connect("with CLAUDE_CONFIG_DIR", said, time.monotonic() - began))
+    seconds = time.monotonic() - began
+    if not connected(said):
+        _directly(pc, file, env)
+    note(judge_connect("with CLAUDE_CONFIG_DIR", said, seconds))
     pc.step("remove-elsewhere", env=env)
     if NAME in servers(file):
         raise Wrong(f"our entry is still in {file}")
@@ -715,8 +751,24 @@ def _in_any(settings, name):
 
 
 def uninstall(pc):
-    """A person's yes to everything leaves nothing of embeddington in Windows or in Linux."""
-    pc.step("uninstall", limit=1800)
+    """A person's yes to everything leaves nothing of embeddington in Windows or in Linux.
+
+    A Claude has a server of ours open when it starts. The uninstall doesn't promise to end that
+    one, so what runs is looked at once that Claude is closed.
+    """
+    entry = servers(code_file())[NAME]
+    pc.step("ready", limit=900)
+    with Talk([entry["command"], *entry["args"]], pc.env) as talk:
+        talk.hello()
+        pc.step("uninstall", limit=1800)
+        lasted = talk.running()
+    if talk.killed:
+        raise Wrong("the server of ours that was open didn't end when its client closed it")
+    if lasted:
+        note("a server of ours ran during the uninstall, and ended with its client")
+    else:
+        note("a server of ours ran when the uninstall began, and had ended when it was over")
+    pc.step("gone")
     for file in (code_file(), desktop_file()):
         if _in_any(_settings(file), NAME):
             raise Wrong(f"{NAME} is still in {file}")
@@ -751,7 +803,7 @@ PROOFS = [
     ("after a move Claude Code is repaired, and Claude Desktop only reported", moved),
     ("with CLAUDE_CONFIG_DIR the entry is repaired in that folder's file", elsewhere),
     ("another system's entries stay, and ours go in again", beside),
-    ("an uninstall leaves nothing of ours, and somebody else's entry", uninstall),
+    ("an uninstall with a server open leaves nothing of ours once that is closed", uninstall),
 ]
 
 
@@ -841,7 +893,58 @@ def _product():
     from installer import windows_claude, windows_side
     from installer.runner import run
 
-    return windows_claude, windows_side, run
+    return windows_claude, windows_side, _noting(run)
+
+
+def _noting(run):
+    """The product's ``run``, which also keeps what it called and what came of it in `CALLED`.
+
+    Args:
+        run: runner.run-compatible callable.
+
+    Returns:
+        Another one.
+    """
+
+    def short(text, most):
+        text = text.decode("utf-8", "replace") if isinstance(text, bytes) else str(text or "")
+        text = text.strip()
+        return text if len(text) <= most else f"... {text[-most:]}"
+
+    def noting(cmd, **how):
+        shown = " ".join(map(str, cmd))
+        shown = shown if len(shown) <= 300 else f"{shown[:300]} ..."
+        try:
+            done = run(cmd, **how)
+        except Exception as err:
+            out, error = (short(getattr(err, name, ""), 800) for name in ("output", "stderr"))
+            said = f"{type(err).__name__}, stdout: {out}, stderr: {error}"
+            CALLED.append(f"{shown}: {said}")
+            raise
+        said = f"stdout: {short(done.out, 800)}, stderr: {short(done.err, 800)}"
+        CALLED.append(f"{shown}: exit code {done.rc}, {said}")
+        return done
+
+    return noting
+
+
+def _show_called():
+    """Print the last of `CALLED`. All of it is about what this run made itself."""
+    for line in CALLED[-8:]:
+        note(f"called {line}")
+
+
+def _telling(step):
+    """An inside step that, when it fails, prints what the product called in it."""
+
+    def told(*words):
+        try:
+            return step(*words)
+        except Exception:
+            _show_called()
+            raise
+
+    return told
 
 
 def _look(where="here"):
@@ -851,6 +954,9 @@ def _look(where="here"):
 
     seen = windows_side.look(run, platform=this_platform())
     if seen.facts is None:
+        from installer import windows_task
+
+        nightly._tell_powershell(windows_task, run)
         raise Wrong(f"Windows doesn't answer the installer: {seen}")
     got = seen.facts.claude_config and PureWindowsPath(seen.facts.claude_config).name
     wanted_name = ELSEWHERE if where == "elsewhere" else None
@@ -946,10 +1052,11 @@ def in_junction():
 
 
 @contextlib.contextmanager
-def _held(windows_side, theirs, flag_theirs, flag):
-    """A Windows program has a file open and shares it with nobody, until the end of the block."""
+def _held(windows_side, theirs, flag_theirs, flag, share):
+    """A Windows program has a file open until the end of the block; ``share`` is of `SHARES`."""
     script = HOLD.replace("<file>", windows_side.to_base64(theirs))
     script = script.replace("<flag>", windows_side.to_base64(flag_theirs))
+    script = script.replace("<share>", share)
     flag.unlink(missing_ok=True)
     asked = ["-NoProfile", "-NonInteractive", "-EncodedCommand"]
     holder = subprocess.Popen(
@@ -982,42 +1089,79 @@ def _held(windows_side, theirs, flag_theirs, flag):
         flag.unlink(missing_ok=True)
 
 
-def in_held_open():
-    """The installer writes to a file that is held open, and once more when it isn't."""
-    windows_claude, windows_side, run = _product()
-    seen = _look()
-    [config] = windows_claude.desktop_configs(run, seen, nightly.SOURCE)
-    if not config.plan.ok:
-        raise Wrong(f"the file can't be read before it is held open: {config}")
-    before, names = config.path.read_bytes(), set(os.listdir(config.path.parent))
+def _refused(product, seen, config, share, now):
+    """Look that a write to a held file fails as it has to, and changes nothing.
+
+    Args:
+        product: What `_product` returns.
+        seen: What the installer sees of Windows.
+        config: The `DesktopConfigFile`.
+        share: One of `SHARES`.
+        now: The time for the backup's name.
+
+    Raises:
+        Wrong: It doesn't.
+    """
+    windows_claude, windows_side, run = product
+    what, folder = f"sharing {share}", config.path.parent
+    before, names = config.path.read_bytes(), set(os.listdir(folder))
     changes = [(config.path, config.plan, "add embeddington to")]
-    now = datetime.now(timezone.utc)
     flag = windows_side.to_linux(run, seen.facts.profile) / LET_GO
     refused = None
-    with _held(windows_side, config.theirs, rf"{seen.facts.profile}\{LET_GO}", flag):
+    with _held(windows_side, config.theirs, rf"{seen.facts.profile}\{LET_GO}", flag, share):
         found = windows_claude.find(run, seen, nightly.SOURCE)[1]
-        note(f"while it is held open the installer says: there {found.there}, {found.entry}")
+        note(f"{what}: the installer says: there {found.there}, {found.entry}")
         try:
             windows_claude.write_desktop(changes, now=now, again="embeddington propose x")
         except Exception as err:  # noqa: BLE001 - another kind than ours is the fault looked for
             refused = err
     if found.there is not True:
-        raise Wrong("the installer takes a file that is held open for no Claude Desktop")
+        raise Wrong(f"{what}: the installer takes a file that is held open for no Claude Desktop")
     if refused is None:
-        raise Wrong("a file that is held open was written")
+        raise Wrong(f"{what}: a file that is held open was written")
+    cause = refused.__cause__
     if getattr(refused, "code", None) != "EMB-82":
-        raise Wrong(f"the write failed with an error that isn't for a person: {refused!r}")
-    note(f"it says: {refused.friendly} Fix: {refused.fix}")
+        raise Wrong(f"{what}: the error isn't one for a person: {refused!r}, from {cause!r}")
+    note(f"{what}: it says: {refused.friendly} Fix: {refused.fix} It came from {cause!r}")
     if "didn't change that file" not in refused.friendly or "Quit Claude" not in refused.fix:
-        raise Wrong("that doesn't say that the file is unchanged and what to do")
+        raise Wrong(f"{what}: that doesn't say that the file is unchanged and what to do")
     if config.path.read_bytes() != before:
-        raise Wrong("the file changed all the same")
-    left = [one for one in set(os.listdir(config.path.parent)) - names if "backup" not in one]
-    if left:
-        raise Wrong(f"the failed write left {left}")
+        raise Wrong(f"{what}: the file changed all the same")
+    new = sorted(set(os.listdir(folder)) - names)
+    backups = [one for one in new if "embeddington-backup" in one]
+    if new != backups:
+        raise Wrong(f"{what}: the failed write left {sorted(set(new) - set(backups))}")
+    for one in backups:
+        if (folder / one).read_bytes() != before or one not in refused.friendly:
+            raise Wrong(f"{what}: the backup {one} isn't the whole file, or nobody is told of it")
+    if share == "None":
+        note(f"{what}: {f'a whole backup stays: {backups}' if backups else 'no backup was made'}")
+    elif getattr(cause, "filename2", None) and len(backups) == 1:  # only a swap has two names
+        note(f"{what}: the swap itself failed, and a whole backup stays, which the error names")
+    else:
+        raise Wrong(f"{what}: it didn't fail at the swap: {cause!r}, backups {backups}")
+
+
+def in_held_open():
+    """The installer writes to a file that is held open, in two ways, and then to the free file."""
+    product = windows_claude, _, run = _product()
+    seen = _look()
+    [config] = windows_claude.desktop_configs(run, seen, nightly.SOURCE)
+    if not config.plan.ok:
+        raise Wrong(f"the file can't be read before it is held open: {config}")
+    now = datetime.now(timezone.utc)
+    for number, share in enumerate(SHARES):
+        _refused(product, seen, config, share, now + timedelta(seconds=number))
     # It was the other program that kept us out, and nothing else.
-    windows_claude.write_desktop(changes, now=now + timedelta(seconds=1))
-    windows_claude.remove_desktop(run, seen, nightly.SOURCE, now=now + timedelta(seconds=2))
+    changes = [(config.path, config.plan, "add embeddington to")]
+    windows_claude.write_desktop(changes, now=now + timedelta(seconds=5))
+    has_ours(config.path, nightly.SOURCE)
+    others_stay(config.path)
+    later = now + timedelta(seconds=6)
+    made = windows_claude.remove_desktop(run, seen, nightly.SOURCE, now=later)
+    if len(made) != 1 or NAME in servers(config.path):
+        raise Wrong(f"our entry wasn't taken out of the free file; backups: {made}")
+    note("once the file is free, the same write arrives, and our entry can be taken out again")
 
 
 def _source(m):
@@ -1245,6 +1389,8 @@ def in_uninstall():
     """Uninstall in a terminal, with a yes to everything."""
     ci, m = _machine()
     ready(m)
+    if not _processes(SERVERS):
+        raise Wrong("no server of ours runs, so nothing is proven about one that is open")
     said, code, asked = converse([m.command, "uninstall"], m.work, m.env, 1200)
     print(said, flush=True)
     note(f"it asked: {asked}")
@@ -1258,18 +1404,27 @@ def in_uninstall():
     while any(os.path.lexists(place) for place in places) and time.monotonic() < end:
         time.sleep(1)  # a script of its own deletes the clone
     left = [*map(str, filter(os.path.lexists, places)), *m.leftovers(), *nightly._our_lines(m)]
-    # The brackets keep pgrep from finding whoever asks for it by this name.
-    found = subprocess.run(
-        ["pgrep", "-af", "mcp/server[.]py|[e]mbeddington-setup|bin/[e]mbeddington"],
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    left += found.stdout.splitlines()
     if left:
         raise Wrong(f"the uninstall left: {left}")
     if ci._state_dir(m).exists():
         nightly.finding(f"the uninstall left {sorted(os.listdir(ci._state_dir(m)))} as its records")
+
+
+def _processes(pattern):
+    """The processes in Linux whose command line matches."""
+    asked = ["pgrep", "-af", pattern]
+    found = subprocess.run(asked, capture_output=True, text=True, timeout=60)
+    return found.stdout.splitlines()
+
+
+def in_gone():
+    """After the uninstall, and after the server that was open was closed, nothing runs."""
+    for _ in range(20):
+        left = _processes(f"{SERVERS}|[e]mbeddington-setup|bin/[e]mbeddington")
+        if not left:
+            return
+        time.sleep(3)
+    raise Wrong(f"something of embeddington still runs in Linux: {left}")
 
 
 def in_evidence():
@@ -1293,6 +1448,7 @@ INSIDE = {
     "remove-beside": in_remove_beside,
     "ours-again": in_ours_again,
     "uninstall": in_uninstall,
+    "gone": in_gone,
     "evidence": in_evidence,
     "findings": nightly.in_findings,
 }
@@ -1322,7 +1478,7 @@ def main(argv=None, env=None, system=None):
         print(f"FAIL {why}", flush=True)
         return 1
     if within and len(argv) > 1 and argv[1] in INSIDE:
-        return nightly.inside(argv[1], argv[2:], INSIDE)
+        return nightly.inside(argv[1], argv[2:], {argv[1]: _telling(INSIDE[argv[1]])})
     if argv:
         print("usage: ci_windows_full.py [--wanted BASE_SHA]", flush=True)
         return 2

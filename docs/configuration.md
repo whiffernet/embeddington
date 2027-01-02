@@ -181,7 +181,8 @@ instanceIdleTimeout=-1
 ```
 
 It counts from the next time WSL2 starts, and for every Linux system on the PC; restarting Windows
-is the simplest way. Take the line out to go back. An older WSL may not know the setting:
+is the simplest way. After a restart of Windows nothing has started WSL2 yet, so the first question
+is a slow one even with this line. Take the line out to go back. An older WSL may not know the setting:
 `wsl --update` brings a newer one
 ([Microsoft's page](https://learn.microsoft.com/en-us/windows/wsl/wsl-config)).
 

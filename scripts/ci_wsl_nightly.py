@@ -424,6 +424,7 @@ class Computer:
         self.made = False  # whether the distribution is ours to look into
         self.kept, self.findings = [], []  # lines for the summary
         self.since = None  # when the night began, in seconds since 1970
+        self.code = None  # the last command's exit code, for who takes any
 
     def run(
         self,
@@ -483,6 +484,7 @@ class Computer:
             raise TimeOver(f"{self.over}, during `{shown}`: {tail}")
         if code is None:
             raise Wrong(f"`{shown}` took more than {limit:.0f} seconds: {tail}")
+        self.code = code
         if good is not None and code not in good:
             raise Wrong(f"`{shown}` ended with exit code {code}: {tail}")
         return said

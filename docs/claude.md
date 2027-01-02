@@ -100,8 +100,9 @@ and Claude Desktop on the Windows side, and asks about each one it finds:
   Claude Desktop completely before that, also its icon next to the clock, and open it again after.
 
 Said no, or installed one of them later? In your Linux terminal, `embeddington-setup --repair` asks
-about both again, and `embeddington-setup --desktop` only about Claude Desktop. With `--yes` nothing
-changes in Windows: the installer only says how to connect them.
+about both again, and `embeddington-setup --desktop` only about Claude Desktop. So does **Connect
+Claude Desktop** on the app's Claude tab. An update doesn't offer it. With `--yes` nothing changes in
+Windows: the installer only says how to connect them.
 
 The entry is named `embeddington-local` here too. It starts the server with `wsl.exe`, and names your
 Linux system and your Linux user, so it goes on working when you make another system the default. An
@@ -112,8 +113,13 @@ you, because that file changes only with your yes.
 After a break, the first question takes longer, because Windows has stopped WSL2 meanwhile.
 [Why, and how to keep it running](configuration.md#wsl2-stops-when-nothing-uses-it).
 
-**Not tried yet on a real PC:** the Claude Desktop from the Microsoft Store, a second Linux user with
-an embeddington of their own, and a Claude Desktop that stays open while its settings file changes.
+**Not tried yet:**
+
+- A question in Claude Desktop on Windows. Its entry is written and checked, and the same words work
+  from Claude Code, but nobody has seen Claude Desktop use them yet.
+- The Claude Desktop from the Microsoft Store.
+- A Claude Desktop that stays open while its settings file changes.
+- A second Linux user with an embeddington of their own.
 
 ## The tools
 

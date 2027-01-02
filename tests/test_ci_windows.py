@@ -477,8 +477,9 @@ def test_everything_right_passes_every_proof(played, capsys):
         *["connect-source", "disconnect-source"] * 2,
         *["junction", "held-open", "install", "approve", "ready", "moved"],
         *["update-elsewhere", "remove-elsewhere", "update-beside", "remove-beside"],
-        *["ours-again", "uninstall"],
+        *["ours-again", "ready", "uninstall", "gone"],
     ]
+    assert "a server of ours ran during the uninstall, and ended with its client" in said
 
 
 def _touch(file, name=full.OTHER_NAME, entry=None):
@@ -594,6 +595,7 @@ def test_the_scripts_for_powershell_have_nothing_left_to_fill_in():
         assert script.count("{") == script.count("}") and "<" not in script
         assert script.isascii()
     assert full.HOLD.count("<file>") == full.HOLD.count("<flag>") == 1
+    assert full.HOLD.count("'<share>'") == 1
 
 
 # --- the steps inside, with the product's own code
@@ -651,24 +653,31 @@ def test_a_folder_that_wasnt_looked_into_is_said(tmp_path, linux, monkeypatch, c
 
 @pytest.fixture
 def holding(linux, monkeypatch):
-    """While the file is held, nothing can take its place. ``held`` turns that off."""
-    state = SimpleNamespace(held=True, flag=None)
-    real = os.replace
+    """While the file is held, others can't read or can't replace it. ``held`` turns that off."""
+    state = SimpleNamespace(held=True, shares=[])
+    replaces, reads = os.replace, Path.read_text
     linux.drives[PROFILE] = linux.folder
 
     @full.contextlib.contextmanager
-    def held(_side, theirs, flag_theirs, flag):
+    def held(_side, theirs, flag_theirs, flag, share):
         assert theirs == rf"{DESKTOP_DIR}\claude_desktop_config.json"
         assert flag_theirs.endswith(full.LET_GO) and flag.parent == linux.folder
+        state.shares.append(share)
 
         def replace(source, target):
             if state.held and Path(target) == linux.file:
-                raise PermissionError("in use")
-            real(source, target)
+                raise PermissionError(13, "in use", str(source), None, str(target))
+            replaces(source, target)
 
-        monkeypatch.setattr(os, "replace", replace)
-        yield
-        monkeypatch.setattr(os, "replace", real)
+        def read_text(path, *args, **how):
+            if state.held and share == "None" and path == linux.file:
+                raise PermissionError(13, "in use", str(path))
+            return reads(path, *args, **how)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(os, "replace", replace)
+            patched.setattr(Path, "read_text", read_text)
+            yield
 
     monkeypatch.setattr(full, "_held", held)
     return state
@@ -676,7 +685,11 @@ def holding(linux, monkeypatch):
 
 def test_a_held_file_is_refused_and_written_once_it_is_free(linux, holding, capsys):
     full.in_held_open()
-    assert "Quit Claude Desktop" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert holding.shares == ["None", "Read"]
+    assert said.count("Quit Claude Desktop") == 2
+    assert "sharing None: no backup was made" in said
+    assert "sharing Read: the swap itself failed, and a whole backup stays" in said
     assert full.servers(linux.file) == {full.OTHER_NAME: full.OTHER}
 
 
@@ -686,15 +699,65 @@ def test_a_file_that_wasnt_really_held_is_no_proof(linux, holding):
         full.in_held_open()
 
 
-def test_a_failed_write_that_leaves_something_is_wrong(linux, holding, monkeypatch):
+def _around_the_write(monkeypatch, before=lambda: None, after=lambda: None):
     real = windows_claude.write_desktop
 
-    def leaves(*args, **how):
-        (linux.file.parent / "x.tmp").write_text("")
-        return real(*args, **how)
+    def write(*args, **how):
+        before()
+        try:
+            return real(*args, **how)
+        finally:
+            after()
 
-    monkeypatch.setattr(windows_claude, "write_desktop", leaves)
+    monkeypatch.setattr(windows_claude, "write_desktop", write)
+
+
+def test_a_failed_write_that_leaves_something_is_wrong(linux, holding, monkeypatch):
+    left = linux.file.parent / "x.tmp"
+    _around_the_write(monkeypatch, before=lambda: left.write_text(""))
     with pytest.raises(nightly.Wrong, match="x.tmp"):
+        full.in_held_open()
+
+
+def test_a_file_that_changed_all_the_same_is_wrong(linux, holding, monkeypatch):
+    _around_the_write(monkeypatch, after=lambda: linux.file.write_bytes(b"{}"))
+    with pytest.raises(nightly.Wrong, match="changed all the same"):
+        full.in_held_open()
+
+
+def test_a_backup_that_isnt_whole_is_wrong(linux, holding, monkeypatch):
+    def cut():
+        for one in linux.file.parent.glob("*backup*"):
+            one.write_bytes(b"half")
+
+    _around_the_write(monkeypatch, after=cut)
+    with pytest.raises(nightly.Wrong, match="sharing Read.*backup"):
+        full.in_held_open()
+
+
+def test_a_write_that_never_reached_the_swap_is_no_proof(linux, holding, monkeypatch):
+    def fails(*_):
+        raise PermissionError(13, "no copy")
+
+    monkeypatch.setattr(windows_claude.desktop, "_copy_whole", fails)
+    with pytest.raises(nightly.Wrong, match="sharing Read.*didn't fail at the swap"):
+        full.in_held_open()
+
+
+def test_a_write_to_the_free_file_has_to_arrive(linux, holding, monkeypatch):
+    real = windows_claude.write_desktop
+
+    def write(*args, **how):
+        return real(*args, **how) if "again" in how else [None]
+
+    monkeypatch.setattr(windows_claude, "write_desktop", write)
+    with pytest.raises(nightly.Wrong, match="should be"):
+        full.in_held_open()
+
+
+def test_a_removal_from_the_free_file_has_to_arrive(linux, holding, monkeypatch):
+    monkeypatch.setattr(windows_claude, "remove_desktop", lambda *_, **__: [])
+    with pytest.raises(nightly.Wrong, match="wasn't taken out"):
         full.in_held_open()
 
 
@@ -711,12 +774,12 @@ def test_the_program_that_holds_a_file_ends_with_the_block(tmp_path):
     program.write_text(HOLDER.format(flag=flag))
     program.chmod(0o755)
     side = SimpleNamespace(POWERSHELL=str(program), to_base64=windows_side.to_base64)
-    with full._held(side, r"C:\a", r"C:\b", flag):
+    with full._held(side, r"C:\a", r"C:\b", flag, "Read"):
         assert not flag.exists()
     assert not flag.exists()
     program.write_text("#!/bin/sh\necho it is not there\n")
     with pytest.raises(nightly.Wrong, match="couldn't hold.*it is not there"):
-        with full._held(side, r"C:\a", r"C:\b", flag):
+        with full._held(side, r"C:\a", r"C:\b", flag, "None"):
             pytest.fail("it went on")
 
 
@@ -831,20 +894,113 @@ def test_another_systems_entries_stay_through_the_installers_own_removal(linux, 
         full.in_remove_beside()
 
 
-@pytest.mark.parametrize("left", [False, True])
-def test_the_uninstall_has_to_ask_about_both_and_leave_nothing(m, monkeypatch, left):
-    asked = ["from Claude Code on Windows? [y/N]", "out of Claude Desktop on Windows? [y/N]"]
+ASKED = ["from Claude Code on Windows? [y/N]", "out of Claude Desktop on Windows? [y/N]"]
+SERVER_LINE = "12 /x/.mcp-venv/bin/python /x/mcp/server.py"
+
+
+def _running(monkeypatch, *lines):
+    found = SimpleNamespace(stdout="".join(f"{line}\n" for line in lines))
+    monkeypatch.setattr(full.subprocess, "run", lambda *_a, **_h: found)
+
+
+def test_the_uninstall_has_to_ask_about_both(m, monkeypatch):
+    asked = list(ASKED)
     monkeypatch.setattr(full, "converse", lambda *_: ("Removed: all", 0, asked))
-    nothing = SimpleNamespace(stdout="12 python mcp/server.py\n" if left else "")
-    monkeypatch.setattr(full.subprocess, "run", lambda *_a, **_h: nothing)
-    if left:
-        with pytest.raises(nightly.Wrong, match="mcp/server.py"):
-            full.in_uninstall()
-        return
+    _running(monkeypatch, SERVER_LINE)
     full.in_uninstall()
     asked.pop()
     with pytest.raises(nightly.Wrong, match="didn't ask about Claude Desktop"):
         full.in_uninstall()
+
+
+def test_an_uninstall_without_a_running_server_is_no_proof(m, monkeypatch):
+    monkeypatch.setattr(full, "converse", lambda *_: pytest.fail("it went on"))
+    _running(monkeypatch)
+    with pytest.raises(nightly.Wrong, match="no server of ours runs"):
+        full.in_uninstall()
+
+
+def test_a_server_that_outlives_its_client_is_wrong(monkeypatch):
+    monkeypatch.setattr(full.time, "sleep", lambda _s: None)
+    _running(monkeypatch)
+    full.in_gone()
+    _running(monkeypatch, SERVER_LINE)
+    with pytest.raises(nightly.Wrong, match="still runs.*mcp/server.py"):
+        full.in_gone()
+
+
+# --- what a failure prints
+
+
+def test_a_failed_step_shows_what_it_called(monkeypatch, capsys):
+    monkeypatch.setattr(full, "CALLED", [])
+    done = {
+        "a": SimpleNamespace(rc=0, out="fine", err=""),
+        "claude.exe": SimpleNamespace(rc=3, out="o" * 5000 + "the end", err="it broke"),
+    }
+
+    def step(word):
+        run = full._noting(lambda cmd, **_how: done[cmd[0]])
+        assert run(["a", "x" * 900], timeout=3) is done["a"]
+        run(["claude.exe", "mcp", "add"])
+        raise nightly.Wrong(f"no {word}")
+
+    assert nightly.inside("step", ["luck"], {"step": full._telling(step)}) == 1
+    said = capsys.readouterr().out
+    assert "exit code 3" in said and "the end" in said and "stderr: it broke" in said
+    assert "claude.exe mcp add" in said and "FAIL inside, step: no luck" in said
+    assert len(said) < 4000
+
+
+def test_a_call_that_didnt_end_is_shown_too(monkeypatch, capsys):
+    monkeypatch.setattr(full, "CALLED", [])
+
+    def hangs(cmd, **_how):
+        raise subprocess.TimeoutExpired(cmd, 30, output=b"so far")
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        full._noting(hangs)(["powershell.exe"])
+    full._show_called()
+    said = capsys.readouterr().out
+    assert "powershell.exe" in said and "TimeoutExpired" in said and "so far" in said
+
+
+def test_a_good_step_is_silent_about_its_calls(monkeypatch, capsys):
+    monkeypatch.setattr(full, "CALLED", ["something"])
+    full._telling(lambda: None)()
+    assert capsys.readouterr().out == ""
+
+
+def test_a_silent_windows_is_asked_for_its_reason(linux, monkeypatch):
+    asked = []
+    monkeypatch.setattr(nightly, "_tell_powershell", lambda *what: asked.append(what))
+    linux.silent()
+    windows_side.forget()
+    with pytest.raises(nightly.Wrong, match="doesn't answer"):
+        full._look()
+    assert len(asked) == 1
+
+
+def test_a_server_that_claude_cant_reach_is_started_directly_once(played, monkeypatch, capsys):
+    broken = [sys.executable, "-c", "import sys; sys.exit('no such folder')"]
+    entry = {"command": broken[0], "args": broken[1:]}
+    full.put(full.code_file(), {full.NAME: entry})
+    full.claude_exe().parent.mkdir(parents=True)
+    full.claude_exe().write_text("")
+    full.WORK.mkdir()
+    played.status, played.code = "\u00d7 Failed to connect", 7
+    with pytest.raises(nightly.Wrong):
+        full.connects(played)
+    said = capsys.readouterr().out
+    assert said.count("no such folder") == 1 and "exit code 1" in said
+    assert "claude.exe ended with exit code 7" in said
+
+
+def test_the_computer_keeps_the_last_exit_code(monkeypatch):
+    monkeypatch.setattr(nightly, "subprocess", subprocess)
+    pc = nightly.Computer(dict(os.environ))
+    pc.run([sys.executable, "-c", "raise SystemExit(4)"], good=None)
+    assert pc.code == 4
 
 
 def test_a_command_starts_in_the_folder_it_is_given(tmp_path, monkeypatch):

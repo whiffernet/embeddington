@@ -24,19 +24,21 @@ from the config key, not from anything magic in the code:
   clone's `.mcp-venv` (or the older `.venv` while the server's packages aren't in `.mcp-venv`).
 - **Claude Code, everywhere else**, uses the installer's user-scope registration,
   **`embeddington-local`** (tools `mcp__embeddington-local__…`).
-- **Claude Desktop:** the installer offers to add it, during install or Repair, and once on an
-  interactive update while Desktop is installed but not wired. On a Mac it opens Desktop's own
+- **Claude Desktop on a Mac:** the installer offers to add it, during install or Repair, and once
+  on an interactive update while Desktop is installed but not wired. It opens Desktop's own
   install window for a small extension, or adds one `embeddington-local` entry to
   `claude_desktop_config.json` if that can't work
   ([the details](../docs/claude.md#claude-desktop)). Said no, or installed Desktop later? Run
   `embeddington-setup --desktop`.
 - **Claude Code and Claude Desktop on Windows, with embeddington in WSL2:** the installer, which
-  you run in WSL2, connects them as `embeddington-local` too. Their entries start this server
-  with `wsl.exe` ([the details](../docs/claude.md#claude-on-windows)).
+  you run in WSL2, offers to connect them as `embeddington-local` too, during install or Repair.
+  An update doesn't offer it. `embeddington-setup --desktop` asks about Claude Desktop alone.
+  Their entries start this server with `wsl.exe`
+  ([the details](../docs/claude.md#claude-on-windows)).
 
-On a Mac and on Linux, the registration and the Desktop entry name `.mcp-venv/bin/python` and `mcp/server.py` by
-absolute path. To add the Desktop entry by hand, this is the shape the installer writes;
-use your own clone's path:
+On a Mac and on Linux, the registration and the Desktop entry name `.mcp-venv/bin/python` and
+`mcp/server.py` by absolute path. To add the Desktop entry by hand, this is the shape the
+installer writes; use your own clone's path:
 
 ```json
 {
