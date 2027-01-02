@@ -282,7 +282,8 @@ def desktop_removal_steps(home, platform, read_clients, repo_root):
     if has_entry:
         steps.append(
             f'In {config_path}, delete the "{desktop.DESKTOP_KEY}" entry inside '
-            '"mcpServers" and leave the rest of the file as it is.'
+            '"mcpServers" and leave the rest of the file as it is. '
+            'If that leaves a comma right before a "}", delete the comma too.'
         )
     steps.append("Then quit Claude Desktop (Cmd+Q) and open it again.")
     return steps
@@ -543,13 +544,13 @@ class _BesideARun:
             )
 
 
-def _self_delete(console, repo_root, *, mkstemp, execv):
+def _self_delete(console, repo_root, *, mkstemp, execv, farewell=()):
     """Hand the clone's deletion to a throwaway script (we're running from inside it).
 
     [CRITIC] mkstemp, never a fixed /tmp name (predictable paths are symlink-attack
     targets on shared boxes), and the clone path travels as "$1" — never interpolated
     into the script text, where an apostrophe in the path would break the quoting and
-    delete the wrong directory.
+    delete the wrong directory. ``farewell`` are lines for after that, as further arguments.
     """
     fd, script = mkstemp(suffix=".sh", prefix="embeddington-farewell-")
     with os.fdopen(fd, "w") as handle:
@@ -559,6 +560,8 @@ def _self_delete(console, repo_root, *, mkstemp, execv):
             'rm -rf "$1"\n'
             "echo 'embeddington has left the building. The Dude abides.'\n"
             'rm -- "$0"\n'
+            "shift\n"
+            "[ $# -eq 0 ] || printf '%s\\n' \"$@\"\n"
         )
     # 0o700 is owner-only; the execute bit is required (this is a script) and mkstemp
     # created the file 0o600, so there is no permissive window. The nosemgrep waives
@@ -566,7 +569,7 @@ def _self_delete(console, repo_root, *, mkstemp, execv):
     os.chmod(script, 0o700)  # nosemgrep
     console.print(f"[dim]Handing off to {script} to remove the clone. So long, man.[/dim]")
     try:
-        execv("/bin/sh", ["/bin/sh", str(script), str(repo_root)])
+        execv("/bin/sh", ["/bin/sh", str(script), str(repo_root), *farewell])
     except OSError:
         raise SetupError(
             "EMB-63",
@@ -1041,6 +1044,7 @@ def run_uninstall(
         )
     if delete_clone:
         beside.before_the_first_removal()
+        on_windows.clone_goes()
     (removed if delete_clone else kept).append("clone")
     if removed:
         on_windows.forget_the_lost_one()
@@ -1057,7 +1061,11 @@ def run_uninstall(
         "  • Docker / OrbStack / Colima / Homebrew (e.g. `brew uninstall --cask orbstack`)\n"
         "  • Python and pip"
     )
-    for line in [*on_windows.system_lines(), "", *on_windows.last_lines()]:
+    if platform == "wsl2":
+        console.print("  • WSL2 and Linux (more on that at the very end)")
+    console.print()
+    steps = on_windows.last_lines()
+    for line in steps:
         display.say(console, line)
     if found.desktop_steps:
         # Never edited here, unattended or not: Desktop's config holds other servers'
@@ -1070,10 +1078,15 @@ def run_uninstall(
             console.print(f"  {number}. {step}", markup=False, highlight=False, soft_wrap=True)
         console.print()
 
+    # After everything else, also after what the handover says.
+    left = bool(steps or failed or found.unseen)
+    about_linux = [display.clean(line) for line in on_windows.system_lines(something_left=left)]
     if delete_clone:
-        _self_delete(console, repo_root, mkstemp=mkstemp, execv=execv)
+        _self_delete(console, repo_root, mkstemp=mkstemp, execv=execv, farewell=about_linux)
     else:
         console.print(f"[dim]Clone kept at {repo_root}.[/dim]")
+        for line in about_linux:
+            display.say(console, line)
     return 0
 
 

@@ -37,8 +37,8 @@ NEXT_UNREAD = (
     f"{NOTHING_YET} The app closes, and the terminal looks again and asks before it removes "
     "anything. Enter keeps it; your data and the folder go only when you type delete."
 )
-TEXT_LIMIT = 300
 TONES = {"data": "bad", "safe": "ok", "info": "note"}
+TEXT_LIMIT = 300
 
 
 class UninstallScreen(_Question):

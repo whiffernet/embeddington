@@ -76,7 +76,7 @@ class Entry:
 
 _NONE = Entry(ABSENT, False, "")
 # For the states of `windows_side.Seen` that come without facts.
-_UNSEEN = {
+UNSEEN = {
     "unknown": Entry(UNREADABLE, False, "Windows didn't answer"),
     "no-windows": Entry(UNREADABLE, False, "Linux can't start Windows programs here"),
     "not-wsl2": _NONE,
@@ -201,7 +201,7 @@ def code_entry(run, seen, repo_root, **where) -> Entry:
         An `Entry`.
     """
     if seen.facts is None:
-        return _UNSEEN[seen.state]
+        return UNSEEN[seen.state]
     for theirs, path in _settings(run, seen.facts):
         unreadable = Entry(UNREADABLE, False, f"{theirs} can't be read")
         if path is None:
@@ -337,15 +337,22 @@ def by_hand(repo_root, place, *, remove_only=False, **where) -> list[str]:
     lines = [_REMOVE]
     if place is not None and not remove_only:
         lines.append(_add(repo_root, place, **where))
-    return [" ".join(map(_quoted, ["claude", *line])) for line in lines]
+    return [" ".join(map(quoted, ["claude", *line])) for line in lines]
 
 
-def _quoted(word):
-    """A word as the Command Prompt takes it. It would cut an unquoted one at ``&``, too."""
+def quoted(word):
+    """A word as the Command Prompt takes it. It would cut an unquoted one at ``&``, too.
+
+    Args:
+        word: Any text.
+
+    Returns:
+        The word, in quotes where it needs them.
+    """
     if re.fullmatch(r"[\w./:=@+-]+", word, re.ASCII):
         return word
-    quoted = subprocess.list2cmdline([word])
-    return quoted if quoted.startswith('"') else f'"{quoted}"'
+    line = subprocess.list2cmdline([word])
+    return line if line.startswith('"') else f'"{line}"'
 
 
 def connect_shown(run, seen, repo_root, shown, *, adds=True, **where) -> tuple[str, Entry]:
@@ -546,7 +553,7 @@ def desktop_configs(run, seen, repo_root, **where) -> list[DesktopConfigFile]:
         if seen.state == "not-wsl2":
             return []
         path = PureWindowsPath(r"%APPDATA%\Claude") / _DESKTOP_FILE
-        return [DesktopConfigFile(path, _UNSEEN[seen.state], None, theirs=str(path))]
+        return [DesktopConfigFile(path, UNSEEN[seen.state], None, theirs=str(path))]
 
     def owner(spec, root):
         entry = judge(spec, root, seen.place, **where)
@@ -758,7 +765,7 @@ def find(run, seen, repo_root, **where) -> tuple[Found, Found]:
         A `Found` for each.
     """
     if seen.facts is None:
-        unsure = _UNSEEN[seen.state]
+        unsure = UNSEEN[seen.state]
         there = False if unsure is _NONE else None
         return Found(CODE, there, unsure), Found(DESKTOP, there, unsure)
     program = seen.facts.claude or seen.facts.claude_script
@@ -861,7 +868,7 @@ def silence_line(unseen, env=None) -> str:
         One line. It can hold ``[``, which rich takes for markup.
     """
     so = f"{unseen}, so I couldn't look for Claude there."
-    if unseen == _UNSEEN["no-windows"].says:
+    if unseen == UNSEEN["no-windows"].says:
         return (
             f"{so} WSL2 has a setting for that in /etc/wsl.conf: take away enabled=false under "
             f"[interop] and restart Windows. Then {later(env=env)}"
@@ -895,7 +902,7 @@ def offer(
     if seen.facts is None:
         if seen.state == "not-wsl2":
             return Offered(*_NOT_THERE)
-        says = _UNSEEN[seen.state].says
+        says = UNSEEN[seen.state].says
         _say(console, silence_line(says))
         return Offered(*_NOT_THERE, says)
     where = {"env": ctx.env, "home": home or ctx.home} if ctx else {"home": home}
@@ -1089,7 +1096,7 @@ def _found_later(run, repo_root, platform, where):
     seen = windows_side.look(run, platform=platform, env=where.get("env"))
     both = find(run, seen, repo_root, **where)
     if windows_side.silence(**windows_side.LOOK):
-        unknown = _UNSEEN["unknown"]
+        unknown = UNSEEN["unknown"]
         both = [
             replace(one, there=None, entry=unknown)
             if one.there and one.entry.whose == UNREADABLE
@@ -1161,7 +1168,7 @@ def refresh(run, repo_root, *, platform, on_stop=None, **where) -> Refreshed:
     if done not in ("failed", "by-hand"):
         return came_to("refreshed" if done == "registered" else done)
     if not changing and windows_side.silence(**windows_side.LOOK):
-        return came_to("unknown", _UNSEEN["unknown"].says)
+        return came_to("unknown", UNSEEN["unknown"].says)
     return came_to(done, before=code.entry, now=now)
 
 

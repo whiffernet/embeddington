@@ -59,6 +59,7 @@ class Box:
         repo, home, state: The clone, the home and the state folder, all in ``folder``.
         run: The `StrictRun`.
         deleted: The folders the uninstall wanted deleted, the clone's own handover included.
+        farewell: The lines that the handover prints once the clone is gone.
     """
 
     def __init__(self, folder, answers=None):
@@ -72,6 +73,7 @@ class Box:
         (self.state / ".cursor").write_text("abc\n")
         self.run = StrictRun({**READS, **(answers or {})})
         self.deleted = []
+        self.farewell = []
 
     def where(self, platform="linux"):
         """The keywords that keep `installer.uninstall` on this machine."""
@@ -92,9 +94,13 @@ class Box:
             list_databases=lambda: ["technology_kg", "_system"],
             input_fn=input_fn,
             rmtree=lambda place: self.deleted.append(str(place)),
-            execv=lambda _program, argv: self.deleted.append(argv[-1]),
+            execv=lambda _program, argv: self._hands_over(argv),
             mkstemp=lambda suffix="", prefix="": tempfile.mkstemp(suffix, prefix, self.folder),
         )
+
+    def _hands_over(self, argv):
+        _shell, _script, clone, *self.farewell = argv
+        self.deleted.append(clone)
 
     def files(self):
         """Every file there is, with its text."""

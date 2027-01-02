@@ -5,6 +5,8 @@ there is to list, taking an entry out, and what a person has to do by hand. An e
 it is `windows_claude.OURS` at that moment.
 """
 
+from pathlib import PureWindowsPath
+
 from rich.markup import escape
 
 from installer import ui, windows_claude, windows_side
@@ -17,6 +19,7 @@ _PROMPT = "In Windows, open Command Prompt and run:"
 _BY_HAND = "made by hand or by an older version"
 _STAYS = "it stays; how to remove it is at the end"
 _FILE = "claude_desktop_config.json"
+_COMMA = 'If that leaves a comma right before a "}", delete the comma too.'
 DESKTOP_QUESTION = f"Take {NAME} out of {DESKTOP}?"
 
 
@@ -50,6 +53,7 @@ class OnWindows:
         # What the last lines are about: whether Claude Code's entry is left, and in which files.
         self._code_left = self._code.whose == OURS and not self._can_change_code
         self._files_left, self._failed = [], set()
+        self._clone_goes = self._unattended = False
         self.unseen = self._unseen()
 
     def _read(self):
@@ -73,14 +77,14 @@ class OnWindows:
             f"To look, open Command Prompt in Windows and run `claude mcp get {NAME}`. If it names "
             f"{ours}, remove it with `{self._line()}`."
         )
-        in_file = f'an "{NAME}" entry that names {ours}, delete that entry.'
+        in_file = f'an "{NAME}" entry that names {ours}, delete that entry. {_COMMA}'
         there = f"If Claude Desktop's {_FILE} there has {in_file}"
         if self._seen.facts is None:
             return [f"{may}{self._code.says}. {look} {there}"] if self._wsl2 else []
         unread = [file for file in self._files if file.entry.whose == UNREADABLE and file.plan]
         code_unread = self._code.whose == UNREADABLE
         if (unread or code_unread) and windows_side.silence(**windows_side.LOOK):
-            said = [f"{may}{windows_claude._UNSEEN['unknown'].says}. {look} {there}"]
+            said = [f"{may}{windows_claude.UNSEEN['unknown'].says}. {look} {there}"]
         else:
             said = [f"{may}{self._code.says}. {look}"] if code_unread else []
             said += [
@@ -104,7 +108,7 @@ class OnWindows:
             rows.append((CODE_KEY, f"{NAME} in {CODE}", detail, kind))
         elif self._made_by_hand(self._code):
             rows.append((f"{CODE_KEY}-by-hand", f"{NAME} in {CODE}, {_BY_HAND}", _STAYS, "info"))
-        ours = [str(file.path) for file in self._files if file.entry.whose == OURS]
+        ours = [file.theirs for file in self._files if file.entry.whose == OURS]
         if ours:
             rows.append((DESKTOP_KEY, f"{NAME} in {DESKTOP}", ", ".join(ours), "safe"))
         if any(self._made_by_hand(file.entry) for file in self._files):
@@ -130,7 +134,7 @@ class OnWindows:
         Args:
             console: rich Console.
         """
-        files = [str(file.path) for file in self._files if file.theirs in self._shown]
+        files = [file.theirs for file in self._files if file.theirs in self._shown]
         which = "this file" if len(files) == 1 else "these files"
         display.say(
             console,
@@ -180,7 +184,8 @@ class OnWindows:
         except SetupError as err:
             ui.show_error(console, err)
         for backup in saved:
-            display.say(console, f"Claude Desktop's settings as they were are saved as {backup}.")
+            kept = self._as_windows_names(backup)
+            display.say(console, f"Claude Desktop's settings as they were are saved as {kept}.")
         self._files = windows_claude.desktop_configs(*what, **self._where)
         shown = [file for file in self._files if file.theirs in self._shown]
         self._files_left = [file for file in shown if file.entry.whose in (OURS, UNREADABLE)]
@@ -201,8 +206,25 @@ class OnWindows:
             )
         return None if changed and not saved else True
 
+    def _as_windows_names(self, backup):
+        """A backup's name in Windows, or the one in Linux when it is beside no file we know."""
+        for file in self._files:
+            if file.path.parent == backup.parent:
+                return PureWindowsPath(file.theirs).with_name(backup.name)
+        return backup
+
+    def clone_goes(self):
+        """The folder is about to be deleted: what was kept of ours leads nowhere from then on."""
+        self._clone_goes = True
+        self._code_left = self._code_left or self._code.whose == OURS
+        known = {file.theirs for file in self._files_left}
+        self._files_left += [
+            file for file in self._files if file.entry.whose == OURS and file.theirs not in known
+        ]
+
     def keep_desktop(self):
         """Leave Claude Desktop to the person: nobody is there to say yes."""
+        self._unattended = True
         self._files_left = [file for file in self._files if file.entry.whose == OURS]
 
     @staticmethod
@@ -249,11 +271,14 @@ class OnWindows:
         return lines
 
     def _still(self, name):
-        may = "may still have" if name in self._failed else "still has"
-        why = ""
-        if name == DESKTOP and name not in self._failed:
-            why = " An uninstall with --yes doesn't change its settings, so remove it there:"
-        return f"{name} {may} embeddington.{why}"
+        if name in self._failed:
+            return f"{name} may still have embeddington. To take it out:"
+        why = " To take it out:"
+        if self._clone_goes:
+            why = " The entry leads nowhere now, because its folder is gone. To take it out:"
+        if name == DESKTOP and self._unattended:
+            why = " An uninstall with --yes doesn't change its settings. To take it out:"
+        return f"{name} still has embeddington.{why}"
 
     @staticmethod
     def _foreign(name):
@@ -265,25 +290,45 @@ class OnWindows:
             "In Windows, quit Claude Desktop completely, also its icon next to the clock.",
             *(
                 f'In {file.theirs}, delete the "{NAME}" entry inside "mcpServers" and leave the '
-                "rest of the file as it is."
+                f"rest of the file as it is. {_COMMA}"
                 for file in files
             ),
             "Open Claude Desktop again.",
         ]
         return [f"  {number}. {step}" for number, step in enumerate(steps, 1)]
 
-    def system_lines(self):
-        """How a person removes the Linux system itself, for what the uninstall doesn't touch.
+    def system_lines(self, *, something_left):
+        """What to know before removing the Linux system itself. It belongs after everything else.
+
+        Who follows the screen from top to bottom ends this terminal with it.
+
+        Args:
+            something_left: Whether the uninstall has said anything that a person has to do.
 
         Returns:
-            Lines to print as they are. Empty outside WSL2.
+            Lines to print as they are, the command last. Empty outside WSL2.
         """
         if not self._wsl2:
             return []
-        name = windows_claude._quoted(self._system) if self._system else "<system>"
-        which = "" if self._system else " `wsl --list` shows the name to put for <system>."
+        lines = [
+            "",
+            "Your Linux in Windows (WSL2) stays too. Most people leave it alone.",
+            "Removing it deletes everything in this Linux: also what this uninstall kept, and "
+            "everything that has nothing to do with embeddington. Windows doesn't ask first, and "
+            "it can't be undone.",
+        ]
+        if something_left:
+            lines.append("First do what is left to do above.")
+        if not self._system:
+            return [
+                *lines,
+                "I couldn't find out its name, and a wrong name deletes another Linux. Open this "
+                "Linux from Windows' Start menu and run `echo $WSL_DISTRO_NAME` there: that is "
+                "its name. Then, in Windows' Command Prompt, `wsl --unregister` and the name "
+                "removes it. If you aren't sure, leave it.",
+            ]
         return [
-            "  • WSL2 and Linux. To remove this Linux system too, open Command Prompt in Windows "
-            f"and run the line below. It deletes everything in it, also your own files.{which}",
-            f"      wsl --unregister {name}",
+            *lines,
+            "If you still want to remove it, open Command Prompt in Windows and run:",
+            f"  wsl --unregister {windows_claude.quoted(self._system)}",
         ]

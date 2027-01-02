@@ -194,7 +194,7 @@ them in Windows:
   from the Microsoft Store and the file isn't there, look in `%LOCALAPPDATA%\Packages`, in the folder
   that starts with `Claude_`, under `LocalCache\Roaming\Claude`. Inside `"mcpServers"`, delete
   the `"embeddington-local"` entry if it names the system you removed, and leave the rest as it is.
-  Then open Claude Desktop again.
+  If that leaves a comma right before a `}`, delete the comma too. Then open Claude Desktop again.
 
 The same works when the uninstall says that Claude on Windows may still have `embeddington-local`.
 

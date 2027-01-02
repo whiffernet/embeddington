@@ -323,10 +323,9 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 - `embeddington uninstall` (`--yes`, `--really-delete-data`): remove embeddington, asking
   about each item. **Uninstall…** on the app's Paths tab starts it too. With `--yes` it
   removes these without asking: the daily-update crontab line (on a Mac, its launchd agent
-  too; on WSL2, its task in Windows), the Claude MCP registration, on WSL2 its entry in Claude Code
-  on Windows, the `embeddington` command (not the PATH lines in
-  your shell profile, which you delete by hand), the containers, the embed_models volume
-  and the state directory. Deleting your data needs a typed word; unattended, only
+  too; on WSL2, its task in Windows), the Claude MCP registration, on WSL2 its entry in Claude
+  Code on Windows, the `embeddington` command (not the PATH lines in your shell profile, which
+  you delete by hand), the containers, the embed_models volume and the state directory. Deleting your data needs a typed word; unattended, only
   `--yes --really-delete-data` together deletes the data volumes and the clone (a clone
   with local changes, or with edits in git's stash, is kept). It deletes the data volumes only
   when your container runtime listed them and it could look into each database that has one,
@@ -336,12 +335,14 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   uninstall; it says why, and what to do. If the data volumes can't be removed, the state
   directory, the command and the clone stay. Without data volumes, everything else goes, unless
   something still answers on a database's port: another container runtime may hold your data
-  then, so the same things stay. The nightly update and the Claude registrations are removed in
-  every case. On WSL2, only this install's entries in Claude on Windows are removed, and those of
-  this Linux user whose folder is gone. Claude Desktop's settings on Windows change only when you
-  say yes: with `--yes` you get the steps to do it yourself. You get them too when something
-  couldn't be removed or looked at ([by hand](troubleshooting.md#claude-on-windows-left)). It exits 0 also when it kept something: the receipt says what was kept. When your
-  container runtime doesn't list its volumes within 30 seconds, `--yes` keeps all of them.
+  then, so the same things stay. The nightly update and the registration in Claude Code in Linux
+  are removed in every case. On WSL2, only this install's entries in Claude on Windows are
+  removed, and those of this Linux user whose folder is gone. Claude Desktop's settings on Windows
+  change only when you say yes: with `--yes` you get the steps to do it yourself. You get them too
+  when something couldn't be removed or looked at, as with a Claude Code on Windows that came from
+  npm ([by hand](troubleshooting.md#claude-on-windows-left)). It exits 0 also when it kept
+  something: the receipt says what was kept. When your container runtime doesn't list its volumes
+  within 30 seconds, `--yes` keeps all of them.
   While an install, an update or another change is running, it removes nothing, with or without
   `--yes`: it stops with [EMB-94](troubleshooting.md#emb-94) and exits 1. It looks before it
   asks anything and again right before it removes the first item.

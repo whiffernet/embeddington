@@ -15,7 +15,7 @@ from rich.console import Console
 
 from installer import cli, uninstall, windows_claude, windows_side
 from installer.engine.context import EngineContext
-from installer.runner import RunResult
+from installer.runner import RunResult, TimeoutExpired
 from installer.windows_side import Place
 from tests.installer.test_windows_claude import CANARY, NAME, PROFILE, keep
 from tests.installer.test_windows_offer import (  # noqa: F401
@@ -35,6 +35,10 @@ ASK_DESKTOP = f"Take {NAME} out of Claude Desktop on Windows?"
 REMOVE = f"claude mcp remove {NAME} -s user"
 MAY = "Claude on Windows may still have"
 GONE = "/home/me/old place/embeddington"
+CLONE = "the clone"
+FILE_THERE = rf"{DESKTOP_DIR}\claude_desktop_config.json"
+UNREGISTER = "  wsl --unregister Ubuntu-24.04"
+NOWHERE = "leads nowhere now"
 TAKEN_OUT = "windows_claude_taken_out"
 
 # The real steps of the commands. `nothing_real` refuses them from here on.
@@ -99,6 +103,8 @@ class Pc(Box):
 
         def read():
             asked = console.file.getvalue().splitlines()[-1]
+            if "Delete the clone" in console.file.getvalue()[-400:] and CLONE in yes:
+                return "delete"
             if not any(part in asked for part in yes):
                 return "n"
             if left[0]:
@@ -108,7 +114,7 @@ class Pc(Box):
 
         assert self.uninstall(console, unattended, really, read, platform) == 0
         assert self.linux.strangers == []
-        said = console.file.getvalue()
+        said = console.file.getvalue() + "".join(f"{row}\n" for row in self.farewell)
         assert CANARY not in said
         return said
 
@@ -140,12 +146,13 @@ def test_both_entries_are_listed_and_go_after_a_yes(pc):
     assert pc.windows.desktop_entry() is None
     assert "other" in json.loads(pc.windows.file.read_text())["mcpServers"]
     [backup] = backups(pc)
-    assert backup.read_bytes() == before and str(backup) in said
+    assert backup.read_bytes() == before and rf"{DESKTOP_DIR}\{backup.name}" in said
+    assert "If Claude Desktop is open, quit it completely" in said
     removed = line(said, "Removed:")
     assert CODE in removed and DESKTOP in removed and "still has" not in said
     listed = said.split("Remove the")[0]
     assert f"{NAME} in Claude Code on Windows  (Ubuntu-24.04, user tester, {pc.repo})" in listed
-    assert str(pc.windows.file) in listed
+    assert FILE_THERE in listed and str(pc.windows.file) not in said
 
 
 def test_they_come_right_after_the_registration_in_linux(tmp_path):
@@ -172,7 +179,7 @@ def test_enter_and_no_change_nothing(pc):
 def test_the_file_is_named_before_the_question_about_it(pc):
     said = pc.go()
     before = said.split(ASK_DESKTOP)[0].split(ASK_CODE)[1]
-    assert str(pc.windows.file) in before and "copy" in before
+    assert FILE_THERE in before and "copy" in before
 
 
 def test_an_entry_whose_folder_is_gone_is_ours_too(tmp_path):
@@ -282,6 +289,19 @@ def test_what_could_not_be_looked_at_is_said_with_the_reason(pc, why, reasons):
     said = pc.go(unattended=True)
     assert all(text in said for text in lines)  # whole, so that the command can be copied
     assert "containers" in line(said, "Removed:") and "windows" not in line(said, "Removed:")
+
+
+def test_a_windows_that_goes_silent_while_the_files_are_read_is_no_broken_file(pc):
+    there = pc.run
+
+    def run(cmd, **how):
+        if cmd[:2] == ["wslpath", "-u"]:
+            raise TimeoutExpired(cmd, 30)
+        return there(cmd, **how)
+
+    pc.run = run
+    [text] = [text for text in pc.survey().unseen if MAY in text]
+    assert "Windows didn't answer" in text and "can't be read" not in text
 
 
 def test_a_silent_windows_is_waited_for_once(pc):
@@ -467,21 +487,90 @@ def test_the_note_stays_when_the_entry_may_be_there(pc, why):
 
 
 def test_wsl2_and_linux_stay_and_it_says_how_to_remove_them(pc):
-    end = pc.go().split("Deliberately not touched")[1]
-    assert "WSL2 and Linux" in end and "wsl --unregister Ubuntu-24.04\n" in end
-    assert "deletes everything" in end
+    said = pc.go()
+    assert "WSL2 and Linux" in said.split("Deliberately not touched")[1]
+    note = said[said.index("Most people leave") :]
+    for part in (
+        "deletes everything in this Linux",
+        "what this uninstall kept",
+        "nothing to do with embeddington",
+        "Windows doesn't ask first",
+        "can't be undone",
+    ):
+        assert part in note and note.index(part) < note.index(UNREGISTER)
+
+
+@pytest.mark.parametrize(
+    "how",
+    ["--yes", "--yes with the data", "a person", "a deleted clone", "npm", "failed", "by hand"],
+)
+def test_the_way_to_remove_linux_is_the_very_last_thing(tmp_path, how):
+    """Who goes from top to bottom would end this terminal before the steps are done."""
+    pc = Pc(tmp_path, script=how == "npm").connect()
+    if how == "failed":
+        pc.windows.ends = RunResult(1, "", "no")
+    if how == "by hand":
+        entry = {"command": "/py", "args": [str(pc.repo / "mcp" / "server.py")]}
+        pc.windows.write({"mcpServers": {NAME: entry}})
+    said = pc.go(
+        [ASK_CODE, CLONE] if how == "a deleted clone" else [ASK_CODE],
+        unattended=how.startswith("--yes"),
+        really=how.endswith("data"),
+    )
+    assert said.splitlines()[-1] == UNREGISTER and said.count("--unregister") == 1
+    above, note = said.split("Most people leave")
+    assert ("First do what is left to do above" in note) is (how != "a person")
+    if how != "a person":
+        assert "To take it out" in above or "remove it" in above or REMOVE in above
+    assert "Clone kept" not in note and "Handing off" not in note
+
+
+def test_what_wasnt_looked_at_comes_before_linux_too(pc):
+    not_seen(pc, "unreadable")
+    assert "First do what is left to do above" in pc.go()
 
 
 def test_the_systems_name_is_known_though_windows_is_silent(pc):
     pc.windows.silent()
-    assert "wsl --unregister Ubuntu-24.04\n" in pc.go()
+    assert pc.go().splitlines()[-1] == UNREGISTER
 
 
-def test_without_a_name_it_says_where_to_find_it(pc, monkeypatch):
+def test_without_a_name_there_is_no_command_to_copy(pc, monkeypatch):
     monkeypatch.setattr(pc, "where", lambda platform="wsl2": Box.where(pc, platform))
     pc.windows.silent()
-    said = pc.go()
-    assert "wsl --unregister <system>\n" in said and "wsl --list" in said
+    note = pc.go().split("Most people leave")[1]
+    assert "<system>" not in note and not any(
+        row.strip().startswith("wsl") for row in note.splitlines()
+    )
+    assert "echo $WSL_DISTRO_NAME" in note and "wrong name deletes another Linux" in note
+
+
+# --- entries that were kept though the folder goes -----------------------------------------
+
+
+def test_a_no_and_a_deleted_folder_end_in_how_to_take_the_entries_out(pc):
+    said = pc.go([CLONE])
+    assert pc.deleted == [str(pc.repo)] and pc.windows.verbs() == []
+    end = said.split("Receipt")[1]
+    assert end.count(NOWHERE) == 2 and "--yes" not in end
+    assert f"  {REMOVE}\n" in end and FILE_THERE in end
+
+
+def test_only_what_is_left_is_told(pc):
+    end = pc.go([ASK_CODE, CLONE]).split("Receipt")[1]
+    assert end.count(NOWHERE) == 1 and REMOVE not in end and FILE_THERE in end
+
+
+def test_a_no_alone_needs_no_steps(pc):
+    end = pc.go().split("Receipt")[1]
+    assert NOWHERE not in end and REMOVE not in end
+
+
+def test_the_steps_keep_the_file_whole(pc):
+    """Without the last of several entries, the comma before it would break the file."""
+    assert "comma" in pc.go(unattended=True).split("still has")[1]
+    not_seen(pc, "unreadable")
+    assert "comma" in pc.survey().unseen[-1]
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
@@ -522,6 +611,7 @@ def test_what_to_do_by_hand_is_in_the_docs():
     docs = (root / "docs" / "troubleshooting.md").read_text("utf-8")
     section = docs.split('<a id="claude-on-windows-left"></a>')[1].split("<a id=")[0]
     [remove] = windows_claude.by_hand("/emb", Place("x", "y"), remove_only=True)
+    assert "comma" in section
     assert remove in section and "claude_desktop_config.json" in section and NAME in section
 
 
