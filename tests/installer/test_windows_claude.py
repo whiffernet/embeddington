@@ -1,11 +1,15 @@
-"""windows_claude.py: Claude Code's entry in Windows. Windows and its claude.exe are played."""
+"""windows_claude.py: the entries of both Claudes in Windows. Windows itself is played."""
 
 import json
-from pathlib import Path
+import os
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
 
 import pytest
 
 from installer import runner, windows_claude
+from installer.errors import SetupError
 from installer.runner import RunResult, TimeoutExpired
 from installer.windows_claude import (
     ABSENT,
@@ -16,8 +20,12 @@ from installer.windows_claude import (
     by_hand,
     code_entry,
     connect_code,
+    desktop_entries,
+    desktop_entry,
+    desktop_files,
     judge,
     remove_code,
+    remove_desktop,
     words,
 )
 from installer.windows_side import Facts, Place, Seen
@@ -535,3 +543,137 @@ def test_the_name_is_the_one_claude_code_inside_uses():
     from installer import claude_step
 
     assert windows_claude.NAME == claude_step.USER_SCOPE_NAME == NAME
+
+
+# --- Claude Desktop's files ----------------------------------------------------------------
+
+NOW = datetime(2027, 1, 2, 12, 0, tzinfo=timezone.utc)
+ROAMING = rf"{PROFILE}\AppData\Roaming\Claude"
+STORE = rf"{PROFILE}\AppData\Local\Packages\Claude_x\LocalCache\Roaming\Claude"
+FILE = "claude_desktop_config.json"
+OTHER_SPEC = {"command": "npx", "env": {"TOKEN": CANARY}}
+
+
+def with_desktop(tmp_path, *folders, unseen=()):
+    """A `Pc` with Claude Desktop's ``folders``, and their files in Linux."""
+    pc = Pc(tmp_path)
+    for number, folder in enumerate(folders):
+        pc.drives[folder] = tmp_path / "c" / f"desktop {number}"
+        pc.drives[folder].mkdir()
+    facts = replace(pc.seen.facts, desktop_dirs=folders, desktop_unseen=tuple(unseen))
+    pc.seen = Seen("there", facts, HERE)
+    return pc, *(pc.drives[folder] / FILE for folder in folders)
+
+
+def keep(path, entry=None, **top):
+    """Write Claude Desktop's file, with another server and ``entry`` in it."""
+    servers = {"other": OTHER_SPEC} | ({NAME: entry} if entry is not None else {})
+    path.write_text(json.dumps({**top, "mcpServers": servers}), encoding="utf-8")
+    return path.read_bytes()
+
+
+def whose(pc, clone):
+    return [entry.whose for _path, entry in desktop_entries(pc, pc.seen, clone, **HOW)]
+
+
+def test_the_entry_has_no_env(clone):
+    assert desktop_entry(clone, HERE, **HOW) == {
+        "command": "wsl.exe",
+        "args": words(clone, HERE, **HOW)[1:],
+    }
+
+
+def test_each_folder_has_its_file(tmp_path):
+    pc, *files = with_desktop(tmp_path, ROAMING, STORE)
+    assert desktop_files(pc, pc.seen) == files and not any(path.exists() for path in files)
+
+
+def test_every_file_has_its_own_entry(tmp_path, clone):
+    pc, one, two = with_desktop(tmp_path, ROAMING, STORE)
+    keep(one, desktop_entry(clone, HERE, **HOW))
+    keep(two, spec(clone, distro="Debian"))
+    [(path, first), (_, second)] = desktop_entries(pc, pc.seen, clone, **HOW)
+    assert path == one and first.whose == OURS and first.right
+    assert second.whose == OTHER and "Debian" in second.says
+    two.unlink()
+    assert whose(pc, clone) == [OURS, ABSENT]
+
+
+@pytest.mark.parametrize("bad", [b"{ no", b"[]", b'{"mcpServers": 1}', b"\xff\xfe{\x00}\x00"])
+def test_a_file_that_cannot_be_read_is_named(tmp_path, clone, bad):
+    pc, path = with_desktop(tmp_path, ROAMING)
+    path.write_bytes(bad)
+    [(_, entry)] = desktop_entries(pc, pc.seen, clone, **HOW)
+    assert entry.whose == UNREADABLE and str(path) in entry.says
+    assert remove_desktop(pc, pc.seen, clone, now=NOW, **HOW) == []
+    assert path.read_bytes() == bad
+
+
+@pytest.mark.parametrize("how", ["no folder", "no name", "a broken link"])
+def test_what_linux_cannot_see_isnt_an_absent_entry(tmp_path, clone, how):
+    pc, path = with_desktop(tmp_path, ROAMING)
+    if how == "no folder":
+        path.parent.rmdir()
+    elif how == "no name":
+        del pc.drives[ROAMING]
+    else:
+        path.symlink_to(tmp_path / "gone")
+    [(named, entry)] = desktop_entries(pc, pc.seen, clone, **HOW)
+    assert entry.whose == UNREADABLE and named.name == FILE and str(named) in entry.says
+
+
+def test_a_folder_on_a_server_is_named_and_never_touched(tmp_path, clone):
+    server = r"\\files\anna\Claude"
+    pc, path = with_desktop(tmp_path, STORE, unseen=[server])
+    rows = desktop_entries(pc, pc.seen, clone, **HOW)
+    assert [entry.whose for _, entry in rows] == [ABSENT, UNREADABLE]
+    assert str(rows[1][0]) == server and server in rows[1][1].says
+    assert not hasattr(rows[1][0], "open")  # so nobody can look by accident
+    assert desktop_files(pc, pc.seen) == [path]
+    assert not any(server in word for cmd, _ in pc.calls for word in cmd)
+
+
+@pytest.mark.parametrize("state, count", [("unknown", 1), ("no-windows", 1), ("not-wsl2", 0)])
+def test_silence_is_no_missing_claude_desktop(clone, state, count):
+    seen, calls = Seen(state, None, None), []
+    rows = desktop_entries(calls.append, seen, clone, **HOW)
+    assert [entry.whose for _, entry in rows] == [UNREADABLE] * count
+    assert all(entry.says and not isinstance(path, PurePosixPath) for path, entry in rows)
+    assert desktop_files(calls.append, seen) == []
+    assert remove_desktop(calls.append, seen, clone, now=NOW, **HOW) == [] == calls
+
+
+def test_without_claude_desktop_there_are_no_entries(tmp_path, clone):
+    [pc] = with_desktop(tmp_path)
+    assert desktop_entries(pc, pc.seen, clone, **HOW) == []
+
+
+def test_only_ours_is_removed_and_each_file_is_saved(tmp_path, clone):
+    pc, one, two = with_desktop(tmp_path, ROAMING, STORE)
+    before = keep(one, desktop_entry(clone, HERE, **HOW), theme="dark")
+    others = keep(two, spec(clone, distro="Debian"))
+    [backup] = remove_desktop(pc, pc.seen, clone, now=NOW, **HOW)
+    assert backup.parent == one.parent and backup.read_bytes() == before
+    assert json.loads(one.read_text()) == {"theme": "dark", "mcpServers": {"other": OTHER_SPEC}}
+    assert two.read_bytes() == others
+    assert remove_desktop(pc, pc.seen, clone, now=NOW, **HOW) == []
+
+
+def test_a_removal_that_stops_halfway_says_what_was_done(tmp_path, clone, monkeypatch):
+    pc, one, two = with_desktop(tmp_path, ROAMING, STORE)
+    for path in (one, two):
+        before = keep(path, desktop_entry(clone, HERE, **HOW))
+    real = os.replace
+
+    def in_use(src, dst):
+        if Path(dst) == two:
+            raise PermissionError("in use")
+        real(src, dst)
+
+    monkeypatch.setattr(os, "replace", in_use)
+    with pytest.raises(SetupError) as exc:
+        remove_desktop(pc, pc.seen, clone, now=NOW, **HOW)
+    said = exc.value.friendly
+    assert said.index(str(two)) < said.index("already changed") < said.rindex(str(one))
+    assert two.read_bytes() == before and NAME not in json.loads(one.read_text())["mcpServers"]
+    assert CANARY not in said + exc.value.fix

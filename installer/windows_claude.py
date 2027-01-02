@@ -1,8 +1,9 @@
-"""embeddington's entry in Claude Code on Windows, seen and changed from inside WSL2.
+"""embeddington's entries in Claude Code and Claude Desktop on Windows, from inside WSL2.
 
-Claude Code there starts the server through ``wsl.exe``. Its settings are read from their file,
+Both start the server through ``wsl.exe``. Claude Code's settings are read from their file,
 because ``claude mcp get`` starts the server to answer, which takes up to half a minute. They
-are changed only by its own ``claude.exe``.
+are changed only by its own ``claude.exe``. Claude Desktop has no such program: its file is
+written here, and only ever after a person's yes.
 
 Nothing here raises for a Windows that doesn't answer, and nothing prints.
 """
@@ -12,10 +13,11 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePath, PureWindowsPath
 
-from installer import mcp_env
+from installer import desktop, mcp_env
 from installer.desktop import DESKTOP_KEY as NAME
+from installer.errors import SetupError
 from installer.mcp_clients import is_gone, same_folder
 from installer.runner import TimeoutExpired
 from installer.windows_side import to_linux
@@ -318,3 +320,204 @@ def _quoted(word):
         return word
     quoted = subprocess.list2cmdline([word])
     return quoted if quoted.startswith('"') else f'"{quoted}"'
+
+
+# --- Claude Desktop ------------------------------------------------------------------------
+
+_DESKTOP_FILE = desktop.CONFIG_RELPATH.name
+
+
+@dataclass(frozen=True)
+class DesktopConfigFile:
+    """One file, or one folder, that Claude Desktop on Windows may read our entry from.
+
+    Attributes:
+        path: The file as Linux finds it. A `PureWindowsPath`, which can't be opened by mistake,
+            where Linux has no name for it or where it isn't to be touched.
+        entry: Our `Entry` in it.
+        plan: The `desktop.MergePlan` that makes the entry right. None for what wasn't looked
+            into: a folder in ``Facts.desktop_unseen``, or a Windows that didn't answer.
+    """
+
+    path: PurePath
+    entry: Entry
+    plan: desktop.MergePlan | None
+
+
+def desktop_entry(repo_root, place, **where) -> dict:
+    """The entry that Claude Desktop on Windows gets.
+
+    Args:
+        repo_root: The clone root.
+        place: This system's `windows_side.Place`.
+        **where: ``env`` and ``home``, as for `words`.
+
+    Returns:
+        ``{"command": "wsl.exe", "args": [...]}``.
+    """
+    command, *args = words(repo_root, place, **where)
+    return {"command": command, "args": args}
+
+
+def _desktop_places(run, seen):
+    """Claude Desktop's file in each of its folders, or None for it: ``(folder, path)``."""
+    for folder in seen.facts.desktop_dirs if seen.facts else ():
+        here = to_linux(run, folder)
+        yield folder, here and here / _DESKTOP_FILE
+
+
+def desktop_files(run, seen) -> list[Path]:
+    """Claude Desktop's config files that Linux has a name for. They may not exist.
+
+    None doesn't mean that Claude Desktop isn't installed: `desktop_entries` tells.
+
+    Args:
+        run: runner.run-compatible callable.
+        seen: What `windows_side.look` came to.
+
+    Returns:
+        ``claude_desktop_config.json`` in each of ``Facts.desktop_dirs``.
+    """
+    return [path for _folder, path in _desktop_places(run, seen) if path]
+
+
+def _planned(path, spec, repo_root, owner):
+    """The plan for one file, where "it isn't there" is only said of a folder that is."""
+    text, error = desktop._read_config(path)
+    if text is None and not error and (_may_be_in_windows(path) or is_gone(path.parent)):
+        error = "can't be read"
+    if error:
+        return desktop.MergePlan(False, "", "", False, [], error)
+    return desktop.plan_config_merge(text, spec, repo_root, owner=owner)
+
+
+def desktop_configs(run, seen, repo_root, **where) -> list[DesktopConfigFile]:
+    """Everything that is known about our entry in Claude Desktop on Windows. Changes nothing.
+
+    Args:
+        run: runner.run-compatible callable.
+        seen: What `windows_side.look` came to.
+        repo_root: The clone root.
+        **where: ``env`` and ``home``, as for `words`.
+
+    Returns:
+        First one for each of ``Facts.desktop_dirs``, then one for each of
+        ``Facts.desktop_unseen``. Without facts a single one that says why. So it is empty only
+        when Claude Desktop isn't installed in Windows, or for "not-wsl2".
+    """
+    if seen.facts is None:
+        if seen.state == "not-wsl2":
+            return []
+        path = PureWindowsPath(r"%APPDATA%\Claude") / _DESKTOP_FILE
+        return [DesktopConfigFile(path, _UNSEEN[seen.state], None)]
+
+    def owner(spec, root):
+        entry = judge(spec, root, seen.place, **where)
+        whose = desktop.ANOTHER_INSTALL if entry.whose == OTHER else desktop.THIS_INSTALL
+        return desktop.ConfigEntry(whose, entry.says)
+
+    found = []
+    for folder, path in _desktop_places(run, seen):
+        if path is None:
+            path = PureWindowsPath(folder) / _DESKTOP_FILE
+            plan = desktop.MergePlan(False, "", "", False, [], "can't be read from Linux")
+        else:
+            ours = desktop_entry(repo_root, seen.place, **where)
+            plan = _planned(path, ours, repo_root, owner)
+        if plan.ok:
+            spec = desktop._load(plan.before).get("mcpServers", {}).get(NAME)
+            entry = judge(spec, repo_root, seen.place, **where)
+        else:
+            entry = Entry(UNREADABLE, False, f"{path} {plan.reason}")
+        found.append(DesktopConfigFile(path, entry, plan))
+    for folder in seen.facts.desktop_unseen:
+        says = f"{folder} isn't on a drive of this PC, so I didn't look there"
+        unseen = Entry(UNREADABLE, False, says)
+        found.append(DesktopConfigFile(PureWindowsPath(folder), unseen, None))
+    return found
+
+
+def desktop_entries(run, seen, repo_root, **where) -> list[tuple[PurePath, Entry]]:
+    """Our entry in each of Claude Desktop's files on Windows. Changes nothing.
+
+    Args:
+        run: runner.run-compatible callable.
+        seen: What `windows_side.look` came to.
+        repo_root: The clone root.
+        **where: ``env`` and ``home``, as for `words`.
+
+    Returns:
+        ``(path, entry)`` for each of `desktop_configs`. ABSENT is a file that has no entry of
+        our name, or isn't there though its folder is. What can't be read or wasn't looked into
+        is UNREADABLE, and its path may be a `PureWindowsPath`. An empty list means that Claude
+        Desktop isn't installed in Windows.
+    """
+    configs = desktop_configs(run, seen, repo_root, **where)
+    return [(config.path, config.entry) for config in configs]
+
+
+def write_desktop(changes, *, now, doing, again=None) -> list[Path | None]:
+    """Write planned changes to Claude Desktop's files on Windows, each with a backup.
+
+    Args:
+        changes: ``(path, plan)`` for each file, every plan ``ok``.
+        now: Aware datetime for the backups' names.
+        doing: What is done, in front of the file's name: "add embeddington to".
+        again: The command that tries it again, for the error.
+
+    Returns:
+        Each file's backup, None for one that didn't exist.
+
+    Raises:
+        SetupError: EMB-82 when one couldn't be written. It names that file, which wasn't changed,
+            and those that were changed before it.
+    """
+    made = []
+    for path, plan in changes:
+        backup = None
+        try:
+            backup = desktop._backup_path(path, now)
+            made.append(desktop.apply_config_merge(path, plan, now=now, on_windows=True))
+        except (OSError, ValueError) as exc:
+            said = [
+                f"Couldn't {doing} {path}: {exc.__class__.__name__}. That file was not changed."
+            ]
+            if backup and os.path.exists(backup):
+                said.append(f"Your original is also saved as {backup}.")
+            for (written, _plan), saved in zip(changes, made, strict=False):
+                kept = f"; its original is saved as {saved}" if saved else ""
+                said.append(f"{written} was already changed{kept}.")
+            raise SetupError(
+                "EMB-82",
+                " ".join(said),
+                "Quit Claude Desktop in Windows completely, also its icon next to the clock, and "
+                f"make sure you can write {path}. Then try again.",
+                fix_command=again,
+            ) from exc
+    return made
+
+
+def remove_desktop(run, seen, repo_root, *, now, **where) -> list[Path]:
+    """Take our entry out of Claude Desktop's files on Windows, where it is OURS.
+
+    Only for after a person's yes. What can't be read stays as it is: `desktop_entries` names it.
+
+    Args:
+        run: runner.run-compatible callable.
+        seen: What `windows_side.look` came to.
+        repo_root: The clone root.
+        now: Aware datetime for the backups' names.
+        **where: ``env`` and ``home``, as for `words`.
+
+    Returns:
+        The backup of each file that was changed.
+
+    Raises:
+        SetupError: As `write_desktop`.
+    """
+    ours = [
+        (config.path, desktop.plan_config_removal(config.plan.before))
+        for config in desktop_configs(run, seen, repo_root, **where)
+        if config.entry.whose == OURS
+    ]
+    return write_desktop(ours, now=now, doing="take embeddington out of")
