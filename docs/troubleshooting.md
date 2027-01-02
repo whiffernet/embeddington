@@ -97,6 +97,9 @@ try). You do **not** need to restart Claude. The server re-checks at most once e
 seconds (`EMBEDDINGTON_LIMITED_REPROBE_SECONDS`, kept between 15 and 30), so a running
 Claude recovers on the first question asked about 20 to 30 seconds after the stack is up.
 
+**Claude on Windows, after a break?** WSL2 had stopped, and the databases are still starting. Wait a
+little and ask again. [Why, and how to keep it running](configuration.md#wsl2-stops-when-nothing-uses-it).
+
 To see what is down, run `embeddington status`: it shows Docker, then Qdrant, Arango and
 embed each as up or down, whether the graph is populated, and arrow lines with the next
 command to run. Ask Claude to call `embeddington_status` for the same picture from inside
@@ -141,7 +144,12 @@ this repo ships. It works only there, and Claude Code asks before it uses it. If
 list` says `Pending approval`, run `claude` there and accept, or run
 `claude mcp reset-project-choices` to be asked again.
 
-**Claude Desktop (macOS)** has no `/mcp`. Look in Settings > Extensions, or in Settings >
+**Claude on Windows, with embeddington in WSL2,** needs an entry of its own, and so does Claude Code
+inside Linux. `embeddington status` in your Linux terminal has a line for each. Not registered? Run
+`embeddington-setup --repair` there and say yes to it. In Claude Desktop on Windows, look in Settings >
+Developer, and after a change quit it completely, also its icon next to the clock.
+
+**Claude Desktop on a Mac** has no `/mcp`. Look in Settings > Extensions, or in Settings >
 Developer if the installer used the config file. Not there? Run `embeddington-setup
 --desktop`, then quit Desktop fully (Cmd+Q) and open it again. If it's there but never
 connects, see [EMB-55](#emb-55).

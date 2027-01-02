@@ -162,6 +162,29 @@ ssh -N -L 6333:127.0.0.1:6333 -L 8529:127.0.0.1:8529 -L 8100:127.0.0.1:8100 you@
 - **A new key:** delete the line, then run `embeddington start`. Don't leave it blank: Qdrant
   then refuses everybody until `embeddington start` makes one.
 
+## WSL2 stops when nothing uses it
+
+Windows stops a Linux system about 15 seconds after the last program that used it has ended, and
+embeddington's databases stop with it. An open Claude on Windows that is connected to embeddington
+counts as a use. After a break, Claude starts the Linux system again by itself. Its first question
+then takes longer, because the databases have to start too. Until they answer, Claude may say that
+the stack isn't answering: ask again a little later. That is for a container runtime inside Linux;
+Docker Desktop and Rancher Desktop run on Windows, and have to be open there.
+
+If you want the databases to stay up, let Windows keep the Linux system running. It then also keeps
+the memory that they use. In Windows, press Windows+R, enter `notepad %UserProfile%\.wslconfig`, and
+add these lines, or only the second one if there is a `[general]` already:
+
+```ini
+[general]
+instanceIdleTimeout=-1
+```
+
+It counts from the next time WSL2 starts, and for every Linux system on the PC; restarting Windows
+is the simplest way. Take the line out to go back. An older WSL may not know the setting:
+`wsl --update` brings a newer one
+([Microsoft's page](https://learn.microsoft.com/en-us/windows/wsl/wsl-config)).
+
 ## Pointing it somewhere else
 
 Pointing the server at a different store, a scoped read-only user, or a Qdrant that needs an

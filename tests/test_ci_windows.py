@@ -845,3 +845,11 @@ def test_the_uninstall_has_to_ask_about_both_and_leave_nothing(m, monkeypatch, l
     asked.pop()
     with pytest.raises(nightly.Wrong, match="didn't ask about Claude Desktop"):
         full.in_uninstall()
+
+
+def test_a_command_starts_in_the_folder_it_is_given(tmp_path, monkeypatch):
+    monkeypatch.setattr(nightly, "subprocess", subprocess)
+    pc = nightly.Computer(dict(os.environ))
+    asked = [sys.executable, "-c", "import os; print(os.getcwd())"]
+    assert pc.run(asked, cwd=tmp_path) == str(tmp_path.resolve())
+    assert pc.run(asked) == os.getcwd()

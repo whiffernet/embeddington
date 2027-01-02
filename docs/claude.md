@@ -68,7 +68,9 @@ Don't see embeddington in Claude at all?
 [troubleshooting.md](troubleshooting.md#i-installed-it-but-i-dont-see-embeddington-in-claude)
 goes through where to look, for Claude Code and for Claude Desktop.
 
-## Claude Desktop (macOS)
+## Claude Desktop
+
+This is how it goes on a Mac. For a PC, see [Claude on Windows](#claude-on-windows).
 
 When the installer adds embeddington to Claude Desktop, it opens Desktop's own install
 window for a small extension; if that can't work, it shows the exact change to
@@ -86,6 +88,32 @@ On a Mac, uninstall doesn't change Claude Desktop's settings. When Claude Deskto
 this embeddington, or one whose folder is gone (as after a move), it prints the steps to remove
 it there (Settings > Extensions, and the `embeddington-local` entry in its config file if there
 is one).
+
+## Claude on Windows
+
+embeddington itself runs in WSL2, and you start the installer there. It also looks for Claude Code
+and Claude Desktop on the Windows side, and asks about each one it finds:
+
+- **Claude Code** gets the entry right after your yes.
+- **Claude Desktop** has no install window for this. You see the change to
+  `claude_desktop_config.json` first, and your yes makes it, with a backup beside the file. Quit
+  Claude Desktop completely before that, also its icon next to the clock, and open it again after.
+
+Said no, or installed one of them later? In your Linux terminal, `embeddington-setup --repair` asks
+about both again, and `embeddington-setup --desktop` only about Claude Desktop. With `--yes` nothing
+changes in Windows: the installer only says how to connect them.
+
+The entry is named `embeddington-local` here too. It starts the server with `wsl.exe`, and names your
+Linux system and your Linux user, so it goes on working when you make another system the default. An
+entry of another embeddington or another program stays, unless you choose to replace it. An update
+repairs this install's entry in Claude Code when it is out of date. For Claude Desktop it only tells
+you, because that file changes only with your yes.
+
+After a break, the first question takes longer, because Windows has stopped WSL2 meanwhile.
+[Why, and how to keep it running](configuration.md#wsl2-stops-when-nothing-uses-it).
+
+**Not tried yet on a real PC:** the Claude Desktop from the Microsoft Store, a second Linux user with
+an embeddington of their own, and a Claude Desktop that stays open while its settings file changes.
 
 ## The tools
 
