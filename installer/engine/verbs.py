@@ -274,13 +274,15 @@ def propose_verb(args, ctx):
     except SetupError as err:
         return _fail(ctx, args, err, "propose")
     waiting = proposal.status == "pending"
+    left = [] if waiting else pending.left_out(ctx, proposal.kind, proposal.params)
     if args.json:
-        jsonout.emit({"schema": 1, "kind": "propose", "proposal": proposal.public()})
+        document = {"schema": 1, "kind": "propose", "proposal": proposal.public()}
+        jsonout.emit({**document, "left_out": left} if left else document)
     elif waiting:
         _say(ctx, proposal.preview.get("title", proposal.kind))
         _say(ctx, f"waiting for you: {path_shim.approve_command(proposal.id, ctx.env)}")
     else:
-        _say(ctx, f"Already done: nothing to change for {proposal.kind}.")
+        _say(ctx, pending.already_done(proposal.kind, left))
     return jsonout.EXIT_WAITING if waiting else jsonout.EXIT_OK
 
 

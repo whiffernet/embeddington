@@ -601,9 +601,9 @@ def _our_entry_present(plan):
         return False
 
 
-def _shown_word(value, known):
-    path = isinstance(value, str) and value.startswith("/") and value.endswith(_SHOWN_PATHS)
-    return value if path or value in known else _HIDDEN
+def _shown_path(value):
+    ours = isinstance(value, str) and value.startswith("/") and value.endswith(_SHOWN_PATHS)
+    return value if ours else _HIDDEN
 
 
 def _shown_env(key, value):
@@ -611,32 +611,31 @@ def _shown_env(key, value):
     return value if ours else _HIDDEN
 
 
-def _shown_entry(spec, known):
+def _shown_entry(spec):
     """Our own entry with every value the installer doesn't write hidden (an allowlist)."""
     if not isinstance(spec, dict):
         return _HIDDEN
     shown = dict.fromkeys(spec, _HIDDEN)
     if "command" in spec:
-        shown["command"] = _shown_word(spec["command"], known)
+        shown["command"] = _shown_path(spec["command"])
     if isinstance(spec.get("args"), list):
-        shown["args"] = [_shown_word(arg, known) for arg in spec["args"]]
+        shown["args"] = [_shown_path(arg) for arg in spec["args"]]
     if isinstance(spec.get("env"), dict):
         shown["env"] = {key: _shown_env(key, value) for key, value in spec["env"].items()}
     return shown
 
 
-def _shown(text, *, known=()):
+def _shown(text):
     """The config as the preview shows it: our entry's own values, every other one hidden.
 
     Other entries can hold passwords and tokens, so only their names reach the screen. So
-    can our own old entry, if someone edited it: see `_shown_entry`. `known` is a list of
-    words that may be shown as its command and arguments too.
+    can our own old entry, if someone edited it: see `_shown_entry`.
     """
     data = _load(text)
     shown = {key: _UNCHANGED for key in data if key != "mcpServers"}
     if "mcpServers" in data:
         shown["mcpServers"] = {
-            name: _shown_entry(spec, known) if name == DESKTOP_KEY else _UNCHANGED
+            name: _shown_entry(spec) if name == DESKTOP_KEY else _UNCHANGED
             for name, spec in data["mcpServers"].items()
         }
     return json.dumps(shown, indent=2, ensure_ascii=False)

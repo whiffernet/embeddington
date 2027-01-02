@@ -694,17 +694,6 @@ def test_removal_refuses_what_a_merge_refuses(tmp_path, text):
     assert plan.reason == desktop.plan_config_merge(text, {}, tmp_path).reason
 
 
-def test_exact_words_can_be_shown():
-    spec = {"command": "wsl.exe", "args": ["-d", "Ubuntu", CANARY, [CANARY]]}
-    text = _config({desktop.DESKTOP_KEY: spec})
-    shown = json.loads(desktop._shown(text, known=["wsl.exe", "-d", "Ubuntu"]))
-    assert shown["mcpServers"][desktop.DESKTOP_KEY] == {
-        "command": "wsl.exe",
-        "args": ["-d", "Ubuntu", "(hidden)", "(hidden)"],
-    }
-    assert "Ubuntu" not in desktop._shown(text)
-
-
 def no_modes(monkeypatch):
     """A drive on which nobody can change a mode or a time."""
 

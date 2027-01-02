@@ -228,7 +228,8 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   place or nothing needs them any more. Under `--json` each waiting change has an
   `approve_with`: the exact command for your terminal, `null` once the change is decided.
 - `embeddington propose KIND [key=value ...]` (`--why TEXT`, `--json`): put a change in
-  Pending. This is how Claude asks; it never applies the change.
+  Pending. This is how Claude asks; it never applies the change. When there is nothing to
+  change, it also says what it couldn't look at; under `--json` that is the list `left_out`.
 - `embeddington approve ID`: show the change as it stands now and apply it if you say yes.
   Its last line says what was done, and what is left to do: a container runtime that was just
   installed usually has to be opened, or to let your user in, before the install can use it.

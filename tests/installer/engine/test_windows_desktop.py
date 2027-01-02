@@ -270,6 +270,64 @@ def test_when_the_second_file_fails_the_first_is_named(pc, monkeypatch):
     assert DesktopConfig().is_done(ctx, {}) is False
 
 
+@pytest.mark.parametrize("how", ["no name", "not mounted", "not allowed"])
+def test_a_file_linux_cannot_reach_isnt_to_be_moved(pc, monkeypatch, how):
+    """It may be healthy, and moving it would cost the person their other servers."""
+    ctx, machine = pc(ROAMING)
+    [path] = machine.files
+    if how == "no name":
+        machine.drives.clear()
+    elif how == "not mounted":
+        path.parent.rmdir()
+    else:
+        path.mkdir()  # reading it is an OSError, also for root
+    err = refused(DesktopConfig().preview, ctx, {})
+    assert err.code == "EMB-72" and "move" not in err.fix.lower()
+    assert "Linux can read" in err.fix and json.dumps(spec(ctx)) in err.fix
+
+
+def test_a_file_with_bad_contents_is_to_be_fixed_or_moved(pc):
+    ctx, machine = pc(ROAMING)
+    for bad in (b"{ no", b"\xff\xfe{\x00}\x00"):
+        machine.files[0].write_bytes(bad)
+        assert "Fix or move" in refused(DesktopConfig().preview, ctx, {}).fix
+
+
+@pytest.mark.parametrize("old, verb", [(None, "add"), (NODE, "replace"), ("/gone", "update")])
+def test_the_error_says_what_was_being_done(pc, monkeypatch, old, verb):
+    ctx, machine = pc(ROAMING)
+    put(machine.files[0], spec(ctx, old) if isinstance(old, str) else old)
+    busy(monkeypatch, machine.files[0])
+    err = refused(DesktopConfig().apply, ctx, {})
+    assert f"Couldn't {verb} the {KEY} entry in {machine.files[0]}" in err.friendly
+
+
+def test_a_character_that_cannot_be_written_gets_its_own_advice(pc):
+    ctx, machine = pc(ROAMING)
+    before = b'{"mcpServers": {"other": {"command": "\\ud800"}}}'
+    machine.files[0].write_bytes(before)
+    err = refused(DesktopConfig().apply, ctx, {})
+    assert err.code == "EMB-82" and "character" in err.fix and "Quit" not in err.fix
+    assert str(machine.files[0]) in err.fix and machine.files[0].read_bytes() == before
+
+
+def test_one_folder_under_two_names_is_changed_once(pc):
+    ctx, machine = pc(ROAMING, STORE)
+    one, two = machine.files
+    two.parent.rmdir()
+    two.parent.symlink_to(one.parent)
+    put(one)
+    assert str(two) not in text_of(DesktopConfig().preview(ctx, {}))
+    DesktopConfig().apply(ctx, {})
+    assert servers(one)[KEY] == spec(ctx) and DesktopConfig().is_done(ctx, {})
+
+
+def test_plain_linux_is_told_both_places(ctx_factory):
+    err = refused(DesktopConfig().preview, ctx_factory(platform="linux"), {})
+    for said in (err.friendly, err.fix):
+        assert "Mac" in said and "WSL2" in said
+
+
 # --- from `embeddington propose` to the approval -------------------------------------------
 
 
@@ -352,3 +410,70 @@ def test_an_entry_that_is_gone_after_the_change_didnt_take(pc):
     DesktopConfig().apply(ctx, {})
     put(machine.files[0])
     assert DesktopConfig().took(ctx, {}) is False
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        (NODE, {**NODE, "args": ["another"]}),
+        ({"command": "wsl.exe", "args": ["x"]}, {"command": "wsl.exe", "args": ["y"]}),
+    ],
+)
+def test_another_entry_that_reads_the_same_needs_a_new_look(wsl2, capsys, tmp_path, old, new):
+    [path] = wsl2(ROAMING).files
+    put(path, old)
+    _, proposal = propose(capsys)
+    ctx = EngineContext.production(tmp_path / "repo")
+    prepared = pending.prepare_approval(ctx, proposal["id"])
+    before = put(path, new)
+    assert refused(pending.apply_prepared, ctx, prepared).code == "EMB-72"
+    assert isinstance(refused(DesktopConfig().apply_seen, ctx, {}, prepared.preview), NotAsShown)
+    assert path.read_bytes() == before
+    assert pending.get(ctx, proposal["id"]).status == "pending"
+    again = pending.prepare_approval(ctx, proposal["id"])
+    assert pending.apply_prepared(ctx, again).status == "applied"
+
+
+def test_what_the_old_entry_was_is_in_no_document(pc):
+    ctx, machine = pc(ROAMING)
+    put(machine.files[0], NODE)
+    preview = DesktopConfig().preview(ctx, {})
+    assert preview.depends and "depends" not in preview.to_dict()
+    assert preview.depends not in text_of(preview)
+
+
+def test_already_done_names_the_folders_nobody_looked_at(wsl2, capsys):
+    machine = wsl2(STORE, unseen=[SERVER])
+    _, proposal = propose(capsys)
+    assert command.main(["approve", proposal["id"]]) == 0
+    capsys.readouterr()
+
+    assert command.main(["propose", "desktop-config", "--json"]) == 0
+    document = json.loads(capsys.readouterr().out)
+    assert document["proposal"]["status"] == "applied"
+    assert any(SERVER in line for line in document["left_out"])
+
+    assert command.main(["propose", "desktop-config"]) == 0
+    said = "".join(capsys.readouterr().out.split())
+    assert "Alreadydone" in said and SERVER in said and '"command":"wsl.exe"' in said
+    assert servers(machine.files[0])[KEY]["command"] == "wsl.exe"
+
+
+def test_already_done_at_the_approval_names_them_too(wsl2, capsys):
+    machine = wsl2(STORE, unseen=[SERVER])
+    _, proposal = propose(capsys)
+    ctx = EngineContext.production(Path("/emb"))
+    done = windows_claude.desktop_entry(command.cli._repo_root(), HERE)
+    put(machine.files[0], done)
+    assert command.main(["approve", proposal["id"]]) == 0
+    assert SERVER in "".join(capsys.readouterr().out.split())
+    assert pending.get(ctx, proposal["id"]).result == pending.ALREADY_DONE
+
+
+def test_already_done_says_no_more_when_everything_was_looked_at(wsl2, capsys):
+    wsl2(ROAMING)
+    _, proposal = propose(capsys)
+    command.main(["approve", proposal["id"]])
+    capsys.readouterr()
+    command.main(["propose", "desktop-config", "--json"])
+    assert "left_out" not in json.loads(capsys.readouterr().out)

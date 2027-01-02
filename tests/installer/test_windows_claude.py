@@ -677,3 +677,52 @@ def test_a_removal_that_stops_halfway_says_what_was_done(tmp_path, clone, monkey
     assert said.index(str(two)) < said.index("already changed") < said.rindex(str(one))
     assert two.read_bytes() == before and NAME not in json.loads(one.read_text())["mcpServers"]
     assert CANARY not in said + exc.value.fix
+
+
+@pytest.mark.parametrize("how", ["a linked folder", "a linked file"])
+def test_two_names_of_one_file_count_once(tmp_path, clone, how):
+    pc, one, two = with_desktop(tmp_path, ROAMING, STORE)
+    if how == "a linked folder":
+        two.parent.rmdir()
+        two.parent.symlink_to(one.parent)
+    else:
+        two.symlink_to(one)
+    keep(one, desktop_entry(clone, HERE, **HOW))
+    assert desktop_files(pc, pc.seen) == [one] and whose(pc, clone) == [OURS]
+    assert len(remove_desktop(pc, pc.seen, clone, now=NOW, **HOW)) == 1
+
+
+def same_number(monkeypatch, one, two, number):
+    """Linux shows two folders as ordinary ones, with ``number`` as the inode of both."""
+    real = os.stat
+
+    def stat(path, *args, **how):
+        found = real(path, *args, **how)
+        if Path(path) not in (one, two):
+            return found
+        return os.stat_result([found[0], number, *found[2:]])
+
+    monkeypatch.setattr(os, "stat", stat)
+
+
+def test_a_junction_that_looks_like_a_folder_counts_once(tmp_path, clone, monkeypatch):
+    pc, one, two = with_desktop(tmp_path, ROAMING, STORE)
+    same_number(monkeypatch, one.parent, two.parent, 4711)
+    assert desktop_files(pc, pc.seen) == [one]
+
+
+def test_a_drive_without_inodes_keeps_two_folders_apart(tmp_path, clone, monkeypatch):
+    pc, one, two = with_desktop(tmp_path, ROAMING, STORE)
+    same_number(monkeypatch, one.parent, two.parent, 0)
+    assert desktop_files(pc, pc.seen) == [one, two]
+
+
+def test_a_second_name_that_nothing_gave_away_is_no_failure(tmp_path, clone, monkeypatch):
+    """The first write has done it for both."""
+    pc, one, two = with_desktop(tmp_path, ROAMING, STORE)
+    monkeypatch.setattr(windows_claude, "_identity", str)
+    two.parent.rmdir()
+    two.parent.symlink_to(one.parent)
+    keep(one, desktop_entry(clone, HERE, **HOW))
+    [backup] = remove_desktop(pc, pc.seen, clone, now=NOW, **HOW)
+    assert backup.exists() and NAME not in json.loads(one.read_text())["mcpServers"]

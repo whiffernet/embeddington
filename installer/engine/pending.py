@@ -268,6 +268,34 @@ def propose(ctx, kind, params, *, why, skip_if_rejected=False):
     return proposal
 
 
+def left_out(ctx, kind, params):
+    """What "already done" doesn't cover, for a person to know.
+
+    Args:
+        ctx: The EngineContext.
+        kind: A kind in `REGISTRY`, whose ``is_done`` is true.
+        params: The change's parameters.
+
+    Returns:
+        Whole sentences; empty for most changes.
+    """
+    ask = getattr(_change(kind), "left_out", None)
+    return ask(ctx, params) if ask else []
+
+
+def already_done(kind, left):
+    """The answer for a change that is in place.
+
+    Args:
+        kind: The change's kind.
+        left: What `left_out` returned.
+
+    Returns:
+        One line.
+    """
+    return " ".join([f"Already done: nothing to change for {kind}.", *left])
+
+
 def would_wait(ctx, kind, params, *, skip_if_rejected=False):
     """Whether `propose` would leave this change waiting for a person now. Writes nothing.
 
@@ -497,7 +525,7 @@ def prepare_approval(ctx, id):
         _settle(ctx, proposal, ALREADY_DONE)
         raise SetupError(
             "EMB-82",
-            f"Already done: nothing to change for {proposal.kind}.",
+            already_done(proposal.kind, left_out(ctx, proposal.kind, proposal.params)),
             "Nothing to do: the change is already in place.",
         )
     moment = ctx.now()
@@ -540,7 +568,8 @@ def apply_prepared(ctx, prepared):
         preview = change.preview(pinned, proposal.params)
     again = path_shim.approve_command(proposal.id, ctx.env)
     review = f"Review the change as it stands now and approve again: {again}"
-    if fingerprint(preview) != prepared.fingerprint:
+    same = fingerprint(preview) == prepared.fingerprint
+    if not same or preview.depends != prepared.preview.depends:
         raise SetupError(
             "EMB-72",
             f"{display.clean(proposal.kind)} changed while you were looking at it.",
@@ -632,7 +661,7 @@ def approve(ctx, id):
         prepared = prepare_approval(ctx, id)
     except SetupError as err:
         if err.code == "EMB-82":  # already in place: prepare marked it applied
-            say(f"Already done: nothing to change for {proposal.kind}.")
+            say(err.friendly)
             return get(ctx, id)
         raise
     reason = f": {proposal.why}" if proposal.why else "."

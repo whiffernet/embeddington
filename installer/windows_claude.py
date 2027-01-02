@@ -337,11 +337,14 @@ class DesktopConfigFile:
         entry: Our `Entry` in it.
         plan: The `desktop.MergePlan` that makes the entry right. None for what wasn't looked
             into: a folder in ``Facts.desktop_unseen``, or a Windows that didn't answer.
+        reached: Whether Linux can read the file, or see that there is none. Only when it can,
+            a plan that isn't ``ok`` is the fault of what is in it.
     """
 
     path: PurePath
     entry: Entry
     plan: desktop.MergePlan | None
+    reached: bool = False
 
 
 def desktop_entry(repo_root, place, **where) -> dict:
@@ -359,11 +362,33 @@ def desktop_entry(repo_root, place, **where) -> dict:
     return {"command": command, "args": args}
 
 
+def _identity(path):
+    """What two names of one file have in common: its folder on the disk, and its name there.
+
+    A junction can look like a link to Linux, or like a folder with the same inode. The file's
+    own inode won't do: a write gives one of two hard links a new file.
+    """
+    real = Path(os.path.realpath(path))
+    try:
+        folder = os.stat(real.parent)
+    except OSError:
+        return str(real)
+    return (folder.st_dev, folder.st_ino, real.name) if folder.st_ino else str(real)
+
+
 def _desktop_places(run, seen):
-    """Claude Desktop's file in each of its folders, or None for it: ``(folder, path)``."""
+    """Claude Desktop's file in each of its folders, or None for it: ``(folder, path)``.
+
+    One that two folders lead to comes once.
+    """
+    known = set()
     for folder in seen.facts.desktop_dirs if seen.facts else ():
         here = to_linux(run, folder)
-        yield folder, here and here / _DESKTOP_FILE
+        path = here and here / _DESKTOP_FILE
+        identity = _identity(path) if path else folder
+        if identity not in known:
+            known.add(identity)
+            yield folder, path
 
 
 def desktop_files(run, seen) -> list[Path]:
@@ -389,6 +414,15 @@ def _planned(path, spec, repo_root, owner):
     if error:
         return desktop.MergePlan(False, "", "", False, [], error)
     return desktop.plan_config_merge(text, spec, repo_root, owner=owner)
+
+
+def _opens(path):
+    """Whether Linux can open a file at all, whatever is in it."""
+    try:
+        path.open("rb").close()
+    except OSError:
+        return False
+    return True
 
 
 def desktop_configs(run, seen, repo_root, **where) -> list[DesktopConfigFile]:
@@ -429,7 +463,8 @@ def desktop_configs(run, seen, repo_root, **where) -> list[DesktopConfigFile]:
             entry = judge(spec, repo_root, seen.place, **where)
         else:
             entry = Entry(UNREADABLE, False, f"{path} {plan.reason}")
-        found.append(DesktopConfigFile(path, entry, plan))
+        reached = plan.ok or (isinstance(path, Path) and _opens(path))
+        found.append(DesktopConfigFile(path, entry, plan, reached))
     for folder in seen.facts.desktop_unseen:
         says = f"{folder} isn't on a drive of this PC, so I didn't look there"
         unseen = Entry(UNREADABLE, False, says)
@@ -456,44 +491,54 @@ def desktop_entries(run, seen, repo_root, **where) -> list[tuple[PurePath, Entry
     return [(config.path, config.entry) for config in configs]
 
 
-def write_desktop(changes, *, now, doing, again=None) -> list[Path | None]:
+def write_desktop(changes, *, now, again=None) -> list[Path | None]:
     """Write planned changes to Claude Desktop's files on Windows, each with a backup.
 
     Args:
-        changes: ``(path, plan)`` for each file, every plan ``ok``.
+        changes: ``(path, plan, doing)`` for each file. Every plan is ``ok``, and ``doing`` is
+            what is done, in front of the file's name: "take embeddington out of".
         now: Aware datetime for the backups' names.
-        doing: What is done, in front of the file's name: "add embeddington to".
         again: The command that tries it again, for the error.
 
     Returns:
-        Each file's backup, None for one that didn't exist.
+        Each file's backup. None for one that didn't exist, or that an earlier write has changed
+        already, because it is the same file under another name.
 
     Raises:
         SetupError: EMB-82 when one couldn't be written. It names that file, which wasn't changed,
             and those that were changed before it.
     """
     made = []
-    for path, plan in changes:
+    for path, plan, doing in changes:
         backup = None
+        if made and desktop._read_config(path)[0] == plan.after:
+            made.append(None)
+            continue
         try:
             backup = desktop._backup_path(path, now)
             made.append(desktop.apply_config_merge(path, plan, now=now, on_windows=True))
         except (OSError, ValueError) as exc:
             said = [
-                f"Couldn't {doing} {path}: {exc.__class__.__name__}. That file was not changed."
+                f"Couldn't {doing} {path}: {exc.__class__.__name__}. I didn't change that file."
             ]
             if backup and os.path.exists(backup):
                 said.append(f"Your original is also saved as {backup}.")
-            for (written, _plan), saved in zip(changes, made, strict=False):
+            for (written, *_), saved in zip(changes, made, strict=False):
                 kept = f"; its original is saved as {saved}" if saved else ""
                 said.append(f"{written} was already changed{kept}.")
-            raise SetupError(
-                "EMB-82",
-                " ".join(said),
-                "Quit Claude Desktop in Windows completely, also its icon next to the clock, and "
-                f"make sure you can write {path}. Then try again.",
-                fix_command=again,
-            ) from exc
+            quit_first = (
+                "Quit Claude Desktop in Windows completely, also its icon next to the clock"
+            )
+            if isinstance(exc, UnicodeError):
+                fix = (
+                    f"{path} has a character that can't be written: half of a pair, such as "
+                    "\\ud83d alone. Take it out, then try again."
+                )
+            elif isinstance(exc, ValueError):  # from `desktop.apply_config_merge`
+                fix = f"Another program changed {path} meanwhile. {quit_first}, then try again."
+            else:
+                fix = f"{quit_first}, and make sure you can write {path}. Then try again."
+            raise SetupError("EMB-82", " ".join(said), fix, fix_command=again) from exc
     return made
 
 
@@ -516,8 +561,8 @@ def remove_desktop(run, seen, repo_root, *, now, **where) -> list[Path]:
         SetupError: As `write_desktop`.
     """
     ours = [
-        (config.path, desktop.plan_config_removal(config.plan.before))
+        (config.path, desktop.plan_config_removal(config.plan.before), "take embeddington out of")
         for config in desktop_configs(run, seen, repo_root, **where)
         if config.entry.whose == OURS
     ]
-    return write_desktop(ours, now=now, doing="take embeddington out of")
+    return [backup for backup in write_desktop(ours, now=now) if backup]
