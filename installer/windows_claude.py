@@ -894,6 +894,8 @@ def offer(
     where = {"env": ctx.env, "home": home or ctx.home} if ctx else {"home": home}
     found, on_desktop = find(run, seen, repo_root, **where)
     code = _offer_code(console, run, seen, repo_root, input_fn, found, **where)
+    if code != "not-offered":
+        told(**where)  # connected, a no, or the lines to do it by hand
     how = {"platform": platform, "input_fn": input_fn, "now": now}
     done = offer_desktop(console, run, repo_root, **how, seen=seen, ctx=ctx, home=home)
     return Offered(code, done, folders=on_desktop.unseen)
@@ -1033,8 +1035,8 @@ class Refreshed:
     asked: bool = True
 
 
-# In the state dir: an entry that a repair is taking out, from before it does until somebody was
-# told that none came back, or there is one again. It has `Entry.says`.
+# In the state dir: an entry that a repair is taking out, from before it does until `told`. It has
+# `Entry.says`.
 _TAKEN_OUT = "windows_claude_taken_out"
 
 
@@ -1060,10 +1062,10 @@ def _lost(code, **where):
 
 
 def told(**where) -> None:
-    """Keep that a person has seen `repair_lines`, so that no later run says them. Never raises.
+    """Take away the note of an entry that a repair lost, so that no later run tells of it.
 
-    Only for after they were shown, and given to the program that asked, if one did. Not for a
-    run that nobody watches: its lines are only in a log.
+    It goes when the lines were printed in front of a person, when an entry is back, or when a
+    person said no. Lines for a program count once it has them. Never raises.
 
     Args:
         **where: ``env`` and ``home``, as for `words`.

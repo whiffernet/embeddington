@@ -1626,17 +1626,20 @@ def _refresh_on_windows(console, deps, wiring):
 
 
 def _told_of_windows(deps):
-    """Keep that a person knows of an entry that a repair lost, if one watches this run.
+    """Keep that a person knows of an entry that a repair lost, if they saw this run say it.
 
-    The nightly update's lines are only in its log, and Claude Code may not pass them on. So
-    after those the status stays red until a person's own run says it.
+    Only for a run that printed `windows_claude.repair_lines`. Those of the nightly update and of
+    a background run are only in a log, and Claude Code may not pass them on. So after these the
+    status stays red.
     """
-    if _a_person_watches():
+    from installer import background
+
+    if _a_person_started_it() and not background.is_the_run(_state_dir(), os.environ):
         deps["windows_claude_told"]()
 
 
-def _a_person_watches():
-    """Whether a person started this run, at a terminal or in the app."""
+def _a_person_started_it():
+    """Whether a person started this run, at a terminal or in the app, the background too."""
     from installer.engine import levels
 
     return levels.actor(os.environ, interactive=levels.is_interactive()) == "you"
@@ -1655,7 +1658,7 @@ def _may_refill(args):
     Returns:
         Whether it may.
     """
-    return getattr(args, "repair", False) or _a_person_watches()
+    return getattr(args, "repair", False) or _a_person_started_it()
 
 
 def _prove(console, deps, result):
@@ -2268,7 +2271,7 @@ def _moved_flow(console, deps):
         wire = f"{shlex.quote(str(scripts / 'embeddington-setup'))} --desktop"
         console.print(f"    {wire}", markup=False, soft_wrap=True)
     deps["record_install_path"]()
-    if on_windows:
+    if on_windows and windows_claude.repair_lines(on_windows):
         _told_of_windows(deps)
     if an_update_helps:
         return 1

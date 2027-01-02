@@ -337,6 +337,31 @@ def test_what_it_could_not_do_is_in_the_receipt(pc):
     assert "In Windows, open Command Prompt and run:" in receipt and "claude mcp add" in receipt
 
 
+@pytest.mark.parametrize(
+    "answers, server, there, left",
+    [
+        ((f"{CODE}=no",), "ok", True, False),
+        ((f"{CODE}=yes",), "ok", True, False),
+        ((f"{DESKTOP}=no",), "ok", True, True),  # no word about Claude Code
+        ((f"{CODE}=yes",), "timeout", True, True),  # a yes that came to nothing
+        ((f"{CODE}=no",), "ok", False, True),  # Claude Code is gone, and can come back
+    ],
+)
+def test_what_an_answer_does_to_the_mark_of_a_lost_entry(pc, answers, server, there, left):
+    b = pc()
+    b.deps["smoke_test_server"] = lambda: (server, "")
+    note = windows_claude._taken_out(env=b.ctx.env, home=b.ctx.home)
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text("old")
+    doc = doc_of(b)
+    given = plan.parse_answers(doc, list(answers))
+    if not there:
+        b.run.windows.facts = b.run.windows.facts.replace("emb-claude ", "emb-was ")
+        windows_side.forget()
+    plan.apply_install(b.ctx, doc, given, deps=b.deps)
+    assert note.exists() is left
+
+
 def test_a_windows_that_stops_answering_is_said(pc):
     b = pc()
     doc = doc_of(b)

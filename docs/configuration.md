@@ -85,7 +85,7 @@ it:
 | `desktop/`                      | The Claude Desktop extension the installer builds                                                                                                |
 | `declined.json`                 | The offers you said no to (a release you left out, dropped or rejected, the `PATH` line, the move off cron), so no update offers them again      |
 | `desktop_offer_declined.json`   | Present once you said no to Claude Desktop on an update                                                                                          |
-| `windows_claude_taken_out`      | On WSL2, present while an update repairs Claude Code's entry on Windows. If that lost the entry, until an update you started told you            |
+| `windows_claude_taken_out`      | On WSL2, present while an update repairs Claude Code's entry on Windows. If that lost the entry, until you know or have one again                |
 | `bundles/`                      | The reports `embeddington bundle` writes                                                                                                         |
 
 Every update and every release change writes `current_release`, `newest_release` and

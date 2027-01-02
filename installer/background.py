@@ -267,6 +267,19 @@ def in_front(state_dir: Path, env: Mapping[str, str], flow: str) -> Iterator[Non
             os.close(lock)
 
 
+def is_the_run(state_dir: Path, env: Mapping[str, str]) -> bool:
+    """Whether this process is the background run, whose output goes to a file.
+
+    Args:
+        state_dir: The install's state directory.
+        env: The process's environment.
+
+    Returns:
+        Whether it is. A run that the app shows while it goes on isn't.
+    """
+    return _is_the_run(place_in(state_dir).resolve(), state_dir, env)
+
+
 def _is_the_run(place: Path, state_dir: Path, env: Mapping[str, str]) -> bool:
     """Whether this process is the background run: that carries its progress file."""
     steps = env.get(progress.ENV_VAR)

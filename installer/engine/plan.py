@@ -1651,6 +1651,8 @@ def _as_answered(ctx, answers, both, seen, steps, run, job):
             wanted.append(qid)
         elif qid in job.given and qid in answers and found.there:
             job.receipt.append(f"{found.name}: left as it is, as answered.")
+            if qid == _WINDOWS_CODE:
+                windows_claude.told(env=ctx.env, home=ctx.home)
         elif qid in job.given and qid in answers and found.there is False:
             job.receipt.append(f"{found.name}: not found any more, so nothing was changed.")
         elif found.there and not found.entry.right:
@@ -1704,6 +1706,8 @@ def _connect_windows_code(ctx, answer, seen, run, job):
     named = before.whose == windows_claude.OTHER and answer == _replacing(before)
     shown = before if named else None
     done, now = windows_claude.connect_shown(run, seen, ctx.repo_root, shown, **where)
+    if now.whose in (windows_claude.OURS, windows_claude.OTHER):
+        windows_claude.told(**where)  # an entry that a repair lost is back
     if done == "registered":
         job.receipt.append(f"{name}: connected, in every directory: {WHERE_TO_LOOK}.")
     elif done == "other":

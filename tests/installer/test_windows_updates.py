@@ -13,9 +13,10 @@ from types import SimpleNamespace
 import pytest
 from rich.console import Console
 
+from consumer import state_paths
 from installer import cli, mcp_clients, path_shim, status, windows_claude, windows_side
 from installer.claude_step import WiringResult
-from installer.engine import bundle, context, levels, personal
+from installer.engine import bundle, context, levels, personal, progress
 from installer.engine.context import EngineContext
 from installer.errors import SetupError
 from installer.runner import RunResult, TimeoutExpired
@@ -28,6 +29,7 @@ from tests.installer.test_windows_offer import (  # noqa: F401
     Machine,
     _wsl2,
     clone,
+    offered,
     theirs,
 )
 from tests.installer.test_windows_task import linux_user  # noqa: F401 (an autouse fixture)
@@ -41,11 +43,17 @@ CODE, DESKTOP = "Claude Code on Windows", "Claude Desktop on Windows"
 
 
 def watched_by(monkeypatch, who):
-    """Who started the runs from here on: a "person" at a terminal, the "app", "Claude Code"."""
-    for name in ("CLAUDECODE", levels.ACTOR_VAR):
+    """Who started the runs from here on: a "person" at a terminal, the "app", "Claude Code".
+
+    Or "a person, in the background", whose run has the app's mark and a progress file as well.
+    """
+    for name in ("CLAUDECODE", levels.ACTOR_VAR, progress.ENV_VAR):
         monkeypatch.delenv(name, raising=False)
-    if who == "app":
+    folder = {"app": "progress", "a person, in the background": "background"}.get(who)
+    if folder:
         monkeypatch.setenv(levels.ACTOR_VAR, levels.ACTOR_APP)
+        steps = state_paths.resolve_state_dir(os.environ, Path.home()) / folder / "progress.jsonl"
+        monkeypatch.setenv(progress.ENV_VAR, str(steps))
     if who == "Claude Code":
         monkeypatch.setenv("CLAUDECODE", "1")
     monkeypatch.setattr(levels, "is_interactive", lambda *_a: who == "person")
@@ -417,7 +425,7 @@ def test_an_entry_that_the_nightly_lost_stays_red_until_somebody_was_told(
     assert run.adds() == 2  # both in the first night: nothing connects by itself after that
 
 
-@pytest.mark.parametrize("who", ["nobody", "Claude Code"])
+@pytest.mark.parametrize("who", ["nobody", "Claude Code", "a person, in the background"])
 @pytest.mark.parametrize("how", ["ends well", "a later step fails", "a move"])
 def test_a_run_that_no_person_watches_tells_nobody(tmp_path, clone, monkeypatch, who, how):
     run = no_repair(tmp_path)
@@ -433,6 +441,70 @@ def test_a_run_that_no_person_watches_tells_nobody(tmp_path, clone, monkeypatch,
 def test_a_move_that_a_person_watches_has_told_them(tmp_path, clone, monkeypatch):
     run = no_repair(tmp_path)
     moved(run, clone, monkeypatch)
+    assert not is_red(run, clone, monkeypatch)
+
+
+def lost_at_night(run, clone, monkeypatch):
+    """The nightly update loses the entry. After it a person is at the terminal."""
+    watched_by(monkeypatch, "nobody")
+    update(run, clone, monkeypatch)
+    watched_by(monkeypatch, "person")
+    assert is_red(run, clone, monkeypatch)
+
+
+@pytest.mark.parametrize("how", ["silent", "broken settings"])
+@pytest.mark.parametrize("flow", [update, moved])
+def test_a_watched_run_that_did_not_print_the_lines_tells_nobody(
+    tmp_path, clone, monkeypatch, add_line, flow, how
+):
+    run = no_repair(tmp_path)
+    lost_at_night(run, clone, monkeypatch)
+    windows_side.forget()
+    with monkeypatch.context() as now:
+        if how == "silent":
+            now.setattr(run.windows, "answer", TimeoutExpired(["powershell.exe"], 30))
+        else:
+            now.setattr(windows_claude, "code_entry", unreadable)
+        assert add_line not in flow(run, clone, monkeypatch)[1]
+    windows_side.forget()
+    assert is_red(run, clone, monkeypatch)
+
+
+def unreadable(*_args, **_where):
+    return windows_claude.Entry(windows_claude.UNREADABLE, False, "a file can't be read")
+
+
+@pytest.mark.parametrize("answer", ["n", "y"])
+@pytest.mark.parametrize("repaired", [True, False])
+def test_an_answer_to_the_installers_question_clears_the_mark(
+    tmp_path, clone, monkeypatch, answer, repaired
+):
+    run = no_repair(tmp_path)
+    lost_at_night(run, clone, monkeypatch)
+    run.broken = 0 if repaired else 9
+    _got, said = offered(run, clone, answer, "n")
+    connected = answer == "y" and repaired
+    assert (NAME in run.servers) is connected
+    assert ("Command Prompt" in said) is (answer == "y" and not repaired)
+    run.write({"mcpServers": {}})  # a person takes it out themselves, before any update
+    assert not is_red(run, clone, monkeypatch)
+
+
+def test_a_question_that_is_stopped_leaves_the_mark(tmp_path, clone, monkeypatch):
+    run = no_repair(tmp_path)
+    lost_at_night(run, clone, monkeypatch)
+    how = {"platform": "wsl2", "now": NOW, "input_fn": raises(KeyboardInterrupt())}
+    with pytest.raises(KeyboardInterrupt):
+        windows_claude.offer(paper(), run, clone, **how)
+    assert is_red(run, clone, monkeypatch)
+
+
+def test_an_entry_that_was_repaired_is_not_called_lost_later(tmp_path, clone, monkeypatch):
+    run = Machine(tmp_path, ours(GONE))
+    watched_by(monkeypatch, "nobody")
+    update(run, clone, monkeypatch)
+    assert run.servers[NAME] == ours(clone)
+    run.write({"mcpServers": {}})  # a person takes it out themselves, before any other run
     assert not is_red(run, clone, monkeypatch)
 
 
