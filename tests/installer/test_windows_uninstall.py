@@ -561,6 +561,27 @@ def test_only_what_is_left_is_told(pc):
     assert end.count(NOWHERE) == 1 and REMOVE not in end and FILE_THERE in end
 
 
+def test_a_deleted_folder_says_nothing_of_somebody_elses_entry(pc):
+    keep(pc.windows.file, theirs("Debian"))
+    end = pc.go([CLONE]).split("Receipt")[1]
+    assert pc.deleted == [str(pc.repo)] and end.count(NOWHERE) == 1
+    assert "Claude Desktop" not in end and FILE_THERE not in end
+
+
+def test_a_file_that_failed_is_told_once_when_the_folder_goes_too(pc, monkeypatch):
+    real = os.replace
+
+    def in_use(src, dst):
+        if Path(dst) == pc.windows.file:
+            raise PermissionError("in use")
+        real(src, dst)
+
+    monkeypatch.setattr(os, "replace", in_use)
+    end = pc.go([ASK_CODE, ASK_DESKTOP, CLONE]).split("Receipt")[1]
+    assert pc.deleted == [str(pc.repo)] and DESKTOP in line(end, "FAILED")
+    assert end.count(FILE_THERE) == 1
+
+
 def test_a_no_alone_needs_no_steps(pc):
     end = pc.go().split("Receipt")[1]
     assert NOWHERE not in end and REMOVE not in end

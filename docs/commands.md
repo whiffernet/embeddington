@@ -325,11 +325,12 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   removes these without asking: the daily-update crontab line (on a Mac, its launchd agent
   too; on WSL2, its task in Windows), the Claude MCP registration, on WSL2 its entry in Claude
   Code on Windows, the `embeddington` command (not the PATH lines in your shell profile, which
-  you delete by hand), the containers, the embed_models volume and the state directory. Deleting your data needs a typed word; unattended, only
-  `--yes --really-delete-data` together deletes the data volumes and the clone (a clone
-  with local changes, or with edits in git's stash, is kept). It deletes the data volumes only
-  when your container runtime listed them and it could look into each database that has one,
-  and found nothing there that isn't embeddington's. So embeddington has to be running
+  you delete by hand), the containers, the embed_models volume and the state directory.
+  Deleting your data needs a typed word; unattended, only `--yes --really-delete-data`
+  together deletes the data volumes and the clone (a clone with local changes, or with edits
+  in git's stash, is kept). It deletes the data volumes only when your container runtime
+  listed them and it could look into each database that has one, and found nothing there that
+  isn't embeddington's. So embeddington has to be running
   (`embeddington start`). Otherwise the containers, the embed_models volume, the state
   directory, the command with its PATH lines and the clone stay with the data, so you can still
   uninstall; it says why, and what to do. If the data volumes can't be removed, the state
