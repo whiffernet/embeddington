@@ -47,14 +47,20 @@ _AFTER = (
 )
 _NOTHING = "$r=''"
 
-# One line for each of `Facts`' names, several for `desktop_dirs`, none for what isn't there.
+# Prints one fact as a line, for `_lines`.
+_SAY = (
+    "function Say($n,$v){[Console]::Out.WriteLine('emb-'+$n+' '+"
+    "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$v)))};"
+)
+# What `read_facts` reads the answer of: one line for each of `Facts`' names, several for
+# `desktop_dirs`, none for what isn't there.
 # The user's and the machine's Path are read from the registry, so they are newer than the
 # process's own. Only folders on a drive of this PC count: a network folder, under a drive letter
 # too, can hang for longer than a look may take. Asking for a drive's type doesn't touch it.
 # In Microsoft\WindowsApps, Claude.exe can be Claude Desktop.
-_FACTS = r"""
-function Say($n,$v){[Console]::Out.WriteLine('emb-'+$n+' '+
-[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$v)))};
+FACTS_SCRIPT = (
+    _SAY
+    + r"""
 function Folder($n,$k){$v=[Environment]::GetEnvironmentVariable($n);
 if(!$v){$v=[Environment]::GetFolderPath($k)};$v};
 function Program($n){foreach($d in $path){$d=$d.Trim().Trim('"').TrimEnd('\');
@@ -74,15 +80,23 @@ $c=[Environment]::GetEnvironmentVariable('CLAUDE_CONFIG_DIR');if($c){Say 'claude
 $dirs=@($roaming+'\Claude');$p=$local+'\Packages';
 if([IO.Directory]::Exists($p)){foreach($d in [IO.Directory]::GetDirectories($p,'Claude_*')){
 $dirs+=$d+'\LocalCache\Roaming\Claude'}};
-foreach($d in $dirs){if([IO.Directory]::Exists($d)){Say 'desktop_dirs' $d}};
+foreach($d in $dirs){if([IO.Directory]::Exists($d)){Say 'desktop_dirs' $d}}
+""".strip()
+)
+# A script of its own, because every disk check waits for it: it touches no folder, so nothing in
+# it can wait for a server. C: counts when the drive of this system's disk isn't known.
+_DRIVE = (
+    _SAY
+    + r"""
 $drive='C:';try{
 $all=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(
 'Software\Microsoft\Windows\CurrentVersion\Lxss');
 if($all){foreach($i in $all.GetSubKeyNames()){$k=$all.OpenSubKey($i);
 if($k -and $k.GetValue('DistributionName') -eq (T '<distro>') -and
 [string]$k.GetValue('BasePath') -match '^(\\\\\?\\)?([a-z]:)'){$drive=$Matches[2]}}}}catch{};
-try{Say 'drive_free' ([IO.DriveInfo]::new($drive+'\').AvailableFreeSpace)}catch{}
+Say 'drive_free' ([IO.DriveInfo]::new($drive+'\').AvailableFreeSpace)
 """.strip()
+)
 
 
 class Place(NamedTuple):
@@ -120,6 +134,8 @@ class Answer:
 class Facts:
     r"""What an install wants to know about the Windows around it. Every path is Windows' own.
 
+    Claude on a removable or a network drive isn't looked for, so it reads as if it weren't there.
+
     Attributes:
         profile: The user's folder, such as ``C:\Users\José O'Neil``.
         roaming: ``%APPDATA%``.
@@ -128,8 +144,6 @@ class Facts:
         claude_script: That of its claude.cmd (npm), when there is no claude.exe.
         claude_config: CLAUDE_CONFIG_DIR in Windows.
         desktop_dirs: Claude Desktop's folders that exist, ``%APPDATA%\Claude`` first.
-        drive_free: Bytes free on the drive that holds this system's disk, or on C: when that
-            drive isn't known; None when it can't be read.
     """
 
     profile: str
@@ -139,7 +153,6 @@ class Facts:
     claude_script: str | None
     claude_config: str | None
     desktop_dirs: tuple[str, ...]
-    drive_free: int | None
 
 
 @dataclass(frozen=True)
@@ -162,13 +175,15 @@ class Seen:
     place: Place | None
 
 
+_UNKNOWN = ("unknown", None, None)
 _NO_NAME = Answer("unknown", said="the distribution's or the user's name couldn't be read")
-# Every look by what it was asked with, and under _LATE the last time that Windows didn't answer,
-# with the error and the limit that ran out.
+# Every answer by what was asked and with what, and under _LATE the last time that Windows didn't
+# answer, with the error and the limit that ran out.
 _LATE = "late"
 _memory: dict = {}
-# Held while `look` asks. Who comes meanwhile waits, and then takes what was remembered. One
-# thread can take it twice, so that a look from inside a look doesn't wait for itself.
+# Held while `look` or `drive_free` asks. Who comes meanwhile waits, and then takes what was
+# remembered. One thread can take it twice, so that a look from inside a look doesn't wait for
+# itself.
 _asking = threading.RLock()
 # The places Windows has answered in this process. Where it did, PowerShell isn't blocked, so a
 # later failure is only a fault.
@@ -374,8 +389,8 @@ def ask(run, body, *, who: Place, sleep, **limit) -> Answer:
     return replace(again, kind="no-windows" if blocked else "unknown")
 
 
-def facts_script(distro: str) -> str:
-    """The script that `read_facts` reads the answer of.
+def drive_script(distro: str) -> str:
+    """The script that `read_drive` reads the answer of.
 
     Args:
         distro: The WSL distribution whose drive is looked at.
@@ -383,11 +398,35 @@ def facts_script(distro: str) -> str:
     Returns:
         A ``body`` for `ask`.
     """
-    return _FACTS.replace("<distro>", to_base64(distro))
+    return _DRIVE.replace("<distro>", to_base64(distro))
+
+
+def _lines(data):
+    """What a script said with ``Say``, as lists of texts by name. Raises ValueError."""
+    found: dict[str, list[str]] = {}
+    for line in data.splitlines():
+        name, _, value = line.partition(" ")
+        found.setdefault(name, []).append(base64.b64decode(value, validate=True).decode("utf-8"))
+    return found
+
+
+def read_drive(data: str) -> int:
+    """The free bytes in an "ok" `Answer` to `drive_script`.
+
+    Args:
+        data: The answer's ``data``.
+
+    Returns:
+        The number.
+
+    Raises:
+        ValueError: There is none.
+    """
+    return int(_lines(data).get("drive_free", [""])[0])
 
 
 def read_facts(data: str) -> Facts:
-    """The `Facts` in an "ok" `Answer` to `facts_script`.
+    """The `Facts` in an "ok" `Answer` to `FACTS_SCRIPT`.
 
     Args:
         data: The answer's ``data``.
@@ -398,10 +437,7 @@ def read_facts(data: str) -> Facts:
     Raises:
         ValueError: It can't be read, or a folder is missing in it.
     """
-    found: dict[str, list[str]] = {}
-    for line in data.splitlines():
-        name, _, value = line.partition(" ")
-        found.setdefault(name, []).append(base64.b64decode(value, validate=True).decode("utf-8"))
+    found = _lines(data)
 
     def one(name):
         return found.get(name, [None])[0]
@@ -409,14 +445,12 @@ def read_facts(data: str) -> Facts:
     folders = {name: one(name) for name in ("profile", "roaming", "local")}
     if not all(folders.values()):
         raise ValueError("Windows didn't name its folders")
-    free = one("drive_free")
     return Facts(
         **folders,
         claude=one("claude"),
         claude_script=one("claude_script"),
         claude_config=one("claude_config"),
         desktop_dirs=tuple(found.get("desktop_dirs", ())),
-        drive_free=None if free is None else int(free),
     )
 
 
@@ -426,6 +460,7 @@ def look(run, *, platform, env=None, sleep=time.sleep) -> Seen:
     The answer is remembered for 5 seconds. That there was none in time is remembered for 60,
     together with `windows_task`, so looks wait for it once. What may take longer still asks.
     Looks at the same moment share one: the others wait for it, then take what it came to.
+    `drive_free` is part of all that, with an answer of its own.
 
     Args:
         run: runner.run-compatible callable.
@@ -438,8 +473,32 @@ def look(run, *, platform, env=None, sleep=time.sleep) -> Seen:
     """
     if platform != "wsl2":
         return Seen("not-wsl2", None, None)
+    return Seen(*_known(run, env, sleep, lambda _distro: FACTS_SCRIPT, read_facts))
+
+
+def drive_free(run, *, platform, env=None, sleep=time.sleep) -> int | None:
+    """The bytes free on the Windows drive that holds this system's disk. Never raises.
+
+    Remembered and shared like `look`'s answer.
+
+    Args:
+        run: runner.run-compatible callable.
+        platform: What `context.this_platform` says.
+        env: Environment mapping the distribution is read from (default: os.environ).
+        sleep: time.sleep-compatible; injected in tests.
+
+    Returns:
+        The number, for C: when that drive isn't known; None when it can't be read, and off WSL2.
+    """
+    if platform != "wsl2":
+        return None
+    return _known(run, env, sleep, drive_script, read_drive)[1]
+
+
+def _known(run, env, sleep, script, read):
+    """What `_asked` gives, or gave a moment ago. ``read`` tells the questions apart."""
     env = os.environ if env is None else env
-    key = (run, env.get("WSL_DISTRO_NAME"))
+    key = (read, run, env.get("WSL_DISTRO_NAME"))
     known = _remembered(key)
     if known:
         return known
@@ -449,36 +508,40 @@ def look(run, *, platform, env=None, sleep=time.sleep) -> Seen:
             return known
         memory = _memory
         try:
-            seen = _look(run, env, sleep)
+            found = _asked(run, env, sleep, script, read)
         except subprocess.TimeoutExpired:
-            return Seen("unknown", None, None)
-        keep(memory, key, REMEMBER_SECONDS, seen)
-        return seen
+            return _UNKNOWN
+        keep(memory, key, REMEMBER_SECONDS, *found)
+        return found
 
 
 def _remembered(key):
-    """The `Seen` that a look needn't ask for: an answer, or that there was none in time."""
+    """What needn't be asked for: an answer, or that there was none in time; else None."""
     until, *known = _memory.get(key, (0,))
     if known and time.monotonic() < until:
-        return known[0]
+        return known
     try:
         dont_wait_again(**LOOK)
     except subprocess.TimeoutExpired:
-        return Seen("unknown", None, None)
+        return _UNKNOWN
     return None
 
 
-def _look(run, env, sleep):
-    """`look`, asked anew. Raises only TimeoutExpired."""
+def _asked(run, env, sleep, script, read):
+    """One question to Windows, as (`Seen`'s state, what was read, whose system this is).
+
+    ``script`` makes its script from the distribution's name, and ``read`` reads the answer.
+    Raises only TimeoutExpired.
+    """
     try:
         who, answer = place(run, env, **LOOK)
         if who:
-            answer = ask(run, facts_script(who.distro), who=who, sleep=sleep, **LOOK)
+            answer = ask(run, script(who.distro), who=who, sleep=sleep, **LOOK)
         if answer.kind == "ok":
-            return Seen("there", read_facts(answer.data), who)
+            return "there", read(answer.data), who
     except ValueError:  # a name that isn't UTF-8, or an answer that can't be read
-        return Seen("unknown", None, None)
-    return Seen("no-windows" if answer.kind == "no-windows" else "unknown", None, None)
+        return _UNKNOWN
+    return ("no-windows", None, None) if answer.kind == "no-windows" else _UNKNOWN
 
 
 def to_linux(run, windows_path) -> Path | None:
@@ -539,10 +602,10 @@ def disk_usage(run, *, platform, env=None):
 
     def usage(path):
         here = shutil.disk_usage(path)
-        facts = look(run, platform=platform, env=env).facts
-        if facts is None or facts.drive_free is None or facts.drive_free >= here.free:
+        free = drive_free(run, platform=platform, env=env)
+        if free is None or free >= here.free:
             return here
-        return here._replace(free=DriveBytes(facts.drive_free))
+        return here._replace(free=DriveBytes(free))
 
     return usage
 

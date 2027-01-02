@@ -16,6 +16,7 @@ from installer.windows_side import (
     Place,
     Seen,
     disk_usage,
+    drive_free,
     is_windows_program,
     look,
     to_linux,
@@ -35,8 +36,8 @@ def _b64(text):
     return base64.b64encode(text.encode()).decode()
 
 
-def windows(**facts):
-    """A `Windows` that answers the facts script, by default for a PC without any Claude.
+def windows(*, drive_free=50 * GB, **facts):
+    """A `Windows` that answers both scripts, by default for a PC without any Claude.
 
     A list gives one line for each of its values, and None gives no line.
     """
@@ -44,10 +45,11 @@ def windows(**facts):
         "profile": ANNA,
         "roaming": rf"{ANNA}\AppData\Roaming",
         "local": rf"{ANNA}\AppData\Local",
-        "drive_free": 50 * GB,
         **facts,
     }
     played = Windows()
+    if drive_free is not None:
+        played.drive = f"emb-drive_free {_b64(str(drive_free))}\r\n"
     for name, value in said.items():
         for one in value if isinstance(value, list) else [value]:
             if one is not None:
@@ -111,15 +113,14 @@ def test_a_pc_with_every_claude():
             claude_script=None,
             claude_config=r"D:\my conf",
             desktop_dirs=tuple(desktop),
-            drive_free=50 * GB,
         ),
         Place("Ubuntu-24.04", "tester"),
     )
 
 
 def test_what_isnt_there_is_none():
-    facts = look(windows(drive_free=None), platform="wsl2", env=ENV).facts
-    assert facts.claude is facts.claude_script is facts.claude_config is facts.drive_free is None
+    facts = look(windows(), platform="wsl2", env=ENV).facts
+    assert facts.claude is facts.claude_script is facts.claude_config is None
     assert facts.desktop_dirs == ()
 
 
@@ -182,7 +183,7 @@ def test_an_answer_is_kept_for_a_moment(now):
     run = windows()
     first = look(run, platform="wsl2", env=ENV)
     now[0] += 4.9
-    assert look(run, platform="wsl2", env=ENV) is first and len(run.calls) == 1
+    assert look(run, platform="wsl2", env=ENV) == first and len(run.calls) == 1
     now[0] += 0.2
     look(run, platform="wsl2", env=ENV)
     assert len(run.calls) == 2
@@ -276,7 +277,7 @@ def test_looks_at_the_same_moment_share_one_answer(monkeypatch):
     looks.start(5)
     go.set()
     first, *others = looks.end()
-    assert first.state == "there" and all(seen is first for seen in others)
+    assert first.state == "there" and all(seen == first for seen in others)
     assert looks.calls == 1
 
 
@@ -292,15 +293,15 @@ def test_looks_at_the_same_moment_share_the_silence(monkeypatch, hangs):
 def test_forgetting_during_a_look_lets_nobody_take_its_answer(monkeypatch):
     """Neither who comes afterwards, who doesn't wait for it either, nor who waited already."""
     go = threading.Event()
-    looks = AtOnce(monkeypatch, after(go, windows(drive_free=1)), windows(drive_free=2))
+    looks = AtOnce(monkeypatch, after(go, windows(local="1")), windows(local="2"))
     looks.start(2)
     windows_side.forget()
     looks.start(1)
     looks.threads[2].join(10)
-    assert looks.found[2].facts.drive_free == 2 and len(looks.found) == 1
+    assert looks.found[2].facts.local == "2" and len(looks.found) == 1
     go.set()
-    frees = sorted(seen.facts.drive_free for seen in looks.end())
-    assert frees == [1, 2, 2] and looks.calls == 2
+    found = sorted(seen.facts.local for seen in looks.end())
+    assert found == ["1", "2", "2"] and looks.calls == 2
 
 
 def test_a_look_from_inside_a_look_does_not_wait_for_itself(monkeypatch):
@@ -436,17 +437,22 @@ def test_a_look_that_was_under_way_when_all_was_forgotten_isnt_kept():
 # --- the script ----------------------------------------------------------------------------
 
 
-def test_the_script_uses_no_cmdlet_and_only_ascii():
-    run = windows()
-    look(run, platform="wsl2", env={"WSL_DISTRO_NAME": "it's Jos\u00e9"})
-    (script,) = run.scripts
-    assert re.findall(r"\b[A-Z][a-z]+-[A-Z]\w+", script) == []
-    assert script.isascii() and "it's" not in script
-    assert f"'{_b64("it's Jos\u00e9")}'" in script
+def test_the_scripts_use_no_cmdlet_and_only_ascii():
+    run, env = windows(), {"WSL_DISTRO_NAME": "it's Jos\u00e9"}
+    look(run, platform="wsl2", env=env)
+    drive_free(run, platform="wsl2", env=env)
+    for script in run.scripts:
+        assert re.findall(r"\b[A-Z][a-z]+-[A-Z]\w+", script) == []
+        assert script.isascii() and "it's" not in script
+    assert f"'{_b64("it's Jos\u00e9")}'" in run.scripts[1]
 
 
-def test_the_script_has_as_many_closing_brackets_as_opening_ones():
-    script = re.sub(r"'[^']*'", "''", windows_side.facts_script("Debian"))
+SCRIPTS = [windows_side.FACTS_SCRIPT, windows_side.drive_script("Debian")]
+
+
+@pytest.mark.parametrize("script", SCRIPTS, ids=["facts", "drive"])
+def test_a_script_has_as_many_closing_brackets_as_opening_ones(script):
+    script = re.sub(r"'[^']*'", "''", script)
     assert "'" not in script.replace("''", "")
     for opening, closing in ("()", "{}", "[]"):
         assert script.count(opening) == script.count(closing)
@@ -454,14 +460,86 @@ def test_the_script_has_as_many_closing_brackets_as_opening_ones():
 
 def test_a_folder_is_touched_only_on_a_local_drive():
     """A mapped drive whose server is away can hang longer than a look may take."""
-    script = windows_side.facts_script("Debian")
+    script = windows_side.FACTS_SCRIPT
     assert script.index(".DriveType") < script.index("-ne 'Fixed'") < script.index("[IO.File]")
 
 
-def test_a_registry_that_cant_be_read_loses_only_the_drive():
-    script = windows_side.facts_script("Debian")
+def test_the_drives_script_asks_for_nothing_but_the_drive():
+    """Claude's folders can be on a company's server, which would hold up every disk check."""
+    script = windows_side.drive_script("Debian")
+    for theirs in ("[IO.File]", "[IO.Directory]", "GetFolderPath", "APPDATA", "'Path'", "claude"):
+        assert theirs in windows_side.FACTS_SCRIPT and theirs not in script
+    for its_own in ("Lxss", "AvailableFreeSpace"):
+        assert its_own in script and its_own not in windows_side.FACTS_SCRIPT
+
+
+def test_a_registry_that_cant_be_read_still_gives_the_space_of_c():
+    script = windows_side.drive_script("Debian")
     lookup = script[script.index("$drive='C:';try{") : script.index("Say 'drive_free'")]
     assert "Lxss" in lookup and "}catch{};" in lookup
+
+
+# --- the drive -----------------------------------------------------------------------------
+
+
+def test_the_drive_has_a_short_memory_of_its_own(now):
+    run = windows(drive_free=7)
+    for _ in range(2):
+        assert drive_free(run, platform="wsl2", env=ENV) == 7
+        assert look(run, platform="wsl2", env=ENV).state == "there"
+    assert len(run.calls) == 2
+    now[0] += 5.1
+    assert drive_free(run, platform="wsl2", env=ENV) == 7 and len(run.calls) == 3
+
+
+def test_a_drive_that_cannot_be_read_isnt_asked_about_twice():
+    for run in (windows(drive_free=None), windows(drive_free="many"), Windows(refuse=REFUSED)):
+        for _ in range(2):
+            assert drive_free(run, platform="wsl2", env=ENV) is None
+        assert len(run.calls) == 1
+
+
+def test_nobody_asks_for_the_drive_off_wsl2():
+    must_not_run = Raises(AssertionError("asked"))
+    assert drive_free(must_not_run, platform="linux", env=ENV) is None
+
+
+def test_a_folder_that_hangs_does_not_touch_the_disk_check_or_the_task(tmp_path):
+    """Only who asks for Claude's folders can meet one on a server that is away."""
+    played = windows(drive_free=1)
+
+    def run(cmd, **how):
+        if "GetFolderPath" in base64.b64decode(cmd[4]).decode("utf-16-le"):
+            raise TimeoutExpired(cmd, how["timeout"])
+        return played(cmd, **how)
+
+    assert disk_usage(run, platform="wsl2", env=ENV)(tmp_path).free == 1
+    assert windows_task.look(run, env=ENV).state == "absent"
+
+
+def test_a_silence_counts_for_the_drive_and_for_the_look(hangs):
+    assert drive_free(hangs, platform="wsl2", env=ENV) is None
+    assert look(hangs, platform="wsl2", env=ENV).state == "unknown"
+    windows_side.forget()
+    assert look(hangs, platform="wsl2", env=ENV).state == "unknown"
+    assert drive_free(hangs, platform="wsl2", env=ENV) is None
+    assert hangs.calls == 2
+
+
+def test_the_drive_waits_for_a_look_and_takes_its_silence(monkeypatch, hangs):
+    go = threading.Event()
+    looks = AtOnce(monkeypatch, after(go, hangs))
+    looks.start()
+    free = []
+    other = threading.Thread(
+        target=lambda: free.append(drive_free(looks.run, platform="wsl2", env=ENV)), daemon=True
+    )
+    other.start()
+    with looks._changed:
+        assert looks._changed.wait_for(lambda: len(looks._there) == 2, 10)
+    go.set()
+    other.join(10)
+    assert looks.end()[0].state == "unknown" and free == [None] and looks.calls == 1
 
 
 # --- the rest ------------------------------------------------------------------------------

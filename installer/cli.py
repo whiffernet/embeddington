@@ -743,7 +743,7 @@ def _production_deps(
         asked = (qdrant.point_count, arango.entity_count, emptied)
         return asked if reading is None else tuple(map(reading.count, asked))
 
-    def detect(_console):
+    def detect(console):
         try:
             points, entities, emptied = counters()
         except Exception:
@@ -756,14 +756,28 @@ def _production_deps(
         limit = {"docker_seconds": docker_ladder.ASK_SECONDS} if nobody_waits else {}
         # The status document doesn't show the free space, and the app reads it at every refresh:
         # not worth a look at Windows.
-        room = {} if reading is not None else {"disk_usage": disk_usage}
+        room = {} if reading is not None else {"disk_usage": disk_usage(console)}
         return state.detect_state(
             repo_root, run, points, entities, emptied=emptied, **limit, **room
         )
 
-    def disk_usage(path):
+    told = []  # once a run is enough
+
+    def disk_usage(console):
+        """The `shutil.disk_usage` of a step. In WSL2 it says first that it asks Windows.
+
+        A Windows that hangs takes half a minute. Without a console nothing is said.
+        """
         where = _nightly_on()
-        return windows_side.disk_usage(run, platform=where["platform"], env=where["env"])(path)
+        usage = windows_side.disk_usage(run, platform=where["platform"], env=where["env"])
+
+        def asked(path):
+            if console is not None and where["platform"] == "wsl2" and not told:
+                told.append(True)
+                console.print("Asking Windows how much disk space is free.")
+            return usage(path)
+
+        return asked
 
     def memory_cap():
         return stack.adaptive_memory_cap(stack.container_memory_bytes(run))
@@ -829,11 +843,11 @@ def _production_deps(
         "kinds_waiting": queue.kinds_waiting,
         "withdraw": queue.withdraw,
         "detect_state": detect,
-        "run_preflight": lambda _c: preflight.run_preflight(
+        "run_preflight": lambda console: preflight.run_preflight(
             run,
             runner.http_get,
             disk_path=str(repo_root),
-            disk_usage=disk_usage,
+            disk_usage=disk_usage(console),
             disk_limits=disk_room.limits(
                 disk_room.this_platform(),
                 holds_data=disk_room.holds_data(os.environ, Path.home()),

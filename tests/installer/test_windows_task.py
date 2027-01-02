@@ -46,11 +46,11 @@ class Windows:
 
     ``refuse`` is the HRESULT every script ends in, ``answer`` a RunResult (or an exception)
     PowerShell gives instead of running anything. A list is used up one call at a time.
-    ``facts`` are the lines it answers `windows_side` with.
+    ``facts`` and ``drive`` are the lines it answers `windows_side`'s two questions with.
     """
 
     def __init__(self, *, refuse=None, answer=None, wslpath=None, user="Anna"):
-        self.tasks, self.facts = {}, ""
+        self.tasks, self.facts, self.drive = {}, "", ""
         self.calls, self.scripts, self.limits, self.wslpath_limits = [], [], [], []
         self.refuse, self.answer, self.user = refuse, answer, user
         self.wslpath = wslpath or RunResult(127, "", "command not found: wslpath")
@@ -79,7 +79,8 @@ class Windows:
 
     def play(self, script):
         if "Schedule.Service" not in script:  # a question of `windows_side`
-            return self.failed(self.refuse) if self.refuse else self.ok(lines=self.facts)
+            lines = self.drive if "AvailableFreeSpace" in script else self.facts
+            return self.failed(self.refuse) if self.refuse else self.ok(lines=lines)
         said = [base64.b64decode(text).decode() for text in re.findall(r"\(T '(.*?)'\)", script)]
         assert "[Environment]::UserName" in script
         name = f"embeddington update - {self.user} - {said[0]}"

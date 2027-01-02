@@ -356,7 +356,7 @@ class Bridge:
         """Start a round of refreshing: what is asked from now on is read anew.
 
         Only what Windows said stays for a few seconds, such as its drive's free space on WSL2
-        (`installer.windows_side.look`).
+        (`installer.windows_side.drive_free`).
 
         Call it before a refresh, whatever the reason for that is: what was read before may be
         older than the reason. A read that is still going goes on for those who asked before,

@@ -3006,6 +3006,52 @@ def test_the_real_deps_count_the_windows_drive(tmp_path, monkeypatch, small_wsl2
     assert ok is False and detail.startswith("only 2.1 GB free on the Windows drive, where the ")
 
 
+ASKING = "Asking Windows how much disk space is free."
+
+
+@pytest.mark.parametrize("docker", [True, False])
+def test_an_install_in_wsl2_says_once_that_it_asks_windows(
+    tmp_path, monkeypatch, small_wsl2, docker
+):
+    """Before the first question, which can wait. Without Docker that is the first check's."""
+    monkeypatch.setattr("installer.preflight._default_connect", lambda _port: False)
+    said_before = []
+    out = Console(file=io.StringIO(), width=200)
+
+    def run(cmd, **how):
+        if cmd[0].endswith("powershell.exe"):
+            said_before.append(out.file.getvalue())
+        if cmd[0] == "docker" and not docker:
+            return RunResult(127, "", "")
+        return small_wsl2(cmd, **how)
+
+    deps = cli._production_deps(tmp_path, SimpleNamespace(), run)
+    deps["detect_state"](out)
+    assert bool(said_before) is docker
+    deps["run_preflight"](out)
+    deps["detect_state"](out)
+    assert out.file.getvalue().count(ASKING) == 1
+    assert ASKING in said_before[0]
+
+
+def test_nothing_is_said_of_windows_elsewhere_or_without_a_console(
+    tmp_path, monkeypatch, small_wsl2
+):
+    """`check` has a line of its own, and its JSON has nothing around it."""
+    from installer.engine import context
+
+    monkeypatch.setattr("installer.preflight._default_connect", lambda _port: False)
+    deps = cli._production_deps(tmp_path, SimpleNamespace(), small_wsl2)
+    deps["detect_state"](None)
+    deps["run_preflight"](None)
+    monkeypatch.setattr(context, "this_platform", lambda: "linux")
+    out = console()
+    deps = cli._production_deps(tmp_path, SimpleNamespace(), small_wsl2)
+    deps["detect_state"](out)
+    deps["run_preflight"](out)
+    assert out.file.getvalue() == ""
+
+
 def test_the_status_document_does_not_ask_windows_for_a_number_it_does_not_show(
     tmp_path, small_wsl2
 ):

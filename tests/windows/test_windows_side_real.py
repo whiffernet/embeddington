@@ -1,6 +1,7 @@
-"""The facts script of `installer.windows_side`, in Windows' own PowerShell."""
+"""The two scripts of `installer.windows_side`, in Windows' own PowerShell."""
 
 import os
+import shutil
 import subprocess
 import time
 from types import SimpleNamespace
@@ -14,8 +15,8 @@ pytestmark = pytest.mark.skipif(os.name != "nt", reason="needs Windows")
 NOWHERE = windows_side.Place("no-such-system", "nobody")
 
 
-def facts(**env):
-    """What the script says with these variables changed; None takes one away."""
+def answer_to(body, **env):
+    """What a script says with these variables changed; None takes one away."""
     changed = {**{name.upper(): value for name, value in os.environ.items()}, **env}
     changed = {name: str(value) for name, value in changed.items() if value is not None}
 
@@ -32,10 +33,14 @@ def facts(**env):
         )
         return SimpleNamespace(rc=done.returncode, out=done.stdout, err=done.stderr)
 
-    body = windows_side.facts_script(NOWHERE.distro)
     answer = windows_side.ask(run, body, who=NOWHERE, sleep=time.sleep, **windows_side.LOOK)
     assert answer.kind == "ok", answer
-    return windows_side.read_facts(answer.data)
+    return answer.data
+
+
+def facts(**env):
+    """The `Facts` with these variables changed; None takes one away."""
+    return windows_side.read_facts(answer_to(windows_side.FACTS_SCRIPT, **env))
 
 
 def program(folder, name="claude.exe"):
@@ -57,7 +62,9 @@ def test_a_missing_variable_is_looked_up():
 
 
 def test_a_system_that_isnt_there_gets_the_free_space_of_c():
-    assert facts().drive_free > 0
+    said = answer_to(windows_side.drive_script(NOWHERE.distro))
+    free, now = windows_side.read_drive(said), shutil.disk_usage("C:\\").free
+    assert free > 0 and abs(free - now) < 5 * 10**9  # other programs write meanwhile
 
 
 def test_odd_letters_in_a_folder_arrive_unchanged(tmp_path):
