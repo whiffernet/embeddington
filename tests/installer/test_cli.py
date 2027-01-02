@@ -3034,6 +3034,27 @@ def test_an_install_in_wsl2_says_once_that_it_asks_windows(
     assert ASKING in said_before[0]
 
 
+def test_a_data_folder_that_isnt_in_this_linux_leaves_the_line_for_the_real_question(
+    tmp_path, monkeypatch, small_wsl2
+):
+    """Docker Desktop keeps its data elsewhere, so Windows isn't asked about that folder."""
+    monkeypatch.setattr("installer.preflight._default_connect", lambda _port: False)
+    here = cli.shutil.disk_usage("/")
+
+    def usage(path):
+        if path == "/":  # what `docker info` names
+            raise FileNotFoundError(path)
+        return here
+
+    monkeypatch.setattr(cli.shutil, "disk_usage", usage)
+    out = console()
+    deps = cli._production_deps(tmp_path, SimpleNamespace(), small_wsl2)
+    deps["detect_state"](out)
+    assert out.file.getvalue() == "" and not small_wsl2.windows.calls
+    deps["run_preflight"](out)
+    assert out.file.getvalue().count(ASKING) == 1 and len(small_wsl2.windows.calls) == 1
+
+
 def test_nothing_is_said_of_windows_elsewhere_or_without_a_console(
     tmp_path, monkeypatch, small_wsl2
 ):

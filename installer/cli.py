@@ -772,6 +772,7 @@ def _production_deps(
         usage = windows_side.disk_usage(run, platform=where["platform"], env=where["env"])
 
         def asked(path):
+            shutil.disk_usage(path)  # raises for a folder that isn't in this Linux: nothing to ask
             if console is not None and where["platform"] == "wsl2" and not told:
                 told.append(True)
                 console.print("Asking Windows how much disk space is free.")
