@@ -1,5 +1,7 @@
 """Preflight: every check individually, then the aggregate."""
 
+from types import SimpleNamespace
+
 from installer import preflight, windows_side
 from installer.runner import RunResult
 from tests.installer.conftest import FakeHttp, FakeRun
@@ -180,7 +182,7 @@ def test_nobody_to_ask_whose_it_is_warns_instead_of_calling_it_ours():
 
 def test_the_disk_row_and_its_advice_name_the_windows_drive():
     def row(free_gb):
-        drive = windows_side.DriveUsage(1000 * 2**30, 1, free_gb * 2**30)
+        drive = SimpleNamespace(free=windows_side.DriveBytes(free_gb * 2**30))
         rows = preflight.run_preflight(
             FakeRun(),
             FakeHttp(),

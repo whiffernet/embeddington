@@ -464,7 +464,7 @@ def detect_state(
         services_known,
         stores_read,
         container_free_bytes=None if disk is None else int(disk[2]),
-        container_free_on_windows=bool(windows_side.on_drive(disk)),
+        container_free_on_windows=disk is not None and bool(windows_side.on_drive(disk[2])),
         arango_unauthorized=arango_unauthorized,
         arango_accepted=isinstance(entities, int),
         exported_password_differs=differs,

@@ -280,7 +280,7 @@ def test_same_folder_expands_a_typed_path_and_folds_case_on_macos_only():
 
 def test_the_disk_check_names_the_windows_drive(tmp_path):
     def check(free_gb):
-        drive = windows_side.DriveUsage(1000 * GB, 1, free_gb * GB)
+        drive = Usage(1000 * GB, 1, windows_side.DriveBytes(free_gb * GB))
         rows = paths.check_install_dir(
             tmp_path / "new", home=tmp_path, platform="wsl2", disk_usage=lambda _path: drive
         )

@@ -81,7 +81,7 @@ def _taken_row(port, service, http_get, services):
 def _disk_row(usage, limits):
     """The disk row. Whole GB, rounded down, so it never seems to meet a limit it missed."""
     free_gb, need, want = usage.free // 2**30, limits.refuse_gb, limits.want_gb
-    where = windows_side.on_drive(usage)
+    where = windows_side.on_drive(usage.free)
     takes = f"a first install can take {limits.can_take_gb}; " if limits.can_take_gb else ""
     if free_gb < need:
         return CheckResult(

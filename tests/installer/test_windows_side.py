@@ -4,6 +4,7 @@ import base64
 import re
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -203,6 +204,117 @@ def test_a_hanging_windows_is_waited_for_once(hangs, now):
     assert hangs.calls == 2
 
 
+class AtOnce:
+    """Several threads that look at the same Windows, whose first answers wait until they may come.
+
+    Attributes:
+        run: What they look with. ``answers`` has one callable for each time it is called.
+        calls: How often it was called.
+        found: What each look came to, by its thread's number.
+    """
+
+    def __init__(self, monkeypatch, *answers):
+        self.answers, self.calls, self.found, self.threads = list(answers), 0, {}, []
+        self._there, self._changed = set(), threading.Condition()
+        lock = getattr(windows_side, "_asking", threading.RLock())
+        outer = self
+
+        class Counted:
+            """The real lock. Whoever comes to it is counted."""
+
+            def __enter__(self):
+                outer.arrived()
+                lock.acquire()
+
+            def __exit__(self, *_error):
+                lock.release()
+
+        monkeypatch.setattr(windows_side, "_asking", Counted(), raising=False)
+
+    def arrived(self):
+        with self._changed:
+            self._there.add(threading.get_ident())
+            self._changed.notify_all()
+
+    def run(self, cmd, **how):
+        self.calls += 1
+        answer = self.answers.pop(0)
+        self.arrived()
+        return answer(cmd, **how)
+
+    def start(self, count=1):
+        """Start so many looks, and wait until each is asking or waits for one that is."""
+        for number in range(len(self.threads), len(self.threads) + count):
+            self.threads.append(threading.Thread(target=self._look, args=(number,), daemon=True))
+            self.threads[-1].start()
+        with self._changed:
+            assert self._changed.wait_for(lambda: len(self._there) == len(self.threads), 10)
+
+    def _look(self, number):
+        self.found[number] = look(self.run, platform="wsl2", env=ENV, sleep=no_sleep)
+
+    def end(self):
+        for thread in self.threads:
+            thread.join(10)
+        assert sorted(self.found) == list(range(len(self.threads)))  # none hangs, none raised
+        return [self.found[number] for number in range(len(self.threads))]
+
+
+def after(event, answer):
+    """``answer``, a `run`, once ``event`` is set."""
+
+    def run(cmd, **how):
+        assert event.wait(10)
+        return answer(cmd, **how)
+
+    return run
+
+
+def test_looks_at_the_same_moment_share_one_answer(monkeypatch):
+    go = threading.Event()
+    looks = AtOnce(monkeypatch, *[after(go, windows())] * 5)
+    looks.start(5)
+    go.set()
+    first, *others = looks.end()
+    assert first.state == "there" and all(seen is first for seen in others)
+    assert looks.calls == 1
+
+
+def test_looks_at_the_same_moment_share_the_silence(monkeypatch, hangs):
+    go = threading.Event()
+    looks = AtOnce(monkeypatch, *[after(go, hangs)] * 5)
+    looks.start(5)
+    go.set()
+    assert [seen.state for seen in looks.end()] == ["unknown"] * 5
+    assert looks.calls == 1
+
+
+def test_forgetting_during_a_look_lets_nobody_take_its_answer(monkeypatch):
+    """Neither who comes afterwards, who doesn't wait for it either, nor who waited already."""
+    go = threading.Event()
+    looks = AtOnce(monkeypatch, after(go, windows(drive_free=1)), windows(drive_free=2))
+    looks.start(2)
+    windows_side.forget()
+    looks.start(1)
+    looks.threads[2].join(10)
+    assert looks.found[2].facts.drive_free == 2 and len(looks.found) == 1
+    go.set()
+    frees = sorted(seen.facts.drive_free for seen in looks.end())
+    assert frees == [1, 2, 2] and looks.calls == 2
+
+
+def test_a_look_from_inside_a_look_does_not_wait_for_itself(monkeypatch):
+    answer, inner = windows(), []
+
+    def asks_too(cmd, **how):
+        inner.append(look(looks.run, platform="wsl2", env=ENV))
+        return answer(cmd, **how)
+
+    looks = AtOnce(monkeypatch, asks_too, answer)
+    looks.start()
+    assert looks.end()[0].state == "there" and inner[0].state == "there"
+
+
 class Slow:
     """A PowerShell that needs ``seconds`` for each answer; ``limits`` are those it was given."""
 
@@ -364,7 +476,7 @@ def test_the_smaller_disk_counts(tmp_path, monkeypatch):
         found = usage(tmp_path)
         assert found == (here.total, here.used, min(free, here.free)) and found.free == found[2]
         said = " on the Windows drive" if free < here.free else ""
-        assert windows_side.on_drive(found) == said
+        assert windows_side.on_drive(found.free) == said
 
 
 def test_a_drive_that_cannot_be_read_changes_nothing(tmp_path, hangs, monkeypatch):

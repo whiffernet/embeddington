@@ -260,10 +260,9 @@ def check_install_dir(
 
     checks.append(_emptiness(target, exists, is_dir, listdir))
 
-    usage = disk_usage(anchor)
-    free = usage.free
+    free = disk_usage(anchor).free
     room = disk_room.limits(platform, holds_data=holds_data)
-    shown = f"{free // GB} GB free{windows_side.on_drive(usage)}"
+    shown = f"{free // GB} GB free{windows_side.on_drive(free)}"
     takes = f"a first install can take {room.can_take_gb} GB, so " if room.can_take_gb else ""
     if free < room.refuse_gb * GB:
         checks.append(

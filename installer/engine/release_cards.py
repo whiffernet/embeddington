@@ -173,13 +173,14 @@ def _legacy(code, _exc, _work_dir):
 
 
 def _not_enough_disk(code, exc, work_dir):
-    where = f"the disk that holds {work_dir}" if work_dir else "the disk your state folder is on"
+    drive = windows_side.on_drive(exc.free)
+    linux = f"the disk that holds {work_dir}" if work_dir else "the disk your state folder is on"
     return _card(
         code,
         f"This needs about {human_size(exc.needed)} of free disk for the download and staging, "
-        f"and only {human_size(exc.free)} is free. Nothing was changed.",
-        f"Free at least {human_size(max(exc.needed - exc.free, 0))} on {where}, then run the "
-        "same command again.",
+        f"and only {human_size(exc.free)} is free{drive}. Nothing was changed.",
+        f"Free at least {human_size(max(exc.needed - exc.free, 0))}{drive or f' on {linux}'}, then "
+        "run the same command again.",
         rerun=True,
     )
 
@@ -514,10 +515,11 @@ def _filled_up(exc: BaseException, rule: _Rule | None, work_dir: Path | None) ->
     while not folder.exists() and folder != folder.parent:
         folder = folder.parent
     try:
-        usage = windows_side.disk_usage(runner.run, platform=context.this_platform())(folder)
+        usage = windows_side.disk_usage(runner.run, platform=context.this_platform())
+        free = usage(folder).free
     except OSError:
         return None
-    free, drive = usage.free, windows_side.on_drive(usage)
+    drive = windows_side.on_drive(free)
     if free >= _ALMOST_FULL_BYTES and code not in _NO_SPACE:
         return None
     sure = "the disk filled up" if code in _NO_SPACE else "the disk most likely filled up"

@@ -957,3 +957,31 @@ def test_a_full_windows_drive_says_that_the_disk_filled_up(tmp_path, monkeypatch
     err = release_cards.release_error(OSError(errno.EIO, "I/O error"), work_dir=tmp_path)
     assert err.code == "EMB-91" and "2.1 GB is free on the Windows drive now" in err.friendly
     assert err.fix.startswith("Free some space on the Windows drive, then run")
+
+
+@pytest.mark.parametrize("step", ["preview", "apply"])
+@pytest.mark.parametrize("kind", ["release-add", "release-readd"])
+@pytest.mark.parametrize("platform", ["wsl2", "linux"])
+def test_a_refused_add_says_which_disk_is_short(
+    ctx_factory, tmp_path, monkeypatch, platform, kind, step
+):
+    """Room made on Linux' virtual disk doesn't help when Windows' drive is the one that is full."""
+    stack = sized_stack(tmp_path, "a")
+    w = dataclasses.replace(wiring(stack), add_ops=None)  # the real ops ask for the free space
+    monkeypatch.setattr(release_changes, "connect", lambda _ctx: w)
+    played = small_drive(monkeypatch, free=1_000_000_000)
+    if platform == "linux":
+        here = SimpleNamespace(total=9, used=8, free=1_000_000_000)
+        monkeypatch.setattr(windows_side.shutil, "disk_usage", lambda _path: here)
+    ctx = ctx_factory(run=played, platform=platform, env=ENV)
+    with pytest.raises(SetupError) as caught:
+        getattr(changes.REGISTRY[kind], step)(ctx, {"release": "b"})
+    err, short = caught.value, human_size(B_DOWNLOAD + B_DISK - 1_000_000_000)
+    assert err.code == "EMB-91"
+    if platform == "wsl2":
+        assert "only 1.0 GB is free on the Windows drive. Nothing was changed." in err.friendly
+        assert err.fix.startswith(f"Free at least {short} on the Windows drive, then run the same")
+        assert len(played.calls) == 1  # the card doesn't ask again
+    else:
+        assert "only 1.0 GB is free. Nothing was changed." in err.friendly
+        assert err.fix.startswith(f"Free at least {short} on the disk that holds {w.work_dir}, ")

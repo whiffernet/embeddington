@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -166,6 +167,9 @@ _NO_NAME = Answer("unknown", said="the distribution's or the user's name couldn'
 # with the error and the limit that ran out.
 _LATE = "late"
 _memory: dict = {}
+# Held while `look` asks. Who comes meanwhile waits, and then takes what was remembered. One
+# thread can take it twice, so that a look from inside a look doesn't wait for itself.
+_asking = threading.RLock()
 # The places Windows has answered in this process. Where it did, PowerShell isn't blocked, so a
 # later failure is only a fault.
 _answered: set = set()
@@ -174,10 +178,11 @@ _answered: set = set()
 def forget() -> None:
     """Forget every look, and that Windows didn't answer, so that the next look asks it.
 
-    One that is still going on keeps the old dict, so it is forgotten too.
+    One that is still going on keeps the old dict, so it is forgotten too. It keeps the old lock
+    as well, so the next look doesn't wait for it.
     """
-    global _memory
-    _memory = {}
+    global _memory, _asking
+    _memory, _asking = {}, threading.RLock()
 
 
 def keep(memory: dict, key, seconds: float, *what) -> None:
@@ -420,6 +425,7 @@ def look(run, *, platform, env=None, sleep=time.sleep) -> Seen:
 
     The answer is remembered for 5 seconds. That there was none in time is remembered for 60,
     together with `windows_task`, so looks wait for it once. What may take longer still asks.
+    Looks at the same moment share one: the others wait for it, then take what it came to.
 
     Args:
         run: runner.run-compatible callable.
@@ -433,17 +439,33 @@ def look(run, *, platform, env=None, sleep=time.sleep) -> Seen:
     if platform != "wsl2":
         return Seen("not-wsl2", None, None)
     env = os.environ if env is None else env
-    memory, key = _memory, (run, env.get("WSL_DISTRO_NAME"))
-    until, *known = memory.get(key, (0,))
+    key = (run, env.get("WSL_DISTRO_NAME"))
+    known = _remembered(key)
+    if known:
+        return known
+    with _asking:
+        known = _remembered(key)
+        if known:
+            return known
+        memory = _memory
+        try:
+            seen = _look(run, env, sleep)
+        except subprocess.TimeoutExpired:
+            return Seen("unknown", None, None)
+        keep(memory, key, REMEMBER_SECONDS, seen)
+        return seen
+
+
+def _remembered(key):
+    """The `Seen` that a look needn't ask for: an answer, or that there was none in time."""
+    until, *known = _memory.get(key, (0,))
     if known and time.monotonic() < until:
         return known[0]
     try:
         dont_wait_again(**LOOK)
-        seen = _look(run, env, sleep)
     except subprocess.TimeoutExpired:
         return Seen("unknown", None, None)
-    keep(memory, key, REMEMBER_SECONDS, seen)
-    return seen
+    return None
 
 
 def _look(run, env, sleep):
@@ -478,30 +500,24 @@ def to_linux(run, windows_path) -> Path | None:
     return Path(found) if res.rc == 0 and found.startswith("/") else None
 
 
-class DriveUsage(NamedTuple):
-    """What `shutil.disk_usage` says, with the free space of the Windows drive.
+class DriveBytes(int):
+    """Bytes free on the Windows drive, where that is less than Linux sees.
 
-    Attributes:
-        total: Bytes of Linux' virtual disk.
-        used: Bytes used on it.
-        free: Bytes free on the Windows drive, which are fewer than Linux sees.
+    A number like any other. Its type says whose it is, also once it has been through code that
+    knows nothing about Windows, such as the error of an add that is refused.
     """
 
-    total: int
-    used: int
-    free: int
 
-
-def on_drive(usage) -> str:
+def on_drive(free) -> str:
     """The words that belong after "2 GB free", so that nobody makes room in the wrong place.
 
     Args:
-        usage: What a `disk_usage` callable, or `shutil.disk_usage`, returned.
+        free: The free bytes, from a `disk_usage` callable or from `shutil.disk_usage`.
 
     Returns:
-        " on the Windows drive" when that is what counts, else "".
+        " on the Windows drive" when it is that drive's number, else "".
     """
-    return " on the Windows drive" if isinstance(usage, DriveUsage) else ""
+    return " on the Windows drive" if isinstance(free, DriveBytes) else ""
 
 
 def disk_usage(run, *, platform, env=None):
@@ -516,9 +532,9 @@ def disk_usage(run, *, platform, env=None):
         env: Environment mapping the distribution is read from (default: os.environ).
 
     Returns:
-        A callable like `shutil.disk_usage`. In WSL2 it gives a `DriveUsage` when less is free on
-        the drive; when the drive can't be read, it is what Linux says. Windows is asked when it
-        is called.
+        A callable like `shutil.disk_usage`. In WSL2 its ``free`` is a `DriveBytes` when less is
+        free on the drive; when the drive can't be read, it is what Linux says. Windows is asked
+        when it is called.
     """
 
     def usage(path):
@@ -526,7 +542,7 @@ def disk_usage(run, *, platform, env=None):
         facts = look(run, platform=platform, env=env).facts
         if facts is None or facts.drive_free is None or facts.drive_free >= here.free:
             return here
-        return DriveUsage(here.total, here.used, facts.drive_free)
+        return here._replace(free=DriveBytes(facts.drive_free))
 
     return usage
 

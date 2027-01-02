@@ -355,6 +355,9 @@ class Bridge:
     def new_round(self) -> None:
         """Start a round of refreshing: what is asked from now on is read anew.
 
+        Only what Windows said stays for a few seconds, such as its drive's free space on WSL2
+        (`installer.windows_side.look`).
+
         Call it before a refresh, whatever the reason for that is: what was read before may be
         older than the reason. A read that is still going goes on for those who asked before,
         and nobody who asks from now on gets its answer. Never blocks, so the event loop may

@@ -335,6 +335,9 @@ that is left for it. Free up space in Windows. Space freed inside Linux doesn't 
 by itself. To hand it back, run `wsl --terminate <system>` in PowerShell, which stops that Linux
 system and everything in it, and then `wsl --manage <system> --compact`. `wsl --list` shows the
 name to put for `<system>`. If WSL doesn't know `--compact`, `wsl --update` brings a newer one.
+WSL refuses it while the system runs. If something starts it again, such as a terminal, an editor
+or Docker Desktop's WSL integration, close that first. Docker Desktop keeps its own data in
+another virtual disk, which this command doesn't shrink.
 
 <a id="emb-16"></a>
 ### EMB-16 — install dir isn't empty and isn't a clone
