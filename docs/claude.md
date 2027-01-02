@@ -100,8 +100,8 @@ and Claude Desktop on the Windows side, and asks about each one it finds:
   Claude Desktop completely before that, also its icon next to the clock, and open it again after.
 
 Said no, or installed one of them later? In your Linux terminal, `embeddington-setup --repair` asks
-about both again, and `embeddington-setup --desktop` only about Claude Desktop. So does **Connect
-Claude Desktop** on the app's Claude tab. An update doesn't offer it. With `--yes` nothing changes in
+about both again, and `embeddington-setup --desktop` only about Claude Desktop, as does **Review
+connecting Claude Desktop** on the app's Claude tab. An update doesn't offer it. With `--yes` nothing changes in
 Windows: the installer only says how to connect them.
 
 The entry is named `embeddington-local` here too. It starts the server with `wsl.exe`, and names your
