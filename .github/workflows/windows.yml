@@ -1,0 +1,56 @@
+name: windows
+
+# The Windows side on GitHub's own machines. All logic is in scripts/ci_windows_*.py. `full`
+# installs the real thing, so a pull request gets it only when the files it tests change.
+on:
+  pull_request:
+  schedule:
+    - cron: "17 14 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.12" }
+      - run: pip install pytest rich
+      - run: python scripts/ci_windows_unit.py
+
+  wanted:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      wanted: ${{ steps.look.outputs.wanted }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - id: look
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci_windows_full.py --wanted "$BASE" >> "$GITHUB_OUTPUT"
+
+  full-windows:
+    needs: wanted
+    if: needs.wanted.outputs.wanted == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      PYTHONUTF8: "1"
+      WSL_UTF8: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - run: python scripts/ci_windows_full.py
