@@ -166,10 +166,11 @@ ssh -N -L 6333:127.0.0.1:6333 -L 8529:127.0.0.1:8529 -L 8100:127.0.0.1:8100 you@
 
 Windows stops a Linux system about 15 seconds after the last program that used it has ended, and
 embeddington's databases stop with it. An open Claude on Windows that is connected to embeddington
-counts as a use. After a break, Claude starts the Linux system again by itself. Its first question
-then takes longer, because the databases have to start too. Until they answer, Claude may say that
-the stack isn't answering: ask again a little later. That is for a container runtime inside Linux;
-Docker Desktop and Rancher Desktop run on Windows, and have to be open there.
+counts as a use. After a break, Claude starts the Linux system again by itself, and the databases
+start with it. Until they answer, Claude may say that the stack isn't answering and name
+`embeddington start`. You don't need that command here: ask again a little later. All this is for a
+container runtime inside Linux; Docker Desktop and Rancher Desktop run on Windows, and have to be
+open there.
 
 If you want the databases to stay up, let Windows keep the Linux system running. It then also keeps
 the memory that they use. In Windows, press Windows+R, enter `notepad %UserProfile%\.wslconfig`, and
@@ -182,8 +183,8 @@ instanceIdleTimeout=-1
 
 It counts from the next time WSL2 starts, and for every Linux system on the PC; restarting Windows
 is the simplest way. After a restart of Windows nothing has started WSL2 yet, so the first question
-is a slow one even with this line. Take the line out to go back. An older WSL may not know the setting:
-`wsl --update` brings a newer one
+is a slow one even with this line. Take the line out to go back. An older WSL may not know the
+setting: `wsl --update` brings a newer one
 ([Microsoft's page](https://learn.microsoft.com/en-us/windows/wsl/wsl-config)).
 
 ## Pointing it somewhere else

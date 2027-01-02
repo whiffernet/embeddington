@@ -153,14 +153,19 @@ def test_the_words():
     folder = Path("/home/me/my stuff")
     assert words(folder, Place("Ubuntu-24.04", "me"), env={}, home="/home/me") == [
         "wsl.exe", "-d", "Ubuntu-24.04", "-u", "me", "--cd", "/", "--exec", "/usr/bin/env",
-        "EMBEDDINGTON_LIMITED_MODE=1", "/home/me/my stuff/.mcp-venv/bin/python",
+        "EMBEDDINGTON_LIMITED_MODE=1", "EMBEDDINGTON_STARTUP_DEADLINE=5",
+        "/home/me/my stuff/.mcp-venv/bin/python",
         "/home/me/my stuff/mcp/server.py",
     ]  # fmt: skip
 
 
 def test_the_words_name_a_state_folder_of_ones_own():
     got = words(Path("/emb"), HERE, env={"EMBEDDINGTON_HOME": "/my data"}, home="/home/me")
-    assert got[9:11] == ["EMBEDDINGTON_LIMITED_MODE=1", "EMBEDDINGTON_HOME=/my data"]
+    assert got[9:12] == [
+        "EMBEDDINGTON_LIMITED_MODE=1",
+        "EMBEDDINGTON_STARTUP_DEADLINE=5",
+        "EMBEDDINGTON_HOME=/my data",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -524,7 +529,7 @@ def test_the_lines_for_the_command_prompt():
     assert first == "claude mcp remove embeddington-local -s user"
     assert second == (
         "claude mcp add embeddington-local --scope user -- wsl.exe -d Ubuntu-24.04 -u me --cd / "
-        "--exec /usr/bin/env EMBEDDINGTON_LIMITED_MODE=1 "
+        "--exec /usr/bin/env EMBEDDINGTON_LIMITED_MODE=1 EMBEDDINGTON_STARTUP_DEADLINE=5 "
         '"/home/me/my stuff/.mcp-venv/bin/python" "/home/me/my stuff/mcp/server.py"'
     )
     assert by_hand(Path("/home/me/my stuff"), HERE, remove_only=True, **HOW) == [first]

@@ -98,7 +98,8 @@ seconds (`EMBEDDINGTON_LIMITED_REPROBE_SECONDS`, kept between 15 and 30), so a r
 Claude recovers on the first question asked about 20 to 30 seconds after the stack is up.
 
 **Claude on Windows, after a break?** WSL2 had stopped, and the databases are still starting. Wait a
-little and ask again. [Why, and how to keep it running](configuration.md#wsl2-stops-when-nothing-uses-it).
+little and ask again; you don't need the `embeddington start` from the message, because they
+start by themselves. [Why, and how to keep it running](configuration.md#wsl2-stops-when-nothing-uses-it).
 
 To see what is down, run `embeddington status`: it shows Docker, then Qdrant, Arango and
 embed each as up or down, whether the graph is populated, and arrow lines with the next

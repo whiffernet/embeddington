@@ -70,9 +70,11 @@ WORK = Path("C:/ci-claude")
 AWAY = Path("C:/ci elsewhere")  # where Claude Desktop's folder is behind a junction
 ELSEWHERE = "claude elsewhere"  # the folder in CLAUDE_CONFIG_DIR, in the person's own
 NEWER, OLDER = "ci-newer", "ci-older"  # entries that tell two settings files apart
-# Claude Code gives a server this long. Well before that a person's slower PC is in danger.
-MOST_SECONDS, MANY_SECONDS = 30, 25
+# Claude Code gives a server GIVES_UP seconds. A person's PC may be slower than GitHub's, so here it
+# has to be there well before: more than MOST_SECONDS is an error, more than MANY_SECONDS a note.
+GIVES_UP, MOST_SECONDS, MANY_SECONDS = 30, 25, 20
 SLEEPS = 3
+END_SECONDS = 30  # for a server to end after its client has gone
 ANSWER_SECONDS = 300  # until the databases have started and the server has noticed it
 
 PLACE = "ci-clone"  # holds the install's folder, which moves during the test
@@ -183,6 +185,7 @@ def ours(root):
         "args": [
             *("-d", nightly.DISTRO, "-u", nightly.USER, "--cd", "/", "--exec", "/usr/bin/env"),
             "EMBEDDINGTON_LIMITED_MODE=1",
+            "EMBEDDINGTON_STARTUP_DEADLINE=5",
             f"{root}/.mcp-venv/bin/python",
             f"{root}/mcp/server.py",
         ],
@@ -264,6 +267,9 @@ def connected(said):
     return bool(re.search(r"^\s*Status:\s*(?!Not\b)(?:\S+\s+)?Connected\s*$", said, re.MULTILINE))
 
 
+_SLOWER = f"Claude Code gives up at {GIVES_UP}, and a person's PC may be slower than GitHub's"
+
+
 def judge_connect(what, said, seconds):
     """Look that Claude Code reached the server in time.
 
@@ -276,15 +282,15 @@ def judge_connect(what, said, seconds):
         A line for the log.
 
     Raises:
-        Wrong: It didn't reach it, or took longer than Claude Code would have to wait.
+        Wrong: It didn't reach it, or so late that a slower PC would miss Claude Code's limit.
     """
     if not connected(said):
         raise Wrong(f"{what}: Claude Code isn't connected after {seconds:.1f} s: {said[-2000:]}")
     line = f"{what}: connected after {seconds:.1f} s"
     if seconds > MOST_SECONDS:
-        raise Wrong(f"{line}, more than the {MOST_SECONDS} s Claude Code gives a server")
+        raise Wrong(f"{line}, more than {MOST_SECONDS} s. {_SLOWER}")
     if seconds > MANY_SECONDS:
-        return f"NOTE {line}, close to the {MOST_SECONDS} s Claude Code gives a server"
+        return f"NOTE {line}, more than {MANY_SECONDS} s. {_SLOWER}"
     return line
 
 
@@ -306,6 +312,14 @@ def found_in(answer, key):
     except (KeyError, IndexError, ValueError, AttributeError):
         return None
     return found or None
+
+
+def text_of(answer):
+    """What Claude gets to read from an answer to a ``tools/call``, or all of it if that fails."""
+    try:
+        return " ".join(answer["result"]["content"][0]["text"].split())
+    except (KeyError, IndexError, TypeError, AttributeError):
+        return json.dumps(answer)
 
 
 def answer_to(text):
@@ -580,7 +594,7 @@ class Talk:
         with contextlib.suppress(OSError):
             self._proc.stdin.close()
         try:
-            self._proc.wait(30)
+            self._proc.wait(END_SECONDS)
         except subprocess.TimeoutExpired:
             self.killed = True
             self._proc.kill()
@@ -657,24 +671,42 @@ SEARCHES = (
 
 
 def tool(pc):
-    """After a stop of WSL2, the server that Claude starts answers from the databases."""
+    """After a stop of WSL2, the server that Claude starts answers from the databases.
+
+    The server can greet before the databases have started. So this says what a person meets who
+    asks at once: when it greets, what the first question gets and when, and when there is a real
+    answer. It asks every 2 s. Until the databases are there, the server looks for them at the first
+    question and then at most every 20 s, and everything asked in between gets the same answer.
+    """
     entry = servers(code_file())[NAME]
     pc.stop_wsl()
     with Talk([entry["command"], *entry["args"]], pc.env) as talk:
         talk.hello()
         lines = [f"after a stop of WSL2 the server greets after {talk.seconds():.1f} s"]
+        note(lines[0])
         for name, key, arguments in SEARCHES:
-            tries = 0
+            tries, reasons = 0, set()
             while True:
                 left = min(ANSWER_SECONDS - talk.seconds(), pc.deadline - time.monotonic())
                 call = {"name": name, "arguments": arguments}
                 answer = talk.ask("tools/call", call, max(5, left))
                 tries += 1
                 found = found_in(answer, key)
+                says = text_of(answer)[:1000]
+                if len(lines) == 1:
+                    came = "has an answer from the databases" if found else f"says: {says}"
+                    lines.append(
+                        f"the first question, asked at once, {name}, after {talk.seconds():.1f} s "
+                        f"{came}"
+                    )
+                    note(lines[-1])
+                    reasons.add(re.sub(r"\d+", "0", says))
                 if found:
                     break
-                if tries == 1:
-                    note(f"{name} at first: {json.dumps(answer)[:800]}")
+                reason = re.sub(r"\d+", "0", says)  # the seconds in it differ each time
+                if reason not in reasons:
+                    reasons.add(reason)
+                    note(f"{name}, after {talk.seconds():.1f} s, at try {tries}, says: {says}")
                 if left < 5:
                     raise Wrong(
                         f"{name} has no real answer after {talk.seconds():.0f} s and {tries} "
@@ -686,6 +718,13 @@ def tool(pc):
                 f"with {len(found)} {key}"
             )
             note(lines[-1])
+        asked = talk.seconds()
+    if talk.killed:
+        lines.append(
+            f"NOTE the server had to be killed: it still ran {talk.seconds() - asked:.1f} s after "
+            f"its client had gone"
+        )
+        note(lines[-1])
     pc.kept += lines
 
 

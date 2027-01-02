@@ -261,12 +261,12 @@ def test_everything_else_is_not_connected(said):
 
 
 @pytest.mark.parametrize(
-    "seconds, note", [(3.0, False), (25.0, False), (25.1, True), (30.0, True), (30.1, None)]
+    "seconds, note", [(3.0, False), (20.0, False), (20.1, True), (25.0, True), (25.1, None)]
 )
 def test_the_seconds_are_judged(seconds, note):
     good = "  Status: \u221a Connected"
     if note is None:
-        with pytest.raises(nightly.Wrong, match="30.1 s.*30"):
+        with pytest.raises(nightly.Wrong, match="25.1 s.*25.*gives up at 30"):
             full.judge_connect("asleep", good, seconds)
     else:
         assert full.judge_connect("asleep", good, seconds).startswith("NOTE") is note
@@ -373,6 +373,7 @@ class Windows(nightly.Computer):
     def __init__(self, tmp_path):
         tools = tmp_path / "tools"
         tools.mkdir()
+        self.tools = tools
         (tools / "server.py").write_text(SERVER)
         wsl = tools / "wsl.exe"
         wsl.write_text(f"#!/bin/sh\nexec '{sys.executable}' '{tools}/server.py'\n")
@@ -472,6 +473,9 @@ def test_everything_right_passes_every_proof(played, capsys):
     ]
     assert "with WSL2 awake: connected after" in said and "after stop 3 of WSL2: conn" in said
     assert "vector_search answers from the databases after" in said and "at try 3" in said
+    first = [line for line in said.splitlines() if "the first question, asked at once" in line]
+    assert len(first) == 2 and first[0].strip() == first[1]  # when it was asked, and at the end
+    assert full.re.search(r"vector_search, after \d+\.\d s says: it isn't up$", first[1])
     assert "FAIL" not in said and played.stops == full.SLEEPS + 1
     assert [step for step, *_ in played.steps] == [
         *["connect-source", "disconnect-source"] * 2,
@@ -561,6 +565,34 @@ def test_a_server_that_never_has_an_answer_is_given_up(played, monkeypatch):
     monkeypatch.setattr(full, "found_in", lambda *_: None)
     with pytest.raises(nightly.Wrong, match="vector_search has no real answer after"):
         full.tool(played)
+
+
+def test_an_answer_at_the_first_try_is_said_as_such(played, capsys):
+    full.put(full.code_file(), {full.NAME: full.ours(ROOT_THERE)})
+    played.tools.joinpath("server.py").write_text(SERVER.replace("tries > 2", "tries > 0"))
+    full.tool(played)
+    assert full.re.search(
+        r"asked at once, vector_search, after \S+ s has an answer", played.kept[1]
+    )
+
+
+def test_every_new_reason_for_no_answer_is_shown_once(played, monkeypatch, capsys):
+    full.put(full.code_file(), {full.NAME: full.ours(ROOT_THERE)})
+    text = '"it waits %d.5 s" % tries if tries < 3 else "another reason"'
+    server = SERVER.replace("tries > 2", "tries > 4").replace('"it isn\'t up"', f"({text})")
+    played.tools.joinpath("server.py").write_text(server)
+    full.tool(played)
+    said = capsys.readouterr().out
+    assert said.count("it waits") == 1 and said.count("another reason") == 1
+
+
+def test_a_server_that_had_to_be_killed_is_noted_with_the_seconds(played, monkeypatch):
+    full.put(full.code_file(), {full.NAME: full.ours(ROOT_THERE)})
+    stays = SERVER + "\nimport time\ntime.sleep(60)\n"
+    played.tools.joinpath("server.py").write_text(stays)
+    monkeypatch.setattr(full, "END_SECONDS", 0.5)
+    full.tool(played)
+    assert full.re.search(r"NOTE the server had to be killed: .*0.5 s after", played.kept[-1])
 
 
 def test_a_server_that_ends_shows_what_it_said(tmp_path):

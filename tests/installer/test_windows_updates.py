@@ -853,3 +853,20 @@ def test_the_doctor_prints_brackets_as_they_are(tmp_path, clone, monkeypatch):
 def test_the_doctor_has_no_rows_on_linux(tmp_path, clone, monkeypatch):
     monkeypatch.setattr(context, "this_platform", lambda: "linux")
     assert checked(Machine(tmp_path, ours(GONE)), clone, monkeypatch)[0] == {}
+
+
+def test_an_entry_that_waits_as_long_as_before_is_ours_but_old(tmp_path, clone, monkeypatch):
+    """Claude Code's is repaired by an update, and Claude Desktop's only reported."""
+    old = ours(clone)
+    old["args"].remove("EMBEDDINGTON_STARTUP_DEADLINE=5")
+    run = Machine(tmp_path, entry=old)
+    run.file.write_text(json.dumps({"mcpServers": {NAME: old}}))
+    before = run.file.read_bytes()
+    found = windows_claude.find(run, windows_side.look(run, platform="wsl2"), clone)
+    assert [(one.entry.whose, one.entry.right) for one in found] == [("ours", False)] * 2
+    doc = state(run, clone)
+    assert (doc["code"], doc["desktop"]) == ("out of date", "out of date")
+    code, said, _kept = update(run, clone, monkeypatch)
+    assert code == 0 and run.servers[NAME]["args"] == ours(clone)["args"]
+    assert f"{DESKTOP} has an old {NAME} entry" in said and PROPOSE in said
+    assert run.file.read_bytes() == before

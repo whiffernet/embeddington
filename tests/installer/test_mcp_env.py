@@ -180,3 +180,8 @@ def test_an_install_that_fails_for_another_reason_is_not_tried_twice(tmp_path):
     run = FakeRun([RunResult(1, "", "ERROR: No matching distribution found for fastmcp")])
     assert mcp_env.ensure_mcp_env(run, tmp_path) == "failed"
     assert len(run.calls) == 1
+
+
+def test_only_claude_on_windows_waits_shorter_for_the_databases():
+    """On a Mac and inside Linux nothing has to start first, so the server's own time stays."""
+    assert mcp_env.LIMITED_ENV == {"EMBEDDINGTON_LIMITED_MODE": "1"}

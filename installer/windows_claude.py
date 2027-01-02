@@ -32,6 +32,12 @@ from installer.windows_side import to_linux
 OURS, OTHER, ABSENT, UNREADABLE = "ours", "other", "absent", "unreadable"
 
 CHANGE_SECONDS = 120
+# How long the server looks for the databases before it greets Claude. Only for Claude on Windows,
+# where a break stops WSL2 and with it the databases. Measured on Windows at GitHub: Claude Code
+# connected 27 to 29 s after such a stop, and gives up at 30. About 15 s of that was the server's
+# own wait, as long as `mcp/config.py` has it. With WSL2 awake it took 4.4 s. A server that greets
+# before the databases are there says so at a question, and looks again at the next ones.
+_DEADLINE = {"EMBEDDINGTON_STARTUP_DEADLINE": "5"}
 _ANOTHER_PROGRAM = "another program"
 # What an entry starts, for `question`.
 INSTALL, LINUX_PATH, PROGRAM = "install", "linux-path", "program"
@@ -99,9 +105,10 @@ def words(repo_root, place, *, env=None, home=None) -> list[str]:
         The argv, "wsl.exe" first.
     """
     root = Path(repo_root).absolute()
+    variables = {**mcp_env.LIMITED_ENV, **_DEADLINE, **mcp_env.server_env(env, home)}
     return [
         *("wsl.exe", "-d", place.distro, "-u", place.user, "--cd", "/", "--exec", "/usr/bin/env"),
-        *(f"{name}={value}" for name, value in mcp_env.server_env(env, home).items()),
+        *(f"{name}={value}" for name, value in variables.items()),
         str(mcp_env.mcp_python(root)),
         str(root / "mcp" / "server.py"),
     ]

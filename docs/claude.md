@@ -101,16 +101,17 @@ and Claude Desktop on the Windows side, and asks about each one it finds:
 
 Said no, or installed one of them later? In your Linux terminal, `embeddington-setup --repair` asks
 about both again, and `embeddington-setup --desktop` only about Claude Desktop, as does **Review
-connecting Claude Desktop** on the app's Claude tab. An update doesn't offer it. With `--yes` nothing changes in
-Windows: the installer only says how to connect them.
+connecting Claude Desktop** on the app's Claude tab. An update doesn't offer it. With `--yes`
+nothing changes in Windows: the installer only says how to connect them.
 
-The entry is named `embeddington-local` here too. It starts the server with `wsl.exe`, and names your
-Linux system and your Linux user, so it goes on working when you make another system the default. An
-entry of another embeddington or another program stays, unless you choose to replace it. An update
-repairs this install's entry in Claude Code when it is out of date. For Claude Desktop it only tells
-you, because that file changes only with your yes.
+The entry is named `embeddington-local` here too. It starts the server with `wsl.exe`, and names
+your Linux system and your Linux user, so it goes on working when you make another system the
+default. An entry of another embeddington or another program stays, unless you choose to replace
+it. An update repairs this install's entry in Claude Code when it is out of date. For Claude
+Desktop it only tells you, because that file changes only with your yes.
 
-After a break, the first question takes longer, because Windows has stopped WSL2 meanwhile.
+After a break, the first question takes longer, or Claude says that the stack isn't answering yet:
+Windows has stopped WSL2 meanwhile, and it has to start again. Ask again a little later.
 [Why, and how to keep it running](configuration.md#wsl2-stops-when-nothing-uses-it).
 
 **Not tried yet:**

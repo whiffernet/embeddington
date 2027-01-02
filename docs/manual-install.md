@@ -155,8 +155,12 @@ Claude Desktop's own install window first.)
 Command Prompt, with your own system (`wsl --list` shows it), Linux user and folder:
 
 ```bat
-claude mcp add embeddington-local --scope user -- wsl.exe -d Ubuntu -u you --cd / --exec /usr/bin/env EMBEDDINGTON_LIMITED_MODE=1 /home/you/embeddington/.mcp-venv/bin/python /home/you/embeddington/mcp/server.py
+claude mcp add embeddington-local --scope user -- wsl.exe -d Ubuntu -u you --cd / --exec /usr/bin/env EMBEDDINGTON_LIMITED_MODE=1 EMBEDDINGTON_STARTUP_DEADLINE=5 /home/you/embeddington/.mcp-venv/bin/python /home/you/embeddington/mcp/server.py
 ```
+
+`EMBEDDINGTON_STARTUP_DEADLINE=5` makes the server greet Claude soon after a break, when WSL2
+and the databases still have to start. Without it, a slow PC can miss the time Claude Code gives a
+server.
 
 For Claude Desktop on Windows, `"command"` is `"wsl.exe"`, and `"args"` has every word after it as a
 text of its own. The file is `%APPDATA%\Claude\claude_desktop_config.json`. A state dir that isn't the
