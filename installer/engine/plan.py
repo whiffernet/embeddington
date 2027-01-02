@@ -691,7 +691,7 @@ _TIME_ANSWER = "updates_time"
 _NIGHTLY_ANSWERS = ("updates", _TIME_ANSWER)  # what the schedule comes from
 _FOLDER_ANSWER = "install_dir"
 _RELEASES_ANSWER = "releases"
-# Nothing changes in Windows for a default: these act only when they were given.
+# Nothing is connected in Windows for a default: these act only when they were given.
 _WINDOWS_CODE, _WINDOWS_DESKTOP = "windows_claude_code", "windows_claude_desktop"
 _WINDOWS_ANSWERS = (_WINDOWS_CODE, _WINDOWS_DESKTOP)
 _REPLACING = re.compile(r"replace:[0-9a-f]{6}")

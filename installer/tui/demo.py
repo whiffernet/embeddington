@@ -89,6 +89,7 @@ class FakeBridge:
         proposals: Every proposal, resolved ones included.
         approval_result: What an approved change says it did.
         installed_value: What `installed` answers.
+        on_wsl2_value: What `on_wsl2` answers.
         background_data: What `background_run` answers (None: no run is going).
         front_data: What `run_in_front` answers (None: no run is going).
         retires_on_value: What `retires_on` answers (None: the feed has no end date).
@@ -135,6 +136,7 @@ class FakeBridge:
         ]
         self.approval_result = "This is the demo: nothing was changed."
         self.installed_value = installed
+        self.on_wsl2_value = False
         self.background_data: dict | None = None
         self.front_data: str | None = None
         self.retires_on_value: str | None = None
@@ -395,6 +397,11 @@ class FakeBridge:
         """The run going in a terminal: none, unless a test says so."""
         self._call("run_in_front")
         return self.front_data
+
+    def on_wsl2(self) -> bool:
+        """Whether the demo plays a PC with WSL2."""
+        self._call("on_wsl2")
+        return self.on_wsl2_value
 
     def installed(self) -> bool:
         """Whether this clone counts as installed."""

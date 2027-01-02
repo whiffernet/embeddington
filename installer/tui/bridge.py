@@ -675,6 +675,14 @@ class Bridge:
         """
         return background.going_in_front(self.ctx.state_dir())
 
+    def on_wsl2(self) -> bool:
+        """Whether this is Linux inside Windows, where Claude can run on the Windows side.
+
+        Returns:
+            True on WSL2.
+        """
+        return self.ctx.platform == "wsl2"
+
     @_guarded
     def installed(self) -> bool:
         """Whether the install breadcrumb names this clone.

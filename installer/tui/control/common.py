@@ -58,6 +58,9 @@ REPAIR_CLAUDE = (
     "If Claude Code is on this computer and isn't connected yet, it connects it. On a Mac, "
     "Claude Desktop may open and ask you to add embeddington."
 )
+REPAIR_WINDOWS = (  # only on WSL2
+    "If this install's entry in Claude Code on Windows is out of date, it repairs that too."
+)
 TIER_CLASSES = {"fresh": "ok", "stale": "warn", "very-stale": "bad", "unknown": "info"}
 
 
@@ -413,12 +416,23 @@ class RepairConfirm(_Question):
     #repair-ask-buttons Button { margin-right: 2; }
     """
 
+    def __init__(self, *, on_wsl2: bool) -> None:
+        """Build the question.
+
+        Args:
+            on_wsl2: Whether to name the entry in Claude Code on Windows.
+        """
+        super().__init__()
+        self._on_wsl2 = on_wsl2
+
     def compose(self) -> ComposeResult:
         """The question, what a repair does, and Repair / Not now."""
         with Vertical(id="repair-ask"):
             yield Static(REPAIR_QUESTION, classes="ask-title", markup=False)
             yield Static(REPAIR_DOES, classes="ask-text", markup=False)
             yield Static(REPAIR_CLAUDE, classes="ask-text", markup=False)
+            if self._on_wsl2:
+                yield Static(REPAIR_WINDOWS, classes="ask-text", markup=False)
             with Horizontal(id="repair-ask-buttons"):
                 yield Button("Repair", id="yes")
                 yield Button("Not now", id="no", variant="primary")
@@ -689,7 +703,7 @@ class FlowRunMixin:
             and not self.refused_as_busy()
             and not self.refused_beside_background()
         ):
-            self._question = RepairConfirm()
+            self._question = RepairConfirm(on_wsl2=self.bridge.on_wsl2())
             self.app.push_screen(self._question, self._repair_answered)
 
     def _repair_answered(self, yes: bool | None) -> None:

@@ -132,8 +132,28 @@ def test_not_now_starts_nothing(key):
     run_app(app, scenario)
 
 
-def test_the_question_fits_the_smallest_window():
-    app, _, _ = make_app()
+@pytest.mark.parametrize("wsl2", [True, False])
+def test_the_question_names_windows_only_in_wsl2(wsl2):
+    """A repair rewrites that entry without a question of its own."""
+    app, bridge, _ = make_app()
+    bridge.on_wsl2_value = wsl2
+
+    async def scenario(pilot):
+        home = await loaded(pilot, app)
+        await ask(pilot, app, home)
+        said = " ".join(texts(app.screen).split())
+        new = (
+            "If this install's entry in Claude Code on Windows is out of date, it repairs that too."
+        )
+        assert (new in said) is wsl2 and ("Windows" in said) is wsl2
+
+    run_app(app, scenario)
+
+
+@pytest.mark.parametrize("wsl2", [True, False])
+def test_the_question_fits_the_smallest_window(wsl2):
+    app, bridge, _ = make_app()
+    bridge.on_wsl2_value = wsl2
 
     async def scenario(pilot):
         home = await loaded(pilot, app)

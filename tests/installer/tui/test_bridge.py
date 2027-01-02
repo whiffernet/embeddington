@@ -288,6 +288,11 @@ def test_installed_reads_the_breadcrumb(ctx_factory, tmp_path):
     assert b.installed() is True
 
 
+@pytest.mark.parametrize("platform", ["wsl2", "linux", "darwin"])
+def test_on_wsl2_is_what_the_context_says(ctx_factory, platform):
+    assert Bridge(ctx_factory(platform=platform)).on_wsl2() is (platform == "wsl2")
+
+
 def test_reads_return_engine_values(ctx_factory, monkeypatch):
     ctx = ctx_factory()
     b = Bridge(ctx)

@@ -19,8 +19,8 @@ How a question is answered:
       over the question's options, so a new engine question never breaks the screen.
 
 **Install** dismisses the screen with `Answers`: ``{id: value}`` plus ``given``, the ids
-the person changed and the ``windows_claude_*`` ones that were shown: nothing changes in Windows
-without an answer, and here pressing **Install** is one. Escape dismisses with None (back to
+the person changed and the ``windows_claude_*`` ones that were shown: nothing is connected in
+Windows without an answer, and here pressing **Install** is one. Escape dismisses with None (back to
 what I found). Engine text is untrusted and is shown through `one_line` as plain `Text`.
 """
 
