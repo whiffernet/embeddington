@@ -815,15 +815,20 @@ def settings_file(env, home, *, account_home=None):
 
     Returns:
         ``~/.claude.json`` for the account's own settings, else the file's full path: an
-        answer about another home directory must not look like one about yours.
+        answer about another home directory must not look like one about yours. Where Claude
+        Code's config folder has a ``.config.json``, that one: it is used instead.
     """
     if env.get("CLAUDE_CONFIG_DIR"):
-        return str(Path(env["CLAUDE_CONFIG_DIR"]) / ".claude.json")
+        folder = Path(env["CLAUDE_CONFIG_DIR"])
+        name = ".config.json" if (folder / ".config.json").is_file() else ".claude.json"
+        return str(folder / name)
     if account_home is None:
         account_home = pwd.getpwuid(os.getuid()).pw_dir
+    instead = Path(home) / ".claude" / ".config.json"
+    name = ".claude/.config.json" if instead.is_file() else ".claude.json"
     if Path(home) == Path(account_home):
-        return "~/.claude.json"
-    return str(Path(home) / ".claude.json")
+        return f"~/{name}"
+    return str(Path(home) / name)
 
 
 def user_scope_present(run):

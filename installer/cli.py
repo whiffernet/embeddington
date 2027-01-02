@@ -370,7 +370,7 @@ def _queue_move(console, deps, outcome):
         "Your Mac skips the nightly update when it is asleep at that time. "
         "macOS's own scheduler catches up."
     )
-    if _nightly_on()["platform"] == "wsl2":
+    if _this_machine()["platform"] == "wsl2":
         why = (
             "WSL2 shuts down when nothing uses it, and then your crontab runs nothing. Windows' "
             "own scheduler starts WSL2 for the update, and is told to run a missed one as soon as "
@@ -625,8 +625,8 @@ def _take_back_offer(deps):
         deps["withdraw"](edits_change.KIND, "nothing keeps new code out now")
 
 
-def _nightly_on():
-    """Where the nightly schedule is: the keywords `schedule`'s functions take.
+def _this_machine():
+    """Where this runs: the keywords that `schedule`'s and `windows_claude`'s functions take.
 
     `sys.platform` says "linux" on WSL2, where Windows may run the update, so it isn't enough.
     """
@@ -644,7 +644,7 @@ def _move_due(run, repo_root):
     """
     from installer.engine import paths
 
-    where = _nightly_on()
+    where = _this_machine()
     if where["platform"] == "wsl2":
         return schedule.can_move(run, env=where["env"])
     return (
@@ -769,7 +769,7 @@ def _production_deps(
 
         A Windows that hangs takes half a minute. Without a console nothing is said.
         """
-        where = _nightly_on()
+        where = _this_machine()
         usage = windows_side.disk_usage(run, platform=where["platform"], env=where["env"])
 
         def asked(path):
@@ -816,17 +816,17 @@ def _production_deps(
             repo_root,
             assume_yes=assume_yes,
             really_delete_data=really,
-            platform=_nightly_on()["platform"],
+            platform=_this_machine()["platform"],
             input_fn=input_fn,
         )
 
     def schedule_unknown():
         # A Mac has sentences of its own for a crontab it can't read.
-        where = _nightly_on()
+        where = _this_machine()
         return "" if where["platform"] == "darwin" else schedule.unknown(nightly, **where)
 
     def asks_windows():
-        where = _nightly_on()
+        where = _this_machine()
         return where["platform"] == "wsl2" and not schedule.windows_not_asked(nightly, **where)
 
     # A `crontab` that hangs must not hold up a run. The document has limits of its own, and wants
@@ -905,6 +905,10 @@ def _production_deps(
         "ensure_claude_wiring": lambda console: claude_step.ensure_claude_wiring(
             console, run, repo_root
         ),
+        "refresh_windows_claude": lambda: windows_claude.refresh(run, repo_root, **_this_machine()),
+        "windows_claude_state": lambda: windows_claude.state(
+            run, repo_root, clients=mcp_clients.read_clients(), **_this_machine()
+        ),
         "smoke_test_server": lambda: claude_step.smoke_test_server(run, repo_root),
         "registration": lambda: claude_step.registration(run),
         "desktop_status": lambda: desktop.desktop_status(
@@ -944,7 +948,7 @@ def _production_deps(
             input_fn=input_fn,
         ),
         "refresh_cron": lambda console: schedule.refresh(
-            console, nightly, repo_root, **_nightly_on()
+            console, nightly, repo_root, **_this_machine()
         ),
         "move_due": lambda: known(lambda: _move_due(nightly, repo_root), False),
         "run_uninstall": run_uninstall_dep,
@@ -975,9 +979,13 @@ def _production_deps(
             == "absent"
         ),
         # One that didn't answer in time may be there, so a run renews it and then says why not.
-        "cron_present": lambda: known(lambda: schedule.present(nightly, **_nightly_on()), True),
-        "cron_time": lambda: known(lambda: schedule.installed_time(nightly, **_nightly_on()), None),
-        "scheduler": lambda: known(lambda: schedule.scheduler(nightly, **_nightly_on()), "unknown"),
+        "cron_present": lambda: known(lambda: schedule.present(nightly, **_this_machine()), True),
+        "cron_time": lambda: known(
+            lambda: schedule.installed_time(nightly, **_this_machine()), None
+        ),
+        "scheduler": lambda: known(
+            lambda: schedule.scheduler(nightly, **_this_machine()), "unknown"
+        ),
         "schedule_unknown": schedule_unknown,
         "asks_windows": asks_windows,
         "record_install_path": lambda: install_record.record_install_path(repo_root),
@@ -1057,7 +1065,7 @@ def _cron_receipt(outcome, repo_root, platform=None, time=None, windows=False):
             f"  Auto-updates: on{f' (daily {time})' if time else ''}. To turn them off: "
             "embeddington settings set updates.enabled off"
         )
-    if windows or (platform or _nightly_on()["platform"]) == "darwin":
+    if windows or (platform or _this_machine()["platform"]) == "darwin":
         if outcome == "failed":
             return (
                 "  Auto-updates: not changed, see the error above. To enable later: "
@@ -1490,6 +1498,7 @@ def _update_receipt(
     scheduler=None,
     windows=False,
     time=None,
+    windows_claude_done=None,
 ):
     """Render a two-shape Update receipt: light when nothing structural changed,
     heavy (enumerated) when one-time upgrades landed.
@@ -1512,6 +1521,8 @@ def _update_receipt(
             "refreshed" outcome.
         windows: as `_cron_receipt` takes it.
         time: as `_cron_receipt` takes it.
+        windows_claude_done: the windows_claude.Refreshed of this run, or None when nobody
+            looked. Only a repair that worked is told here.
 
     Returns:
         A ready-to-print receipt string.
@@ -1552,6 +1563,8 @@ def _update_receipt(
         )
     if wiring is not None and wiring.registration == "refreshed":
         heavy.append("  Claude:   registration repointed at this clone")
+    if windows_claude_done is not None and windows_claude_done.code == "refreshed":
+        heavy.append("  Windows:  Claude Code's entry was out of date. I repaired it.")
 
     lines = [data]
     if did.get("releases"):
@@ -1559,7 +1572,7 @@ def _update_receipt(
     if did.get("retiring"):
         lines.append(did["retiring"])
     # Where there is only cron, the receipt says what it always did.
-    own = windows or (platform or _nightly_on()["platform"]) == "darwin"
+    own = windows or (platform or _this_machine()["platform"]) == "darwin"
     went_wrong = cron_outcome == "failed" and own
     if heavy:
         lines.append("  One-time upgrades applied:")
@@ -1579,6 +1592,20 @@ def _update_receipt(
     if desktop_result is not None:
         lines.append(f"  Desktop:  {_desktop_detail(desktop_result)}")
     return "\n".join(lines)
+
+
+def _refresh_on_windows(deps, wiring):
+    """Look after Claude on Windows, once the server it starts has passed its check.
+
+    Args:
+        deps: the step-function bundle (needs "refresh_windows_claude").
+        wiring: what "ensure_claude_wiring" returned.
+
+    Returns:
+        A windows_claude.Refreshed, or None when nobody looked.
+    """
+    # "stack": the server starts, and only the databases behind it don't answer now.
+    return deps["refresh_windows_claude"]() if wiring.verify in ("verified", "stack") else None
 
 
 def _may_refill(args):
@@ -1979,6 +2006,7 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
     wiring = deps["ensure_claude_wiring"](console)
     if wiring.error is not None:
         warn(wiring.error)
+    on_windows = _refresh_on_windows(deps, wiring)
 
     # A real handshake, not just "the process starts": the only thing that proves a client
     # can connect and see every tool. Only when the user has the server at all, and never
@@ -2029,8 +2057,11 @@ def _update_body(console, deps, args, input_fn, cards, steps, on_receipt=None):
             scheduler=deps["scheduler"]() if cron_outcome == "refreshed" else None,
             windows=windows,
             time=_nightly_at(deps, cron_outcome, windows),
+            windows_claude_done=on_windows,
         )
     )
+    for line in windows_claude.refresh_lines(on_windows) if on_windows else ():
+        kept.print(f"  {line}", markup=False, highlight=False, soft_wrap=True)
     kept.print(command_line)
     _show_release_cards(console, cards)  # not kept: a program gets the cards themselves
     _waiting_section(kept, deps)
@@ -2138,8 +2169,9 @@ def _moved_flow(console, deps):
         console: rich Console.
         deps: the step-function bundle (needs "ensure_claude_wiring", "cron_present",
             "schedule_unknown", "asks_windows", "refresh_cron", "write_shim",
-            "desktop_before_move" and "record_install_path"). "refresh_cron" renews a Mac's
-            agent and a task in Windows too, and shows why when it can't.
+            "refresh_windows_claude", "desktop_before_move" and "record_install_path").
+            "refresh_cron" renews a Mac's agent and a task in Windows too, and shows why when it
+            can't.
 
     Returns:
         0, or 1 when something still points at the old folder.
@@ -2153,6 +2185,9 @@ def _moved_flow(console, deps):
         ui.show_error(console, wiring.error)
     if wiring.deps != "absent" and wiring.registration != "absent":
         done.append(("Claude Code", wiring.registration in ("refreshed", "current")))
+    on_windows = _refresh_on_windows(deps, wiring)
+    if on_windows and on_windows.code in ("refreshed", "current", "failed", "by-hand"):
+        done.append((windows_claude.CODE, on_windows.code in ("refreshed", "current")))
     # A Mac always renews: a crontab that can't be read looks like none to `cron_present`,
     # and without an agent its line may still name the old folder. The same goes for a WSL2
     # where Windows gave no answer.
@@ -2174,9 +2209,12 @@ def _moved_flow(console, deps):
     # In full: a shortcut that couldn't be written still runs the old folder's command.
     # And in one piece, however long the path is: these are for copying.
     scripts = root / ".venv" / "bin"
-    if failed:
-        again = f"{shlex.quote(str(scripts / 'embeddington'))} update"
-        console.print(f"  To try again, run: {again}", markup=False, soft_wrap=True)
+    command = shlex.quote(str(scripts / "embeddington"))
+    for line in windows_claude.refresh_lines(on_windows, command=command) if on_windows else ():
+        console.print(f"  {line}", markup=False, highlight=False, soft_wrap=True)
+    # For Claude Code on Windows, the lines above are what helps: an update has no other way.
+    if not all(ok for what, ok in done if what != windows_claude.CODE):
+        console.print(f"  To try again, run: {command} update", markup=False, soft_wrap=True)
     if deps["desktop_before_move"]().startswith(("connected", "wired")):
         # Desktop's settings are only ever changed with a person's yes.
         console.print("  Claude Desktop still uses the old folder. To point it here, run:")
@@ -2575,6 +2613,29 @@ def _desktop_rows(deps):
     return [("desktop", True, state)]
 
 
+def _windows_rows(deps):
+    """The advisory rows on Claude on Windows; none outside WSL2, or for one that isn't there.
+
+    Only an entry of ours that is wrong is red. None, another install's or no answer is no fault.
+
+    Args:
+        deps: the step-function bundle (needs "windows_claude_state").
+
+    Returns:
+        A list of (name, ok, detail) rows.
+    """
+    state = deps["windows_claude_state"]()
+    rows = []
+    for name, part in ((windows_claude.CODE, "code"), (windows_claude.DESKTOP, "desktop")):
+        found = windows_claude.described(state, part, status.relative_time) if state else None
+        if found is not None:
+            ok = {"bad": False, "unsure": None}.get(found.mark, True)
+            said = [found.text, *(line.removesuffix(".") for line in found.unseen)]
+            # Last, and without a full stop behind it: it ends in a command to copy.
+            rows.append((name, ok, ". ".join([*said, *([found.fix] if found.fix else [])])))
+    return rows
+
+
 def _env_row(st):
     """The doctor's `consumer/.env` row: there, missing, or there but unreadable."""
     if not st.env_present:
@@ -2642,6 +2703,7 @@ def _doctor_rows(deps):
         ),
         *_mcp_wiring_rows(deps, st),
         *_desktop_rows(deps),
+        *_windows_rows(deps),
     ]
     install_ok = (
         st.env_present

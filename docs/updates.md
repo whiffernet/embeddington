@@ -306,7 +306,8 @@ embeddington runs from any folder, and you can move it later:
 
 The installer then points Claude Code, the daily job and the `embeddington` command at the new
 folder, and opens the app. Until you run it, those three still look in the old folder and don't
-work. If you use Claude Desktop, it also prints the command that points Desktop there. Start a
+work. On WSL2 it does the same for Claude Code on Windows. If you use Claude Desktop, it also
+prints the command that points Desktop there. Start a
 new Claude Code session afterwards, since an open one keeps the old path.
 
 Your graph stays where it is, in the container runtime's own volumes, so it isn't downloaded

@@ -571,9 +571,11 @@ def to_linux(run, windows_path) -> Path | None:
         windows_path: A full Windows path.
 
     Returns:
-        The path, or None when `wslpath` doesn't know one.
+        The path, or None when `wslpath` doesn't know one, or when Windows gave no answer a
+        moment ago (`silence`): then it isn't asked.
     """
     try:
+        dont_wait_again(**LOOK)
         with _noting_silence(LOOK):
             res = run(["wslpath", "-u", windows_path], **LOOK)
     except (OSError, subprocess.TimeoutExpired):

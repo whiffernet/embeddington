@@ -76,6 +76,7 @@ from installer import (  # noqa: E402
     stack,
     status,
     update_record,
+    windows_claude,
 )
 from installer.engine import history  # noqa: E402
 from installer.engine.release_changes import Wiring  # noqa: E402
@@ -756,6 +757,8 @@ def _install_deps(machine, console, stills):
         "proof_of_life": lambda _con: import_step.proof_of_life(lambda: POINTS, lambda: ENTITIES),
         "record_update": record_update,
         "claude_wiring": claude_wiring,
+        "refresh_windows_claude": lambda: windows_claude.Refreshed("absent", "absent"),
+        "windows_claude_state": lambda: None,
         "asks_windows": lambda: False,
         "install_cron": lambda con, assume_yes, input_fn: cron.install_cron(
             con, machine.run, CLONE, assume_yes=assume_yes, input_fn=input_fn

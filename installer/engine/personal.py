@@ -60,7 +60,7 @@ _LINE = r"(?<=\\[nrt])"
 # Our own sentence about a folder that wasn't looked at. A log can have wrapped the line between any
 # two of its words.
 _NOT_LOOKED_AT = re.compile(
-    "".join(rf"(?: |\r?\n[ \t]{{0,40}}){re.escape(word)}" for word in NOT_ON_A_DRIVE.split())
+    "".join(rf"(?: ?\r?\n[ \t]{{0,40}}| ){re.escape(word)}" for word in NOT_ON_A_DRIVE.split())
 )
 # Where the path in front of it can begin: a drive, or two separators.
 _BEGINS = re.compile(

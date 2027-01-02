@@ -74,6 +74,7 @@ from installer.errors import Evidence, SetupError, repair_helps
 from installer.release_choice import Offered, status_words
 from installer.status import code_line
 from installer.waiting import elapsed_text
+from installer.windows_claude import described as claude_on_windows
 
 THEME_NAMES = settings.THEMES
 
@@ -97,6 +98,7 @@ __all__ = [
     "Route",
     "SetOutcome",
     "SettingView",
+    "claude_on_windows",
     "clean",
     "code_line",
     "copyable",

@@ -31,6 +31,7 @@ from installer.tui.bridge import (
     UPDATE_STEPS,
     BridgeError,
     Route,
+    claude_on_windows,
     clean,
     make_card,
     one_line,
@@ -41,6 +42,7 @@ from installer.tui.review import ReviewModal
 from installer.tui.widgets import STEP_MARKS, CardView, format_size, warning_views
 
 NAME_WIDTH = 18
+WHOLE = 1000  # for texts that end in a path: long enough for any, and still an end
 WAITING_TEXT = "The change is waiting in Pending. Press p to review it."
 UNSURE_SERVER_NOTE = "I can't tell to which embeddington."
 STOP_RUN_QUESTION = "A run is still going. Stop it?"
@@ -187,6 +189,48 @@ def desktop_note(claude: dict) -> list[Static]:
     if claude.get("desktop_server") != "unknown":
         return []
     return [Static(UNSURE_SERVER_NOTE, classes="note", markup=False)]
+
+
+_MARK_CLASSES = {"ok": "ok", "bad": "bad", "choice": "info", "unsure": "warn"}
+
+
+def on_windows(claude: dict, part: str) -> Any:
+    """One Claude on Windows in words, for an install inside WSL2.
+
+    Args:
+        claude: The status document's ``claude`` block.
+        part: ``code`` or ``desktop``.
+
+    Returns:
+        The `installer.windows_claude.Described`, or None outside WSL2 and for a Claude that
+        isn't installed on Windows.
+    """
+    windows = claude.get("windows")
+    if not isinstance(windows, dict):
+        return None
+    return claude_on_windows(windows, part, lambda stamp: relative_time(stamp, now=now()))
+
+
+def windows_lines(label: str, found: Any) -> list[Static]:
+    """A Claude on Windows as lines: its state, then the folders that weren't looked into.
+
+    Nothing is cut: the texts name a file or a folder, and its end counts.
+
+    Args:
+        label: What stands in front of the state.
+        found: What `on_windows` returned, or None for no line.
+
+    Returns:
+        The lines, as plain text.
+    """
+    if found is None:
+        return []
+    shown = f"{label:<{NAME_WIDTH - 1}} {one_line(found.text, limit=WHOLE)}"
+    notes = [
+        Static(one_line(text, limit=WHOLE), classes="note", markup=False) for text in found.unseen
+    ]
+    css = _MARK_CLASSES[found.mark]
+    return [Static(Text(shown), classes=f"line w-{css}", markup=False), *notes]
 
 
 def runtime_memory(metrics: dict) -> list[Static]:

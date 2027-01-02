@@ -80,7 +80,7 @@ class Machine(Pc):
         return RunResult(0, "", "")
 
     def silent(self):
-        self.windows.answer = TimeoutExpired("powershell.exe", 30)
+        self.windows.answer = TimeoutExpired(["powershell.exe"], 30)
         return self
 
     def adds(self):

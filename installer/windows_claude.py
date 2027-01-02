@@ -6,7 +6,8 @@ are changed only by its own ``claude.exe``. Claude Desktop has no such program: 
 written here, and only ever after a person's yes.
 
 Nothing here raises for a Windows that doesn't answer. Only what asks a person prints: `offer` and
-`offer_desktop`.
+`offer_desktop`. What looks after the entries later (`refresh`, `state`) asks nobody and never
+adds one.
 """
 
 import json
@@ -235,7 +236,7 @@ def _claude(run, seen):
     return ask
 
 
-def connect_code(run, seen, repo_root, *, replace=False, **where) -> str:
+def connect_code(run, seen, repo_root, *, replace=False, adds=True, **where) -> str:
     """Make our entry in Claude Code on Windows the one that `words` gives.
 
     Whether it worked is read from the settings file: ``claude mcp add`` can exit with 0 and
@@ -248,6 +249,7 @@ def connect_code(run, seen, repo_root, *, replace=False, **where) -> str:
         repo_root: The clone root.
         replace: The `Entry` that is OTHER and that a person said yes to replacing: one that isn't
             the same any more stays. True is for whatever is there.
+        adds: Whether to add one where there is none. A repair doesn't.
         **where: ``env`` and ``home``, as for `words`.
 
     Returns:
@@ -258,6 +260,7 @@ def connect_code(run, seen, repo_root, *, replace=False, **where) -> str:
               ``seen`` has no facts or the settings can't be read.
             - "by-hand": Linux can't run this Claude Code, as with one from npm: show `by_hand`.
             - "other": somebody else's, and not what ``replace`` allows. Nothing was run.
+            - "absent": there is none, and ``adds`` is False. Nothing was run.
     """
     entry = code_entry(run, seen, repo_root, **where)
     if seen.facts is None or entry.whose == UNREADABLE:
@@ -266,6 +269,8 @@ def connect_code(run, seen, repo_root, *, replace=False, **where) -> str:
         return "registered"
     if entry.whose == OTHER and replace is not True and replace != entry:
         return "other"
+    if entry.whose == ABSENT and not adds:
+        return "absent"
     claude = _claude(run, seen)
     if claude is None:
         return "by-hand"
@@ -337,7 +342,7 @@ def _quoted(word):
     return quoted if quoted.startswith('"') else f'"{quoted}"'
 
 
-def connect_shown(run, seen, repo_root, shown, **where) -> tuple[str, Entry]:
+def connect_shown(run, seen, repo_root, shown, *, adds=True, **where) -> tuple[str, Entry]:
     """`connect_code` on a person's yes, and what Claude Code has afterwards.
 
     Args:
@@ -345,13 +350,14 @@ def connect_shown(run, seen, repo_root, shown, **where) -> tuple[str, Entry]:
         seen: What `windows_side.look` came to.
         repo_root: The clone root.
         shown: The `Entry` that the question named, or None for one that named none.
+        adds: As for `connect_code`.
         **where: ``env`` and ``home``, as for `words`.
 
     Returns:
         What `connect_code` returns, and the `Entry` that is there now. "other" means that it is
         somebody else's and not ``shown``, also when it came while ours was added.
     """
-    done = connect_code(run, seen, repo_root, replace=shown or False, **where)
+    done = connect_code(run, seen, repo_root, replace=shown or False, adds=adds, **where)
     now = code_entry(run, seen, repo_root, **where)
     if now.right:
         return "registered", now
@@ -676,6 +682,11 @@ def later(*args, env=None) -> str:
         It says which terminal, as other messages send a person to Windows' Command Prompt.
     """
     command = path_shim.setup_command(*(args or ("--repair",)), env=env)
+    return _in_linux(command)
+
+
+def _in_linux(command):
+    """A command as the end of a sentence, with the terminal it is for."""
     return f"run in your Linux (WSL2) terminal: {command}"
 
 
@@ -691,6 +702,7 @@ class Found:
         path: The program, for Claude Code.
         by_script: Whether Claude Code is npm's, which Linux can't run.
         unseen: Claude Desktop's folders that weren't looked into, in the words of `Entry.says`.
+        outdated: The `Entry` that is OURS and not right, also when ``entry`` is another file's.
     """
 
     name: str
@@ -699,6 +711,7 @@ class Found:
     path: str | None = None
     by_script: bool = False
     unseen: tuple[str, ...] = ()
+    outdated: Entry | None = None
 
 
 @dataclass(frozen=True)
@@ -742,8 +755,14 @@ def find(run, seen, repo_root, **where) -> tuple[Found, Found]:
     code = Found(CODE, False, _NONE)
     if program:
         entry = code_entry(run, seen, repo_root, **where)
-        code = Found(CODE, True, entry, program, not seen.facts.claude)
+        old = _outdated([entry])
+        code = Found(CODE, True, entry, program, not seen.facts.claude, outdated=old)
     return code, _found_desktop(desktop_configs(run, seen, repo_root, **where))
+
+
+def _outdated(entries):
+    """The first entry that is OURS and isn't right, or None."""
+    return next((entry for entry in entries if entry.whose == OURS and not entry.right), None)
 
 
 def _found_desktop(configs):
@@ -757,7 +776,7 @@ def _found_desktop(configs):
         return Found(DESKTOP, False, _NONE)
     order = (UNREADABLE, OTHER, ABSENT, OURS)
     worst = min(entries, key=lambda entry: (order.index(entry.whose), entry.right))
-    return Found(DESKTOP, True, worst, unseen=unseen)
+    return Found(DESKTOP, True, worst, unseen=unseen, outdated=_outdated(entries))
 
 
 def question(found) -> str:
@@ -980,3 +999,256 @@ def offer_desktop(
         ui.show_error(console, err)
         return "failed"
     return "config" if done.status == "applied" else "declined"
+
+
+# --- updates, moves and the status ---------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Refreshed:
+    """What an update or a move found and did about Claude on Windows.
+
+    Attributes:
+        code: current | refreshed | failed | by-hand | absent | other | unreadable | unknown.
+            "absent" is also a Claude Code that isn't installed. After "failed" there may be no
+            entry any more.
+        desktop: current | out-of-date | absent | other | unreadable | unknown. Its file is only
+            looked at.
+        code_says: Why, for a code that is "unreadable" or "unknown".
+        desktop_says: The same for Claude Desktop.
+        hand: For "failed" and "by-hand", what `hand_lines` gives.
+        unseen: `Found.unseen` of Claude Desktop.
+    """
+
+    code: str
+    desktop: str
+    code_says: str = ""
+    desktop_says: str = ""
+    hand: tuple[str, ...] = ()
+    unseen: tuple[str, ...] = ()
+
+
+def _found_later(run, repo_root, platform, where):
+    """`windows_side.look` and `find` for an entry made earlier: ``(seen, code, desktop)``.
+
+    A file that can't be read because `wslpath` gave no answer counts as a silent Windows.
+    """
+    seen = windows_side.look(run, platform=platform, env=where.get("env"))
+    both = find(run, seen, repo_root, **where)
+    if windows_side.silence(**windows_side.LOOK):
+        unknown = _UNSEEN["unknown"]
+        both = [
+            replace(one, there=None, entry=unknown)
+            if one.there and one.entry.whose == UNREADABLE
+            else one
+            for one in both
+        ]
+    return seen, *both
+
+
+def refresh(run, repo_root, *, platform, **where) -> Refreshed:
+    """Repair our entry in Claude Code on Windows, and look at Claude Desktop's. Never raises.
+
+    Only an entry that is OURS is repaired. None is ever added, so one that went missing in an
+    earlier repair stays away until a person connects it.
+
+    Args:
+        run: runner.run-compatible callable.
+        repo_root: The clone root.
+        platform: What `context.this_platform` says.
+        **where: ``env`` and ``home``, as for `words`.
+
+    Returns:
+        A `Refreshed`.
+    """
+    seen, code, on_desktop = _found_later(run, repo_root, platform, where)
+    came_to, hand = _came_to(code), ()
+    if code.outdated:
+        done, now = connect_shown(run, seen, repo_root, None, adds=False, **where)
+        came_to = "refreshed" if done == "registered" else done
+        if done in ("failed", "by-hand"):
+            hand = tuple(hand_lines(repo_root, seen, now, before=code.entry, **where))
+    return Refreshed(
+        came_to,
+        "out-of-date" if on_desktop.outdated else _came_to(on_desktop),
+        code.entry.says if came_to in ("unreadable", "unknown") else "",
+        on_desktop.entry.says if on_desktop.entry.whose == UNREADABLE else "",
+        hand,
+        on_desktop.unseen,
+    )
+
+
+def _came_to(found):
+    """A `Found` in the words of `Refreshed`, for one that needs no repair."""
+    if found.there is None:
+        return "unknown"
+    return "current" if found.entry.right else found.entry.whose
+
+
+def refresh_lines(done, *, command=None) -> list[str]:
+    """What an update or a move says about a `Refreshed`, besides a repair that worked.
+
+    Args:
+        done: The `Refreshed`.
+        command: The command that runs this install's ``embeddington``, as a shell takes it
+            (default: the short one, where the shell finds it).
+
+    Returns:
+        Lines to print as they are, each in one piece: they have commands to copy. They can hold
+        ``[``, which rich takes for markup. Empty when there is nothing to tell.
+    """
+    lines = []
+    if done.code == "by-hand":
+        lines.append(f"{CODE} has an old {NAME} entry, and I can't change this Claude Code myself.")
+    elif done.code == "failed":
+        lines.append(f"I couldn't repair the {NAME} entry of {CODE}.")
+    lines += done.hand
+    if done.code == done.desktop == "unknown" and done.code_says == done.desktop_says:
+        lines.append(f"Windows:  {done.code_says}, so I couldn't check Claude there.")
+    else:
+        for name, came_to, says in (
+            (CODE, done.code, done.code_says),
+            (DESKTOP, done.desktop, done.desktop_says),
+        ):
+            # Folders that weren't looked into have lines of their own, below.
+            if came_to == "unreadable" or (came_to == "unknown" and not done.unseen):
+                lines.append(f"{name}: {says}, so I couldn't check its {NAME} entry.")
+    lines += [f"{DESKTOP}: {says}." for says in done.unseen]
+    if done.desktop == "out-of-date":
+        lines.append(
+            f"{DESKTOP} has an old {NAME} entry. I change it only with your yes: "
+            f"{_propose(command)}"
+        )
+    return lines
+
+
+def _propose(command=None, env=None):
+    """How a person repairs our entry in Claude Desktop on Windows."""
+    words = ("propose", "desktop-config")
+    if command:
+        return _in_linux(" ".join((command, *words)))
+    return _in_linux(path_shim.person_command(*words, env=env))
+
+
+_CANNOT_ASK = "Linux can't start Windows programs here, or the Windows drive isn't at /mnt/c"
+
+
+def state(run, repo_root, *, platform, clients, **where) -> dict | None:
+    """Claude on Windows for the status document. Changes nothing, never raises.
+
+    Args:
+        run: runner.run-compatible callable.
+        repo_root: The clone root.
+        platform: What `context.this_platform` says.
+        clients: The record of MCP clients, as `mcp_clients.read_clients` returns it.
+        **where: ``env`` and ``home``, as for `words`.
+
+    Returns:
+        None outside WSL2. Else a dict with:
+
+            - code: registered | out of date | not registered | another install | not installed |
+              can't be read | unknown | can't be asked.
+            - desktop: The same words, or "connected <ISO time>" for an entry that is right and
+              that Claude Desktop has used.
+            - code_says, desktop_says: Whose the entry is, or why it isn't known. Only there
+              when there is something to say.
+            - desktop_unseen: A sentence for each folder that wasn't looked into, if any.
+            - desktop_server: `desktop.desktop_server`'s answer while ``desktop`` is connected.
+    """
+    seen, code, on_desktop = _found_later(run, repo_root, platform, where)
+    if seen.state == "not-wsl2":
+        return None
+    found = {}
+    for key, one in (("code", code), ("desktop", on_desktop)):
+        found[key], says = _in_a_word(one, seen)
+        if says:
+            found[f"{key}_says"] = says
+    if on_desktop.unseen:
+        found["desktop_unseen"] = list(on_desktop.unseen)
+    only_unseen = on_desktop.there is None and on_desktop.unseen
+    last = desktop._desktop_seen(clients, repo_root)
+    if last and (found["desktop"] == "registered" or only_unseen):
+        found["desktop"] = f"connected {max(last)[2]}"
+        found["desktop_server"] = desktop.desktop_server(lambda: clients, repo_root)
+    return found
+
+
+def _in_a_word(found, seen):
+    """The word `state` has for a `Found`, and what there is to say about it."""
+    entry = found.outdated or found.entry
+    if found.outdated:
+        return "out of date", entry.says
+    if seen.state == "no-windows":
+        return "can't be asked", _CANNOT_ASK
+    if found.there is None:
+        return "unknown", "" if found.unseen else entry.says
+    if not found.there:
+        return "not installed", ""
+    if entry.whose == UNREADABLE:
+        return "can't be read", entry.says
+    if entry.whose == OTHER:
+        return "another install", entry.says
+    return ("registered" if entry.right else "not registered"), ""
+
+
+@dataclass(frozen=True)
+class Described:
+    """One Claude on Windows in the words a person reads, in the status, the doctor and the app.
+
+    Attributes:
+        mark: "ok", "bad" (ours, and wrong), "choice" (fine as it is) or "unsure".
+        text: Its state. It can hold ``[``, which rich takes for markup.
+        fix: What to do about it as a whole sentence with the command, or an empty text.
+        unseen: A sentence for each of Claude Desktop's folders that wasn't looked into.
+    """
+
+    mark: str
+    text: str
+    fix: str = ""
+    unseen: tuple[str, ...] = ()
+
+
+def described(windows, part, ago, *, env=None) -> Described | None:
+    """What a person reads about one Claude on Windows.
+
+    Args:
+        windows: What `state` returned.
+        part: "code" or "desktop".
+        ago: Callable from an ISO time to words such as "2 h ago", or to None.
+        env: As for `later`.
+
+    Returns:
+        A `Described`, or None for a Claude that isn't installed.
+    """
+    word, says = windows.get(part) or "unknown", windows.get(f"{part}_says", "")
+    name = CODE if part == "code" else DESKTOP
+    unseen = tuple(f"{one}." for one in windows.get("desktop_unseen", ()) if part == "desktop")
+    if word == "not installed":
+        return None
+    if word.startswith("connected "):
+        when = ago(word.removeprefix("connected "))
+        text = f"connected {when}" if when else "connected"
+        if windows.get("desktop_server") == desktop.UNKNOWN_SERVER:
+            text += desktop.UNSURE_WHICH
+        return Described("ok", text, unseen=unseen)
+    if word == "registered":
+        never = ", never connected" if part == "desktop" else ""
+        return Described("ok", f"{word}{never}", unseen=unseen)
+    if word == "not registered":
+        how = later(*(() if part == "code" else ("--desktop",)), env=env)
+        fix = f"To use the graph from {name} too, {how}"
+        return Described("choice", f"{word} (optional)", fix, unseen)
+    if word == "out of date":
+        how = _propose(env=env)
+        if part == "code":
+            how = _in_linux(path_shim.person_command("update", env=env))
+        fix = f"{name} has an old {NAME} entry. To repair it, {how}"
+        return Described("bad", f"{word}: it runs {says}", fix, unseen)
+    if word == "another install":
+        text = f"{word}: {says}"
+        if says.endswith(_ANOTHER_PROGRAM):
+            text = f"another program has the name {NAME}"
+        return Described("choice", text, unseen=unseen)
+    # A reason that has the word already, as "<file> can't be read", is enough.
+    text = says if says.endswith(word) else ": ".join(filter(None, (word, says)))
+    return Described("unsure", text, unseen=unseen)

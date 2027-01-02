@@ -429,7 +429,7 @@ def test_the_document_has_a_card_for_windows(wsl):
     where = {"platform": "wsl2", "env": ctx.env, "home": ctx.home}
     assert schedule.scheduler(late.ctx.run, **where) is None
     card = late.unavailable["updates"]
-    assert card["code"] == "EMB-62" and "Windows' Task Scheduler" in card["summary"]
+    assert card["code"] == "EMB-62" and card["summary"].startswith("Windows didn't answer")
 
 
 @pytest.mark.parametrize("cmd", [["crontab", "-l"], ["launchctl", "print", "x"], ["crontab", "f"]])

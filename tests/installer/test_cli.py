@@ -20,6 +20,7 @@ from installer.desktop import DesktopResult
 from installer.engine import history
 from installer.runner import RunResult
 from installer.state import InstallState
+from installer.windows_claude import Refreshed
 from tests.installer.test_windows_side import small_drive
 from tests.installer.test_windows_task import ENV
 
@@ -111,6 +112,8 @@ def make_deps(rec):
         "ensure_claude_wiring": rec.step(
             "claude_wiring", WiringResult("present", "verified", "refreshed")
         ),
+        "refresh_windows_claude": lambda: Refreshed("absent", "absent"),
+        "windows_claude_state": lambda: None,
         "smoke_test_server": lambda: ("ok", ""),
         "largest_release_disk": lambda: None,  # the release index isn't read here
         "network_open": lambda: False,  # what the containers publish; compose isn't asked here

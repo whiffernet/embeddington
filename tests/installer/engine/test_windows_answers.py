@@ -412,4 +412,5 @@ def test_a_bundle_hides_the_folders_it_did_not_look_at(pc, desktop):
     assert all(folder in said for folder in folders)
     out = bundle.build_bundle(b.ctx)
     assert "canary" not in out.lower()
-    assert out.count(f"<network folder> {windows_side.NOT_ON_A_DRIVE}, so I didn't look") == 2
+    # Both folders in the findings, in the status document and in its `claude` block.
+    assert out.count(f"<network folder> {windows_side.NOT_ON_A_DRIVE}, so I didn't look") == 6

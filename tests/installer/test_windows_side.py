@@ -613,6 +613,12 @@ def test_a_windows_path_as_linux_names_it():
     assert asked == [(["wslpath", "-u", "C:\\Users\\José O'Neil"], 30)]
 
 
+def test_a_wslpath_that_hung_isnt_waited_for_again():
+    hangs = Raises(subprocess.TimeoutExpired("wslpath", 30))
+    assert to_linux(hangs, "C:\\x") is to_linux(hangs, "C:\\y") is None
+    assert hangs.calls == 1
+
+
 @pytest.mark.parametrize(
     "said",
     [

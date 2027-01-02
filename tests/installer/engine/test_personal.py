@@ -173,7 +173,7 @@ def test_time_for_a_line_of_a_megabyte(line, quote, end):
 PIECES = [
     # the sentence about a folder that wasn't looked at
     "(//a", r"=\\a", r"\r//", r"\n\\a", "'//a", " //a", "H:\\a", f" {NOT_ON_A_DRIVE}",
-    " isn't on a", "\n ",
+    " isn't on a", "\n ", " \n", " \r\n ",
     # a network path
     r"(\\ab\a", r"'\\ab\a", r'"\\ab\a', r"\\ab\a'b", r"=\\ab/a", r" \\ab@a", r"\\?\UNC\ab",
     " isn't",
@@ -191,6 +191,15 @@ PIECES = [
 @pytest.mark.parametrize("piece", PIECES)
 def test_time_for_a_piece_repeated_on_one_line(piece, end):
     assert seconds(piece * (100_000 // len(piece)) + end) < SECONDS
+
+
+@pytest.mark.parametrize("end", ["\n", " \n", "\r\n", " \r\n", " \n    "])
+@pytest.mark.parametrize("before", range(len(NOT_ON_A_DRIVE.split())))
+def test_a_sentence_that_a_log_wrapped_hides_the_folder_too(before, end):
+    """Whoever wraps a line may leave the blank in front of its end."""
+    words = NOT_ON_A_DRIVE.split()
+    said = "".join((end if at == before else " ") + word for at, word in enumerate(words))
+    assert personal.hide(f"H:\\canary anna\\Claude{said}", JANE) == f"<network folder>{said}"
 
 
 @pytest.mark.parametrize("start", ["H:", r"\\files", r"\\?\UNC\files"])

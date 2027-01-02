@@ -171,7 +171,7 @@ def test_a_powershell_that_still_hangs_keeps_its_card(machine, monkeypatch, firs
         assert doc["updates"]["schedule"] == ("cron 06:00" if line else "unknown")
         card = doc["unavailable"]["updates"]
         assert card["code"] == "EMB-62"
-        assert "Task Scheduler didn't answer within 30 seconds" in card["summary"]
+        assert card["summary"] == "Windows didn't answer within 30 seconds."
     assert sum("powershell.exe" in cmd for cmd, _limit, _own in run.calls) == 1
 
 
