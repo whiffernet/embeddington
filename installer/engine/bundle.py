@@ -635,10 +635,9 @@ def status_document(ctx, *, deps=None):
     if ctx.platform == "wsl2":
         # Another reading may have waited for Windows a moment ago. Then this one didn't start
         # PowerShell for the schedule, and so never saw it run out of time.
-        try:
-            windows_side.dont_wait_again(**windows_side.LOOK)
-        except subprocess.TimeoutExpired as err:
-            late.unavailable.setdefault("updates", cards.card(reading.ran_out(err)))
+        silence = windows_side.silence(**windows_side.LOOK)
+        if silence:
+            late.unavailable.setdefault("updates", cards.card(reading.ran_out(silence)))
     return {**doc, "unavailable": late.unavailable} if late.unavailable else doc
 
 

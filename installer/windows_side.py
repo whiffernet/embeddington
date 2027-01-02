@@ -223,8 +223,8 @@ def _seconds(limit):
     return float("inf") if seconds is None else seconds
 
 
-def dont_wait_again(**limit) -> None:
-    """Do nothing, unless Windows was given as long as this a moment ago and didn't answer.
+def silence(**limit) -> subprocess.TimeoutExpired | None:
+    """What a question ended in that Windows was given as long as this for, a moment ago.
 
     A question that may take longer is worth asking: Windows can be slow, above all when it has
     just started.
@@ -232,12 +232,26 @@ def dont_wait_again(**limit) -> None:
     Args:
         **limit: The time limit of the question to come, as ``run`` takes it.
 
+    Returns:
+        The error, or None when nothing speaks against asking.
+    """
+    until, *late = _memory.get(_LATE, (0,))
+    counts = late and time.monotonic() < until and _seconds(limit) <= late[1]
+    return late[0] if counts else None
+
+
+def dont_wait_again(**limit) -> None:
+    """Do nothing, unless there is a `silence` that counts for this limit.
+
+    Args:
+        **limit: The time limit of the question to come, as ``run`` takes it.
+
     Raises:
         subprocess.TimeoutExpired: What the earlier question ended in.
     """
-    until, *late = _memory.get(_LATE, (0,))
-    if late and time.monotonic() < until and _seconds(limit) <= late[1]:
-        raise late[0].with_traceback(None)
+    late = silence(**limit)
+    if late:
+        raise late.with_traceback(None)
 
 
 @contextlib.contextmanager
@@ -520,11 +534,7 @@ def _remembered(key):
     until, *known = _memory.get(key, (0,))
     if known and time.monotonic() < until:
         return known
-    try:
-        dont_wait_again(**LOOK)
-    except subprocess.TimeoutExpired:
-        return _UNKNOWN
-    return None
+    return _UNKNOWN if silence(**LOOK) else None
 
 
 def _asked(run, env, sleep, script, read):

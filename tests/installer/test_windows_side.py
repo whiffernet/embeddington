@@ -374,8 +374,10 @@ def test_a_short_wait_that_ends_late_doesnt_shorten_what_is_remembered(hangs):
             windows_side.ask_once(hangs, "$r=''", who=who, timeout=seconds)
     with pytest.raises(TimeoutExpired):
         windows_side.dont_wait_again(timeout=120)
+    assert windows_side.silence(timeout=120).cmd == "powershell.exe"
     windows_side.dont_wait_again(timeout=121)
     windows_side.dont_wait_again()  # no limit is the longest
+    assert windows_side.silence(timeout=121) is windows_side.silence() is None
 
 
 def test_a_task_that_hangs_isnt_waited_for_again_by_a_look(hangs):
