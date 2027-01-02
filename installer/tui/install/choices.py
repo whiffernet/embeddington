@@ -13,13 +13,15 @@ How a question is answered:
       options, `open_generic_select`, is the fallback when the release list can't be read.
     * ``updates_time`` is an `Input` that must read as a 24-hour ``HH:MM``; a bad time
       disables **Install** and says so.
-    * Every other question (``claude_code``, ``claude_desktop``, ``updates``,
-      ``path_entry``, ``mode`` and any id the screen has never seen) is an inline `Select`
+    * Every other question (``claude_code``, ``claude_desktop``, the ``windows_claude_*``,
+      ``updates``, ``path_entry``, ``mode`` and any id the screen has never seen) is an inline
+      `Select`
       over the question's options, so a new engine question never breaks the screen.
 
 **Install** dismisses the screen with `Answers`: ``{id: value}`` plus ``given``, the ids
-the person changed. Escape dismisses with None (back to what I found). Engine text is
-untrusted and is shown through `one_line` as plain `Text`.
+the person changed and the ``windows_claude_*`` ones that were shown: nothing is connected in
+Windows without an answer, and here pressing **Install** is one. Escape dismisses with None (back to
+what I found). Engine text is untrusted and is shown through `one_line` as plain `Text`.
 """
 
 from __future__ import annotations
@@ -45,6 +47,8 @@ from installer.tui.widgets import CardView
 TIME_QUESTION = "updates_time"
 PICKER_QUESTIONS = ("install_dir", "runtime", "releases")
 TIME_MESSAGE = "Use a time like 06:00 (24-hour)."
+# The engine acts on these only when they were given.
+ASKED_BY_INSTALL = "windows_claude_"
 STATE_FOLDER_KEY = "state.dir"
 _LABEL_LIMIT = 70
 
@@ -433,7 +437,8 @@ class ChoicesScreen(Screen[Answers]):
         event.stop()
         button = event.button.id or ""
         if button == "install" and self._time_ok:
-            self.dismiss(Answers(self.answers, self.given))
+            shown = {qid for qid in self.answers if qid.startswith(ASKED_BY_INSTALL)}
+            self.dismiss(Answers(self.answers, self.given | shown))
         elif button.startswith("change-"):
             wid = button.removeprefix("change-")
             question = next((q for q in self.questions if self._wid[q["id"]] == wid), None)

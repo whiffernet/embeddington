@@ -74,6 +74,7 @@ from installer.errors import Evidence, SetupError, repair_helps
 from installer.release_choice import Offered, status_words
 from installer.status import code_line
 from installer.waiting import elapsed_text
+from installer.windows_claude import described as claude_on_windows
 
 THEME_NAMES = settings.THEMES
 
@@ -97,6 +98,7 @@ __all__ = [
     "Route",
     "SetOutcome",
     "SettingView",
+    "claude_on_windows",
     "clean",
     "code_line",
     "copyable",
@@ -672,6 +674,14 @@ class Bridge:
             One sentence that names it, or None when none is going.
         """
         return background.going_in_front(self.ctx.state_dir())
+
+    def on_wsl2(self) -> bool:
+        """Whether this is Linux inside Windows, where Claude can run on the Windows side.
+
+        Returns:
+            True on WSL2.
+        """
+        return self.ctx.platform == "wsl2"
 
     @_guarded
     def installed(self) -> bool:

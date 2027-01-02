@@ -630,7 +630,7 @@ def status_document(ctx, *, deps=None):
         repo_root=ctx.repo_root,
         env=ctx.env,
         home=ctx.home,
-        platform="darwin" if ctx.platform == "darwin" else "linux",
+        platform=ctx.platform,
     )
     if ctx.platform == "wsl2":
         # Another reading may have waited for Windows a moment ago. Then this one didn't start

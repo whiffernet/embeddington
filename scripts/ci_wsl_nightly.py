@@ -195,12 +195,13 @@ def finding(text):
 # --- Who may run this ---------------------------------------------------------------------------
 
 
-def refusal(env, system):
+def refusal(env, system, does="turns the clock and deletes embeddington's data at the end"):
     """Why the Windows side must not run here, or None on GitHub's own Windows machines.
 
     Args:
         env: The environment.
         system: What `os.name` says.
+        does: What the test does to a computer.
 
     Returns:
         A sentence, or None.
@@ -210,10 +211,7 @@ def refusal(env, system):
     )
     if hosted and system == "nt":
         return None
-    return (
-        "This turns the clock and deletes embeddington's data at the end, so it runs on GitHub's "
-        "own Windows machines only. Nothing was done."
-    )
+    return f"This {does}, so it runs on GitHub's own Windows machines only. Nothing was done."
 
 
 def refusal_inside(mark=Path(MARK), version=Path("/proc/version"), owner=0):
@@ -234,7 +232,7 @@ def refusal_inside(mark=Path(MARK), version=Path("/proc/version"), owner=0):
     except (OSError, UnicodeDecodeError):
         pass
     return (
-        "This part is started by scripts/ci_wsl_nightly.py itself, in a distribution it made on a "
+        "This part is started by the test's Windows side itself, in a distribution it made on a "
         "throwaway machine. Nothing was done."
     )
 
@@ -403,9 +401,16 @@ def _plain(found):
 
 
 class Computer:
-    """The Windows computer: every command goes through `run`."""
+    """The Windows computer: every command goes through `run`.
 
-    def __init__(self, env, sleep=time.sleep):
+    Args:
+        env: The environment.
+        sleep: time.sleep-compatible.
+        script: The file in scripts/ whose ``--inside`` steps `step` runs.
+    """
+
+    def __init__(self, env, sleep=time.sleep, script="ci_wsl_nightly.py"):
+        self.script = script
         env = {**env, "WSL_UTF8": "1"}  # or wsl.exe's own messages are UTF-16 in the log
         self.ps7 = env  # with the module folders that PowerShell 7 hands on
         modules = next((key for key in env if key.upper() == "PSMODULEPATH"), "PSModulePath")
@@ -419,8 +424,20 @@ class Computer:
         self.made = False  # whether the distribution is ours to look into
         self.kept, self.findings = [], []  # lines for the summary
         self.since = None  # when the night began, in seconds since 1970
+        self.code = None  # the last command's exit code, for who takes any
 
-    def run(self, argv, *, limit=300, good=(0,), shown=None, live=False, env=None, quiet=False):
+    def run(
+        self,
+        argv,
+        *,
+        limit=300,
+        good=(0,),
+        shown=None,
+        live=False,
+        env=None,
+        quiet=False,
+        cwd=None,
+    ):
         """Run a command and return what it printed.
 
         Args:
@@ -431,6 +448,7 @@ class Computer:
             live: Its output goes straight to the log, and "" is returned.
             env: Its environment. Default: this process's, without PowerShell 7's folders.
             quiet: Leave the command out of the log.
+            cwd: The folder it starts in. Default: this process's.
 
         Returns:
             stdout and stderr together.
@@ -448,6 +466,8 @@ class Computer:
         # A file, not a pipe: what a stopped wsl.exe leaves behind would hold a pipe open.
         with tempfile.TemporaryFile() as out:
             where = {} if live else {"stdout": out, "stderr": subprocess.STDOUT}
+            if cwd is not None:
+                where["cwd"] = cwd
             code = None
             try:
                 code = subprocess.run(
@@ -464,6 +484,7 @@ class Computer:
             raise TimeOver(f"{self.over}, during `{shown}`: {tail}")
         if code is None:
             raise Wrong(f"`{shown}` took more than {limit:.0f} seconds: {tail}")
+        self.code = code
         if good is not None and code not in good:
             raise Wrong(f"`{shown}` ended with exit code {code}: {tail}")
         return said
@@ -486,14 +507,15 @@ class Computer:
         command = f"echo {text} | base64 -d > {file} && bash -eu {file}"
         return self.run([*_wsl(user), "sh", "-c", command], shown=f"wsl, as {user}: {what}", **how)
 
-    def step(self, name, *words, limit=300, ps7=False, live=True):
-        """Run one step of this file inside the distribution.
+    def step(self, name, *words, limit=300, ps7=False, live=True, env=None):
+        """Run one step of the test's script inside the distribution.
 
-        Its output goes straight to the log, or is returned when ``live`` is False.
+        Its output goes straight to the log, or is returned when ``live`` is False. ``env`` is
+        wsl.exe's own: Linux doesn't get it, but the Windows programs started from there do.
         """
-        script = f"{SOURCE}/scripts/ci_wsl_nightly.py"
+        script = f"{SOURCE}/scripts/{self.script}"
         argv = [*_wsl(USER), "python3", "-u", script, "--inside", name, *words]
-        return self.run(argv, limit=limit, live=live, env=self.ps7 if ps7 else None)
+        return self.run(argv, limit=limit, live=live, env=self.ps7 if ps7 else env)
 
     def pause(self, seconds):
         """Wait, if the whole test has the time for it."""
@@ -1679,8 +1701,12 @@ def in_uninstall():
     ok("the uninstall left nothing in the distribution")
 
 
-def in_evidence():
-    """Print what the distribution knows after a fault. The product hides its own secrets."""
+def in_evidence(machine=None):
+    """Print what the distribution knows after a fault. The product hides its own secrets.
+
+    Args:
+        machine: Gives the other test's tools and the machine. Default: this test's own.
+    """
     for argv in (
         ["uptime"],
         ["df", "-h", "/"],
@@ -1697,7 +1723,7 @@ def in_evidence():
             print((res.stdout + res.stderr).strip(), flush=True)
         except (OSError, subprocess.TimeoutExpired) as err:
             print(f"(can't be had: {err})", flush=True)
-    ci, m = _machine()
+    ci, m = (machine or _machine)()
     _show_start(ci, m)
     ci._show_end(m)
     ci._show_logs(m)
@@ -1740,18 +1766,19 @@ ASKING = {
 }
 
 
-def inside(name, words):
+def inside(name, words, steps=None):
     """Run one step in the distribution.
 
     Args:
-        name: A key of `INSIDE`.
+        name: A key of ``steps``.
         words: What the step takes.
+        steps: Functions by name. Default: `INSIDE`.
 
     Returns:
         The exit code. The Windows side collects the evidence.
     """
     try:
-        INSIDE[name](*words)
+        (INSIDE if steps is None else steps)[name](*words)
     except Exception as err:  # noqa: BLE001 - whatever it is, the log has to say it
         if type(err).__name__ != "Wrong":  # ours or the other test's
             traceback.print_exc(file=sys.stdout)

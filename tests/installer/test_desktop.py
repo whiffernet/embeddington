@@ -649,6 +649,93 @@ def test_apply_refuses_a_config_that_changed_since_the_preview(tmp_path):
     assert path.read_text() == _config({"github": GITHUB})
 
 
+# --- what Claude Desktop on Windows needs of it ---------------------------------------
+
+
+def test_a_byte_order_mark_is_read_and_not_written(tmp_path):
+    """Notepad can put one in front."""
+    root, path = clone(tmp_path), tmp_path / "claude_desktop_config.json"
+    before = b"\xef\xbb\xbf" + _config({"github": GITHUB}).encode()
+    path.write_bytes(before)
+    plan = desktop._plan_for(path, desktop.desktop_entry(root), root)
+    assert plan.ok
+    backup = desktop.apply_config_merge(path, plan, now=T0)
+    assert json.loads(path.read_text("utf-8"))["mcpServers"]["github"] == GITHUB
+    assert backup.read_bytes() == before
+
+
+def test_another_owner_can_say_what_is_replaced(tmp_path):
+    def owner(spec, repo_root):
+        assert spec == GITHUB and repo_root == tmp_path
+        return desktop.ConfigEntry(desktop.ANOTHER_INSTALL, "somebody's")
+
+    text = _config({desktop.DESKTOP_KEY: GITHUB})
+    assert desktop.plan_config_merge(text, {}, tmp_path, owner=owner).replaces == "somebody's"
+    assert desktop.plan_config_merge(text, {}, tmp_path).replaces is None
+
+
+def test_removal_takes_one_key():
+    text = _config({"other": GITHUB, desktop.DESKTOP_KEY: {"command": "x"}}, theme="dark")
+    plan = desktop.plan_config_removal(text)
+    assert plan.ok and plan.before == text
+    assert json.loads(plan.after) == {"theme": "dark", "mcpServers": {"other": GITHUB}}
+
+
+@pytest.mark.parametrize("text", [None, "", "{}", _config({"other": GITHUB})])
+def test_without_our_key_removal_changes_nothing(text):
+    plan = desktop.plan_config_removal(text)
+    assert plan.ok and plan.after == plan.before == (text or "")
+
+
+@pytest.mark.parametrize("text", ["{ no", "[1]", '{"mcpServers": []}'])
+def test_removal_refuses_what_a_merge_refuses(tmp_path, text):
+    plan = desktop.plan_config_removal(text)
+    assert not plan.ok and plan.after == plan.before == text
+    assert plan.reason == desktop.plan_config_merge(text, {}, tmp_path).reason
+
+
+def no_modes(monkeypatch):
+    """A drive on which nobody can change a mode or a time."""
+
+    def refuse(*_a, **_k):
+        raise PermissionError("Operation not permitted")
+
+    for name in ("chmod", "utime"):
+        monkeypatch.setattr(os, name, refuse)
+
+
+def test_a_windows_file_is_written_without_changing_its_mode(tmp_path, monkeypatch):
+    path = tmp_path / "claude_desktop_config.json"
+    path.write_text("{}")
+    plan = desktop.plan_config_merge("{}", {"command": "x"}, tmp_path)
+    no_modes(monkeypatch)
+    backup = desktop.apply_config_merge(path, plan, now=T0, on_windows=True)
+    assert path.read_text() == plan.after and backup.read_text() == "{}"
+
+
+def test_a_folder_in_windows_is_never_made(tmp_path):
+    path = tmp_path / "Claude" / "claude_desktop_config.json"
+    plan = desktop.plan_config_merge(None, {"command": "x"}, tmp_path)
+    with pytest.raises(OSError):
+        desktop.apply_config_merge(path, plan, now=T0, on_windows=True)
+    assert not path.parent.exists()
+
+
+def test_half_a_backup_in_windows_is_taken_away(tmp_path, monkeypatch):
+    path = tmp_path / "claude_desktop_config.json"
+    path.write_text("{}")
+
+    def full(_src, dst):
+        Path(dst).write_text("{")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(desktop.shutil, "copyfile", full)
+    plan = desktop.plan_config_merge("{}", {"command": "x"}, tmp_path)
+    with pytest.raises(OSError, match="disk full"):
+        desktop.apply_config_merge(path, plan, now=T0, on_windows=True)
+    assert [p.name for p in tmp_path.iterdir()] == [path.name] and path.read_text() == "{}"
+
+
 # --- the offer flow -------------------------------------------------------------------
 
 

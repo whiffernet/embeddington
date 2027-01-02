@@ -388,6 +388,39 @@ def test_changed_answers_are_marked_given():
     run_app(app, scenario)
 
 
+def test_install_answers_each_question_about_windows():
+    bridge = FakeBridge()
+    real = bridge.plan
+
+    def plan():
+        doc = copy.deepcopy(real())
+        doc["questions"].append(
+            {
+                "id": "windows_claude_code",
+                "prompt": "Connect Claude Code on Windows to embeddington?",
+                "default": "yes",
+                "options": [
+                    {"value": value, "label": value, "recommended": value == "yes", "reason": "r",
+                     "evidence": {}}
+                    for value in ("yes", "no")
+                ],
+            }
+        )  # fmt: skip
+        return doc
+
+    bridge.plan = plan
+    app, _bridge = choices_host(bridge)
+
+    async def scenario(pilot):
+        await settle(pilot)
+        await press_install(pilot, app)
+        [answers] = app.results
+        assert answers["windows_claude_code"] == "yes"
+        assert answers.given == {"windows_claude_code"}
+
+    run_app(app, scenario)
+
+
 def test_the_line_under_a_question_is_about_the_answer_chosen():
     """It gave the recommended answer's reason whatever was picked (issue 246)."""
     app, bridge = choices_host()

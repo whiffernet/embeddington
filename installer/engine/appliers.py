@@ -3,6 +3,8 @@
 Importing this module registers each one in `installer.engine.changes.REGISTRY`.
 """
 
+import hashlib
+import json
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NamedTuple
@@ -11,7 +13,7 @@ from installer import cron, docker_case, docker_ladder, docker_probe, path_shim,
 from installer.engine import display, paths
 from installer.engine.changes import Preview, register
 from installer.engine.levels import Level
-from installer.errors import SetupError
+from installer.errors import NotAsShown, SetupError
 from installer.runner import TimeoutExpired
 
 
@@ -860,31 +862,40 @@ class ScheduleMove:
         return _turn_on(ctx, self._time(ctx), windows=_by_windows(preview))
 
 
+_QUIT_DESKTOP = "Quit Claude Desktop first, also its icon next to the clock."
+_OPEN_DESKTOP = "Open Claude Desktop again. If it was still open, quit it completely first."
+
+
 class DesktopConfig:
     """Add embeddington's own entry (``embeddington-local``) to Claude Desktop's config file.
 
-    It takes no params and is macOS only. Only that one key is added or replaced; every
-    other entry keeps its value, and other entries are named by key and never shown,
-    because their settings can hold passwords. The file is backed up first. Desktop is
-    never restarted: the person quits and reopens it.
+    It takes no params, and is for a Mac and for Claude Desktop on Windows around a WSL2, which
+    can have two files. Only that one key is added or replaced; every other entry keeps its
+    value, and other entries are named by key and never shown, because their settings can hold
+    passwords. The file is backed up first. Desktop is never restarted: the person quits and
+    reopens it.
     """
 
     kind = "desktop-config"
     level = Level.PREVIEW_FIRST
 
     def _plan(self, ctx, params):
-        """(config path, MergePlan) for this machine, or EMB-72 when it doesn't fit."""
+        """(config path, MergePlan) for a Mac, or EMB-72 when it doesn't fit."""
         from installer import desktop
 
         if params:
             _no_params(self.kind, params)
         info = desktop.detect_desktop(platform=ctx.platform, home=ctx.home)
         if not (info.supported and info.installed):
+            # A Mac without Claude Desktop needn't hear about Windows.
+            mac = ctx.platform == "darwin"
+            where = "" if mac else ", and on Windows from inside WSL2"
+            there = "" if mac else ", or in WSL2 on a PC with it"
             raise SetupError(
                 "EMB-72",
                 "Claude Desktop isn't on this machine: wiring it in is only offered for "
-                "Claude Desktop on a Mac.",
-                "Nothing to do here. On a Mac with Claude Desktop, run: "
+                f"Claude Desktop on a Mac{where}.",
+                f"Nothing to do here. On a Mac with Claude Desktop{there}, run: "
                 "embeddington propose desktop-config",
             )
         entry = desktop.desktop_entry(ctx.repo_root, home=ctx.home)
@@ -923,10 +934,13 @@ class DesktopConfig:
             The Preview.
 
         Raises:
-            SetupError: EMB-72 for params, off macOS, or a config that can't be merged.
+            SetupError: EMB-72 for params, where there is no Claude Desktop or Windows doesn't
+                answer, or a config that can't be merged.
         """
         from installer import desktop
 
+        if ctx.platform == "wsl2":
+            return self._windows_preview(ctx, *self._in_windows(ctx, params))
         path, plan = self._plan(ctx, params)
         title = "Add embeddington to Claude Desktop"
         before_names = self._names(plan.before)
@@ -995,7 +1009,9 @@ class DesktopConfig:
     def is_done(self, ctx, params):
         """True when Desktop's config already has an ``embeddington-local`` entry of ours.
 
-        One that runs another folder's server isn't, so that it can be pointed here.
+        One that runs another folder's server isn't, so that it can be pointed here. In Windows
+        the entry has to be right in every file. A folder that isn't looked into doesn't count
+        there, because nothing can be done about it: `left_out` names it.
 
         Args:
             ctx: The EngineContext.
@@ -1005,12 +1021,53 @@ class DesktopConfig:
             Whether there is nothing left to do.
 
         Raises:
-            SetupError: EMB-72 for params or off macOS.
+            SetupError: As `preview`.
         """
         from installer import desktop
 
+        if ctx.platform == "wsl2":
+            files, _unseen = self._in_windows(ctx, params)
+            return all(file.entry.right for file in files)
         path, _plan = self._plan(ctx, params)
         return desktop.config_has_our_entry(path, ctx.repo_root)
+
+    def left_out(self, ctx, params):
+        """Claude Desktop's folders in Windows that weren't looked into, and what to do there.
+
+        Args:
+            ctx: The EngineContext.
+            params: Must be empty.
+
+        Returns:
+            Whole sentences, none when everything was looked at.
+        """
+        if ctx.platform != "wsl2":
+            return []
+        seen, configs = self._windows_configs(ctx)
+        unseen = [f"{config.entry.says}." for config in configs if not config.plan]
+        if unseen and seen.facts:
+            unseen.append(f"If Claude Desktop keeps its settings there, {self._by_hand(ctx, seen)}")
+        return unseen
+
+    def took(self, ctx, params):
+        """`is_done` for after `apply`, where a Windows that says nothing is no failure.
+
+        Args:
+            ctx: The EngineContext.
+            params: Must be empty.
+
+        Returns:
+            Whether the entry is there, or can't be read after a change that was made.
+
+        Raises:
+            SetupError: On a Mac, as `preview`.
+        """
+        if ctx.platform != "wsl2":
+            return self.is_done(ctx, params)
+        from installer import windows_claude
+
+        entries = (file.entry for file in self._windows_configs(ctx)[1])
+        return all(entry.right or entry.whose == windows_claude.UNREADABLE for entry in entries)
 
     def apply(self, ctx, params):
         """Back up the config and add our entry, or point it here. Desktop is not restarted.
@@ -1024,10 +1081,12 @@ class DesktopConfig:
 
         Raises:
             SetupError: EMB-82 when the write failed, naming the backup if one exists;
-                EMB-72 for params, off macOS, or a config that can't be merged.
+                EMB-72 as for `preview`.
         """
         from installer import desktop
 
+        if ctx.platform == "wsl2":
+            return self._windows_apply(ctx, params)
         path, plan = self._plan(ctx, params)
         backup = desktop._backup_path(path, ctx.now()) if path.exists() else None
         failed, done = f"add embeddington to {path}", f"Added {desktop.DESKTOP_KEY} to {path}"
@@ -1046,6 +1105,177 @@ class DesktopConfig:
             ) from exc
         saved = f"; the original is saved as {made}" if made else ""
         return f"{done}{saved}. Quit and reopen Claude Desktop to load it."
+
+    def apply_seen(self, ctx, params, preview):
+        """`apply` on a person's yes to ``preview``.
+
+        Args:
+            ctx: The EngineContext.
+            params: Must be empty.
+            preview: The Preview they approved.
+
+        Returns:
+            As `apply`.
+
+        Raises:
+            SetupError: As `apply`; `NotAsShown` when a file in Windows isn't as the preview
+                says any more.
+        """
+        if ctx.platform == "wsl2":
+            return self._windows_apply(ctx, params, preview)
+        return self.apply(ctx, params)
+
+    def _windows_configs(self, ctx):
+        """What a look at Windows came to, and Claude Desktop's configs there."""
+        from installer import windows_claude, windows_side
+
+        seen = windows_side.look(ctx.run, platform=ctx.platform, env=ctx.env, sleep=ctx.sleep)
+        where = {"env": ctx.env, "home": ctx.home}
+        return seen, windows_claude.desktop_configs(ctx.run, seen, ctx.repo_root, **where)
+
+    def _by_hand(self, ctx, seen):
+        """How a person adds the entry to a file in Windows, as the end of a sentence."""
+        from installer import desktop, windows_claude
+
+        where = {"env": ctx.env, "home": ctx.home}
+        entry = windows_claude.desktop_entry(ctx.repo_root, seen.place, **where)
+        return (
+            "add this to mcpServers in its claude_desktop_config.json yourself: "
+            f'"{desktop.DESKTOP_KEY}": {json.dumps(entry)}'
+        )
+
+    def _in_windows(self, ctx, params):
+        """(files that can be changed, what wasn't looked into) in Windows, or EMB-72."""
+        from installer import windows_claude
+
+        if params:
+            _no_params(self.kind, params)
+        seen, configs = self._windows_configs(ctx)
+        files = [config for config in configs if config.plan]
+        unseen = [config.entry.says for config in configs if not config.plan]
+        again = f"embeddington propose {self.kind}"
+        broken = next((file for file in files if not file.plan.ok), None)
+        if broken:
+            fix = f"Fix or move {broken.path}, then propose the change again."
+            if not broken.reached:  # it may be healthy
+                readable = "its drive has to be mounted here"
+                if not windows_claude.is_hidden(broken.path):
+                    readable = (
+                        "quit Claude Desktop and whatever else has the file open, and check that "
+                        "you are allowed to read it"
+                    )
+                fix = (
+                    "Leave the file where it is, and make sure that Linux can read it: "
+                    f"{readable}. Then propose the change again. Or open Claude Desktop's "
+                    f"settings in Windows and {self._by_hand(ctx, seen)}"
+                )
+            raise SetupError(
+                "EMB-72",
+                f"Claude Desktop's config {broken.entry.says}, so nothing was changed.",
+                fix,
+                fix_command=again,
+            )
+        if files:
+            return files, unseen
+        if not unseen:
+            raise SetupError(
+                "EMB-72",
+                "Claude Desktop isn't installed in Windows.",
+                f"Install it there and open it once, then run: {again}",
+            )
+        fix = f"Once that works, run: {again}"
+        if seen.facts:
+            fix = f"If Claude Desktop is installed, {self._by_hand(ctx, seen)}"
+        raise SetupError("EMB-72", f"I couldn't look for Claude Desktop: {'; '.join(unseen)}.", fix)
+
+    def _windows_preview(self, ctx, files, unseen):
+        """The Preview for Claude Desktop's files in Windows."""
+        from installer import desktop
+
+        key, todo = desktop.DESKTOP_KEY, [file for file in files if not file.entry.right]
+        before, after, steps, backups, undo, old = [], [], [], [], [], []
+        for file in files:
+            path, plan, entry = file.path, file.plan, file.entry
+            names = ", ".join(self._names(plan.before)) or "none"
+            old.append(desktop._load(plan.before).get("mcpServers", {}).get(key))
+            if entry.right:
+                before.append(f"mcpServers in {path} already has {key} ({names}).")
+                after.append(f"mcpServers in {path}: {names}")
+                continue
+            after.append(f"mcpServers in {path}: {', '.join(self._names(plan.after))}")
+            # As on a Mac: a blank file is one that is backed up.
+            if not path.exists():
+                before.append(f"{path} doesn't exist yet.")
+                steps.append(f"Create {path} with the {key} entry.")
+                undo.append(f"Delete {path} (it didn't exist before).")
+                continue
+            before.append(f"mcpServers in {path}: {names}.")
+            verb = self._verb(entry)
+            if verb == "Replace":
+                before.append(f"{key} there isn't this embeddington's. It runs: {entry.says}.")
+            elif verb == "Update":
+                before.append(f"{key} there is out of date. It runs: {entry.says}.")
+            backup = str(desktop._backup_path(path, ctx.now()))
+            backups.append(backup)
+            steps += [
+                f"Back up {path} to {backup}.",
+                f"{verb} the {key} entry in {path}; every other entry keeps its value.",
+            ]
+            undo.append(f"Restore the backup: copy {backup} back over {path}.")
+        before += [f"{says}." for says in unseen]
+        title = "Add embeddington to Claude Desktop on Windows"
+        if any(file.plan.replaces is not None for file in todo):
+            title = "Point Claude Desktop on Windows at this embeddington"
+        if todo:
+            entry = json.loads(todo[0].plan.after)["mcpServers"][key]
+            after.append(f"{key} runs: {' '.join([entry['command'], *entry['args']])}")
+            steps = [_QUIT_DESKTOP, *steps, _OPEN_DESKTOP]
+        return Preview(
+            title=title,
+            before=before,
+            after=after,
+            steps=steps,
+            backup=" and ".join(backups) or None,
+            undo=" ".join(undo) or "Nothing to undo: no change is needed.",
+            depends=hashlib.sha256(json.dumps(old, sort_keys=True).encode()).hexdigest(),
+        )
+
+    @staticmethod
+    def _verb(entry):
+        """What is done to an `Entry` that isn't right."""
+        from installer import windows_claude
+
+        verbs = {windows_claude.OTHER: "Replace", windows_claude.OURS: "Update"}
+        return verbs.get(entry.whose, "Add")
+
+    def _windows_apply(self, ctx, params, approved=None):
+        """Write every file in Windows that isn't right, and only what ``approved`` showed."""
+        from installer import desktop, windows_claude
+
+        files, unseen = self._in_windows(ctx, params)
+        # These very plans are written, so what came since can't be replaced unseen.
+        now = self._windows_preview(ctx, files, unseen)
+        if approved and (now.before, now.depends) != (approved.before, approved.depends):
+            raise NotAsShown(
+                "Claude Desktop's config changed while you were looking at it. Nothing was changed."
+            )
+        changes = [
+            (
+                file.path,
+                file.plan,
+                f"{self._verb(file.entry).lower()} the {desktop.DESKTOP_KEY} entry in",
+            )
+            for file in files
+            if not file.entry.right
+        ]
+        again = f"embeddington propose {self.kind}"
+        made = windows_claude.write_desktop(changes, now=ctx.now(), again=again)
+        said = [
+            f"{desktop.DESKTOP_KEY} in {path} now runs this embeddington"
+            + (f"; the original is saved as {backup}." if backup else ".")
+            for (path, *_), backup in zip(changes, made, strict=True)
+        ]
+        return " ".join([*said, *(f"{says}." for says in unseen), _OPEN_DESKTOP])
 
 
 _CAP_PATTERN = r"\d+[MG]"

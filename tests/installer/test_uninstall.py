@@ -14,6 +14,7 @@ import io
 import json
 import os
 import shlex
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -825,6 +826,36 @@ def test_the_command_to_remove_the_clone_yourself_names_only_the_clone(tmp_path,
     command = failed.value.fix.partition("Remove the clone yourself: ")[2]
     assert shlex.split(command) == ["rm", "-rf", str(clone)]
     assert failed.value.fix_command is None
+
+
+def test_the_last_words_come_after_the_clone_is_gone(tmp_path):
+    """The handover's script runs, with an `rm` and a `sleep` that only say what they were given."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in ("rm", "sleep"):
+        (tools / name).write_text(f'#!/bin/sh\necho "{name} $*"\n')
+        (tools / name).chmod(0o700)
+
+    def last_rows(farewell):
+        said = []
+
+        def execv(program, argv):
+            how = {"env": {"PATH": str(tools)}, "capture_output": True, "text": True}
+            said.append(subprocess.run([program, *argv[1:]], check=True, **how).stdout)
+
+        uninstall._self_delete(
+            Console(file=io.StringIO()),
+            tmp_path / "my clone",
+            mkstemp=lambda **kw: tempfile.mkstemp(dir=tmp_path, **kw),
+            execv=execv,
+            farewell=farewell,
+        )
+        rows = said[0].splitlines()
+        assert f"rm -rf {tmp_path / 'my clone'}" in rows
+        return rows[rows.index(next(row for row in rows if "left the building" in row)) + 2 :]
+
+    assert last_rows(()) == []
+    assert last_rows(["", "a %s `b` $c", "  the end"]) == ["", "a %s `b` $c", "  the end"]
 
 
 # --- a Mac's launchd agent --------------------------------------------------------------

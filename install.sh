@@ -661,9 +661,14 @@ note_gone_install() {
 # piped install it is the rest of this script.
 finish_move() {
   if [ -z "$GONE_DIR" ] || [ ! -f consumer/.env ]; then return 0; fi
-  if ! EMBEDDINGTON_BANNER_SHOWN=1 .venv/bin/embeddington-setup --moved < /dev/null; then
-    say "  !  Not everything points at $PWD yet. To finish, run: embeddington update"
-  fi
+  _moved=0
+  EMBEDDINGTON_BANNER_SHOWN=1 .venv/bin/embeddington-setup --moved < /dev/null || _moved=$?
+  case "$_moved" in
+    0) ;;
+    # Only Claude Code on Windows is left. An update can't do that either.
+    3) say "  !  Claude Code on Windows doesn't use $PWD yet. To finish, do what the lines above say." ;;
+    *) say "  !  Not everything points at $PWD yet. To finish, run: embeddington update" ;;
+  esac
 }
 
 # --- Plan mode (--plan --json) ----------------------------------------------------

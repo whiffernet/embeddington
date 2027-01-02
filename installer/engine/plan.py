@@ -33,13 +33,20 @@ from installer import (
     path_shim,
     release_choice,
     schedule,
+    windows_claude,
     windows_side,
 )
+from installer.claude_step import linux_claude
 from installer.docker_case import runtime_name
 from installer.docker_probe import find_runtimes, installed, rank_runtimes
 from installer.engine import cards, jsonout, paths, reading, settings
 from installer.engine.appliers import RuntimeInstall
-from installer.engine.findings import UNFINISHED, collect_findings, findings_to_json
+from installer.engine.findings import (
+    UNFINISHED,
+    collect_findings,
+    findings_to_json,
+    look_at_windows,
+)
 from installer.engine.levels import Level
 from installer.errors import SetupError
 
@@ -429,7 +436,45 @@ def _updates_questions(ctx, existing):
     ]
 
 
-def _questions(ctx, findings, runtimes, *, launcher, install_dir):
+def _replacing(entry):
+    """The answer that replaces somebody else's entry in Claude Code on Windows.
+
+    It stands for the very entry that the question names: the answers can be used much later, or
+    again, and by then another one may be there.
+    """
+    return f"replace:{entry.digest[:6]}"
+
+
+def _windows_question(qid, found):
+    """The question about one Claude on Windows (`windows_claude.Found`)."""
+    name, entry = found.name, found.entry
+    code = qid == _WINDOWS_CODE
+    theirs = entry.whose == windows_claude.OTHER
+    if entry.right:
+        reason = "it's connected already, and stays so"
+    elif known := windows_claude.beforehand(found):
+        reason = known
+    elif code:
+        reason = f"adds one entry, {windows_claude.NAME}, once the server has passed its check"
+        if theirs:
+            reason = f"its {windows_claude.NAME} entry is replaced by one for this embeddington"
+    else:
+        reason = "changes one entry in its config file, after showing you the change"
+    value = (_replacing(entry) if theirs else "yes") if code else "config"
+    label = "Use this embeddington" if theirs else f"Connect {name}"
+    no = "what is there stays as it is" if theirs else "you can connect it later"
+    evidence = {"entry": entry.says} if entry.says else {}
+    return _question(
+        qid,
+        windows_claude.question(found),
+        [
+            Option(value, label, not theirs, reason, evidence),
+            Option("no", "No, skip this", theirs, no, {}),
+        ],
+    )
+
+
+def _questions(ctx, findings, runtimes, *, launcher, install_dir, on_windows):
     questions = []
     existing = _existing_install(findings)
     if existing:
@@ -439,7 +484,7 @@ def _questions(ctx, findings, runtimes, *, launcher, install_dir):
     questions.append(_runtime_question(ctx, runtimes))
     if not existing:
         questions.append(_releases_question(ctx))
-    if ctx.which("claude"):
+    if linux_claude(ctx.which, platform=ctx.platform):
         questions.append(
             _yes_no(
                 "claude_code",
@@ -474,6 +519,9 @@ def _questions(ctx, findings, runtimes, *, launcher, install_dir):
                 ],
             )
         )
+    for qid, found in on_windows.items():
+        if found.there:
+            questions.append(_windows_question(qid, found))
     questions.extend(_updates_questions(ctx, existing))
     bin_dir = ctx.home / ".local" / "bin"
     shell = Path(ctx.env.get("SHELL", "")).name
@@ -503,7 +551,8 @@ def actions_for_answers(ctx, answers, *, launcher, install_dir=None):
 
     Args:
         ctx: The EngineContext.
-        answers: ``{question id: answer value}``, as the default answers would be.
+        answers: ``{question id: answer value}``, as the default answers would be. Claude on
+            Windows counts only in `Answers` that were given one for it.
         launcher: True for the launcher plan (a first install into a new folder).
         install_dir: The folder asked about, when the launcher plan has one.
 
@@ -541,6 +590,13 @@ def actions_for_answers(ctx, answers, *, launcher, install_dir=None):
         actions.append(_action("claude-code", "Connect Claude Code", Level.JUST_DO_IT))
     if answers.get("claude_desktop") in ("extension", "config"):
         actions.append(_action("desktop-config", "Connect Claude Desktop", Level.PREVIEW_FIRST))
+    given = {qid: answers[qid] for qid in getattr(answers, "given", ()) if qid in answers}
+    if given.get(_WINDOWS_CODE, "no") != "no":
+        label = f"Connect {windows_claude.CODE}"
+        actions.append(_action("windows-claude-code", label, Level.JUST_DO_IT))
+    if given.get(_WINDOWS_DESKTOP) == "config":
+        label = f"Connect {windows_claude.DESKTOP}"
+        actions.append(_action("desktop-config", label, Level.PREVIEW_FIRST))
     if answers.get("updates") == "on":
         when = answers.get("updates_time", DEFAULT_UPDATE_TIME)
         actions.append(_action("schedule", f"Update every night at {when}", Level.PREVIEW_FIRST))
@@ -576,8 +632,16 @@ def build_install_plan(ctx, *, launcher, install_dir=None, runtimes=None, for_a_
 def _install_plan(ctx, launcher, install_dir, runtimes):
     if runtimes is None:
         runtimes = rank_runtimes(find_runtimes(ctx))
-    findings = collect_findings(ctx, runtimes=runtimes)
-    questions = _questions(ctx, findings, runtimes, launcher=launcher, install_dir=install_dir)
+    on_windows = look_at_windows(ctx)
+    findings = collect_findings(ctx, runtimes=runtimes, on_windows=on_windows)
+    questions = _questions(
+        ctx,
+        findings,
+        runtimes,
+        launcher=launcher,
+        install_dir=install_dir,
+        on_windows=on_windows,
+    )
     answers = {q.id: q.default for q in questions}
     notes = []
     if launcher:
@@ -627,12 +691,21 @@ _TIME_ANSWER = "updates_time"
 _NIGHTLY_ANSWERS = ("updates", _TIME_ANSWER)  # what the schedule comes from
 _FOLDER_ANSWER = "install_dir"
 _RELEASES_ANSWER = "releases"
+# Nothing is connected in Windows for a default: these act only when they were given.
+_WINDOWS_CODE, _WINDOWS_DESKTOP = "windows_claude_code", "windows_claude_desktop"
+_WINDOWS_ANSWERS = (_WINDOWS_CODE, _WINDOWS_DESKTOP)
+_REPLACING = re.compile(r"replace:[0-9a-f]{6}")
 # Questions that are asked only where there is something to ask about, which another shell may
 # see differently: what each takes, and why it isn't asked. ``mode`` isn't one: to repair or
 # update what isn't there must not become an install.
 SOMETIMES_ASKED = {
     "claude_code": (("yes", "no"), "Claude Code wasn't found"),
     "claude_desktop": (("extension", "config", "no"), "Claude Desktop wasn't found"),
+    _WINDOWS_CODE: (("yes", "no"), "Claude Code on Windows wasn't found, or Windows didn't answer"),
+    _WINDOWS_DESKTOP: (
+        ("config", "no"),
+        "Claude Desktop on Windows wasn't found, or Windows didn't answer",
+    ),
     "path_entry": (("yes", "no"), "there is nothing to add to your PATH"),
 }
 _RELEASE_NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -713,6 +786,8 @@ def _checked(question, value):
     if value in allowed:
         return value
     choices = f"one of: {', '.join(allowed)}"
+    if qid == _WINDOWS_CODE and (value == "yes" or _REPLACING.fullmatch(value)):
+        return value  # for the question as it was: `_connect_windows_code` compares
     if qid == _TIME_ANSWER:
         try:
             return cron.normalize_time(value)
@@ -769,7 +844,8 @@ def parse_answers(plan, items=None, path=None):
         24-hour time (stored as ``HH:MM``), ``install_dir`` any folder, and ``releases``
         ``all`` or offered names joined by commas (any well-formed names when the plan
         doesn't ask it, since the install checks them against the index); every other
-        answer must be one of its question's options. An answer to a question that this
+        answer must be one of its question's options (``windows_claude_code`` also takes the
+        yes to what its question was before). An answer to a question that this
         shell doesn't ask (`SOMETIMES_ASKED`) is in ``left_out`` instead: the answers may
         come from a run that another shell started.
 
@@ -801,7 +877,8 @@ def parse_answers(plan, items=None, path=None):
             answers[key] = _releases_words(value)
         elif key in SOMETIMES_ASKED:
             allowed, _why = SOMETIMES_ASKED[key]
-            if value not in allowed:
+            replacing = key == _WINDOWS_CODE and _REPLACING.fullmatch(value)
+            if value not in allowed and not replacing:
                 raise _not_an_answer(key, value, f"one of: {', '.join(allowed)}")
             left_out[key] = value
         else:
@@ -917,6 +994,9 @@ class _Job:
         except SetupError as err:
             if err.code == "EMB-62" and kind.startswith("schedule-"):
                 self.schedule_stuck(err)
+            elif answered == (_WINDOWS_DESKTOP,):  # the install itself worked
+                said = f"{err.code}: {err.friendly} {err.fix}"
+                self.receipt.append(f"{windows_claude.DESKTOP}: not connected. {said}")
             else:
                 self.error(err)
             return None
@@ -937,7 +1017,7 @@ class _Job:
                 f"Answer {answered[0]} yourself to ask for it again."
             )
         else:
-            self.in_place(kind)
+            self.in_place(kind, pending.left_out(self.ctx, kind, params))
         return proposal
 
     def would_wait(self, kind, params, *, answered):
@@ -965,9 +1045,10 @@ class _Job:
         """Whether the caller gave one of these answers, rather than the plan's defaults."""
         return any(key in self.given for key in answered)
 
-    def in_place(self, kind):
-        """Receipt a change that has nothing left to do."""
-        self.receipt.append(f"Nothing to change for {kind}: it's already in place.")
+    def in_place(self, kind, left=()):
+        """Receipt a change that has nothing left to do, and ``left``: what that doesn't cover."""
+        said = f"Nothing to change for {kind}: it's already in place."
+        self.receipt.append(" ".join([said, *left]))
 
     def schedule_stuck(self, err):
         """Receipt a schedule that can't be changed from here: said, not a failed run."""
@@ -982,9 +1063,12 @@ def _say_left_out(job, left_out):
 
 
 def _say_defaults(job, answers):
-    """Receipt, in one line, the questions that took their default for want of an answer."""
+    """Receipt, in one line, the questions that took their default for want of an answer.
+
+    Those about Claude on Windows took none: `_claude_on_windows` says so.
+    """
     unused = {_TIME_ANSWER} if answers.get("updates") == "off" else set()
-    open_ones = sorted(set(answers) - set(job.given) - unused)
+    open_ones = sorted(set(answers) - set(job.given) - unused - set(_WINDOWS_ANSWERS))
     if open_ones:
         named = ", ".join(f"{qid} ({answers[qid]})" for qid in open_ones)
         job.receipt.append(f"Your answers had none for these, so the default was used: {named}.")
@@ -1138,6 +1222,8 @@ def _for_this_run(ctx, plan, answers, steps, run, job):
             change = _PATH_CHANGE
         elif step == "claude" and answers.get("claude_desktop") == "config":
             change = _DESKTOP_CHANGE
+        elif step == "claude" and _asked_for(job, answers, _WINDOWS_DESKTOP):
+            change = _WINDOWS_DESKTOP_CHANGE
         else:
             change = None
         if change is None:
@@ -1152,16 +1238,23 @@ def _for_this_run(ctx, plan, answers, steps, run, job):
     inner["waiting"] = lambda: []
     inner["has_terminal"] = lambda: False
     inner["offer_desktop"] = lambda _console, _input_fn: desktop.DesktopResult("skipped", False)
+
+    def no_claude(_console, _yes, _input_fn):
+        return claude_step.WiringResult("skipped", "not-run", "not-offered")
+
     choice = answers.get("claude_code")
-    if choice == "no":
-        inner["claude_wiring"] = lambda _console, _yes, _input_fn: claude_step.WiringResult(
-            "skipped", "not-run", "not-offered"
-        )
+    # Without a Claude Code in here the wizard would only look at Windows, as is done after it.
+    if choice == "no" or (choice is None and ctx.platform == "wsl2"):
+        inner["claude_wiring"] = no_claude
     elif choice == "yes":
-        wire = steps["claude_wiring"]
+        wire, how = steps["claude_wiring"], {}
+        if ctx.platform == "wsl2":
+            # `_claude_on_windows` connects those, and goes by this step's check of the server.
+            wanted = any(_asked_for(job, answers, qid) for qid in _WINDOWS_ANSWERS)
+            how = {"windows": False, "handshake": wanted}
 
         def connect(console):
-            wiring = wire(console, True, _no_answer)
+            wiring = wire(console, True, _no_answer, **how)
             if wiring.verify == "verified":
                 stuck = claude_step.register_user_scope(run, ctx.repo_root)
                 wiring = replace(wiring, registration="registered" if stuck else "failed")
@@ -1180,7 +1273,7 @@ def _run_wizard(ctx, job, argv, steps, mode, log, on_step=None):
     but nothing stopped it, so its receipt names each failed release with its card and the
     steps after the run still go ahead.
     """
-    from installer import cli, runlog
+    from installer import cli, runlog, stack
 
     raised, printed = [], []
     with cards.warned() as warned:
@@ -1205,6 +1298,9 @@ def _run_wizard(ctx, job, argv, steps, mode, log, on_step=None):
         job.errors.append(cards.card(err))
         job.receipt.append(f"The run stopped: {err.code} {err.friendly}")
         job.receipt.append(f"To fix it: {err.fix}")
+    if raised:
+        # What the run had to say without its receipt. `job.new_qdrant_key` has that note.
+        job.receipt += [line for line in printed if stack.KEY_NOTE not in line]
     job.errors.extend(no_certificate)
     if raised:
         _say_gathered_releases(job, raised)
@@ -1515,6 +1611,166 @@ def _desktop(ctx, answers, steps, run, job):
     job.receipt.append(DESKTOP_CLICK)
 
 
+def _asked_for(job, answers, qid):
+    """Whether a person answered that this Claude on Windows is to be connected."""
+    return qid in job.given and answers.get(qid, "no") != "no"
+
+
+def _claude_on_windows(ctx, answers, steps, run, job):
+    """Claude on Windows as answered: Claude Code at once, Claude Desktop by a change that waits.
+
+    Without an answer nothing is connected there, and the receipt says how to do it. Only our entry
+    in Claude Code is repaired all the same, by an update and by a repair. It looks at Windows
+    again, because the run can have taken an hour since the plan.
+    """
+    if ctx.platform != "wsl2":
+        return
+    from installer.engine import pending
+
+    where = {"env": ctx.env, "home": ctx.home}
+    seen = windows_side.look(run, platform=ctx.platform, env=ctx.env, sleep=ctx.sleep)
+    both = dict(
+        zip(_WINDOWS_ANSWERS, windows_claude.find(run, seen, ctx.repo_root, **where), strict=True)
+    )
+    if seen.facts is None:
+        says = both[_WINDOWS_CODE].entry.says
+        job.receipt.append(windows_claude.silence_line(says, ctx.env))
+        return
+    _as_answered(ctx, answers, both, seen, steps, run, job)
+    left = pending.left_out(ctx, "desktop-config", {})
+    if left and not any(left[0] in line for line in job.receipt):
+        job.receipt.extend(left)
+
+
+def _as_answered(ctx, answers, both, seen, steps, run, job):
+    """`_claude_on_windows` for a Windows that answered: ``both`` is ``{question id: Found}``."""
+    later, where = windows_claude.later(env=ctx.env), {"env": ctx.env, "home": ctx.home}
+    repairs = answers.get("mode") in ("update", "repair")
+    wanted, outdated, unanswered = [], [], []
+    for qid, found in both.items():
+        if _asked_for(job, answers, qid) and found.there:
+            wanted.append(qid)
+        elif qid in job.given and qid in answers and found.there:
+            job.receipt.append(f"{found.name}: left as it is, as answered.")
+            if qid == _WINDOWS_CODE:
+                windows_claude.told(**where)
+        elif qid in job.given and qid in answers and found.there is False:
+            job.receipt.append(f"{found.name}: not found any more, so nothing was changed.")
+        elif repairs and qid == _WINDOWS_CODE and windows_claude.needs_repair(found, **where):
+            # An update has done its repair by now. What came of it is in the receipt then.
+            if not any(found.name in line for line in job.receipt):
+                outdated.append(qid)
+        elif found.outdated:
+            outdated.append(qid)
+        elif found.there and not found.entry.right:
+            unanswered.append(found.name)
+    if unanswered:
+        job.receipt.append(
+            f"{' and '.join(unanswered)}: not connected yet. That takes your yes: {later}"
+        )
+    if outdated and not repairs:
+        names = " and ".join(both[qid].name for qid in outdated)
+        job.receipt.append(f"{names}: out of date. To repair that after your yes, {later}")
+        outdated = []
+    if not wanted and not outdated:
+        return
+    stuck = _server_stuck(ctx, steps, job)
+    if stuck:
+        for found in (both[qid] for qid in both if qid in (*wanted, *outdated)):
+            so = "out of date, and not repaired" if found.outdated else "not connected"
+            said = f"{so}, because {stuck}. Once the server works, {later}"
+            if found.entry.right:
+                said = f"connected already, but {stuck}."
+            job.receipt.append(f"{found.name}: {said}")
+        return
+    if _WINDOWS_CODE in wanted:
+        _connect_windows_code(ctx, answers[_WINDOWS_CODE], seen, run, job)
+    if _WINDOWS_DESKTOP in wanted:
+        kind, params, answered = _WINDOWS_DESKTOP_CHANGE
+        why = f"Connect {windows_claude.DESKTOP} to embeddington."
+        job.propose(kind, params, why, answered=answered)
+    if _WINDOWS_CODE in outdated:
+        _repair_windows_code(ctx, run, job)
+    if _WINDOWS_DESKTOP in outdated:
+        job.receipt.append(
+            f"{windows_claude.DESKTOP}: out of date. I change its file only with your yes: "
+            f"{windows_claude.propose_line(env=ctx.env)}"
+        )
+
+
+def _repair_windows_code(ctx, run, job):
+    """Repair our entry in Claude Code on Windows as an update does, and receipt it.
+
+    It doesn't count as having told of an entry that it lost: the status goes on saying that.
+    """
+
+    def stopped(done):
+        for line in windows_claude.repair_lines(done):
+            ctx.console.print(line, markup=False, highlight=False, soft_wrap=True)
+
+    where = {"platform": ctx.platform, "env": ctx.env, "home": ctx.home}
+    done = windows_claude.refresh(run, ctx.repo_root, on_stop=stopped, **where)
+    name = windows_claude.CODE
+    if done.code == "refreshed":
+        job.receipt.append(f"{name}: its entry was out of date. I repaired it.")
+    elif done.code in ("unknown", "unreadable"):
+        job.receipt.append(
+            f"{name}: not repaired, because of this: {done.code_says}. To try again, "
+            f"{windows_claude.later(env=ctx.env)}"
+        )
+    else:
+        job.receipt.extend(windows_claude.repair_lines(done))
+
+
+def _server_stuck(ctx, steps, job):
+    """Why Claude can't use the server, or None. Goes by this run's own check when it made one."""
+    packages = "the server's packages couldn't be installed (EMB-51)"
+    wiring = job.wiring
+    if wiring is not None:
+        if wiring.deps == "failed":
+            return packages
+        if wiring.verify not in ("verified", "not-run"):
+            return f"the server check failed ({wiring.verify})"
+        if wiring.verify == "verified" and wiring.handshake:
+            return None
+    if not steps["mcp_deps_installed"]() and steps["resync_mcp_deps"](ctx.console) == "failed":
+        return packages
+    status, _detail = steps["smoke_test_server"]()
+    return None if status == "ok" else f"the server check failed ({status})"
+
+
+def _connect_windows_code(ctx, answer, seen, run, job):
+    """Connect Claude Code on Windows, and receipt it. Only the entry that was named is replaced."""
+    from installer.claude_step import WHERE_TO_LOOK
+
+    name, where = windows_claude.CODE, {"env": ctx.env, "home": ctx.home}
+    before = windows_claude.code_entry(run, seen, ctx.repo_root, **where)
+    named = before.whose == windows_claude.OTHER and answer == _replacing(before)
+    shown = before if named else None
+    done, now = windows_claude.connect_shown(run, seen, ctx.repo_root, shown, **where)
+    if now.whose in (windows_claude.OURS, windows_claude.OTHER):
+        windows_claude.told(**where)  # an entry that a repair lost is back
+    if done == "registered":
+        job.receipt.append(f"{name}: connected, in every directory: {WHERE_TO_LOOK}.")
+    elif done == "other":
+        job.receipt.append(
+            f"{name}: not connected. Its {windows_claude.NAME} entry runs {_runs(now)}. Your "
+            "answer wasn't about that one, so I left it alone. To use this embeddington instead, "
+            f"{windows_claude.later(env=ctx.env)}"
+        )
+    else:
+        job.receipt.append(f"{name}: not connected, because I couldn't do it myself.")
+        lines = windows_claude.hand_lines(ctx.repo_root, seen, now, before=before, **where)
+        job.receipt.extend(lines)
+
+
+def _runs(entry):
+    """What somebody else's entry runs, as the end of a sentence."""
+    if entry.starts == windows_claude.PROGRAM:
+        return "another program"
+    return f"the embeddington in {entry.says}"
+
+
 def _update_time(plan, answers):
     """The nightly time answered; "other" (pick it later) takes the plan's default time."""
     chosen = answers.get(_TIME_ANSWER, "other")
@@ -1527,6 +1783,7 @@ def _update_time(plan, answers):
 # What an answer asks for: the change's kind, its params and the questions it comes from.
 _PATH_CHANGE = ("path-entry", {}, ("path_entry",))
 _DESKTOP_CHANGE = ("desktop-config", {}, ("claude_desktop",))
+_WINDOWS_DESKTOP_CHANGE = ("desktop-config", {}, (_WINDOWS_DESKTOP,))
 
 
 def _schedule_change(ctx, plan, answers, run, job):
@@ -1588,6 +1845,7 @@ def _after_the_run(ctx, plan, answers, steps, run, job):
     """
     _claude_code_line(answers, job)
     _desktop(ctx, answers, steps, run, job)
+    _claude_on_windows(ctx, answers, steps, run, job)
     updates = answers.get("updates")
     change = _schedule_change(ctx, plan, answers, run, job)
     if updates == "on":
@@ -1660,6 +1918,11 @@ def apply_install(ctx, plan, answers, *, deps=None, on_step=None, kept=False):
       server passes its check, without waiting (a defaulted one skips a Desktop already
       wired, said no to, or set to run another folder's server); ``config`` proposes
       ``desktop-config``.
+    - ``windows_claude_code`` and ``windows_claude_desktop`` act only when they were given, after
+      the server's check: ``yes`` connects Claude Code on Windows (just-do-it), ``replace:…``
+      does so in place of the entry that the question named, and ``config`` proposes
+      ``desktop-config``. Without an answer the receipt says how to connect it. An update and a
+      repair still put our own entry in Claude Code right, and name an old one in Claude Desktop.
     - ``updates=on`` proposes ``schedule-install`` at ``updates_time`` (one given by name
       is saved as ``updates.time``). A Mac whose crontab has our line keeps it, and a time
       given by name is set there at once. ``updates=off`` given by name proposes

@@ -23,7 +23,7 @@ from tests.installer.tui.conftest import on_top, press_within, run_app, wait_unt
     [
         (StopConfirm, "no"),
         (StopRunConfirm, "no"),
-        (RepairConfirm, "no"),
+        (lambda: RepairConfirm(on_wsl2=True), "no"),
         (lambda: UninstallScreen(FakeBridge()), "no"),
         (lambda: DropConfirm("Drop zurich?", ["7 points are gone"]), "cancel"),
     ],

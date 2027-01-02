@@ -49,9 +49,11 @@ from installer.tui.control.common import (
     desktop_note,
     late_cards,
     now,
+    on_windows,
     relative_time,
     runtime_memory,
     unexpected_card,
+    windows_lines,
 )
 from installer.tui.control.common import broken_panel as _broken_panel
 from installer.tui.control.common import card_line as _card_line
@@ -490,14 +492,16 @@ class HomeTab(BundleCopyMixin, EditsReviewMixin, FlowRunMixin, SaveSettingMixin,
         if seen:
             ago = relative_time(seen, now=now())
             seen_text = ago if ago is not None else one_line(seen, limit=30)
+        desktop_css = "ok" if desktop.startswith("connected") else state_class(desktop)
+        desktop_rows = [_line("Claude Desktop", desktop, desktop_css), *desktop_note(claude)]
+        if isinstance(claude.get("windows"), dict):  # WSL2: Claude Desktop is only on Windows
+            desktop_rows = [
+                *windows_lines("Code on Windows", on_windows(claude, "code")),
+                *windows_lines("Desktop on Windows", on_windows(claude, "desktop")),
+            ]
         return [
             _line("Claude Code", code_word, code_class),
-            _line(
-                "Claude Desktop",
-                desktop,
-                "ok" if desktop.startswith("connected") else state_class(desktop),
-            ),
-            *desktop_note(claude),
+            *desktop_rows,
             _line("MCP python", f"{python_word}  {path}", state_class(python_word)),
             _line("last connected", seen_text),
             *map(CardView, late_cards(status, "claude")),

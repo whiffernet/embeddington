@@ -134,7 +134,7 @@ started at all from another directory. If you keep your state somewhere other th
 `~/.local/share/embeddington` (`EMBEDDINGTON_HOME` or `XDG_DATA_HOME`), add
 `-e EMBEDDINGTON_HOME=<that dir>` before the `--`; the installer does this for you.
 
-**7. Connect Claude Desktop (macOS).** Add one entry inside `mcpServers` in
+**7. Connect Claude Desktop, on a Mac.** Add one entry inside `mcpServers` in
 `~/Library/Application Support/Claude/claude_desktop_config.json`, leaving everything
 else in the file as it is. Use your own clone's absolute path:
 
@@ -150,6 +150,22 @@ If your state dir isn't the default, add `"EMBEDDINGTON_HOME": "<that dir>"` to 
 Claude Desktop started from the Dock doesn't see your shell's variables. Then quit Claude
 Desktop (Cmd+Q) and open it again. (`embeddington-setup --desktop` does this for you, through
 Claude Desktop's own install window first.)
+
+**On a PC with WSL2,** Claude on Windows can't start a Linux path by itself: `wsl.exe` has to do it. In
+Command Prompt, with your own system (`wsl --list` shows it), Linux user and folder:
+
+```bat
+claude mcp add embeddington-local --scope user -- wsl.exe -d Ubuntu -u you --cd / --exec /usr/bin/env EMBEDDINGTON_LIMITED_MODE=1 EMBEDDINGTON_STARTUP_DEADLINE=5 /home/you/embeddington/.mcp-venv/bin/python /home/you/embeddington/mcp/server.py
+```
+
+`EMBEDDINGTON_STARTUP_DEADLINE=5` makes the server greet Claude soon after a break, when WSL2
+and the databases still have to start. Without it, a slow PC can miss the time Claude Code gives a
+server.
+
+For Claude Desktop on Windows, `"command"` is `"wsl.exe"`, and `"args"` has every word after it as a
+text of its own. The file is `%APPDATA%\Claude\claude_desktop_config.json`. A state dir that isn't the
+default goes in the same way, as `EMBEDDINGTON_HOME=<that dir>` after `/usr/bin/env`; an `env` block
+doesn't reach Linux. ([The installer does all of this for you](claude.md#claude-on-windows).)
 
 ## What the long way leaves out
 

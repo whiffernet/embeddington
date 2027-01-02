@@ -78,6 +78,17 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   to do about a problem; `notices` is news that needs no fixing, each with an `id` and `text`.
   While `claude.desktop` starts with `connected`, `claude.desktop_server` says which
   embeddington Claude Desktop reached: `this install`, or `unknown` when the record can't tell.
+  On WSL2 there is a line for each Claude that is installed on Windows, and for both when that
+  can't be told. Under `--json` that is `claude.windows`, with `code` and `desktop`: `registered`,
+  `out of date` (this install's entry, but for an old folder or in an old form), `not registered`
+  (that's optional, unless a repair lost the entry: then `code_says` is there), `another install`
+  (the entry of another embeddington or another program), `not installed`, `can't be read`,
+  `unknown` (Windows didn't answer, or a folder wasn't looked into) or `can't be asked` (Linux
+  can't start Windows programs). `desktop` is `connected` and a time once Claude Desktop has used
+  this install. `code_says` and `desktop_says` say whose entry it is, or why it isn't known.
+  `code_by_hand` is `true` for an entry in Claude Code that is `out of date` and that only you can
+  repair, as with a Claude Code from npm. `desktop_unseen` names Claude Desktop's folders that
+  aren't on a drive of this PC: embeddington doesn't look there.
   While the last update couldn't bring new code, `updates.code_stuck` is `edits` when only your own
   edits stop it, `unknown` when git didn't answer in time, and `other` for any other reason.
   When something doesn't answer in time, what it would have said is `unknown` or `null`, which
@@ -111,6 +122,9 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   no. `feed`, on a single-release install, says "the single-release feed stops updating on" its
   last day ("stopped" once it has come), and the command that moves the install ([the
   day](updates.md#moving-off-the-single-release-feed)).
+  On WSL2, `Claude Code on Windows` and `Claude Desktop on Windows` are advisory too. They turn red
+  only when this install's entry is out of date, and the one of Claude Code also when a repair
+  lost its entry (see `update`).
   `store disk` compares the free space where the container runtime keeps the stores' data
   with the largest release on offer; it shows `?` when that space can't be measured from
   here (the runtime isn't answering, or it runs in a virtual machine, as on macOS) or the
@@ -119,8 +133,15 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 - `embeddington update`, `embeddington start` (`--yes`, `--json`): get the latest code and
   data / bring the local stack up. With no terminal on stdin they run unattended, as with
   `--yes`: no container runtime is installed, no shell profile is edited, Claude Desktop is not
-  touched. `embeddington update --background` starts the unattended update and returns at once;
-  it goes on when you close the terminal.
+  touched. On WSL2, an update repairs this install's entry in Claude Code on Windows when it is
+  out of date, and so does **Repair** in the app. Neither adds one, or changes somebody else's. For
+  Claude Desktop on Windows they only give you the command. When such a repair took the old entry
+  out and couldn't add the new one, you see the command that does. `embeddington status` and
+  `embeddington check` then stay red until Claude Code is connected again, until you say no to the
+  installer's question about it, or until an update tells you in the terminal or in the app. An
+  update that runs at night or in the background only writes it to its log, so that doesn't count.
+  `embeddington update --background` starts the unattended update and returns at once; it goes on
+  when you close the terminal.
 - `embeddington stop` (`--json`): stop the containers. Your data stays. With `--background` it
   stops the install or update that runs in the background instead, and leaves the containers
   alone. It ends that run the way Ctrl-C would, and waits up to a minute for it. Under `--json`,
@@ -134,10 +155,12 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   repeated `--answer KEY=VALUE` installs with your answers to the plan's questions: changes
   that are Just do it run, the rest wait in Pending (exit 3). `--json` goes with `--plan` or
   `--answers`. Answers that don't match the plan are [EMB-73](troubleshooting.md#emb-73).
-  `claude_code`, `claude_desktop` and `path_entry` are only asked where they apply, which can
-  differ between two shells. An answer to one that isn't asked is left out, and a line of the
-  `receipt` says so. A question without an answer takes its default. After a run with
-  `--background`, a line of the `receipt` names those questions and their defaults.
+  `claude_code`, `claude_desktop`, `windows_claude_code`, `windows_claude_desktop` and
+  `path_entry` are only asked where they apply, which can differ between two shells. An answer
+  to one that isn't asked is left out, and a line of the `receipt` says so. A question without
+  an answer takes its default, except that Claude on Windows (the two `windows_claude_...`,
+  asked in WSL2) is connected only for an answer. After a run with `--background`, a line of
+  the `receipt` names those questions and their defaults.
   On a finished install, `--answer mode=repair` repairs it without asking anything. Your data
   stays and is brought up to date, as in an update. A held release whose data is gone from your
   stores, or incomplete because its last add stopped, is downloaded again. It is what **Repair** in
@@ -228,7 +251,9 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   place or nothing needs them any more. Under `--json` each waiting change has an
   `approve_with`: the exact command for your terminal, `null` once the change is decided.
 - `embeddington propose KIND [key=value ...]` (`--why TEXT`, `--json`): put a change in
-  Pending. This is how Claude asks; it never applies the change.
+  Pending. This is how Claude asks; it never applies the change. When there is nothing to
+  change, it also says what it couldn't look at; under `--json` that is the list `left_out`. The
+  key is there only then.
 - `embeddington approve ID`: show the change as it stands now and apply it if you say yes.
   Its last line says what was done, and what is left to do: a container runtime that was just
   installed usually has to be opened, or to let your user in, before the install can use it.
@@ -278,10 +303,11 @@ one document too. `embeddington approve` has no `--json`: approving always needs
   settings, status, pending changes, recent errors, the run journal, the end of the last
   [background run](claude.md#asking-claude-to-install-or-upgrade)'s own output and the
   container logs, and copy its text to the clipboard unless `--no-copy`. Passwords, tokens
-  and keys are masked, your home folder is shown as `~` and your account name as `<user>`.
-  Each recent error says whether an install or update has finished since. The file lands in
-  `bundles/` under your [state directory](configuration.md#the-state-directory). Paste it
-  into your own Claude. If it can't be written, that's [EMB-74](troubleshooting.md#emb-74).
+  and keys are masked, your home folder is shown as `~`, your account name as `<user>`,
+  and a network folder of Windows as `<network folder>`. Each recent error says whether an
+  install or update has finished since. The file lands in `bundles/` under your [state
+  directory](configuration.md#the-state-directory). Paste it into your own Claude. If it
+  can't be written, that's [EMB-74](troubleshooting.md#emb-74).
   Check it before you share it. The masking can't catch:
   - the name of a computer, a company or another person in a log line, your full name, or an
     account name of one or two letters on its own;
@@ -298,21 +324,27 @@ one document too. `embeddington approve` has no `--json`: approving always needs
 - `embeddington uninstall` (`--yes`, `--really-delete-data`): remove embeddington, asking
   about each item. **Uninstall…** on the app's Paths tab starts it too. With `--yes` it
   removes these without asking: the daily-update crontab line (on a Mac, its launchd agent
-  too; on WSL2, its task in Windows), the Claude MCP registration, the `embeddington` command (not the PATH lines in
-  your shell profile, which you delete by hand), the containers, the embed_models volume
-  and the state directory. Deleting your data needs a typed word; unattended, only
-  `--yes --really-delete-data` together deletes the data volumes and the clone (a clone
-  with local changes, or with edits in git's stash, is kept). It deletes the data volumes only
-  when your container runtime listed them and it could look into each database that has one,
-  and found nothing there that isn't embeddington's. So embeddington has to be running
+  too; on WSL2, its task in Windows), the Claude MCP registration, on WSL2 its entry in Claude
+  Code on Windows, the `embeddington` command (not the PATH lines in your shell profile, which
+  you delete by hand), the containers, the embed_models volume and the state directory.
+  Deleting your data needs a typed word; unattended, only `--yes --really-delete-data`
+  together deletes the data volumes and the clone (a clone with local changes, or with edits
+  in git's stash, is kept). It deletes the data volumes only when your container runtime
+  listed them and it could look into each database that has one, and found nothing there that
+  isn't embeddington's. So embeddington has to be running
   (`embeddington start`). Otherwise the containers, the embed_models volume, the state
   directory, the command with its PATH lines and the clone stay with the data, so you can still
   uninstall; it says why, and what to do. If the data volumes can't be removed, the state
   directory, the command and the clone stay. Without data volumes, everything else goes, unless
   something still answers on a database's port: another container runtime may hold your data
-  then, so the same things stay. The nightly update and the Claude registration are removed in
-  every case. It exits 0 also when it kept something: the receipt says what was kept. When your
-  container runtime doesn't list its volumes within 30 seconds, `--yes` keeps all of them.
+  then, so the same things stay. The nightly update and the registration in Claude Code in Linux
+  are removed in every case. On WSL2, only this install's entries in Claude on Windows are
+  removed, and those of this Linux user whose folder is gone. Claude Desktop's settings on Windows
+  change only when you say yes: with `--yes` you get the steps to do it yourself. You get them too
+  when something couldn't be removed or looked at, as with a Claude Code on Windows that came from
+  npm ([by hand](troubleshooting.md#claude-on-windows-left)). It exits 0 also when it kept
+  something: the receipt says what was kept. When your container runtime doesn't list its volumes
+  within 30 seconds, `--yes` keeps all of them.
   While an install, an update or another change is running, it removes nothing, with or without
   `--yes`: it stops with [EMB-94](troubleshooting.md#emb-94) and exits 1. It looks before it
   asks anything and again right before it removes the first item.
@@ -377,8 +409,8 @@ The installer and menu. All flags are optional.
 | `--update`             | Run the **Update** directly, no menu (what `embeddington update` runs)     |
 | `--repair`             | Run the **Repair** directly, no menu: re-check every part and fix what's broken. Your data stays and is brought up to date, as in an update |
 | `--start`              | Bring the local stack up (what `embeddington start` runs)                  |
-| `--desktop`            | Add embeddington to Claude Desktop (macOS), nothing else                   |
-| `--moved`              | Point Claude, the daily job and the command at this folder, after [moving it](updates.md#moving-the-install-folder) |
+| `--desktop`            | Add embeddington to Claude Desktop (macOS, or Windows from WSL2), only that |
+| `--moved`              | Point Claude, the daily job and the command at this folder, after [moving it](updates.md#moving-the-install-folder). Exits with 0; with 1 when something still points at the old folder, and then `embeddington update` tries again; or with 3 when only Claude Code on Windows is left and you have to do what it shows |
 | `--uninstall`          | Interactively remove embeddington, asking about each owned item separately |
 | `--yes`                | Unattended: defaults everywhere, no prompts                                |
 | `--really-delete-data` | With `--yes`: allow unattended deletion of the data volumes, once it looked into them, and the clone |

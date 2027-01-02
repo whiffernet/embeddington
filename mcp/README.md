@@ -24,19 +24,21 @@ from the config key, not from anything magic in the code:
   clone's `.mcp-venv` (or the older `.venv` while the server's packages aren't in `.mcp-venv`).
 - **Claude Code, everywhere else**, uses the installer's user-scope registration,
   **`embeddington-local`** (tools `mcp__embeddington-local__…`).
-- **Claude Desktop (macOS):** the installer adds embeddington to Claude Desktop for you:
-  during install or Repair, and once on an interactive update while Desktop is installed
-  but not wired. It opens Desktop's own install window for a small extension; if that
-  can't work, it shows the exact change to `claude_desktop_config.json`, saves a backup,
-  and adds one `embeddington-local` entry. If your organization blocks extensions (Install
-  is greyed out), press Enter in the installer and answer no: it uses the config file. Said no, or installed Desktop later? Run
-  `embeddington-setup --desktop`. `embeddington status` suggests it while Desktop isn't
-  wired. If your state dir isn't the default, the entry carries `EMBEDDINGTON_HOME`,
-  because Desktop started from the Dock doesn't see your shell's variables.
+- **Claude Desktop on a Mac:** the installer offers to add it, during install or Repair, and once
+  on an interactive update while Desktop is installed but not wired. It opens Desktop's own
+  install window for a small extension, or adds one `embeddington-local` entry to
+  `claude_desktop_config.json` if that can't work
+  ([the details](../docs/claude.md#claude-desktop)). Said no, or installed Desktop later? Run
+  `embeddington-setup --desktop`.
+- **Claude Code and Claude Desktop on Windows, with embeddington in WSL2:** the installer, which
+  you run in WSL2, offers to connect them as `embeddington-local` too, during install or Repair.
+  An update doesn't offer it. `embeddington-setup --desktop` asks about Claude Desktop alone.
+  Their entries start this server with `wsl.exe`
+  ([the details](../docs/claude.md#claude-on-windows)).
 
-The registration and the Desktop entry name `.mcp-venv/bin/python` and `mcp/server.py` by
-absolute path. To add the Desktop entry by hand, this is the shape the installer writes;
-use your own clone's path:
+On a Mac and on Linux, the registration and the Desktop entry name `.mcp-venv/bin/python` and
+`mcp/server.py` by absolute path. To add the Desktop entry by hand, this is the shape the
+installer writes; use your own clone's path:
 
 ```json
 {
@@ -59,7 +61,8 @@ Config files live at:
 
 - macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
 - Linux: `~/.config/Claude/claude_desktop_config.json`
-- Windows: `%APPDATA%\Claude\claude_desktop_config.json`
+- Windows: `%APPDATA%\Claude\claude_desktop_config.json`, where the entry has
+  [another shape](../docs/manual-install.md)
 
 Keep your existing MCPs — just merge the `embeddington-local` block in. Then quit Claude
 Desktop fully and open it again. The Claude Code command for the same thing is in

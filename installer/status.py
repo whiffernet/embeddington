@@ -12,7 +12,6 @@ take it for missing. `installer.engine.bundle.status_document` reads with such l
 
 import os
 import shutil
-import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -28,6 +27,7 @@ from installer import (
     mcp_env,
     network_access,
     update_record,
+    windows_claude,
 )
 from installer.engine.release_health import RUNNING, UNFINISHED, lines
 from installer.runner import in_time
@@ -119,10 +119,13 @@ def _docker_fix(st):
     return " ".join(docker_case.advice(case, "run: embeddington start")).removesuffix(".")
 
 
-def _claude(deps, repo_root, env, home, platform):
+def _claude(deps, run, repo_root, env, home, platform):
     """The ``claude`` section: Claude Code and Desktop wiring, interpreter health, contact."""
     expected = mcp_env.mcp_python(repo_root)
-    on_path = shutil.which("claude", path=env.get("PATH")) is not None
+    found = claude_step.linux_claude(
+        lambda name: shutil.which(name, path=env.get("PATH")), platform=platform
+    )
+    on_path = found is not None
     late = object()
     registered = in_time(deps["registration"], late) if on_path else None
     if not on_path:
@@ -150,6 +153,10 @@ def _claude(deps, repo_root, env, home, platform):
     }
     if desktop_state.startswith("connected"):
         claude["desktop_server"] = desktop.desktop_server(lambda: clients, repo_root)
+    where = {"platform": platform, "env": env, "home": home}
+    on_windows = windows_claude.state(run, repo_root, clients=clients, **where)
+    if on_windows is not None:
+        claude["windows"] = on_windows
     return claude
 
 
@@ -354,14 +361,15 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
         repo_root: the clone root.
         env: environment mapping (default: os.environ).
         home: home directory (default: Path.home()).
-        platform: `sys.platform`-style name (default: sys.platform); Claude Desktop is
-            reported only on macOS.
+        platform: what `context.this_platform` says (default: that); ``claude.desktop`` is
+            reported only on "darwin", and ``claude.windows`` only on "wsl2".
 
     Returns:
         A JSON-serializable dict with keys schema, install_path, version, stack, updates,
         claude, fix (a list of plain-language next steps, empty when all is well),
         notices (news that needs no fixing) and run (the last background run, or None), plus
         ``claude.desktop_server`` ("this install" or "unknown") while Desktop is connected,
+        ``claude.windows`` inside WSL2 (see `windows_claude.state`),
         ``updates.code_stuck`` while the last update couldn't bring new code ("edits" when only
         the person's own edits stop it, "unknown" when git didn't say in time, else "other"),
         and ``releases`` (held, default, newest, repeated_failures, kept) on an install with a
@@ -369,7 +377,10 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
     """
     env = os.environ if env is None else env
     home = Path.home() if home is None else Path(home)
-    platform = sys.platform if platform is None else platform
+    if platform is None:
+        from installer.engine import context
+
+        platform = context.this_platform()
     repo_root = Path(repo_root)
 
     st = deps["detect_state"](None)
@@ -407,7 +418,7 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
     else:
         code_line = in_time(deps["unsure_line"], None)
 
-    claude = _claude(deps, repo_root, env, home, platform)
+    claude = _claude(deps, run, repo_root, env, home, platform)
 
     fix = []
     if docker in ("not installed", "not answering"):
@@ -441,6 +452,9 @@ def collect_status(deps, *, run, repo_root, env=None, home=None, platform=None):
         )
     if claude["desktop"] == "not wired":
         fix.append(f"To use the graph from Claude Desktop too, run: {desktop.OFFER_COMMAND}")
+    for _name, found in _on_windows(claude, env=env):
+        if found.fix:
+            fix.append(found.fix)
     releases = _releases(env, home)
     if releases is not None and releases["held"] is None:
         fix.append("The release state can't be read (EMB-92). Run: embeddington releases list")
@@ -573,6 +587,36 @@ def _render_claude_code(console, claude):
     console.print(f"               [dim]{claude_step.WHERE_TO_LOOK}[/dim]")
 
 
+_WINDOWS_MARKS = {
+    "ok": "[green]✓[/green]",
+    "bad": "[red]✗[/red]",
+    "choice": "[dim]–[/dim]",
+    "unsure": "[yellow]?[/yellow]",
+}
+
+
+def _on_windows(claude, now=None, env=None):
+    """Each Claude that is there on Windows: ``(name, windows_claude.Described)``."""
+    windows = claude.get("windows")
+    if windows is None:
+        return
+    for name, part in ((windows_claude.CODE, "code"), (windows_claude.DESKTOP, "desktop")):
+        found = windows_claude.described(
+            windows, part, lambda stamp: relative_time(stamp, now), env=env
+        )
+        if found is not None:
+            yield name, found
+
+
+def _render_windows(console, claude, now):
+    """Claude on Windows: a line for each that is there, and the folders nobody looked into."""
+    for name, found in _on_windows(claude, now):
+        mark = _WINDOWS_MARKS[found.mark]
+        console.print(f"  {name}: {mark} {escape(found.text)}", highlight=False, soft_wrap=True)
+        for line in found.unseen:
+            console.print(f"    {line}", markup=False, highlight=False, soft_wrap=True)
+
+
 def render_status(console, status, now=None):
     """Print a status dict for a person. Times read as "25 min ago"; `--json` keeps the ISO.
 
@@ -640,6 +684,7 @@ def render_status(console, status, now=None):
         if desktop_state in ("not installed", "not wired"):  # a choice, as `check` says too
             mark, desktop_state = "[dim]–[/dim]", f"{desktop_state} (optional)"
         console.print(f"  Claude Desktop: {mark} {desktop_state}")
+    _render_windows(console, claude, now)
     if claude["last_connected"]:
         when = relative_time(claude["last_connected"], now) or claude["last_connected"]
         console.print(f"  Last client connection: {when}")
@@ -648,6 +693,6 @@ def render_status(console, status, now=None):
     for card in status.get("unavailable", {}).values():
         console.print(f"  [yellow]→ {escape(card['summary'])} {escape(card['fix'])}[/yellow]")
     for line in status["fix"]:
-        console.print(f"  [yellow]→ {line}[/yellow]")
+        console.print(f"  [yellow]→ {escape(line)}[/yellow]", soft_wrap=True)
     for item in status["notices"]:
         console.print(f"  [cyan]• {item['text']}[/cyan]")

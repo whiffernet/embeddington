@@ -21,8 +21,11 @@ import shutil
 import sys
 import tempfile
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
+
+from rich.markup import escape
 
 from consumer import state_paths
 from installer import (
@@ -38,6 +41,7 @@ from installer import (
     state,
     ui,
     windows_task,
+    windows_uninstall,
 )
 from installer.cron import CRON_MARKERS, strip_cron_lines
 from installer.engine import display
@@ -118,14 +122,16 @@ class Survey:
     Attributes:
         items: The `ManifestItem`s, in the order they are listed.
         crontab_text: The crontab, "" when there is none or it couldn't be read.
-        unseen: A sentence for each schedule that couldn't be read, so that `items` may miss it.
+        unseen: A sentence for each thing that couldn't be read, so that `items` may miss it.
         desktop_steps: What to do in Claude Desktop by hand (see `desktop_removal_steps`).
+        on_windows: Claude on Windows; its own ``unseen`` is part of ``unseen``.
     """
 
     items: list
     crontab_text: str
     unseen: list
     desktop_steps: list
+    on_windows: windows_uninstall.OnWindows
 
 
 class Look(NamedTuple):
@@ -276,7 +282,8 @@ def desktop_removal_steps(home, platform, read_clients, repo_root):
     if has_entry:
         steps.append(
             f'In {config_path}, delete the "{desktop.DESKTOP_KEY}" entry inside '
-            '"mcpServers" and leave the rest of the file as it is.'
+            '"mcpServers" and leave the rest of the file as it is. '
+            'If that leaves a comma right before a "}", delete the comma too.'
         )
     steps.append("Then quit Claude Desktop (Cmd+Q) and open it again.")
     return steps
@@ -292,6 +299,7 @@ def build_manifest(
     platform=None,
     read_clients=None,
     task=None,
+    on_windows=None,
 ):
     """Everything embeddington owns on this machine, with best-effort sizes.
 
@@ -300,6 +308,7 @@ def build_manifest(
     dir and clone ARE measured via du. Claude Desktop is listed (never offered for
     removal: uninstall doesn't edit its config) when it still knows about embeddington.
     ``task`` is the state of our task in Windows, as `schedule.task` gives it; None off WSL2.
+    ``on_windows`` is the `windows_uninstall.OnWindows` whose entries are listed.
     """
     env = os.environ if env is None else env
     home = Path.home() if home is None else Path(home)
@@ -336,6 +345,8 @@ def build_manifest(
                 "safe",
             )
         )
+    if on_windows:
+        items += [ManifestItem(*row) for row in on_windows.rows()]
     owned = path_shim.owned_items(home)
     if owned:
         items.append(
@@ -427,6 +438,8 @@ def survey(run, repo_root, *, env, home, platform, read_clients=None, crontab_te
             crontab_text = res.out if res.rc == 0 else ""
         except TimeoutExpired:
             unseen, crontab_text = [CRONTAB_UNREAD], ""
+    on_windows = windows_uninstall.OnWindows(run, repo_root, platform=platform, env=env, home=home)
+    unseen += on_windows.unseen
     why = {
         "unknown": f"{windows_task.WHERE} gave no answer",
         "no-windows": "No Windows program can be started from here",
@@ -442,9 +455,10 @@ def survey(run, repo_root, *, env, home, platform, read_clients=None, crontab_te
         platform=platform,
         read_clients=read_clients,
         task=task,
+        on_windows=on_windows,
     )
     steps = desktop_removal_steps(home, platform, read_clients, repo_root)
-    return Survey(items, crontab_text, unseen, steps)
+    return Survey(items, crontab_text, unseen, steps, on_windows)
 
 
 def _rm_volumes(run, names):
@@ -460,7 +474,9 @@ def _went(removed, failed, unseen):
         gone.append("the nightly update")
     if "mcp-registration" in removed:
         gone.append("Claude Code's connection")
-    what = " and ".join(gone)
+    if windows_uninstall.CODE_KEY in removed:
+        gone.append("Claude Code's connection on Windows")
+    what = " and ".join(filter(None, [", ".join(gone[:-1]), *gone[-1:]]))
     return what and f"{what[0].upper()}{what[1:]} {'are' if len(gone) > 1 else 'is'} removed."
 
 
@@ -528,13 +544,13 @@ class _BesideARun:
             )
 
 
-def _self_delete(console, repo_root, *, mkstemp, execv):
+def _self_delete(console, repo_root, *, mkstemp, execv, farewell=()):
     """Hand the clone's deletion to a throwaway script (we're running from inside it).
 
     [CRITIC] mkstemp, never a fixed /tmp name (predictable paths are symlink-attack
     targets on shared boxes), and the clone path travels as "$1" — never interpolated
     into the script text, where an apostrophe in the path would break the quoting and
-    delete the wrong directory.
+    delete the wrong directory. ``farewell`` are lines for after that, as further arguments.
     """
     fd, script = mkstemp(suffix=".sh", prefix="embeddington-farewell-")
     with os.fdopen(fd, "w") as handle:
@@ -544,6 +560,8 @@ def _self_delete(console, repo_root, *, mkstemp, execv):
             'rm -rf "$1"\n'
             "echo 'embeddington has left the building. The Dude abides.'\n"
             'rm -- "$0"\n'
+            "shift\n"
+            "[ $# -eq 0 ] || printf '%s\\n' \"$@\"\n"
         )
     # 0o700 is owner-only; the execute bit is required (this is a script) and mkstemp
     # created the file 0o600, so there is no permissive window. The nosemgrep waives
@@ -551,7 +569,7 @@ def _self_delete(console, repo_root, *, mkstemp, execv):
     os.chmod(script, 0o700)  # nosemgrep
     console.print(f"[dim]Handing off to {script} to remove the clone. So long, man.[/dim]")
     try:
-        execv("/bin/sh", ["/bin/sh", str(script), str(repo_root)])
+        execv("/bin/sh", ["/bin/sh", str(script), str(repo_root), *farewell])
     except OSError:
         raise SetupError(
             "EMB-63",
@@ -631,12 +649,14 @@ def run_uninstall(
         read_clients=read_clients,
         crontab_text=crontab_text,
     )
-    for sentence in found.unseen:
-        console.print(f"[yellow]{sentence}[/yellow]")
+    for sentence in found.unseen:  # whole: they have commands to copy
+        sentence = display.clean(sentence)
+        console.print(sentence, style="yellow", markup=False, highlight=False, soft_wrap=True)
     for item in found.items:
         color = {"data": "red", "safe": "green", "info": "dim"}[item.kind]
         tag = f"[{color}]{item.word}[/{color}]"
-        console.print(f"  • {item.label}  [dim]({item.detail})[/dim]  {tag}")
+        label, detail = (escape(display.clean(text)) for text in (item.label, item.detail))
+        console.print(f"  • {label}  [dim]({detail})[/dim]  {tag}")
     console.print()
 
     with_data = assume_yes and really_delete_data
@@ -698,10 +718,12 @@ def run_uninstall(
     # re-running `docker volume ls`.
     data_label = f"data_volumes ({', '.join(data)})"
     keys = {i.key for i in found.items}
+    schedule_unseen = len(found.unseen) > len(found.on_windows.unseen)
     removed, kept, failed = [], [], []
 
     def record(key, ok):
-        (removed if ok else failed).append(key)
+        """``ok`` is None for what stays because it isn't ours any more."""
+        (kept if ok is None else removed if ok else failed).append(key)
 
     def offer(key, prompt, action, *, default=False):
         if key not in keys:
@@ -762,6 +784,26 @@ def run_uninstall(
         lambda: claude_step.remove_user_scope(run),
         default=assume_yes,
     )
+
+    # 1b'. our entries in Claude on Windows. Claude Desktop's file changes only on a person's yes.
+    on_windows = found.on_windows
+    if on_windows.asks_about_code():
+        offer(
+            windows_uninstall.CODE_KEY,
+            on_windows.code_question(),
+            lambda: on_windows.take_code(console),
+            default=assume_yes,
+        )
+    if windows_uninstall.DESKTOP_KEY in keys and assume_yes:
+        on_windows.keep_desktop()
+        kept.append(windows_uninstall.DESKTOP_KEY)
+    elif windows_uninstall.DESKTOP_KEY in keys:
+        on_windows.show_desktop(console)
+        offer(
+            windows_uninstall.DESKTOP_KEY,
+            windows_uninstall.DESKTOP_QUESTION,
+            lambda: on_windows.take_desktop(console, now=datetime.now(timezone.utc)),
+        )
 
     # 1c. the `embeddington` shim and the PATH block we added: only what carries our marker
     def rm_shim():
@@ -886,7 +928,7 @@ def run_uninstall(
                     f"Data volumes KEPT: {why}, and an unattended uninstall deletes no data "
                     f"unseen. To remove everything, {f'{fix_first}, ' if fix_first else ''}{again}"
                 )
-            went = _went(removed, failed, found.unseen)
+            went = _went(removed, failed, schedule_unseen)
             display.say(console, f"{way} {STAYS} {went}".rstrip())
         elif with_data and not data:
             console.print("  There are no data volumes.")
@@ -1002,7 +1044,10 @@ def run_uninstall(
         )
     if delete_clone:
         beside.before_the_first_removal()
+        on_windows.clone_goes()
     (removed if delete_clone else kept).append("clone")
+    if removed:
+        on_windows.forget_the_lost_one()
 
     # 7. receipt — AFTER every decision, including the clone's, and BEFORE the handoff.
     ui.rule(console, "Receipt")
@@ -1014,8 +1059,14 @@ def run_uninstall(
         "\n[bold]Deliberately not touched[/bold] (shared infrastructure — remove "
         "yourself if truly unused):\n"
         "  • Docker / OrbStack / Colima / Homebrew (e.g. `brew uninstall --cask orbstack`)\n"
-        "  • Python and pip\n"
+        "  • Python and pip"
     )
+    if platform == "wsl2":
+        console.print("  • WSL2 and Linux (more on that at the very end)")
+    console.print()
+    steps = on_windows.last_lines()
+    for line in steps:
+        display.say(console, line)
     if found.desktop_steps:
         # Never edited here, unattended or not: Desktop's config holds other servers'
         # entries (and their secrets), so this is the user's own step.
@@ -1027,10 +1078,15 @@ def run_uninstall(
             console.print(f"  {number}. {step}", markup=False, highlight=False, soft_wrap=True)
         console.print()
 
+    # After everything else, also after what the handover says.
+    left = bool(steps or failed or found.unseen)
+    about_linux = [display.clean(line) for line in on_windows.system_lines(something_left=left)]
     if delete_clone:
-        _self_delete(console, repo_root, mkstemp=mkstemp, execv=execv)
+        _self_delete(console, repo_root, mkstemp=mkstemp, execv=execv, farewell=about_linux)
     else:
         console.print(f"[dim]Clone kept at {repo_root}.[/dim]")
+        for line in about_linux:
+            display.say(console, line)
     return 0
 
 

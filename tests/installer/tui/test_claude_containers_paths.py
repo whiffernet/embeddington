@@ -268,6 +268,82 @@ def test_connect_desktop_button_only_when_present_and_not_wired(state):
     run_app(app, scenario2)
 
 
+ON_WINDOWS = {"code": "not registered", "desktop": "not registered"}
+SERVER_FOLDER = r"\\files\anna\Claude isn't on a drive of this PC, so I didn't look there"
+
+
+def windows_tab(windows, look):
+    """Open the tab of a WSL2 install with this Windows, and ``look(tab, code, desktop)``."""
+    bridge = FakeBridge()
+    bridge.status_data["claude"].update(desktop="unsupported", windows=windows)
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        tab = await open_claude(pilot, app)
+        look(tab, *(texts(tab.query_one(f"#panel-{name}")) for name in ("code", "desktop")))
+
+    run_app(app, scenario)
+
+
+def test_the_tab_offers_what_isnt_connected_on_windows():
+    def look(tab, code, desktop):
+        assert "not registered (optional)" in code and "not registered (optional)" in desktop
+        assert "on Windows" in code and "settings file     ~/.claude.json" in code
+        assert "Linux (WSL2) terminal: " in code and "embeddington-setup --repair" in code
+        assert "isn't available" not in desktop and "unsupported" not in desktop
+        assert tab.query_one("#connect-desktop", Button).display
+
+    windows_tab(ON_WINDOWS, look)
+
+
+def test_the_tab_says_when_desktop_on_windows_connected():
+    def look(tab, code, desktop):
+        assert "connected 2 hours ago, but I can't tell to which embeddington" in desktop
+        assert "stdio" in desktop and "out of date: it runs Ubuntu, user me, /old" in code
+        assert "embeddington update" in code
+        assert not tab.query_one("#connect-desktop", Button).display
+
+    at = "connected 2026-12-12T07:30:00+00:00"
+    windows = {"code": "out of date", "code_says": "Ubuntu, user me, /old", "desktop": at}
+    windows_tab({**windows, "desktop_server": "unknown"}, look)
+
+
+@pytest.mark.parametrize(
+    "windows, says, offers",
+    [
+        ({"desktop": "out of date", "desktop_says": "[b]x"}, "out of date: it runs [b]x", True),
+        ({"desktop": "another install", "desktop_says": "Debian"}, "another install: Deb", True),
+        ({"desktop": "unknown", "desktop_says": "Windows didn't answer"}, "didn't answer", False),
+        ({"desktop": "unknown", "desktop_unseen": [SERVER_FOLDER]}, SERVER_FOLDER, True),
+        ({"desktop": "registered"}, "registered, never connected", False),
+        ({"desktop": "not installed"}, "isn't installed on Windows", False),
+        ({"desktop": "can't be read", "desktop_says": "x isn't valid JSON"}, "valid JSON", False),
+    ],
+)
+def test_the_desktop_panel_for_each_state_on_windows(windows, says, offers):
+    def look(tab, code, desktop):
+        assert says in desktop and "on Windows" not in code  # that one isn't installed
+        assert tab.query_one("#connect-desktop", Button).display is offers
+
+    windows_tab({"code": "not installed", **windows}, look)
+
+
+def test_connect_desktop_names_the_folders_nobody_looked_at():
+    left = [f"{SERVER_FOLDER}.", 'If Claude Desktop keeps its settings there, add this: "x": {}']
+    runner = FakeFlowRunner([[result(0, {**proposed_doc("applied"), "left_out": left})]])
+    app, _, _ = make_app(flows=runner)
+
+    async def scenario(pilot):
+        tab = await open_claude(pilot, app)
+        tab.query_one("#connect-desktop", Button).press()
+        panel = tab.query_one("#run-panel")
+        await wait_until(pilot, lambda: left[0] in texts(panel))
+        assert left[1] in texts(panel) and "needs no change." not in texts(panel)
+        await wait_until(pilot, lambda: not reads_in_flight(app) and not tab.flow_running)
+
+    run_app(app, scenario)
+
+
 CHECK_DOC = {
     "schema": 1,
     "healthy": True,

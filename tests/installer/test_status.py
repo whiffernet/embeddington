@@ -245,6 +245,13 @@ def test_claude_not_installed_when_no_binary_on_path(tmp_path):
     assert called == []
 
 
+@pytest.mark.parametrize("platform, there", [("wsl2", False), ("linux", True)])
+def test_a_claude_of_windows_is_not_one_inside_wsl2(tmp_path, monkeypatch, platform, there):
+    monkeypatch.setattr(status.shutil, "which", lambda _name, path=None: "/mnt/c/npm/claude")
+    code = collect(tmp_path, platform=platform)["claude"]["code"]
+    assert (code != "not installed") is there
+
+
 def test_claude_installed_but_not_registered(tmp_path):
     got = collect(tmp_path, path=claude_on_path(tmp_path))
     assert got["claude"]["code"] == "not registered"
@@ -315,6 +322,16 @@ def test_status_names_the_settings_file_it_asked_about(tmp_path):
     assert claude_step.settings_file(env, tmp_path, account_home=tmp_path) == (
         "/srv/claude/.claude.json"
     )
+    # With a `.config.json` in its config folder, Claude Code uses that one.
+    for folder, env, home in (
+        (tmp_path / ".claude", {}, "~/.claude"),
+        (tmp_path / "conf", {"CLAUDE_CONFIG_DIR": str(tmp_path / "conf")}, tmp_path / "conf"),
+    ):
+        folder.mkdir()
+        (folder / ".config.json").write_text("{}")
+        got = claude_step.settings_file(env, tmp_path, account_home=tmp_path)
+        assert got == f"{home}/.config.json"
+    (tmp_path / ".claude" / ".config.json").unlink()
     # Tests run with a home of their own, so the status names it in full.
     assert _registered(tmp_path)["claude"]["code_settings"] == str(tmp_path / ".claude.json")
 

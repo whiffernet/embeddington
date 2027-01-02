@@ -5,6 +5,7 @@ reading the /dev/tty that install.sh wired to stdin), so every prompt is unit-te
 """
 
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.rule import Rule
 from rich.table import Table
@@ -100,7 +101,7 @@ def check_rows(console, rows):
             mark = f"[yellow]{'?' if ok is None else '!'}[/yellow]"
         else:
             mark = "[green]✓[/green]" if ok else "[red]✗[/red]"
-        table.add_row(mark, name, f"[dim]{detail}[/dim]")
+        table.add_row(mark, name, f"[dim]{escape(detail)}[/dim]")
     console.print(table)
 
 

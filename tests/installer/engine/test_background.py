@@ -28,7 +28,7 @@ import pytest
 from rich.console import Console
 
 from installer import background, path_shim, ui
-from installer.engine import bundle, history, pending, verbs
+from installer.engine import bundle, history, pending, progress, verbs
 from installer.errors import SetupError
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -155,6 +155,8 @@ def test_start_returns_while_the_run_goes_on(runs):
     assert done["result"]["kind"] == "install-result"
     assert done["result"]["own_session"] is True
     assert done["result"]["progress"] == str(runs.state / "background" / "progress.jsonl")
+    assert background.is_the_run(runs.state, {progress.ENV_VAR: done["result"]["progress"]})
+    assert not background.is_the_run(runs.state, {})
     assert set(done) == {
         "go_on_with",
         "flow",

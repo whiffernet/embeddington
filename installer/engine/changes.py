@@ -34,6 +34,9 @@ class Preview:
         about: Which scheduler a change to the nightly schedule is about, by `schedule.scheduler`'s
             name, where it isn't the crontab alone. Only the code that applies it asks; it is in
             no document.
+        depends: A digest of what the change depends on and ``before`` can't tell, such as the
+            settings of an entry it replaces. It is compared between the preview a person saw
+            and their yes, in memory only: it is in no document, file or fingerprint.
     """
 
     title: str
@@ -43,11 +46,12 @@ class Preview:
     backup: str | None
     undo: str
     about: str | None = None
+    depends: str | None = None
 
     def to_dict(self):
-        """Return the preview as a JSON-ready dict, by attribute name, without ``about``."""
+        """Return the preview as a JSON-ready dict, without ``about`` and ``depends``."""
         shown = asdict(self)
-        del shown["about"]
+        del shown["about"], shown["depends"]
         return shown
 
 
@@ -67,7 +71,8 @@ class Change(Protocol):
     ``(key, value)`` the change stands for, or a method that returns it for the params, saved
     once it is applied, so that later runs know what the person chose. ``took(ctx, params)``
     says whether an `apply` that returned did its work, for a kind whose `is_done` can come
-    true only later; without it, `is_done` is asked.
+    true only later; without it, `is_done` is asked. ``left_out(ctx, params)`` lists, in whole
+    sentences, what an `is_done` that is true says nothing about (`pending.left_out`).
     """
 
     kind: str

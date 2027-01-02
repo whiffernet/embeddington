@@ -117,10 +117,10 @@ One rug, not a stack of them.
 
 No account, no token, no access request — the download is a plain HTTPS GET.
 
-Linux, macOS (Intel **and** Apple Silicon), and Windows via WSL2; it all runs in containers that
-answer only your own computer ([a private residence, man](docs/configuration.md#who-can-connect)).
-Room for it: about 11 GB of disk with all three releases (on a Mac, start with 35 GB free: the
-first install is a hungry one) and 6–8 GB of RAM ([itemized](docs/configuration.md#how-much-room-youll-need-storage)).
+Linux, macOS (Intel **and** Apple Silicon), and Windows via WSL2, where
+[Claude on the Windows side](docs/claude.md#claude-on-windows) gets it too. It all runs in containers
+that answer only your own computer ([a private residence, man](docs/configuration.md#who-can-connect)).
+Room for it: about 11 GB of disk with all three releases (on a Mac, start with 35 GB free) and 6–8 GB of RAM ([itemized](docs/configuration.md#how-much-room-youll-need-storage)).
 
 ---
 
@@ -208,9 +208,9 @@ connected it and started it once to prove it answers, rather than assuming it do
   is there as **`embeddington-local`** (never under `/plugin`; it isn't one). Inside the
   clone, the shipped `.mcp.json` adds **`embeddington`** too; approve it when Claude asks.
   [Don't see it?](docs/troubleshooting.md#i-installed-it-but-i-dont-see-embeddington-in-claude)
-- **Claude Desktop (macOS):** the installer adds embeddington to Claude Desktop for you:
-  during install or Repair, and once on an interactive update while Desktop is installed but
-  not wired. [How, and what to do if extensions are blocked](docs/claude.md#claude-desktop-macos).
+- **Claude Desktop:** the installer offers to add embeddington to it, on a Mac and, from WSL2, on
+  Windows, during install or Repair. On a Mac an interactive update offers it once too.
+  [How, and what to do if extensions are blocked](docs/claude.md#claude-desktop).
 
 With the embeddington MCP loaded, ask Claude the kind of deep, multi-hop ServiceNow
 architecture questions that need the graph **and** the docs together. Talk to it like you'd

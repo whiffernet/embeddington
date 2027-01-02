@@ -210,6 +210,21 @@ def test_home_says_when_claude_code_cant_connect():
     run_app(app, scenario)
 
 
+def test_home_shows_claude_on_windows():
+    bridge = FakeBridge()
+    windows = {"code": "out of date", "code_says": "Ubuntu, user me, /old", "desktop": "registered"}
+    bridge.status_data["claude"].update(desktop="unsupported", windows=windows)
+    app, _, _ = make_app(bridge)
+
+    async def scenario(pilot):
+        claude = texts((await loaded(pilot, app)).query_one("#panel-claude"))
+        assert "Code on Windows   out of date: it runs Ubuntu, user me, /old" in claude
+        assert "Desktop on Windows registered, never connected" in claude
+        assert "unsupported" not in claude
+
+    run_app(app, scenario)
+
+
 def test_the_notices_line_pluralises_errors():
     """One card reads ``1 error``; two read ``2 errors``."""
     from installer.tui.control.home import _errors

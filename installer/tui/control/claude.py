@@ -7,7 +7,8 @@ shown only for a wired client. Two actions:
 
 - **Test the tools** runs the health check child (``check --json``) and shows only its Claude
   rows, above all the server's smoke test (``mcp tools``).
-- **Review connecting Claude Desktop** (shown when Desktop is installed and not wired) first
+- **Review connecting Claude Desktop** (shown when Desktop is installed and not wired, and for
+  Desktop on Windows when its entry isn't this install's or a folder wasn't looked into) first
   reads Pending; when a ``desktop-config`` change already waits it says so and points to
   Pending. Otherwise it runs ``propose desktop-config --json`` through the flow runner
   (the engine's own queueing verb) and opens the review of the change it returns, on Not now.
@@ -30,7 +31,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widget import Widget
 from textual.widgets import Button, Static
 
-from installer.tui.bridge import USER_SCOPE_NAME, BridgeError, one_line
+from installer.tui.bridge import USER_SCOPE_NAME, BridgeError, clean, one_line
 from installer.tui.control import common
 from installer.tui.control.common import (
     FlowRunMixin,
@@ -39,9 +40,11 @@ from installer.tui.control.common import (
     flow_card,
     late_cards,
     line,
+    on_windows,
     read_after_review,
     relative_time,
     unexpected_card,
+    windows_lines,
 )
 from installer.tui.review import ReviewModal
 from installer.tui.widgets import CardView, StateWord, state_class
@@ -53,6 +56,11 @@ PANELS = {"code": ("status",), "desktop": ("status",)}
 MCP_MODE = "stdio — Claude starts the server when it needs it"
 ALREADY_WAITING = "A change to connect Claude Desktop is already waiting. Press p to open Pending."
 NO_CHANGE = "Claude Desktop needs no change."
+NO_CHANGE_SEEN = "Nothing needs a change in the folders I could look at."
+ON_WINDOWS = "on Windows"
+NOT_ON_WINDOWS = "Claude Desktop isn't installed on Windows."
+# States of Claude Desktop on Windows that the change can do something about.
+OFFERED_ON_WINDOWS = ("not registered", "out of date", "another install")
 CONNECT_LABEL = "Review connecting Claude Desktop"
 NO_TOOLS_ROW = "The check didn't report on the tools."
 UNAVAILABLE = {
@@ -258,6 +266,10 @@ class ClaudeTab(FlowRunMixin, VerticalScroll):
             *self._mode(wired),
             line("last seen by any Claude app", _when(claude.get("last_connected"))),
         ]
+        windows = on_windows(claude, "code")
+        rows += windows_lines(ON_WINDOWS, windows)
+        if windows is not None and windows.fix:
+            rows.append(Static(windows.fix, classes="note", markup=False))
         note = self._code_note(word, claude.get("code_connected"))
         if note is not None:
             rows.append(Static(note, classes="note", markup=False))
@@ -272,7 +284,18 @@ class ClaudeTab(FlowRunMixin, VerticalScroll):
             return None
         return CANT_CONNECT_TEXT if connected is False else LOOK_TEXT
 
+    def _desktop_on_windows(self, claude: dict) -> list[Widget]:
+        """The panel inside WSL2, where Claude Desktop is a program of Windows."""
+        windows, found = claude["windows"], on_windows(claude, "desktop")
+        state = windows.get("desktop")
+        self._show_connect(state in OFFERED_ON_WINDOWS or bool(windows.get("desktop_unseen")))
+        if found is None:
+            return [Static(NOT_ON_WINDOWS, classes="note", markup=False)]
+        return [*windows_lines(ON_WINDOWS, found), *self._mode(found.mark == "ok")]
+
     def _desktop(self, claude: dict) -> list[Widget]:
+        if isinstance(claude.get("windows"), dict):
+            return self._desktop_on_windows(claude)
         state = one_line(claude.get("desktop") or "unknown", limit=60)
         self._show_connect(state == "not wired")
         if state in UNAVAILABLE:
@@ -395,6 +418,10 @@ class ClaudeTab(FlowRunMixin, VerticalScroll):
             return [
                 Static("Review the change in the window that opened.", classes="line", markup=False)
             ]
+        if code == 0 and doc.get("left_out"):
+            left = [clean(str(text)) for text in doc["left_out"]]
+            said = [Static(text, classes="line", markup=False) for text in left]
+            return [Static(NO_CHANGE_SEEN, classes="line w-warn", markup=False), *said]
         if code == 0:
             return [Static(NO_CHANGE, classes="line w-ok", markup=False)]
         return [CardView(flow_card("desktop", code, doc))]

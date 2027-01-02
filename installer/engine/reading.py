@@ -62,7 +62,7 @@ _PROGRAMS = {
     "powershell.exe": (
         "updates",
         "EMB-62",
-        f"{windows_task.WHERE} didn't answer",
+        "Windows didn't answer",
         "restart Windows.",
     ),
     "wslpath": ("updates", "EMB-62", "WSL2's `wslpath` didn't answer", "restart Windows."),

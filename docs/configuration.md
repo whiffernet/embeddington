@@ -85,6 +85,7 @@ it:
 | `desktop/`                      | The Claude Desktop extension the installer builds                                                                                                |
 | `declined.json`                 | The offers you said no to (a release you left out, dropped or rejected, the `PATH` line, the move off cron), so no update offers them again      |
 | `desktop_offer_declined.json`   | Present once you said no to Claude Desktop on an update                                                                                          |
+| `windows_claude_taken_out`      | On WSL2, present while an update repairs Claude Code's entry on Windows. If that lost the entry, until you know or have one again                |
 | `bundles/`                      | The reports `embeddington bundle` writes                                                                                                         |
 
 Every update and every release change writes `current_release`, `newest_release` and
@@ -160,6 +161,39 @@ ssh -N -L 6333:127.0.0.1:6333 -L 8529:127.0.0.1:8529 -L 8100:127.0.0.1:8100 you@
   a Claude session that is open picks it up by itself.
 - **A new key:** delete the line, then run `embeddington start`. Don't leave it blank: Qdrant
   then refuses everybody until `embeddington start` makes one.
+
+## WSL2 stops when nothing uses it
+
+Windows stops a Linux system about 15 seconds after the last program that used it has ended, and
+embeddington's databases stop with it. An open Claude on Windows that is connected to embeddington
+counts as a use. After a break, Claude starts the Linux system again by itself, and with a container
+runtime inside Linux the databases start with it. Until they answer, Claude may say that the stack
+isn't answering yet and name `embeddington start`. You don't need that command here: ask again after
+about half a minute. If it still says so after a few minutes, run `embeddington status` in your
+Linux terminal.
+
+On a test machine, yours may take longer: Claude Code connected after about 15 seconds, instead of
+about 5 with WSL2 running. A question asked at once got "isn't answering yet", and the real answer
+was there about 37 seconds after the start. The server looks for the databases at most every 20
+seconds, so asking more often doesn't help.
+
+Docker Desktop and Rancher Desktop are the exception: they run on Windows, and the databases start
+only when they are open.
+
+If you want the databases to stay up, let Windows keep the Linux system running. It then also keeps
+the memory that they use. In Windows, press Windows+R, enter `notepad %UserProfile%\.wslconfig`, and
+add these lines, or only the second one if there is a `[general]` already:
+
+```ini
+[general]
+instanceIdleTimeout=-1
+```
+
+It counts from the next time WSL2 starts, and for every Linux system on the PC; restarting Windows
+is the simplest way. After a restart of Windows nothing has started WSL2 yet, so the first question
+is a slow one even with this line. Take the line out to go back. An older WSL may not know the
+setting: `wsl --update` brings a newer one
+([Microsoft's page](https://learn.microsoft.com/en-us/windows/wsl/wsl-config)).
 
 ## Pointing it somewhere else
 

@@ -40,8 +40,8 @@ doesn't come back by itself. Three also take the person's own words: `install_di
 with commas between) and `updates_time` (24-hour, like 07:30: write the time, not `other`, and leave it out when
 `updates` is `off`). Launchd (Mac) catches up after sleeping, Windows (WSL2) is told to; cron skips it.
 
-Write one JSON object to `~/embeddington-answers.json`: the `id` of each question the plan asked, with the
-`value` they chose. Keep it until the install is done. An example; your plan may ask and offer other things:
+Write one JSON object to `~/embeddington-answers.json`: each question's `id` with the `value` they chose. Claude on
+Windows is connected only for an answer in it. Keep it until the install is done. An example; yours may differ:
 
 ```json
 {"runtime": "use", "releases": "brazil,zurich", "claude_code": "yes", "updates": "on", "updates_time": "06:00"}

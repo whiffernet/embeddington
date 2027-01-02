@@ -25,6 +25,8 @@ from installer.runlog import redact_urls
 POWERSHELL = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
 LOOK_SECONDS = 30  # a look from anywhere: PowerShell can hang, and somebody waits for the screen
 LOOK = {"timeout": LOOK_SECONDS, "own_session": True}  # what runs out ends with all it started
+# How we say that `Facts.desktop_unseen` weren't looked at. `engine.personal` hides by it.
+NOT_ON_A_DRIVE = "isn't on a drive of this PC"
 _PAUSE_SECONDS = 2  # before a question that WSL couldn't pass on is asked again
 # `status` asks several times in a row, and each time takes about a second.
 REMEMBER_SECONDS = 5
@@ -53,7 +55,7 @@ _SAY = (
     "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$v)))};"
 )
 # What `read_facts` reads the answer of: one line for each of `Facts`' names, several for
-# `desktop_dirs`, none for what isn't there.
+# `desktop_dirs` and `desktop_unseen`, none for what isn't there.
 # The user's and the machine's Path are read from the registry, so they are newer than the
 # process's own. Only folders on a drive of this PC count: a network folder, under a drive letter
 # too, can hang for longer than a look may take. Asking for a drive's type doesn't touch it.
@@ -63,10 +65,10 @@ FACTS_SCRIPT = (
     + r"""
 function Folder($n,$k){$v=[Environment]::GetEnvironmentVariable($n);
 if(!$v){$v=[Environment]::GetFolderPath($k)};$v};
+function Near($d){if($d -notmatch '^[a-z]:(\\|$)'){return $false};
+try{[IO.DriveInfo]::new($d.Substring(0,2)+'\').DriveType -eq 'Fixed'}catch{$false}};
 function Program($n){foreach($d in $path){$d=$d.Trim().Trim('"').TrimEnd('\');
-if($d -notmatch '^[a-z]:(\\|$)' -or $d -like '*\Microsoft\WindowsApps'){continue};
-try{$t=[IO.DriveInfo]::new($d.Substring(0,2)+'\').DriveType}catch{$t=''};
-if($t -ne 'Fixed'){continue};
+if($d -like '*\Microsoft\WindowsApps' -or !(Near $d)){continue};
 $f=$d+'\'+$n;if([IO.File]::Exists($f)){return $f}}};
 $user=Folder 'USERPROFILE' 'UserProfile';Say 'profile' $user;
 $roaming=Folder 'APPDATA' 'ApplicationData';Say 'roaming' $roaming;
@@ -77,8 +79,10 @@ $path+=([string][Environment]::GetEnvironmentVariable('Path',$w)).Split(';')};
 $c=Program 'claude.exe';
 if($c){Say 'claude' $c}else{$c=Program 'claude.cmd';if($c){Say 'claude_script' $c}};
 $c=[Environment]::GetEnvironmentVariable('CLAUDE_CONFIG_DIR');if($c){Say 'claude_config' $c};
-$dirs=@($roaming+'\Claude');$p=$local+'\Packages';
-if([IO.Directory]::Exists($p)){foreach($d in [IO.Directory]::GetDirectories($p,'Claude_*')){
+$dirs=@();$c=$roaming+'\Claude';$p=$local+'\Packages';
+if(!(Near $c)){Say 'desktop_unseen' $c}else{$dirs+=$c};
+if(!(Near $p)){Say 'desktop_unseen' $p}elseif([IO.Directory]::Exists($p)){
+foreach($d in [IO.Directory]::GetDirectories($p,'Claude_*')){
 $dirs+=$d+'\LocalCache\Roaming\Claude'}};
 foreach($d in $dirs){if([IO.Directory]::Exists($d)){Say 'desktop_dirs' $d}}
 """.strip()
@@ -134,7 +138,8 @@ class Answer:
 class Facts:
     r"""What an install wants to know about the Windows around it. Every path is Windows' own.
 
-    Claude on a removable or a network drive isn't looked for, so it reads as if it weren't there.
+    Claude Code on a removable or a network drive isn't looked for, so it reads as if it weren't
+    there. Claude Desktop's folders there are named in ``desktop_unseen``.
 
     Attributes:
         profile: The user's folder, such as ``C:\Users\José O'Neil``.
@@ -144,6 +149,8 @@ class Facts:
         claude_script: That of its claude.cmd (npm), when there is no claude.exe.
         claude_config: CLAUDE_CONFIG_DIR in Windows.
         desktop_dirs: Claude Desktop's folders that exist, ``%APPDATA%\Claude`` first.
+        desktop_unseen: The folders that weren't looked into, because they aren't on a fixed
+            drive of this PC. Only without any is an empty ``desktop_dirs`` "not installed".
     """
 
     profile: str
@@ -153,6 +160,7 @@ class Facts:
     claude_script: str | None
     claude_config: str | None
     desktop_dirs: tuple[str, ...]
+    desktop_unseen: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -465,6 +473,7 @@ def read_facts(data: str) -> Facts:
         claude_script=one("claude_script"),
         claude_config=one("claude_config"),
         desktop_dirs=tuple(found.get("desktop_dirs", ())),
+        desktop_unseen=tuple(found.get("desktop_unseen", ())),
     )
 
 
@@ -562,9 +571,11 @@ def to_linux(run, windows_path) -> Path | None:
         windows_path: A full Windows path.
 
     Returns:
-        The path, or None when `wslpath` doesn't know one.
+        The path, or None when `wslpath` doesn't know one, or when Windows gave no answer a
+        moment ago (`silence`): then it isn't asked.
     """
     try:
+        dont_wait_again(**LOOK)
         with _noting_silence(LOOK):
             res = run(["wslpath", "-u", windows_path], **LOOK)
     except (OSError, subprocess.TimeoutExpired):

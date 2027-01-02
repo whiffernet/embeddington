@@ -97,6 +97,12 @@ try). You do **not** need to restart Claude. The server re-checks at most once e
 seconds (`EMBEDDINGTON_LIMITED_REPROBE_SECONDS`, kept between 15 and 30), so a running
 Claude recovers on the first question asked about 20 to 30 seconds after the stack is up.
 
+**Claude on Windows, after a break?** WSL2 had stopped, and the databases are still starting. Ask
+again after about half a minute. With a container runtime inside Linux they start by themselves, so
+you don't need the `embeddington start` from the message. Docker Desktop and Rancher Desktop have to
+be open in Windows. If it still says so after a few minutes, run `embeddington status` in your Linux
+terminal. [Why, and how to keep it running](configuration.md#wsl2-stops-when-nothing-uses-it).
+
 To see what is down, run `embeddington status`: it shows Docker, then Qdrant, Arango and
 embed each as up or down, whether the graph is populated, and arrow lines with the next
 command to run. Ask Claude to call `embeddington_status` for the same picture from inside
@@ -141,7 +147,12 @@ this repo ships. It works only there, and Claude Code asks before it uses it. If
 list` says `Pending approval`, run `claude` there and accept, or run
 `claude mcp reset-project-choices` to be asked again.
 
-**Claude Desktop (macOS)** has no `/mcp`. Look in Settings > Extensions, or in Settings >
+**Claude on Windows, with embeddington in WSL2,** needs an entry of its own, and so does Claude Code
+inside Linux. `embeddington status` in your Linux terminal has a line for each. Not registered? Run
+`embeddington-setup --repair` there and say yes to it. In Claude Desktop on Windows, look in Settings >
+Developer, and after a change quit it completely, also its icon next to the clock.
+
+**Claude Desktop on a Mac** has no `/mcp`. Look in Settings > Extensions, or in Settings >
 Developer if the installer used the config file. Not there? Run `embeddington-setup
 --desktop`, then quit Desktop fully (Cmd+Q) and open it again. If it's there but never
 connects, see [EMB-55](#emb-55).
@@ -178,6 +189,28 @@ git restore --source='stash@{0}^3' -- FILE   # a file that you added
 
 An edited file comes back as it was, without what the new version changed in it. If the first
 command names a file `index.lock`, see [here](updates.md#when-an-update-stopped-halfway).
+
+<a id="claude-on-windows-left"></a>
+### "I removed the Linux system, and Claude on Windows still has embeddington"
+
+`embeddington uninstall` in WSL2 takes its entries out of Claude on Windows. `wsl --unregister`
+deletes the Linux system and doesn't know about them, so they stay and lead nowhere. You can remove
+them in Windows:
+
+- **Claude Code:** open Command Prompt and look first, as another Linux system may have an
+  embeddington too: `claude mcp get embeddington-local` shows after `-d` which system the entry is
+  for. If it is the one you removed, run `claude mcp remove embeddington-local -s user`.
+- **Claude Desktop:** quit it completely, also its icon next to the clock. Press Windows+R, enter
+  `%APPDATA%\Claude` and open `claude_desktop_config.json` in Notepad. If you installed Claude Desktop
+  from the Microsoft Store and the file isn't there, look in `%LOCALAPPDATA%\Packages`, in the folder
+  that starts with `Claude_`, under `LocalCache\Roaming\Claude`. Inside `"mcpServers"`, delete
+  the `"embeddington-local"` entry if it names the system you removed, and leave the rest as it is.
+  If that leaves a comma right before a `}`, delete the comma too. Then open Claude Desktop again.
+
+The same works when the uninstall says that Claude on Windows may still have `embeddington-local`.
+
+If you removed the system without an uninstall, a task can be left in Windows too:
+[how to delete it](#emb-62).
 
 ### "Another computer can't connect to my embeddington any more"
 

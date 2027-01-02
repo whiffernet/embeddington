@@ -23,6 +23,7 @@ from installer.engine import appliers, bundle, cards, code_news, pending, plan, 
 from installer.engine.context import EngineContext
 from installer.errors import SetupError
 from installer.runner import RunResult
+from installer.windows_claude import Refreshed
 from tests.installer.conftest import FakeRun
 from tests.installer.engine.test_apply import _release_update
 from tests.installer.test_cli import ALL_GOOD, Recorder, make_deps
@@ -364,6 +365,22 @@ def test_an_update_that_stops_later_still_tells_a_program_of_qdrants_new_key(mac
     m.rec.fail_at = "wait"
     code, doc = _update(m, capfd)
     assert (code, doc["receipt"]) == (1, [f"Qdrant:   {stack.KEY_NOTE}"])
+
+
+@pytest.mark.parametrize("stops", [True, False], ids=["a later step stops", "it ends well"])
+def test_a_program_hears_once_of_an_entry_that_went_from_windows(machine, capfd, stops):
+    m = machine()
+    lost = Refreshed("failed", "absent", hand=("It is gone.", "  claude mcp add [x]"))
+    m.deps["refresh_windows_claude"] = lambda _say: lost
+
+    def stop():
+        raise SetupError("EMB-31", "it stopped here", "fix it")
+
+    if stops:
+        m.deps["record_install_path"] = stop
+    code, doc = _update(m, capfd)
+    assert doc["receipt"].count("claude mcp add [x]") == 1 and code == stops
+    assert m.ctx.console.file.getvalue().count("claude mcp add [x]") == 1
 
 
 @pytest.mark.parametrize("made", [True, False], ids=["new key", "old key"])

@@ -426,7 +426,21 @@ def _entry_owner(spec, repo_root):
     return ConfigEntry(UNKNOWN_SERVER, None)
 
 
-def plan_config_merge(text, entry, repo_root):
+def _parsed(text):
+    """(a config's data, None), or (None, why nothing may be written to it)."""
+    try:
+        data = _load(text)
+    except ValueError as exc:
+        where = f" (line {exc.lineno}, column {exc.colno})" if hasattr(exc, "lineno") else ""
+        return None, f"isn't valid JSON{where}"
+    if not isinstance(data, dict):
+        return None, "isn't a JSON object at the top level"
+    if not isinstance(data.get("mcpServers", {}), dict):
+        return None, "has an mcpServers that isn't an object"
+    return data, None
+
+
+def plan_config_merge(text, entry, repo_root, *, owner=_entry_owner):
     """Work out the edit to Desktop's config without writing anything.
 
     Only `mcpServers["embeddington-local"]` is added or updated. Every other key keeps its
@@ -438,22 +452,18 @@ def plan_config_merge(text, entry, repo_root):
         text: the config file's text, or None when the file doesn't exist.
         entry: the entry to install (see desktop_entry).
         repo_root: the clone root.
+        owner: callable(spec, repo_root) -> ConfigEntry that says whose the entry of our name
+            is. The folder of one that is ANOTHER_INSTALL becomes `replaces`.
 
     Returns:
         MergePlan. `ok` is False (and nothing may be written) when the text isn't valid
         JSON, or its top level or `mcpServers` isn't an object.
     """
     before = text or ""
-    try:
-        data = _load(text)
-    except ValueError as exc:
-        where = f" (line {exc.lineno}, column {exc.colno})" if hasattr(exc, "lineno") else ""
-        return MergePlan(False, before, before, False, [], f"isn't valid JSON{where}")
-    if not isinstance(data, dict):
-        return MergePlan(False, before, before, False, [], "isn't a JSON object at the top level")
+    data, reason = _parsed(text)
+    if reason:
+        return MergePlan(False, before, before, False, [], reason)
     servers = data.get("mcpServers", {})
-    if not isinstance(servers, dict):
-        return MergePlan(False, before, before, False, [], "has an mcpServers that isn't an object")
 
     root = Path(repo_root).absolute()
     server_py = {str(root / "mcp" / "server.py"), str((root / "mcp" / "server.py").resolve())}
@@ -466,10 +476,31 @@ def plan_config_merge(text, entry, repo_root):
     adopted = _points_at(existing, server_py)
     if existing == entry:
         return MergePlan(True, before, before, adopted, foreign, "")
-    owner = _entry_owner(existing, repo_root)
-    replaces = owner.folder if owner.whose == ANOTHER_INSTALL else None
+    found = owner(existing, repo_root)
+    replaces = found.folder if found.whose == ANOTHER_INSTALL else None
     data["mcpServers"] = {**servers, DESKTOP_KEY: entry}
     return MergePlan(True, before, _dump(data, like=before), adopted, foreign, "", replaces)
+
+
+def plan_config_removal(text):
+    """Work out how to take `embeddington-local`, and nothing else, out of Desktop's config.
+
+    Whose it is isn't looked at here.
+
+    Args:
+        text: the config file's text, or None when the file doesn't exist.
+
+    Returns:
+        MergePlan, not `ok` as in `plan_config_merge`. Without such an entry nothing changes.
+    """
+    before = text or ""
+    data, reason = _parsed(text)
+    if reason:
+        return MergePlan(False, before, before, False, [], reason)
+    if DESKTOP_KEY not in data.get("mcpServers", {}):
+        return MergePlan(True, before, before, False, [], "")
+    del data["mcpServers"][DESKTOP_KEY]
+    return MergePlan(True, before, _dump(data, like=before), False, [], "")
 
 
 def _backup_path(path, now):
@@ -482,17 +513,28 @@ def _backup_path(path, now):
     return candidate
 
 
-def apply_config_merge(path, plan, *, now):
+def _copy_whole(source, backup):
+    """Copy a file's bytes alone, and leave no half of them behind."""
+    try:
+        shutil.copyfile(source, backup)
+    except BaseException:
+        backup.unlink(missing_ok=True)
+        raise
+
+
+def apply_config_merge(path, plan, *, now, on_windows=False):
     """Write a planned edit: backup first, then an atomic swap of the real file.
 
     The backup sits next to `path`. The new text goes to a temp file beside the resolved
     file and is `os.replace`d onto it, so a symlinked config stays a symlink and the file
-    is never half-written. Its permissions are kept.
+    is never half-written. Its permissions are kept. A byte order mark isn't.
 
     Args:
         path: Desktop's config path.
-        plan: an ok MergePlan from plan_config_merge.
+        plan: an ok MergePlan from plan_config_merge or plan_config_removal.
         now: aware datetime for the backup's name.
+        on_windows: whether the file is on a Windows drive. Linux can't set modes or times
+            there, and a folder that isn't there isn't made.
 
     Returns:
         The backup's path, or None when there was no file to back up (it is created).
@@ -505,7 +547,7 @@ def apply_config_merge(path, plan, *, now):
         raise ValueError(f"refusing to write a config that {plan.reason}")
     path = Path(path)
     target = path.resolve()
-    current = target.read_text(encoding="utf-8") if target.exists() else ""
+    current = target.read_text(encoding="utf-8-sig") if target.exists() else ""
     if current != plan.before:
         raise ValueError("the config changed since it was previewed")
 
@@ -513,9 +555,13 @@ def apply_config_merge(path, plan, *, now):
     mode = None
     if target.exists():
         backup = _backup_path(path, now)
-        shutil.copy2(target, backup)
-        mode = stat.S_IMODE(target.stat().st_mode)
-    target.parent.mkdir(parents=True, exist_ok=True)
+        if on_windows:
+            _copy_whole(target, backup)
+        else:
+            shutil.copy2(target, backup)
+            mode = stat.S_IMODE(target.stat().st_mode)
+    if not on_windows:
+        target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -534,7 +580,7 @@ def apply_config_merge(path, plan, *, now):
 def _read_config(path):
     """(text or None, error or None) — an unreadable file is reported, never guessed at."""
     try:
-        return path.read_text(encoding="utf-8"), None
+        return path.read_text(encoding="utf-8-sig"), None  # Notepad can put a mark in front
     except FileNotFoundError:
         return None, None
     except (OSError, UnicodeDecodeError) as exc:
@@ -685,6 +731,10 @@ def _never_connected(after):
             "Quit Claude Desktop (Cmd+Q) and open it again; `embeddington status` shows "
             "when it connects. Claude Desktop's Settings > Developer shows the server's "
             "own error if it won't start."
+        ),
+        "windows": (
+            "Quit Claude Desktop in Windows completely, also its icon next to the clock, and open "
+            "it again. Its Settings > Developer shows the server's own error if it won't start."
         ),
     }
     return errors.SetupError(
@@ -839,6 +889,34 @@ def _config_route(console, run, info, repo_root, *, home, input_fn, read_clients
     if outcome == "timeout":
         ui.show_error(console, _never_connected("config"))
     return DesktopResult("config", False)
+
+
+def wait_after_config(console, read_clients, repo_root, *, since, sleep, input_fn):
+    """Wait for Claude Desktop on Windows to connect, once its config has our entry.
+
+    Args:
+        console: rich Console.
+        read_clients: zero-argument callable returning the MCP client record.
+        repo_root: the clone root.
+        since: aware datetime; only a connection after it counts.
+        sleep: pause function.
+        input_fn: prompt reader, whose Enter ends the wait.
+
+    Returns:
+        DesktopResult with route "config".
+    """
+    outcome = _wait_with_enter(
+        console,
+        read_clients,
+        repo_root,
+        since=since,
+        sleep=sleep,
+        input_fn=input_fn,
+        on_outcome=lambda got: _report_connection(console, got, ()),
+    )
+    if outcome == "timeout":
+        ui.show_error(console, _never_connected("windows"))
+    return DesktopResult("config", outcome == "connected", (), outcome == "unsure")
 
 
 def offer_desktop_wiring(
