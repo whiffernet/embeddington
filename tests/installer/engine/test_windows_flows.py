@@ -25,6 +25,7 @@ from tests.installer.engine.test_windows_schedule import LINE, OTHERS
 from tests.installer.test_cli import ALL_GOOD, Recorder, make_deps
 from tests.installer.test_schedule_wsl2 import WIN
 from tests.installer.test_uninstall import MapRun, drive, receipt_line
+from tests.installer.test_windows_side import windows as a_pc
 from tests.installer.test_windows_task import (
     ENV,
     NAME,
@@ -250,13 +251,18 @@ ASK = "Remove the nightly-update task in Windows' Task Scheduler?"
 
 
 class Both(MapRun):
-    """A computer with everything `MapRun` has, and Windows behind it."""
+    """A computer with everything `MapRun` has, and Windows behind it.
 
-    def __init__(self, windows, mapping=None):
+    ``folder`` is where Linux finds every folder of Windows.
+    """
+
+    def __init__(self, windows, mapping=None, folder="/no/such/folder"):
         super().__init__(mapping)
-        self.windows = windows
+        self.windows, self.folder = windows, folder
 
     def __call__(self, cmd, **how):
+        if cmd[:2] == ["wslpath", "-u"]:
+            return RunResult(0, f"{self.folder}\n", "")
         if cmd[0] == "wslpath" or cmd[0].endswith("powershell.exe"):
             return self.windows(cmd, **how)
         return super().__call__(cmd, **how)
@@ -266,7 +272,7 @@ def gone(tmp_path, windows, answers=(), *, crontab="", mapping=None, **how):
     """An uninstall on WSL2; returns what it said, in one line, and as it was."""
     windows_task.forget()
     windows.wslpath = RunResult(0, "\\\\wsl.localhost\\Ubuntu-24.04\\\n", "")
-    run = Both(windows, mapping)
+    run = Both(windows, mapping, tmp_path)
     _rc, _rec, out = drive(
         tmp_path, [*answers, *["n"] * 6], run=run, platform="wsl2", crontab=crontab, **how
     )
@@ -286,8 +292,9 @@ def test_uninstall_takes_the_task_away(wsl, tmp_path, state, crontab):
 
 
 def test_uninstall_without_a_task_says_nothing_about_windows(tmp_path):
-    text, _out = gone(tmp_path, Windows())
-    assert "Windows" not in text
+    text, _out = gone(tmp_path, a_pc())
+    before, after = text.split("Deliberately not touched")
+    assert "Windows" not in before and "Task Scheduler" not in after
 
 
 @pytest.mark.parametrize(
@@ -333,8 +340,9 @@ def test_the_survey_hands_over_every_sentence(wsl, tmp_path):
     ctx.repo_root.mkdir(exist_ok=True)
     run = Both(machine.windows, {"crontab -l": RunResult(1, "", "denied")})
     found = uninstall.survey(run, ctx.repo_root, env=ctx.env, home=ctx.home, platform="wsl2")
-    assert len(found.unseen) == 2
-    assert found.unseen[0] == uninstall.CRONTAB_UNREAD and WIN in found.unseen[1]
+    crontab, claude, task = found.unseen
+    assert crontab == uninstall.CRONTAB_UNREAD and WIN in task
+    assert "Claude on Windows may still have" in claude
     mac = uninstall.survey(run, ctx.repo_root, env=ctx.env, home=ctx.home, platform="darwin")
     assert mac.unseen == [uninstall.CRONTAB_UNREAD]
 

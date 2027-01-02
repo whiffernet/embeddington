@@ -179,6 +179,28 @@ git restore --source='stash@{0}^3' -- FILE   # a file that you added
 An edited file comes back as it was, without what the new version changed in it. If the first
 command names a file `index.lock`, see [here](updates.md#when-an-update-stopped-halfway).
 
+<a id="claude-on-windows-left"></a>
+### "I removed the Linux system, and Claude on Windows still has embeddington"
+
+`embeddington uninstall` in WSL2 takes its entries out of Claude on Windows. `wsl --unregister`
+deletes the Linux system and doesn't know about them, so they stay and lead nowhere. You can remove
+them in Windows:
+
+- **Claude Code:** open Command Prompt and look first, as another Linux system may have an
+  embeddington too: `claude mcp get embeddington-local` shows after `-d` which system the entry is
+  for. If it is the one you removed, run `claude mcp remove embeddington-local -s user`.
+- **Claude Desktop:** quit it completely, also its icon next to the clock. Press Windows+R, enter
+  `%APPDATA%\Claude` and open `claude_desktop_config.json` in Notepad. If you installed Claude Desktop
+  from the Microsoft Store and the file isn't there, look in `%LOCALAPPDATA%\Packages`, in the folder
+  that starts with `Claude_`, under `LocalCache\Roaming\Claude`. Inside `"mcpServers"`, delete
+  the `"embeddington-local"` entry if it names the system you removed, and leave the rest as it is.
+  Then open Claude Desktop again.
+
+The same works when the uninstall says that Claude on Windows may still have `embeddington-local`.
+
+If you removed the system without an uninstall, a task can be left in Windows too:
+[how to delete it](#emb-62).
+
 ### "Another computer can't connect to my embeddington any more"
 
 The databases now answer only the computer they run on. They used to answer every computer on

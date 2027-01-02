@@ -63,12 +63,15 @@ class Entry:
             but names and folders can hold ``[``, which rich takes for markup.
         starts: INSTALL for an embeddington through wsl.exe, LINUX_PATH for one that Windows can't
             start, because its command is a path of Linux, and PROGRAM for anything else.
+        here: Whether it starts this install's folder and names no other system or user. One
+            that is OTHER all the same was made by hand or by an older version.
     """
 
     whose: str
     right: bool
     says: str
     starts: str = PROGRAM
+    here: bool = False
 
 
 _NONE = Entry(ABSENT, False, "")
@@ -141,7 +144,8 @@ def judge(spec, repo_root, place, *, env=None, home=None) -> Entry:
         # An npm `claude` of Windows that was started from Linux wrote these.
         folder = _taken_apart(args)[2] if listed and str(command).startswith("/") else None
         if folder:
-            return Entry(OTHER, False, f"{folder}, by a path that only Linux knows", LINUX_PATH)
+            says = f"{folder}, by a path that only Linux knows"
+            return Entry(OTHER, False, says, LINUX_PATH, same_folder(folder, repo_root))
         return Entry(OTHER, False, _ANOTHER_PROGRAM)
     distro, user, folder = _taken_apart(args)
     says = ", ".join(
@@ -151,16 +155,15 @@ def judge(spec, repo_root, place, *, env=None, home=None) -> Entry:
             str(folder or _ANOTHER_PROGRAM),
         ]
     )
-    ours = (
-        distro is not None
-        and distro.casefold() == place.distro.casefold()
-        and user == place.user
-        and folder is not None
-        and (same_folder(folder, repo_root) or is_gone(folder))
-    )
+    this_system = distro is not None and distro.casefold() == place.distro.casefold()
+    here = folder is not None and same_folder(folder, repo_root)
+    ours = this_system and user == place.user and folder is not None and (here or is_gone(folder))
+    here = here and (this_system or distro is None) and user in (place.user, None)
     right = [command, *args] == words(repo_root, place, env=env, home=home)
     starts = INSTALL if folder else PROGRAM
-    return Entry(OURS, right, says, starts) if ours else Entry(OTHER, False, says, starts)
+    if ours:
+        return Entry(OURS, right, says, starts, here)
+    return Entry(OTHER, False, says, starts, here)
 
 
 def _settings(run, facts):
@@ -417,12 +420,14 @@ class DesktopConfigFile:
             into: a folder in ``Facts.desktop_unseen``, or a Windows that didn't answer.
         reached: Whether Linux can read the file, or see that there is none. Only when it can,
             a plan that isn't ``ok`` is the fault of what is in it.
+        theirs: The file, or the folder, as Windows names it.
     """
 
     path: PurePath
     entry: Entry
     plan: desktop.MergePlan | None
     reached: bool = False
+    theirs: str = ""
 
 
 def desktop_entry(repo_root, place, **where) -> dict:
@@ -541,7 +546,7 @@ def desktop_configs(run, seen, repo_root, **where) -> list[DesktopConfigFile]:
         if seen.state == "not-wsl2":
             return []
         path = PureWindowsPath(r"%APPDATA%\Claude") / _DESKTOP_FILE
-        return [DesktopConfigFile(path, _UNSEEN[seen.state], None)]
+        return [DesktopConfigFile(path, _UNSEEN[seen.state], None, theirs=str(path))]
 
     def owner(spec, root):
         entry = judge(spec, root, seen.place, **where)
@@ -550,8 +555,9 @@ def desktop_configs(run, seen, repo_root, **where) -> list[DesktopConfigFile]:
 
     found = []
     for folder, path in _desktop_places(run, seen):
+        theirs = PureWindowsPath(folder) / _DESKTOP_FILE
         if path is None:
-            path = PureWindowsPath(folder) / _DESKTOP_FILE
+            path = theirs
             plan = desktop.MergePlan(False, "", "", False, [], "can't be read from Linux")
         else:
             ours = desktop_entry(repo_root, seen.place, **where)
@@ -562,11 +568,11 @@ def desktop_configs(run, seen, repo_root, **where) -> list[DesktopConfigFile]:
         else:
             entry = Entry(UNREADABLE, False, f"{path} {plan.reason}")
         reached = plan.ok or (isinstance(path, Path) and _opens(path))
-        found.append(DesktopConfigFile(path, entry, plan, reached))
+        found.append(DesktopConfigFile(path, entry, plan, reached, str(theirs)))
     for folder in seen.facts.desktop_unseen:
         says = f"{folder} {windows_side.NOT_ON_A_DRIVE}, so I didn't look there"
         unseen = Entry(UNREADABLE, False, says)
-        found.append(DesktopConfigFile(PureWindowsPath(folder), unseen, None))
+        found.append(DesktopConfigFile(PureWindowsPath(folder), unseen, None, theirs=folder))
     return found
 
 
@@ -640,7 +646,7 @@ def write_desktop(changes, *, now, again=None) -> list[Path | None]:
     return made
 
 
-def remove_desktop(run, seen, repo_root, *, now, **where) -> list[Path]:
+def remove_desktop(run, seen, repo_root, *, now, shown=None, **where) -> list[Path]:
     """Take our entry out of Claude Desktop's files on Windows, where it is OURS.
 
     Only for after a person's yes. What can't be read stays as it is: `desktop_entries` names it.
@@ -650,6 +656,7 @@ def remove_desktop(run, seen, repo_root, *, now, **where) -> list[Path]:
         seen: What `windows_side.look` came to.
         repo_root: The clone root.
         now: Aware datetime for the backups' names.
+        shown: The files the person said yes to, as `DesktopConfigFile.theirs` (default: all).
         **where: ``env`` and ``home``, as for `words`.
 
     Returns:
@@ -661,7 +668,7 @@ def remove_desktop(run, seen, repo_root, *, now, **where) -> list[Path]:
     ours = [
         (config.path, desktop.plan_config_removal(config.plan.before), "take embeddington out of")
         for config in desktop_configs(run, seen, repo_root, **where)
-        if config.entry.whose == OURS
+        if config.entry.whose == OURS and (shown is None or config.theirs in shown)
     ]
     return [backup for backup in write_desktop(ours, now=now) if backup]
 

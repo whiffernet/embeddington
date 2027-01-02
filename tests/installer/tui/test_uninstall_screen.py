@@ -135,6 +135,19 @@ def test_the_button_shows_the_list_and_removes_nothing():
     assert not {"set_setting", "approve", "reject"} & {name for name, _ in app.bridge.calls}
 
 
+def test_what_couldnt_be_looked_at_is_shown_whole():
+    """On WSL2 it ends in what to do in Windows, after two folders."""
+    app = make_app()
+    long = f"Claude on Windows may still have it: {'/a folder' * 60}. Delete that entry."
+    app.bridge.uninstall_data["unseen"] = [long]
+
+    async def scenario(pilot):
+        screen = await listed(pilot, app)
+        assert long in said(screen.query_one("#uninstall-list"))
+
+    run_app(app, scenario)
+
+
 @pytest.mark.parametrize("key", ["enter", "escape"])
 def test_keep_and_escape_go_back_to_the_app(key):
     app = make_app()

@@ -22,7 +22,7 @@ from textual.widget import Widget
 from textual.widgets import Button, Static
 
 from installer.tui.bridge import BridgeError, one_line
-from installer.tui.control.common import _Question, broken_panel, unexpected_card
+from installer.tui.control.common import WHOLE, _Question, broken_panel, unexpected_card
 from installer.tui.lifetime import still_here
 from installer.tui.widgets import CardView, StateWord
 
@@ -37,8 +37,8 @@ NEXT_UNREAD = (
     f"{NOTHING_YET} The app closes, and the terminal looks again and asks before it removes "
     "anything. Enter keeps it; your data and the folder go only when you type delete."
 )
-TONES = {"data": "bad", "safe": "ok", "info": "note"}
 TEXT_LIMIT = 300
+TONES = {"data": "bad", "safe": "ok", "info": "note"}
 
 
 class UninstallScreen(_Question):
@@ -131,7 +131,7 @@ class UninstallScreen(_Question):
     def _rows(found: dict) -> list[Widget]:
         """What couldn't be read, then a row for each item, as the command prints them."""
         rows: list[Widget] = [
-            Static(Text(one_line(said, limit=TEXT_LIMIT)), classes="w-warn", markup=False)
+            Static(Text(one_line(said, limit=WHOLE)), classes="w-warn", markup=False)
             for said in found["unseen"]
         ]
         for item in found["items"]:
